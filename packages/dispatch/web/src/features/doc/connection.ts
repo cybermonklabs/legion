@@ -110,6 +110,50 @@ export function wsUrl(artifactId: string): string {
   return `${protocol}//${window.location.host}/ws/doc/${encodeURIComponent(artifactId)}`;
 }
 
+/**
+ * Deletes the edits this browser keeps of the document `artifactId`, every tab's
+ * (`deletePendingEdits`), once the page has learned from the server that the document is gone or
+ * deleted: every row where `through` is undefined, and otherwise the rows written at a count of
+ * the document's deletes that is `through` or lower, the count this page last read. A deleted
+ * document's room refuses every update it is sent, so no row reaches the document while it stays
+ * deleted, and the document's restore brings it back as it stood at the delete. The first
+ * writable admission after that is a new editor with a client id of its own, to which every row
+ * an earlier editor left is another client's, and the pending sync applies each such row to the
+ * document and sends it, so the room would store the keystrokes it refused while the document was
+ * deleted as a person's edits. A row at a higher count was written by a tab that read the
+ * document after a restore this page has not heard of, and that tab keeps it. The module loads
+ * behind the same boundary as the transport's (`loadDocumentTransport`).
+ */
+export async function dropPendingEdits(artifactId: string, through?: number): Promise<void> {
+  try {
+    const { deletePendingEdits } = await importWhenOnline(
+      () => import("@legion/proof-editor/transport")
+    );
+    await deletePendingEdits(artifactId, through);
+  } catch (error) {
+    console.error("Could not delete pending browser edits for a removed document", error);
+  }
+}
+
+/**
+ * The count of each document's deletes that this tab's editor last read with the document's text
+ * (`ArtifactText.delete_count`), by artifact id, which the editor records as its admission read
+ * answers (`ProofDocument`). It is what a read that finds the document deleted drops the kept
+ * edits through: the editor's own admission read, in any later mount, and the document's deleted
+ * page (`DeletedDocument`), which no read it learns the delete from tells a count.
+ */
+const readDeleteCounts = new Map<string, number>();
+
+/** Records `count` as the count of the document `artifactId`'s deletes this tab last read. */
+export function recordDeleteCount(artifactId: string, count: number): void {
+  readDeleteCounts.set(artifactId, count);
+}
+
+/** The count of the document `artifactId`'s deletes this tab last read, or undefined: none read. */
+export function lastReadDeleteCount(artifactId: string): number | undefined {
+  return readDeleteCounts.get(artifactId);
+}
+
 // Hocuspocus and Yjs load with the first document that connects, not with the issue route: the
 // same lazy boundary `createEditor` puts around the editor itself. The connect they resolve to is
 // synchronous, so a host has one place to react to the connection.

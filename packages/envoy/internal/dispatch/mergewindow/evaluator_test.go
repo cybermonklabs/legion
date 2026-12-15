@@ -29,13 +29,18 @@ func freeTitle(n int) string {
 }
 
 // write is one create or patch a test expects: its method, its head, and for a create its
-// conclusion and title.
+// conclusion and title, and for a patch the title it gives the run where the test names one.
 type write struct{ method, head, conclusion, title string }
 
 func create(head, conclusion, title string) write {
 	return write{http.MethodPost, head, conclusion, title}
 }
 func patch(head string) write { return write{method: http.MethodPatch, head: head} }
+
+// retitle is a patch that gives the run at head title.
+func retitle(head, title string) write {
+	return write{method: http.MethodPatch, head: head, title: title}
+}
 
 // writes reads what the harness's GitHub took since the last read.
 type writes struct {
@@ -52,7 +57,7 @@ func (w *writes) since() []mergewindowtest.PostedCheckRun {
 }
 
 // require fails the test unless the creates and patches since the last read are exactly want,
-// in any order.
+// in any order, and each patch of want that names a title gave the run that title.
 func (w *writes) require(t *testing.T, step string, want ...write) []mergewindowtest.PostedCheckRun {
 	t.Helper()
 	got := w.since()
@@ -78,6 +83,14 @@ func (w *writes) require(t *testing.T, step string, want ...write) []mergewindow
 		}
 		t.Fatalf("%s: wrote\n  %s\nwant\n  %s%s", step, strings.Join(gotLines, "\n  "), strings.Join(wantLines, "\n  "), summaries.String())
 	}
+	for _, p := range want {
+		if p.method != http.MethodPatch || p.title == "" {
+			continue
+		}
+		if k := slices.IndexFunc(got, func(g mergewindowtest.PostedCheckRun) bool { return g.Method == http.MethodPatch && g.Head == p.head }); got[k].Title != p.title {
+			t.Fatalf("%s: patched the run at %s to %q, want %q", step, p.head, got[k].Title, p.title)
+		}
+	}
 	return got
 }
 
@@ -92,6 +105,10 @@ type pair struct {
 
 // qNotJudgedOnP is the failure Q gets while P's queue place is unread and their changes conflict.
 func (x *pair) qNotJudgedOnP() write { return create(x.q, "failure", "Not judged: the state of #1") }
+
+// qPatchedNotJudged is the patch that gives Q's failing run the title of qNotJudgedOnP: a run that
+// already fails keeps its conclusion, so a new title alone is no new run.
+func (x *pair) qPatchedNotJudged() write { return retitle(x.q, "Not judged: the state of #1") }
 
 func newPair(t *testing.T) *pair { return newPairWith(t, "s.txt", true) }
 
@@ -138,10 +155,11 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	w.require(t, "3. Q approved again", create(x.p, "failure", "Held by #2"), patch(q2))
 
 	// P stays held: its run's summary names Q's place in the queue, so only that patch is written.
-	// The queue read that answers the move reports Q's merge group too, which gets its own success.
+	// Q still passes, so its run takes the queued title as a patch. The queue read that answers
+	// the move reports Q's merge group too, which gets its own success.
 	group := h.Enqueue(2)
 	h.Pass()
-	w.require(t, "4. Q enqueued", patch(x.p), create(q2, "success", queuedTitle(2)),
+	w.require(t, "4. Q enqueued", patch(x.p), retitle(q2, queuedTitle(2)),
 		create(group, "success", mergeGroupTitle))
 
 	h.Dequeue(2)
@@ -151,7 +169,7 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 
 	h.Approve(2, q2)
 	h.Pass()
-	w.require(t, "6. Q approved again", create(x.p, "failure", "Held by #2"), create(q2, "success", freeTitle(2)))
+	w.require(t, "6. Q approved again", create(x.p, "failure", "Held by #2"), retitle(q2, freeTitle(2)))
 	h.Issue("ACME-2", "ACME", 3, "A")
 	h.Pass()
 	// Q, now ranked below P, is held by P in its turn.
@@ -1608,6 +1626,91 @@ func TestSummaryPatchRetriesWithoutNewRun(t *testing.T) {
 				w.require(t, "missing run is replaced", create(x.p, "success", freeTitle(1)))
 			} else {
 				got := w.require(t, "temporary refusal retries the same run", patch(x.p))
+				if got[0].ID != first.ID {
+					t.Fatalf("patched run %d, want %d", got[0].ID, first.ID)
+				}
+			}
+		})
+	}
+}
+
+func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
+	t.Parallel()
+	// GitHub's documented responses: https://github.com/ianlintner/caretaker/issues/585
+	// and https://github.com/probot/probot/issues/1065.
+	const invalidAppID = "{\"message\":\"Invalid app_id `2` - check run can only be modified by the GitHub App that created it.\",\"documentation_url\":\"https://docs.github.com/rest/checks/runs#update-a-check-run\"}"
+	const invalidAppIDShort = "{\"message\":\"Invalid app_id `2`\",\"documentation_url\":\"https://developer.github.com/v3/checks/runs/#update-a-check-run\"}"
+	for _, row := range []struct {
+		name           string
+		body           string
+		appID          int64
+		readStatus     int
+		appReadStatus  int
+		forget         bool
+		noConfiguredID bool
+	}{
+		{name: "foreign app", body: invalidAppID, appID: 2, forget: true},
+		{name: "foreign app short response", body: invalidAppIDShort, appID: 2, forget: true},
+		{name: "same app", body: invalidAppID, appID: 1},
+		{name: "readback fails", body: invalidAppID, appID: 2, readStatus: http.StatusBadGateway},
+		{name: "run names no app", body: invalidAppID},
+		{name: "unconfigured app id uses GitHub identity", body: invalidAppID, appID: 2, noConfiguredID: true, forget: true},
+		{name: "app identity read fails", body: invalidAppID, appID: 2, appReadStatus: http.StatusBadGateway},
+		{name: "unrelated forbidden", body: `{"message":"Resource not accessible by integration"}`, appID: 2},
+		{name: "secondary rate limit", body: `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, appID: 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			x := newPair(t)
+			h, w := x.h, x.w
+			if row.noConfiguredID {
+				h.Evaluator.GitHub = h.GitHubClientWithID(0)
+			}
+			h.Pass()
+			first := w.require(t, "initial run", create(x.p, "success", freeTitle(1)))[0]
+			h.GitHub.SetRunApp(first.ID, row.appID)
+			h.GitHub.RefuseRunRead(row.readStatus)
+			h.GitHub.RefuseAppRead(row.appReadStatus)
+			h.GitHub.RefuseWritesWithBody(http.MethodPatch, http.StatusForbidden, 1, row.body)
+			appReads := h.GitHub.PublicationRequests() - h.GitHub.PublicationReads()
+			attempts := h.GitHub.Attempts()
+			h.Issue("ACME-1", "ACME", 3, "M")
+			h.Pass()
+			w.require(t, "refused patch")
+			if h.GitHub.Attempts() != attempts+1 {
+				t.Fatal("the expected patch did not reach GitHub")
+			}
+			if (row.body == invalidAppID || row.body == invalidAppIDShort) && h.GitHub.RunReads() == 0 {
+				t.Fatal("the refused run was not read back")
+			}
+			if row.body != invalidAppID && row.body != invalidAppIDShort && h.GitHub.RunReads() != 0 {
+				t.Fatal("an unrelated refusal read the run back")
+			}
+			wantAppReads := 0
+			if (row.body == invalidAppID || row.body == invalidAppIDShort) && row.readStatus == 0 {
+				wantAppReads = 1
+			}
+			if got := h.GitHub.PublicationRequests() - h.GitHub.PublicationReads() - appReads; got != wantAppReads {
+				t.Fatalf("App identity reads = %d, want %d", got, wantAppReads)
+			}
+			var count int
+			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_verdicts where repo=$1 and head_sha=$2 and check_run_id=$3`, mergewindowtest.Repo, x.p, first.ID).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if want := 1; row.forget && count != 0 {
+				t.Fatalf("foreign run %d still has a stored row", first.ID)
+			} else if !row.forget && count != want {
+				t.Fatalf("refusal removed run %d's stored row", first.ID)
+			}
+			h.Clock.Advance(time.Minute)
+			h.Pass()
+			if row.forget {
+				got := w.require(t, "foreign run replaced", create(x.p, "success", freeTitle(1)))
+				if got[0].ID == first.ID {
+					t.Fatalf("replacement reused run %d", first.ID)
+				}
+			} else {
+				got := w.require(t, "retained run retried", patch(x.p))
 				if got[0].ID != first.ID {
 					t.Fatalf("patched run %d, want %d", got[0].ID, first.ID)
 				}

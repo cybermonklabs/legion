@@ -15,9 +15,8 @@ name: CI job envoy-infra-go
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
 #
-# envoy-infra-build checks the module's format, vets it as linux and as darwin compile it,
-# runs its unit tests under the race detector and proves its quoted GCP test fixtures with one
-# head-only sample per TMPDIR forcing (space, single quote, question mark).
+# envoy-infra-build checks the module's format, vets it as linux and as darwin compile it, and
+# runs its unit tests under the race detector.
 # A pull request runs this job.
 # envoy-infra-go runs the live tests against nats-server and Postgres, a slow suite.
 # .github/ci/pull-request-held-back.json holds the whole envoy-infra-go caller on pull requests,
@@ -36,6 +35,14 @@ on:
       LEGION_CACHE_REGION:
         required: false
       LEGION_CACHE_WRITER_ROLE:
+        required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
     inputs:
       job:
@@ -113,10 +120,13 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-infra-go
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
       # Only what the natslive tag adds: envoy-infra-build runs core, seed and gcp's untagged tests
       # under -race, so the plan's --test_filter for the tag (configurations.TaggedFilter) takes the tagged tests alone.
@@ -178,10 +188,13 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-infra-build
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
       # setup-go's gofmt, on PATH: go.mod's version, which is go.work's, the one rules_go's SDK is.
       - name: Check Go formatting
@@ -204,19 +217,6 @@ jobs:
           job: envoy-infra-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-build
-      # Run the quoted GCP fixtures' named tests once under each forcing of TMPDIR (a space, a
-      # single quote, a question mark), and keep each sample's native events. Its record goes
-      # under go-test-events/quoted-path-control/, which the next step uploads.
-      - name: Prove quoted GCP test callers
-        run: scripts/quoted-path-control.sh
-        working-directory: packages/envoy/infra
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
-        with:
-          check-run-id: ${{ job.check_run_id }}
       # Read the selector's plan to identify selected legs and coverage of both component-input targets.
       # An unreadable or invalid plan returns refused and fails this producer job.
       - id: component-plan

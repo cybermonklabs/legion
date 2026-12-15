@@ -332,7 +332,7 @@ It carries:
     — a declaration the capability report renders, not a network control this repository ships;
     the package's setuid `/usr/lib/openssh/ssh-keysign` and setgid `/usr/bin/ssh-agent` lose those bits in the `runtime-base` stage, and the build's final step refuses an image where any file under `/usr/lib/openssh` or `/usr/bin/ssh-agent` carries one)
 
-  - `psql` (from `postgresql-client`: the Dispatch browser suite, which a reader-facing Dispatch change must pass before it merges, is the pair `bun run e2e` and `bun run e2e:clock`, the second running the three wall-clock projects that are out of the first's selection, and both reach `psql` through `packages/dispatch/e2e/psql.ts` — `packages/dispatch/e2e/seed.ts` calls it for every spec's database reset
+  - `psql` (from `postgresql-client`: the Dispatch browser suite, which a reader-facing Dispatch change must pass before it merges, is the pair `bun run e2e` and `bun run e2e:clock`, the second running the three wall-clock projects that are out of the first's selection, and both reach `psql` through `packages/dispatch/e2e/psql.ts` — `packages/dispatch/e2e/reset.ts` calls it for every spec's database reset
     — and the local stack `bun run dispatch:local` (`packages/dispatch/e2e/local-instance.ts`) refuses to start without `go`, `psql`, `flock`, `openssl` and `python3` on `PATH`, and without `docker` too unless a `DATABASE_URL` is given;
     the image carries `go`, `flock`, `openssl` and `python3`, a `DATABASE_URL` stands in for `docker`, and `psql` was the one a role had no way to supply, so a role on a digest without it cannot run the suite its own change owes
     — Debian's `psql` is a Perl wrapper around the versioned client, and it resolves because `perl-base` is in the image)
@@ -696,7 +696,7 @@ Then:
   A pod whose key is off gets no such flag, and runs as it did before this release.
   Setting the key opens no update round, because the shape a pod records (`legion.dev/pod-shape`) does not hold it:
   a running pod keeps its `emptyDir` until it is replaced, and the pod that replaces it gets the disk.
-  Where the key lands with the image move, that move's own update round replaces each running issue pod.
+  Where the key lands with the image move, the move opens no update round either, because the image is drift that drains: a running pod keeps its `emptyDir` until its idle release, and the issue's next pod gets the disk.
 
 - **Upgrading.**
   This release refuses one operator mount the release before it took: a `runtime.kubernetes.pod.volume_mounts[].mount_path` at `/var/run/legion/testpg.log` (or `/run/legion/testpg.log`, the same path through the image's link), where role-init now binds the server's log.
@@ -901,7 +901,7 @@ The runtime requires `capabilities=checked` too:
 an image whose `legion` predates the capability check prints no such mark and is refused naming that (`Succeeded without checking the capability list (its legion CLI predates the
 check): build the image from this daemon's commit`), a line that carries `capabilities=browser-skipped` (a probe run with `--skip-browser`, which the daemon's probe never passes) is refused naming that mark, and a probe pod that exits 1 on a missing capability is refused with its log tail, which names it (`capability <name> is missing: <detail>` under the table's `missing` row;
 the stage 4a harness's `image-probe-capability-negative` check drives that with an operator pod env `PUPPETEER_EXECUTABLE_PATH=/nonexistent/chromium`).
-With `runtime.kubernetes.agent_secrets.exchange_audience` set, the runtime requires `omp-session-id=taken`, because it starts each new Oh My Pi role with `--session-id <id>`.
+With `runtime.kubernetes.agent_secrets.exchange_audience` set, the runtime requires `omp-session-id=taken`, because it starts each new Oh My Pi role of a pod that carries the exchange identity with `--session-id <id>`; under [`controller_only_exchange`](#the-controllers-own-dispatch-credential-controller_only_exchange) without `dispatch_token_broker`, that is the controller's pod alone.
 It refuses `absent`, `unread`, or no `omp-session-id` mark, and names the Oh My Pi version where the line carries one.
 The first cybermonklabs/oh-my-pi release that takes that flag is `v18.18.6-sami.20261117-074351`; the version does not distinguish fork revisions, because each release of the fork's 18.18.6 line prints `omp/18.18.6`.
 An older worker `legion` is refused first for its daemon API contract.
@@ -1069,7 +1069,7 @@ docker run --rm --entrypoint sh ghcr.io/cybermonklabs/legion-worker@sha256:… -
 
 ### Pin by digest, never by tag
 
-`legion.yaml` `runtime.kubernetes.image` accepts only `ghcr.io/cybermonklabs/legion-worker@sha256:…`.
+`legion.yaml` `runtime.kubernetes.image` accepts only an image pinned by digest, `<repository>@sha256:<64 hex digits>`: the published `ghcr.io/cybermonklabs/legion-worker` image, or an image derived from it ([Per-deployment toolchains layer on top](#per-deployment-toolchains-layer-on-top)).
 A tag is mutable; the daemon must know exactly what it probed, so a tag reference is refused at startup with `runtime.kubernetes.image must be pinned by digest (@sha256:…)` (`packages/daemon/internal/config/kubernetes.go`).
 
 Where the digest is published:
@@ -1171,7 +1171,7 @@ What a pod executes is part of the image's behaviour
 The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus `tools/go.mod`, `tools/go.sum`, `tools/moves/cmd` and `tools/moves/internal` for `legion-carry`.
 The context and the image target's data leave out tools' `_test.go` files, every `testdata` directory, and the test-only packages `tools/moves/internal/testrepo` and `tools/moves/internal/splittest`.
 The image compiles these binaries at `go.work`'s Go version, so a change that moves it past the build stage's Go fails its merge group rather than the next image build.
-`.github/scripts/check-image-trigger-paths.sh` (the lint job of `ci.yaml`) parses the Dockerfile and fails when trigger (1)'s push paths or the data of trigger (2)'s image target miss a file it reads, so these lists cannot drift from it.
+`.github/scripts/check-image-trigger-paths.sh` (the lint-fast job of `ci.yaml`'s `lint` caller, on every pull request and merge group) parses the Dockerfile and fails when trigger (1)'s push paths or the data of trigger (2)'s image target miss a file it reads, so these lists cannot drift from it.
 It does not hold trigger (2) to the other direction, a file the build does not read (one the `.dockerignore` drops, or one no `COPY` names):
 it reads the `worker-image` job as one that does more than build an image, passes that direction over for it, and prints that it did.
 The image target's data name `packages/daemon`, `packages/envoy` and `packages/pi-legion` by their `context_tree` aggregates, and `packages/contracts` and each `tools/moves` package `legion-carry` builds from by its `context_files` filegroup, which leave out the Go test files and the `testdata` directories the `.dockerignore` drops, so a change to only those builds no image.
@@ -1275,8 +1275,7 @@ The dialect follows the URL scheme; Legion delivers Postgres.
 
 ### What Oh My Pi creates
 
-On the first start with `sql`, Oh My Pi's own `SqlSessionStorage` runs `CREATE TABLE IF NOT EXISTS
-omp_session_files` (columns `path TEXT PRIMARY KEY`, `content TEXT NOT NULL`, `mtime_ms BIGINT NOT NULL`, `title TEXT`, `title_source TEXT`, `title_updated_at TEXT`) and warms its index from every row.
+On the first start with `sql`, Oh My Pi's own `SqlSessionStorage` runs `CREATE TABLE IF NOT EXISTS omp_session_files` (columns `path TEXT PRIMARY KEY`, `content TEXT NOT NULL`, `mtime_ms BIGINT NOT NULL`, `title TEXT`, `title_source TEXT`, `title_updated_at TEXT`, `byte_len BIGINT`) and warms its index from every row.
 From the pinned build on, it also makes `omp_session_leases` (one row per session a live process holds: `session_id`, `holder`, `host`, `pid`, `acquired_at`, `heartbeat_at`) and its index `omp_session_leases_holder` where they are missing, as whichever login starts it; a login that owns no table needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on that table, and its owner makes it first so that no agent login owns it (`docs/session.md` of the pinned tag gives the statements).
 It also makes the blob table `omp_session_files_blobs` (one row per image a session names and cannot draw again: `sha256`, `content`, `byte_len`, `mime_type`, `created_ms`) and the reference table `omp_session_files_refs` (`path`, `sha256`) with its index `omp_session_files_rhash` on `sha256` the same way, and it refuses to start unless the reference table has an index on `sha256` and its login holds `INSERT`, `UPDATE` and `DELETE` on both tables.
 Legion manages no schema and no migration: the tables are Oh My Pi's.
@@ -1395,7 +1394,7 @@ There is no silent default, because a default would be a deployment that boots a
 A kept volume ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)) does not change this rule: a reset and each suspension of the issue delete that volume, and the issue's sessions must outlive both.
 **So the deployment names its store and that store's key before this release boots**, and the database is reachable from the pods:
 an upgrade that applies the image first has a daemon that refuses its own configuration at load ([Cutting over to the pod-owned disk](#cutting-over-to-the-pod-owned-disk)).
-The session database's server must be PostgreSQL 16.4, 15.8, 14.13, 13.16 or 12.20 or later in its major, or any 17 or later (the August 2024 minor releases added `restrict_nonsystem_relation_kind`, which every transaction Legion runs on that database sets), or every session read and write fails with `unrecognized configuration parameter`.
+The session database's server must be PostgreSQL 16.4 or later in 16, or any 17 or later (16.4 is the first 16 release with `restrict_nonsystem_relation_kind`, which every transaction Legion runs on that database sets, and the opening for a server below 17 also sets `debug_parallel_query` and `enable_presorted_aggregate`, which PostgreSQL 16 added), or every session read and write fails with `unrecognized configuration parameter`.
 
 Each kind names its own key and refuses the other's, an inert key being refused and never ignored:
 `runtime.kubernetes.session_dsn_secret is not used when runtime.kubernetes.session_store is
@@ -1408,7 +1407,9 @@ the key of the providers Secret that holds the session database's postgres:// UR
 — `project:region:instance`, or `domain:project:region:instance` for a legacy domain-scoped project, with no whitespace anywhere, which its own parser (`instance.ParseConnName`) accepts and reads back as exactly that string, so a longer string it would take only part of is refused too (`ValidInstance`, `internal/ompsessions/store.go`, which the pod's proxy holds to as well);
 and a member the mapping does not model is refused by name (`readSessionStore` and `readSessionDatabase`, `internal/config/kubernetes.go`).
 
-`impersonate_service_account` is optional.
+`impersonate_service_account` is optional when `writer_audience` is unset.
+A non-empty `writer_audience` requires it.
+The GKE federated principal described below cannot itself be a Cloud SQL IAM login, so that deployment sets the member.
 The loader refuses a value of it that is not a Google service account's email:
 `runtime.kubernetes.session_database.impersonate_service_account must be a Google service account's email, such as <name>@<project>.iam.gserviceaccount.com` (the value is not quoted, since a key pasted there would print).
 When the member is set, the loader also refuses a `user` that is not that account's IAM login:
@@ -1445,7 +1446,7 @@ Every process that has the pods' cloud identity can impersonate the account with
 So each of them can do all that the account's roles let it do in Google Cloud, not only sign in to the session database.
 Give the account the two Cloud SQL roles above and no other role.
 
-Set the member in the same change that turns `cloudsql-iam` on.
+For the GKE federated-principal setup described here, set `impersonate_service_account` in the same change that turns `cloudsql-iam` on.
 A pod keeps the session flags it was created with for its whole life.
 A role launched again into an issue pod whose update round is still open keeps that pod's flags.
 So until the round replaces the pod, the role signs in as those flags say.
@@ -1614,8 +1615,7 @@ Neither `workspace-init` looks for a session file, and neither is told to expect
 A launch that creates the issue's pod provisions its workspace from the issue's pushed branch and continues its own session from the table;
 a role launched into the pod already running provisions nothing and continues its session in the workspace the roles before it left.
 Which launch is which, and what goes with a pod, is stated once in [The disk dies with its pod](#the-disk-dies-with-its-pod), and for a kept volume in [A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod).
-A child issue re-admitted as a root of its own keeps its roles' sessions the same way (`Machine.Retree`):
-they are rows, and no disk is carried into the new tree.
+A child issue re-admitted as a root of its own keeps its roles' sessions the same way (`Machine.Retree`): they are rows, so no session file is carried into the new tree (a kept volume, where the Sandbox has one, stays with the relabelled Sandbox).
 
 An agent whose workspace is newer than its session is told so before its next turn.
 Provisioning records when it created a workspace, in the workspace's own `.jj/legion-created`, which jj never snapshots (`workspace.RecordCreated`).
@@ -1653,7 +1653,9 @@ Each file is a row of `omp_session_files`, keyed by its absolute path and writte
 the transcript, `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl`, and the record, `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<id>.json`.
 Every row has a `byte_len` and a `mtime_ms`, the file's mtime when it was saved, so the rows never stop an Oh My Pi process from loading its index.
 The launcher holds one connection to the session database for the generation, through the generation's proxy socket under `cloudsql-iam`.
-It saves a file that grew at most every 2 s, the transcript only up to its last newline.
+The keeper checks for changes on a two-second ticker.
+Each periodic save pass runs synchronously with a ten-second timeout.
+It saves the transcript only up to its last newline.
 Each save is one transaction that appends the new bytes as a part, and only over what that launcher saved last; it opens, and is run again on a new connection, as the lookups' transactions are.
 When another writer has moved the row, the launcher stops saving that file and logs it.
 It never overwrites the row.
@@ -1673,7 +1675,8 @@ After Claude Code exits, the launcher makes one last save before the generation'
 Its deadline is the stop's grace less the proxy's 1 s drain.
 This save is best effort: at the 9 s floor of `worker_stop_timeout_seconds`, a worker that spends its whole 5 s agent grace can leave it no time.
 A hard kill (a node lost, a SIGKILL) makes no last save.
-The table then holds what the last committed save left: the transcript up to a newline, without at most the lines of its last 2 s.
+The table then holds what the last committed save left: the transcript up to a newline.
+Data written after that save can be lost.
 The daemon sends an interrupted task again, behind a sentence that names what the relaunch ended (the turn, its tool calls and each kind of background work the process last reported) and says that the subagents and background jobs of that turn are gone, so the worker checks what that turn did and does the rest again.
 A Claude Code worker reports only at its Stop hook, so its newest report is older than the turn cut off: the sentence adds that the daemon has no report of what that turn started, and a process that left no activity report at all is told that every subagent and background job it started is gone.
 
@@ -1689,7 +1692,7 @@ Under `postgres` the image probe's container is told `OMP_SESSION_SQL_DSN_FILE` 
 under `cloudsql-iam` the probe's pod mounts no session key and is told no pointer at all (`sessionDSNPointer`, `manifest.go`).
 
 A resumed Oh My Pi session runs the model its launch names, not the one it last used.
-Every launch of a pod's Oh My Pi names one with `--model`: the `model` of a role of `roles`, or `@default` (`agentArgv`, `internal/runtime/sandbox/manifest.go`).
+Every launch of a pod's Oh My Pi names one with `--model`: the role's own model, the `model` of a role of `roles` or of a role an issue's plan defines, or `@default` where the role names none (`agentArgv`, `internal/runtime/sandbox/manifest.go`).
 The Oh My Pi `.omp-pin` names restores a session's saved model only for a launch that names none (`TestAResumeNamingItsModelOutlivesADroppedSavedModel`, `internal/runtime/sandbox/model_omp_test.go`, measures both on that build).
 Only such a launch is refused, in `--mode rpc`, when the profile no longer has that model (`Could not restore model <provider>/<model>`, exit 1).
 So a change to the pods' model route (`runtime.kubernetes.pod`, `provider_keys`) that drops a model a session last used fails none of its resumes.
@@ -1888,8 +1891,10 @@ A child that is not Bun ignores `BUN_OPTIONS`, though it carries both names in i
 What the operator supplies is the three required values of `session_database`, the pods' cloud identity and the login's rights in the database.
 The pods' cloud identity is the identity of the ServiceAccount that `runtime.kubernetes.pod.service_account` names.
 The daemon-launched controller's pod runs as `runtime.kubernetes.pod.controller_service_account` where the file names one, so its cloud identity is that account's rather than the other pods'.
-Without `impersonate_service_account`, the connector signs in as that identity.
-With it, the connector signs in as the service account, and the operator also supplies that fourth value and the four things [Selecting the store](#selecting-the-store) lists.
+Where `writer_audience` is unset and the pod's own identity is a valid Cloud SQL IAM login, `impersonate_service_account` can be omitted.
+The connector then signs in as that identity.
+The GKE federated principal described above cannot be that login.
+With `impersonate_service_account`, the connector signs in as the service account, and the operator also supplies that fourth value and the four things [Selecting the store](#selecting-the-store) lists.
 With `writer_audience`, the operator also supplies that fifth value and the four things that [Selecting the store](#selecting-the-store) lists for it.
 The login's rights are the ones `postgres` needs too: Oh My Pi creates and migrates `omp_session_files`, `omp_session_files_parts` and, from the pinned build on, `omp_session_leases`, `omp_session_files_blobs` and `omp_session_files_refs` in the `public` schema when it starts, so the login needs `USAGE, CREATE ON SCHEMA public` beside the database, or it must own the schema.
 `legion sessions import` is unchanged and keeps `--dsn-file`: it is the operator's own command, run with no launcher and no proxy, so the operator supplies a connection URL the machine it runs on can reach.
@@ -1915,10 +1920,12 @@ The turn that was refused stays refused, and the session's next run, the daemon'
 The return sends the session's history to the model again, the content it refused included, so the turn may be refused again; how often is not measured.
 If it is, that model cools again.
 
-That needs an Oh My Pi build with the router, which gives extensions `ctx.models.recordFailure`; `.omp-pin` names one, `18.18.6-sami.20261212-072304`.
+That needs an Oh My Pi build with the router, which gives extensions `ctx.models.recordFailure`; `.omp-pin` names one, `18.18.6-sami.20261215-002434`.
 A build with the router from before `18.18.6-sami.20261209-063202` makes the return only at the session's next run: a task whose run goes on for hours stays on the fallback for all of it.
 On a build without it, such as an older release that an operator's own `omp_invocation` names for a tmux daemon or for `legion controller start`, the plugin records nothing and logs one warning for each such refusal, and that build's own fallback is all the session has: after a refusal that lands after the text, the session's next turn goes to the model that refused.
 Before its router serves the turn on the next route, Oh My Pi sends a classifier refusal (Anthropic's `refusal` stop) to the model that refused it up to two more times, at once and inside `retry.maxRetries`; an OpenAI `cyber_policy` refusal it never sends again.
+A rate limit (HTTP 429) on a route whose chain holds another route the router could serve the turn on now reaches the router after one request on Anthropic Messages, OpenAI chat completions, OpenAI Responses, Azure OpenAI Responses and GitLab Duo, from `18.18.6-sami.20261214-190520` (its `retryRateLimits` stream option); an earlier build's provider sent it again first, up to 10 times on Anthropic Messages, about a minute each time the session tried that route.
+A session whose chain holds no such route keeps the provider's own retries, and a 429 that Anthropic Messages answers by changing the request (dropping fast mode, or the subscription's slow lane) still sends that changed request.
 A deployment sets its `retry.fallbackChains` where it keeps its settings (the operator's `overlay.yml`, or a `role_config_files` overlay of its own), and no `retry.fallbackRevertPolicy`: the router's build has no such setting, since its router makes every return.
 
 Two commands replace what a provider keeps refusing, and the compaction is the first of them, because a new session loses what the old one held — what the worker learned of its issue, and what it had not pushed or written down yet:
@@ -2026,12 +2033,13 @@ On `legion-v10.0.0`, a deployment whose sessions are files on its tree volumes c
 The order below is what keeps a copy current: nothing checks, at a resume, that a row still matches the file it was copied from, so a session written after its copy would resume from the older row without a word.
 Do not drain the deployment by lowering the linger instead: a closed tree's cleanup deletes its volume, and with it any session not yet copied.
 Steps 1 to 5 below take the place of steps 1 to 3 of [Upgrading a deployment with running trees](#upgrading-a-deployment-with-running-trees): its steps 1 and 2 drain every tree and so delete its volume, and its step 3 runs before step 1 here (below).
-Step 6 here hands back to that section.
+Copy step 5 deletes the old Sandboxes and volumes and hands back to that section's steps 4, 5 and 6: the two checks, the dump, and the rollout.
+Copy step 6 then clears the missing sessions and retries the failed architects after the new daemon runs.
 
 **A daemon-launched controller is cleared first.**
 Under `controller: daemon` the earlier release resumes a suspended controller at its next look, within a minute (`keep` in `internal/daemon/controller.go` at `legion-v10.0.0`), so the controller cannot be held still for the copy.
 Clear its claim before step 1 with step 3 of the upgrade section.
-Its Sandbox goes, and its volume and session go with it, so step 5 clears the session its claim still records and the controller this release launches starts a fresh session.
+Its Sandbox goes, and its volume and session go with it, so step 6 clears the session its claim still records and the controller this release launches starts a fresh session.
 
 1. **Stop every writer, keeping the linger as it is.**
    Tell every agent to push its work, then suspend every claim (`legion claims suspend`) until each tree is at a pushed boundary: no pod running and no claim recording a locator (`legion claims list --json`, every `locator` absent).
@@ -2063,8 +2071,14 @@ Its Sandbox goes, and its volume and session go with it, so step 5 clears the se
    It prints one line per claim of the tree — `copied`, `copied before (identical …)`, `recorded no session`, `failed` (a file or retained session the volume does not hold) or `refused` (several files for one retained session id, or a table row with other content, which it leaves as it is) — then a `missing` line for every claim of the whole list, any tree's, whose recorded session the table does not hold, then a count of each.
    It exits 1 on any `failed` or `refused`, on a `missing` of the claims it was asked to copy (another tree's is reported only), and when `--tree` selects no claim of the list, which is a mistyped key.
 
-   - Every statement it runs, like every statement of the launcher's session lookups and Claude Code saves, runs in a transaction that one simple-protocol message opens: `OpenRead` for a read, `OpenWrite` for a write (`packages/daemon/internal/ompsessions/open.go`).
+   - Every statement it runs, like every statement of the launcher's session lookups and Claude Code saves, runs in a transaction that one simple-protocol message opens (`packages/daemon/internal/ompsessions/open.go`): `OpenRead16` or `OpenWrite16` below PostgreSQL 17, and `OpenRead17` or `OpenWrite17` on 17 and later.
      That message names `ISOLATION LEVEL READ COMMITTED` and `READ ONLY` or `READ WRITE`, sets `application_name` to `legion-session-client` for the transaction, so that the server's log names each statement of the client, pins `search_path = pg_catalog, pg_temp`, sets `restrict_nonsystem_relation_kind` to `'view, foreign-table'`, sets `row_security` off in a read, and sets back each other setting that the list `LeftSettings` (`leftsettings.go`) marks, which another client can leave on a pooled server connection; each statement names each table `public.<table>`.
+     The 17 forms start with `SET LOCAL transaction_timeout = 0;` before `BEGIN` and every other statement, stopping an inherited timer before any other opening SQL executes; the final local reset restores the configured default for the work.
+     PostgreSQL starts that timer before parsing the Query, so a stall before execution can still end the connection and retain the previous application name in the log.
+     The client selects from startup `server_version` metadata once per physical connection and reads it again after a reopen, without a SQL probe or an extra round trip.
+     Missing metadata or a value with no leading decimal major makes the opening helper return `ErrOpeningMetadata` before SQL, without closing or retrying that idle physical connection; the Claude Code keeper keeps its unsaved file and adds no pending save for that refusal.
+     Initial setup still owns its existing connection cleanup and outer retry (`sessionDial.dial`); this refusal adds no retry inside the opening helper.
+     Startup version metadata must be truthful: after a backend-major upgrade, refresh the pool's cached welcome metadata.
      So no function, operator or table that another login planted in `public`, or in a schema named for the login, resolves in those statements; a view another login made at a table's own name fails the statement rather than runs in it, and the import refuses a relation at either name that is no table; and a row-security policy on the tables fails a read rather than runs in it.
      The pin covers name lookup and those relations alone: a trigger, a rule, a default or a constraint that the tables' owner attaches still runs as whoever writes.
      It is set in each transaction because a PgBouncer pool in transaction mode refuses `search_path` as a startup parameter and gives a server connection, with the session settings another client left on it, to the next client.
@@ -2072,13 +2086,19 @@ Its Sandbox goes, and its volume and session go with it, so step 5 clears the se
      A write under a read-only default of the login or the database (`default_transaction_read_only = on`) refuses and writes nothing.
 
 4. **Copy every tree again.**
-   Each run must print only `copied before` or `recorded no session` for its tree's claims, and its `missing` lines may name only claims step 5 is to clear: one whose volume was gone before step 3 (the cleared controller's, or a claim of a tree closed earlier), or a `failed` you cannot fix.
-   A `refused` here means a writer was still running: the session grew on its volume after step 3 copied it, and the import never overwrites a row it already holds, so it refuses the file it now finds.
+   Each run must print only `copied before` or `recorded no session` for its tree's claims, except a `failed` line for a claim whose file or retained session the volume does not hold and you cannot fix (the run exits 1 on it), and its `missing` lines may name only claims step 6 is to clear: one whose volume was gone before step 3 (the cleared controller's, or a claim of a tree closed earlier), or that failed claim.
+   A `refused` for a table row with other content here means a writer was still running: the session grew on its volume after step 3 copied it, and the import never overwrites a row it already holds, so it refuses the file it now finds; a `refused` for several files of one retained session id means the volume holds several `*_<session>.jsonl` files for that id, which the import names.
    Going on would resume the agent from the older row and lose every turn after it.
-   Go back to step 1 instead: scale the earlier daemon back up, suspend whatever runs, save the list again, and scale it to 0 at once (step 2); then delete that row and its parts in one transaction opened as the import's own are, on one `psql` connection: `-c` with the text of `OpenWrite` (`packages/daemon/internal/ompsessions/open.go`) as it stands, then `-c "DELETE FROM public.omp_session_files_parts WHERE path = '<path>'"`, `-c "DELETE FROM public.omp_session_files WHERE path = '<path>'"` and `-c COMMIT`, and copy again.
-   Nothing writes a row under SQL storage before the switch, so in this runbook a `refused` has no other cause.
+   Go back to step 1 instead: scale the earlier daemon back up, suspend whatever runs, save the list again, and scale it to 0 at once (step 2).
+   First read the server's version on that same database, `psql '<session database URL>' -X -At -c 'SHOW server_version'`, and select the complete write message from `packages/daemon/internal/ompsessions/open.go` by its major: `OpenWrite16` below 17, `OpenWrite17` on 17 and later.
+   Then delete that row and its parts in one transaction opened as the import's own are, on one `psql` connection: `-c` with that whole message as it stands, then `-c "DELETE FROM public.omp_session_files_parts WHERE path = '<path>'"`, `-c "DELETE FROM public.omp_session_files WHERE path = '<path>'"` and `-c COMMIT`, and copy again.
+   Nothing writes a row under SQL storage before the switch, so in this runbook a `refused` for a table row with other content has no cause but a writer still running.
 
-5. **Roll out the new daemon, then clear only sessions the import reported missing.**
+5. **Delete the old Sandboxes and their volumes.**
+   Do this only once step 4 shows every session copied and every `missing` line accounted for.
+   Then complete steps 4, 5 and 6 of [Upgrading a deployment with running trees](#upgrading-a-deployment-with-running-trees): the two checks, the dump, and the rollout, before going on to step 6 here.
+
+6. **After the new daemon runs, clear only sessions the import reported missing and retry the failed architects.**
    For every `missing` line from step 4, take that claim's recorded session from `claims.json` and run:
 
    ```sh
@@ -2093,8 +2113,6 @@ Its Sandbox goes, and its volume and session go with it, so step 5 clears the se
    Retry each failed architect with `legion claims retry --claim <token> --operator-token-file <file>`.
    A daemon-launched controller is retried by its keeper; a retired workflow claim starts fresh when the workflow starts it.
    Each fresh launch provisions its workspace from the issue's branch.
-
-6. **Only then delete the old Sandboxes and their volumes, then finish the post-rollout checks and dump in [Upgrading a deployment with running trees](#upgrading-a-deployment-with-running-trees).**
 
 ### The image guard
 
@@ -2112,8 +2130,9 @@ an `agents.x-k8s.io` `Sandbox` (kubernetes-sigs/agent-sandbox, LEGION-206) named
 The pod holds one init container, `workspace-init`, and one container, `roles`, whose PID 1 is one `legion launcher`, a supervisor with no workflow policy that runs every role of the issue
 — each of `architect`, `planner`, `implementer`, `tester`, `reviewer` and `merger`, and each role of the deployment's `roles`:
 it holds one connection to the daemon's worker stream per role, each authenticated with that role's own token, and starts or stops that role's `legion worker-shim` and Oh My Pi when the daemon tells it to, each role's generation in Linux namespaces of its own.
-Every role of the issue shares the issue's checkout, the pod's own disk it sits on, the temporary directory every role's agent is told (`TMPDIR=/legion/scratch/tmp`, one directory of the issue's scratch, below) and the pod's network, and every one of their sessions is a row in the session database rather than a file any of them holds;
-each role keeps its own home, config home, `/tmp`, `/var/tmp`, `/run/lock` and `/dev/shm` mounts, state directory, agent-secrets key, GitHub App credential and launch credentials.
+Every role of the issue shares the issue's checkout, the pod's own disk it sits on, the temporary directory every role's agent is told (`TMPDIR=/legion/scratch/tmp`, one directory of the issue's scratch, below) and the pod's network.
+Every Oh My Pi session is a row in the session database, while a Claude Code role's transcript and phase record are files on the disk that its launcher also keeps as rows.
+Each role keeps its own home, config home, `/tmp`, `/var/tmp`, `/run/lock` and `/dev/shm` mounts, state directory, agent-secrets key, GitHub App credential and launch credentials.
 A role's Secret holds its launcher token, projected under that role's own directory of the container and bound to the pod's uid, which no role's process sees, and the two gh files its `gh` and `git` read the role's App token from ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod));
 the daemon accepts a launcher connection only for that role, that pod and that token.
 Each generation's boot token and launch credentials (the Envoy and Dispatch bearers, a spec's secrets) travel in the authenticated start command, and the launcher writes them owner-only and exclusively into a fresh `g<generation>` directory of its role's memory-backed private directory, removing anything already there without following it, and removes that directory when the generation ends:
@@ -2152,8 +2171,14 @@ the operator's claims and pod carry the root's tokens and names, so the workflow
 `todo` with the label queues it again.
 
 A workflow close or withdrawal queues a separate `issue_suspend` effect for each affected issue after its per-role stops, unless the close spares a claim: the checking role of a merged child whose close opens a production check or records a wait for one, or the agent of a retro after the close (`leave`, `beginLinger`, `internal/workflow/linger.go`).
-A spared claim holds the pod, so the effect is queued later: each look of the check that ends pending queues it, the check's close queues it again (`endLookPending`, `closeCheck`, `internal/workflow/check.go`), and the end of the retro queues it (`finishRetroAfterClose`, `internal/workflow/retro.go`); while the check waits for a base merge no look runs, and the idle release takes the pod once it is idle and holds no unpushed work (`LeftPodClose`, `internal/workflow/idle.go`).
-The next look's wake makes the Sandbox again, and where the check's role is also the agent of the issue's open retro after the close, the effect waits while the retro's claim holds the pod.
+A checker waiting between looks stays live and messageable.
+Ordinary idle release checks its workspace, stops its processes and frees its pod after the configured idle period, including for a done issue or a lingering tree.
+Role-topic publishes, direct Envoy messages and human comments or answers routed by Dispatch reach the live session or resume its saved session after release.
+They open no look and change no schedule or verdict.
+Another active role and unpushed workspace work keep the pod.
+An active look and a project pause keep their existing fences.
+Where only the open check keeps a done issue's or a lingering tree's pod eligible, a suspension that the operator or the controller holds over any claim of the pod keeps the pod (`unowned_operator_suspended`), as the close of a left pod keeps it.
+The check's close queues `issue_suspend` once no open check remains (`checkClosed`, `internal/workflow/check.go`), and a retro's end queues it (`finishRetroAfterClose`, `internal/workflow/retro.go`).
 The effect checks both workflow generations, later starts, unfinished stop effects and every stored role, including a launch not yet present in the runtime's watch.
 A held turn, unfinished or uncertain launch, or Kubernetes error keeps the effect pending; a superseded close finishes without acting.
 Once the roles have stopped, the daemon sets that issue's Sandbox to `Suspended` and waits for its pod to disappear, which takes the disk that pod owns.
@@ -2498,7 +2523,7 @@ What the take on the new session finds decides the rest:
 
 - A session the daemon dialled before, one whose server pid and `backend_start` it recorded, holds the key, since the server has not ended that session yet: it is the daemon's own earlier session, and the daemon logs `legion daemon's project hold is still held by its own earlier session, which the server has yet to end; the next check takes it again` at warn, and the next check tries again.
   The server ends that session at its idle bound at the latest, where it has one.
-  A pid alone does not tell that session from another daemon's: the server gives a pid again to a later session, and a take whose answer is lost leaves a session that holds the key and whose pid the daemon never read.
+  A pid alone does not tell that session from another daemon's, since the server gives a pid again to a later session, so the daemon matches the pid and `backend_start` it recorded at the dial, even where the answer to its take was lost.
 
 - The dial or the take fails, or the store does not answer within the bound: the daemon logs `legion daemon could not take its project's hold again; the next check tries again` at warn, and the next check tries again.
 
@@ -2591,7 +2616,7 @@ Issue pods (LEGION-462, sjawhar/legion#1752) and per-issue volumes (LEGION-632) 
 a deployment that ran an issue-pod build on one tree volume (a build of #1752's branch before this release) drains the same way, and its Sandboxes are refused the same way.
 A daemon at this release refuses to boot while either layout's work is still in place:
 
-- **A per-claim Sandbox** in its namespace, running or suspended, is refused by the census before the store opens (`rejectLegacyIssueSandboxes` in `internal/runtime/sandbox/sandbox.go`, run by `run` in `internal/daemon/daemon.go` before `store.Open`).
+- **A per-claim Sandbox** in its namespace, running or suspended, is refused by the census before the store opens (`rejectLegacyIssueSandboxes` in `internal/runtime/sandbox/install.go`, run by `run` in `internal/daemon/daemon.go` before `store.Open`).
 
 - **A Sandbox of the tree-volume layout that owns a volume**
   — one whose claim template is named `tree`, not `issue` (the tree root's own Sandbox, or that layout's controller Sandbox), or a controller Sandbox of that layout owning no template at all
@@ -2611,11 +2636,9 @@ In the cluster a refused boot is a crash-looping Deployment: the earlier release
 
 **Every rollout of this release turns on a store that keeps sessions in a database**, since the loader accepts no other ([Selecting the store](#selecting-the-store)), so the copy is part of this upgrade rather than an option beside it:
 steps 1 to 3 below are replaced by steps 1 to 5 of [Copying file sessions before turning it on](#copying-file-sessions-before-turning-it-on), which keep every tree's volume until its sessions are in the table.
-When `controller: daemon` ran, step 3 below runs before copy step 1:
-the earlier release resumes a suspended controller within a minute, so it cannot be held still for the copy, and copy step 5 accounts for its claim.
-Copy step 6 deletes the per-claim Sandboxes and hands back to steps 4, 5 and 6 below:
-the two checks, the dump, and the rollout, whose `legion.yaml` names the store and that store's own key:
-`session_dsn_secret` under `postgres`, and `session_database` under `cloudsql-iam`.
+When `controller: daemon` ran, step 3 below runs before copy step 1: the earlier release resumes a suspended controller within a minute, so it cannot be held still for the copy, and copy step 6 accounts for its claim.
+Copy step 5 deletes the per-claim Sandboxes and their volumes and hands back to steps 4, 5 and 6 below: the two checks, the dump, and the rollout, whose `legion.yaml` names the store and that store's own key: `session_dsn_secret` under `postgres`, and `session_database` under `cloudsql-iam`.
+Once that rollout's daemon runs, copy step 6 clears the missing sessions and retries the failed architects.
 The copy itself runs the same way under either, since `legion sessions import` takes the database as a `--dsn-file` URL the machine running it can reach, which under `cloudsql-iam` is the operator's to supply: no pod holds one.
 
 No migration turns a per-claim Sandbox or locator into an issue pod's, and nothing on a tree volume of either earlier layout carries over (below), so the upgrade drains the deployment while it still runs the earlier release:
@@ -2789,8 +2812,10 @@ The cutover, in this order:
    Step 6's list names them.
 
 9. **Audit the namespace.**
-   The cutover is done when every claim in the namespace is a pod's own or one of the three exceptions.
-   No label selector can answer that: an issue's disk carries no label at all, and the only claims Legion labels are exceptions, so read every claim and judge it by its owner:
+   The cutover is done when every claim in the namespace is a pod's own or one of four exceptions.
+   Legion sets no label on a generic ephemeral issue disk's claim.
+   Legion's labelled claims are exceptions, including kept volumes.
+   So no label selector answers the audit: read every claim and judge it by its owner.
 
    ```sh
    kubectl -n legion get pvc -o json | jq -r --arg controller 'issue-legion-<project>-controller' --arg state '<the daemon state claim>' '
@@ -2803,15 +2828,20 @@ The cutover, in this order:
      awk -F'\t' '$2 !~ /^Pod\// { print }'
    ```
 
-   It prints nothing when the cutover is complete.
-   Every line it does print is a claim no pod owns, which on this release is either an issue's volume of the previous shape (step 8) or something that is not Legion's at all.
-   The three names it passes over are the exceptions, each owned by a Sandbox or by nothing and each right as it is:
+   The script prints nothing when the cutover is complete and no issue keeps its volume under `keep_volume`.
+   With `keep_volume`, it also prints each kept-volume claim, which is right as it is.
+   Every printed line names a claim no pod owns.
+   It is an old-shape issue volume (step 8), a valid kept-volume claim, or something that is not Legion's.
+   The three names it passes over are exceptions, each owned by a Sandbox or by nothing and each right as it is:
    every repository cache's claim, `cache-legion-<project>-cache-<owner>-<repo>-<hash>` ([The repository cache](#the-repository-cache));
    the project controller's, `issue-legion-<project>-controller` ([Daemon-launched controller](#daemon-launched-controller)), which is there only under `controller: daemon`;
    and the claim the daemon's own Deployment mounts for its `state_dir`, whose name is the deployment's own.
-   Under `keep_volume`, the script also prints each kept volume's claim, `issue-legion-<project>-<issue>`, which its issue's Sandbox owns and which carries the label `legion.dev/volume=kept` ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)), and that claim is right as it is too.
-   The label tells it from an issue's volume of the previous shape, which has the same name and the same owner.
-   Name no other exception: a claim that answers to none of them and has no pod for an owner is the finding this audit exists for.
+   Under `keep_volume`, `issue-legion-<project>-<issue>` is the fourth valid exception.
+   The script prints it because its issue's Sandbox owns it, not a Pod.
+   It carries `legion.dev/volume=kept` ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
+   That label distinguishes a valid kept-volume claim from an old-shape issue volume with the same name and owner.
+   Name no other exception.
+   A claim outside these four kinds that has no Pod owner is the finding this audit exists for.
 
 #### Rolling back this release
 
@@ -3047,9 +3077,10 @@ So a release that raises the floor reaches every running issue pod below it by i
 A turn that still runs at the bound ends with the pod.
 A role's own push is what keeps its work, and work a role did not push before the pod goes is lost with the disk, a failed claim's and a passed-over claim's included, unless the disk is a kept volume ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)); an operator who wants such work kept runs [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod) before the roll.
 Before every replacement the daemon reads the issue's workspace, through a role whose process runs in the pod, or through the pod's launcher where none does, as where the pod is replaced through a role whose relaunch waits on it.
-Where the read finds work that no branch or tag on origin holds, or fails, a round that does not break the pod keeps it and ends with no replacement; since the sweep opens a round only over a drift that breaks the pod, that is the round the project's controller asks for (below).
+Where the read finds work that no branch or tag on origin holds, or fails, a round that does not break the pod keeps it and ends with no replacement: the round the project's controller asks for (below), or one the sweep opens for a start or claim that waits on the pod or a slot the issue's plan names that the pod lacks (the `roles` kind).
 A kept volume that the issue's next pod mounts is no exception: the round keeps such a pod as it keeps any other.
-Over a drift that breaks the pod, the daemon replaces the pod whatever the read finds, and tells the issue's architect what the read found and whether the work is on a kept volume; the read pushes and saves nothing ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
+Over a drift that breaks the pod, the daemon replaces the pod whatever the ordinary read finds, and tells the issue's architect what the read found and whether the work is on a kept volume; the read pushes and saves nothing ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
+The exception is an unused disk that a project's pause holds: the round reads every head of it, and keeps the pod where that read finds work that origin lacks, or cannot be made ([Pausing a project](#pausing-a-project)).
 The project's controller opens the same round over one issue's pod with its `legion` tool's `replace_pod` (`POST /legion/v1/issues/pod-update`), under the same limits (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`), and the round runs as a drift round does, except that it does not break the pod: it replaces the pod only over a clean read of its workspace, and keeps it where the read finds work that origin does not hold, or fails.
 The request opens its round over a pod an earlier round kept as well, and that round's own read keeps the pod again where it still finds work that origin does not hold, or fails.
 That is the one way the controller removes an issue pod whose workspace may hold work: it has no exec, attach or port-forward into a pod, and it deletes no issue pod itself.
@@ -3077,7 +3108,7 @@ A pod running as a ServiceAccount other than the configured one is replaced by a
 Everything else a running pod cannot be changed to carry
 — its image, its pod kind's reservation, the roles it was built with, the operator's volumes and mounts, the disk size, its sandbox, a role's overlays, the leak check digest it records, a GitHub owner it lacks, the secrets broker's enrollment, the exchange identity, the session store, a daemon contract below the floor, the repository it was built from once the issue's record names another, and the ServiceAccount it runs as wherever a round covers the pod
 — is drift, which no launch replaces the pod for:
-drift of a kind that breaks opens an update round, which replaces the pod whatever the read of the issue's workspace finds (`roundKeeps`), and drift of a kind that drains opens none, so the pod keeps working until its idle release ([The disk dies with its pod](#the-disk-dies-with-its-pod)), unless a start waits on it (below).
+drift of a kind that breaks opens an update round, which replaces the pod whatever the ordinary read of the issue's workspace finds, but for an unused disk that a project's pause holds, which the round keeps where its read of every head finds work or cannot be made (`roundKeeps`), and drift of a kind that drains opens none, so the pod keeps working until its idle release ([The disk dies with its pod](#the-disk-dies-with-its-pod)), unless a start or claim waits on it or the issue's plan names a slot it lacks (below).
 The roles a pod was built with are drift that drains (`runtime.DriftRoles`):
 every role the pod was built with keeps working in it, so a role the deployment defines later is no drift of a pod whose issue runs no start or claim of that role, and the pod keeps working until its release.
 The drift breaks nothing, but a start waits on it:
@@ -3355,8 +3386,8 @@ The daemon wakes the project's controller with `architect-stalled on <KEY>`, onc
 
 - the architect took nothing: the task of the entry its `phases` row names stands queued to its claim with no turn confirming it, more than ten minutes after the later of its first queueing and the moment the claim's agent last said it was ready (`claims.last_ready`).
   The claim keeps one such moment, for the entry it was last queued a task of: when that entry's task was first queued (`claims.handshake_queued_at`), so a task the daemon sends again for that entry is counted from that first queueing and not from the send.
-  The task counts only while the claim is ready, working or idle, which is when its agent can take a task.
-  While the claim is queued, launching or registered, the task counts nothing: a launch that the wake pacing holds back stands `launching`, so an architect far back in a long wave of launches, such as the one a resume lets out, raises no wake for the time its launch waits.
+  While the claim is ready, working or idle, which is when its agent can take a task, the task counts from the later of its entry's first queueing and the agent's last ready; the states below count it otherwise.
+  While the claim is queued, launching, `launch_uncertain`, registered or `shim_connected`, the task counts nothing: a launch that the wake pacing holds back stands `launching`, so an architect far back in a long wave of launches, such as the one a resume lets out, raises no wake for the time its launch waits.
   A process of the claim that dies or that the daemon replaces in the middle of a turn of that task — a crash, an out-of-memory kill, a relaunch onto the current plugin, a stalled turn the daemon ends — leaves the task to be sent again to the relaunched agent, whose ready counts it again, so the relaunch of an architect that was working its task raises no wake.
   While the claim is suspended, failed or retired, a task that such a death or replacement took back from its turn counts nothing, and any other task counts from its first queueing.
   A task the root's own record has superseded — one that carries an entry, of a run before its generation or of an entry its `phases` row has moved past — raises this arm not at all: the daemon writes the start of the entry the row names instead, and that start's task takes the held task's place.
@@ -3822,6 +3853,7 @@ Where the floor rises above the contract its pod was made under first, the updat
 A plugin-contract change for a Claude Code role in a pod is answered by a new image, never by an install, and `legion config check`, which prints the line under `runtime: kubernetes` alone, says so after its plugin line, naming each role this deployment runs on Claude Code:
 `Claude Code runs <roles>, whose plugin is the worker image's: a plugin-contract
 change for such a role is answered by a new image, not by an install.`
+A role the plan in force of an issue defines runs on Oh My Pi on that issue whatever `worker_backends` names for a role of the deployment of its name: it loads both plugins, and a stale-plugin relaunch of its claim installs both, as for any other Oh My Pi role.
 
 The pair the install uses is `runtime.kubernetes.plugins: { pi_legion: <exact version | absolute
 tarball path | http(s) URL>, pi_envoy: <same> }` (both keys together;
@@ -4060,6 +4092,7 @@ It compares that fraction unrounded, and `df` rounds its percentage up, so `df -
 At or above `high_percent`, 85 by default, it sweeps, unless the sweep before it freed under one point of the volume and was not stopped by the settings, which holds sweeping off for the next ten intervals: it lists every eligible entry of the four roots with its time and deletes them oldest first, and it stops at the first fresh reading at or below `low_percent`, 70 by default, when three readings in a row show no decrease, when no entry is left eligible, when its own five-minute budget runs out, which it asks between entries and between the batches of an entry's directories but not inside a root's or a Go cache shard's own listing, read whole first, on a `/proc` read the kernel refused, when the volume cannot be read or the child it deletes through ends, or on a stop from the daemon or the container.
 Once it has begun deleting, it takes the end of its budget and a stop from the daemon or the container between entries, or while it reads an entry's tree again just before removing it, and never once that removal has begun: a removal already under way runs to its end, so the removal of one large entry can run past the container's stop, and the container's kill at the end of its grace can come while it runs, which leaves that entry part-removed on the volume, an ordinary entry to the next sweep (`sweep`, `packages/daemon/internal/launcher/volumetrim.go`).
 It deletes no entry a process of the pod held — open, mapped, or as its working or root directory — at its latest read of `/proc`, which it takes at the sweep's start and again before an entry and again just before its removal, each time the last read is a second old, the launcher and the child it deletes through aside; none whose newest modification time is inside `min_age_minutes`, 15 by default — an hour more than that for an entry of the Go build cache, below — none holding a directory more than 64 levels below it, which its walk of the entry's tree does not open, so the entry's newest time is never read and the entry is passed over (`walkEntries`, `packages/daemon/internal/launcher/volumeguard.go`); none whose kind is not the kind its row names below, and it never unlinks a root itself.
+A `/proc` read the kernel refuses is no refusal of the sweep when the process exited under the read: the kernel answers ENOENT or ESRCH, or `/proc/<pid>/stat` shows the process dead (state Z or X with one thread), which is how gVisor's EACCES on a dead process's files reads; a process whose `stat` shows it exiting (the PF_EXITING flag) is read again for up to 100 ms, and every other refused read stops the sweep, its line naming the process's name, its state and its thread count (`fault.ProcReadError`, `packages/daemon/internal/fault/proc.go`).
 Every directory of the volume it reads is opened one element at a time, each open naming a single name in a directory it already holds and refusing a symbolic link at that name, so the kernel resolves no path of the volume to open one; the open blocks on nothing, so a named pipe where a cache root belongs is skipped rather than waited on.
 The deletions themselves are made by a child of the launcher, and it removes an entry bottom up through descriptors, as Rust's `std::fs::remove_dir_all` does since CVE-2022-21658: each directory is opened as one name in the directory it is in and refused if that name is a symbolic link, each name is unlinked from its parent's descriptor, and a name that is a link is unlinked as a link and never opened, so the removal follows no link a role leaves in an entry, nor one a role swaps in for a subdirectory while the removal is inside it (`removeEntryAt`, `packages/daemon/internal/launcher/volumedir_linux.go`).
 That child runs in a mount namespace of its own, built from the one list a role's own namespace is built from: every directory a role is given something of its own at is an empty filesystem of that child's instead — the roles directory `/var/run/legion/roles`, the home mounts directory `/var/run/legion/home` where the pod's shared configuration home is mounted, the image home `/home/legion` that every role's own home is built over, the fixed root's own mount points, and the container's `/tmp`, `/var/tmp`, lock directories, shared memory, pseudo-terminals and message queues — with, at `/proc`, a procfs of the child's own PID namespace in a gVisor pod, where a role is given one, and an empty filesystem in a microVM pod, its working directory at the root of its namespace, and `/legion`, which is what it deletes in, as the container mounted it.
@@ -4330,7 +4363,13 @@ runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<s
 ```
 
 A name no agent can take collides with no slot and gets no warning: `gh-cache` where no role is `cache`, or `state-implementer-1`, since an agent's number starts at 2.
+`register_plan` refuses, with `409 PLAN_REFUSED`, each plan that defines a role whose agent, named for the role, would hold a volume of such a name in its slot, such as a role `cache` beside a volume `gh-cache` (`the role <role> has the agent <agent>, whose slot would hold the volume <volume>, the name of a volume of the operator's pods (runtime.kubernetes.pod.volumes); Kubernetes refuses a pod with two volumes of one name.`).
 Rename each volume that the warning names: give it a name of another form in `volumes`, and in each `volume_mounts` entry whose `volume` names it.
+
+A slot's name must also end in a letter or a digit, since it ends the slot's volume names and annotation keys, and Kubernetes refuses a volume name or an annotation key that ends in a hyphen.
+The role grammar takes such a name, so the daemon refuses at boot, and `legion config check` refuses too, a role of `roles` whose name ends in a hyphen: `runtime.kubernetes role <role> cannot name a physical slot: its volume names and annotation keys must end in a letter or digit` (`CheckPod`).
+`register_plan` refuses, with `409 PLAN_REFUSED`, each plan that gives a role an agent of such a name (`the role <role> has the agent <agent>, whose name Kubernetes cannot use for a physical slot: its volume names and annotation keys must end in a letter or digit.`).
+The tmux runtime takes both names.
 
 A `secret` or `config_map` volume may set `default_mode`, the mode of every file it projects, in octal digits after a leading `0` or `0o`, from 0 to 0777:
 `secret: {name: <Secret>, items: [{key: <key>, path: key}], default_mode: 0440}`.
@@ -4353,7 +4392,7 @@ the Hawk model gateway, keyed by a projected ServiceAccount token, with a `model
 the operator keeps their own copies of the two files in a directory of their own ([Operator configuration](#operator-configuration)), and the Stage 4a proof runs on the example with its own copy of its ConfigMap.
 
 **A Claude Code role's model route is the operator's too.**
-A phase worker `worker_backends` puts on `claude` runs Claude Code in its pod, and Claude Code reads its route from its own environment:
+A phase worker `worker_backends` puts on `claude` runs Claude Code in its pod (a role the plan in force of an issue defines runs on Oh My Pi on that issue, whatever `worker_backends` names for its name), and Claude Code reads its route from its own environment:
 `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` for a gateway.
 Legion adds no key and no settings file for it.
 The credential goes in `provider_keys` (`ANTHROPIC_API_KEY: <the providers Secret's key>`), which the shim exports into the agent's environment and nowhere else;
@@ -4411,7 +4450,7 @@ runtime:
 ```
 
 - It skips the daemon-launched controller (`LEGION_CONTROLLER` is set in the controller's agent and nowhere else).
-  The controller's shim runs in its container's own namespaces, with no role home overlay (`command`, `packages/daemon/internal/launcher/launcher.go`), and no measurement covers a clone there.
+  The controller's shim runs in its container's own namespaces with no role home overlay in the launcher's single-role form, and under role-init with a home overlay on the role homes volume where `session_database.writer_audience` is set (`command`, `packages/daemon/internal/launcher/launcher.go`), and no measurement covers a clone in the single-role form.
 
 - It runs from `$HOME`.
   A role's `setup` runs in the issue's workspace, and from `$HOME` a project-scope plugin registry of the issue's repository (`omp plugin --scope project`) takes no part.
@@ -4430,7 +4469,7 @@ runtime:
 - A failed step prints one line that names it, and the command exits 0 in every case.
   So the role starts with the plugins its home already has, and its next start tries again.
 
-Under `runtime: kubernetes` it also requires `daemon_url`, `envoy_url`, `nats_urls`, `envoy_token_file` (unless `runtime.kubernetes.agent_secrets.exchange_audience` is set: [The daemon's own Envoy credential](#the-daemons-own-envoy-credential-no-envoy_token_file)), `operator_token_file`, `dispatch_url`, `github_apps` and `projects`.
+Under `runtime: kubernetes` it also requires `daemon_url`, `envoy_url`, `nats_urls`, `envoy_token_file` (unless `runtime.kubernetes.agent_secrets.exchange_audience` is set and its identity is not controller-only: [The daemon's own Envoy credential](#the-daemons-own-envoy-credential-no-envoy_token_file)), `operator_token_file`, `dispatch_url`, `github_apps` and `projects`.
 It refuses `omp_invocation` and `omp_launch_prefix`: every pod runs the worker image's Oh My Pi.
 A `worker_backends` entry that puts a phase worker on `claude` is accepted here as it is under tmux:
 the worker image carries the claude-envoy plugin and Claude Code's pin, and such a role's pod installs the pinned Claude Code at launch, verifies it, and runs `legion claude-bridge -- <that
@@ -4549,10 +4588,10 @@ Keep it out of the providers Secret, which every pod mounts:
 in-cluster, put it in a Secret of its own, mounted into the daemon's pod alone with `defaultMode: 0440` (0400 with no `fsGroup` for a daemon running as root, as above;
 on a host, a 0600 file the daemon's uid owns), and name that file in `nats_daemon_nkey_seed_file`.
 No launch carries it, and a tmux pane's environment drops its variables with every other credential-shaped name.
-That keeps the seed out of what the daemon hands a pane, not out of a pane's reach:
-on the tmux runtime every pane runs as the daemon's own uid, so a pane process can read the daemon's seed file, or `/proc/<daemon pid>/environ` when the raw `NATS_DAEMON_NKEY_SEED` is used.
-The daemon/pane split limits what a leaked pane seed can do, not what a pane process can do;
-the process boundary holds only when the daemon runs apart from its agents, as a user or in a pod of its own (the Kubernetes runtime).
+That keeps the seed out of what the daemon hands a pane, and whether it is out of a pane's reach depends on who the panes run as:
+on the tmux runtime a pane runs as the daemon's own uid unless `runtime.tmux.pane_user` names a user of the panes' own, and a pane that runs as the daemon's uid can read the daemon's seed file, or `/proc/<daemon pid>/environ` when the raw `NATS_DAEMON_NKEY_SEED` is used.
+The daemon/pane split limits what a leaked pane seed can do, not what such a pane process can do;
+the process boundary holds when the daemon runs apart from its agents: in a pod of its own (the Kubernetes runtime), or under a pane user, whose boot refuses to start while that user can read the daemon's seed file, its database password file, its operator token or its `/proc/<pid>/environ` (`docs/deployment.md`, "Running panes as their own user").
 Every command the daemon itself starts (git and jj in a managed repository's checkout, `mise where`, a key command) runs without `NATS_NKEY_SEED` and `NATS_DAEMON_NKEY_SEED`, so a seed passed by value never reaches a repository's tooling;
 still, prefer the file forms (`nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, or the `_FILE` variables), since a value stays in the daemon's own process environment.
 At boot the daemon logs, once, `legion daemon connects to NATS` with `user=U…` (the public key, never the seed), `paneUser=true|false`, and `seed=daemon|pane|none`.
@@ -4575,7 +4614,7 @@ transiently; waiting to run it again` with its `probe` (naming which:
 `connect Envoy NATS`, `list Dispatch issues for admission`, or `catch up the roots that run or wait on a person`), `attempt`, `retryIn` and `detail`.
 The catch-up probe also waits and runs again when its attempt reaches its own one-hour bound while the daemon runs, resuming after the roots it finished.
 A stop ends it; a TLS refusal joined with that bound refuses the boot.
-A TLS alert from NATS or Dispatch, such as a server that demands a client certificate or speaks no TLS version the daemon does, is an answer and not an outage, so it refuses the boot at once (`tlsalert.In`, `packages/daemon/internal/tlsalert`).
+A TLS alert from NATS or Dispatch, such as a server that demands a client certificate or speaks no TLS version the daemon does, is an answer and not an outage, so it refuses the boot at once (`tlsalert.In` in `packages/envoy/tlsalert`).
 So does a certificate the daemon cannot verify, from NATS or Dispatch; a NATS URL whose port answers first with a line that is not INFO, such as an SSH server's; and an `https` Dispatch URL on a plain-HTTP port or on a port that answers in neither TLS nor HTTP (`dispatch.TransportRefusal`), at every boot probe of Dispatch, the catch-up of the roots that run or wait on a person included, which stops rather than skip the root.
 The two NATS refusals hold for one `nats_urls` entry: with several, nats.go answers with the last server's error, so a refusal from an earlier server followed by a refused dial on the last one reads as no servers available, and the boot waits (the LEGION-580 limit below).
 
@@ -4606,9 +4645,12 @@ At boot the daemon logs `legion daemon connects to NATS user=<account> paneUser=
 No launch carries the token or its variable, and a tmux pane's environment drops `NATS_DAEMON_SERVICE_TOKEN_FILE` with every other credential-shaped name.
 
 The store opens outside the 30-second budget the boot's first steps share, and the steps after the open get a budget of their own.
-A connection error the next attempt can clear is tried again (`store.OpenRetryable`): a refused connection, a reset, a connection closed before an answer, a timeout, a host name that does not resolve, and the SQLSTATE codes of class 08, 53300, 57P01, 57P02 and 57P03.
-The boot makes at most ten attempts of at most 10 s each, waiting 1 s doubling to 16 s between them, 3 min 15 s in all at worst (`storeOpenRetry`, `packages/daemon/internal/daemon/daemon.go`), and logs each wait as `boot probe failed transiently; waiting to run it again` with `probe` `Postgres store`, `attempt` (`<n>/10`), `retryIn` and `detail`.
-After the tenth attempt it exits naming the last error, with the host and never the password.
+A transient error under the PostgreSQL `fault.StoreOpen` policy is tried again: for example, a refused connection, a reset, a connection closed before an answer, a timeout, or a host name that does not resolve.
+The boot also retries when PostgreSQL returns a SQLSTATE code from class 08 or one of these codes: 53300, 57P01, 57P02 and 57P03.
+The boot makes at most ten attempts of at most 10 s each, waiting on `fault.Backoff` between attempts (1 s doubling to 64 s, 5 min 55 s in all at worst).
+It logs each wait as `boot probe failed transiently; waiting to run it again` with `probe` `Postgres store`, `attempt` (`<n>/10`), `retryIn` and `detail`.
+When it gives up, the refusal and log name the last error, its boundary, class and code.
+They name the host and never the password.
 Every other error refuses the boot at once, as before: a refused password (28P01), a connection `pg_hba.conf` does not admit (28000), a database that does not exist (3D000), a TLS failure, and a DSN the driver cannot parse.
 A stop during the attempts ends the boot at once.
 
@@ -4737,7 +4779,7 @@ The daemon's own branch create runs the rules boot compiled.
 Every launch carries the file's bytes as the launch secret `LEGION_PRIVATE_NAME_RULES` (`launchSecrets`, `packages/daemon/internal/daemon/launchsecrets.go`):
 each worker under either runtime, and the controller under `controller: daemon`.
 The runtime writes the secret to a file of the launch's own and points `LEGION_PRIVATE_NAME_RULES_FILE` at that file:
-`/var/run/legion/private/g<generation>/LEGION_PRIVATE_NAME_RULES` in a pod ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), and a 0600 file under `<state_dir>/secrets` in a tmux pane.
+`/var/run/legion/private/g<generation>/LEGION_PRIVATE_NAME_RULES` in a pod ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), and a 0600 file under `<state_dir>/secrets` in a tmux pane, 0640 and the pane user's group where `runtime.tmux.pane_user` names one.
 A role keeps the copy its launch was handed.
 So a changed file reaches a role only after the daemon restarts and that role launches again.
 `runtime.tmux.pane_env` may not set `LEGION_PRIVATE_NAME_RULES_FILE`.
@@ -5249,9 +5291,9 @@ With the block the daemon adds two things to each microVM pod, an issue pod or t
 - a projected ServiceAccount token volume, `workload-identity-token`, for the audience `workload_pool`, with `expirationSeconds: 3600` and mode 0440, mounted read-only in a directory where the token is the file `token`.
   An issue pod mounts it at `/var/run/legion/roles/workload-identity` (`WorkloadIdentityDir`, `names.go`).
   That directory is under `/var/run/legion/roles`, which every role's namespace covers, so no role's process reads the token.
-  The controller's pod mounts it at `/var/run/legion/workload-identity` (`ControllerWorkloadIdentityDir`, `names.go`), and its launcher reads the token at `/var/run/legion/workload-identity/token`.
-  That pod has no role namespaces, so the controller's agent can read the token too.
-  That gives the agent no identity it lacks: the endpoint its launcher serves hands it access tokens of the same Workload Identity principal, the pool's own (below).
+  In the controller's single-role form the pod mounts it at `/var/run/legion/workload-identity` (`ControllerWorkloadIdentityDir`, `names.go`), its launcher reads the token at `/var/run/legion/workload-identity/token`, and the controller's agent can read the token too.
+  Where `session_database.writer_audience` is set, the launcher runs the roles-dir form and the pod mounts it at `/var/run/legion/roles/workload-identity`, where no role's namespace shows it.
+  In the single-role form that gives the agent no identity it lacks: the endpoint its launcher serves hands it access tokens of the same Workload Identity principal, the pool's own (below).
   The kubelet writes a fresh token before the old one expires, and the launcher reads the file again at each exchange.
 
 - the launcher flags `--metadata-workload-pool <workload_pool> --metadata-identity-provider <identity_provider>`, beside `--microvm`.
@@ -5366,11 +5408,11 @@ The launcher knows that its pod runs in a microVM from its own `--microvm` flag,
 the guest watch runs whatever that block says, `enabled: false` included, and a microVM pod's launcher applies no `memoryGuard` settings from any answer.
 
 **In the controller's pod.**
-Where `type` is `microvm`, the controller's launcher runs the guest watch by the rules of this section over the controller pod's classifier (`controllerClassifier`, "What it spares, and what it may end" in [The memory guard in the controller's pod](#the-memory-guard-in-the-controllers-pod)).
-The processes that classifier protects are the ones that section's guard spares, and the session processes it marks are the shim and each of the shim's own children, never an orphan the shim adopted.
-Every process of the container is the controller's, so each process the watch names is reported to the controller, and its `ended` line names `role=controller`.
-That pod has no `role-init`: once the shim has exited, the launcher, PID 1, drains the exited generation itself, sending SIGTERM over the container's processes, waiting up to its stop grace for them to go, and sending SIGKILL to each one left (`cleanExitedGeneration`, `packages/daemon/internal/launcher/process.go`).
-That drain's SIGKILL takes the place of `role-init`'s in "The kills" and "What the sign does not show" below, so the watch's `SessionDrain` there is the stop grace and a second more, where an issue pod's is 3 s (`controllerSessionDrain`, `packages/daemon/internal/launcher/memoryguard.go`).
+Where `type` is `microvm`, the controller's launcher runs the guest watch by the rules of this section over the controller pod's classifier: `controllerClassifier` in the single-role form, or `podClassifier` in the roles-dir form where `session_database.writer_audience` is set ("What it spares, and what it may end" in [The memory guard in the controller's pod](#the-memory-guard-in-the-controllers-pod)).
+In the single-role form, the processes that classifier protects are the ones that section's guard spares, and the session processes it marks are the shim and each of the shim's own children, never an orphan the shim adopted.
+In that form every process of the container is the controller's, so each process the watch names is reported to the controller, and its `ended` line names `role=controller`.
+In the single-role form that pod has no `role-init`: once the shim has exited, the launcher, PID 1, drains the exited generation itself, sending SIGTERM over the container's processes, waiting up to its stop grace for them to go, and sending SIGKILL to each one left (`cleanExitedGeneration`, `packages/daemon/internal/launcher/process.go`).
+That drain's SIGKILL takes the place of `role-init`'s in "The kills" and "What the sign does not show" below, so the single-role watch's `SessionDrain` there is the stop grace and a second more (`controllerSessionDrain`, `packages/daemon/internal/launcher/memoryguard.go`); where `writer_audience` is set the roles-dir form uses role-init's drain, 3 s (`guestSessionDrain`), as an issue pod does.
 The watch's lines are in the `controller` container's log, with no role prefix, and the daemon tells the controller of each kill as "Whom it tells" in [The memory guard in the controller's pod](#the-memory-guard-in-the-controllers-pod) says.
 
 **The score.**
@@ -5414,7 +5456,7 @@ Else it takes the default's request, which equals the default's limit ([Configur
 Keep each request equal to its limit where issue pods run in microVMs, so that the score protects Oh My Pi.
 The controller's pod is `Guaranteed` by the same rule over `runtime.kubernetes.resources.controller`, so keep those requests equal to their limits where the controller runs in a microVM.
 
-The watch can only raise a score.
+The watch never sets a score below the starting score: it raises an unprotected process of a role to 1000 and sets a protected process that reads above the starting score back to it.
 The `roles` container drops every capability, and without `CAP_SYS_RESOURCE` no process can set a score below a process's starting value, so no agent can be set below the starting score.
 An agent set lower would also shield its commands, since a process starts at its parent's score, except a tool process Oh My Pi raises as it starts (above).
 A process can raise the score of another process of the same user with no capability, and it can set a raised process back to the starting score with none either.
@@ -5785,7 +5827,7 @@ a decision on a satisfied row is moot and the row reads present), and `open` oth
 A name that is not one of the five is refused at load naming them; a blank reason too.
 
 A live row is measured by each claimed session while it runs.
-The Legion extension measures the six inside Oh My Pi (`packages/pi-legion/src/capability-report.ts`) on the 5 s interval that session already runs, under the rule in `packages/pi-legion/src/capability-schedule.ts`: at a tick at which it is idle and no measurement of its own is running, first at the sixth tick for the architect and one tick later for each following role of `LEGION_ROLES` (the merger's is the eleventh, 55 s), and at the twelfth (60 s) for a role of the deployment, which is outside `LEGION_ROLES`, so the six roles of `LEGION_ROLES` in one pod start their attempts on different ticks and the roles of the deployment in it share their first tick;
+The Legion extension measures the six inside Oh My Pi (`packages/pi-legion/src/capability-report.ts`) on a 5 s interval of its own, beside the session's activity interval (`CAPABILITY_TICK_MS`), under the rule in `packages/pi-legion/src/capability-schedule.ts`: at a tick at which it is idle and no measurement of its own is running, first at the sixth tick for the architect and one tick later for each following role of `LEGION_ROLES` (the merger's is the eleventh, 55 s), and at the twelfth (60 s) for a role of the deployment, which is outside `LEGION_ROLES`, so the six roles of `LEGION_ROLES` in one pod start their attempts on different ticks and the roles of the deployment in it share their first tick;
 each role counts those ticks from its own interval, which starts at its own boot, and a role busy at its due tick measures at its first idle tick instead, so the offset spreads the first attempts rather than keeping two roles' measurements from ever overlapping;
 it sends each report on a `claims/ready` of its own (`capabilities`:
 `measuredAt`, `elapsedMs` and `rows[{name, ok, detail}]`), each check within 8 s and the whole report within 10 s, the budgets unchanged.
@@ -6036,7 +6078,7 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
      Through a symlinked directory under `refs`, git's prune deletes each ref-like file it packed there, outside the clone; through a symlinked `packed-refs`, git writes the new file where the link points; with a `commondir`, git reads and prunes the refs of the directory it names; and with the reftable store, git rewrites the tables under `reftable/`, which can be a link.
      It also does not start while `HEAD`, `config` or `objects/info/alternates` is there and is not a regular file: every git command opens `HEAD` and `alternates`, and the launcher must read `config` for the ref-storage rule, through an open that follows no link and cannot block, which refuses any line that names `refstorage` other than git's own `refstorage = files`.
      Nor does it start while `objects` or `objects/info` is a symlink or no directory, since the launcher reads `alternates` through them, one directory at a time with no link followed and no wait.
-     The launcher runs these refusals before the pack or its count of the loose refs reads anything under the git directory, so a symlinked `.git/refs` is refused before the count would read its target; the sweep's walk for stale locks, which runs earlier in each pass, follows no link.
+     The launcher runs these refusals before the pack or its count of the loose refs reads anything under the git directory, so a symlinked `.git/refs` is refused before the count would read its target; the sweep's walk for stale locks, which runs earlier in each pass, descends into no link it finds standing there, though a directory swapped for a link during the walk is followed (a known limit of the sweep).
      The pass writes its line, and the next pass reads the clone again.
      git's other waits, on a FIFO a role put where git opens a file (a loose object, a pack index, `shallow` under a later git), end at the pack's bound, and the launcher stops the pack as below: which files git opens depends on its release, so no list of refusals can end them.
 
@@ -6079,8 +6121,7 @@ The pod's disk is declared in the pod template itself, as a generic ephemeral vo
 `ReadWriteOnce`, of `runtime.kubernetes.issue_volume` (50Gi by default) and `storage_class`.
 Kubernetes creates its claim when the pod starts, names it `<pod>-issue` after the pod and the volume, makes the pod its owner, and deletes it when the pod goes;
 the claim carries no label, since the Sandbox CRD prunes whatever an ephemeral template's `metadata` sets, so an operator finds it by that name and owner and by no selector ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
-An issue's Sandbox owns no `volumeClaimTemplates` entry at all (`issuePod.disk`), and no role's session is on the disk:
-every session is a row in the session database ([Selecting the store](#selecting-the-store)), which is what a role carries from one pod of its issue to the next.
+An issue's Sandbox owns no `volumeClaimTemplates` entry at all (`issuePod.disk`), and no Oh My Pi role's session is on the disk: every Oh My Pi session is a row in the session database ([Selecting the store](#selecting-the-store)), which is what such a role carries from one pod of its issue to the next, while a Claude Code role's transcript and phase record are files on the disk that its launcher also keeps as rows.
 A microVM pod under `keep_volume` is the exception: its Sandbox owns the one `issue` claim template, and the pod mounts the claim `issue-<sandbox name>` that Agent Sandbox makes from it ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
 On such a volume a provision is not always the issue's first: `workspace-init` keeps the clone and the workspace that an earlier pod left, and removes the stale git locks and the `packed-refs.new` that a process killed in an earlier pod left there.
 `workspace-init` and the `roles` container mount the disk at `/legion`.
@@ -6093,9 +6134,10 @@ The bundle holds one directory per owner the role's App is installed on, one mor
 A directory is named for its owner's login, lowercased, and takes every login GitHub serves an account under: up to 39 letters, digits, hyphens and underscores, beginning with a letter or digit, so a managed user's login, which ends in `_<shortcode>` (`mona-cat_octo`), names one too.
 So the login of every owner a repository can be configured or recorded under is a directory's name, the issue's own owner among them.
 A login GitHub lists that is no such name is left out the same way: no lease is asked for it, it is said once on the daemon's stderr naming it, and only where it is the owner a controller's bundle is asked for does it fail the bundle instead.
-Every directory's token is the role's own App's.
-It is the implement App's for the implementer, the merger and each role of `roles` whose `github_app` is `implement`.
-It is the review App's for every other role, a role of `roles` with no `github_app` among them.
+Every directory's token is the role's own App's, the App it acts as on the issue.
+It is the implement App's for the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of the issue's plan of the type implementation.
+It is the review App's for every other role, `acceptance`, a role of `roles` with no `github_app` and each role of a plan of another type or of none among them.
+A plan cannot define a name the deployment already defines; where the deployment defines that name later, the issue keeps its plan's role, and that role's App, until a version of its plan changes it.
 Each one is the installation lease of the owner its directory is named for, minted at the role's own permissions — the implement App's write set, the review App's review set — cut to what that owner's installation is granted (below).
 No directory holds a reading lease of another owner, and each token reaches every repository its own installation holds.
 A role's Secret therefore holds tokens to push to, open a pull request in and review a pull request of every repository its App reaches on an owner whose directory the bundle holds, as far as that owner's installation grants: a token is read-only where it grants reads alone, and an owner the bundle leaves out is minted no new token, so any token it held expires within the hour.
@@ -6112,7 +6154,7 @@ the role's gh bundle, each directory's two keys as `<dir>/hosts.yml` and `<dir>/
 One disk `emptyDir`, `role-homes`, is at `/var/run/legion/roles/.homes`.
 A microVM issue pod whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata` also mounts the projected token volume `workload-identity-token`, read-only, at `/var/run/legion/roles/workload-identity`, where no role's namespace shows it ([The pod-local metadata endpoint](#the-pod-local-metadata-endpoint)).
 An issue pod whose `session_database` names a `writer_audience` also mounts the projected token volume `session-writer-token`, read-only, at `/var/run/legion/roles/session-writer`, where no role's namespace shows it ([What `cloudsql-iam` puts in a pod](#what-cloudsql-iam-puts-in-a-pod)).
-The pod's shared mounts appear once: the issue volume at `/legion`, the config home, the providers Secret's configured keys when there are any (with its `NATS_NKEY_SEED` key when the daemon has a NATS nkey seed), the broker's token when the pod enrolls, its exchange token at `/var/run/legion/agent-secrets-exchange` where `agent_secrets.exchange_audience` is set, and the operator's volumes and mounts.
+The pod's shared mounts appear once: the issue volume at `/legion`, the config home, the providers Secret's configured keys when there are any (with its `NATS_NKEY_SEED` key when the daemon has a NATS nkey seed), the broker's token when the pod enrolls, its exchange token at `/var/run/legion/agent-secrets-exchange` where `agent_secrets.exchange_audience` is set and its identity is not controller-only, and the operator's volumes and mounts.
 Every one of them that belongs at or under `/home/legion` (the config home at `.config`, an operator's mount there) is mounted under `/var/run/legion/home` at the same relative path instead, so `/home/legion` itself carries no mount in the `roles` container;
 each role's namespace binds it back at its own path, except the config home.
 That one is `workspace-init`'s, and no role sees or writes it:
@@ -6131,7 +6173,7 @@ The daemon keeps one record per project of what its mints found refused, and the
 A repository added under an owner the pod already projects is no drift either: the pod keeps running until something else replaces it.
 Until then it works that repository through that owner's directory, whose token reaches every repository that owner's installation holds, the new one included.
 Both role Apps are public GitHub Apps, so any GitHub account can install them, and a daemon that mints with its own App key counts every installation: it keeps no list of owners.
-An account that installs the implement App gets a directory with that App's write token in the Secret of every role that acts as that App (the implementer, the merger and each role of `roles` whose `github_app` is `implement`), from the next bundle the daemon builds, and an install of the review App gives every other role's Secret that App's token the same way and the controller's its read-only one.
+An account that installs the implement App gets a directory with that App's write token in the Secret of every role that acts as that App (the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of an issue's plan of the type implementation), from the next bundle the daemon builds, and an install of the review App gives every other role's Secret that App's token the same way and the controller's its read-only one.
 The account's name joins the owners that each later launch of that App's roles is told in its `Legion addressing` line.
 An issue pod keeps running without the account's directory once both role Apps are installed on the account, as said above, and until that pod ends, at its idle release for one, the new directory is in its roles' Secrets and in no pod.
 The controller's pod runs the review App alone and no round covers it: after the review App's install it is replaced at its next launch.
@@ -6248,8 +6290,9 @@ the `roles` container's own spec carries a single variable, `POD_UID` from the d
 So a `printenv` run by `kubectl exec` into the container finds none of them but `PATH`, which the worker image's own `ENV` sets (`packages/daemon/docker/worker.Dockerfile`) to the value the row below documents, so every process of the container carries it however it was started;
 one the role's own agent runs prints each of them the runtime sets, and exits 1 for the four it never sets and for `LEGION_PRIVATE_NAME_RULES_FILE` in a deployment that names no private-name rule file.
 They are an issue pod's role's; `<generation>` is the role's own generation counter, which differs between the roles of one pod and rises on each relaunch of that role in it, and every path under `/var/run/legion` is the role's own directory, bound there in its namespaces.
-`ENVOY_TOKEN_FILE` is stated where the daemon has an Envoy bearer, which configuration load requires of a `runtime: kubernetes` daemon unless `runtime.kubernetes.agent_secrets.exchange_audience` is set (`checkKubernetesKeys`, `packages/daemon/internal/config/kubernetes.go`; [The daemon's own Envoy credential](#the-daemons-own-envoy-credential-no-envoy_token_file)), and `DISPATCH_TOKEN_FILE` is stated because load refuses a daemon that sets no `dispatch_url` and a configured `dispatch_url` with no `dispatch_token_file` (`missingDispatchTokenFile`, `packages/daemon/internal/config/stage3.go`) unless `dispatch_token_broker` is true.
+`ENVOY_TOKEN_FILE` is stated where the daemon has an Envoy bearer, which configuration load requires of a `runtime: kubernetes` daemon unless `runtime.kubernetes.agent_secrets.exchange_audience` is set and its identity is not controller-only (`checkKubernetesKeys`, `packages/daemon/internal/config/kubernetes.go`; [The daemon's own Envoy credential](#the-daemons-own-envoy-credential-no-envoy_token_file)), and `DISPATCH_TOKEN_FILE` is stated because load refuses a daemon that sets no `dispatch_url` and a configured `dispatch_url` with no `dispatch_token_file` (`missingDispatchTokenFile`, `packages/daemon/internal/config/stage3.go`) unless `dispatch_token_broker` is true.
 Under that setting a role in a pod that carries the exchange identity is told `DISPATCH_TOKEN_BROKER=1` and no `DISPATCH_TOKEN_FILE` ([The daemon's own Dispatch credential](#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+Under [`controller_only_exchange`](#the-controllers-own-dispatch-credential-controller_only_exchange) without `dispatch_token_broker`, that is the daemon-launched controller alone.
 
 | variable | value | renderer |
 | :--- | :--- | :--- |
@@ -6282,6 +6325,7 @@ The daemon-launched controller takes the same path, because `prepare` adds that 
 So every role of every issue of the project, and that controller, present the same bytes.
 Under `dispatch_token_broker: true` this holds only for a launch into a live pod built before the setting, whose `DISPATCH_TOKEN_FILE` holds the shared token `dispatch_token_transition_file` names.
 Every other launch carries no Dispatch token, and its role trades its pod's exchange identity for a token of its own session ([The daemon's own Dispatch credential](#the-daemons-own-dispatch-credential-dispatch_token_broker)).
+Under [`controller_only_exchange`](#the-controllers-own-dispatch-credential-controller_only_exchange) without `dispatch_token_broker`, the controller's launch alone is such a launch.
 
 When `dispatch_token_file` holds one of the deployment's shared agent tokens (`DISPATCH_AGENT_TOKEN`), Dispatch matches the bytes against them (`MatchesSharedAgentToken`, `packages/envoy/internal/dispatch/auth/agent_token.go`) and reads no person, no service and no project from them.
 Whatever the bearer, the acting session is the one the request body names (`bearerSessionActor`, `packages/envoy/internal/dispatch/api/server.go`), which for the daemon's own writes is `legion-daemon:<PROJECT>`, PROJECT being the project of the issue that the write is on (`DaemonSession`, `packages/daemon/internal/dispatch/client.go`), so a shared agent token names nobody.
@@ -6292,7 +6336,7 @@ for a shared agent token it answers `Session <id> runs under the shared token: n
 Under `dispatch_token_broker: true` the daemon's token proves the session of the daemon's own project, `legion-daemon:<PROJECT>`, and Dispatch refuses a write whose actor names another session (`403 ACTOR_SESSION_MISMATCH`).
 So every write of the daemon's names that session, on an issue of another project too (`daemonDispatchClient`, `packages/daemon/internal/daemon/daemon.go`).
 
-The Kubernetes service-account tokens this runtime projects for a role are the broker's, under `runtime.kubernetes.agent_secrets` (`agentSecretsVolumes`, `manifest.go`): `agent-secrets-token` for its `audience`, and `agent-secrets-exchange` for its `exchange_audience` where that key is set (`exchangeTokenProjection`).
+The Kubernetes service-account tokens this runtime projects for a role are the broker's, under `runtime.kubernetes.agent_secrets` (`agentSecretsVolumes`, `manifest.go`): `agent-secrets-token` for its `audience`, and `agent-secrets-exchange` for its `exchange_audience` where that key is set (`exchangeTokenProjection`), in the controller's pod alone under [`controller_only_exchange`](#the-controllers-own-dispatch-credential-controller_only_exchange) without `dispatch_token_broker`.
 Each reaches the secrets broker and nothing else.
 A microVM pod whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata`, an issue pod or the controller's, carries another projected token, `workload-identity-token`, for the Workload Identity pool's audience.
 The pod's launcher exchanges it at Google's Security Token Service for the token its metadata endpoint hands out ([The pod-local metadata endpoint](#the-pod-local-metadata-endpoint)).
@@ -6393,6 +6437,7 @@ Every role can write the whole issue volume, and the roles share the pod's netwo
 The issue's roles trust one another's writes to the volume as they did when each ran in a container of its own.
 The namespaces keep a role's tokens and private files out of a sibling's own reads, and no further.
 One credential is the pod's and not a role's: the exchange token of `runtime.kubernetes.agent_secrets.exchange_audience` ([Operator configuration](#operator-configuration)), which every role of the pod reads at the same path, and every role's session is registered for that one pod.
+Under [`controller_only_exchange`](#the-controllers-own-dispatch-credential-controller_only_exchange) without `dispatch_token_broker`, an issue pod built under the setting carries no such token and none of its roles' sessions is registered; an issue pod built before it keeps its token until it is replaced, and its earlier registrations can remain until the broker's retention ends them.
 Each role's session is registered bound to that role's own key: the thumbprint of the key the role's shim names at its hello, which the daemon sends with every write of the registration.
 The broker refuses a trade for a session proved with any other key, so a sibling role that holds the pod's exchange token and its own key is refused another role's session.
 Set `exchange_audience` only as [Operator configuration](#operator-configuration) says under that key: once your daemon, its worker image and its broker run a release that holds plan E's t-e-53, t-e-39 and t-e-41, as this release does, and once the broker's `BROKER_POD_REGISTRARS` lists the daemon as a registrar of its pods.
@@ -6506,7 +6551,7 @@ this repository's Go build cache 751 MiB and its Go module cache 375 MiB (the me
 A pod past its ephemeral-storage limit is evicted whole by the kubelet, and every role of an issue runs in its one container, so one role's overrun takes every role of that issue down with it
 — which is what those caches did on GKE Autopilot.
 The disk is the pod's alone and dies with it, so what a pod downloads and builds serves that pod's roles and no later one, except on a kept volume, where it serves each later pod of the issue ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
-The role's `$HOME` stays off the disk: it is an overlay of the image's own content (`~/.omp`, its profile's plugins, natives and agent directory), which every pod must keep reading, with the role's writes on the pod's `role-homes` disk `emptyDir`, so a recipe that writes somewhere else under the home directory is still bounded by the pod's ephemeral-storage limit.
+The role's `$HOME` stays off the disk: it is an overlay of the image's own content (`~/.omp`, its profile's plugins, natives and agent directory), which every pod must keep reading, with the role's writes on the pod's `role-homes` volume: outside a microVM pod those writes are on its disk `emptyDir`, so a recipe that writes somewhere else under the home directory is still bounded by the pod's ephemeral-storage limit; in a microVM pod those writes are on a 256 MiB memory filesystem that counts against the pod's memory.
 
 Every role is told `UV_PYTHON_INSTALL_DIR=/legion/uv/python/<issue>` (the issue key as a DNS label), `UV_CACHE_DIR=/legion/uv/cache` and `UV_LINK_MODE=copy`.
 uv keeps the Pythons it installs and its cache on the pod's own disk beside the workspace, so a project's `.venv`, which links to its interpreter there, runs as it is for every role of the pod that made it;
@@ -7163,7 +7208,7 @@ git push origin "refs/remotes/rescue/$K:refs/heads/legion/$K"
 The workspace's git worktree record (`<clone>/.git/worktrees/<id>/HEAD`, the entry whose `gitdir` names the workspace's `.git`, absolute or relative) names the parent of jj's working-copy commit as of jj's last command there, or a commit a role made with `git commit` since;
 the files carry everything after it, snapshotted or not.
 Step 2 names that commit with a ref of its own in the bare repository, so the fetch reaches it and every unpushed commit below it, bookmarked or not.
-The rebuild resets the index to that commit and lays the files over it, so a file the repository tracks stays as the tree holds it even when a `.gitignore` names it, a submodule's gitlink stays, and every new file the tree holds is added, those over jj's `snapshot.max-new-file-size` included.
+The rebuild resets the index to that commit and lays the files over it, so a file the repository tracks stays as the tree holds it even when a `.gitignore` names it, a submodule's gitlink stays, and every new file the tree holds that no `.gitignore` names is added, those over jj's `snapshot.max-new-file-size` included, while a new file a `.gitignore` names stays out of the bundle and remains in `<KEY>-tree.tar`.
 `objects/info` stays out of the bare repository, so no alternates file borrows objects from elsewhere.
 `git status --short` prints the edits left out of a commit, and the next log the unpushed commits on other branches, which the bundle leaves out; none of either and `Refusing to
 create empty bundle` together mean nothing below the working copy was left unpushed.
@@ -7181,8 +7226,7 @@ step 2 starts in a fresh directory of the container each run.
 ### Running a workload in the cluster from a role
 
 A role sometimes needs something *running* rather than installed — a database for a test, a broker, a second copy of an application under test.
-Its own pod holds a server only as a test harness's own rootless install at the pod's fixed reservation, which is how the Dispatch browser suite's Postgres runs today ([The tools a role's own work needs](#the-tools-a-roles-own-work-needs));
-a server image, or more processors than the pod reserves, it cannot hold, and the worker image cannot carry a running server, so a role starts one in the cluster as a Job and reaches it by a Service name.
+Its own pod holds a server only as the pod's test database (`runtime.kubernetes.test_postgres`) or as a test harness's own rootless install, at the pod's fixed reservation, which is how the Dispatch browser suite's Postgres runs today ([The tools a role's own work needs](#the-tools-a-roles-own-work-needs)); a server image, or more processors than the pod reserves, it cannot hold, and the worker image cannot carry a running server, so a role starts one in the cluster as a Job and reaches it by a Service name.
 What makes that possible is the deployment's, not Legion's:
 the ingress rule that admits connections from the namespace Legion's pods run in, the grant on Services and the admission rule that holds them, and the quota that counts them are declared in the deployment's own repository and applied by a person (dispatch://INFRA-206).
 This section is what a role does where they exist.
@@ -7660,12 +7704,7 @@ Narrowing the identity to a per-project one is dispatch://INFRA-153's work, not 
 
 ### Issue sizing: one reservation per pod
 
-Every container of a Legion pod carries a cpu and memory limit with a request no greater than it (`requirements`, `internal/daemon/kubernetes.go`), and an ephemeral-storage limit over a smaller ephemeral-storage request (the node-disk bound, below):
-an issue pod's `roles` container and init container carry the issue pod's one reservation
-(`runtime.kubernetes.resources.issue`, the daemon's default where the file sets none
-— [Configuration](#configuration)), the controller's launcher the controller's
-(`runtime.kubernetes.resources.controller`), and the image probe's one container its own fixed
-500m / 1Gi, request equal to limit (`probeReservation`, [Configuration](#configuration)).
+Every container of a Legion pod carries a cpu and memory limit with a request no greater than it (`requirements`, `internal/daemon/kubernetes.go`), and an ephemeral-storage limit with an ephemeral-storage request no greater than it, smaller at the defaults (the node-disk bound, below): an issue pod's `roles` container and init container carry the issue pod's one reservation (`runtime.kubernetes.resources.issue`, the daemon's default where the file sets none — [Configuration](#configuration)), the controller's launcher the controller's (`runtime.kubernetes.resources.controller`), and the image probe's one container its own fixed 500m / 1Gi, request equal to limit (`probeReservation`, [Configuration](#configuration)).
 At the default an issue pod reserves 2 CPU and 8 GiB, the init container adding nothing:
 a pod's effective request is the larger of its containers' sum and its largest init container, and both carry the same reservation.
 Every pod reserved is what the `resource-limits` row of [The deployment's capability report](#the-deployments-capability-report) measures, so on a Kubernetes deployment it is `present` with or without a `resources` block;
@@ -8608,8 +8647,9 @@ Every end of an issue pod is therefore the end of that pod's disk, and the ends 
   It still costs the identity: until its round has replaced it a pod's agents hold the identity the old account grants, so an old account is deleted only once no live pod of it is left, and how fast a fleet moves is what `pod_update_max_open_rounds` and `pod_update_rounds_per_minute` bound, each round also waiting, until its bound, for every running turn in its pod to end and for the background work its roles report to end (below).
   Under the secrets broker, `BROKER_SESSION_ACCOUNT_PAIRS` has to be live on the broker before the change, pairing the old account with the new, or the broker refuses each live role's session name to its pod on the new account (`403 SESSION_HELD`) and the role's grants, pending requests and withheld secrets stay behind (the item on moving the daemon's pods in [Operator configuration](#operator-configuration));
 
-- **an update round replaces the pod**, over drift of a kind that breaks, once every role it asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound, whatever the read of the issue's workspace finds (`roundKeeps`, below).
-  A live pod whose configuration has drifted is never replaced where it is found, because that would end every role's turn in it and delete the disk with everything unpushed on it, and a pod whose drift only drains is not replaced for it at all: it goes at one of the other ends here, its release above all;
+- **an update round replaces the pod**, over drift of a kind that breaks, over a start or claim that waits on the pod or a slot its plan names that it lacks (the `roles` kind), or at the controller's `replace_pod` (`requestPodUpdate`), once every role it asks has answered, no turn runs and each role's report since its last turn names no running background work, or at the round's bound, where the read of the issue's workspace lets the replacement go on (`roundKeeps`, below).
+  A live pod whose configuration has drifted is never replaced where it is found, because that would end every role's turn in it and delete the disk with everything unpushed on it.
+  A pod whose drift only drains is replaced for that drift only by the round that a start or claim waiting on it, or a slot its plan names that it lacks, opens (the `roles` kind); the controller's `replace_pod` round can also replace it, and otherwise it goes at one of the other ends here, its release above all;
 
 - **the issue is stopped**: its close as `done`, or a move to `backlog`, `icebox` or `triage`, runs the durable suspend effect, which sets the Sandbox `Suspended`, waits its pod out and deletes the Sandbox with the role Secrets it owns, one for each role its pod was built with (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`), logging `sandbox runtime: deleted the closed
   issue's Sandbox and the role Secrets it owned`.
@@ -8840,7 +8880,7 @@ So a claim that answered while its machine was deciding is named on neither the 
 
 A read that finds nothing lets the replacement go on.
 A read that finds work, or that fails, keeps the pod where the round does not break it (`roundKeeps`): the round ends with no replacement, each claim that answered gets the task the round held, and the pod and its roles keep working on the old image and settings.
-The sweep opens a round only over a drift that breaks the pod, so the one round that keeps a pod is the one the controller's `replace_pod` opens (`requestPodUpdate`), and that round's own read before its replacement keeps the pod again where it still finds work or fails.
+The sweep opens a round over a drift that breaks the pod, over a start or claim that waits on the pod, and over a slot the issue's plan names that the pod lacks, so the rounds that keep a pod are the one the controller's `replace_pod` opens (`requestPodUpdate`) and each `roles` round, and each one's own read before its replacement keeps the pod again where it still finds work or fails; over drift that breaks the pod, only an unused disk that a pause holds is kept (below).
 The keep is recorded as an idle release's decline (`idle_release_declines`: the pod, the work, the moment), and the open phase's worker, where it runs in the pod and the read could be made, or else the issue's architect (`workspace-kept`) is told once.
 The keep's line, `supervise: the read of this update round's pod found work that no branch or tag on origin holds, or could not be made`, names the work commits the read found, the first 20 (`workspaceCommits`) and how many there are in all (`workspaceCommitCount`), and the merged heads the read was sent (`workspaceMergedHeads`), so a reader can tell which commits kept the pod and against which heads.
 The sweep makes no read of a kept pod of its own: the idle release reads the same row as its own decline, and reads the workspace again before it takes the pod ([Idle release](#idle-release)).
@@ -8861,7 +8901,7 @@ The refusal and the kind read one condition (`awaitsPodRound`, `packages/daemon/
 A launch also waits when its issue pod uses a different session store.
 After a project resumes, the round can open if only waiting launches need the pod.
 It still follows the workspace checks in [Pausing a project](#pausing-a-project).
-A round over a drift that breaks the pod replaces the pod whatever the read finds, and a keep of the pod holds no such round back; a pod whose disk is a kept volume that the issue's next pod mounts is kept as any other pod is, since a replacement stops the turn that runs at the bound and its subagents although the volume keeps the files.
+A round over a drift that breaks the pod replaces the pod whatever the read finds, but for an unused disk that a project's pause holds, and a keep of the pod holds no such round back, but for the keep of a held pod that only a launch waiting for its round needs, which the controller was told of, while that keep stands (`podHolds.keptForWaitingLaunch`); a pod whose disk is a kept volume that the issue's next pod mounts is kept as any other pod is, since a replacement stops the turn that runs at the bound and its subagents although the volume keeps the files.
 Where such a replacement's read found work or failed, the issue's architect is told once what it took (`workspace-taken`): each commit and the working-copy change by name, or that no read could be made, and whether the work is gone or on a kept volume.
 For the no-reader case of a breaking round, see [A pod no reader can read](#a-pod-no-reader-can-read).
 If the next pod uses another repository, the round's `workspace-taken` notice distinguishes the old branch from the new origin.
@@ -8918,11 +8958,11 @@ A reading by the issue, or by a launch, adds the repository drift the daemon dec
 Where nothing else that reading holds breaks and the repository the issue's record holds cannot be read, by claim, by issue or at a launch, the reading decides nothing: the issue may have left the pod's repository, a drift that breaks the pod, so the round is not ended, a launch keeps the pod, and the next sweep reads it again.
 A launch into the pod of such a round before a sweep has read it reads the pod's drift itself: it keeps the pod where the drift only drains or cannot be read, so a role started before the boot's first sweep comes up in the pod it was in, and it goes on to the usual rule of a launch into a round's pod where the drift breaks.
 A round whose pod has drift of a kind that breaks stays open, and ends as any round does; its recorded reasons are written again from that first reading, so the reason of each kind that breaks carries the marker below.
-No reading of drift decides a round that keeps its terms at the boot (`keepsItsTermsAtBoot`), which goes on past the boot under the reasons it recorded at its open, as before the restart: a round the project's controller asked for, which no drift opened, and a round whose recorded reasons open on the marker below, which was opened over drift that breaks the pod, every round this release opens among them.
+No reading of drift decides a round that keeps its terms at the boot (`keepsItsTermsAtBoot`), which goes on past the boot under the reasons it recorded at its open, as before the restart: a round the project's controller asked for, which no drift opened, and a round whose recorded reasons open on the marker below, which was opened over drift that breaks the pod, every round this release opens over such drift among them.
 
 Each round the daemon opens records its reasons as one string (`update_reasons` on each claim of the round), and the reason of each kind that breaks starts with the marker `[breaks the pod] ` (`runtime.BreakingDrift`), and comes first; no reason of a kind that drains carries it.
 A round opened over an image change and an account change, for example, records `[breaks the pod] account <old>, now <new>, image <old>, now <new>`, so the recorded string opens on the marker wherever one of its reasons breaks.
-The marker tells a reader of the round's reasons a round over a drift that breaks the pod from one that does not, the controller's.
+The marker tells a reader of the round's reasons a round over a drift that breaks the pod from one the controller asked for and from one only a waiting start or claim opened, which carry none.
 
 A round open when the release that brought the bound is deployed starts its bound and its ask at the deploy.
 That release's migration `20261113110610_drop_claim_update_answer_marks` sets the opening of every claim in a pod round to the moment of the migration, and clears the claim's ask mark (`update_tasked_at`) and its notice mark (`update_told_at`).
@@ -9163,7 +9203,11 @@ Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 
 - Each suspension of the issue that the workflow queues (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`).
   That is a move to `backlog`, `icebox` or `triage`, a close as `done` where no production check opens, and the tree's linger.
-  Where a production check opens, it is also the check's wait for its next look, and its close.
+  A close queues none for an issue where it spares a claim: the checking role of a production check that the close opens or waits for, or the agent of a retro after the close.
+  A linger queues none for a member whose open production check or retro after a close keeps a claim.
+  The close of that issue's last open check then queues it (`checkClosed`, `internal/workflow/check.go`), and the end of the retro queues it where no check is open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
+  The end of a look queues none.
+  The suspension waits while a claim of the issue can still run, such as the agent of a retro that is still open.
   A root's leave suspends every issue of its tree.
 
 - The tree's cleanup when its linger ends (`CleanupTree`), and the orphan sweep (`ReconcileOrphans`).
@@ -9176,9 +9220,10 @@ Where the class's reclaim policy is `Delete`, the disk goes with the claim.
   The launch after that end replaces the Sandbox, and the new pod gets a new, empty volume ([Idle release](#idle-release)).
   A launch that replaces the pod for another reason replaces such a Sandbox at the same time.
 
-So a kept volume does not outlive its issue's time in the workflow, or its production check's first look.
+So a kept volume does not outlive its issue's time in the workflow, or, after a close that spares a claim, the suspension above.
 A tree that the operator holds is the exception.
 When its issues leave the workflow, the workflow queues no suspension for them (`leaveUnderOperator`, `internal/workflow/linger.go`), so their kept volumes stay until the operator's own cleanup, as their Sandboxes do.
+Between looks, an idle release keeps the volume, as any idle release does.
 
 Each launch that replaces the Sandbox logs `sandbox runtime: replacing the issue's Sandbox, with any volume claim it owns`, with the issue, the Sandbox, its old uid, the claim and the reason.
 
@@ -9330,12 +9375,13 @@ A pod held past the idle period is held for one of those reasons, and the daemon
 One more reason holds a pod that is otherwise idle: its workspace holds work that no branch or tag on origin holds, which the release's first act reads (`unpushed_work`, below), or that act could not read the workspace (`workspace_unread`).
 For the no-reader case, see [A pod no reader can read](#a-pod-no-reader-can-read).
 A project's pause holds a pod too, under `paused` or `pause_held` ([Pausing a project](#pausing-a-project)).
+An open look of the production check of an issue in `verifying` holds its pod until the look's report or its bound, under `check_look_open`, unless a pause holds the pod first.
 
 The daemon releases a pod for a second reason: no claim of the issue is live at all, which leaves a pod no claim owns.
 A claim is live while it is not `failed`, not `retired` and not `suspended`, so an issue whose claims have all stopped holds a pod in which no role can take a turn
 — a root whose architect failed after three launch failures, for example, which holds its 2 CPU and 8 GiB at the defaults until the issue closes.
 The daemon releases that issue's Sandbox once the issue has had no live claim for the same idle period, `runtime.kubernetes.idle_release.idle_minutes` (10 minutes by default), measured as the newest write to any claim row of the issue.
-This release runs the third act below and no other: it deletes the pod, the disk that pod owns and the issue's Sandbox with the role Secrets it owns.
+This release runs the first act through the pod's launcher, since no role's shim runs, and the third act below, and not the second: it deletes the pod, the disk that pod owns and the issue's Sandbox with the role Secrets it owns.
 Where the Sandbox owns a kept volume, it deletes the pod and the Secrets that the Sandbox owns, the provisioning Secret and one role Secret for each role of its pod, and keeps the Sandbox, `Suspended`, with its volume ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
 It changes no claim, so each claim keeps its state, its phase, its budgets and its pending task.
 It deletes the disk only after a read of the workspace found nothing that no branch or tag on origin holds.
@@ -9399,7 +9445,11 @@ For the no-reader case, including its notices, see [A pod no reader can read](#a
 A child whose Sandbox the runtime does not hold, which is nearly every such child, is passed over with no line and no record.
 A pause keeps the pod (`paused`, `pause_held`), and so do a stopped claim that still records a process (`unowned_claim_process`) and an operator's suspension (`unowned_operator_suspended`).
 Every other pod of an issue that has left the workflow, or whose tree lingers, is held as `tree_not_live` while its close is still to come or still running:
-a lingering tree is closed when its linger ends, a root that has left the workflow has had its tree's close already or belongs to the operator, an open look of the issue's production check ends with a close of its own, and a role stop or a Sandbox suspension of the issue that is still queued is that close at work.
+a lingering tree is closed when its linger ends, a root that has left the workflow has had its tree's close already or belongs to the operator, and a role stop or a Sandbox suspension of the issue that is still queued is that close at work.
+An open look of the issue's production check holds the pod as `tree_not_live` too, until the look's report or its bound.
+Between looks, an open check leaves the pod to the ordinary idle release.
+Where only that open check makes the pod the release's, the release keeps the pod while the operator or the controller holds a suspension over any claim of it (`unowned_operator_suspended`), as this pass keeps it.
+The close of the issue's last open check keeps its own cleanup: it closes the checking claim, unless a retro after the close uses that role, and queues the Sandbox suspension (`checkClosed`, `internal/workflow/check.go`).
 
 A release is three acts, in this order, and the daemon gives it an id (`issue_releases.id`) that its mark carries:
 
@@ -9566,8 +9616,13 @@ It waits for that merger too, and it reaches the merger when a resume lifts that
 While it waits, the message holds the issue's pod, as any row of the role-message lane does.
 The idle release does not take that pod, and the other roles of the issue keep running in it.
 
-A wake acts only on a claim that is still `released`, of an issue still in the workflow whose tree is live.
-Every other path that suspends, resumes, stops or closes the agent of a released claim takes that agent over from the release, after which no wake acts on it: a linger, a park, a close, a hand-over, the production check — whose `pending` report suspends the checking role's agent, the role the project's `production_check` names, until the look the report's own `wake_at` asked for — the operator's `legion claims` commands, and the controller's `suspend`, `resume_agent`, `stop` and `fresh_session`.
+While an issue and its tree are in the workflow and do not linger, a wake acts only on a claim that is still `released`.
+After the issue's close, or while its tree lingers, a wake acts on a `released` claim in two cases only.
+The first is the worker claim of an open production check's checking role between looks, so a message reaches the check's saved session (`CheckWakeOf`, `internal/workflow/check_wait.go`).
+It covers no other claim of the issue, no claim of a run started again after the check's merge, and no closed check.
+The second is a claim that an eligible retro after the close uses: the retro's agent, and the tree root's architect while its tree takes the wake of a retro's finding (`RetroWakeOf`, `internal/workflow/wake.go`).
+Every other path that suspends, resumes, stops or closes the agent of a released claim takes that agent over from the release, after which no wake acts on it: a linger, a park, a close, a hand-over, a production check's close, the operator's `legion claims` commands, and the controller's `suspend`, `resume_agent`, `stop` and `fresh_session`.
+That holds for a checker's wake queued while the claim was `released` that runs after the claim failed or was stopped, a wake a project's pause held among them: it finishes without acting, so it records no start, provisions no workspace and retries nothing.
 The boot's resume by rule passes over a released claim (`booted`), and a wake or a backstop that came due while the daemon was down acts once the daemon has started.
 Two other boot steps can start a released claim.
 Admission's pass at a boot does what each of its passes does: when a released claim stands behind the entry that its phases row names, the pass sends that entry's task to the claim (`owedEntryRoles`, `internal/admit/admit.go`).
@@ -10154,8 +10209,8 @@ A hold ends in one of three ways, and its record says which (`project_pause_pod_
 
 - `ready`: a role of the pod became ready again, at a launch the resume released or at any later wake;
 
-- `deleted`: a close, a park, a linger, the end of a production check's look, a tree's teardown, a replacement of the pod or the release of a pod no claim owns took the pod.
-  The first five take a pod during a pause as they do at any other time.
+- `deleted`: a close, a park, a linger, a tree's teardown, a replacement of the pod or the release of a pod no claim owns took the pod.
+  The first four take a pod during a pause as they do at any other time.
   A replacement and the release take a held pod only after the resume, once nothing needs it, and each ends the hold only once the pod has gone: a replacement ends the hold its record names, where that hold still stands (`FinishPodReplacement`, `internal/store/pod_replacement.go`).
   A wake of a role that a pause stopped reads a hold of its pod that ended `deleted` after its stop as the pod gone, and its task is a release's (`StoppingPauseTx`, `internal/store/pause_stops.go`); the replacement's finish tells each wake still coming back in those words.
 
@@ -10412,7 +10467,9 @@ The reaper frees that claim once nobody has answered for it inside the live wind
 A suspension whose own stop ends a live process sends the same read and the same delete: an idle release, any other suspension by the daemon, the operator or the controller, and a tree root's own exit, each once the runtime's stop of that process has returned (`supervise.Deps.SessionGone`).
 Its moment is when that stop returned, and both runtimes answer that stop only once the process has ended, so on clocks that agree the process's last heartbeat is stamped before that moment.
 A stop the runtime refused sends nothing, because that process may still be running, and a delete then would take a live session's registration away until its next heartbeat.
-Of the agents that the daemon, the operator or the controller suspended, a wake starts again only one suspended as `released` ([Idle release](#idle-release)), and, through a retro after a close, the agent of that retro and a closed tree root's architect that the close suspended (`retroWake`, `internal/workflow/retro.go`).
+Of the agents that the daemon, the operator or the controller suspended, a wake starts again only one suspended as `released` ([Idle release](#idle-release)).
+After a close, that agent must also be the worker of an open production check between looks (`CheckWakeOf`, `internal/workflow/check_wait.go`), or an agent that a retro after the close uses.
+Through a retro after a close, a wake also starts the agent of that retro and a closed tree root's architect that the close suspended (`retroWake`, `internal/workflow/retro.go`).
 After its stop, an Envoy direct message to that session is stored for the stopped session, and a person's targeted Dispatch message to it is recorded `queued`: the listener stores it, or Dispatch publishes it on the session's agent subject itself when no store of the listener's holds the session.
 The session reads either message if the claim is resumed within the stream's 72 hours.
 The delete names the ended process's own registration rather than a moment alone, because the claim can be relaunched under the same session id, after a death by the very decision that asks for the stop and after a suspension by a later wake or resume of the agent the claim records (a start that names another agent than the one the claim records leaves the session behind and starts one of its own):
@@ -10508,7 +10565,7 @@ The worker image's jj is 0.46; on the tmux runtime, which runs the host's jj thr
 
 The rules above concern the provisioning token alone.
 Since LEGION-631 each role holds its own App's tokens in the gh bundle its `LEGION_GH_OWNERS_DIR` names, which only its own namespaces bind ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)):
-an implement role (the implementer, the merger, and each role of `roles` whose `github_app` is `implement`) holds the implement App's tokens, and a review role (the architect, planner, tester, reviewer, and each other role of `roles`) the review App's.
+an implement role (the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of the issue's plan of the type implementation) holds the implement App's tokens, and a review role (every other role, among them the architect, planner, tester, reviewer, each other role of `roles` and each role of the issue's plan of another type or of none) the review App's.
 Every directory of the bundle holds that owner's installation lease at the role's own permissions: the implement App's write set, or the review App's review set.
 No directory holds a reading lease of another owner.
 The provisioning token is the implement App's token on the issue owner's installation narrowed to reading.
@@ -10525,8 +10582,9 @@ it does not prove that the reviewer's agent decided it.
 The same holds for a push or a pull request as the implement App.
 A repository that needs a person's approval sets that in its own branch protection, whose approval rules Legion neither reads nor writes.
 
-On the **tmux** runtime there is no such boundary:
-panes run under the daemon's uid and can read its 0600 credential files, and the daemon's credentialed clone and fetch run in the host's shared clone itself, the one every issue workspace of the daemon is a `jj workspace` of.
+On the **tmux** runtime there is no such boundary.
+With no `runtime.tmux.pane_user`, panes run under the daemon's uid and can read its 0600 credential files; under a pane user, the boot refuses to start while that user can read one of the daemon's keys (`docs/deployment.md`, "Running panes as their own user").
+Either way the credentialed clone and fetch run in the host's shared clone itself, the one every issue workspace of the daemon is a `jj workspace` of; under a pane user they run in a helper of that user's, the user every pane runs as.
 Provisioning's pins there — no git hook (`core.hooksPath=/dev/null`), the git the daemon resolved at boot as jj's `git.executable-path`, `GIT_ALLOW_PROTOCOL=https`, no working-copy snapshot in the credentialed fetch, the one-shot credential scoped to `https://github.com` with no askpass, and `GIT_CONFIG_PARAMETERS` unset — are defence, not a boundary.
 They hold the settings they name; they do not stop every program the shared clone's own git or jj configuration can name.
 One example of what they leave open: a tree-written `http.proxy` with `http.sslVerify=false` still sees the token on its way to github.com.
@@ -10778,10 +10836,10 @@ Every one of those is a boot refusal before anything is spawned.
 `session_store` outside the `runtime.kubernetes` mapping
 — under `runtime: tmux` — is an unknown key (`Unknown config key "session_store"`): the setting exists only for pods.
 
-Four prerequisites and caveats the configuration cannot check for you:
+Three prerequisites and caveats the configuration cannot check for you:
 
 - **The `instructions` file must hold no secret.**
-  Its text is part of every role's system prompt, which the daemon composes and writes to a file only that role's process reads: under tmux `<state_dir>/secrets/<claim>-system-prompt.md` on the daemon host, 0600 in a 0700 directory;
+  Its text is part of every role's system prompt, which the daemon composes and writes to a file only that role's process reads: under tmux `<state_dir>/secrets/<claim>-system-prompt.md` on the daemon host, 0600 in a 0700 directory, or 0640 in a 02750 directory of the pane user's group where `runtime.tmux.pane_user` names one;
   under Kubernetes a 0600 file of the role's own generation directory, which the launcher writes from the start command ([Kubernetes runtime: the Go daemon on Agent Sandbox](#kubernetes-runtime-the-go-daemon-on-agent-sandbox), the role's launch credentials).
   It is in no argv and no pod spec, but every agent of the deployment reads it, and an agent can repeat what it reads.
   Provider keys and tokens belong in the providers Secret only.
@@ -10801,7 +10859,7 @@ Four prerequisites and caveats the configuration cannot check for you:
 ### Operator configuration
 
 The Go coordinator's.
-Legion holds no provider or route, and no model but the `model` a role of `roles` names.
+Legion holds no provider or route, and names a model only where `legion.yaml` or an issue's plan names one (`models`, `roles.<name>.model`, a role block's `model`).
 Everything a pod's Oh My Pi needs to reach a model is the operator's, and the daemon hands the same pieces to every pod it runs:
 each issue's pod (every role of it alike) and the image probe's.
 
@@ -10897,7 +10955,7 @@ each issue's pod (every role of it alike) and the image probe's.
 - **A change of `runtime.kubernetes.pod.service_account`** reaches a running pod only by replacing it ([Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses)):
   an update round replaces each issue pod a claim names, the next launch of the controller's role replaces the controller's pod where `controller_service_account` is unset, and a repository cache's pod is replaced at the first boot, sweep or new issue pod of its repository that finds it serving no stream, unless `runtime.kubernetes.repository_cache.bucket` is set, under which a cache's pod runs as `runtime.kubernetes.repository_cache.service_account` and a change of this key leaves it alone ([The repository cache](#the-repository-cache), "The bucket");
   the sweep does not replace the pod of the cache of a repository no live issue record of the project names any more, and that pod goes when the cache's retention deletes the cache ([The repository cache](#the-repository-cache)).
-  An issue pod's disk goes with its pod.
+  An issue pod's disk goes with its pod, except a microVM pod's under `keep_volume`, whose Sandbox keeps the volume for the issue's next pod.
   Under the secrets broker the replacement also costs each live role its session name, until `BROKER_SESSION_ACCOUNT_PAIRS` pairs the old account with the new:
   the broker refuses that name to the role's pod on the new account (`403 SESSION_HELD`), so the role's grants, pending requests and withheld secrets stay behind, and the setting has to be live on the broker before the change (the `BROKER_SERVICES` item below, and the item **Moving the daemon's pods to another ServiceAccount under the secrets broker**).
 
@@ -10937,7 +10995,7 @@ each issue's pod (every role of it alike) and the image probe's.
   `legion model-token` is a model `apiKey` command that signs a pod in to Cognito with its projected service-account token and prints the access token;
   the [operator route README](../deploy/kubernetes/operator-route/README.md) shows the line and what the command does.
 
-- **The model of each of Legion's six roles** is the operator's:
+- **Each role's model** is the operator's, but for a role whose settings or plan name a model (`models`, below):
   the `models.yml` and `overlay.yml` they keep in a directory of their own (for example `~/.local/state/legion-model-config`), which `deploy/kubernetes/operator-route/apply.sh --context <kube context> <directory>` writes into the ConfigMap `legion-operator-route` in namespace `legion`, with a server-side apply under its own field manager that forces conflicts:
   it takes the two keys over from any tool that wrote them before and names that tool's field manager on stderr.
   A tool that still declares the ConfigMap acts at its own next apply:
@@ -10948,13 +11006,43 @@ each issue's pod (every role of it alike) and the image probe's.
   Those lines are Oh My Pi's model roles, not Legion's: every session of Legion's own roles runs on `modelRoles.default`, and `review` is the model of the `@review` subagents, so no line of `overlay.yml` moves one Legion role alone.
   To give one Legion role a model of its own (the reviewer on another model family than the implementer, say), name under that role in `role_config_files` an overlay that sets its own `modelRoles.default`: that role's `PI_CONFIG_FILES` names it after the operator's overlays, so its `default` outranks theirs for that role alone.
   The file must be in an operator mount, and an issue pod made before that mount has drifted: a role's overlays are drift that drains, so the pod opens no update round for it and no launch replaces it, its roles keep running in it on the overlays it holds, and the role stays on its old model until the pod's idle release, when the issue's next pod mounts the file; the controller's pod alone is replaced for it, at the restart where the controller runs and otherwise at its next launch (`role_config_files` and "Rolling it out", below).
-  A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the `default` line.
+  `modelRoles.default` is the model of every Legion role that names none of its own, whose launch names `--model @default`.
+  A role whose `roles.<name>.model` in `legion.yaml` or whose plan's role block names a `model` runs on that model (`--model <model>`), in place of the `default` line.
   Where the deployment's `plan_guidance` file names the models that its recent issues' reviewer and implementer ran on, measure them again once issues have run on a role's new model, and write that sentence again: Legion reads no model from that file.
   The example overlay also turns `retry.modelFallback` on (a failed model call is retried on another model;
   which model is the repository's `retry.fallbackChains` to name):
   the probe pod reads the effective value under the operator's configuration (`omp config get retry.modelFallback`) onto its OK line's `model-fallback` mark (`unread` when it could not read it:
   the probe pod's log says why), and the daemon reports the `model-fallback` capability open while a deployment's copy turns it off or the probe could not read it
   — a report, not a refusal; a `capabilities.decided.model-fallback: "<reason>"` line in `legion.yaml` records a decision to keep it off ([The deployment's capability report](#the-deployments-capability-report)).
+
+- **`models`**, a top-level `legion.yaml` key, lists the models a role of an owner's plan may name, in the order the owner is told them: `models: [<model>, …]`.
+  The listed models are `models`, then each model a role of `roles` names that `models` lacks, so a role of the deployment's model is listed whether or not `models` names it.
+  Every architect is told them in its `Legion addressing` line, right after the sentence every launch is told and before the design gate steps and the production check (`The models of this deployment, which a role of your plan can name: <m1>, <m2>.`, or `This deployment lists no model, so a role of your plan names none and starts on the default model.`).
+  `legion config check` prints them on one line right after the project lines (`models: <m1>, <m2>`, or `models: none` where none is named).
+  The served settings carry them as `settings.models`, absent where none is named.
+  The daemon reads them when it boots, so a change to `models` takes effect when the daemon restarts.
+
+  - The loader refuses a value that is not a list (`models must be a list of model names, e.g. [anthropic/claude-sonnet-4]; got <v>`).
+    `<v>` is a quoted scalar, `a scalar that holds a token's run`, `a mapping`, `an alias` or `null`.
+    Thus `models:`, `models: ~` and `models: null` are refused; only an absent key or `models: []` lists no models of its own.
+    It refuses a non-string entry (`models[<i>] must be a model's name`) and an empty entry (`models[<i>] is empty`).
+    For white space, a leading `-`, or a control or format character, the diagnostic starts `models[<i>] is "<m>", which …`.
+    Where the value holds a token-shaped run, it starts `models[<i>] is a name that holds a token's run, which …`, without printing the value.
+    A duplicate is `models names <m> twice`, or `models[<i>] names the model models[<first>] names` for a token-shaped value.
+    Indices start at 0.
+    Boot and `legion config check` apply the same refusals.
+    No such value is taken with a warning first: the release before refuses the key itself, and a load that left a bad entry out would list fewer models, so its boot would stop the tasks below.
+
+  `register_plan` refuses a plan that defines a role whose `model` is not listed (`… the deployment does not list; it lists <m1>, <m2>.`, or `… it lists none.`).
+  A role of a plan keeps its model with the version that defines it, into each later generation of its issue, so a model you take out of the listed models stops, at the daemon's next boot, each task whose remaining steps name a role of the issue's plan on that model, running or waiting:
+  the task stops where it stands, as `stop_task` stops it, a running step's worker is stopped, the issue is held `task-stopped`, and the owner is told once, in a `task-stopped` notice that names the role, with the reason `task <t> of <KEY> was stopped: step <n> names the role <role>, whose model <m> the deployment no longer lists; it lists <m1>, <m2>` (or `it lists none`).
+  A root that waits on a person before its first step is stopped when it moves into a step of such a role.
+  A parent that waits in `awaiting_children` is stopped when its return out of `awaiting_children` moves its task onto a step of such a role, or at its later move onto one.
+  A task of an issue that stands out of the workflow at the boot, in `triage`, `icebox` or `backlog`, is stopped when it moves onto a step of such a role once the issue is back in the workflow.
+  The owner's next version of the plan, on a listed model, starts the task again, as listing the model again and setting the root back to `todo` does.
+  A rollback past the release that adds `models` removes the key from `legion.yaml` first: the release before refuses it at load (`unknown key models`; [Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
+  Give a role of the deployment its model in the settings, as `roles.<name>.model`: Legion lists that model, and compares the `model` of a role block with the listed models.
+  A model that only a role's Oh My Pi overlay names is neither compared nor listed; the step record shows the model that each session ran.
 
 - **The pace of the wakes the daemon causes** is the operator's, as two top-level `legion.yaml` keys:
   `worker_wakes_per_minute` (8 by default) and `worker_wake_burst` (1 by default), a token bucket over the role processes the daemon starts and the tasks and notices it queues to wake a session that already runs (`internal/wakepace`), as [The daemon's Kubernetes request rate](#the-daemons-kubernetes-request-rate) is one over its requests to the API server.
@@ -11048,8 +11136,8 @@ each issue's pod (every role of it alike) and the image probe's.
   The daemon names such a start once its move into `merging` commits, at Warn: `workflow: the merger's start has no proved sign-off priority: ...`, with `issue`, `generation`, `claim`, `reason` and `sinceBoot`, the count of such starts since the daemon booted.
   Each boot logs how many unproved sign-offs still stand (`sign-offs an earlier release made that the records prove neither owed nor used; ...`, with `count`, zero included), and a sign-off this release records in the same run ends one.
 
-- **AskGate's time limit** is the operator's too.
-  Every pod loads pi-envoy, whose AskGate reviews each gated write that a role's main agent sends with a `dispatch` command, before the write posts (pi-envoy's README, "AskGate", lists the gated commands).
+- **AskGate's time limit** is the operator's too, in a deployment that turns AskGate on ("Turning AskGate on in a pod", below).
+  Every Oh My Pi role session in a pod loads pi-envoy, whose AskGate, where the pod's envoy.json turns it on, reviews each gated write that the role's main agent sends with a `dispatch` command, before the write posts (pi-envoy's README, "AskGate", lists the gated commands); a Claude Code role loads no AskGate.
   Its review must finish inside Oh My Pi's limit for one `tool_call` handler, `extensionHandlers.toolCallTimeoutMs`, and the gate holds its deadline 5,000 ms under that limit:
   the room its handler still needs for an aborted call's usage report and its entry.
   The Dispatch decision record is no part of it, since it runs after the handler has returned.
@@ -11060,7 +11148,7 @@ each issue's pod (every role of it alike) and the image probe's.
   Without it, the gate logs one warning at start, `AskGate: the review deadline is 25000 ms`, through Oh My Pi's logger.
   A limit under 15,000 ms leaves no room for a verdict:
   the gate does not bind there, and a gate that did not load refuses every Dispatch write it would have reviewed.
-  The gate binds in a pod because the pod has Dispatch; one without it gets no gate.
+  The gate binds in a pod whose envoy.json turns it on and that has Dispatch; any other pod gets no gate.
   The pod's `dispatch` command enforces the review for each gated command:
   while the gate is bound, a gated write of a `dispatch` command that is not one literal `dispatch` call the gate reviewed (a pipe other than one trailing `head` or `tail`, a script, `python3 -c`, an eval cell's process) is refused by the CLI, in block mode, for want of the single-use marker the gate mints.
   `dispatch proxy` is not a gated command, so the comment POST it sends for its command passes no review and needs no marker, in block mode too (`packages/envoy-client/README.md`, "`dispatch proxy`").
@@ -11068,7 +11156,7 @@ each issue's pod (every role of it alike) and the image probe's.
   AskGate reviews the writes of a cooperating agent and is no sandbox:
   it does not cover the comment POST of `dispatch proxy`, a direct HTTP request to Dispatch, an older or a different CLI, or a process of the pod's own user that removes the CLI's AskGate record or a marker, acts as another session id or state directory, or otherwise goes around the CLI (pi-envoy's README, "What AskGate is not").
 
-- **Turning AskGate off in a pod:** put `{"askgate":{"enabled":false}}` in the `envoy.json` that the pod's pi-envoy reads.
+- **Turning AskGate on in a pod:** AskGate is off unless the `envoy.json` that the pod's pi-envoy reads holds `{"askgate":{"enabled":true}}`, since each review sends the session's context to a model.
   The image sets `OMP_PROFILE=legion`, so Oh My Pi sets `PI_CODING_AGENT_DIR` to the profile's agent directory in its own process, and pi-envoy reads `/home/legion/.omp/profiles/legion/agent/envoy.json`.
   It reads that path before the file `ENVOY_CONFIG_FILE` names, so that variable does not move it.
   The image writes no file there, and the pod gets Dispatch from the `DISPATCH_URL` and `DISPATCH_TOKEN_FILE` that the runtime sets.
@@ -11087,7 +11175,7 @@ each issue's pod (every role of it alike) and the image probe's.
   ```
 
   (beside the block's other volumes and mounts).
-  pi-envoy reads the switch when it loads, so the change reaches the pods created after it, and a pod that already runs keeps its gate.
+  pi-envoy reads the switch when it loads, so the change reaches the pods created after it, and a pod that already runs keeps the setting it started with.
 
 - **`role_config_files`** gives one role Oh My Pi overlays no other role gets:
   a top-level `legion.yaml` key mapping a role (an issue role, a role of `roles`, or `controller` under `controller: daemon`) to absolute paths of overlays in the operator's mounts.
@@ -11431,7 +11519,7 @@ each issue's pod (every role of it alike) and the image probe's.
   — hands the enrollment id back to the shim, and revokes it wherever it lets the pod go (a death, the registration deadline, a suspension, a stop, the tree's close).
   That person decides each of those requests on the secrets broker's own page, `<broker>/approve/<record>`, signed in to the broker itself: the agent's output names that page, their Dispatch Inbox links it, and Dispatch decides no secret request at all.
   A broker that is not given its four `BROKER_SIGNIN_*` settings does not start, so a pin move that drops them stops at its first new pod while the old pods go on serving.
-  The shim's renewer, `agent-secrets renew --pod-token-file <the projected token>`, sends the pod's current token with every renewal, and the broker refuses a renewal whose token names another pod UID or service account than the enrollment's (`POD_IDENTITY_MISMATCH`, which the renewer retries until the lease ends).
+  The shim's renewer, `agent-secrets renew --pod-token-file <the projected token>`, sends the pod's current token with every renewal, and the broker refuses a renewal whose token names another pod UID or service account than the enrollment's (`POD_IDENTITY_MISMATCH`, which the renewer retries until the lease ends, as it does every refusal but `POD_TOKEN_REQUIRED` and `ENROLLMENT_NOT_LIVE`).
   While the broker cannot read the issuer of the pod's cluster, it answers the renewal `503 ISSUER_UNAVAILABLE` with `Retry-After`, and the renewer sends its next renewal no sooner than that wait, read as at most a minute.
   The token is not yet required: once any enrollment naming a pod UID has renewed with that pod's token, the broker refuses a renewal without one (`POD_TOKEN_REQUIRED`, on which the renewer stops) from every enrollment naming that pod, whichever machine login made it, so the copied-token gap closes for every pod UID a current-image pod has renewed under.
   A pod on an older worker image never sends one and renews as before, each renewal logged at WARN, so the gap stays open for old-image UIDs until the release that requires the token (the broker's operate page, "The renew token check").
@@ -11486,7 +11574,7 @@ each issue's pod (every role of it alike) and the image probe's.
   Wait until the listener answers `404` with no holder for the contained claim's role (reason `unclaimed`) or names another session, forget, and resume the contained claim.
   Resume the claim you suspended only once `GET /v1/roles/<contained claim>` names the contained claim's new session: a holder resumed before then can take the contained claim's role from a transcript the two claims share, since a resumed process claims the role its transcript last claimed while it holds none.
   The wait is the bound above, counted from the stopped process's last registration, so the answer of `GET /v1/roles/<token>`, not the clock, says when to forget.
-  Stopping the contained claim's pod or pane by hand has the daemon send a clean stop of its session, which can end the registration of the rightful holder's process under the same id, and its role claims with it, until that process's next heartbeat, about 90 seconds later, when it registers again on its own.
+  Stopping the contained claim's pod or pane by hand has the daemon send no clean stop of its session, because the claim records a name it does not hold, so the registration under that id lapses within the bound above.
   A refusal because the listener refuses the lookup itself the same way every time (a wrong bearer's `401` or `403`, a claim record it cannot decode, an answer that does not decode) is a fault no suspend fixes: fix the listener or the daemon's Envoy bearer.
   The daemon's own retries of a claim in a new session, the workflow's and the controller keeper's, meet the same refusals: the keeper logs the wait for the role once at Warn, with the claim to suspend and the bound, and a refused lookup once at Error with the listener's status, and a workflow start logs them as a waiting row and as a failing one.
   A pod-session registration a daemon before the hold wrote for it (`exchange_audience`) is renewed by no daemon after, and the broker keeps it `oauthstore.PodSessionRetention`, 24 hours, past its last write.
@@ -11606,6 +11694,7 @@ each issue's pod (every role of it alike) and the image probe's.
   Unset, no pod carries the token, no role is told either variable, and the name, the path and both variables stay the operator's (the variables a launch spec's too), so a deployment that never sets it runs exactly as before the key existed.
   The token is a volume of the pod, fixed when the pod is created, so turning the key on, or moving its audience, reads as drift of every enrolled issue pod (`agent-secrets-exchange`), which its update round replaces; until then a role started in such a pod is told no identity, so its sessions keep the credential they had rather than fail every trade on a file that is not there.
   Turning the key off replaces no pod: the next generation of each role is told no identity, though its pod still mounts the token until it is replaced.
+  [`controller_only_exchange`](#the-controllers-own-dispatch-credential-controller_only_exchange) without `dispatch_token_broker` keeps the token, and the registrations below, to the controller's pod.
 
   - With the key set, the daemon also registers each role's session for the pod it runs in, which the broker's exchange requires of a pod whose account's exchange entry fixes no session: it posts the pod's own token for the broker's audience (the one the shim's hello carries, or the one the shim reads again), the session name and the thumbprint of the role's own key (the one its shim's hello names) to the broker's `POST /v1/oauth/exchange/pod-sessions`, under its own ServiceAccount token as the bearer, the credential that route's class checks.
 
@@ -11697,7 +11786,7 @@ each issue's pod (every role of it alike) and the image probe's.
   The image probe runs every provider key command the agents' models need, at every boot.
   A command that fails is "no working credentials", whether the cause is a revoked token or a network blip:
   the gate cannot tell the two apart, and passing on a failed key is the fallback the gate exists to stop.
-  Nothing restarts the Go daemon on its own: it runs off the cluster, and whoever started it starts it again.
+  The daemon then exits, and whatever started it starts it again: its Deployment in the cluster, or the operator for a daemon off the cluster.
 
 #### The Dispatch identity the broker can issue
 
@@ -11734,8 +11823,8 @@ An issued token carries these claims and no others:
   No reader of this release reads it and introspection never answers it: it is there so an older broker replica answering introspection beside this one answers `"project":"<key>"`, which this release's readers refuse, rather than a named token naming no project.
   Every other token carries none.
 
-- `scope` — the OAuth scope the token holds, RFC 7662's `scope` member: `read` for a read entry's token and for a token whose trade asked for `read`, `read person` for such a token that carries `read-person` and names a person, `results` for a result entry's token, which holds no other scope, `legion-status` for the token of a `BROKER_EXCHANGE_ACCOUNTS` entry whose fixed session is `legion-daemon:<its own project>`, a Legion daemon's own entry, whose trade did not ask for `read`, and for a `consented` token the scopes its person approved, sorted: `person`, `p0`, both or neither.
-  Dispatch reads `legion-status` (`DISPATCH_LEGION_STATUS_SCOPE`).
+- `scope` — the OAuth scope the token holds, RFC 7662's `scope` member: `read` for a read entry's token and for a token whose trade asked for `read`, `read person` for such a token that carries `read-person` and names a person, `results` for a result entry's token, which holds no other scope, `legion-status` for the token of a `BROKER_EXCHANGE_ACCOUNTS` entry whose fixed session is `legion-daemon:<its own project>`, a Legion daemon's own entry, whose trade did not ask for `read`, `issue-create` for the token of a `BROKER_EXCHANGE_ACCOUNTS` entry that `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, a project controller's own entry naming one project and a person and fixing no session, whose trade did not ask for `read`, and for a `consented` token the scopes its person approved, sorted: `person`, `p0`, both or neither.
+  Dispatch reads `legion-status` as the proof of a Legion daemon's own token for its step records, its plans and its role-holder publications, and `issue-create` for issue creation (`DISPATCH_ISSUE_CREATE_SCOPE`).
   Every other token carries none, whatever session it carries.
 
 - `ci` — the GitHub Actions run a result entry's token was minted for: its `repository`, `workflow_ref`, `ref`, `sha`, `event_name`, `run_id`, `run_attempt`, `runner_environment` and `check_run_id`, as the run's own GitHub token names them (`CIRun`, `packages/envoy/internal/cipher/oauthwire`).
@@ -11885,7 +11974,8 @@ A machine login's access token is exchanged in both cases, because its subject t
 For the settings themselves, read the broker's generated configuration reference, which `docs/site/generators/broker-reference.sh` writes from the doc comments in `packages/envoy/internal/cipher/config/config.go`, and the walk-through in `docs/site/src/content/docs/broker/guides/run-locally.md`, its sections "Exchange a pod's token" and "Exchange a job's token".
 
 Of what Legion runs, the operator-launched controller can present such a token, and under `dispatch_token_broker: true` so can the daemon and each role it starts in a pod that carries the exchange identity ([The daemon's own Dispatch credential](#the-daemons-own-dispatch-credential-dispatch_token_broker)).
-Without that setting, a pod, the daemon and the daemon-launched controller present the daemon's shared bearer that [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod) describes, and a tmux pane always does, since a tmux daemon is refused the setting.
+Without that setting, issue pods and the daemon present the daemon's shared bearer that [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod) describes, as does the daemon-launched controller unless `controller_only_exchange` gives it its own credential ([The controller's own Dispatch credential](#the-controllers-own-dispatch-credential-controller_only_exchange)).
+A tmux pane always presents the shared bearer because a tmux daemon is refused both settings.
 An operator-launched controller presents the token its own file names, or, under `dispatch_token_broker: true`, a token it trades for at this exchange.
 Dispatch decides a broker token wherever `DISPATCH_AGENT_SECRETS_URL` names the broker (`brokerTokenVerifier`, `packages/envoy/cmd/dispatch/startup_auth.go`): it acts as the session and the person or the service the token names (`packages/envoy/internal/dispatch/api/broker_token.go`).
 A `named` token whose entry names one project writes every project's objects that a token naming no project may write.
@@ -11981,7 +12071,7 @@ A pod's volumes are fixed when the pod is created, so a pod built before the set
 The daemon reads the file at boot and never calls Dispatch with it.
 A launch into such a live pod carries the transition token as every launch carried the shared token before: as `DISPATCH_TOKEN` in its start command, which its role reads through `DISPATCH_TOKEN_FILE`, and with no `DISPATCH_TOKEN_BROKER`.
 A launch into a pod that carries the exchange identity never carries it, with the file named or not.
-A launch never replaces such a pod: where a launch into the pod is refused until its update round replaces it (`awaitsPodRound`, below), the drift is of a kind that breaks (`exchange_identity`), so a round opens at once and replaces the pod whatever the read of its workspace finds.
+A launch never replaces such a pod: where a launch into the pod is refused until its update round replaces it (`awaitsPodRound`, below), the drift is of a kind that breaks (`exchange_identity`), so a round opens at once, unless a project's pause still holds the pod, a keep of it that a waiting launch needs stands, or the project's update limits hold the opening back, and replaces the pod whatever the read of its workspace finds, but for an unused disk that a project's pause holds ([Pausing a project](#pausing-a-project)).
 With the transition file named, and with `envoy_token_file` named too, the exchange identity's drift is of a kind that drains (`exchange_identity_served`): no launch into the pod is refused, so its roles keep working under the drift, and no update round opens for it; the pod keeps working until its idle release ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
 A daemon that holds no Envoy bearer (no `envoy_token_file`) refuses a launch into a pod that carries no exchange identity whatever transition file Dispatch has, since its role would hold no credential for the listener ([The daemon's own Envoy credential](#the-daemons-own-envoy-credential-no-envoy_token_file)), so there that pod's drift breaks (`exchange_identity`) and a round replaces it.
 A pod whose exchange token differs from the one a pod built now projects only in its lifetime still trades (`carriesExchangeIdentity`), and its drift drains too, with the file named or not.
@@ -12018,7 +12108,7 @@ The architect's `workspace-taken` notice names such a claim only where it record
   Where the replacement is made over a read that found work or failed, the notice names that claim beside the claims the round did not wait for (`notAskedToPush`).
 
 With no transition file named, the drift of a pod that carries no exchange identity breaks the pod (`awaitsPodRound`): every launch into it is refused, so a keep of the pod could leave a waiting claim that is its issue's only claim with no way to run again.
-Its round replaces the pod after the read of its workspace whatever the read finds, and tells the issue's architect what the read found ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
+Its round replaces the pod after the read of its workspace whatever the read finds, but for an unused disk that a project's pause holds ([Pausing a project](#pausing-a-project)), and tells the issue's architect what the read found ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
 
 Where the pod goes before its round is over, the daemon's message that the pod went names such a claim by the same rule, with the other members that had not answered and whose work may be on the pod's disk (`lostClaims`).
 That holds where the pod is recreated from the issue's Sandbox without the exchange identity, and the runtime refuses each claim's retry again for the pod in its place: a role that never ran an agent and is refused for the pod that went with no session is named for it nothing, whatever pod it waits on by then.
@@ -12059,12 +12149,54 @@ A daemon on `dispatch_token_file` publishes nothing, so there the key changes no
 Turning it off takes effect at the next boot, whose publication clears the session.
 A release before the key refuses it (`unknown key controller_p0`), so a rollback to such a release takes the key out of `legion.yaml` first.
 
+#### The controller's own Dispatch credential: `controller_only_exchange`
+
+`controller_only_exchange: true` gives the daemon-launched controller a broker-traded Dispatch credential for its own session.
+The setting defaults to false and reuses `runtime.kubernetes.agent_secrets.url` and `runtime.kubernetes.agent_secrets.exchange_audience`.
+It adds no audience or broker address.
+
+Without `dispatch_token_broker`, only the controller's pod projects the exchange token for that audience.
+Only the controller is told the exchange identity and `DISPATCH_TOKEN_BROKER=1`, with no `DISPATCH_TOKEN_FILE` or shared Dispatch token in its launch.
+The daemon registers the controller's actual session at the broker after its shim's hello.
+That session is the daemon-chosen id for a fresh launch, the recorded id on resume, and a new id after fresh-session replacement.
+No issue-pod session is registered for exchange under this setting.
+
+Every pod keeps `agent-secrets-token`, the enrollment projection, and its agent-secrets key directory.
+Issue pods and the daemon keep their configured Dispatch credential and Envoy bearer.
+The controller still runs as `runtime.kubernetes.pod.controller_service_account`, and issue pods still run as `runtime.kubernetes.pod.service_account`.
+
+Beside `dispatch_token_broker: true`, every pod already receives the exchange identity and every role already trades for its own Dispatch credential.
+The controller-only setting then changes nothing, so it can remain on through a later global-broker cutover.
+
+**Required keys.**
+The loader accepts true only under `runtime: kubernetes`, with `runtime.kubernetes.pod.controller_service_account` and `runtime.kubernetes.agent_secrets.exchange_audience` (`resolveControllerOnlyExchange`, `packages/daemon/internal/config/stage3.go`).
+The account key itself requires `controller: daemon`.
+It must also name another account than the issue pods run as, `runtime.kubernetes.pod.service_account` or the namespace's `default` while that is unset, since the broker tells the controller's trade from an issue pod's by the account each pod runs as.
+A missing account is refused with `controller_only_exchange needs runtime.kubernetes.pod.controller_service_account`, the issue pods' own account with `controller_only_exchange needs runtime.kubernetes.pod.controller_service_account to differ from runtime.kubernetes.pod.service_account`, and a missing audience with `controller_only_exchange needs runtime.kubernetes.agent_secrets.exchange_audience`, each followed by the reason.
+Without the global broker, `envoy_token_file` remains required because no issue pod can trade for a listener credential.
+The operator's pod environment may set none of `AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_MACHINE_TOKEN_FILE` and `DISPATCH_TOKEN_BROKER`, since it reaches the controller's pod too.
+
+**Broker configuration.**
+The controller's ServiceAccount needs its own `BROKER_EXCHANGE_ACCOUNTS` entry and the daemon's `BROKER_POD_REGISTRARS` entry must permit that account.
+The controller still needs its enrollment grants under `BROKER_SERVICES`.
+The setting declares no account or grant at the broker and changes no production configuration.
+
+**Existing pods and rollback.**
+Turning the setting on replaces no issue pod.
+An existing issue pod keeps any exchange projection until replacement, and earlier broker registrations can remain valid until their retention expires; this setting does not revoke them.
+Its next role launch is told no exchange identity and receives the existing shared Dispatch credential.
+A running controller keeps its launch credential until its next launch.
+At that launch, a controller pod lacking the required projection is replaced through the existing controller drift path.
+The state API does not expose this daemon-only setting.
+A release predating the key refuses it as unknown, so remove it from `legion.yaml` before rolling back to that release.
+
 #### The daemon's own Envoy credential: no `envoy_token_file`
 
 A daemon under `runtime: kubernetes` may leave `envoy_token_file` out where `runtime.kubernetes.agent_secrets.exchange_audience` is set (`checkKubernetesKeys`, `packages/daemon/internal/config/kubernetes.go`).
 Then no pod is handed the Envoy bearer: a launch carries no `ENVOY_TOKEN`, and no role is told `ENVOY_TOKEN_FILE`.
 Each role's Envoy client trades the pod's exchange identity for a broker token of the role's own session, as it does for Dispatch under `dispatch_token_broker`.
 Without `exchange_audience` the file is required, because no pod would have any credential for the listener.
+[`controller_only_exchange`](#the-controllers-own-dispatch-credential-controller_only_exchange) without `dispatch_token_broker` keeps the file required.
 A daemon that names the file presents the bearer on its own calls and hands each pod a copy.
 
 A pod's volumes are fixed when the pod is created, so a pod built before `exchange_audience` was set carries no exchange identity.
@@ -12198,8 +12330,8 @@ The tmux runtime looks for the recorded session file on the daemon host, in the 
 A session found nowhere is a session no store holds, whether or not `take_over` is set:
 the claim starts a fresh agent, charged nothing, and the loss is posted on the issue and told to its architect and to the new agent in its own prompt, so a lost session is loud rather than silent.
 Oh My Pi refuses too: measured on the pinned build (`omp --resume=<missing path> --mode rpc`), it prints `Error: Session "<path>" not found.` on stderr, writes no frame, and exits 1 (`main.ts` opens a resume by path with `throwIfMissing: true` and ends the process on that error, `exitForSessionResolutionError`).
-Under Kubernetes there is no file to look for and no init container that looks for one:
-every session is a row in the session database, and the pod's disk, which dies with the pod, never holds a transcript.
+Under Kubernetes there is no Oh My Pi session file to look for and no init container that looks for one: every Oh My Pi session is a row in the session database.
+A Claude Code role's transcript and phase record are files on the pod's disk that its launcher also keeps as rows.
 The role's own launcher makes the check instead, inside the pod and before it starts the child:
 it looks the recorded session up in the table through the mounted URL file and names which of two things it met in one field of its start answer, `session`, rather than in prose.
 A table that holds no such session (`gone`) is that session gone, and the daemon starts the fresh agent above.
@@ -12221,7 +12353,7 @@ Through such a launcher the daemon names no session and no file, and the agent's
 That launcher reads no row and tells the agent that its workspace was not recreated, so the daemon's own prompt for that launch says that the workspace may have been recreated since the session last ran.
 Where that start does not register as the recorded session, because its process ends first or the registration deadline passes, the next try forgets the session, and neither that end nor the forget is charged.
 Oh My Pi ends such a start with exit code 1 when no row holds the id, on both builds measured, `18.18.6-sami.20261117-013345` and `18.18.6-sami.20261119-162325` (dispatch://INFRA-4108/comment/c0824089-87ef-4e1b-80e2-016a08e4133f).
-The second measured build and the pinned build (`18.18.6-sami.20261212-072304`) wait up to 35 s for another process to release its lease or for the lease to expire (`main.ts`'s `claimOpenedSession` and `sql-session-storage.ts`'s `SESSION_OPEN_CLAIM_WAIT_MS`).
+The second measured build and the pinned build (`18.18.6-sami.20261215-002434`) wait up to 35 s for another process to release its lease or for the lease to expire (`main.ts`'s `claimOpenedSession` and `sql-session-storage.ts`'s `SESSION_OPEN_CLAIM_WAIT_MS`).
 If the session remains held, they exit with code 1, because the daemon sets `OMP_SESSION_EXCLUSIVE=1` on every Oh My Pi resume.
 A row whose recorded directory is gone ends such a start with exit code 1 on the first measured build only.
 In RPC mode the pinned build resumes the same row and id, uses the launch directory, and leaves the transcript at its recorded path (`SessionManager.#openWorkspace`, `main.ts`'s `keepSessionInPlace` and `switchToResumedProject`).
@@ -12280,7 +12412,7 @@ This table is the retired TypeScript daemon's; for the pods Legion runs today se
 | `tree` | the tree PVC `legion-<tree-slug>` | `/legion` | both containers |
 | `tree` (subPath `sessions`) | same PVC | `/home/legion/.omp/profiles/legion/agent/sessions` | main — OMP's session directory, so a replacement pod finds the file it resumes |
 | `providers` | Secret `legion-<project>-providers` (read-only) | `/var/run/legion/providers` | main |
-| `boot` | the per-pod Secret, one key per secret the daemon delivers: `LEGION_BOOT_TOKEN`, and `ENVOY_TOKEN` when the daemon has an Envoy bearer (read-only) | `/var/run/legion/boot` | main |
+| `boot` | the per-pod Secret, one key per secret the daemon delivers: `LEGION_BOOT_TOKEN` (read-only) | `/var/run/legion/boot` | main |
 | `provision` | the per-pod Secret, key `LEGION_PROVISION_TOKEN` (read-only) | `/var/run/legion/provision` | init only |
 | `grant` | memory-backed `emptyDir` (1Mi) | `/var/run/legion/grant` | main — where the extension writes the grant it mints before each bash command and each tool call Oh My Pi serves with `gh` |
 
@@ -12447,8 +12579,8 @@ The image probe's pod runs as `service_account`, so the probe at boot does not c
 create that ServiceAccount in `runtime.kubernetes.namespace` before naming it.
 It is the `legion-daemon` service's own pod because `BROKER_SERVICES` maps the account it runs as to `legion-daemon`.
 A service may name several accounts, so a controller given an account of its own keeps that service's secrets only when `BROKER_SERVICES` also names that account for `legion-daemon`.
-With `agent_secrets.exchange_audience` set, the controller's pod also projects an exchange token of its own account and trades it as an issue pod does (`exchangeTokenProjection`, `manifest.go`), and the broker refuses a pod-sessions registration of an account that neither `BROKER_EXCHANGE_ACCOUNTS` nor `BROKER_EXCHANGE_READ_ACCOUNTS` lists (`403 POD_ACCOUNT_NOT_LISTED`, `packages/envoy/internal/cipher/api/handlers_pod_sessions.go`).
-So a controller given an account of its own loses that trade unless one of those two lists names its account too.
+With `agent_secrets.exchange_audience` set, the controller's pod also projects an exchange token of its own account and trades it as an issue pod does (`exchangeTokenProjection`, `manifest.go`), and the broker refuses a pod-sessions registration of an account that none of `BROKER_EXCHANGE_ACCOUNTS`, `BROKER_EXCHANGE_JOB_ACCOUNTS` and `BROKER_EXCHANGE_READ_ACCOUNTS` lists (`403 POD_ACCOUNT_NOT_LISTED`, `packages/envoy/internal/cipher/api/handlers_pod_sessions.go`), and, for an entry that fixes its session (every read entry, and a job entry that names one), with `409 SESSION_FIXED`.
+So a controller given an account of its own loses that trade unless `BROKER_EXCHANGE_ACCOUNTS`, or `BROKER_EXCHANGE_JOB_ACCOUNTS` for an entry that fixes no session, names its account too.
 Its `slack_post` replies with `LEGION_SLACK_BOT_TOKEN`, the Slack app's bot token, which the operator stores as a shared agent secret (owner `shared`, tier `agent`), so the broker grants it with no person asked to every session enrolled with it, the controller's and every issue pod's among them, whatever service or person the session belongs to.
 Once that token carries the tag `project-channels=slack`, a session whose credential names a private Dispatch project gets it only behind the broker's airlock, which spends it on `POST /api/chat.postMessage` to a channel that project's owner named and on nothing else, so a private project's controller posts only to its project's channels and cannot read a Slack thread with it.
 Legion sets no affinity on it, so under Karpenter it lands wherever a node has room for it (on GKE Autopilot it usually gets a node of its own, [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), and it is annotated `karpenter.sh/do-not-disrupt:

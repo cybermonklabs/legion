@@ -285,12 +285,6 @@ type bootConfig struct {
 	// by the broker client on each call, never here: a projected token rotates.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
-	// LegionStatusScope is DISPATCH_LEGION_STATUS_SCOPE=on. It turns on the refusal of three
-	// writes of a Legion issue from a credential that holds neither the person scope nor
-	// legion-status: a write of its status, the removal of its legion label, and a move that
-	// leaves it under no labelled issue, but for the status write of the architect of an issue
-	// above (api's legion_status_scope.go). Unset or off, it is false (api.Deps.LegionStatusScope).
-	LegionStatusScope bool
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE=on. Unset or off leaves issue creation
 	// unchanged; on requires person or issue-create (api.Deps.IssueCreateScope).
 	IssueCreateScope bool
@@ -379,6 +373,10 @@ type bootConfig struct {
 	// (textversions.Run), so it takes no hold and writes no row of search_text_versions or its
 	// cursor. Unset or on, it starts the fill.
 	SearchFillOff bool
+	// TextTreeFillOff is DISPATCH_TEXT_TREE_FILL=off: this process does not start the display tree
+	// fill (texttreefill.Run), so it takes no lease of the fill's, stores no tree of the fill's,
+	// drops no version and moves no cursor. Unset or on, it starts the fill.
+	TextTreeFillOff bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.

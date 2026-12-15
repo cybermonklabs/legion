@@ -180,7 +180,6 @@ const (
 // readsWithoutAViewer names each exported read of the store that takes no acting person, with
 // the reason it binds no predicate (storeReads lists them from the package's source).
 var readsWithoutAViewer = map[string]string{
-	"AskPartIDs":           nodeDetail,
 	"BlockChanges":         nodeDetail,
 	"BlockEmbeddingStates": nodeDetail,
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
@@ -197,7 +196,6 @@ var readsWithoutAViewer = map[string]string{
 	"CurrentItemBlockText": nodeDetail,
 	"DecisionFacts":        serverWork + " - a version write's read phase reads what the store and the asks rows hold of the version's decisions, readings and ask blocks",
 	"DocumentCopiedFrom":   serverWork + " - a settlement's read phase reads which blocks of its document hold a copied_from, to retract it from each that is no longer an ask block",
-	"DocumentIsCited":      noNode,
 	"DocumentsOwedWindows": serverWork,
 	"ExcerptsMoved":        serverWork + " - a write's read phase works out which of its document's excerpts the update it queues moves",
 	"HeldTargets":          serverWork + " - a write's read phase reads the edges of the source its reconciliation replaces",
@@ -207,12 +205,10 @@ var readsWithoutAViewer = map[string]string{
 		"holds - and a rule that skipped an issue it may not see would let a cycle through that issue, route an event short " +
 		"of its root or leave an ancestor out of work above an issue in work; the status change's plan names the ancestors " +
 		"it will move to the caller who asked to move them, in its dry run, its answer and its 403 PROJECT_SCOPE",
-	"IssueDescendantRows": "every caller is a rule of a write - a status change's plan, which moves or unlinks every open " +
-		"issue under the parent so that the parent status rule (R24) holds, and the move check of who writes a Legion-run " +
-		"issue's spec, which judges each issue of the moved subtree that Legion runs - and a plan that skipped an issue it " +
-		"may not see would leave that issue open under a done parent, and a move check that skipped one would let a writer " +
-		"take that issue by moving the issue above it; the plan names the issues it will move or unlink to the caller who " +
-		"asked to move or unlink them, in its dry run, its answer and its 403 PROJECT_SCOPE",
+	"IssueDescendantRows": "its caller is a rule of a write - a status change's plan, which moves or unlinks every open " +
+		"issue under the parent so that the parent status rule (R24) holds - and a plan that skipped an issue it may not " +
+		"see would leave that issue open under a done parent; the plan names the issues it will move or unlink to the " +
+		"caller who asked to move or unlink them, in its dry run, its answer and its 403 PROJECT_SCOPE",
 	"IssueInheritingDescendantRows": "every caller is a rule of a write - the issues whose resolved priority a write of " +
 		"an issue's own priority or its parent moves, each of which takes its priority from that issue in whatever project " +
 		"it is in - and a set that skipped an issue its writer may not see would leave that issue's resolved priority, to " +
@@ -263,9 +259,7 @@ var readsWithoutAViewer = map[string]string{
 	"RemovedBlockNode": nodeDetail,
 	"ScopeSources":     serverWork,
 	"SourceText":       serverWork,
-	"StaleLensesOn": serverWork + " - a document's removal reads the stale lenses on the removed document to take each " +
-		"gone with all that stands beneath it, those its caller may not see included",
-	"StillOwed": serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
+	"StillOwed":        serverWork + " - a drain's read phase checks the queue row it listed is still owed under the source's owner lock",
 	"Unstamped": serverWork + " - a late index pass reads, inside the transaction that then stamps, whether its stamp has rows of the " +
 		"source to fill; it answers a yes or no and no node",
 	"VersionTexts.BlockText": nodeDetail + " - the text, at the owed version, of a block of a document whose block index is owed, " +
@@ -682,6 +676,15 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	family("IssueDescendants", func(recorder *recordingQueryer, record recordCall) {
 		record("IssueDescendants", "IssueDescendants of CORE-1", func() error {
 			_, err := IssueDescendants(ctx, recorder, who, "CORE-1")
+			return err
+		})
+	})
+	family("DeletedDocumentBlockNames", func(recorder *recordingQueryer, record recordCall) {
+		record("DeletedDocumentBlockNames", "DeletedDocumentBlockNames of current and pinned blocks", func() error {
+			_, err := DeletedDocumentBlockNames(ctx, recorder, who, []DocumentBlockAddress{
+				{Document: "CORE-1/spec", Block: "no-such-block"},
+				{Document: "CORE-1/spec", Block: "no-such-block", Pin: 1},
+			})
 			return err
 		})
 	})

@@ -1,7 +1,6 @@
 // Package bep reads Bazel's newline-delimited JSON build-event stream (--build_event_json_file)
-// and holds the invocation artifact that each CI job's collector writes from it: the results
-// directory's manifest.json and its report associations (artifact.go), and Bundle, the collector
-// itself (bundle.go).
+// and validates captured invocation artifacts: the results directory's manifest.json and its
+// report associations (artifact.go).
 //
 // The reader follows the messages of Bazel 8.9.0's build_event_stream.proto
 // (https://github.com/bazelbuild/bazel/blob/8.9.0/src/main/java/com/google/devtools/build/lib/buildeventstream/proto/build_event_stream.proto)

@@ -1103,16 +1103,17 @@ type verdictRow struct {
 	postedAt                   time.Time
 }
 
-// change is one post at a head: a new run (create) or a patch of the published run's summary, with
-// the new summary's hash and the head's published row. capWait is whether it patches the numbers
-// of a wait for the queue cap, which keeps its title as the queue moves (headTitle): a patch of a
-// verdict whose pull requests wait for the cap (WaitsForCap). A create, a queue stay's patch,
-// whatever the title of the run it keeps, and a patch of a wait for a layer below it, which has no
-// such numbers, are not.
+// change is one post at a head: a new run (create), made for reason (createReason), or a patch of
+// the published run's output, its title and summary, with the new summary's hash and the head's
+// published row. capWait is whether it patches a wait for the queue cap, whose numbers move as the
+// queue does while its title stays (headTitle): a patch of a verdict whose pull requests wait for
+// the cap (WaitsForCap). A create, a queue stay's patch, whatever the title of the run it keeps,
+// and a patch of a wait for a layer below it, which has no such numbers, are not.
 type change struct {
 	verdict HeadVerdict
 	summary string
 	create  bool
+	reason  string
 	capWait bool
 	row     verdictRow
 
@@ -1142,6 +1143,23 @@ func (p *publication) groupPosition(head string) int {
 	return p.groupPositions[head]
 }
 
+// createReason is why a head whose verdict concludes conclusion gets a new run rather than a patch
+// of the run posted there (row, where posted says the head has one), or "" where a patch serves:
+// the head has no posted run, the posted run's conclusion differs, or the posted run is not
+// confirmed, so GitHub may hold a newer run than the row names. A changed conclusion is named
+// before an unconfirmed run, since it alone makes a new run whatever GitHub holds.
+func createReason(row verdictRow, posted bool, conclusion string) string {
+	switch {
+	case !posted:
+		return "no posted run"
+	case row.conclusion != conclusion:
+		return "conclusion changed"
+	case !row.confirmed:
+		return "posted run not confirmed"
+	}
+	return ""
+}
+
 // failureFirst orders a failure before a success: a failure holds a merge, so a hold is posted
 // before a pass.
 func failureFirst(a, b change) int {
@@ -1165,8 +1183,11 @@ func falseFirst(a, b bool) int {
 // heads a queue stay or the cap's keep kept their published run at and withheld one from. The
 // order the creates are posted in is installationOrder's alone, and the patches' is patch's.
 //
-// A head whose conclusion or title differs from its posted verdict, or whose posted run is not
-// confirmed, gets a new run, and one whose summary alone differs has its run's summary patched.
+// A head whose conclusion differs from its posted verdict, whose posted run is not confirmed, or
+// that has no posted run gets a new run (createReason). One whose title or summary alone differs
+// has its run's title and summary patched: a new run moves the head's CI record in the listener,
+// which then settles the head again, and a hold's title names every holder, so a holder joining
+// or leaving a hold that stays would otherwise make a new run each time.
 // A head whose publication could not be observed (unread) gets no new success: a new create
 // intent already made its posted run unconfirmed durably, and a failed observation permits its
 // first conservative correction, a failure, but is no new evidence requiring the same confirmed
@@ -1174,10 +1195,10 @@ func falseFirst(a, b bool) int {
 // still hold the pull request in its queue, which its check admitted, and its queue place is
 // unread, so no new success can be made of it either. The run published there keeps its
 // conclusion and title, and only its summary is patched to say why; a head with no run published
-// keeps none. A patch GitHub answers 404 or 410 for forgets the run as any patch does, so the head
-// then has none, and a stay makes no new one in its place. A head the window keeps
-// (HeadVerdict.Kept) gets nothing posted, not even its summary, until the queue read answers the
-// move that keeps it.
+// keeps none. A patch GitHub answers 404 or 410 for, or an invalid-App refusal followed by a read
+// proving another App owns the run, forgets it, so the head then has none, and a stay makes no new
+// one in its place. A head the window keeps (HeadVerdict.Kept) gets nothing posted, not even its
+// summary, until the queue read answers the move that keeps it.
 func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[string]bool, stays map[string][]int) (creates, patches []change, kept, withheld int) {
 	for _, v := range verdicts {
 		row, ok := posted[v.Head]
@@ -1204,10 +1225,10 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			continue
 		}
 		sum := summarySHA(v.Summary)
-		switch {
-		case !ok || !row.confirmed || row.conclusion != v.Conclusion || row.title != v.Title:
-			creates = append(creates, change{verdict: v, summary: sum, create: true, row: row})
-		case row.summary != sum:
+		switch reason := createReason(row, ok, v.Conclusion); {
+		case reason != "":
+			creates = append(creates, change{verdict: v, summary: sum, create: true, reason: reason, row: row})
+		case row.title != v.Title || row.summary != sum:
 			capWait := slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool { return r.Kind == WaitsForCap })
 			patches = append(patches, change{verdict: v, summary: sum, capWait: capWait, row: row})
 		}
@@ -1405,7 +1426,9 @@ func (e *Evaluator) renew(p *publication) {
 // post makes one post of repository p within PostsPerMinute and PostsPerHour, or for the numbers
 // of a wait for the queue cap within CapWaitPostsPerMinute and CapWaitPostsPerHour. A refused
 // reservation, a lost journal, GitHub's rate limit and a token GitHub no longer takes end p's
-// posting (stop); any other failure leaves p incomplete and goes on.
+// posting (stop); any other failure leaves p incomplete and goes on. An acknowledged GitHub create
+// is logged with the run's id and why the head got a new run (change.reason), so a churn of runs
+// at a head shows in the log even if recording the verdict fails.
 func (e *Evaluator) post(p *publication, c change) {
 	ctx, lease, log, repo := p.ctx, p.lease, p.log, p.repo
 	group := c.verdict.mergeGroup()
@@ -1479,13 +1502,34 @@ func (e *Evaluator) post(p *publication, c change) {
 			}
 			e.mu.Unlock()
 			p.stop(time.Time{})
+		case hasStatus && !c.create && status.Status == 403 && strings.HasPrefix(status.Message(), "Invalid app_id"):
+			// A refused patch alone does not prove who owns the run.
+			run, readErr := e.GitHub.CheckRun(ctx, p.token, p.owner, p.name, id)
+			var appID int64
+			var appErr error
+			if readErr == nil {
+				appID, _, appErr = e.GitHub.AppIdentity(ctx)
+			}
+			if readErr == nil && appErr == nil && appID > 0 && run.AppID > 0 && run.AppID != appID {
+				tag, deleteErr := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3`, repo, c.verdict.Head, id)
+				if deleteErr != nil {
+					log.Error("dispatch: merge window: forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", deleteErr)
+				} else if tag.RowsAffected() > 0 {
+					log.Info("dispatch: merge window: forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID)
+				}
+			} else {
+				log.Info("dispatch: merge window: retain a refused run", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", errors.Join(readErr, appErr))
+			}
 		case hasStatus && !c.create && (status.Status == 404 || status.Status == 410):
-			// Only an answer establishing that the target is gone permits a new run.
+			// GitHub's answer establishes that the target is gone.
 			if _, err := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2`, repo, c.verdict.Head); err != nil {
 				log.Error("dispatch: merge window: forget a run GitHub refused to patch", "error", err)
 			}
 		}
 		return
+	}
+	if c.create {
+		log.Info("dispatch: merge window: create a check run", "reason", c.reason, "check_run", id)
 	}
 	if err := confirmPublication(ctx, lease, reservation, repo, c.verdict, id, c.summary, at, c.create || c.row.confirmed); err != nil {
 		// This may be a response from a session whose gate a successor now owns.

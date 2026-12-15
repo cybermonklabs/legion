@@ -19,6 +19,12 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [In CI](docs/stage1-skeleton.md#in-ci)
 
+## [pane-environment-tmux.sh](docs/pane-environment-tmux.md)
+
+## [pane-user-sudo.sh](docs/pane-user-sudo.md)
+
+## [pane-user-hostile.sh](docs/pane-user-hostile.md)
+
 ## [leak-guard-image-job.sh](docs/leak-guard-image-job.md)
 
 ## [pack-memory-job.sh](docs/pack-memory-job.md)
@@ -51,6 +57,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [controller-sweep-kind.sh](docs/controller-sweep-kind.md)
 
+## [controller-exchange.sh](docs/controller-exchange.md)
+
 ## [share-volumes-kind.sh](docs/share-volumes-kind.md)
 
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
@@ -65,9 +73,15 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [role-profile-kind.sh](docs/role-profile-kind.md)
 
+## [claude-plugin-layout-kind.sh](docs/claude-plugin-layout-kind.md)
+
 ## [automatic-upgrade-kind.sh](docs/automatic-upgrade-kind.md)
 
 ## [tar-pin.sh](docs/tar-pin.md)
+
+## [prepush-strace-experiment.sh](docs/prepush-strace-experiment.md)
+
+## [prepush-strace-control.sh](docs/prepush-strace-control.md)
 
 ## [dispatch-claimant-delivery.sh](docs/dispatch-claimant-delivery.md)
 
@@ -79,6 +93,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
+## [whole-text-input-production.sh](docs/whole-text-input-production.md)
+
+## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
+
 ## [leading-mark-reads.sh](docs/leading-mark-reads.md)
 
 ## [dispatch-browser-timing/drive.sh](docs/dispatch-browser-timing.md)
@@ -88,6 +106,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
 
 ## [verification-results.sh](docs/verification-results.md)
+
+## [results-many-heads.sh](docs/results-many-heads.md)
 
 ## [typed-block-parity.sh](docs/typed-block-parity.md)
 
@@ -127,6 +147,12 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [live-rig-cleanup-order.sh](docs/live-rig-cleanup-order.md)
+
+## [next-change-reasons.sh](docs/next-change-reasons.md)
+
+### [Released-image mode](docs/next-change-reasons.md#released-image-mode)
+
 ## [message-refused-rig.sh](docs/message-refused-rig.md)
 
 ## [mode-switch.sh](docs/mode-switch.md)
@@ -144,6 +170,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [register-gate-basis-across-projects.sh](docs/register-gate-basis-across-projects.md)
 
 ## [parent-waits.sh](docs/parent-waits.md)
+
+## [held-merge-close.sh](docs/held-merge-close.md)
 
 ## [approved-version-news.sh](docs/approved-version-news.md)
 
@@ -164,6 +192,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [issue-create-clients.sh](docs/issue-create-clients.md)
 
 ## [step-records.sh](docs/step-records.md)
+
+## [plan-roles.sh](docs/plan-roles.md)
 
 ## [step-records-read.sh](docs/step-records-read.md)
 
@@ -203,6 +233,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [plan-pointer-drive.sh](docs/plan-pointer-drive.md)
 
+## [composed-workflows.sh](docs/composed-workflows.md)
+
 ## [envoy-session-delivery.sh](docs/envoy-session-delivery.md)
 
 ## [claude-bridge-stop.sh](docs/claude-bridge-stop.md)
@@ -230,6 +262,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/report-port.sh](docs/lib/report-port.md)
 
 ## [lib/subreaper.sh and lib/subreaper.py](docs/lib/subreaper.md)
+
+## [lib/prepush-strace/](docs/prepush-strace-helpers.md)
 
 ## [lib/built-from.sh](docs/lib/built-from.md)
 
@@ -301,11 +335,21 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/live-rig.sh](docs/lib/live-rig.md)
 
+## [lib/pane-rig.sh](docs/lib/pane-rig.md)
+
+## [lib/pane-stub.py](docs/lib/pane-stub.md)
+
+## [lib/pane-user-box.sh](docs/lib/pane-user-box.md)
+
+## [lib/pane-user-hostile-reads.py](docs/lib/pane-user-hostile-reads.md)
+
 ## [lib/controller-rig.sh](docs/lib/controller-rig.md)
 
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 
 ## [lib/dispatch-live-events.ts](docs/lib/dispatch-live-events.md)
+
+## [lib/dispatch-results-rig.ts](docs/lib/dispatch-results-rig.md)
 
 ## [lib/dispatch-keyed-comment.ts](docs/lib/dispatch-keyed-comment.md)
 

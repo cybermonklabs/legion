@@ -32,6 +32,7 @@ go_library(
         "relay.go",
         "replicating_write.go",
         "responsetimer.go",
+        "routed_subscription.go",
         "serverwrite.go",
         "snapshot.go",
         "socketqueues.go",
@@ -39,6 +40,7 @@ go_library(
         "statistics.go",
         "stream_delete_cleanup.go",
         "streams.go",
+        "timing.go",
         "unanswered_relay.go",
     ],
     embedsrcs = [
@@ -160,7 +162,6 @@ go_test(
         "connections_test.go",
         "consumerstate_test.go",
         "delete_streams_test.go",
-        "gate_test.go",
         "grant_test.go",
         "handshake_attempt_test.go",
         "handshake_hold_test.go",

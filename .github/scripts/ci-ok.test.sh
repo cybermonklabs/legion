@@ -227,6 +227,56 @@ selected_by=$saved_selected_by
 pull_request_only=$saved_pull_request_only
 merge_group_only=$saved_merge_group_only
 
+echo "case: browser jobs held on PRs are required in groups"
+saved_selected_by=$selected_by
+saved_pull_request_only=$pull_request_only
+saved_merge_group_only=$merge_group_only
+selected_by='{"dispatch-browser": "dispatch_browser", "dispatch-browser-pr": "dispatch_browser_pr"}'
+pull_request_only='["dispatch-browser-pr"]'
+merge_group_only='[]'
+browser_placement() {
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$1" "${2:-both}" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from ci_ok_classes import pull_request_held_back
+root = Path(sys.argv[1]).parent.parent
+units = {"embedder": [1], "shard": [1]} if sys.argv[3] == "both" else {sys.argv[3]: [1]}
+outputs = {"dispatch_browser": "true", "dispatch_browser_pr": "false", "planner_failed": "false",
+           "bazel_units": json.dumps({"dispatch-browser": units})}
+result = pull_request_held_back(root, {"event_name": sys.argv[2]}, outputs)
+result["outputs"]["held_back"] = json.dumps(result["held_back"])
+print(json.dumps(result["outputs"]))
+PY
+}
+browser_pr=$(browser_placement pull_request)
+run_ci_ok "$(needs success "$browser_pr" success dispatch-browser=skipped dispatch-browser-pr=skipped)" pull_request
+check "PR passes with only held browser jobs" "$(is "$status" 0)"
+check "PR reports the held embedder" "$(contains "$out" 'not run at this head: dispatch-browser / embedder')"
+check "PR reports the held shard" "$(contains "$out" 'not run at this head: dispatch-browser / shard')"
+for event in merge_group workflow_dispatch; do
+  browser_group=$(browser_placement "$event")
+  run_ci_ok "$(needs success "$browser_group" success dispatch-browser=success dispatch-browser-pr=skipped)" "$event"
+  check "$event passes when the browser caller succeeds" "$(is "$status" 0)"
+  run_ci_ok "$(needs success "$browser_group" success dispatch-browser=failure dispatch-browser-pr=skipped)" "$event"
+  check "$event fails when the browser caller fails" "$(is "$status" 1)"
+done
+for unit in alone visual multiprocess; do
+  for event in pull_request merge_group workflow_dispatch; do
+    projection=$(browser_placement "$event" "$unit")
+    check "$event: selected $unit keeps the caller" "$(is "$(jq -r .dispatch_browser <<<"$projection")" true)"
+  done
+done
+for unit in shard embedder; do
+  projection=$(browser_placement pull_request "$unit")
+  check "PR: only $unit is held" "$(is "$(jq -r .dispatch_browser <<<"$projection")" false)"
+  check "PR: the projection names $unit" \
+    "$(is "$(jq -r --arg unit "$unit" '.held_back | fromjson | .["dispatch-browser"] | has($unit)' <<<"$projection")" true)"
+done
+selected_by=$saved_selected_by
+pull_request_only=$saved_pull_request_only
+merge_group_only=$saved_merge_group_only
+
 echo "case: a job changes did not select, skipped, beside a selected one that succeeded"
 run_ci_ok "$(needs success '{"typecheck": "true", "envoy_client": "false", "worker_image": "false", "docs": "false"}' success \
   typecheck=success envoy-client=skipped worker-image=skipped docs=skipped)"
@@ -614,14 +664,15 @@ check "keeps it a failure" \
 
 # A split caller carries native failures without another aggregate runner. The actual measured
 # placement reader validates every permanent guard, fast sibling and receipt relation first.
-# The memory-guard case-proof consumer waits for its producer, but reads its artifacts through the
-# shared evaluator rather than running tests again or only forwarding a result; its gate on its
-# producer's plan, with its evaluator, proof and dependency identity, is checked below.
+# A case-proof consumer waits for its producer and judges that producer's artifacts through the
+# shared evaluator in evaluate mode, with exactly its proof, changes and result inputs. Its gate
+# reads the output of the producer's one plan step for the same proof, so it runs no tests and a
+# skipped plan supplies no proof.
 gate_facts() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
 import json, pathlib, re, sys, yaml
 sys.path.insert(0, sys.argv.pop(1))
-from ci_ok_classes import pull_request_held_back
+from ci_ok_classes import _needs, pull_request_held_back
 from workflow_expressions import Evaluator, resolved_matrix
 from workflow_conditions import condition_text, enclosed, top_level_conjuncts
 root, caller, legs, removed = pathlib.Path(sys.argv[1]).resolve(), *sys.argv[2:]
@@ -640,21 +691,43 @@ FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
 def units(job):
     return {str(value).split("/", 1)[1] for key, value in (job.get("env") or {}).items()
             if re.fullmatch(r"CONFIGURED_GROUP(_[2-9])?", str(key)) and str(value).startswith(f"{caller}/")}
-def case_proof_consumer(job, condition):
-    if (caller != "daemon-go" or units(job) or job.get("needs") != "daemon-go-legs"
-            or condition != "!cancelled() && needs.daemon-go-legs.outputs.memory_guard_kill_retry == 'planned'"):
+# A stable proof's job (.github/ci-notes/ci-job-daemon-go.md#the-held-merge-close-proof)
+# runs no unit: it waits for the one job of this file that produces the proof's unit and runs while
+# that job's plan step planned the proof, so its if: reads that step's state and no unit, and
+# ci_ok_classes validates it as a receipt of that producer. It counts as no gate of its own only
+# in exactly that shape: `!cancelled() && needs.<producer>.outputs.<output> == 'planned'`, where
+# <output> is the state of the producer's one step of that id, a ci-unit-result step in plan mode
+# for the proof the job evaluates, the job's needs names that producer alone, and the job holds no
+# unit of its own. It contains only checkout and the evaluator, as its last step, whose inputs bind
+# the same proof, changes and producer result.
+PLANNED = re.compile(r"!cancelled\(\) && needs\.([\w-]+)\.outputs\.(\w+) == 'planned'")
+CI_UNIT_RESULT = "./.github/actions/ci-unit-result"
+def proof_job(job, condition):
+    match = PLANNED.fullmatch(condition)
+    if (not match or job.get("needs") != match[1] or _needs(job) != [match[1]]
+            or not isinstance(called.get(match[1]), dict) or units(job)):
         return False
+    producer = called[match[1]]
+    state = re.fullmatch(r"\$\{\{ steps\.([\w-]+)\.outputs\.state \}\}", str((producer.get("outputs") or {}).get(match[2], "")))
+    producer_steps = producer.get("steps") or []
+    if not all(isinstance(step, dict) for step in producer_steps):
+        return False
+    plans = [step for step in producer_steps if state and step.get("id") == state[1]]
     steps = job.get("steps") or []
-    readers = [step for step in steps if step.get("uses") == "./.github/actions/ci-unit-result"]
-    return (len(readers) == 1 and readers[0].get("with") == {
-        "proof": "memory-guard-kill-retry",
-        "changes": "${{ inputs.ci-ok-changes }}",
-        "result": "${{ needs.daemon-go-legs.result }}",
-    } and all(step.get("uses") == "./.github/actions/ci-unit-result"
-              or str(step.get("uses", "")).startswith("actions/checkout@") for step in steps))
+    readers = [step for step in steps if isinstance(step, dict) and step.get("uses") == CI_UNIT_RESULT]
+    if len(plans) != 1 or plans[0].get("uses") != CI_UNIT_RESULT or len(readers) != 1 or readers[0] is not steps[-1]:
+        return False
+    plan = plans[0].get("with") or {}
+    return (plan.get("mode") == "plan" and bool(plan.get("proof"))
+            and (readers[0].get("with") or {}) == {
+                "proof": plan.get("proof"),
+                "changes": "${{ inputs.ci-ok-changes }}",
+                "result": f"${{{{ needs.{match[1]}.result }}}}",
+            } and all(isinstance(step, dict) and (
+                step is readers[0] or str(step.get("uses", "")).startswith("actions/checkout@")) for step in steps))
 def own_if(job_id, job):
     condition = condition_text(job.get("if", ""))
-    if not condition or case_proof_consumer(job, condition):
+    if not condition or proof_job(job, condition):
         return False
     if job_id in holds:
         if holds[job_id] is None:
@@ -744,7 +817,7 @@ for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
   echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
   check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
   check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
-  check "every gate preserves its source units or the exact validated placement guard/projection; only the identified evidence consumer may gate on its producer's plan" \
+  check "every gate preserves its source units or the exact validated placement guard/projection; only the identified evidence consumers, each evaluating its producer's matching plan, may gate on that plan" \
     "$(contains "$facts" '|if=none|')"
   check_runs changes lint "$leg" "$leg2"
   annotations "$leg" 'Process completed with exit code 1.'

@@ -60,6 +60,20 @@ harness_test(
     ],
 )
 
+# Job test (unit test/test): the load cell's GitHub mix counter's unittest module in scripts/e2e.
+harness_test(
+    name = "test_github_mix",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e",
+        "test_github_mix",
+    ],
+    data = [
+        "e2e/github_mix.py",
+        "e2e/test_github_mix.py",
+    ],
+)
+
 # Job test (unit test/test): the red-at-base tool's test (`bash
 # scripts/red-at-base.test.sh`). The tool builds its two Go programs out of scripts/red-at-base
 # with the host go and runs go test and bun test over a scratch repository, with GOPROXY=off and
@@ -203,6 +217,16 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+exports_files(
+    [
+        "e2e/consumer-lag-judge.sh",
+    ],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
     ],
 )
 

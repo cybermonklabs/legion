@@ -29,12 +29,7 @@ import (
 // pushing its own commits; pull_requests:write is the pull request, its comments and its reviews;
 // actions:write is `gh run rerun`, a re-run being a write even though the role only reads what it
 // produces; metadata:read is every read of the repository itself, which GitHub requires of any
-// token. checks and statuses are the check runs and commit statuses of a head, and differ by App:
-// the review App's set asks for checks:write, its reviewer creating the check runs, and
-// statuses:read, because its roles read the commit statuses of a head, where the implement App's
-// asks for checks:read, what its roles read of those check runs, and statuses:write, which is what
-// the implement App declares. No role of either App posts a commit status: a tester's verdict is a
-// check run and a comment (docs/solutions/legion/one-role-keyed-table-decides-which-github-app-acts.md).
+// token. Both Apps' roles read checks and statuses; Dispatch alone writes the verification check.
 //
 // workflows:write is in both sets because a role of either App may push a commit that touches
 // `.github/workflows`, and the review App's architect queues pull requests (GraphQL
@@ -64,15 +59,16 @@ import (
 // Repository projects and packages are in neither set, though both Apps' installations hold
 // them: Legion writes no project and no package.
 //
-// security_events is the code-scanning alerts of the repository, and it differs by App as checks
-// does: the review App's set asks for write and the implement App's for read, its roles reading
+// security_events is the code-scanning alerts of the repository: the review App's set asks for
+// write and the implement App's for read, its roles reading
 // which alerts stand on a head. The write is what a dismissal of an alert whose code is right
 // needs, and the set is keyed by App rather than by workflow role, so the token serves every role
-// the review App mints for — architect, planner, tester and reviewer, and each role the
-// deployment defines whose github_app is review, its default (AppRoleFor, identity.go) — and each
-// of them can dismiss an alert, upload SARIF or delete an analysis. A dismissal names the App in
-// its dismissed_by, whichever of those roles made it, so which role acted is readable only where
-// the comment the dismissal carries says so; an upload or a deletion leaves neither.
+// the review App mints for — architect, planner, tester, reviewer, acceptance, each role the
+// deployment defines whose github_app is review (its default) and each role of an issue's plan of
+// any type but implementation (AppRoleFor, identity.go) — and each of them can dismiss an alert,
+// upload SARIF or delete an analysis. A dismissal names the App in its dismissed_by, whichever of
+// those roles made it, so which role acted is readable only where the comment the dismissal
+// carries says so; an upload or a deletion leaves neither.
 //
 // It is here because, in key mode, a token minted without it is refused those reads whatever the
 // installation holds: measured on 2026-11-10, every code-scanning read of both role Apps answered
@@ -82,8 +78,8 @@ import (
 // permissions at all (tokencommand.go): its profiles file decides them, and the profiles
 // docs/deployment.md gives name this set (deployment_doc_test.go holds them to it).
 var writePermissions = map[AppRole]map[string]string{
-	Implement: {"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "write", "workflows": "write"},
-	Review:    {"actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read", "workflows": "write"},
+	Implement: {"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "read", "workflows": "write"},
+	Review:    {"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read", "workflows": "write"},
 }
 
 // readPermissions is the read set: what a read lease asks GitHub for, each permission at read. It

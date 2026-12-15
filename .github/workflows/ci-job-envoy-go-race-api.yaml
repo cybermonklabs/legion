@@ -25,6 +25,14 @@ on:
         required: false
       LEGION_CACHE_WRITER_ROLE:
         required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -70,14 +78,23 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         env:
           POSTGRES_PASSWORD: ci
+          # The tests open about eight connections each, and a SCRAM login costs the client a
+          # PBKDF2 of 4,096 rounds under the race detector; nothing on the service outlives the
+          # job, so a password guards nothing.
+          POSTGRES_HOST_AUTH_METHOD: trust
         ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        # Its settings, its /dev/shm, its data directory's tmpfs and its health check:
+        # .github/scripts/postgres-service-settings.sh's header. Every test clones its own
+        # database from a template, about 1,560 files, and drops it after; on a tmpfs those copies
+        # and unlinks stay in memory. fsync is off already, so nothing the job keeps depends on the
+        # disk.
         command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
+          --tmpfs /var/lib/postgresql:rw,size=4g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-start-period 60s
           --health-start-interval 1s
@@ -128,16 +145,20 @@ jobs:
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
+          DATA_TMPFS: /var/lib/postgresql
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-go-race-api
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
       - name: List the leg's targets
         id: leg
@@ -268,12 +289,11 @@ jobs:
           token: ''
           cache: false
 
-      # This job runs only bazel query, which executes no action and never reads the disk cache.
+      # This job runs only bazel query, which executes no action, and passes no cache input, so
+      # setup-bazel restores the repository cache and starts no remote cache.
       - name: Set up Bazel
         timeout-minutes: 2
         uses: ./.github/actions/setup-bazel
-        with:
-          restore-disk-cache: 'false'
 
       - name: Download the legs' Bazel test logs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

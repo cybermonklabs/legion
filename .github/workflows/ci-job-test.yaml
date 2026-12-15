@@ -28,8 +28,8 @@ name: CI job test
 # The daemon's Go tests, which the test job used to carry, are
 # .github/workflows/ci-job-daemon-go.yaml's; the session message-wait suite, the one step here
 # that needed a database, is .github/workflows/ci-job-sessions-script.yaml's, and no step of
-# either job needs one now; and check-private-names-port.test.sh, the one harness here that built
-# a binary of this head (so it needs Go and the daemon's Go closure), is
+# either job needs one now; and check-private-names-port.test.sh, the one harness here that runs a
+# binary of this head (its Bazel target holds the legion binary Bazel builds), is
 # .github/workflows/ci-job-private-names-port.yaml's.
 #
 # The test job runs its complete native post-cutover suite, with no path or graph gates.
@@ -47,6 +47,14 @@ on:
       LEGION_CACHE_REGION:
         required: false
       LEGION_CACHE_WRITER_ROLE:
+        required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
     inputs:
       job:
@@ -217,8 +225,6 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-modules-mode.test.sh .github/scripts/dispatch-modules-mode.test.sh
       - name: Test the browser lane's blob attempt selection
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-latest-blobs.test.sh .github/scripts/dispatch-browser-latest-blobs.test.sh
-      - name: Test the browser lane's second read of its binaries (a stand-in GitHub)
-        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-fetch-binaries.test.sh .github/scripts/dispatch-browser-fetch-binaries.test.sh
       - name: Test the browser lane's reading of its rows
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-reading-rows.test.sh .github/scripts/dispatch-browser-reading-rows.test.sh
       - name: Test the browser lane's memory and CPU sampler
@@ -249,6 +255,9 @@ jobs:
       - name: Test the search-measure helpers
         run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test quality_candidates_test dispatch_read_test
         working-directory: scripts/search-measure
+      - name: Test the load cell's GitHub mix counter
+        run: python3 -m unittest -v test_github_mix
+        working-directory: scripts/e2e
 
       # Native fixture builds use this Go toolchain.
       - id: setup-go
@@ -289,7 +298,6 @@ jobs:
       - name: Set up Bazel for the selector harnesses
         uses: ./.github/actions/setup-bazel
         with:
-          restore-disk-cache: 'false'
           export-go-env: 'true'
       - name: Test the workflow rules
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-workflow-rules.test.sh .github/scripts/ci-workflow-rules.test.sh
@@ -301,6 +309,10 @@ jobs:
         run: .github/scripts/harness-pool.sh start bazel/coverage-list.test.sh bash bazel/coverage-list.test.sh
       - name: Test the Bazel cache fill
         run: .github/scripts/harness-pool.sh start bazel/cache-fill.test.sh bash bazel/cache-fill.test.sh
+      # The pinned Bazel this setup installs, on fixture workspaces with a fixture home's rc that
+      # home-rc.sh writes.
+      - name: Test setup-bazel's downloader config with the pinned Bazel and a stand-in mirror and GitHub
+        run: .github/scripts/harness-pool.sh start --minutes 12 .github/actions/setup-bazel/downloader-config.test.sh .github/actions/setup-bazel/downloader-config.test.sh
 
       - id: e2e-lib-tests
         name: Test the live proofs' libraries (the proof human's check, the held-port helper)
@@ -356,10 +368,13 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: tooling-checks
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
       # The Claude Code plugin's build, check and pack as release.yaml's claude_envoy_build runs
       # it (packages/claude-envoy/scripts/verify-build.sh), so a source that job would refuse fails
       # here and not every release; its build input list against what the build reads

@@ -73,7 +73,7 @@ func TestOnlyTheWebhookListenerAndDispatchReachTheEvidenceBucket(t *testing.T) {
 		"Topology":           {"payload:stream create", "payload:stream update", "metadata:stream info"},
 		"Operator(held)":     {"metadata:stream names", "metadata:stream list", "metadata:consumer list", "management:stream delete", "management:consumer delete"},
 		"Operator(released)": {}, "Operator(prepare)": {}, "SessionPattern": {}, "Session": {},
-		"Daemon": {}, "StepDown": {}, "OSSVFind": {}, "OSSVFindConsumers": {}, "HoldProbe": {},
+		"Daemon": {}, "StepDown": {}, "OSSVFind": {}, "OSSVFindConsumers": {}, "HoldProbe": {}, "ProofFrontier": {},
 	}
 	walked := map[string]bool{}
 	for name, grant := range evidenceGrantTable(t) {

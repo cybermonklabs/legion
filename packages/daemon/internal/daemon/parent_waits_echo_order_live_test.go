@@ -105,7 +105,7 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 	t.Helper()
 	p := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent of a closed child that ran as a tree of its own")}
 	p.child, p.childPR, p.seq = p.cfg.Project+"-2", p.number+1, 1
-	p.serveParentWaitsGitHub()
+	p.serveGitHub(&liveGitHub{sha: parentWaitsHead})
 	p.seed()
 	ctx := context.Background()
 	p.board.place(p.child, "done", p.key, false)

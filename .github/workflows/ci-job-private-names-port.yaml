@@ -16,23 +16,24 @@ name: CI job private-names-port
 # the rule file .github/private-names.toml as the `legion` binary of this head runs it, named to
 # it in LEGION_PRIVATE_NAME_RULES_FILE, and the two are held to one verdict and one class.
 #
-# It is a job of its own because the harness builds ./cmd/legion out of packages/daemon
-# (`.github/scripts/check-private-names-port.test.sh#go build -o "$engine" ./cmd/legion`), so its
-# Bazel target depends on that Go binary closure and runs with Go installed without starting the
-# test job's other harnesses.
+# The harness runs the `legion` binary that Bazel builds (//packages/daemon/cmd/legion, in the data
+# of //.github/scripts:check_private_names_port_test, which names it to the harness in
+# PRIVATE_NAMES_PORT_LEGION), so it builds nothing of its own, runs in Bazel's sandbox and needs no
+# Go on the runner. Bazel serves the test's result from the remote cache when its inputs are
+# unchanged, but the binary's digest is one of those inputs, so Bazel first looks up each of the
+# about 1,400 compile actions of the binary's closure in the cache, four at a time. That walk is
+# most of a run's cost, cached or not: with the result cached, the Bazel step took 154 s (job
+# 151938845001), and with the test executed 134 s (job 151930248721).
 #
-# Everything the harness needs, and nothing else:
-#   * the checkout, which is the whole of its corpus: the harness, the frozen script it compares
-#     against, the rule file it names to the binary, and the daemon sources the build reads;
-#   * setup-go on packages/daemon/go.mod, the module the build runs in. The harness refuses
-#     without a `go` on PATH and fails the run when the binary does not build
-#     (`.github/scripts/check-private-names-port.test.sh#go is required` and `.github/scripts/check-private-names-port.test.sh#the legion binary did not build`).
-# No Bun, no Oh My Pi, no uv, no tmux, no database and no container image: the harness starts a
-# `go build` and the binary it built, and makes every fixture with git, which the runner image
-# carries. It restores no Actions cache either, as the test job that carried this step restored
-# none: of ci.yaml's Go cache families the go-daemon entry is filled with what compiling
-# packages/daemon's test binaries leaves (.github/workflows/ci-caches.yaml), which is not this
-# build, and a restore of it would download a gigabyte to save part of one command's compile.
+# Everything the job needs, and nothing else:
+#   * the checkout, which Bazel reads the target's inputs from: the harness, the frozen script it
+#     compares against, the rule file it names to the binary, and the daemon sources Bazel builds
+#     the binary from;
+#   * setup-bazel, whose remote cache holds the binary's compile actions and the test's result,
+#     each one a lookup of the walk above.
+# No Go, no Bun, no Oh My Pi, no uv, no tmux, no database and no container image: Bazel compiles
+# the binary with its own Go SDK, and the harness makes every fixture with git, which the runner
+# image carries.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -47,6 +48,14 @@ on:
         required: false
       LEGION_CACHE_WRITER_ROLE:
         required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -55,22 +64,13 @@ on:
         type: string
         required: true
 
-# A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# proxy.golang.org reset a download mid-stream and turned a Go lane red on a module whose hash
-# go.sum already holds (sjawhar/legion#2512); with `|direct` the command fetches the same bytes
-# straight from the source and checks them against go.sum, so this is a second path, not a weaker
-# check.
-env:
-  GOPROXY: https://proxy.golang.org|direct
-
 jobs:
   private-names-port:
     runs-on: ubuntu-24.04-arm
-    # The harness takes 71 s on a machine whose Go build cache is warm, the build of ./cmd/legion
-    # included (measured here, dispatch://INFRA-1413). This job restores no cache, so every run
-    # compiles that command's 1,217 packages from nothing; 20 minutes is many times the cold
-    # build and the 148 cases after it, and still fails a hung case well inside the hour.
+    # The harness's 148 cases take 14 s on this runner (job 151930248721), and the Bazel step around
+    # them 134 to 154 s, most of it the walk of the binary's closure in the remote cache (the header
+    # above); a cold cache adds Bazel's compile of ./cmd/legion. 20 minutes is many times all of it,
+    # and still fails a hung case well inside the hour.
     timeout-minutes: 20
     env:
       JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -81,25 +81,16 @@ jobs:
         with:
           persist-credentials: false
 
-      # The Go the build runs under, from the module it builds in. No cache: the header says why,
-      # and setup-go caches nothing in any job of ci.yaml.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/daemon/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: private-names-port
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          export-go-env: 'true'
-      # The harness runs in the checkout outside the sandbox: its go build of the daemon's legion
-      # embeds files, and go refuses to embed a link.
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
       - name: Test the private-name rules' port against the frozen script
         uses: ./.github/actions/bazel-test
         with:

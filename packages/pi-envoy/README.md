@@ -775,8 +775,10 @@ session may omit `--issue`: `LEGION_ISSUE` names its issue, and a bare issue num
 against the GitHub repository of the working directory. `dispatch doc-read` and `dispatch read`
 also accept `--ref` with a `dispatch://` reference, including `dispatch://PROJECT/artifact/<slug>`.
 `dispatch search` needs only `--query`. `dispatch edit-ask`, `dispatch resolve-ask` and
-`dispatch answer` instead identify an existing ask with `--ask`, and `dispatch resolve-comment` a
-comment with `--comment`;
+`dispatch answer` instead identify an existing ask with `--ask`, and `dispatch resolve-comment`,
+`dispatch reopen-comment`, `dispatch accept-suggestion` and `dispatch reject-suggestion` a comment
+with `--comment`; `dispatch artifact-rename` names its document as a document write does, with
+`--issue` or `--project` plus `--artifact`, and the new name with `--name`;
 `dispatch follow` and `dispatch unfollow` each take one of the two, `--ask` for an ask or
 `--comment` for the comment thread that comment is in. No result carries a subscription topic:
 opening an ask, or replying to one with `dispatch comment --reply-to-ask`, makes the session a
@@ -1083,7 +1085,7 @@ In `warn` mode the CLI posts an unmatched write after it records it in the sessi
   An owner of another pid namespace whose store is gone counts as gone itself.
   A session no live record names needs
   no marker: a terminal, CI, Claude Code, a pod without pi-envoy, a session with no Dispatch and
-  one with `askgate.enabled: false`.
+  one whose envoy.json does not turn AskGate on.
 - **The cause note.** When a `bash` call outside the literal form holds a `dispatch` word and a
   gated subcommand, and its result holds the CLI's refusal (or warn-mode warning) of a write with
   no marker, the gate appends an `AskGate note:` to that result. It names the first cause it found
@@ -1114,25 +1116,26 @@ pi-envoy still writes the record, and the gate mints nothing.
 So every gated write that does reach the CLI, one outside the literal form or a subagent's literal one, is refused where the session set `OMP_ASKGATE=block`.
 At the warn default, such a write posts with a warning and an `unmarked` entry.
 
-**Where the gate binds.** AskGate binds only in a session that has Dispatch, judged at load from
-the session's own envoy.json and the variables over it (`DISPATCH_URL` and the other Dispatch
-variables), with a checkout's `.envoy/envoy.json` able to turn it on and never off: a checkout that
-names its own server and token gives the session a Dispatch, and one that turns off the Dispatch of
-its own directory leaves the gate bound, since a later command can still pass that with
+**Where the gate binds.** AskGate binds only in a session whose switch is on (below) and that has
+Dispatch, judged at load from the session's own envoy.json and the variables over it
+(`DISPATCH_URL` and the other Dispatch variables). A checkout's `.envoy/envoy.json` can give the
+session a Dispatch, and so bind the gate, but cannot unbind it: a checkout that names its own
+server and token gives the session a Dispatch, and one that turns off the Dispatch of its own
+directory leaves the gate bound, since a later command can still pass that with
 `DISPATCH_URL`. A session or a pod with no Dispatch has no write to review, so it gets no gate, no
 record and no refusal. The test runs once, at load: a session that turns Dispatch on afterwards has
 no gate until it is started again.
 
-**The switch.** In a session with Dispatch, AskGate runs unless the session's own envoy.json turns
-it off. Write this top-level section beside `dispatch`:
+**The switch.** AskGate is off unless the session's own envoy.json turns it on, since each review
+sends the session's context to a model. Write this top-level section beside `dispatch`:
 
 ```json
-{ "askgate": { "enabled": false } }
+{ "askgate": { "enabled": true } }
 ```
 
-No section, or `enabled: true`, keeps it on. A checkout's `.envoy/envoy.json` cannot set it, and a
+No section, or `enabled: false`, keeps it off. A checkout's `.envoy/envoy.json` cannot set it, and a
 checkout's `dispatch.enabled: false` does not turn it off. A section that does not parse keeps
-AskGate on, and the start notice names the file.
+AskGate off, and the start notice names the file.
 
 **The modes.** A model's revise verdict and the CLI's marker checks have separate defaults. A revise
 verdict blocks by default: the write does not post. `OMP_ASKGATE=warn`, or a session whose latest
@@ -1275,8 +1278,8 @@ why. The note reaches a headless session too:
 | `unmarked` (warn mode) | the CLI found no marker it could consume for a gated write: none was minted for that argument vector (a write sent in another form, a failed URL lookup, a URL the gate could not resolve), the marker expired, or the write's arguments or file bytes differ from what the gate reviewed |
 
 Where the mode that applies is `block` (the verdict's for `abandoned` and `shutdown`, the checks'
-for `unreadable` and `unmarked`), those outcomes refuse the call instead. Only
-`askgate.enabled: false`, and a session with no Dispatch, are silent. Each outcome after a failure
+for `unreadable` and `unmarked`), those outcomes refuse the call instead. Only AskGate's switch
+off, and a session with no Dispatch, are silent. Each outcome after a failure
 runs the agent's own command as written: a gate that fails breaks no valid write.
 
 **The time limit.** `OMP_ASKGATE_TIMEOUT_MS` sets the review's time limit. The default is 90 s. The
@@ -1378,9 +1381,8 @@ Such a write was sent outside the form the gate reads, or is a literal one whose
   `ruleTextMissing`, `ruleAsksCut`, `ruleAsksPartial`, `decision`, `outcome`, `verdictMode`,
   `asksCarried`, `ruleLatencyMs`, `charterLatencyMs` and the plugin's version. **No ask text and
   no quote leaves the session**, so nothing a person wrote travels with the counts.
-- **Which project.** `OMP_ASKGATE_RECORD_PROJECT`, else `LEGION_PROJECT` (a Legion pod has no
-  envoy.json, so its environment is the only setting it can carry), else no record at all and no
-  Dispatch call.
+- **Which project.** `OMP_ASKGATE_RECORD_PROJECT`, else `LEGION_PROJECT` (the project the Legion
+  daemon sets in each pod's environment), else no record at all and no Dispatch call.
 
 - **When.**
   Once the call has been answered: the gate appends the call's `advisor-gate` entry,

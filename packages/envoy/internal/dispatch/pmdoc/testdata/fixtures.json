@@ -80962,6 +80962,7 @@
             "size": null,
             "skills": null,
             "docs": null,
+            "issue": null,
             "blockId": "t1"
           },
           "content": [
@@ -80995,6 +80996,7 @@
             "size": null,
             "skills": null,
             "docs": null,
+            "issue": null,
             "blockId": "t2"
           },
           "content": [
@@ -81025,6 +81027,7 @@
             "subject": null,
             "program": null,
             "ci_repo": null,
+            "branches": null,
             "blockId": "k1"
           },
           "content": [
@@ -81052,6 +81055,7 @@
             "subject": null,
             "program": null,
             "ci_repo": null,
+            "branches": null,
             "blockId": "k2"
           },
           "content": [

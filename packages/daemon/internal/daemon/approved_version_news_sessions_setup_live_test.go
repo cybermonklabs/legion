@@ -135,10 +135,13 @@ func startSessionsNATS(t *testing.T, logs string) string {
 
 // startSessionsListener starts the Envoy listener from the checkout on natsURL, serving on a
 // loopback port held for it (ENVOY_LISTEN_FD), and waits for its /healthz to answer healthy. Its
-// environment is its own: nothing of this pod's Envoy or Dispatch settings reaches it.
+// environment is its own: nothing of this pod's Envoy or Dispatch settings reaches it. The run's
+// natsd is given the buckets the listener copies first (testbuild.ProvisionFixtureBuckets): no
+// listener creates one, and a start that finds one missing waits, never healthy.
 func startSessionsListener(t *testing.T, logs, natsURL string) string {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
+	testbuild.ProvisionFixtureBuckets(t, natsURL)
 	held, port := heldSocket(t)
 	command := exec.Command(binary)
 	command.Env = []string{
@@ -647,7 +650,7 @@ func (r *sessionsRun) boot() {
 	}
 	o := r.rt.daemonOverrides(launches)
 	wired := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		// The boot snapshotted the prompts and wrote the panes' launcher directory before it
 		// builds the runtime (prompts.New and workerbin.Install, in the plan), and no pane starts
@@ -657,7 +660,7 @@ func (r *sessionsRun) boot() {
 				return nil, err
 			}
 		}
-		return wired(ctx, listener, address, apps, repository, st, cached)
+		return wired(ctx, listener, address, apps, roleApps, repository, st, cached)
 	}
 	o.workflowTokens = r.workflowTokens
 	if o.workflowTokens == nil {

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 func testAppKey(t *testing.T) (*rsa.PrivateKey, string) {
@@ -234,16 +235,16 @@ func TestAppRoleForEveryRole(t *testing.T) {
 		{claim.RoleSubOwner, Review},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
-			if got, err := AppRoleFor(tc.role, nil); err != nil || got != tc.want {
-				t.Errorf("AppRoleFor(%q, nil) = %q, %v; want %q", tc.role, got, err, tc.want)
+			if got, err := AppRoleFor(tc.role, nil, Planned{}); err != nil || got != tc.want {
+				t.Errorf("AppRoleFor(%q, nil, Planned{}) = %q, %v; want %q", tc.role, got, err, tc.want)
 			}
 		})
 	}
 }
 
 // A role the deployment defines acts as the App its github_app setting names, while each of
-// Legion's own roles keeps its App whatever the deployment's map says, and a role neither Legion
-// nor the deployment defines gets no App at all: it is an error naming the role, never a panic
+// Legion's own roles keeps its App whatever the deployment's map says, and a role neither Legion,
+// the deployment nor the issue's plan defines gets no App at all: it is an error naming the role, never a panic
 // and never a default App.
 func TestADeploymentRolesAppIsItsSetting(t *testing.T) {
 	deployed := DeploymentApps{"checker": Implement, "critic": Review}
@@ -261,18 +262,18 @@ func TestADeploymentRolesAppIsItsSetting(t *testing.T) {
 		{claim.RoleMerger, Implement},
 		{claim.RoleController, Review},
 	} {
-		if got, err := AppRoleFor(tc.role, deployed); err != nil || got != tc.want {
+		if got, err := AppRoleFor(tc.role, deployed, Planned{}); err != nil || got != tc.want {
 			t.Errorf("AppRoleFor(%q) under %v = %q, %v; want %q", tc.role, deployed, got, err, tc.want)
 		}
 	}
-	if got, err := AppRoleFor(claim.RoleImplementer, DeploymentApps{claim.RoleImplementer: Review}); err != nil || got != Implement {
+	if got, err := AppRoleFor(claim.RoleImplementer, DeploymentApps{claim.RoleImplementer: Review}, Planned{}); err != nil || got != Implement {
 		t.Errorf("AppRoleFor(implementer) under a map naming it review = %q, %v; want %q: the deployment never overrides a role of Legion's", got, err, Implement)
 	}
-	got, err := AppRoleFor("ghost", deployed)
+	got, err := AppRoleFor("ghost", deployed, Planned{})
 	if !errors.Is(err, ErrRoleNotDefined) || got != "" {
 		t.Fatalf("AppRoleFor(ghost) = %q, %v; want no App and an error that is ErrRoleNotDefined", got, err)
 	}
-	if want := "the role ghost is none of Legion's, and the deployment defines no such role"; err.Error() != want {
+	if want := "the role ghost is none of Legion's, and neither the deployment nor the issue's plan defines it"; err.Error() != want {
 		t.Errorf("AppRoleFor(ghost)'s error reads %q, want %q", err, want)
 	}
 }
@@ -285,9 +286,9 @@ func TestADeploymentRolesBundleIsMintedAsItsApp(t *testing.T) {
 	served := servesOneOf("sjawhar/legion")
 	repo := ghrepo.MustParse("sjawhar/legion")
 	deployed := DeploymentApps{"checker": Implement}
-	credential := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), served, ghrepo.Renames{}, nil, nil, deployed, quietBundleLog())
+	credential := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), served, ghrepo.Renames{}, nil, nil, RoleApps{Deployed: deployed}, quietBundleLog())
 	for role, app := range map[claim.Role]string{"checker": "implement", claim.RoleReviewer: "review"} {
-		bundle, err := credential(context.Background(), role, repo)
+		bundle, err := credential(context.Background(), "", role, repo)
 		if err != nil {
 			t.Fatalf("the bundle of %s: %v", role, err)
 		}
@@ -300,26 +301,26 @@ func TestADeploymentRolesBundleIsMintedAsItsApp(t *testing.T) {
 	}
 	var minted []string
 	counted := GitHubCredential(sourceOf(countingTokens{ownerTokens: ownerTokens{}, minted: &minted}, installedEverywhere("sjawhar/legion")), served,
-		ghrepo.Renames{}, nil, nil, deployed, quietBundleLog())
-	if _, err := counted(context.Background(), "ghost", repo); !errors.Is(err, ErrRoleNotDefined) || len(minted) != 0 {
+		ghrepo.Renames{}, nil, nil, RoleApps{Deployed: deployed}, quietBundleLog())
+	if _, err := counted(context.Background(), "", "ghost", repo); !errors.Is(err, ErrRoleNotDefined) || len(minted) != 0 {
 		t.Errorf("the bundle of ghost = %v, minting %v; want an error that is ErrRoleNotDefined and no mint", err, minted)
 	}
 }
 
 // A walk's memo from GitHubBundles keys a role of the deployment by the App its credential mints it
-// as, since the one source builds both over one map: the checker, set to implement, is minted as
-// the implement App and the implementer takes the checker's build, and the critic, set to review,
-// takes the reviewer's. One lease is minted per App.
+// as, since the one source builds both over one reader of a role's App: the checker, set to
+// implement, is minted as the implement App and the implementer takes the checker's build, and the
+// critic, set to review, takes the reviewer's. One lease is minted per App.
 func TestAWalksMemoKeysADeploymentRoleByTheAppItsCredentialMintsItAs(t *testing.T) {
 	var minted []string
 	repo := ghrepo.MustParse("sjawhar/legion")
 	walk := GitHubBundles(sourceOf(countingTokens{ownerTokens: ownerTokens{}, minted: &minted}, installedEverywhere("sjawhar/legion")),
-		servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, DeploymentApps{"checker": Implement, "critic": Review}, quietBundleLog())()
+		servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, RoleApps{Deployed: DeploymentApps{"checker": Implement, "critic": Review}}, quietBundleLog())()
 	for _, tc := range []struct {
 		role claim.Role
 		app  string
 	}{{"checker", "implement"}, {claim.RoleImplementer, "implement"}, {claim.RoleReviewer, "review"}, {"critic", "review"}} {
-		bundle, err := walk.Bundle(context.Background(), tc.role, repo)
+		bundle, err := walk.Bundle(context.Background(), "", tc.role, repo)
 		if err != nil {
 			t.Fatalf("the %s's bundle: %v", tc.role, err)
 		}
@@ -336,13 +337,202 @@ func TestAWalksMemoKeysADeploymentRoleByTheAppItsCredentialMintsItAs(t *testing.
 // for anything.
 func TestAWalksMemoRefusesARoleNothingDefinesBeforeItsCredentialIsAsked(t *testing.T) {
 	var asked []claim.Role
-	credential := func(_ context.Context, role claim.Role, _ ghrepo.Repository) (ghconfig.Bundle, error) {
+	credential := func(_ context.Context, _ string, role claim.Role, _ ghrepo.Repository) (ghconfig.Bundle, error) {
 		asked = append(asked, role)
 		return ghconfig.Bundle{}, errors.New("the credential was asked")
 	}
-	_, err := bundlesOver(credential, DeploymentApps{"checker": Implement})().Bundle(context.Background(), "ghost", ghrepo.MustParse("sjawhar/legion"))
+	_, err := BundlesOver(credential, RoleApps{Deployed: DeploymentApps{"checker": Implement}})().Bundle(context.Background(), "", "ghost", ghrepo.MustParse("sjawhar/legion"))
 	if !errors.Is(err, ErrRoleNotDefined) || len(asked) != 0 {
 		t.Errorf("the ghost's bundle = %v, asking the credential for %q; want an error that is ErrRoleNotDefined and no ask", err, asked)
+	}
+}
+
+// planOf43 is the plan in force of LEGION-43 alone: coder, of the type implementation, and prober,
+// of the type testing. Every other issue's plan defines no role.
+func planOf43(_ context.Context, issue string, role claim.Role) (Planned, error) {
+	if issue != "LEGION-43" {
+		return Planned{}, nil
+	}
+	return map[claim.Role]Planned{"coder": {Defines: true, Type: plan.TypeImplementation}, "prober": {Defines: true, Type: plan.TypeTesting}}[role], nil
+}
+
+// A role the issue's plan defines gets its gh files minted as the App of its type: on LEGION-43,
+// coder (implementation) holds the implement App's write token and prober (testing) the review
+// App's. The plan is the issue's own, so coder asked for on LEGION-44, whose plan defines none, is
+// refused before any lease is minted.
+func TestARoleOfAPlansBundleIsMintedAsTheAppOfItsType(t *testing.T) {
+	served := servesOneOf("sjawhar/legion")
+	repo := ghrepo.MustParse("sjawhar/legion")
+	credential := GitHubCredential(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), served, ghrepo.Renames{}, nil, nil, RoleApps{Plan: planOf43}, quietBundleLog())
+	for role, app := range map[claim.Role]string{"coder": "implement", "prober": "review"} {
+		bundle, err := credential(context.Background(), "LEGION-43", role, repo)
+		if err != nil {
+			t.Fatalf("the bundle of %s on LEGION-43: %v", role, err)
+		}
+		if token := bundleTokens(t, bundle)["sjawhar"]; !strings.HasPrefix(token, app+"-token-for-") {
+			t.Errorf("%s's hosts file holds %q, want the %s App's write token, %q…", role, token, app, app+"-token-for-")
+		}
+	}
+	var minted []string
+	counted := GitHubCredential(sourceOf(countingTokens{ownerTokens: ownerTokens{}, minted: &minted}, installedEverywhere("sjawhar/legion")), served,
+		ghrepo.Renames{}, nil, nil, RoleApps{Plan: planOf43}, quietBundleLog())
+	if _, err := counted(context.Background(), "LEGION-44", "coder", repo); !errors.Is(err, ErrRoleNotDefined) || len(minted) != 0 {
+		t.Errorf("the bundle of coder on LEGION-44 = %v, minting %v; want an error that is ErrRoleNotDefined and no mint", err, minted)
+	}
+}
+
+// One walk's memo shares a bundle by App, not by issue or role: it builds once for each App a role
+// acts as on the repository, a role of a plan among them. Two issues can define one name with two
+// types, so coder of LEGION-43 (implementation) and coder of LEGION-45 (review) on one repository
+// are two bundles of two Apps, and every later role of either App on that repository - a role of
+// Legion's, the deployment's checker, which acts as one App on every issue whose plan does not
+// define its name, and the checker LEGION-46's plan defines of the type review, which wins over the
+// deployment's for that issue - is served the bundle of its App.
+func TestAWalksBundlesAreSharedByAppAcrossIssuesAndRoles(t *testing.T) {
+	repo := ghrepo.MustParse("sjawhar/legion")
+	plans := func(ctx context.Context, issue string, role claim.Role) (Planned, error) {
+		if (issue == "LEGION-45" && role == "coder") || (issue == "LEGION-46" && role == "checker") {
+			return Planned{Defines: true, Type: plan.TypeReview}, nil
+		}
+		return planOf43(ctx, issue, role)
+	}
+	apps := RoleApps{Deployed: DeploymentApps{"checker": Implement}, Plan: plans}
+	var built []string
+	mint := mintAs(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, quietBundleLog())
+	bundles := memosOver(beforeEachBuild(mint, func(issue string, role claim.Role) {
+		built = append(built, issue+"/"+string(role))
+	}), apps)()
+	for _, ask := range []struct {
+		issue string
+		role  claim.Role
+		app   string
+	}{
+		{"LEGION-43", "coder", "implement"},
+		{"LEGION-45", "coder", "review"},
+		{"LEGION-43", "coder", "implement"},
+		{"LEGION-43", claim.RoleTester, "review"},
+		{"LEGION-45", claim.RoleTester, "review"},
+		{"LEGION-43", "checker", "implement"},
+		{"LEGION-45", "checker", "implement"},
+		{"LEGION-46", "checker", "review"},
+	} {
+		bundle, err := bundles.Bundle(context.Background(), ask.issue, ask.role, repo)
+		if err != nil {
+			t.Fatalf("the bundle of %s on %s: %v", ask.role, ask.issue, err)
+		}
+		if rendered := bundle.Dirs["sjawhar"]; rendered.App != ask.app {
+			t.Errorf("%s on %s is rendered for the %q App, want %q", ask.role, ask.issue, rendered.App, ask.app)
+		}
+	}
+	if want := []string{"LEGION-43/coder", "LEGION-45/coder"}; !slices.Equal(built, want) {
+		t.Errorf("the walk built %v, want %v: one bundle for each App on the repository, each role served the bundle of the App it acts as on its issue", built, want)
+	}
+}
+
+// beforeEachBuild is mint with before called at the start of each build as an App its caller read,
+// which is how a walk's memo builds (Bundles.Bundle).
+func beforeEachBuild(mint appMint, before func(issue string, role claim.Role)) appMint {
+	return func(ctx context.Context, app AppRole, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		before(issue, role)
+		return mint(ctx, app, issue, role, repo)
+	}
+}
+
+// One ask of a walk's memo for a role of a plan reads the issue's plan once: the memo reads the
+// role's App (RoleApps.Of) and builds as that App, reading no plan of its own. coder of LEGION-43
+// is of the type implementation.
+func TestOneAskOfARoleOfAPlanReadsThePlanOnce(t *testing.T) {
+	reads := 0
+	apps := RoleApps{Plan: func(ctx context.Context, issue string, role claim.Role) (Planned, error) {
+		reads++
+		return planOf43(ctx, issue, role)
+	}}
+	walk := GitHubBundles(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil,
+		apps, quietBundleLog())()
+	bundle, err := walk.Bundle(context.Background(), "LEGION-43", "coder", ghrepo.MustParse("sjawhar/legion"))
+	if err != nil {
+		t.Fatalf("the bundle of coder on LEGION-43: %v", err)
+	}
+	if rendered := bundle.Dirs["sjawhar"]; rendered.App != "implement" {
+		t.Errorf("coder on LEGION-43 is rendered for the %q App, want implement", rendered.App)
+	}
+	if reads != 1 {
+		t.Errorf("one ask of coder on LEGION-43 read its plan %d times, want once", reads)
+	}
+}
+
+// A bundle is held under the App its ask read, whatever its directories name: a bundle whose
+// default names no directory it holds is held under the tester's App, the review App, and served
+// to the walk's next ask of the same role and repository, and nothing is held under an App no
+// role acts as ("").
+func TestABundleIsHeldUnderTheAppItsAskRead(t *testing.T) {
+	built := 0
+	credential := func(context.Context, string, claim.Role, ghrepo.Repository) (ghconfig.Bundle, error) {
+		built++
+		return ghconfig.Bundle{Default: "elsewhere", Dirs: map[string]ghconfig.Rendered{
+			"sjawhar": ghconfig.Render("ghs_review", string(Review), time.Now().Add(time.Hour)),
+		}}, nil
+	}
+	bundles := BundlesOf(credential)()
+	for range 2 {
+		if _, err := bundles.Bundle(context.Background(), "LEGION-43", claim.RoleTester, ghrepo.MustParse("sjawhar/legion")); err != nil {
+			t.Fatalf("the bundle of the tester: %v", err)
+		}
+	}
+	if built != 1 {
+		t.Errorf("two asks of the tester for one repository built %d bundles, want one", built)
+	}
+	if keys, want := slices.Collect(maps.Keys(bundles.built)), []bundleKey{{app: Review, repo: "sjawhar/legion"}}; !slices.Equal(keys, want) {
+		t.Errorf("the walk holds its bundles under %v, want %v", keys, want)
+	}
+}
+
+// A version of a plan taken while a bundle is built changes nothing of that bundle: the walk reads
+// a role's App once per ask (RoleApps.Of), and the build mints as that App and reads no plan of
+// its own, so a bundle is held under the App it was minted as. LEGION-43's coder is of the type
+// testing, the review App's, when its ask reads it, and the hook commits a version that makes it
+// implementation before the build: the build still mints the review App's bundle. LEGION-47's
+// coder, of the type testing, is then served that same bundle, and LEGION-43's coder asked again
+// reads the implement App and gets a bundle minted as it.
+func TestAPlanVersionTakenDuringABuildLeavesTheAppItsAskRead(t *testing.T) {
+	repo := ghrepo.MustParse("sjawhar/legion")
+	committed := false
+	plans := func(_ context.Context, issue string, role claim.Role) (Planned, error) {
+		if role != "coder" {
+			return Planned{}, nil
+		}
+		if issue == "LEGION-43" && committed {
+			return Planned{Defines: true, Type: plan.TypeImplementation}, nil
+		}
+		return Planned{Defines: true, Type: plan.TypeTesting}, nil
+	}
+	apps := RoleApps{Plan: plans}
+	mint := mintAs(sourceOf(ownerTokens{}, installedEverywhere("sjawhar/legion")), servesOneOf("sjawhar/legion"), ghrepo.Renames{}, nil, nil, quietBundleLog())
+	var built []string
+	bundles := memosOver(beforeEachBuild(mint, func(issue string, role claim.Role) {
+		if issue == "LEGION-43" {
+			committed = true
+		}
+		built = append(built, issue+"/"+string(role))
+	}), apps)()
+	for _, ask := range []struct {
+		issue string
+		app   string
+	}{
+		{"LEGION-43", "review"},
+		{"LEGION-47", "review"},
+		{"LEGION-43", "implement"},
+	} {
+		bundle, err := bundles.Bundle(context.Background(), ask.issue, "coder", repo)
+		if err != nil {
+			t.Fatalf("the bundle of coder on %s: %v", ask.issue, err)
+		}
+		if rendered := bundle.Dirs["sjawhar"]; rendered.App != ask.app {
+			t.Errorf("coder on %s is served a bundle of the %q App, want %q", ask.issue, rendered.App, ask.app)
+		}
+	}
+	if want := []string{"LEGION-43/coder", "LEGION-43/coder"}; !slices.Equal(built, want) {
+		t.Errorf("the walk built %v, want %v: each bundle minted as the App its ask read and held under it", built, want)
 	}
 }
 
@@ -690,7 +880,7 @@ func TestReadTokenMintsANarrowedTokenCachedApartFromToken(t *testing.T) {
 	// the implement App's write set.
 	want := []string{
 		`{"permissions":{"actions":"read","attestations":"read","checks":"read","contents":"read","issues":"read","metadata":"read","pull_requests":"read","statuses":"read"}}`,
-		`{"permissions":{"actions":"write","attestations":"read","checks":"read","contents":"write","issues":"write","metadata":"read","pull_requests":"write","security_events":"read","statuses":"write","workflows":"write"}}`,
+		`{"permissions":{"actions":"write","attestations":"read","checks":"read","contents":"write","issues":"write","metadata":"read","pull_requests":"write","security_events":"read","statuses":"read","workflows":"write"}}`,
 	}
 	if len(bodies) != len(want) || bodies[0] != want[0] || bodies[1] != want[1] {
 		t.Fatalf("exchange bodies = %q, want %q", bodies, want)
@@ -739,7 +929,7 @@ func TestGrantedWriteSetAsksForTheThreeTheInstallationGrants(t *testing.T) {
 		t.Errorf("the installation was read %v, want the one read before the exchange", github.permissionReads())
 	}
 	records := loggedRecords(t, &stderr)
-	for _, left := range []string{"actions", "issues", "pull_requests", "statuses", "workflows"} {
+	for _, left := range []string{"actions", "issues", "pull_requests", "workflows"} {
 		if _, named := asked[0].Permissions[left]; named {
 			t.Errorf("the request named %s, which the installation is granted none of", left)
 		}
@@ -747,6 +937,9 @@ func TestGrantedWriteSetAsksForTheThreeTheInstallationGrants(t *testing.T) {
 		if count := shortfallLogged(records, line, Implement, "cybermonklabs", left, "write", ""); count != 1 {
 			t.Errorf("the log holds %d warn records of %q with its fields, want exactly one:\n%s", count, line, stderr.String())
 		}
+	}
+	if count := shortfallLogged(records, "appauth: the implement App's installation on cybermonklabs is granted no statuses, where its token asks for statuses: read, so the token is minted without it; grant the App statuses: read and approve it on that account", Implement, "cybermonklabs", "statuses", "read", ""); count != 1 {
+		t.Errorf("status shortfall logged %d times, want one", count)
 	}
 }
 
@@ -777,7 +970,7 @@ func TestGrantedAccessBelowTheSetIsAskedForAtWhatIsGranted(t *testing.T) {
 	// contents and actions are granted read where the review set asks for write, so each is
 	// asked for at read; metadata is granted write where the set asks for read, and is asked for
 	// at the read the set names.
-	want := map[string]string{"actions": "read", "checks": "write", "contents": "read", "metadata": "read", "pull_requests": "write"}
+	want := map[string]string{"actions": "read", "checks": "read", "contents": "read", "metadata": "read", "pull_requests": "write"}
 	if !maps.Equal(asked[0].Permissions, want) {
 		t.Errorf("the write request named permissions %v, want exactly %v", asked[0].Permissions, want)
 	}
@@ -1633,6 +1826,25 @@ func shortfallLogged(records []loggedRecord, line string, app AppRole, owner, pe
 	return count
 }
 
+func TestNoRoleSetWritesAChecksOrAStatus(t *testing.T) {
+	for _, role := range []AppRole{Implement, Review} {
+		permissions, ok := writePermissions[role]
+		if !ok {
+			t.Fatalf("no write set for %s", role)
+		}
+		for _, name := range []string{"checks", "statuses"} {
+			if got := permissions[name]; got != "read" {
+				t.Errorf("%s %s = %q, want read", role, name, got)
+			}
+		}
+	}
+	for _, name := range []string{"checks", "statuses"} {
+		if got := readPermissions[name]; got != "read" {
+			t.Errorf("read lease %s = %q, want read", name, got)
+		}
+	}
+}
+
 // Each lease asks GitHub for exactly its set and names no repository at all: what the token
 // reaches is what the account chose when it installed the App, and what the token may do there
 // is these permissions. Each App's write lease asks for that App's own set, issues: write among
@@ -1659,11 +1871,11 @@ func TestEachLeaseAsksForItsSetIssuesIncluded(t *testing.T) {
 	}{
 		{"implement write", Implement, "legion-implementer", false, map[string]string{
 			"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write",
-			"metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "write",
+			"metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "read",
 			"workflows": "write",
 		}},
 		{"review write", Review, "legion-reviewer", false, map[string]string{
-			"actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write",
+			"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write",
 			"metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read",
 			"workflows": "write",
 		}},
@@ -1756,7 +1968,7 @@ func TestNoMintEverNamesARepositoryToGitHub(t *testing.T) {
 // named, are served like any other lease and cached like any other lease.
 func TestAnAnswerNamingTheInstallationsRepositoriesIsServed(t *testing.T) {
 	expires := time.Date(2026, 11, 6, 13, 0, 0, 0, time.UTC).Format(time.RFC3339)
-	permissions := `{"actions":"write","checks":"read","contents":"write","metadata":"read","pull_requests":"write","statuses":"write","workflows":"write"}`
+	permissions := `{"actions":"write","checks":"read","contents":"write","metadata":"read","pull_requests":"write","statuses":"read","workflows":"write"}`
 	for _, tc := range []struct {
 		name   string
 		answer string
@@ -1931,7 +2143,7 @@ func TestA422ForAPermissionTheInstallationIsNotGrantedIsTheNarrowingRefusal(t *t
 	if lease.Token != "" || !errors.Is(err, ErrNarrowingRefused) || errors.As(err, &trouble) {
 		t.Fatalf("a 422 to a write mint = %q, %v; want no lease and the narrowing refusal", lease.Token, err)
 	}
-	for _, permission := range []string{"actions: write", "checks: read", "contents: write", "metadata: read", "pull_requests: write", "statuses: write", "workflows: write"} {
+	for _, permission := range []string{"actions: write", "checks: read", "contents: write", "metadata: read", "pull_requests: write", "statuses: read", "workflows: write"} {
 		if !strings.Contains(err.Error(), permission) {
 			t.Errorf("the refusal does not name %q, what the request carried: %v", permission, err)
 		}

@@ -254,26 +254,29 @@ func listCorpusStatus(place int, open bool) string {
 	panic("the status shares do not reach their total")
 }
 
-// listCorpusTemplate is the key of the template the list corpus is built in (storetest.OpenFrom),
+// listCorpusTemplate is the key of the template the list corpus is built in (storetest.OpenFilled),
 // so the five tests that read over it share one build and each clones a clean database of its own.
-const listCorpusTemplate = "the priority issue list corpus of production's counts and widths (buildListCorpus)"
+const listCorpusTemplate = "the priority issue list corpus of production's counts and widths (writeListCorpus)"
 
-// listCorpusBuilt is the template's metadata and census, written once inside OpenFrom's sync.Once.
+// listCorpusBuilt is the template's metadata and census, written once inside OpenFilled's sync.Once.
 var listCorpusBuilt listCorpus
 
 // seedListCorpus returns a fresh database clone holding the corpus, settled and held to its counts
 // and physical widths.
 func seedListCorpus(t *testing.T) listCorpus {
 	t.Helper()
-	database := storetest.OpenFrom(t, listCorpusTemplate, func(databaseURL string) error {
-		return buildListCorpus(t, databaseURL)
-	})
+	database := storetest.OpenFilled(t, storetest.Filled{Key: listCorpusTemplate, Fill: func(_ context.Context, database *store.Store) error {
+		return writeListCorpus(t, database)
+	}})
 	corpus := listCorpusBuilt
 	corpus.database = database
 	corpus.hold(t)
 	return corpus
 }
 
+// buildListCorpus migrates the empty database databaseURL names, builds its search indexes as a
+// boot does after its migrations on a table this small (store.BuildSearchIndexes), and writes the
+// corpus into it (writeListCorpus).
 func buildListCorpus(t *testing.T, databaseURL string) error {
 	t.Helper()
 	ctx := context.Background()
@@ -285,10 +288,19 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the list corpus template: %w", err)
 	}
-	// As a boot does after its migrations on a table this small (store.BuildSearchIndexes).
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		return fmt.Errorf("build the search indexes on the list corpus template: %w", err)
 	}
+	return writeListCorpus(t, database)
+}
+
+// listCorpusAnalyzedAfter is how many issues the corpus copies before it analyzes embeddings.
+const listCorpusAnalyzedAfter = 1000
+
+// writeListCorpus writes the corpus into database, migrated with its search indexes built.
+func writeListCorpus(t *testing.T, database *store.Store) error {
+	t.Helper()
+	ctx := context.Background()
 
 	start := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Second)
 	corpus := listCorpus{gone: "priority-gone", start: start}
@@ -515,7 +527,15 @@ func buildListCorpus(t *testing.T, databaseURL string) error {
 		}
 	}
 	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
-	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues)
+	// Each issue the COPY writes enqueues its embedding, whose coverage refresh reads embeddings back
+	// under a plan made while the table held no row: it scans every issue's row through
+	// embeddings_kind_project, so one COPY of the corpus costs the square of its issues. Analyzed
+	// once it holds rows, the table is read through its key.
+	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues[:listCorpusAnalyzedAfter])
+	if _, err := database.Pool.Exec(ctx, `analyze embeddings`); err != nil {
+		return fmt.Errorf("analyze embeddings after the first %d issues: %w", listCorpusAnalyzedAfter, err)
+	}
+	copySeededRows(t, database, "issues", listCorpusIssueColumns, issues[listCorpusAnalyzedAfter:])
 	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorityRows)
 	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
 	for _, stmt := range []string{

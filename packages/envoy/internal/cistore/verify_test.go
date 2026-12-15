@@ -14,9 +14,11 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -68,7 +70,7 @@ func newVerifyWatch(t *testing.T) *VerifyWatch {
 func writeVerifyRequest(t *testing.T, s *Store, sha string) State {
 	t.Helper()
 	st := State{Owner: "verify", Repo: "requests", Number: "1", SHA: sha}
-	if _, err := s.requestVerify(t.Context(), st.head(), 1); err != nil {
+	if _, err := s.requestVerify(t.Context(), st.head(), 1, id.New()); err != nil {
 		t.Fatalf("write a verify request: %v", err)
 	}
 	return st
@@ -104,10 +106,7 @@ func readyHead(t *testing.T, s *Store, caches ...*Store) {
 
 // waiting is the verify wait z holds for recordRunsHead, and whether it holds one.
 func waiting(z *summarizer) (verifyWait, bool) {
-	z.mu.Lock()
-	defer z.mu.Unlock()
-	wait, ok := z.verifying[verifyRecordKey]
-	return wait, ok
+	return z.waitOf(verifyRecordKey)
 }
 
 // asked is the revision of the verify request z's wait for recordRunsHead carries, which must
@@ -121,16 +120,15 @@ func asked(t *testing.T, z *summarizer) uint64 {
 	return wait.requested
 }
 
-// storedRequest is the revision the bucket holds recordRunsHead's verify request at, read through
-// the bucket's jetstream handle, whose Get takes the test's deadline as its context; a bucket that
-// holds no such request fails t.
+// storedRequest is the revision the bucket holds recordRunsHead's verify request at, as
+// heldRequest reads it; a bucket that holds no such request fails t.
 func storedRequest(t *testing.T, s *Store) uint64 {
 	t.Helper()
-	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), verifyKeyPrefix+"."+verifyRecordKey)
-	if err != nil {
-		t.Fatalf("read the head's verify request: %v", err)
+	revision, held := heldRequest(t, s)
+	if !held {
+		t.Fatal("the bucket holds no verify request of the head")
 	}
-	return entry.Revision()
+	return revision
 }
 
 // answer writes revision as the head's VerifiedRev through writer, as the reconcile does once it
@@ -187,20 +185,20 @@ func TestAVerifyReadThatBeganBeforeTheRequestAuthorizesNothing(t *testing.T) {
 	z, pub := testSummarizer(s, 0), &recPub{}
 	now := fake.Now().UnixMilli()
 
-	z.pass(pub, logging.New("test"), now)
+	z.pass(t.Context(), pub, logging.New("test"), now)
 	requested := asked(t, z)
 	if pub.count() != 0 {
 		t.Fatalf("published %d settlements before any answer", pub.count())
 	}
 
 	answer(t, writer, requested-1, s)
-	z.pass(pub, logging.New("test"), now)
+	z.pass(t.Context(), pub, logging.New("test"), now)
 	if pub.count() != 0 {
 		t.Fatalf("an answer read at revision %d, before the request at %d, published %d settlements", requested-1, requested, pub.count())
 	}
 
 	answer(t, writer, requested, s)
-	z.pass(pub, logging.New("test"), now)
+	z.pass(t.Context(), pub, logging.New("test"), now)
 	if pub.count() != 1 {
 		t.Fatalf("an answer at the request's revision published %d settlements, want 1", pub.count())
 	}
@@ -223,7 +221,7 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 	writerClock, steps, start := onBackoffFake(writer.store)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
-	z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+	z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 	read := asked(t, z)
 
 	var once sync.Once
@@ -240,13 +238,13 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 			// first compare-and-swap lose. A different writer then rewrites the request before the
 			// answer retries, but the listener's wait still needs only its original revision.
 			fake.Advance(verifyTimeout)
-			z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+			z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 			wait, held := waiting(z)
 			if !held {
 				dropped = true
 				return
 			}
-			_, rewritten = s.requestVerify(t.Context(), verifyHead, wait.generation)
+			_, rewritten = s.requestVerify(t.Context(), verifyHead, wait.generation, wait.claimID)
 		})
 	}
 	stream := streamOf(t, writer)
@@ -278,7 +276,7 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 	// The pass below runs at the request's timeout, where its claim was refreshed.
 	later := fake.Now().UnixMilli()
 	waitHeadCached(t, func(st State) bool { return st.VerifiedRev == read && st.Claim != nil }, s)
-	z.pass(pub, logging.New("test"), later)
+	z.pass(t.Context(), pub, logging.New("test"), later)
 	if pub.count() != 1 {
 		t.Fatalf("the retried answer, at the claim's request %d, published %d settlements after the request's timeout, want 1", read, pub.count())
 	}
@@ -323,7 +321,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 			waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
 			z, pub := testSummarizer(s, 0), &recPub{}
 
-			z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+			z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 			first := asked(t, z)
 			if pub.count() != 0 {
 				t.Fatalf("published %d settlements before any answer", pub.count())
@@ -331,7 +329,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 
 			for timeouts := 1; timeouts <= 3; timeouts++ {
 				fake.Advance(verifyTimeout)
-				z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+				z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 				// A request written again fails the row, which goes on to show what the late answer
 				// then publishes.
 				if again, stored := asked(t, z), storedRequest(t, s); again != first || stored != first {
@@ -350,7 +348,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 				waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 3)
 			}
 			answer(t, writer, first, s)
-			z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+			z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 			if pub.count() != tc.want {
 				t.Fatalf("%s: Dispatch's answer to the claim's one request, at %d, landing three verifyTimeouts after it, published %d settlements, want %d",
 					tc.name, first, pub.count(), tc.want)
@@ -368,12 +366,12 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 					row, ok := s.cached(verifyRecordKey)
 					return row, ok && row.Revision >= revision
 				})
-				z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+				z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 				if wait, held := waiting(z); held {
 					if wait.requested != 0 {
 						answer(t, writer, wait.requested, s)
 					}
-					z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+					z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 					t.Fatalf("%s: the loop claimed a head with a run in progress and holds a verify wait of claim generation %d at request %d; answered as Dispatch would, it published %d settlements, want no claim and no settlement",
 						tc.name, wait.generation, wait.requested, pub.count())
 				}
@@ -406,11 +404,12 @@ func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
 	writer := dispatchWriter(t, conn)
 	readyHead(t, s)
 	st, _ := recordRunsStored(t, s)
-	answered, err := s.requestVerify(context.Background(), st.head(), st.Generation)
+	claimID := id.New()
+	answered, err := s.requestVerify(context.Background(), st.head(), st.Generation, claimID)
 	if err != nil {
 		t.Fatalf("write the request: %v", err)
 	}
-	newer, err := s.requestVerify(context.Background(), st.head(), st.Generation)
+	newer, err := s.requestVerify(context.Background(), st.head(), st.Generation, claimID)
 	if err != nil {
 		t.Fatalf("write the newer request: %v", err)
 	}
@@ -450,7 +449,7 @@ func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 	za, pubA := testSummarizer(a, 0), &recPub{}
 	zb, pubB := testSummarizer(b, 0), &recPub{}
 	now := fake.Now()
-	za.pass(pubA, logging.New("a"), now.UnixMilli())
+	za.pass(t.Context(), pubA, logging.New("a"), now.UnixMilli())
 	old := asked(t, za)
 	claimed, _ := recordRunsStored(t, a)
 
@@ -460,7 +459,7 @@ func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 		t.Fatalf("reclaim the claim = %v, %v; want reclaimed", reclaimed, err)
 	}
 	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, b)
-	zb.pass(pubB, logging.New("b"), now.UnixMilli())
+	zb.pass(t.Context(), pubB, logging.New("b"), now.UnixMilli())
 	renewed := asked(t, zb)
 	if renewed <= old {
 		t.Fatalf("the record's next claim asked at %d, not past the old request at %d", renewed, old)
@@ -470,8 +469,8 @@ func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 	}
 
 	answer(t, writer, old, a, b)
-	za.pass(pubA, logging.New("a"), now.UnixMilli())
-	zb.pass(pubB, logging.New("b"), now.UnixMilli())
+	za.pass(t.Context(), pubA, logging.New("a"), now.UnixMilli())
+	zb.pass(t.Context(), pubB, logging.New("b"), now.UnixMilli())
 	if pubA.count() != 0 || pubB.count() != 0 {
 		t.Fatalf("the answer for the reclaimed claim's request %d published %d settlements from A and %d from B", old, pubA.count(), pubB.count())
 	}
@@ -479,8 +478,8 @@ func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 	// B's request goes unanswered for its timeout: B looks at its wait again, with the record still
 	// holding the old claim's answer, and writes no request again.
 	fake.Advance(verifyTimeout)
-	za.pass(pubA, logging.New("a"), fake.Now().UnixMilli())
-	zb.pass(pubB, logging.New("b"), fake.Now().UnixMilli())
+	za.pass(t.Context(), pubA, logging.New("a"), fake.Now().UnixMilli())
+	zb.pass(t.Context(), pubB, logging.New("b"), fake.Now().UnixMilli())
 	if pubA.count() != 0 || pubB.count() != 0 {
 		t.Fatalf("the answer for the reclaimed claim's request %d published %d settlements from A and %d from B at the timeout of B's request %d", old, pubA.count(), pubB.count(), renewed)
 	}
@@ -489,17 +488,17 @@ func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 	}
 
 	answer(t, writer, renewed, a, b)
-	za.pass(pubA, logging.New("a"), fake.Now().UnixMilli())
-	zb.pass(pubB, logging.New("b"), fake.Now().UnixMilli())
+	za.pass(t.Context(), pubA, logging.New("a"), fake.Now().UnixMilli())
+	zb.pass(t.Context(), pubB, logging.New("b"), fake.Now().UnixMilli())
 	if pubA.count() != 0 || pubB.count() != 1 {
 		t.Fatalf("an answer to the new claim's request, at %d, published %d settlements from A and %d from B after its timeout, want B's alone, once", renewed, pubA.count(), pubB.count())
 	}
 }
 
 // Two listeners ask for one head: listener A claims and asks; A's claim outlives its window, so B
-// reclaims the head, claims it and asks. One read, at B's newer request, serves both requests, and
-// only B, whose claim the record carries, publishes. Both listeners stamp on one fake, which the
-// row moves past A's claim window before B's passes.
+// takes the claim over and waits on A's request, writing none (TakeOverClaim, ask). One read, at
+// that request, serves the episode, and only B, whose claim the record carries, publishes. Both
+// listeners stamp on one fake, which the row moves past A's claim window before B's pass.
 func TestTwoListenersShareOneReadAndOnlyTheClaimHolderPublishes(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -510,26 +509,24 @@ func TestTwoListenersShareOneReadAndOnlyTheClaimHolderPublishes(t *testing.T) {
 	za, pubA := testSummarizer(a, 0), &recPub{}
 	zb, pubB := testSummarizer(b, 0), &recPub{}
 
-	za.pass(pubA, logging.New("a"), fake.Now().UnixMilli())
+	za.pass(t.Context(), pubA, logging.New("a"), fake.Now().UnixMilli())
 	requestA := asked(t, za)
 	waitHeadCached(t, func(st State) bool { return st.Claim != nil }, b)
 
-	// Past A's claim window, read from the moment A's store stamped the claim, B reclaims the
-	// claim, and at its next pass claims the head itself, stamping its claim there.
+	// Past A's claim window, read from the moment A's store stamped the claim, B takes the claim
+	// over, stamping it there.
 	claimedA, _ := recordRunsStored(t, a)
 	later := time.UnixMilli(claimedA.Claim.ClaimedAt).Add(verifyClaimWindow + time.Minute)
 	fake.Set(later)
-	zb.pass(pubB, logging.New("b"), later.UnixMilli())
-	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, b)
-	zb.pass(pubB, logging.New("b"), later.UnixMilli())
+	zb.pass(t.Context(), pubB, logging.New("b"), later.UnixMilli())
 	requestB := asked(t, zb)
-	if requestB <= requestA {
-		t.Fatalf("B asked at %d, not past A's request at %d", requestB, requestA)
+	if stored := storedRequest(t, b); requestB != requestA || stored != requestA {
+		t.Fatalf("B waits at %d and the bucket holds the head's request at %d, want A's one request at %d", requestB, stored, requestA)
 	}
 
 	answer(t, writer, requestB, a, b)
-	za.pass(pubA, logging.New("a"), later.UnixMilli())
-	zb.pass(pubB, logging.New("b"), later.UnixMilli())
+	za.pass(t.Context(), pubA, logging.New("a"), later.UnixMilli())
+	zb.pass(t.Context(), pubB, logging.New("b"), later.UnixMilli())
 
 	if pubA.count() != 0 || pubB.count() != 1 {
 		t.Fatalf("A published %d and B %d settlements; want B alone, under its own claim, once", pubA.count(), pubB.count())
@@ -555,7 +552,7 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 	logger := logging.NewWithWriter("test", logs)
 
 	start := fake.Now()
-	z.pass(pub, logger, start.UnixMilli())
+	z.pass(t.Context(), pub, logger, start.UnixMilli())
 	requested := asked(t, z)
 	for i := 1; i <= 3; i++ {
 		if i == 3 {
@@ -567,7 +564,7 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 			}
 		}
 		fake.Set(start.Add(time.Duration(i) * verifyTimeout))
-		z.pass(pub, logger, fake.Now().UnixMilli())
+		z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 		if pub.count() != 0 {
 			t.Fatalf("published %d settlements at verifyTimeout %d with no answer", pub.count(), i)
 		}
@@ -600,7 +597,7 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 	}
 
 	answer(t, writer, requested, s)
-	z.pass(pub, logger, then)
+	z.pass(t.Context(), pub, logger, then)
 	if pub.count() != 0 {
 		t.Fatalf("an answer to the given-up episode's request published %d settlements", pub.count())
 	}
@@ -619,13 +616,13 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 	}
 	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
 	observed := fake.Now().UnixMilli()
-	z.pass(pub, logger, observed)
+	z.pass(t.Context(), pub, logger, observed)
 	renewed := asked(t, z)
 	if renewed <= requested {
 		t.Fatalf("the new episode asked at %d, not past the given-up one's request at %d", renewed, requested)
 	}
 	answer(t, writer, renewed, s)
-	z.pass(pub, logger, observed)
+	z.pass(t.Context(), pub, logger, observed)
 	if pub.count() != 1 {
 		t.Fatalf("the new episode's answer published %d settlements, want 1", pub.count())
 	}
@@ -641,7 +638,7 @@ func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
 	s, storeConn, z, pub, _ := answeredVerifyWait(t, fake)
 	storeConn.Close()
 	now := fake.Now().UnixMilli()
-	z.pass(pub, logging.New("test"), now)
+	z.pass(t.Context(), pub, logging.New("test"), now)
 	if pub.count() != 0 {
 		t.Fatalf("published %d settlements on a read that failed", pub.count())
 	}
@@ -666,13 +663,13 @@ func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Con
 	url := testnats.URL(t)
 	writerConn := testnats.Connect(t, url)
 	t.Cleanup(writerConn.Close)
-	storeConn := testnats.Connect(t, url)
+	storeConn := bustest.Connect(t, url)
 	t.Cleanup(storeConn.Close)
 	s := openVerifyingStore(t, storeConn, fake)
 	writer := dispatchWriter(t, writerConn)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
-	z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+	z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 	answer(t, writer, asked(t, z), s)
 	return s, storeConn, z, pub, writer.store
 }
@@ -706,7 +703,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
 	logger := logging.New("test")
-	z.pass(pub, logger, fake.Now().UnixMilli())
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 	requests, err := writer.VerifyRequests(ctx)
 	if err != nil || len(requests) != 1 {
 		t.Fatalf("the old bucket's requests are %+v (%v), want the head's one", requests, err)
@@ -734,7 +731,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, s)
 	// The passes from here run at the moment the store stamped the new bucket's observation at.
 	now := fake.Now()
-	z.pass(pub, logger, now.UnixMilli())
+	z.pass(t.Context(), pub, logger, now.UnixMilli())
 	fresh := asked(t, z)
 	if stale.Revision <= fresh {
 		t.Fatalf("the old bucket's request is at %d, not past the new bucket's at %d: the test needs it past", stale.Revision, fresh)
@@ -767,14 +764,14 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 		}
 		waitHeadCached(t, func(st State) bool { return st.VerifiedRev == stamp.revision && st.VerifiedStream == stamp.stream }, s)
 		stamped, _ := recordRunsStored(t, s)
-		if _, held, err := s.ClaimStillHeld(verifyRecordKey, stamped.Generation, stamped.Hash(), fresh, now.UnixMilli(), 0); err != nil || held {
+		if _, held, err := s.ClaimStillHeld(verifyRecordKey, stamped.Generation, stamped.Hash(), stamped.Claim.ID, stamped.Claim.ClaimedAt, fresh, now.UnixMilli(), 0); err != nil || held {
 			t.Fatalf("%s: the authorization point accepted request %d on stamp %d of stream %d: %v, %v", stamp.name, fresh, stamp.revision, stamp.stream, held, err)
 		}
 	}
 	// Unanswered for its timeout, on stamps the authorization point refuses, the request is looked
 	// at again and not written again.
 	fake.Advance(verifyTimeout)
-	z.pass(pub, logger, fake.Now().UnixMilli())
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 	if pub.count() != 0 {
 		t.Fatalf("a stamp of the old bucket published %d settlements for request %d", pub.count(), fresh)
 	}
@@ -783,7 +780,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 	}
 
 	answer(t, writer, fresh, s)
-	z.pass(pub, logger, fake.Now().UnixMilli())
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 	if pub.count() != 1 {
 		t.Fatalf("an answer read in the new bucket published %d settlements, want 1", pub.count())
 	}
@@ -834,12 +831,15 @@ func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.
 	}
 }
 
-// A claim that has run out its life, which no replica has reclaimed yet, publishes nothing on the
-// answer to its old request: the listener claimed and asked, stopped past the claim's window,
-// the answer landed meanwhile, and the listener resumed before anything reclaimed the claim.
-// The authorization point refuses the same claim and answer that it accepts while the claim is
-// live (the control), and an answer to the request of the record's next claim publishes. The
-// listener resumes on its store's fake, moved past the claim's window, and claims anew there.
+// A claim that has run out its life, which no replica has taken over yet, publishes nothing on
+// the answer to its request while it is out: the listener claimed and asked, stopped past the
+// claim's window, the answer landed meanwhile, and the listener resumed before anything took the
+// claim over. The authorization point refuses the same claim and answer that it accepts while the
+// claim is live (the control), and so does the wait's own authorization at the moment the listener
+// resumes. Since no observation has changed the record, the listener's next pass takes the claim
+// again, as it last wrote it, and publishes under the claim taken again on the answer to the
+// episode's one request, in the episode's generation. The listener resumes on its store's fake,
+// moved past the claim's window.
 func TestAnExpiredClaimIsNotPublishedOnTheAnswerToItsOldRequest(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -848,39 +848,43 @@ func TestAnExpiredClaimIsNotPublishedOnTheAnswerToItsOldRequest(t *testing.T) {
 	writer := dispatchWriter(t, conn)
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
+	logs := &logtest.Buffer{}
+	logger := logging.NewWithWriter("test", logs)
 	now := fake.Now()
-	z.pass(pub, logging.New("test"), now.UnixMilli())
+	z.pass(t.Context(), pub, logger, now.UnixMilli())
 	old := asked(t, z)
 	answer(t, writer, old, s)
 	claimed, _ := recordRunsStored(t, s)
 	// Past the claim's window from the moment its store stamped it.
 	resumed := time.UnixMilli(claimed.Claim.ClaimedAt).Add(verifyClaimWindow + time.Minute)
 
-	if _, held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), old, now.UnixMilli(), 0); err != nil || !held {
+	if _, held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), claimed.Claim.ID, claimed.Claim.ClaimedAt, old, now.UnixMilli(), 0); err != nil || !held {
 		t.Fatalf("the authorization point refused a live claim with its answer: %v, %v", held, err)
 	}
-	if _, held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), old, resumed.UnixMilli(), 0); err != nil || held {
+	if _, held, err := s.ClaimStillHeld(verifyRecordKey, claimed.Generation, claimed.Hash(), claimed.Claim.ID, claimed.Claim.ClaimedAt, old, resumed.UnixMilli(), 0); err != nil || held {
 		t.Fatalf("the authorization point accepted a claim past its window: %v, %v", held, err)
 	}
 
 	fake.Set(resumed)
-	z.pass(pub, logging.New("test"), resumed.UnixMilli())
-	if pub.count() != 0 {
-		t.Fatalf("an expired claim published %d settlements on old request %d without a new request", pub.count(), old)
+	wait, _ := waiting(z)
+	if z.authorize(t.Context(), pub, logger, verifyRecordKey, recordRunsSHA, wait, resumed.UnixMilli()) || pub.count() != 0 {
+		t.Fatalf("the expired claim's own authorization published %d settlements on its request %d", pub.count(), old)
 	}
 
-	// The pass that found the claim past its window reclaimed it; the next claims the head anew,
-	// stamping its claim at the moment the listener resumed.
-	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, s)
-	z.pass(pub, logging.New("test"), resumed.UnixMilli())
-	renewed := asked(t, z)
-	if renewed <= old || pub.count() != 0 {
-		t.Fatalf("after the expiry the head asked at %d (old %d) and published %d settlements; want a new request and none", renewed, old, pub.count())
-	}
-	answer(t, writer, renewed, s)
-	z.pass(pub, logging.New("test"), resumed.UnixMilli())
+	z.pass(t.Context(), pub, logger, resumed.UnixMilli())
 	if pub.count() != 1 {
-		t.Fatalf("an answer to the new request published %d settlements, want 1", pub.count())
+		t.Fatalf("the claim taken again published %d settlements on the answer to its one request %d, want 1", pub.count(), old)
+	}
+	var sum Summary
+	if err := json.Unmarshal([]byte(pub.last().Payload), &sum); err != nil {
+		t.Fatalf("decode the settlement: %v", err)
+	}
+	published, found := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool {
+		return line["msg"] == "checks settlement published"
+	})
+	if sum.Generation != claimed.Generation || !found || published["verify_request"] != float64(old) {
+		t.Fatalf("the settlement is of generation %d and its line %+v (found %v); want the claim's generation %d and its one request %d:\n%s",
+			sum.Generation, published, found, claimed.Generation, old, logs.String())
 	}
 }
 
@@ -931,7 +935,7 @@ func (run *verifyRun) until(offset time.Duration) {
 	for ; run.fake.Now().Sub(run.start) <= offset; run.fake.Advance(30 * time.Second) {
 		at := run.fake.Now()
 		stops := strings.Count(run.logs.String(), verifyGaveUp)
-		run.z.pass(run.pub, run.logger, at.UnixMilli())
+		run.z.pass(run.t.Context(), run.pub, run.logger, at.UnixMilli())
 		if run.pub.count() != 0 {
 			run.t.Fatalf("published %d settlements at %v with no answer", run.pub.count(), at.Sub(run.start))
 		}
@@ -980,7 +984,7 @@ func TestAHeadWhoseReadDispatchGivesUpIsAskedAgainAfterADoublingBackoffAndPublis
 		t.Fatalf("%d give-ups named Dispatch's delete of the request, want %d:\n%s", gaveUp, len(wantStops), run.logs.String())
 	}
 	answer(t, writer, asked(t, run.z), s)
-	run.z.pass(run.pub, run.logger, fake.Now().UnixMilli())
+	run.z.pass(t.Context(), run.pub, run.logger, fake.Now().UnixMilli())
 	if run.pub.count() != 1 {
 		t.Fatalf("the answer to the episode that began at %v published %d settlements, want 1", run.claims[len(run.claims)-1], run.pub.count())
 	}
@@ -1021,9 +1025,9 @@ func TestAHeadGivenUpOnceItsRecordIsATTLOldWaitsForANewObservation(t *testing.T)
 		t.Fatalf("record: %v", err)
 	}
 	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
-	run.z.pass(run.pub, run.logger, fake.Now().UnixMilli())
+	run.z.pass(t.Context(), run.pub, run.logger, fake.Now().UnixMilli())
 	answer(t, writer, asked(t, run.z), s)
-	run.z.pass(run.pub, run.logger, fake.Now().UnixMilli())
+	run.z.pass(t.Context(), run.pub, run.logger, fake.Now().UnixMilli())
 	if run.pub.count() != 1 {
 		t.Fatalf("the new observation's episode published %d settlements on its answer, want 1", run.pub.count())
 	}
@@ -1084,7 +1088,7 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 			logger := logging.NewWithWriter("test", logs)
 
 			start := fake.Now()
-			z.pass(pub, logger, start.UnixMilli())
+			z.pass(t.Context(), pub, logger, start.UnixMilli())
 			requested := asked(t, z)
 			claimed, _ := recordRunsStored(t, s)
 			if claimed.Claim == nil {
@@ -1095,7 +1099,7 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 				fake.Advance(30 * time.Second)
 				at := fake.Now().Sub(start)
 				logged := len(logtest.JSONLines(t, logs.String()))
-				z.pass(pub, logger, fake.Now().UnixMilli())
+				z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 				if pub.count() != 0 {
 					t.Fatalf("published %d settlements at %v with no answer", pub.count(), at)
 				}
@@ -1132,8 +1136,8 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 			answer(t, writer, requested, s)
 			// The pass after the answer looks at the wait, and the next at anything the first let
 			// go of: a claim dropped there is claimed again here, with a request of its own.
-			z.pass(pub, logger, fake.Now().UnixMilli())
-			z.pass(pub, logger, fake.Now().UnixMilli())
+			z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
+			z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 			if pub.count() != tc.want {
 				t.Fatalf("%s: Dispatch's answer to the claim's request %d, 30 minutes after it, published %d settlements, want %d", tc.name, requested, pub.count(), tc.want)
 			}
@@ -1153,7 +1157,7 @@ func TestAnUnansweredRequestIsWrittenOnceInAnEpisode(t *testing.T) {
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
 	start := fake.Now()
-	z.pass(pub, logging.New("test"), start.UnixMilli())
+	z.pass(t.Context(), pub, logging.New("test"), start.UnixMilli())
 	written := storedRequest(t, s)
 	if requested := asked(t, z); requested != written {
 		t.Fatalf("the loop's request is at %d and the bucket's at %d", requested, written)
@@ -1162,7 +1166,7 @@ func TestAnUnansweredRequestIsWrittenOnceInAnEpisode(t *testing.T) {
 
 	for fake.Now().Sub(start) < 12*time.Minute {
 		fake.Advance(30 * time.Second)
-		z.pass(pub, logging.New("test"), fake.Now().UnixMilli())
+		z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
 		if stored := storedRequest(t, s); stored != written {
 			t.Fatalf("%v into the wait the bucket holds the head's request at %d, want its one write at %d", fake.Now().Sub(start), stored, written)
 		}
@@ -1194,7 +1198,7 @@ func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
 	logs := &logtest.Buffer{}
 	logger := logging.NewWithWriter("test", logs)
 	start := fake.Now()
-	z.pass(pub, logger, start.UnixMilli())
+	z.pass(t.Context(), pub, logger, start.UnixMilli())
 	requested := asked(t, z)
 	claimed, _ := recordRunsStored(t, s)
 	if err := writer.DoneVerifying(context.Background(), verifyHead, requested); err != nil {
@@ -1202,7 +1206,7 @@ func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
 	}
 
 	fake.Set(start.Add(verifyTimeout))
-	z.pass(pub, logger, fake.Now().UnixMilli())
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 	if n := strings.Count(logs.String(), `"msg":"`+verifyGaveUp+`"`); n != 1 || !strings.Contains(logs.String(), verifyDeletedUnanswered) {
 		t.Fatalf("the loop logged %d give-ups at the timeout of a request Dispatch deleted unanswered, want 1 naming that delete:\n%s", n, logs.String())
 	}
@@ -1215,12 +1219,12 @@ func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
 	}
 
 	fake.Set(then.Add(verifyBackoff - time.Second))
-	z.pass(pub, logger, fake.Now().UnixMilli())
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 	if wait, held := waiting(z); held {
 		t.Fatalf("the loop claimed the head within the give-up's backoff, at request %d", wait.requested)
 	}
 	fake.Set(then.Add(verifyBackoff))
-	z.pass(pub, logger, fake.Now().UnixMilli())
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 	wait, held := waiting(z)
 	if !held || wait.generation <= claimed.Claim.Generation || wait.requested <= requested {
 		t.Fatalf("at the end of the backoff the loop holds wait %+v (held %v), want a new claim past generation %d with a request past %d", wait, held, claimed.Claim.Generation, requested)
@@ -1242,7 +1246,7 @@ func TestADeletedAnsweredRequestPublishesWhileTheCacheLags(t *testing.T) {
 	readyHead(t, s)
 	z, pub := testSummarizer(s, 0), &recPub{}
 	logger := logging.New("test")
-	z.pass(pub, logger, fake.Now().UnixMilli())
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 	requested := asked(t, z)
 	wait, _ := waiting(z)
 	waitHeadCached(t, func(st State) bool {
@@ -1268,7 +1272,7 @@ func TestADeletedAnsweredRequestPublishesWhileTheCacheLags(t *testing.T) {
 	}
 
 	fake.Advance(verifyTimeout)
-	z.pass(pub, logger, fake.Now().UnixMilli())
+	z.pass(t.Context(), pub, logger, fake.Now().UnixMilli())
 	if pub.count() != 1 {
 		t.Fatalf("the deleted answered request published %d settlements with the cache behind, want 1", pub.count())
 	}

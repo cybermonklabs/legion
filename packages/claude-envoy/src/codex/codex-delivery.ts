@@ -36,6 +36,9 @@ import {
 export interface CodexDeliveryOptions {
   readonly sessionId: () => string
   readonly inboxDirectory: (sessionId: string) => string
+  /** Refreshes turn state behind prior sweeps and returns a synchronous check that its binding
+   *  still owns that state when the delivery resumes to classify and choose its target. */
+  readonly synchronize?: () => Promise<() => boolean>
   /** `codex queue` for the session the process runs now. */
   readonly queue: (item: CodexInboxItem) => Promise<void>
   /** Told when the hook reserved a line, for the live view only. The rename is not proof of
@@ -78,7 +81,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   let stopped = false
   let ended = false
   const waiting = new Map<string, Waiter>()
-  /** One sweep at a time, so a line is never queued twice by two sweeps. */
+  /** Sweeps and delivery reads take turns here; a new card cannot land inside an older sweep. */
   let sweeping: Promise<void> = Promise.resolve()
 
   const sweepOnce = async (): Promise<void> => {
@@ -104,9 +107,16 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     // Once stop() has run, every line left is stop()'s to withdraw or find taken: a sweep that
     // queued one now would leave stop() a line it cannot withdraw and whose queueing it never saw.
     if (stopped) return sweeping
-    sweeping = sweeping.then(sweepOnce).catch((error: unknown) => {
-      options.warn(`the Codex inbox could not be swept, and will be again: ${messageFor(error)}`)
-    })
+    sweeping = sweeping
+      .then(async () => {
+        await check().catch((error: unknown) => options.warn(messageFor(error)))
+        // A replayed end may be followed by a newer start before this sweep gets its turn.
+        if (stopped || running || ended) return
+        await sweepOnce()
+      })
+      .catch((error: unknown) => {
+        options.warn(`the Codex inbox could not be swept, and will be again: ${messageFor(error)}`)
+      })
     return sweeping
   }
 
@@ -120,18 +130,36 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   }
   const timer = setInterval(() => {
     if (waiting.size === 0) return
-    void check()
-      .then(() => (running || ended || waiting.size === 0 ? undefined : sweep()))
-      .catch((error: unknown) => options.warn(messageFor(error)))
+    void sweep()
   }, pollMs)
   timer.unref?.()
 
+  const requireOpen = (): void => {
+    if (stopped) throw new Error("the Codex session's delivery has stopped")
+    if (ended) {
+      throw new Error(
+        "the Codex session ended; the message is sent again once the session that follows starts",
+      )
+    }
+  }
+
   return {
     async deliver(item) {
-      if (stopped) throw new Error("the Codex session's delivery has stopped")
-      if (ended) {
+      requireOpen()
+      // Reserve the read's place synchronously, before it can replay an end that asks for a
+      // sweep. Older sweeps finish first; sweeps requested by the read run after classification
+      // and check whether its newest turn is still running. Do not hold this chain on the write:
+      // an end or stop must be able to take a card even while putInbox is still returning.
+      const ready = sweeping.then(() => options.synchronize?.())
+      sweeping = ready.then(
+        () => undefined,
+        () => undefined,
+      )
+      const bindingCurrent = await ready
+      requireOpen()
+      if (bindingCurrent !== undefined && !bindingCurrent()) {
         throw new Error(
-          "the Codex session ended; the message is sent again once the session that follows starts",
+          "the Codex session changed while its transcript was being read; the message is sent again",
         )
       }
       if (!running) {
@@ -170,10 +198,9 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     turnStarted() {
       running = true
     },
-    async turnEnded() {
+    turnEnded() {
       running = false
-      await check().catch((error: unknown) => options.warn(messageFor(error)))
-      await sweep()
+      return sweep()
     },
     sessionEnded() {
       ended = true

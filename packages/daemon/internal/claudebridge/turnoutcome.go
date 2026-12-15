@@ -57,8 +57,13 @@ type turnReports struct {
 	// clock is the bridge's (Config.Clock), which the report's bound runs on.
 	clock Clock
 	log   *log.Logger
-	// sequence is the bridge's own count of the turns it has ended at generation, from 1. It is
-	// atomic because the posts run off the loop, though only the loop ever takes a number.
+	// sequence is the bridge's own count of the report numbers it has taken at generation, from 1.
+	// The numbers order the reports by when the provider answered each turn's newest step, which
+	// is the order the daemon judges them in (supervise's compareTurnOutcomes): a turn's number is
+	// taken when it ends, unless another turn's result is reported while it already holds a result
+	// of its own, which reserves it first (reserve). A reserved number a newer result of the turn
+	// leaves unused is skipped. It is atomic because the posts run off the loop, though only the
+	// loop ever takes a number.
 	sequence atomic.Uint64
 }
 
@@ -111,19 +116,32 @@ func missingReportInputs(cfg Config) string {
 	return strings.Join(missing, ", ")
 }
 
+// reserve takes the next sequence for a turn whose report comes later, and 0 for a pane that
+// reports to nobody.
+func (r *turnReports) reserve() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.sequence.Add(1)
+}
+
 // turnEnded reports the turn the bridge has just ended: refused, with what the provider said and
 // the HTTP status it answered (0 where Claude Code named none), when a step of it failed, and clean
 // otherwise. prompted is whether the turn ran the daemon's prompt, whose prompt_result then judges
 // it: the report of a turn that ran none is marked unprompted, which is what has the daemon judge
-// it. It takes the next sequence and returns at once.
-func (r *turnReports) turnEnded(refusal string, status int, prompted bool) {
+// it. It reports under sequence where the turn reserved one (reserve), else under the next, and
+// returns at once with the sequence it used, 0 for a pane that reports to nobody.
+func (r *turnReports) turnEnded(sequence uint64, refusal string, status int, prompted bool) uint64 {
 	if r == nil {
-		return
+		return 0
+	}
+	if sequence == 0 {
+		sequence = r.sequence.Add(1)
 	}
 	request := claim.TurnOutcomeRequest{
 		BootToken:  r.bootToken,
 		Generation: r.generation,
-		Sequence:   r.sequence.Add(1),
+		Sequence:   sequence,
 		Outcome:    claim.TurnClean,
 		Unprompted: !prompted,
 	}
@@ -137,12 +155,11 @@ func (r *turnReports) turnEnded(refusal string, status int, prompted bool) {
 		}
 	}
 	go r.post(request)
+	return sequence
 }
 
-// post makes one report and logs what the daemon made of it: the run of refused turns the claim's
-// reports now end with, which is the one place the pane shows the count being made. A report the
-// daemon refuses is logged and nothing else: the turn is over, and the bridge has nothing to do
-// about it.
+// post makes one report and logs what the daemon made of it. A retired-claim refusal is a
+// normal end of the claim; every other refusal is logged.
 func (r *turnReports) post(request claim.TurnOutcomeRequest) {
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -181,8 +198,10 @@ func (r *turnReports) post(request claim.TurnOutcomeRequest) {
 		return
 	}
 	defer func() { _ = response.Body.Close() }()
-	answer, decoded := decodeTurnOutcome(ctx, response)
+	answer, decoded, retired := decodeTurnOutcome(ctx, response)
 	switch {
+	case retired:
+		return
 	case response.StatusCode/100 != 2:
 		r.log.Printf("the daemon refused the outcome of turn %d (%s): %s", request.Sequence, request.Outcome, answer)
 	case decoded.Failed:
@@ -193,22 +212,30 @@ func (r *turnReports) post(request claim.TurnOutcomeRequest) {
 	}
 }
 
-// decodeTurnOutcome is what the daemon answered: the outcome it derived, and the text to log for
-// an answer that is not one — a refusal's sentence, or the status alone when the body says
-// nothing.
-func decodeTurnOutcome(ctx context.Context, response *http.Response) (string, claim.TurnOutcomeResponse) {
+// decodeTurnOutcome reads the outcome, the refusal text, and whether the answer is the
+// retired-claim refusal.
+func decodeTurnOutcome(ctx context.Context, response *http.Response) (string, claim.TurnOutcomeResponse, bool) {
 	var decoded claim.TurnOutcomeResponse
 	body, err := readAnswer(response)
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {
 			err = fmt.Errorf("%w (%v)", cause, err)
 		}
-		return fmt.Sprintf("%s (its answer could not be read: %v)", response.Status, err), decoded
+		return fmt.Sprintf("%s (its answer could not be read: %v)", response.Status, err), decoded, false
+	}
+	if response.StatusCode == http.StatusConflict {
+		var refusal struct {
+			Code  string `json:"code"`
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &refusal) == nil && refusal.Code == claim.RetiredClaimCode && refusal.Error != "" {
+			return "", decoded, true
+		}
 	}
 	if json.Unmarshal(body, &decoded) != nil || len(body) == 0 {
-		return fmt.Sprintf("%s %s", response.Status, strings.TrimSpace(string(body))), decoded
+		return fmt.Sprintf("%s %s", response.Status, strings.TrimSpace(string(body))), decoded, false
 	}
-	return response.Status, decoded
+	return response.Status, decoded, false
 }
 
 // readAnswer reads at most maxAnswerBytes of the daemon's answer: a refusal is a sentence, and

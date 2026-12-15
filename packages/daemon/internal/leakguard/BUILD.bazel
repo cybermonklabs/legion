@@ -52,6 +52,7 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/termsafe",
         "//packages/daemon/internal/workspace",
+        "//packages/daemon/internal/xdgstate",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/githubrate",
         "//packages/envoy/programfile",
@@ -140,6 +141,7 @@ go_test(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/githubtest",
         "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime/sandbox",
@@ -182,6 +184,7 @@ go_test_part(
         "//packages/daemon/cmd/legion:testdata/gh-help/api.txt",
         "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",
     ],
+    env_inherit = ["LEGION_PREPUSH_STRACE"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

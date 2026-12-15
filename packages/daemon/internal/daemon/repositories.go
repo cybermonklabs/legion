@@ -2667,11 +2667,14 @@ func (w *workflowRuntime) recordOf(ctx context.Context, key string) (*record.Iss
 // An unrecorded root in triage that carries the label also has its Dispatch event log read, from
 // its start, for who set the label (labelSetter, intake.DispatchIssue.LabelSetter): a person's
 // label queues the root through the outbox, a session's wakes the controller as today, and the
-// event that reaches the daemon says the label is there, not who put it there. It is one paged
-// read per such event, outside the fact lock as the rest of the preparation reads. A failed read
-// fails the preparation, so the event is delivered again; a log that does not decode fails it at
-// every delivery, so the intake gives the event up at its bound. A recorded root a person moved
-// back to triage is never queued again, so its log is not read.
+// event that reaches the daemon says the label is there, not who put it there. So does an
+// admission event whose current view shows such a root: the view stands for the event of the move
+// back to triage, which then arrives outdated and changes nothing
+// (intake.DispatchIssue.OutdatedBy). It is one paged read per such event, outside the fact lock as
+// the rest of the preparation reads. A failed read fails the preparation, so the event is
+// delivered again; a log that does not decode fails it at every delivery, so the intake gives the
+// event up at its bound. A recorded root a person moved back to triage is never queued again, so
+// its log is not read.
 func (w *workflowRuntime) prepareRepository(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
 	return w.prepareIssue(ctx, issue, true)
 }
@@ -2719,6 +2722,16 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 		event := issue
 		issue = intake.ObservedIssue(now)
 		issue.Seq, issue.Delivered = max(delivered, issue.Seq), &event
+		// The view may show the root back in triage with the label, a person's move after the
+		// event: it is then the labelled triage root an event of that move would be, so it carries
+		// who set the label as such an event does, and a person's label queues the handover from the
+		// view. The move's own event comes at the view's sequence or below it, and intake marks it
+		// outdated (intake.DispatchIssue.OutdatedBy), so it queues nothing.
+		if issue.LabelledTriageRoot() {
+			if issue.LabelSetter, err = w.labelSetter(ctx, issue.Key); err != nil {
+				return issue, err
+			}
+		}
 	}
 	prepared, err := w.prepareUnrecorded(ctx, issue, false)
 	if err != nil {

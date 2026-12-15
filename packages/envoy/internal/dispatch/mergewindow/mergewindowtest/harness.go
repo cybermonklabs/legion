@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -88,21 +87,26 @@ type PostedCheckRun struct {
 // It also answers a search of approved open pull requests, for a negative control whose
 // reconcile searches.
 type GitHub struct {
-	t           *testing.T
-	mu          sync.Mutex
-	pulls       map[int]Pull
-	base        string
-	checks      string
-	nextRun     int64
-	runs        map[int64]string // run id -> head
-	posted      []PostedCheckRun
-	failMethod  string
-	failStatus  int
-	failCount   int
-	writers     map[string]bool
-	scopedRepos []string
-	attempts    int
-	minted      map[string]bool
+	t             *testing.T
+	mu            sync.Mutex
+	pulls         map[int]Pull
+	base          string
+	checks        string
+	nextRun       int64
+	runs          map[int64]string // run id -> head
+	runApps       map[int64]int64
+	runReadStatus int
+	runReads      int
+	appReadStatus int
+	posted        []PostedCheckRun
+	failMethod    string
+	failStatus    int
+	failCount     int
+	failBody      string
+	writers       map[string]bool
+	scopedRepos   []string
+	attempts      int
+	minted        map[string]bool
 	// servePulls, pullReads and pullGates are ServePullReads', PullReads' and HoldPullReads'.
 	servePulls bool
 	pullReads  []PullRead
@@ -213,7 +217,52 @@ func (g *GitHub) SetChecksPermission(access string) {
 func (g *GitHub) RefuseWrites(method string, status, count int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.failMethod, g.failStatus, g.failCount = method, status, count
+	g.failMethod, g.failStatus, g.failCount, g.failBody = method, status, count, ""
+}
+
+// RefuseWritesWithBody makes the next count writes return the given response body.
+func (g *GitHub) RefuseWritesWithBody(method string, status, count int, body string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.failMethod, g.failStatus, g.failCount, g.failBody = method, status, count, body
+}
+
+// SetRunApp changes the creating App reported for a run.
+func (g *GitHub) SetRunApp(id, appID int64) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.runApps == nil {
+		g.runApps = make(map[int64]int64)
+	}
+	g.runApps[id] = appID
+}
+
+// RefuseRunRead makes subsequent single-run reads return status; zero restores reads.
+func (g *GitHub) RefuseRunRead(status int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.runReadStatus = status
+}
+
+// RefuseAppRead makes subsequent App identity reads return status; zero restores reads.
+func (g *GitHub) RefuseAppRead(status int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.appReadStatus = status
+}
+
+// RunReads returns the number of single-run reads.
+func (g *GitHub) RunReads() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.runReads
+}
+
+func (g *GitHub) runApp(id int64) int64 {
+	if appID, ok := g.runApps[id]; ok {
+		return appID
+	}
+	return 1
 }
 
 // RefusePublicationReads refuses only the next count check-run observations, not writes or
@@ -493,7 +542,7 @@ func NewHarness(t *testing.T, database *store.Store) *Harness {
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{states: map[string]cistore.State{}, absent: map[string]bool{}, refused: map[string]bool{}},
 		Clock: clocktest.Held(), heads: map[int]*headRow{}}
 	h.client = appClient(t, gh)
-	attributor := delivery.NewAttributor(refs.Renames{})
+	attributor := delivery.NewAttributor()
 	h.Evaluator = &mergewindow.Evaluator{
 		Pool: database.Pool, GitHub: h.client, Worker: conflicts.NewClient(worker.URL, worker.Client()), Repos: []string{Repo}, Clock: h.Clock,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
@@ -851,12 +900,16 @@ var appKey = sync.OnceValues(func() (string, error) {
 // appClient is a GitHub App client, signed with the test binary's App key (appKey), of the fake
 // gh.
 func appClient(t *testing.T, gh *GitHub, options ...githubapp.Option) *githubapp.Client {
+	return appClientWithID(t, gh, 1, options...)
+}
+
+func appClientWithID(t *testing.T, gh *GitHub, id int64, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
 	pemText, err := appKey()
 	if err != nil {
 		t.Fatalf("generate App key: %v", err)
 	}
-	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.mergewindow", PEM: pemText}, githubtest.Server(t, githubtest.Spec{Handle: gh.serve}), options...)
+	client, err := githubapp.New(&auth.AppConfig{ID: id, ClientID: "Iv1.mergewindow", PEM: pemText}, githubtest.Server(t, githubtest.Spec{Handle: gh.serve}), options...)
 	if err != nil || client == nil {
 		t.Fatalf("the App client: %v", err)
 	}
@@ -866,6 +919,11 @@ func appClient(t *testing.T, gh *GitHub, options ...githubapp.Option) *githubapp
 // GitHubClient is another process's client of the same fake App, with its own token cache.
 func (h *Harness) GitHubClient(options ...githubapp.Option) *githubapp.Client {
 	return appClient(h.t, h.GitHub, options...)
+}
+
+// GitHubClientWithID creates a client with the given configured numeric App ID.
+func (h *Harness) GitHubClientWithID(id int64) *githubapp.Client {
+	return appClientWithID(h.t, h.GitHub, id)
 }
 
 // serve is the fake GitHub's switch.
@@ -898,13 +956,23 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 				id, _ := strconv.ParseInt(path[strings.LastIndex(path, "/")+1:], 10, 64)
 				delete(g.runs, id)
 			}
-			g.encode(w, g.failStatus, map[string]any{"message": "injected check write refusal"})
+			body := g.failBody
+			if body == "" {
+				body = `{"message":"injected check write refusal"}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(g.failStatus)
+			_, _ = w.Write([]byte(body))
 			return
 		}
 	}
 	switch {
 	case r.Method == http.MethodGet && path == "/app":
 		g.publicationAppReads++
+		if g.appReadStatus != 0 {
+			g.encode(w, g.appReadStatus, map[string]any{"message": "App read failed"})
+			return
+		}
 		g.encode(w, http.StatusOK, map[string]any{"id": 1, "slug": "merge-window-test"})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/check-runs") && strings.Contains(path, "/commits/"):
 		g.publicationReads++
@@ -923,6 +991,9 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		var ids []int64
 		for _, p := range g.posted {
 			if p.Head != head {
+				continue
+			}
+			if appID := r.URL.Query().Get("app_id"); appID != "" && appID != strconv.FormatInt(g.runApp(p.ID), 10) {
 				continue
 			}
 			if _, exists := g.runs[p.ID]; !exists {
@@ -957,10 +1028,23 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		for _, id := range ids[start:end] {
 			run := accepted[id]
 			runs = append(runs, map[string]any{"id": run.ID, "name": mergewindow.CheckRunName, "head_sha": head,
-				"conclusion": run.Conclusion, "completed_at": run.CompletedAt, "app": map[string]any{"id": 1},
+				"conclusion": run.Conclusion, "completed_at": run.CompletedAt, "app": map[string]any{"id": g.runApp(id)},
 				"output": map[string]any{"title": run.Title, "summary": run.Summary}})
 		}
 		g.encode(w, http.StatusOK, map[string]any{"total_count": total, "check_runs": runs})
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/check-runs/"):
+		g.runReads++
+		if g.runReadStatus != 0 {
+			g.encode(w, g.runReadStatus, map[string]any{"message": "read failed"})
+			return
+		}
+		id, _ := strconv.ParseInt(path[strings.LastIndex(path, "/")+1:], 10, 64)
+		head, ok := g.runs[id]
+		if !ok {
+			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+			return
+		}
+		g.encode(w, http.StatusOK, map[string]any{"id": id, "name": mergewindow.CheckRunName, "head_sha": head, "app": map[string]any{"id": g.runApp(id)}})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/installation"):
 		if g.installationLookupFailures > 0 && path == "/repos/"+g.installationLookupRepo+"/installation" {
 			g.installationLookupFailures--

@@ -92,16 +92,17 @@ type Runtime struct {
 	dispatchURL                    string
 	dispatch                       DispatchCredential
 	listenerBroker                 bool
+	controllerOnlyExchange         bool
 	natsURLs                       []string
 	tools                          Tools
 	pod                            Pod
 	// issueRoles are the runtime's issue roles: Legion's six (claim.Roles), then each role the
-	// deployment defines, sorted by name (issueRolesOf over Options.DeploymentApps).
-	// deploymentApps is that map, the App each role of the deployment acts as. Both are set once
-	// in configureProber and only read after, and no package variable holds either: two runtimes
-	// of one process keep their own.
+	// deployment defines, sorted by name (issueRolesOf over Options.RoleApps.Deployed). roleApps
+	// is Options.RoleApps, whose Deployed holds the App each role of the deployment acts as. Both
+	// are set once in configureProber and only read after, and no package variable holds either:
+	// two runtimes of one process keep their own.
 	issueRoles      []claim.Role
-	deploymentApps  appauth.DeploymentApps
+	roleApps        appauth.RoleApps
 	roleConfigFiles map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
@@ -467,6 +468,14 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("ListenerBroker is set but AgentSecrets names no exchange audience: with no Envoy bearer a role reaches the listener only by trading its pod's exchange identity, which no pod carries without one")
 	case opts.ListenerBroker && slices.Contains(opts.LaunchSecrets, envoyTokenKey):
 		return refuse("ListenerBroker is set but LaunchSecrets names %s: a daemon that holds no Envoy bearer hands no launch one", envoyTokenKey)
+	case opts.ControllerOnlyExchange && (opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
+		return refuse("ControllerOnlyExchange is set but AgentSecrets names no exchange audience: the setting gives that audience's identity to the controller's pod alone and names none of its own")
+	case opts.ControllerOnlyExchange && opts.Dispatch.Broker:
+		return refuse("ControllerOnlyExchange is set beside Dispatch.Broker: under the broker every pod carries the exchange identity and every role trades it already")
+	case opts.ControllerOnlyExchange && opts.Dispatch.Bearer == "":
+		return refuse("ControllerOnlyExchange is set with no Dispatch.Bearer: under the setting every launch but the controller's carries the shared bearer")
+	case opts.ControllerOnlyExchange && opts.ListenerBroker:
+		return refuse("ControllerOnlyExchange is set beside ListenerBroker: with no Envoy bearer every role reaches the listener by trading its pod's exchange identity, which no issue pod carries under the setting")
 	case poolSet:
 		return refuse("scheduling node selector sets %s=%q: Legion's pods share the cluster's general nodes, and the retired Legion pool's label would set them apart on nodes of their own",
 			poolKey, pool)
@@ -517,9 +526,9 @@ func configureProber(opts Options) (*Runtime, error) {
 			return refuse("agent secrets: the exchange audience is the Workload Identity pool's, %q, which the metadata endpoint's token holds; the cluster projects one volume per audience", workloadPool)
 		}
 	}
-	issueRoles := issueRolesOf(opts.DeploymentApps)
+	issueRoles := issueRolesOf(opts.RoleApps.Deployed)
 	if err := CheckPod(opts.Pod, issueRoles, opts.ProviderKeys, opts.Tools, opts.LaunchSecrets, opts.ProvidersSecrets, opts.SessionStore,
-		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker)); err != nil {
+		exchangeOf(opts.AgentSecrets, opts.Dispatch.Broker, opts.ControllerOnlyExchange)); err != nil {
 		return refuse("%v", err)
 	}
 	for _, name := range opts.ProvidersSecrets {
@@ -558,8 +567,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
-		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
-		pod: opts.Pod, issueRoles: issueRoles, deploymentApps: opts.DeploymentApps,
+		dispatch: opts.Dispatch, listenerBroker: opts.ListenerBroker, controllerOnlyExchange: opts.ControllerOnlyExchange, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
+		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,

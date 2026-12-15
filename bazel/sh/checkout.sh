@@ -3,7 +3,7 @@
 # a step_test: a harness or a step that reads what no runfiles tree holds (git's index and HEAD,
 # the node_modules that bun install wrote, the tracked files of the whole tree, the binaries and
 # the Docker daemon a job's earlier steps left on the runner) runs from the checkout, as the job
-# runs it there. The checkout is where the .bazelrc runfile links to (//:bazel_pins), as in
+# runs it there. The checkout is where the .bazelversion runfile links to (//:bazel_pins), as in
 # bazel/bun/runner.sh's --checkout. Such a target is tagged no-sandbox, and its data names every
 # file it reads, which is what the tool hashes; no sandbox holds the run to that list.
 #
@@ -26,7 +26,9 @@ if [ "${1:-}" = --in ]; then
   directory=${2:?$usage}
   shift 2
 fi
-root=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
+# readlink -e fails on a missing runfile, where -f would answer the runfiles tree itself.
+pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "checkout.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
+root=$(dirname "$pins")
 if [ "${1:-}" = -- ]; then
   shift
   program=${1:?$usage}
