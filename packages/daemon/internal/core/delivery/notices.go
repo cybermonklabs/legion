@@ -132,6 +132,7 @@ func (st *stepping) downNotices(agent string, launch int64) {
 
 // dispatchNotice takes the next step of the notice at ni: its route, the attempt its recipient no
 // longer takes, its publish, or the need of its route's session. It says whether it changed anything.
+// An attempt a turn showed is kept through a block or a lost Recipient: that turn's end carries it.
 func (st *stepping) dispatchNotice(ni int) bool {
 	changed := false
 	n := &st.s.Notices[ni]
@@ -143,9 +144,10 @@ func (st *stepping) dispatchNotice(ni int) bool {
 		}
 	}
 	r := n.Attempt.Recipient
+	keep := n.Attempt.Shown || (!st.blocked(r) && st.recipient(r))
 	switch n.Phase {
 	case NoticePublishing:
-		if !st.blocked(r) && st.recipient(r) {
+		if keep {
 			break
 		}
 		if pi := st.pendingIndex(n.Attempt.Effect); pi >= 0 && st.s.Pending[pi].Cancel {
@@ -156,7 +158,7 @@ func (st *stepping) dispatchNotice(ni int) bool {
 			n.Phase, n.Attempt = NoticeWaiting, Attempt{}
 		}
 	case NoticeAccepted:
-		if st.blocked(r) || !st.recipient(r) || st.launchOf(r) != n.Attempt.Launch {
+		if !keep || st.launchOf(r) != n.Attempt.Launch {
 			n.Phase, n.Attempt = NoticeWaiting, Attempt{}
 			changed = true
 		}

@@ -28,6 +28,7 @@ go_test(
         "notice_late_show_test.go",
         "notice_show_pod_loss_publishing_test.go",
         "notice_show_publish_failed_test.go",
+        "notice_shown_block_test.go",
         "notice_stale_turn_end_test.go",
         "notice_turn_close_test.go",
         "notices_test.go",
