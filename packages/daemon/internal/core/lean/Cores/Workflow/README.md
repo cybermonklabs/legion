@@ -43,6 +43,22 @@ Every definition is structural, so `decide` evaluates a concrete step.
 - [AttestRules.lean](AttestRules.lean): rule 14c read from doc.go (lines 494-507): the code that refuses a report over the inputs its step attests, in doc.go's order (`attestCode`, `namedCode`). `attestationOf_code` proves the copy's `attestationOf` refuses with it. `FailedHolds` follows `attest.go:494`: an approval is refused where `failed` holds an input, which also counts the one input of a failure that names none. doc.go:501 says "names failed tasks", and LEGION is to reword it. [Faults/AttestNamesOnly.lean](Faults/AttestNamesOnly.lean) takes doc.go's words as written and is refuted.
 - [Witnesses/Restated.lean](Witnesses/Restated.lean): concrete runs behind restated clauses. A retro hold that still applies keeps its told record and withdraws nothing, so the reset at a hold point applies only when no hold applies. A held attesting pass ends its reporting run and leaves the task at its place, waiting for attestation. A late review whose row names a record reports its run's step. A report whose task gives its role no place completes that role's latest run. `merge_entry_clears_retro_hold`, `attesting_pass_waits` and `valid_report_advances_coverage_12` in [Proofs.lean](Proofs.lean) cover the same clauses on their own fixtures.
 
+### Design rows written in the copy first (INFRA-3570 rows 5 and 1)
+
+These rules were written and proved here before the Go, and the Go follows them. The modules import only the copy and one another.
+
+- [Rows/ReturnRule.lean](Rows/ReturnRule.lean): `return_rule : ReturnRule returnWork` covers row 5 and R7 for every failed step of a task that implements, whether a fix or not:
+  - the place the work goes (`ReturnsTo`), and Pass+1;
+  - the exact round count (`Counts`: the caller's review round, or a report that names no step where the failed step is a fix or runs again);
+  - the destination's start, owed or held;
+  - the phase-finished notice, or the owner's notice that the task awaits its children;
+  - the round cap's notice, post and tells, each under its own conditions (`CapSeen`);
+  - no defect, no other task changed, and the failed run's `end_step`.
+
+  [Rows/FailedFix.lean](Rows/FailedFix.lean) holds the first, weaker statements. [Faults/ReviewModelSol.lean](Faults/ReviewModelSol.lean) keeps the other-family review's mutants, which meet those statements. Each mutant is refused by `ReturnRule` (`*_refused`).
+- [Rows/HeadFailed.lean](Rows/HeadFailed.lean): `head_failed_rule` states row 1's `head_failed` event for every shape: a stale head; a task that implements; one whose inputs are all on main (one defect, then cancelled); and one whose inputs merge only through it (returned, counted). [Rows/ChangeGuard.lean](Rows/ChangeGuard.lean) gives row 6's open-run guard against the cancel. [Faults/HeadFailedIgnored.lean](Faults/HeadFailedIgnored.lean) and [Faults/WaitingHoldsChange.lean](Faults/WaitingHoldsChange.lean) are refuted.
+- `Contract` and the hypotheses of `ReturnRule` bound a task's line to fewer than `2 ^ 62` steps. No plan validator bounds a line: `internal/plan` has no such limit, as a search of the package shows. The bound is the proofs' own domain restriction: under it, place `j + 1` of a line is its step `j` as an `Int64` (`stepAt_place`). The other hypotheses come from the plan and the adapter: task ids are distinct (`plan.FromBlocks`), and `Implements` is set only on a step place (`lineSteps`).
+
 An entry whose agent is busy holds its start: `await_agent` keeps the start and opens a `start` obligation (`StartBound`), and the start ends `started` at the agent-available fact or the start's work point that finds the agent free, or is mooted by a withdrawal (`NewAgentWaitsWithdrawn`, a stop, a new entry of its task, or an agent-available fact that finds the wait stale). `start_point_refutes_old_work_point_contract` in C5 is the run that made "a work point changes nothing" false for held starts. The Go fixture is `internal/core/workflow/step_test.go`.
 
 The workflow core has no `Limits`: its step reads none, so no theorem takes one.

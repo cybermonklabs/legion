@@ -97,7 +97,7 @@ theorem step_headFailed (s : State) (at_ : Core.Time) (hf : HeadFailed) :
     EventSettle, EventSettleStart, EventWorkPoint, EventHeadFailed]
 
 /-- `endFailedRun` writes no task and emits at most an `end_step`. -/
-theorem endFailedRun_spec (st : Stepping) (t : Task) (r : Int64) :
+theorem endFailedRun_spec (st : Stepping) (t : Option StepRecord) (r : Int64) :
     (endFailedRun st t r).s.tasks = st.s.tasks ∧ defects (endFailedRun st t r) = defects st ∧
       ∀ i, starts i (endFailedRun st t r) = starts i st := by
   unfold endFailedRun
@@ -106,7 +106,8 @@ theorem endFailedRun_spec (st : Stepping) (t : Task) (r : Int64) :
     repeat' split
     all_goals first | rfl | (simp only [defects, starts, count_emit]; kinds)
 
-theorem endFailedRun_keeps (st : Stepping) (t : Task) (r : Int64) : ∀ e ∈ st.effects, e ∈ (endFailedRun st t r).effects := by
+theorem endFailedRun_keeps (st : Stepping) (t : Option StepRecord) (r : Int64) :
+    ∀ e ∈ st.effects, e ∈ (endFailedRun st t r).effects := by
   intro e he
   unfold endFailedRun
   repeat' split
@@ -185,7 +186,7 @@ def branches (s : State) (at_ : Core.Time) (hf : HeadFailed) : State × List Eff
     let ct := countRound P.s { t with «at» := target, state := TaskRunning, wait := "", pass := t.pass + 1, passedHead := "" }
       (ownPull t) t.«at»
     let r := endFailedRun (tellsLoop ct.2 (enter { P with s.tasks := putTask P.s.tasks ti ct.1 } ct.1 true default why default))
-      t target
+      (openRunOf s t) target
     (r.s, r.effects)
   else if (implementationInputs s.tasks t).all (fun id => onMain (taskOf s.tasks id).1) then
     let defectWhy := headFailedDefectWords s.issue t.id hf.head hf.kind
@@ -194,12 +195,12 @@ def branches (s : State) (at_ : Core.Time) (hf : HeadFailed) : State × List Eff
     let cancelled := { t with state := TaskCancelled, wait := "", passedHead := "", joinedHead := "", joinedInputs := [] }
     let P2 := (emit { P1 with s.tasks := putTask P1.s.tasks ti cancelled } { (default : Effect) with
       kind := EffectCancelTask, defect := { task := t.id, place := t.«at», why := defectWhy } }).2
-    let r := endFailedRun P2 t 0
+    let r := endFailedRun P2 (openRunOf s t) 0
     (r.s, r.effects)
   else
     let waiting := { t with state := TaskPassed, wait := "", joinedHead := "", joinedInputs := [] }
     let r := endFailedRun (returnInputs { P with s.tasks := putTask P.s.tasks ti waiting } (implementationInputs s.tasks t)
-      { (default : FailedInput) with task := t.id, place := t.«at» } true default why) t 0
+      { (default : FailedInput) with task := t.id, place := t.«at» } true default why) (openRunOf s t) 0
     (r.s, r.effects)
 
 theorem headFailed_current (s : State) (at_ : Core.Time) (hf : HeadFailed) (h : CurrentHead s hf) :
@@ -270,7 +271,7 @@ theorem branch_impl (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : Contra
   have hq : Quiet ct.2 := countRound_tells P.s T1 (ownPull T) T.«at»
   let E := enter { P with s.tasks := putTask P.s.tasks ti ct.1 } ct.1 true default why default
   let L := Id.run (forIn ct.2 E fun e r => pure (ForInStep.yield (emit r e).2))
-  let R := endFailedRun L T target
+  let R := endFailedRun L (openRunOf s T) target
   have hout : branches s at_ hf = (R.s, R.effects) := by
     unfold branches
     simp only [hTti, htidef, himp, ↓reduceIte]
@@ -283,7 +284,7 @@ theorem branch_impl (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : Contra
     rw [hPt, hcid]; show (taskIndex s.tasks T.id).1 = ti; rw [← hTti, hTid, htidef]
   obtain ⟨hfr, hkey, hdef, hst, -⟩ := enterTail_spec P ti ct.1 ct.2 default why default hkk (by rw [hPt]; exact hti)
     (by rw [hPt, hcid, hTti]) (by rw [hs]; exact ha) (by rw [hs]; exact hr) (by rw [hs]; exact hm) hq
-  obtain ⟨hEt, hEd, hEs⟩ := endFailedRun_spec L T target
+  obtain ⟨hEt, hEd, hEs⟩ := endFailedRun_spec L (openRunOf s T) target
   have hk : key (R.s.tasks.getD ti default) = key ct.1 := by rw [hEt]; exact hkey
   simp only [key, Prod.mk.injEq] at hk
   rw [hcid] at hst
@@ -321,18 +322,18 @@ theorem branch_cancel (s : State) (at_ : Core.Time) (hf : HeadFailed) (h : Curre
   let ce : Effect := { (default : Effect) with
     kind := EffectCancelTask, defect := { task := T.id, place := T.«at», why := defectWhy } }
   let P2 := (emit { P1 with s.tasks := putTask P1.s.tasks ti cancelled } ce).2
-  let R := endFailedRun P2 T 0
+  let R := endFailedRun P2 (openRunOf s T) 0
   have hout : branches s at_ hf = (R.s, R.effects) := by
     unfold branches
     simp only [hTti, htidef, himp, hallb, Bool.false_eq_true, ↓reduceIte]
     rfl
   rw [hout]
-  obtain ⟨hEt, hEd, hEs⟩ := endFailedRun_spec P2 T 0
+  obtain ⟨hEt, hEd, hEs⟩ := endFailedRun_spec P2 (openRunOf s T) 0
   have hP2t : P2.s.tasks = putTask s.tasks ti cancelled := by
     show putTask P1.s.tasks ti cancelled = _
     show putTask P.s.tasks ti cancelled = _
     rw [hPt]
-  refine ⟨?_, ?_, ?_, ?_, ⟨{ ce with id := P1.s.lastEffect + 1 }, endFailedRun_keeps P2 T 0 _ ?_, rfl, rfl⟩,
+  refine ⟨?_, ?_, ?_, ?_, ⟨{ ce with id := P1.s.lastEffect + 1 }, endFailedRun_keeps P2 (openRunOf s T) 0 _ ?_, rfl, rfl⟩,
     fun i => ?_, fun j hj => ?_⟩
   · rw [hEt, hP2t]; simp [putTask]
   · show defects R = 1
@@ -419,7 +420,7 @@ theorem branch_wait (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : Contra
   let base : FailedInput := { (default : FailedInput) with task := T.id, place := T.«at» }
   let X : Stepping := { P with s.tasks := putTask P.s.tasks ti waiting }
   let RI := returnInputs X inputs base true default why
-  let R := endFailedRun RI T 0
+  let R := endFailedRun RI (openRunOf s T) 0
   have hout : branches s at_ hf = (R.s, R.effects) := by
     unfold branches
     simp only [hTti, htidef, himp, hallb, Bool.false_eq_true, ↓reduceIte]
@@ -433,7 +434,7 @@ theorem branch_wait (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : Contra
     obtain ⟨u, hu, rfl, -⟩ := hinm id hid
     exact List.mem_map_of_mem hu
   obtain ⟨hlen, hjs, hdef, hge⟩ := returnInputs_spec X inputs base true default why hXc hind hinX
-  obtain ⟨hEt, hEd, hEs⟩ := endFailedRun_spec RI T 0
+  obtain ⟨hEt, hEd, hEs⟩ := endFailedRun_spec RI (openRunOf s T) 0
   have hTnot : T.id ∉ inputs := by
     intro hm
     obtain ⟨u, hu, hue, huimp⟩ := hinm T.id hm
@@ -465,7 +466,7 @@ theorem branch_wait (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : Contra
   · have hjX := hjs j (by rw [hXlen]; exact hj)
     rw [hXj j hne] at hjX
     refine ⟨fun hg => ?_, fun hg => ?_⟩
-    · obtain ⟨hret, hst⟩ := hjX.1 hg
+    · obtain ⟨hret, hst, -⟩ := hjX.1 hg
       refine ⟨?_, ?_⟩
       · show Returned true (s.tasks.getD j default) (R.s.tasks.getD j default)
         rw [show R.s.tasks = RI.s.tasks from hEt]; exact hret
