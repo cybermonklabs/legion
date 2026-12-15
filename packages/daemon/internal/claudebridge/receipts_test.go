@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -901,4 +902,59 @@ func TestARestartClearsTheHoldOfATakenRowSeenSendWithNoHandover(t *testing.T) {
 		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
 	})
 	r.reported(reports, heldCall{method: "Message", message: "dispatch-send", reason: HeldNone})
+}
+
+// A marked Send's line that a bridge took on its row, answered take_unrecorded and then settled,
+// and whose settled line its client acknowledged, comes again after a restart, as from a plugin
+// whose record of the Send went with its pod while the bridge's journal was kept. The restarted
+// bridge answers it from the journal's take, take_unrecorded while no sync of the restored
+// transcript covers the row, and sends it a settled line once one does: the ack before answered a
+// client that is gone, and this one holds the Send until a line of its own.
+func TestASendTakenBeforeARestartGetsASettledLineAgainAfterItsTakeUnrecordedAnswer(t *testing.T) {
+	start := JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}
+	released, _ := legacyHandover(t, dispatchUUID, legacyRowWords)
+	send := map[string]any{"id": "redelivered", "uuid": exactUUID, "legacy_uuid": dispatchUUID, "message": dispatchUUID,
+		"content": legacyRowWords, "take_receipts": true}
+	held := func() (func(*os.File) error, func()) {
+		loss := &powerLoss{hold: make(chan struct{})}
+		release := sync.OnceFunc(func() { close(loss.hold) })
+		t.Cleanup(release)
+		return loss.sync, release
+	}
+	unrecordedThenSettled := func(r *rig, release func()) {
+		r.t.Helper()
+		inbox := r.dialInbox()
+		inbox.writeLine(send)
+		if got := inbox.answer(); got.ID != "redelivered" || got.OK || got.Code != codeTakeUnrecorded {
+			r.t.Fatalf("before the row's sync the Send got %+v, want %s; the bridge logged:\n%s", got, codeTakeUnrecorded, r.log)
+		}
+		release()
+		r.acknowledgedOnce(JournalAckSettled, "redelivered")
+	}
+	fsync, release := held()
+	first := relaunchedRig(t, []JournalRecord{start, released}, nativeRow(dispatchUUID), fsync)
+	unrecordedThenSettled(first, release)
+	first.end()
+	journal, err := os.ReadFile(claudelaunch.JournalPath(filepath.Dir(first.record), sessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsync, release = held()
+	files := &journalFiles{}
+	second := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.journalFile, cfg.syncTranscript = files.open, fsync
+		writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
+		path, err := cfg.JournalPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, journal, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	unrecordedThenSettled(second, release)
 }
