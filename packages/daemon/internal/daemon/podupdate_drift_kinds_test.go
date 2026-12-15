@@ -1,8 +1,9 @@
 package daemon
 
 // The round decision reads the kind of each reason a pod's drift gives (runtime.DriftKind), never
-// its phrase: a pod whose drift is only of kinds that drain and that no start waits on keeps
-// working on its old image and settings however long, and only a kind that breaks, or one a start
+// its phrase: a pod whose drift is only of kinds that drain and that no start waits on opens no
+// update round, and is replaced only at a quiet moment (podupdate_quiet_test.go), which these
+// rigs never reach: no role in them reports that nothing of its own runs. Only a kind that breaks, or one a start
 // waits on (podupdate_waiting_start_test.go), opens an update round (dispatch://INFRA-4754 R1, R3,
 // R4). A round still open at a boot over drift that only drains ends with no replacement.
 
@@ -361,7 +362,8 @@ func TestAClaudeCodeClaimOnAnotherContractKeepsItsPod(t *testing.T) {
 }
 
 // Pods drifted on their image alone open no round however old they grow: at a sweep an hour, 25
-// hours and 30 days after the pods were launched.
+// hours and 30 days after the pods were launched. No role reports that nothing of its own runs,
+// so the pod is never quiet and is not replaced either (quietReading).
 func TestAnOldPodWithDrainingDriftOpensNoRoundAtAnyAge(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
