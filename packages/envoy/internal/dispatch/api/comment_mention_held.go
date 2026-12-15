@@ -16,13 +16,13 @@ type heldWait struct {
 }
 
 // warnHeld logs the one WARN of send, held behind wait since send.heldSince, as of now: its owner,
-// the session it waits to reach, or, when it waits to reach a role no live session holds, the role
-// it is published for, the earlier event it waits behind and that event's last publish error,
-// beside the ERROR the outbox writes for that event's own failed publish, which is the cause.
+// the session it waits to reach, the earlier event it waits behind and that event's last publish
+// error, beside the ERROR the outbox writes for that event's own failed publish, which is the
+// cause.
 func (m *mentionSender) warnHeld(send mentionSend, wait heldWait, now time.Time) {
 	m.log().Warn("dispatch: a comment mention's send waits behind an earlier event of its owner",
 		"owner", send.owner(), "comment", send.comment.ID, "target", send.mention.Target,
-		"session", wait.recipient.session, "kept_role", wait.recipient.keptRole,
+		"session", wait.recipient.session,
 		"event_id", wait.by.EventID, "publish_error", deref(wait.by.PublishError),
 		"held_for", now.Sub(send.heldSince).Round(time.Second))
 }
