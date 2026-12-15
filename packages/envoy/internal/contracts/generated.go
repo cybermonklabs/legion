@@ -175,6 +175,11 @@ const HandoffBodiesMaxIDs = 20
 // and the page's loader read one number.
 const HandoffBodiesMaxBytes = 1048576
 
+// MinutesAttributeMax is the most minutes a write may set a typed block's minutes attribute to, a
+// plan task's size among them, and a write sets at least one. Generated from MINUTES_ATTRIBUTE_MAX
+// in packages/contracts so the server's refusal and the document editor's are one number.
+const MinutesAttributeMax = 10000
+
 // SearchQueryMax is the longest GET /api/v1/search query, in UTF-16 units. Generated from
 // SEARCH_QUERY_MAX in packages/contracts so the server's refusal and the `dispatch search`
 // command's cannot drift apart.
@@ -460,6 +465,7 @@ var DispatchEventTypes = []string{
 	"ask.rewriting",
 	"block.invalid",
 	"block.repaired",
+	"check.state_changed",
 	"child.added",
 	"child.removed",
 	"child.status",
@@ -513,6 +519,26 @@ var DispatchEventTypes = []string{
 	"user_agent_state.updated",
 	"user_state.updated",
 	"user_thread_state.updated",
+}
+
+// CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
+// CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
+// the one such case where the job ended at the head: a run beside which the job recorded a result
+// of its own for the check. The other cases where it ended are the conclusions GitHub writes,
+// which are cievidence's (Conclusion.Ended), so its table stays the one list of them.
+// CheckCICasesNotEnded are the cases where the job has not ended at the head, or its end could not
+// be read. Generated from CHECK_CI_CASES_ENDED and CHECK_CI_CASES_NOT_ENDED in packages/contracts,
+// the lists the event's schema closes ci_case to; github.com/sjawhar/envoy/cicase says which list
+// a case is of.
+const CheckCICaseJobRecorded = "job_recorded"
+
+var CheckCICasesNotEnded = []string{
+	"not_completed",
+	"absent",
+	"no_head",
+	"github_unreadable",
+	"read_failed",
+	"not_started",
 }
 
 // DispatchSignInScopes are the Dispatch scopes a person may approve for a Dispatch sign-in, in the
@@ -793,6 +819,14 @@ const IdempotencyKeyInFlight = "KEY_IN_FLIGHT"
 const IdempotencyKeyCommitted = "KEY_COMMITTED"
 const IdempotencyKeyInvalid = "KEY_INVALID"
 const IdempotencyAnswerNotKept = "ANSWER_NOT_KEPT"
+
+// CheckStatesUnsettled is the code of the 503 a test handoff answers when the check states its
+// issue's results changed are not all published within its wait: nothing is recorded. The keyed
+// layer stores it under the request's Idempotency-Key, so a repeat under
+// that key is answered it again and never writes the handoff after a later settle. Generated from
+// CHECK_STATES_UNSETTLED in packages/contracts so the server's code and the clients' reading of it
+// cannot drift apart.
+const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
 
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from

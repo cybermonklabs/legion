@@ -10,7 +10,7 @@ import {
   useCIResultsStackDirectory,
 } from "../../test/ci-results-stack";
 import { dispatchStackEnabled } from "../../test/dispatch-stack";
-import { buildGoBinaries } from "../../test/envoy-stack";
+import { checkoutBinaries } from "../../test/envoy-stack";
 
 // The stored text of a test whose output is longer than 64 KiB starts at the output's own start,
 // or says before the test's body that its start was cut. The report is a real `go test -json`
@@ -40,16 +40,19 @@ function saysWhereItStarts(stored: string, firstLine: string, bodyChar: string):
 
 describe.skipIf(!dispatchStackEnabled)("a long output of a test, as Dispatch keeps it", () => {
   let stack: CIResultsStack | undefined;
+  /** This checkout's ci-report, which the `beforeAll` finds or builds. */
+  let ciReport = "";
   const cliState = join(work, "cli-state");
 
   beforeAll(async () => {
     mkdirSync(cliState, { recursive: true });
-    await buildGoBinaries({
+    const bin = await checkoutBinaries({
       bin: join(work, "bin"),
       packages: ["./cmd/ci-report"],
       stack: "long output of a test",
       binaries: "./cmd/ci-report",
     });
+    ciReport = join(bin, "ci-report");
     stack = await startCIResultsStack({ work: stackDirectory });
   }, 600_000);
   afterAll(async () => {
@@ -62,7 +65,7 @@ describe.skipIf(!dispatchStackEnabled)("a long output of a test, as Dispatch kee
     const sha = commitSpec(work, dir, join(FIXTURES, "spec"), "long output");
     stack.setFiles(sha, join(dir, ".dispatch", "spec"));
     const reported = await runStep(stack, {
-      ciReport: join(work, "bin", "ci-report"),
+      ciReport,
       dir,
       run: {
         sha,

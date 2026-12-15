@@ -1924,6 +1924,14 @@ func clientWrites() []clientWrite {
 			body: `{"status":"in_progress","expected_sequence":12,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
+			method: "SetStatusAtKeyed", route: "PATCH /api/v1/issues/OTHER-7",
+			call: func(ctx context.Context, client *HTTPClient) error {
+				_, err := client.SetStatusAtKeyed(ctx, Issue{Key: "OTHER-7", Status: "todo", LastSeq: 12}, "in_progress", "legion:set_status:OTHER-7:key")
+				return err
+			},
+			body: `{"status":"in_progress","expected_sequence":12,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
+		},
+		{
 			method: "SetAcceptanceStatus", route: "PATCH /api/v1/issues/OTHER-7",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				_, err := client.SetAcceptanceStatus(ctx, AcceptanceWrite{Key: "accept-7", Issue: "OTHER-7", Status: "retro", Sequence: 12})
@@ -2120,8 +2128,9 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // the two lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
-		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "IssueEvent", "ProjectEvent",
-		"MessageBodiesSince", "Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank"}
+		"WebhookAppInstalled", "ProjectDefaultRepo", "ForwardMerges", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "EventsPage", "IssueEvent",
+		"ProjectEvent", "MessageBodiesSince", "Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami",
+		"DeliveryRank"}
 	listed := map[string]string{}
 	for _, read := range reads {
 		listed[read] = "the list of reads"

@@ -33,6 +33,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":envoy"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",

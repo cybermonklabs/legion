@@ -10,5 +10,6 @@ go_library(
 go_test(
     name = "githubname_test",
     srcs = ["githubname_test.go"],
+    tags = ["native-envoy-go"],
     deps = [":githubname"],
 )

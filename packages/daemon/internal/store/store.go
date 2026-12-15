@@ -83,11 +83,6 @@ type Store struct {
 	// is nil no write queues one. The queue's own write wakes the worker lane on commit (the
 	// daemon's projectRecords.Enqueue), so the store wakes nothing.
 	workerEvents atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
-	// workerClaim reads the claim that works a role's step, the one rule the cancel and the arm of
-	// a role's backstop read to act on the step's worker alone (WorkerClaimReader). It is nil until
-	// the daemon hands it in (ReadWorkerClaimWith), and while it is nil a role's worker reads as its
-	// own claim.
-	workerClaim atomic.Pointer[WorkerClaimReader]
 	// afterConfirmationClaims runs in ConfirmPodRelease's transaction right after its one read of
 	// the issue's claims (confirmationClaims), on that transaction's context; nil, in production, is
 	// nothing. It is the seam a test commits a claim's turn start at, on a connection of its own,

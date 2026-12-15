@@ -341,6 +341,8 @@ func (m *Machine) giveBackHeld() {
 //   - turnOutcomeDecided, sendAsked: a test's hooks.
 //   - launchWritten: the channel of the decision HandleStart runs, set and cleared by that
 //     decision's handle, so it belongs to the decision and not to the claim.
+//   - answering: the early answer of the decision HandleAnswering runs, set and cleared by that
+//     decision's handle, as launchWritten is.
 //   - turnOutcomeFailed: HandleTurnOutcome reads it, and clears it, after the rebuild.
 //   - storeFaultTold: the hour bound of a session store's notice, which a rebuild must not tell
 //     again.
@@ -361,6 +363,11 @@ func (m *Machine) giveBackHeld() {
 //     names the profile it ran.
 //   - sends: Machine.sends, which the row does not hold; a confirmation or refusal after the
 //     rebuild still reads it (recordPromptConfirmed, recordPromptRefused).
+//   - committing: the answer of the launch of the generation it names and the phase entry of the
+//     task it was read for (roleCommits), which the launch's spec gave or a read of it made. The
+//     row records that launch's process where it names that generation, and that process's task of
+//     that entry is judged by the definition in force at the entry; a row of another generation, or
+//     a task of another entry, is fenced off, and the next decision that asks reads again.
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and

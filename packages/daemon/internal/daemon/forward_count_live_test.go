@@ -390,7 +390,7 @@ func (l *forwardCountLive) project(key string, issues []forwardCountIssue) *owne
 		if !held {
 			t.Fatalf("the run opened no pull request #%d", issue.number)
 		}
-		publishRigPull(&r.liveProof, pull.rigGitHubPull, forwardCountPullTitle, "opened", fmt.Sprintf("pr-%d-opened", issue.number))
+		publishRigPull(&r.liveProof, pull.rigGitHubPull, forwardCountPullTitle, "", "opened", fmt.Sprintf("pr-%d-opened", issue.number))
 	}
 	r.on(r.issues[0].key)
 	t.Logf("%s: %d issues on the shared Dispatch, a daemon of its own, pull requests %d to %d",
