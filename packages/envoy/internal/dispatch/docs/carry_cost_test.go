@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -569,6 +570,53 @@ func TestAPIMoveOfAnItemsOnlyParagraphOutOfEveryListKeepsTheFinalTreeDiff(t *tes
 	if len(holders) != 1 || strings.Count(rendered, "KEPT") != 1 ||
 		!strings.HasSuffix(strings.Replace(holders[0], "KEPT", "", 1), "QONE") {
 		t.Fatalf("the held keystroke should stand once, in the rewritten item QONE; the page reads %q", rendered)
+	}
+}
+
+// An insert's parse gives every block it adds a block id (pmdoc.EnsureBlockIDs), so a batch that
+// inserts a list holds its item by an id from then on; no caller knows that id in advance, and the
+// test fixes the minted ids to name it. The move of that item is decided as any other move of a
+// list item: a cut and a paste where the item stays a list item, and the final-tree diff where its
+// only paragraph lands in no list.
+func TestAPIMoveOfAListItemTheBatchInsertedIsDecidedByWhereItLands(t *testing.T) {
+	// Not parallel: it sets pmdoc's block ID generator, which every parse in the process draws from
+	// (pmdoc.SetBlockIDGenerator).
+	minted := 0
+	pmdoc.SetBlockIDGenerator(func() string { minted++; return fmt.Sprintf("minted-%d", minted) })
+	testcleanup.Add(t, func() { pmdoc.SetBlockIDGenerator(nil) })
+	const seed = "- KFIRST\n- KLAST\n\nEnd.\n"
+	insert := model.EditOp{Op: "insert", After: "End.", Markdown: "- NEW\n"}
+	parse := func() *pmdoc.Node {
+		minted = 0
+		tree, err := pmdoc.Parse(seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tree
+	}
+	inserted, err := applyOperations(parse(), []model.EditOp{insert})
+	if err != nil {
+		t.Fatalf("insert the list: %v", err)
+	}
+	item, paragraph := listItemBlockID(t, inserted.tree, "NEW"), blockIDOfText(t, inserted.tree, "NEW")
+	for _, row := range []struct {
+		name, block, after string
+		cut                bool
+	}{
+		{name: "the item, into a list", block: item, after: "KLAST", cut: true},
+		{name: "its only paragraph, into a list", block: paragraph, after: "KLAST", cut: true},
+		{name: "its only paragraph, to a place in no list", block: paragraph, after: "End.", cut: false},
+	} {
+		batch, err := applyOperations(parse(), []model.EditOp{
+			insert,
+			{Op: "move", Block: row.block, After: row.after},
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if cut := len(batch.moves) == 1; cut != row.cut {
+			t.Errorf("%s: cut and paste = %t, want %t", row.name, cut, row.cut)
+		}
 	}
 }
 

@@ -1416,8 +1416,8 @@ type batchMove struct {
 // move is a cut and a paste. Every other move, a move of an item's only paragraph to a place in no
 // list among them, keeps the final-tree diff, which rewrites the blocks it passes in place and
 // keeps text a page typed into one in the element it typed in, where a cut would delete it. An
-// item this batch made has no block id to find it by yet, and no page has typed into it, so its
-// move stays a cut and a paste, which keeps the live types of the blocks it passes.
+// item with no block id is one this batch made around a block it spliced into a list: no page
+// holds it, so its move keeps the final-tree diff too, which writes it where the batch leaves it.
 func movesAListItem(from, to *batchTree, block string) (bool, error) {
 	valid, err := from.validated("BlockRemoval")
 	if err != nil {
@@ -1455,7 +1455,7 @@ func movesAListItem(from, to *batchTree, block string) (bool, error) {
 	}
 	id := item.ID()
 	if id == "" {
-		return true, nil
+		return false, nil
 	}
 	stands := false
 	pmdoc.Walk(to.node, func(node *pmdoc.Node) bool {
