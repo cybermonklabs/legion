@@ -197,6 +197,24 @@ for drift in name if bot-arm needs secret verdict; do
   check "$drift: names the drift" "$(has "$out" "::error file=.github/workflows/ci.yaml::$want")"
 done
 
+echo "case: a ci.yaml whose dispatch declares merge-bot-staging: ci-ok must need private-names"
+# The merge bot reads ci-ok alone, so on its staging dispatch the verdict needs the public scan.
+staging_on=$'on:\n  pull_request:\n  workflow_dispatch:\n    inputs:\n      merge-bot-staging:\n        type: string\n        default: \'false\''
+root=$(fixture router-staging-no-need)
+router "$root"
+replace "$root/.github/workflows/ci.yaml" "on: [pull_request]" "$staging_on"
+run_check "$root"
+check "without the need: fails" "$(is "$status" 1)"
+check "  and names it" \
+  "$(has "$out" "::error file=.github/workflows/ci.yaml::job ci-ok does not need private-names: the merge bot reads ci-ok alone")"
+root=$(fixture router-staging-need)
+router "$root"
+replace "$root/.github/workflows/ci.yaml" "on: [pull_request]" "$staging_on"
+replace "$root/.github/workflows/ci.yaml" "    needs: [app, image, lint]" "    needs: [app, image, lint, private-names]"
+run_check "$root"
+check "with the need: names no rule 13 fault of ci-ok" \
+  "$(is "$(has "$out" "job ci-ok does not need private-names")$(has "$out" "job ci-ok needs private-names")" falsefalse)"
+
 echo "case: a step of ci.yaml gated on a push, an event the workflow does not run on"
 root=$(fixture push-gated-step)
 replace "$root/.github/workflows/ci.yaml" "      - name: Test the app" \

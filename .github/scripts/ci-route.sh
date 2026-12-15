@@ -36,7 +36,9 @@
 #   * two-builds-previous beside a job, on main, or on a train dispatch;
 #   * a job on a train dispatch, which starts every job, so the job would select nothing;
 #   * merge-bot-staging or merge-bot-intent beside a job or two-builds-previous, or on any ref but
-#     the bot's two prefixes, and merge-bot-staging neither true, false nor empty;
+#     the bot's two prefixes, and merge-bot-staging neither true, false nor empty; and, as #9216's
+#     scope step refused them, merge-bot-intent beside anything but merge-bot-staging true or not
+#     a UUID, and merge-bot-staging true with no migration-base;
 #   * a refs/heads/force-march/ dispatch by any other actor that names no job;
 #   * any other dispatch off main that names neither a job nor two-builds-previous.
 #
@@ -50,7 +52,8 @@
 #   TWO_BUILDS_PREVIOUS    the dispatch's `two-builds-previous` input, empty or unset elsewhere;
 #   MERGE_BOT_STAGING      the dispatch's `merge-bot-staging` input, true or false, empty or unset
 #                          elsewhere;
-#   MERGE_BOT_INTENT       the dispatch's `merge-bot-intent` input, empty or unset elsewhere.
+#   MERGE_BOT_INTENT       the dispatch's `merge-bot-intent` input, empty or unset elsewhere;
+#   MIGRATION_BASE         the dispatch's `migration-base` input, empty or unset elsewhere.
 # Stdout holds the route and nothing else; the line that says why goes to stderr.
 #
 # Usage: .github/scripts/ci-route.sh
@@ -72,6 +75,8 @@ job=${CI_JOB:-}
 previous=${TWO_BUILDS_PREVIOUS:-}
 staging=${MERGE_BOT_STAGING:-}
 intent=${MERGE_BOT_INTENT:-}
+migration_base=${MIGRATION_BASE:-}
+UUID='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 
 refuse() {
   echo "::error::ci-route refuses this run, so no job of it starts: $*" >&2
@@ -113,10 +118,18 @@ if [ "$staging" = true ] || [ -n "$intent" ]; then
   [ "$staging" != true ] || given=merge-bot-staging
   [ -z "$job" ] || refuse "$given is the merge bot's group route, which starts every job; dispatch it without job '$job'"
   [ -z "$previous" ] || refuse "$given is the merge bot's group route; dispatch it without two-builds-previous"
+  on_bot_ref=
   for prefix in "${MERGE_BOT_PREFIXES[@]}"; do
-    if [[ $ref == "$prefix"* ]]; then route group "the merge bot's dispatch of $ref ($given)"; fi
+    if [[ $ref == "$prefix"* ]]; then on_bot_ref=true; fi
   done
-  refuse "$given is the merge bot's, which dispatches only refs under ${MERGE_BOT_PREFIXES[*]}, not $ref"
+  [ -n "$on_bot_ref" ] || refuse "$given is the merge bot's, which dispatches only refs under ${MERGE_BOT_PREFIXES[*]}, not $ref"
+  if [ -n "$intent" ]; then
+    [ "$staging" = true ] || refuse "merge-bot-intent needs merge-bot-staging true: the bot binds a run by its intent only on its staging dispatch"
+    [[ $intent =~ $UUID ]] || refuse "merge-bot-intent '$intent' is not a UUID"
+  fi
+  [ "$staging" != true ] || [ -n "$migration_base" ] ||
+    refuse "merge-bot-staging needs migration-base, the main commit the staged tree was built on"
+  route group "the merge bot's dispatch of $ref ($given)"
 fi
 
 if [ -n "$job" ]; then
