@@ -56,9 +56,17 @@ import (
 )
 
 var (
-	standinOnce sync.Once
-	standinDir  string
-	standinErr  error
+	standinOnce   sync.Once
+	standinDir    string
+	standinLegion string
+	standinOMP    string
+	standinErr    error
+)
+
+// The variables a Bazel run names its stand-in runfiles in (BUILD.bazel's go_test env).
+const (
+	standinLegionRunfile = "LEGION_TEST_STANDIN_LEGION"
+	standinOMPRunfile    = "LEGION_TEST_STANDIN_OMP"
 )
 
 func TestMain(m *testing.M) { os.Exit(runRemovingTheStandins(m)) }
@@ -91,14 +99,24 @@ func requireTmux(t *testing.T) string {
 	return path
 }
 
-// standins builds the real `legion` (whose worker-shim every pane runs) and the stand-in OMP (as
+// standins is the real `legion` (whose worker-shim every pane runs) and the stand-in OMP (as
 // `omp`), once per run. The `legion` links leakguardtest.NoCurl as its guards' curl
 // (leakguardtest.NoCurlLinked): a pane's `legion gh` here runs a stand-in gh, and a guard whose
 // bound stopped that gh's REST read would otherwise read through the system's /usr/bin/curl, with
-// a token of the rig's bundle.
+// a token of the rig's bundle. Under Bazel (TEST_SRCDIR) both are the target's runfiles, which
+// BUILD.bazel builds with the same link (cmd/legion's legion_test_nocurl, omp_standin) and names
+// in standinLegionRunfile and standinOMPRunfile; a Bazel run missing one fails, rather than build
+// undeclared source. A go test run builds both with the host go in the checkout.
 func standins(t *testing.T) (legion, omp string) {
 	t.Helper()
 	standinOnce.Do(func() {
+		if root := os.Getenv("TEST_SRCDIR"); root != "" {
+			if standinLegion, standinErr = bazelStandin(root, standinLegionRunfile); standinErr != nil {
+				return
+			}
+			standinOMP, standinErr = bazelStandin(root, standinOMPRunfile)
+			return
+		}
 		if standinDir, standinErr = os.MkdirTemp("", "lgt-bin"); standinErr != nil {
 			return
 		}
@@ -116,11 +134,29 @@ func standins(t *testing.T) (legion, omp string) {
 				return
 			}
 		}
+		standinLegion, standinOMP = filepath.Join(standinDir, "legion"), filepath.Join(standinDir, "omp")
 	})
 	if standinErr != nil {
 		t.Fatal(standinErr)
 	}
-	return filepath.Join(standinDir, "legion"), filepath.Join(standinDir, "omp")
+	return standinLegion, standinOMP
+}
+
+// bazelStandin is the executable runfile under root that the variable names.
+func bazelStandin(root, variable string) (string, error) {
+	relative := os.Getenv(variable)
+	if relative == "" {
+		return "", fmt.Errorf("this Bazel run (TEST_SRCDIR %s) names no stand-in in %s: BUILD.bazel's go_test env declares it as a runfile", root, variable)
+	}
+	binary := filepath.Join(root, filepath.FromSlash(relative))
+	info, err := os.Stat(binary)
+	if err != nil {
+		return "", fmt.Errorf("the stand-in runfile %s names: %w", variable, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return "", fmt.Errorf("the stand-in runfile %s names is not an executable file: %s", variable, binary)
+	}
+	return binary, nil
 }
 
 func randomHex(t *testing.T, n int) string {
