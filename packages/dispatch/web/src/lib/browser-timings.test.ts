@@ -2321,6 +2321,57 @@ test("an Inbox open whose body is renewed in place ends at the paint after that 
   });
 });
 
+test("an Inbox open's watch armed after a renewal in place refuses that body's paint from before it", async () => {
+  await withNativeInboxOpen(({ result, content, screen, frame, to }) => {
+    const draws = new BrowserDraws();
+    screen.observe("/", () => draws.observe());
+    const held = draws.holdInboxPaints();
+    held.renewals.push({
+      at: 260,
+      identifier: "inbox-open:row-1:root",
+      outcome: INBOX_RENEWAL_OUTCOME.retained,
+      reason: "rescan",
+    });
+    const completed: Draw[] = [];
+    to(270);
+    const stop = draws.waitForDraw(
+      () => true,
+      270,
+      result.parentNode as HTMLElement,
+      OPEN_RESULT,
+      (draw) => completed.push(draw),
+      {
+        inboxOpen: {
+          candidates: "p",
+          estimated: () => {},
+          overBound: () => {},
+          held,
+          identifierPrefix: "inbox-open:row-1:",
+          recover: () => {},
+          renewals: [],
+          support: "supported",
+        },
+        started: 100,
+        stopped: () => {},
+      }
+    );
+    try {
+      // A frame whose paint phase began before the renewal, presented after the watch armed.
+      to(290);
+      screen.emit([elementPaint(content, 280, 258)]);
+      frame(296);
+      expect(completed).toEqual([]);
+      to(310);
+      screen.emit([elementPaint(content, 300, 262)]);
+      frame(316);
+      expect(completed).toEqual([{ at: 300, context: { render_source: "element" } }]);
+    } finally {
+      stop();
+      draws.releaseInboxPaints(held);
+    }
+  });
+});
+
 test("a watcher that throws on a batch of entries leaves the other watchers' passes run, then throws", async () => {
   await withNativeInboxOpen(({ result, content, screen, to }) => {
     const draws = new BrowserDraws();

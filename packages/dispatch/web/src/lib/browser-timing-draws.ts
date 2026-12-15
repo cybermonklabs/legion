@@ -418,12 +418,14 @@ export class BrowserDraws {
     const paints = inboxOpen === undefined ? undefined : new Map<Element, InboxPaint>();
     // A renewal that keeps its element asks the browser for a new paint of that same element, so
     // the element's paint from a frame before it no longer stands for the body: only a later
-    // frame's does. A frame is judged by when its paint phase began, where the browser says.
+    // frame's does. A frame is judged by when its paint phase began, where the browser says. The
+    // press's hold has every renewal since the press, so a watch armed again knows those made
+    // before it.
     const retainedAt = new Map<string, number>();
     const paintPhases = new Map<Element, number>();
     let retainedFolded = 0;
     const foldRetained = (): void => {
-      const renewals = inboxOpen?.renewals ?? [];
+      const renewals = inboxOpen?.held?.renewals ?? inboxOpen?.renewals ?? [];
       for (; retainedFolded < renewals.length; retainedFolded++) {
         const renewal = renewals[retainedFolded];
         if (renewal?.outcome !== INBOX_RENEWAL_OUTCOME.retained || paints === undefined) continue;
