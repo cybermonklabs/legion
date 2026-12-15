@@ -199,6 +199,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	answeredAt := projectedAt.Add(-time.Minute)
 	declaredAt := projectedAt.Add(-2 * time.Hour)
 	parent := "LEGION-400"
+	backlogAt, backlogSavedAt, backlogReleasedAt := projectedAt.Add(-50*time.Minute), projectedAt.Add(-40*time.Minute), projectedAt.Add(-35*time.Minute)
 	// The issue record with every field set. It stands in another project than the pass's, so
 	// the admission line — which is no part of the issue record — puts nothing of its own on the
 	// view, and under a root of its own tree, so the hold's reason is served: the reason is
@@ -227,6 +228,12 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		// `at` is held to the UTC the projection writes it in.
 		ClaimLeft: &record.ClaimLeft{Holder: "user:alice", Reason: record.ClaimLeftPerson,
 			At: projectedAt.Add(-15 * time.Minute).In(time.FixedZone("UTC-5", -5*60*60))},
+		// The pause a move to backlog made, with every field set: the view serves the move, the
+		// save and its failure in UTC, and the release of its slot and the heads the save pushed
+		// are the daemon's own.
+		Backlog: &record.BacklogPause{At: backlogAt.In(time.FixedZone("UTC-5", -5*60*60)), SavedAt: &backlogSavedAt,
+			ReleasedAt: &backlogReleasedAt, SaveFailure: "the pod holds work made after the save",
+			SavedHeads: []string{"0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"}},
 	}
 	// The root the child reads its tree's facts from. It does not linger, a linger of the tree
 	// being what suppresses the hold's reason. It runs the implementer's step of today's line
@@ -487,6 +494,11 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 			// The entry of the claim a release left: its holder, its reason and its instant in UTC.
 			"claimLeft": map[string]any{
 				"holder": issue.ClaimLeft.Holder, "reason": issue.ClaimLeft.Reason, "at": issue.ClaimLeft.At.UTC(),
+			},
+			// The pause a move to backlog made: the move, the save and why the work is not yet
+			// safe, the times in UTC.
+			"backlog": map[string]any{
+				"pausedAt": backlogAt.UTC(), "savedAt": backlogSavedAt.UTC(), "saveFailure": issue.Backlog.SaveFailure,
 			},
 			"waitingOn": map[string]any{
 				"kind": "ask", "ask": issue.Awaiting.Ask, "since": issue.Awaiting.Since.At,
