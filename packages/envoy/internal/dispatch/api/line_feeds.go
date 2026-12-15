@@ -29,9 +29,9 @@ func lineFeedsOf(text *string) *string {
 //
 // The warning names only the method, mounted route pattern and field, using the same method and
 // pattern as accesslog. Values, paths and headers can hold the identifier, so none is logged.
-// All routes share their server's bounded caller log and clock: at most one line per address and
-// User-Agent every ten minutes. A caller the log cannot remember gets no line
-// (auth.CallerLog.Due). An unmounted request has no warning route.
+// All routes share their server's bounded caller log, clock and logger (server.log, read at each
+// line): at most one line per address and User-Agent every ten minutes. A caller the log cannot
+// remember gets no line (auth.CallerLog.Due). An unmounted request has no warning route.
 func warnOfALoneCR(r *http.Request, field string, values ...string) {
 	if !slices.ContainsFunc(values, pmdoc.HoldsALoneCR) {
 		return
@@ -46,13 +46,16 @@ func warnOfALoneCR(r *http.Request, field string, values ...string) {
 			// A GET mount also serves HEAD. Reuse the mounted name otherwise.
 			route = r.Method + " " + served.route.Pattern
 		}
-		slog.Warn("dispatch: a write's identifier holds a lone carriage return (a CR that no line feed follows); a later release refuses it, so remove the lone CR",
+		served.loneCRs.log().Warn("dispatch: a write's identifier holds a lone carriage return (a CR that no line feed follows); a later release refuses it, so remove the lone CR",
 			"route", route, "field", field)
 	}
 }
 
-// loneCRWarner shares one server's caller log and clock with its mounted routes and their helpers.
+// loneCRWarner shares one server's caller log, clock and logger with its mounted routes and their
+// helpers. log is the server's (server.log), called at each line, so a server built with no
+// Deps.Logger writes where slog.Warn would at that moment.
 type loneCRWarner struct {
 	callers *auth.CallerLog
 	clock   clock.Clock
+	log     func() *slog.Logger
 }

@@ -237,6 +237,11 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
 	// Define the database holds sees Dispatch end it without sleeping the production bound.
 	DefineBound time.Duration
+	// SideQuestionWait replaces how long a rewrite waits for the asking session's answer to its
+	// side question, and how long a definition takes that answer (server.sideQuestionWait). Zero
+	// keeps 60 seconds (defaultSideQuestionWait); a deployment leaves it zero, and only a test sets
+	// a shorter one, on its own server, so it runs beside the others.
+	SideQuestionWait time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
@@ -1370,7 +1375,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock()}, served)
+	return withMountedRoute(route, loneCRWarner{callers: &s.loneCRCallers, clock: s.clock(), log: s.log}, served)
 }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the

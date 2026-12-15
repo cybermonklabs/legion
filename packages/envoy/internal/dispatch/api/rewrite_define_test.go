@@ -234,17 +234,19 @@ func keptRewrite(t *testing.T) string {
 // clock.Real()), how long its documents settle after an edit (zero is the test server's own), the
 // model group's deployment, its model id ("" is standInModel's reviewer), the share of the
 // deployment's pacer the model group calls through (nil paces nothing) with its call bound, the
-// stand-in's rules before its defaults, and the model the provider says served each reply (""
-// is the deployment the request names, as the stand-in answers; else servedAs).
+// stand-in's rules before its defaults, the model the provider says served each reply (""
+// is the deployment the request names, as the stand-in answers; else servedAs), and the server's
+// wait for a side question's answer (zero is defaultSideQuestionWait).
 type rewriteRigOptions struct {
-	clock       clock.Clock
-	settle      time.Duration
-	deployment  string
-	pace        *modelpace.Caller
-	timeout     time.Duration
-	rules       []modeltest.Rule
-	served      string
-	defineBound time.Duration
+	clock            clock.Clock
+	settle           time.Duration
+	deployment       string
+	pace             *modelpace.Caller
+	timeout          time.Duration
+	rules            []modeltest.Rule
+	served           string
+	defineBound      time.Duration
+	sideQuestionWait time.Duration
 }
 
 // newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
@@ -276,7 +278,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
-		defineBound: options.defineBound,
+		defineBound: options.defineBound, sideQuestionWait: options.sideQuestionWait,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -609,18 +611,13 @@ func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 	}
 }
 
-// The side question's answer is read only within its wait: an answer that comes
-// before sideQuestionWait ends is in the rewrite's model call, and one that comes after it is not,
-// and the rewrite goes on without it. The test shortens the wait and lets every run it started end
-// before it puts the wait back, since each run's goroutine reads it; so it runs alone, never in
-// parallel with another test of the package.
+// The side question's answer is read only within its wait: an answer that comes before the wait
+// ends is in the rewrite's model call, and one that comes after it is not, and the rewrite goes on
+// without it. The test shortens its own server's wait (Deps.SideQuestionWait), so it runs beside
+// the others.
 func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
-	// Not parallel: it sets the package's sideQuestionWait, which every run of the package reads.
-	kept := sideQuestionWait
-	// Registered before the server, so it runs after the server's cleanup has waited out every run.
-	testcleanup.Add(t, func() { sideQuestionWait = kept })
-	sideQuestionWait = 5 * time.Second
-	rig := newRewriteRig(t, []string{"btw", "steer"})
+	t.Parallel()
+	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{sideQuestionWait: 5 * time.Second})
 	const (
 		inTime = "The node is the test runner, answered in time."
 		late   = "The node is the test runner, answered too late."

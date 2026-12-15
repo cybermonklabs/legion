@@ -25,10 +25,11 @@ import (
 
 // askRewriteBound is how long a person's Rewrite may run before a read takes it for one that
 // stopped, and a new request replaces it: the side question's wait, twice a model call's bound
-// (reviewer.DefaultTimeout, its wait for the pacer included) and a minute more. It reads
-// sideQuestionWait when it is called, so a test that shortens the wait shortens the bound too.
+// (reviewer.DefaultTimeout, its wait for the pacer included) and a minute more. It counts the
+// deployment's wait (defaultSideQuestionWait): a test that shortens its server's wait
+// (Deps.SideQuestionWait) only makes its runs end sooner than the bound.
 func askRewriteBound() time.Duration {
-	return sideQuestionWait + 2*reviewer.DefaultTimeout + time.Minute
+	return defaultSideQuestionWait + 2*reviewer.DefaultTimeout + time.Minute
 }
 
 // askRewriteStopped is the reason a run a stopped process left reads with.

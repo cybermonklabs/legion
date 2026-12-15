@@ -46,7 +46,7 @@ import (
 // A Define's side question (createDefinition) is a frame with no message row, and so no attempt:
 // its definition row holds question_owed from the transaction that commits it until the side
 // question is known sent, answered or cleared, so a process that stops between that commit and
-// the send leaves it owed. The sweep sends a side question still in its wait (sideQuestionWait)
+// the send leaves it owed. The sweep sends a side question still in its wait (server.sideQuestionWait)
 // once it is older than the send's window (dispatchenvoy.CallWindow), within which its own
 // request may still be sending it: one send, under the definition's key (sideQuestionFrame), so
 // the listener drops a frame that did land. It takes no claim: where the request's send, or the
@@ -371,7 +371,7 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 		  and created_at < now() - $1::interval and created_at + $2::interval > now()
 		order by created_at
 		limit $3
-	`, intervalOf(dispatchenvoy.CallWindow), intervalOf(sideQuestionWait), s.sweepBatchSize())
+	`, intervalOf(dispatchenvoy.CallWindow), intervalOf(s.sideQuestionWait()), s.sweepBatchSize())
 	if err != nil {
 		return nil, fmt.Errorf("read the owed side questions: %w", err)
 	}
@@ -496,12 +496,12 @@ func (s *server) settleSupersededMention(ctx context.Context, attempt model.Comm
 }
 
 // lapsedSideQuestion holds for an owed side question an answer reached or whose wait ended;
-// $1 is sideQuestionWait as an interval.
+// $1 is the server's sideQuestionWait as an interval.
 const lapsedSideQuestion = `question_owed and (agent_answer is not null or created_at + $1::interval <= now())`
 
 // settleLapsedSideQuestions settles every side question owed still (question_owed) that nothing
 // sends any more: one an answer reached, which keeps its writer and its question (an answer the
-// release before this one took leaves the mark), and one whose wait (sideQuestionWait) ended
+// release before this one took leaves the mark), and one whose wait (server.sideQuestionWait) ended
 // unsent, whose writer and question it clears. The second is one nothing can send: no answer to
 // it would be taken (DEFINITION_ANSWER_LATE, answerDefinitionFrame), so the definition reads none
 // rather than waiting and then unanswered. Each round is one statement that settles a batch
@@ -523,7 +523,7 @@ func (s *server) settleLapsedSideQuestions(ctx context.Context) error {
 				where `+lapsedSideQuestion+`
 				order by created_at
 				limit $2
-			)`, intervalOf(sideQuestionWait), s.sweepBatchSize())
+			)`, intervalOf(s.sideQuestionWait()), s.sweepBatchSize())
 		if err != nil {
 			return fmt.Errorf("settle the side questions nothing sends any more: %w", err)
 		}

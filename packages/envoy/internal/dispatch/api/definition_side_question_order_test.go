@@ -72,12 +72,12 @@ func (rig *rewriteRig) oweSideQuestion(id string) {
 }
 
 // endSideQuestionWait dates definition id's created_at a second further back than its side
-// question's wait (sideQuestionWait), so that wait has ended.
+// question's wait (defaultSideQuestionWait, which the rig's server keeps), so that wait has ended.
 func (rig *rewriteRig) endSideQuestionWait(id string) {
 	rig.t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
 		update definitions set created_at = now() - $2::interval - interval '1 second' where id = $1::uuid`,
-		id, intervalOf(sideQuestionWait)); err != nil {
+		id, intervalOf(defaultSideQuestionWait)); err != nil {
 		rig.t.Fatalf("end definition %s's wait: %v", id, err)
 	}
 }

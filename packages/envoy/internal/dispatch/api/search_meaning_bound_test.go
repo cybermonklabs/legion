@@ -459,12 +459,13 @@ func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 
 // A meaning statement timeout returns marked keyword hits when the keyword read succeeds.
 func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
-	// Not parallel: it swaps the process-wide logger (captureLog, logtest.SetDefault).
+	t.Parallel()
+	captured, logger := newServerLogCapture()
 	const title, query = "Celestial navigation device maintenance", "navigation"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, logger: logger})
 	issue := createInteractionIssue(t, handler, "BOUND", title, "Routine upkeep notes.")
-	logged := captureLog(t)
+	logged := captured.capture()
 	endSearchStatementsAt(t, served, 100*time.Millisecond)
 	release := holdMeaningStatements(t, database)
 	answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", "q="+query))
@@ -1875,6 +1876,9 @@ type hedgeWorld struct {
 	served   *server
 	trace    *statementTrace
 	issue    string
+	// captured is the server's own log (testServerOptions.logger), which a test reads from the
+	// moment it calls capture.
+	captured *serverLogCapture
 }
 
 func newHedgeWorld(t *testing.T, hedgeAfter time.Duration) *hedgeWorld {
@@ -1885,10 +1889,11 @@ func newHedgeWorld(t *testing.T, hedgeAfter time.Duration) *hedgeWorld {
 		hedgeQuery:                      queryVector(),
 	}}
 	trace := &statementTrace{}
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, searchHedgeAfter: hedgeAfter})
+	captured, logger := newServerLogCapture()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, searchHedgeAfter: hedgeAfter, logger: logger})
 	issue := createInteractionIssue(t, handler, "HEDGE", title, spec)
 	processAllPending(t, database, embedder)
-	return &hedgeWorld{handler: handler, database: database, served: served, trace: trace, issue: issue.Key}
+	return &hedgeWorld{handler: handler, database: database, served: served, trace: trace, issue: issue.Key, captured: captured}
 }
 
 // hedgeStatements are the two texts a hedge world's search runs: the meaning statement over every
@@ -1952,11 +1957,11 @@ func searchFallbackOn(t *testing.T, logged *logBuffer, before int) string {
 // statement ended (TestASearchWithNoHedgeFallsBackAfterTheBound), which the order of the
 // statements read here fails.
 func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	const hedge, bound = 100 * time.Millisecond, 2 * time.Second
 	w := newHedgeWorld(t, hedge)
 	meaning, keyword := hedgeStatements()
-	logged := captureLog(t)
+	logged := w.captured.capture()
 	endSearchStatementsAt(t, w.served, bound)
 	release := holdMeaningStatements(t, w.database)
 	mark, before := len(w.trace.recorded()), len(accessLines(t, logged))
@@ -2003,7 +2008,7 @@ func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinIts
 // (server.keepLosingKeywordRead): there the backend still waits on the lock once the search has
 // answered, so a row that reads it stopped reads the cancel and not the test's own release.
 func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsItsKeywordRead(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		keep bool
@@ -2018,7 +2023,7 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 			healthy := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
 			requireSearchAnswered(t, healthy, "", w.issue)
 			endSearchStatementsAt(t, w.served, time.Hour)
-			logged := captureLog(t)
+			logged := w.captured.capture()
 
 			answerHeld := w.trace.holdRollbackAfter(t, meaning)
 			startHeld := w.trace.holdStart(t, keyword)
@@ -2124,11 +2129,11 @@ func TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBound
 // than the hedged one had when its hedge started, and has started no keyword statement; let go, it
 // answers in full, having run the meaning statement alone.
 func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	meaning, keyword := hedgeStatements()
 	t.Run("a meaning statement its bound ends", func(t *testing.T) {
 		w := newHedgeWorld(t, 0)
-		logged := captureLog(t)
+		logged := w.captured.capture()
 		// 2 s, so the bound ends the held meaning statement and not the bm25 read before it
 		// (endSearchStatementsAt says why).
 		endSearchStatementsAt(t, w.served, 2*time.Second)

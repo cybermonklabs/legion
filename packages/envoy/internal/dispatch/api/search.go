@@ -2792,7 +2792,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			defer slots.release()
 			vector, err := s.embedQuery(ctx, parameters.text)
 			if err != nil {
-				slog.Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
+				s.log().Warn("dispatch search: query embedding unavailable, answering keyword-only", "error", err)
 			} else {
 				trace.noteVectorSet(s.deps.Embedder.Identity())
 				run = func(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
@@ -2861,7 +2861,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	defer cancel()
 	deadline, _ := fallbackCtx.Deadline()
 	bound := time.Until(deadline)
-	shape := logMeaningStatementEnded(ctx, parameters, err)
+	shape := s.logMeaningStatementEnded(ctx, parameters, err)
 	if bound < time.Millisecond {
 		return displaymodel.SearchResponse{}, err
 	}
@@ -2874,7 +2874,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	fallback.end(searchKeywordFallbackOutcome(ctx, fallbackCtx, fallbackErr))
 	trace.noteMeaningTimeout()
 	if fallbackErr != nil && fallbackCtx.Err() == nil && !searchStatementEnded(fallbackErr) {
-		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.logKey, "search_shape", shape)
+		s.log().WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.logKey, "search_shape", shape)
 	}
 	if fallbackErr != nil || len(response.Results) == 0 || fallbackCtx.Err() != nil {
 		return displaymodel.SearchResponse{}, err
@@ -2885,14 +2885,14 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 }
 
 // logMeaningStatementEnded logs err, the meaning statement Postgres ended at its bound, with the
-// search's key and the shape its request line names, and answers that shape for the lines that
-// follow it.
-func logMeaningStatementEnded(ctx context.Context, parameters searchParameters, err error) string {
+// search's key and the shape its request line names, to the server's logger (server.log), and
+// answers that shape for the lines that follow it.
+func (s *server) logMeaningStatementEnded(ctx context.Context, parameters searchParameters, err error) string {
 	shape := ""
 	if parameters.logKey != "" {
 		shape = accesslog.SearchShape(ctx)
 	}
-	slog.WarnContext(ctx, "dispatch search: meaning statement ended", "error", err, "search_key", parameters.logKey, "search_shape", shape)
+	s.log().WarnContext(ctx, "dispatch search: meaning statement ended", "error", err, "search_key", parameters.logKey, "search_shape", shape)
 	return shape
 }
 
@@ -2984,7 +2984,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 		return response, err
 	}
 
-	shape := logMeaningStatementEnded(ctx, parameters, err)
+	shape := s.logMeaningStatementEnded(ctx, parameters, err)
 	startKeyword()
 	if cancelKeyword == nil {
 		return displaymodel.SearchResponse{}, err
@@ -2999,7 +2999,7 @@ func (s *server) runHedgedMeaningSearch(ctx context.Context, parameters searchPa
 	fallback.end(keyword.outcome)
 	trace.noteMeaningTimeout()
 	if keyword.outcome == searchOutcomeFailed {
-		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", keyword.err, "search_key", parameters.logKey, "search_shape", shape)
+		s.log().WarnContext(ctx, "dispatch search: keyword fallback failed", "error", keyword.err, "search_key", parameters.logKey, "search_shape", shape)
 	}
 	if keyword.err != nil || len(keyword.response.Results) == 0 {
 		return displaymodel.SearchResponse{}, err

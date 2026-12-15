@@ -318,9 +318,9 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 // The screenshot check still accepts a reference followed by text, including a CR and more
 // text. A CR before or inside the reference keeps the existing parse or image-lookup refusal.
 func TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	logs, logger := identifierWarnings(t)
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	handler = eachIdentifierCaller(handler)
 	projects := 0
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {

@@ -271,6 +271,9 @@ type testServerOptions struct {
 	takeoverWindow time.Duration
 	// defineBound replaces the bound of one Define (Deps.DefineBound); zero keeps DefineBound.
 	defineBound time.Duration
+	// sideQuestionWait replaces the wait for a side question's answer (Deps.SideQuestionWait);
+	// zero keeps defaultSideQuestionWait.
+	sideQuestionWait time.Duration
 	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
 	// (xid_window_test.go) pass a storetest.XidTracer.
@@ -669,6 +672,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.SideQuestionWait = options.sideQuestionWait
 	if options.noMergeBot {
 		deps.MergeBot = nil
 	}

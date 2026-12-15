@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -15,12 +16,17 @@ import (
 // text_rewrites.go. Both are on whenever their model group is set, because a person chooses to
 // use them; with it unset their routes answer 503.
 
-// sideQuestionWait is how long a rewrite waits for the asking session's answer to its side
-// question, and how long a definition takes the session's answer. It is a
-// variable so that a test can shorten the wait; a run reads it as it starts (askRewriteSideQuestion)
-// and a read of a run's state reads it too (askRewriteBound), so a test that shortens it lets every
-// run it started end before it puts the wait back.
-var sideQuestionWait = 60 * time.Second
+// defaultSideQuestionWait is how long a rewrite waits for the asking session's answer to its side
+// question, and how long a definition takes the session's answer, where Deps.SideQuestionWait is
+// zero, as a deployment leaves it.
+const defaultSideQuestionWait = 60 * time.Second
+
+// sideQuestionWait is this server's wait for a side question's answer: Deps.SideQuestionWait
+// where a test set one, else defaultSideQuestionWait. A run reads it as it starts
+// (askRewriteSideQuestion), and the reads and the sweep of a definition's question read it too.
+func (s *server) sideQuestionWait() time.Duration {
+	return cmp.Or(s.deps.SideQuestionWait, defaultSideQuestionWait)
+}
 
 // RewriteDefineConfig is Rewrite and Define as cmd/dispatch configured them.
 type RewriteDefineConfig struct {

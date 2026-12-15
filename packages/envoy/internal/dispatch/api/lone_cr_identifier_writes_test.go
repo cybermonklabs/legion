@@ -49,12 +49,13 @@ func storedText(t *testing.T, database *store.Store, what, query string, args ..
 	return text
 }
 
-// identifierWarnings captures the process-wide default logger. Its tests must stay serial.
-func identifierWarnings(t *testing.T) *logtest.Buffer {
+// identifierWarnings is a logger of the test's own and the buffer it writes to: the test builds
+// its server on the logger (testServerOptions.logger), whose lone-CR warnings it writes
+// (warnOfALoneCR), so the test runs beside the others.
+func identifierWarnings(t *testing.T) (*logtest.Buffer, *slog.Logger) {
 	t.Helper()
-	var logs logtest.Buffer
-	logtest.SetDefault(t, slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	return &logs
+	logs := &logtest.Buffer{}
+	return logs, slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 }
 
 func identifierWarningLines(t *testing.T, text string) []map[string]any {
@@ -121,9 +122,9 @@ func identifierWrite(t *testing.T, logs *logtest.Buffer, route, field, sent stri
 // Labels keep their trim and case-folded keys. URLs keep their stored bytes, but the existing URL
 // parser still refuses an interior CR. A fix_check keeps its exact bytes and set-once rule.
 func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	logs, logger := identifierWarnings(t)
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	handler = eachIdentifierCaller(handler)
 	projects := 0
 	issue := func(t *testing.T) string {
@@ -253,14 +254,14 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 // Uploads and session groups keep their trims; deploys, markers and broadcast recovery points
 // keep their stored bytes. Delivery settings retain each field's existing trim or lack of one.
 func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
+	t.Parallel()
+	logs, logger := identifierWarnings(t)
 	live := true
 	sends := []map[string]any{}
 	listener := sessionListener(t, &live, &sends)
 	testcleanup.Add(t, listener.Close)
 	options := architectureAppOptions(t, &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}})
-	options.envoyURL, options.files = listener.URL, filestest.NewMemory()
+	options.envoyURL, options.files, options.logger = listener.URL, filestest.NewMemory(), logger
 	handler, database, _ := newTestServer(t, options)
 	handler = eachIdentifierCaller(handler)
 	projects := 0
@@ -499,11 +500,11 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 }
 
 func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
+	t.Parallel()
+	logs, logger := identifierWarnings(t)
 	stream := agentstream.NewMemory()
 	listener := newQueueingListener(t, map[string]fakeSession{interruptTestSession: {title: "stop target", capabilities: []string{"steer"}}})
-	rig := newControllerAPIRig(t, testServerOptions{agentStream: stream, envoyURL: listener.url})
+	rig := newControllerAPIRig(t, testServerOptions{agentStream: stream, envoyURL: listener.url, logger: logger})
 	rig.handler = eachIdentifierCaller(rig.handler)
 	handler, database := rig.handler, rig.database
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -576,10 +577,10 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 
 // One server limits every route and field together on its own clock, not the wall clock.
 func TestIdentifierWarningsAreLimitedAcrossRoutesAndFieldsForTenMinutes(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
+	t.Parallel()
+	logs, logger := identifierWarnings(t)
 	held := clocktest.New(time.Now())
-	handler, database, _ := newTestServer(t, testServerOptions{clock: held})
+	handler, database, _ := newTestServer(t, testServerOptions{clock: held, logger: logger})
 	key := createInteractionIssue(t, handler, "CRL", "A caller's warning window", "A spec\n").Key
 	caller := func(userAgent, address string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

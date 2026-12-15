@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -58,6 +59,41 @@ func captureLog(t *testing.T) *logBuffer {
 func serverLog() (*logBuffer, *slog.Logger) {
 	logged := &logBuffer{}
 	return logged, slog.New(slog.NewTextHandler(logged, nil))
+}
+
+// serverLogCapture is the writer of one server's own logger (testServerOptions.logger) that a
+// test points at a fresh buffer when it starts reading (capture), as captureLog does with the
+// default logger: the lines the server wrote before go nowhere. Only that server writes to it, so
+// the test runs beside the others.
+type serverLogCapture struct {
+	mu     sync.Mutex
+	target *logBuffer
+}
+
+// newServerLogCapture is a capture and the logger that writes to it as the deployment's own
+// logger writes: a text handler, the one cmd/dispatch installs.
+func newServerLogCapture() (*serverLogCapture, *slog.Logger) {
+	captured := &serverLogCapture{}
+	return captured, slog.New(slog.NewTextHandler(captured, nil))
+}
+
+func (c *serverLogCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	target := c.target
+	c.mu.Unlock()
+	if target == nil {
+		return len(p), nil
+	}
+	return target.Write(p)
+}
+
+// capture is a new buffer that holds every line the server writes from now on.
+func (c *serverLogCapture) capture() *logBuffer {
+	logged := &logBuffer{}
+	c.mu.Lock()
+	c.target = logged
+	c.mu.Unlock()
+	return logged
 }
 
 // accessLines are the access-log lines a buffer holds, in order.
@@ -641,8 +677,9 @@ func TestTheDismissRouteNamesHowManyThreadsItDismissed(t *testing.T) {
 // /api/v2/me/marks/{kind}/{id} dismissing its one thread 1; and the filter form dismissing two
 // threads 2. No line carries a thread id, a mark sent or a text the seed wrote.
 func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	seed := seedInboxRead(t)
+	t.Parallel()
+	captured, logger := newServerLogCapture()
+	seed := seedInboxReadOn(t, testServerOptions{logger: logger})
 	handler, database := seed.handler, seed.database
 	var marks []string
 	version := func(t *testing.T, thread string) int64 {
@@ -658,7 +695,7 @@ func TestTheMarksRoutesNameHowManyThreadsTheyDismissed(t *testing.T) {
 	}
 	items := func(named ...map[string]any) map[string]any { return map[string]any{"items": named} }
 	const marksRoute = "/api/v2/me/marks"
-	logged := captureLog(t)
+	logged := captured.capture()
 	for _, row := range []struct {
 		name, path, route string
 		body              func(t *testing.T) map[string]any
@@ -873,8 +910,9 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 // person-scope agent token (200, caller_kind=token) name none of the Inbox fields. No line
 // carries the cursor, its thread id or a text the seed wrote.
 func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	captured, logger := newServerLogCapture()
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	issue := createInteractionIssue(t, handler, "PAGE", "A page of dismissed threads", "A spec")
 	// One dismissed thread more than a Dismissed page holds, so the first page answers the
 	// next_cursor the second page reads from.
@@ -884,7 +922,7 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 	token := mintPersonalToken(t, handler, "alice", "inbox reader", []string{model.ScopePerson}).Token
 	const route = "/api/v1/me/replies"
 	var cursor string
-	logged := captureLog(t)
+	logged := captured.capture()
 	for _, row := range []struct {
 		name   string
 		query  func() string
@@ -1075,8 +1113,9 @@ func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 // person had already dismissed, and the single-item route that dismisses that row again, each
 // answer 200 and change nothing, and each line names inbox_dismissed=0, not no field.
 func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	seed := seedInboxRead(t)
+	t.Parallel()
+	captured, logger := newServerLogCapture()
+	seed := seedInboxReadOn(t, testServerOptions{logger: logger})
 	handler, database := seed.handler, seed.database
 	agentRow := inboxDismissAgentPrefix + seed.agent
 	if dismissed := dismissRows(t, handler, database, "alice", agentRow); dismissed != 1 {
@@ -1084,7 +1123,7 @@ func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
 	}
 	again := map[string]any{"dismissed": true, "newest_reply": seed.agentReply, "unread_replies": []string{}}
 	const marksRoute = "/api/v2/me/marks"
-	logged := captureLog(t)
+	logged := captured.capture()
 	for _, row := range []struct {
 		name, path, route string
 		body              map[string]any
@@ -1122,7 +1161,7 @@ func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
 // thread the restore put back, and the restore's own line names inbox_dismissed=0. No line carries
 // an id or a text the test seeded.
 func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	const project = "RSTR"
 	for _, row := range []struct {
 		name, method, route string
@@ -1147,7 +1186,8 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 			var sent []map[string]any
 			listener := sessionListener(t, &live, &sent)
 			testcleanup.Add(t, listener.Close)
-			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+			captured, logger := newServerLogCapture()
+			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, logger: logger})
 			issue := createInteractionIssue(t, handler, project, "Restores beside own answers", "A spec")
 			assignIssue(t, handler, issue.Key, "bob")
 			f := &ownDismissFixture{handler: handler, database: database, issue: issue.Key}
@@ -1163,7 +1203,7 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 			if err := store.LockOwner(t.Context(), hold.tx, store.ProjectOwner(project)); err != nil {
 				t.Fatalf("hold %s's owner lock: %v", project, err)
 			}
-			logged := captureLog(t)
+			logged := captured.capture()
 			restore := serveRequest(t, restoreHandler, row.method, row.route, row.body(ask.ID), "alice")
 			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, restorePID, restore); early {
 				t.Fatalf("the restore answered %d %s before it queued behind %s's owner lock", response.Code, response.Body.String(), project)
@@ -1206,7 +1246,7 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 // names inbox_dismissed=1. The filter form's dismissed_through is read once the reply has queued,
 // so it is later than the reply's moment. No line carries an id or a text the test seeded.
 func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	t.Parallel()
 	for _, row := range []struct {
 		name, method, route string
 		// draw reads, before the reply starts, what the Dismiss of the Agent row root names
@@ -1237,7 +1277,8 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 			var sent []map[string]any
 			listener := sessionListener(t, &live, &sent)
 			testcleanup.Add(t, listener.Close)
-			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+			captured, logger := newServerLogCapture()
+			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, logger: logger})
 			root, sessionReply := agentThread(t, handler, "btw", "Can you tag the release?", "Tagged it.")
 			body := row.draw(t, database, root.ID)
 			agentHandler, agentPID := oneConnectionHandler(t, deps)
@@ -1245,7 +1286,7 @@ func TestADismissThatWaitedForAnOwnReplyNamesItsDismissal(t *testing.T) {
 
 			hold := holdGateRow(t, database, "the session reply alice answers",
 				"select 1 from messages where id = $1 for update", sessionReply.ID)
-			logged := captureLog(t)
+			logged := captured.capture()
 			agentReply := startOwnAgentReply(t, agentHandler, sessionReply.ID)
 			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, agentPID, agentReply); early {
 				t.Fatalf("the reply under the Agent row answered %d %s before it queued behind its parent", response.Code, response.Body.String())

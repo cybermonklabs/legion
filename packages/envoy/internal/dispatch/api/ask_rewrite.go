@@ -396,7 +396,7 @@ func modelFailure(failed *reviewer.ModelError) string {
 // thread. It answers the answer, the zero Answer where none came, and the question's message id,
 // "" where none was sent.
 func (s *server) askRewriteSideQuestion(ctx context.Context, run askRewriteRun, subject reviewer.Subject) (reviewer.Answer, string) {
-	deadline := s.clock().Now().Add(sideQuestionWait)
+	deadline := s.clock().Now().Add(s.sideQuestionWait())
 	if !s.sideQuestionSession(ctx, subject.Writer, false) {
 		return reviewer.Answer{}, ""
 	}

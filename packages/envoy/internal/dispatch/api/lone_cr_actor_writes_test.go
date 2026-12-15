@@ -16,10 +16,10 @@ const actorWriter = "session-actor-writer"
 // An actor's id is stored unchanged. Author checks still compare exact session identities: a
 // spelling with a CR is not the plain author's id, but it can write and correct its own post.
 func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
+	t.Parallel()
+	logs, logger := identifierWarnings(t)
 	live := &liveRegistry{}
-	handler, database, _ := claimHandler(t, live)
+	handler, database, _ := claimHandlerOn(t, live, testServerOptions{claimWalkBound: pastTheRun, logger: logger})
 	handler = eachIdentifierCaller(handler)
 	as := func(session string, body map[string]any) map[string]any {
 		body["actor"] = answersActor(session)
@@ -193,9 +193,9 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 // Follower paths keep their existing trims. The trimmed id is the stored key and event's id;
 // the warning names the mounted route, never the request path containing the untrimmed id.
 func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	logs, logger := identifierWarnings(t)
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	handler = eachIdentifierCaller(handler)
 	projects := 0
 	issue := func(t *testing.T) string {
@@ -257,9 +257,9 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 // Personal tokens keep the existing session trims in both the query and the body. Equal v2
 // answered and declined PUTs keep their old act and append no event, even if the new id holds a CR.
 func TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp(t *testing.T) {
-	// Not parallel: it swaps the default logger (identifierWarnings, logtest.SetDefault).
-	logs := identifierWarnings(t)
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	logs, logger := identifierWarnings(t)
+	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
 	handler = eachIdentifierCaller(handler)
 	token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
 	projects := 0

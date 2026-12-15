@@ -510,7 +510,7 @@ func (s *server) recordSideQuestionNotSent(id string) error {
 // definition and session when the send succeeds. The pass read what is owed (owedDeliveries)
 // before this send's turn came behind the pass's other deliveries, so the send reads the row
 // again and sends only a side question still owed, unanswered and within its wait
-// (sideQuestionWait). A definition settled meanwhile, sent, answered or cleared, is left as it is,
+// (server.sideQuestionWait). A definition settled meanwhile, sent, answered or cleared, is left as it is,
 // and one whose wait ended meanwhile is left owed for the next pass to clear
 // (settleLapsedSideQuestions), since no answer to it would be taken.
 func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
@@ -518,7 +518,7 @@ func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select coalesce(writer, ''), coalesce(agent_question, '') from definitions
 		where id = $1::uuid and question_owed and agent_answer is null and created_at + $2::interval > now()`,
-		id, intervalOf(sideQuestionWait)).Scan(&writer, &question)
+		id, intervalOf(s.sideQuestionWait())).Scan(&writer, &question)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -1033,7 +1033,7 @@ func scanDefinition(row pgx.Row, after ...any) (definitionRead, error) {
 func (s *server) loadDefinition(ctx context.Context, id, person string) (definitionRead, error) {
 	read, err := scanDefinition(s.deps.Store.Pool.QueryRow(ctx, `
 		select `+definitionColumns+` from definitions where id = $1::uuid and person = $3`,
-		id, intervalOf(sideQuestionWait), person))
+		id, intervalOf(s.sideQuestionWait()), person))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return definitionRead{}, errorf(apicode.DefinitionNotFound, "you have no definition with the id %s", id)
 	}
@@ -1069,7 +1069,7 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select `+definitionColumns+`, count(*) over () from definitions where person = $1
 		order by created_at desc, id desc limit $3 offset $4`,
-		person.ID, intervalOf(sideQuestionWait), query.Limit, query.Offset)
+		person.ID, intervalOf(s.sideQuestionWait()), query.Limit, query.Offset)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1124,7 +1124,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
 			created_at + $2::interval > now()
-		from definitions where id = $1::uuid`, id, intervalOf(sideQuestionWait)).Scan(&writer, &question, &answer, &open)
+		from definitions where id = $1::uuid`, id, intervalOf(s.sideQuestionWait())).Scan(&writer, &question, &answer, &open)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
@@ -1141,7 +1141,7 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		return true
 	case !open:
 		writeError(w, r, apicode.DefinitionAnswerLate,
-			"the side question's wait has ended: a definition takes the agent's answer for "+sideQuestionWait.String())
+			"the side question's wait has ended: a definition takes the agent's answer for "+s.sideQuestionWait().String())
 		return true
 	case input.Body == nil:
 		// An error report is no answer: the definition stays with the record's alone.
