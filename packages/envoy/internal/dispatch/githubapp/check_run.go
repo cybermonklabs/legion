@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// CheckRun is one check run as GitHub names it: its id, its name and the commit it was made for.
+// CheckRun is one check run as GitHub names it: its id, name, commit and creating App's id.
 // GitHub names the check run of a job after the job's name, the check run of each leg of a matrix
 // job after the job's name with the leg's matrix values in parentheses, and the check run of a
 // job of a called (reusable) workflow after the calling job's name, " / " and the name the called
