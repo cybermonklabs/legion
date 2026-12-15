@@ -617,3 +617,57 @@ func TestAWindowOfStatusPassLinesMeetsTheRemovalExitItsFieldsShow(t *testing.T) 
 		})
 	}
 }
+
+// A fork's pull request head stays open for eight days, the pass running every 5 minutes. The
+// fork's check runs name no pull request, so the listener makes the head no record, and the
+// record the pass's own status writes make carries nothing: no read ever stamps the head. The pass
+// still reads its combined status only on its doubling wait, 10 minutes doubled to 6 hours: at 0,
+// 10, 30, 70, 150, 310, 630, 990 and 1,350 minutes, 9 reads the first day, then 4 a day, never
+// every pass. No pass logs a failed read, so the window of days 1 to 7 meets an exit: "no status"
+// for a head GitHub holds no status of, and "statuses unchanged" for one whose status the first
+// read recorded. A wait that ends at the read fails on the reads of the first day; a complete
+// read of a head nothing carries counted as a failed one fails on the first pass.
+func TestTheStatusPassReadsAForkHeadNothingCarriesOnItsDoublingWait(t *testing.T) {
+	t.Parallel()
+	fork := statusHead{repo: "acme/widgets", number: 31, sha: strings.Repeat("6", 40)}
+	const passEvery, day = 5 * time.Minute, 24 * time.Hour
+	for _, row := range []struct {
+		name   string
+		answer statusAnswer
+		want   string
+	}{
+		{"a fork head GitHub holds no status of", statuses(fork.sha), "no status"},
+		{"a fork head with one status", statuses(fork.sha, "ci/build", "success"), "statuses unchanged"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStatusRig(t)
+			rig.answer(fork.sha, row.answer)
+			recovery := rig.recovery(fork)
+			start := rig.clock()
+			read := "GET /repos/acme/widgets/commits/" + fork.sha + "/status"
+			readsPerDay := make([]int, statusWindowDays+1)
+			var passes []statusPassReading
+			for at := time.Duration(0); at < time.Duration(len(readsPerDay))*day; at += passEvery {
+				before := len(rig.sent())
+				fields, _ := rig.pass(t, recovery)
+				for _, request := range rig.sent()[before:] {
+					if request == read {
+						readsPerDay[at/day]++
+					}
+				}
+				if fields["failed_reads"] != "0" {
+					t.Fatalf("the pass at %s logged failed_reads=%s for a fork head it read whole: %v", at, fields["failed_reads"], fields)
+				}
+				passes = append(passes, statusPassReading{at: rig.clock(), fields: fields})
+				rig.advance(passEvery)
+			}
+			if want := []int{9, 4, 4, 4, 4, 4, 4, 4}; !slices.Equal(readsPerDay, want) {
+				t.Errorf("the pass read the fork head's statuses %v times a day, want %v: its doubling wait, never every pass", readsPerDay, want)
+			}
+			if got := statusRemovalExit(t, start.Add(day), passes); got != row.want {
+				t.Errorf("the window of days 1 to 7 meets the exit %q, want %q", got, row.want)
+			}
+		})
+	}
+}
