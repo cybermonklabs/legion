@@ -178,6 +178,61 @@ test(
 );
 
 test(
+  "a key that the file also holds in a string is the test's own data, not a citation",
+  () => {
+    const root = fixture("fixture-key");
+    write(root, "fixture_test.go", [
+      "package base",
+      "",
+      'const issue = "WIDGET-80"',
+      "",
+      "// WIDGET-80 holds two kept decisions.",
+    ]);
+    write(root, "fixture.test.ts", [
+      "const issue = { key: `legion/WIDGET-81`, tree: 'WIDGET-82' };",
+      "// WIDGET-81 is a child of WIDGET-82.",
+      "export default issue;",
+    ]);
+    commitAll(root);
+    const { status, output } = check(root);
+    expect(status).toBe(0);
+    expect(output).toContain("check-comment-citations: 0 of 2 added comment lines");
+  },
+  TIMEOUT
+);
+
+test(
+  "a key that no string of its file holds, and a dispatch:// link, still cite",
+  () => {
+    const root = fixture("fixture-key-cited");
+    write(root, "fixture_test.go", [
+      "package base",
+      "",
+      'const issue = "WIDGET-83"',
+      "",
+      "// WIDGET-84 asked for this.",
+      "// dispatch://WIDGET-83 decided it.",
+    ]);
+    write(root, "fixture.test.ts", [
+      "const issue = 'WIDGET-85';",
+      "// WIDGET-86 asked for this.",
+      "export default issue;",
+    ]);
+    commitAll(root);
+    const { status, rows } = check(root);
+    expect(status).toBe(1);
+    for (const line of [
+      "fixture_test.go:5: cites WIDGET-84:",
+      "fixture_test.go:6: cites dispatch://WIDGET-83:",
+      "fixture.test.ts:2: cites WIDGET-86:",
+    ]) {
+      expect(rows.filter((row) => row.startsWith(line))).toHaveLength(1);
+    }
+  },
+  TIMEOUT
+);
+
+test(
   "a path that holds a space is read",
   () => {
     const root = fixture("space");

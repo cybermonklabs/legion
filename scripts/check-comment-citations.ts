@@ -7,6 +7,8 @@
  *
  * An issue key is a `dispatch://` link, or a key of a project that names a `legion/<KEY>-<n>`
  * branch on origin: a key's shape alone also matches UTF-8, SHA-256 and the fixture keys of tests.
+ * A key that the same file also holds in a string literal is the data of the test that builds
+ * that string, not a citation; a `dispatch://` link and a pull request number always cite.
  *
  * It reads Go and TypeScript or JavaScript files, as HEAD's .gitattributes classes them, through
  * their own languages' scanners, so the test-data and history classes, whose files hold such
@@ -46,6 +48,14 @@ const ANNOTATIONS = 10;
 class Unreadable extends Error {}
 
 type Comments = Map<number, string>;
+type Read = { comments: Comments; strings: string[] };
+const STRING_KINDS = new Set<ts.SyntaxKind>([
+  ts.SyntaxKind.StringLiteral,
+  ts.SyntaxKind.NoSubstitutionTemplateLiteral,
+  ts.SyntaxKind.TemplateHead,
+  ts.SyntaxKind.TemplateMiddle,
+  ts.SyntaxKind.TemplateTail,
+]);
 
 function git(args: string[], input?: Uint8Array): Buffer {
   const result = Bun.spawnSync(["git", ...args], {
@@ -142,7 +152,7 @@ function addedLines(base: string, head: string, classes: readonly string[]) {
   return lines;
 }
 
-function goComments(texts: Map<string, string>): Map<string, Comments> {
+function goComments(texts: Map<string, string>): Map<string, Read> {
   const result = Bun.spawnSync(["go", "run", GO_COMMENTS], {
     stdin: Buffer.from(JSON.stringify([...texts].map(([path, text]) => ({ path, text })))),
     stdout: "pipe",
@@ -155,11 +165,17 @@ function goComments(texts: Map<string, string>): Map<string, Comments> {
       `go run ${GO_COMMENTS} exited ${result.exitCode}: ${result.stderr.toString().trim()}`
     );
   }
-  const read = JSON.parse(result.stdout.toString()) as Record<string, Record<string, string>>;
+  const reads = JSON.parse(result.stdout.toString()) as Record<
+    string,
+    { comments: Record<string, string>; strings: string[] }
+  >;
   return new Map(
-    Object.entries(read).map(([path, lines]) => [
+    Object.entries(reads).map(([path, { comments, strings }]) => [
       path,
-      new Map(Object.entries(lines).map(([line, text]) => [Number(line), text])),
+      {
+        comments: new Map(Object.entries(comments).map(([line, text]) => [Number(line), text])),
+        strings,
+      },
     ])
   );
 }
@@ -169,11 +185,12 @@ function goComments(texts: Map<string, string>): Map<string, Comments> {
 // regular expression from a division and JSX text from code. JSX text is no trivia, and a JSDoc
 // node is the text of a comment that the trivia of the token after it holds. Lines are counted at
 // LF alone, as git counts them; TypeScript's own count also breaks at CR, U+2028 and U+2029.
-function scriptComments(texts: Map<string, string>): Map<string, Comments> {
-  const all = new Map<string, Comments>();
+function scriptComments(texts: Map<string, string>): Map<string, Read> {
+  const all = new Map<string, Read>();
   for (const [path, text] of texts) {
     const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
     const comments: Comments = new Map();
+    const strings: string[] = [];
     const seen = new Set<number>();
     const breaks: number[] = [];
     for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) breaks.push(at);
@@ -185,8 +202,9 @@ function scriptComments(texts: Map<string, string>): Map<string, Comments> {
             child.kind < ts.SyntaxKind.FirstJSDocNode || child.kind > ts.SyntaxKind.LastJSDocNode
         );
       for (const child of children) visit(child);
+      if (children.length > 0) return;
+      if (STRING_KINDS.has(node.kind)) strings.push(node.getText(source));
       if (
-        children.length > 0 ||
         node.kind === ts.SyntaxKind.JsxText ||
         node.kind === ts.SyntaxKind.JsxTextAllWhiteSpaces
       ) {
@@ -214,17 +232,17 @@ function scriptComments(texts: Map<string, string>): Map<string, Comments> {
       }
     };
     visit(source);
-    all.set(path, comments);
+    all.set(path, { comments, strings });
   }
   return all;
 }
 
-const GROUPS: [readonly string[], (texts: Map<string, string>) => Map<string, Comments>][] = [
+const GROUPS: [readonly string[], (texts: Map<string, string>) => Map<string, Read>][] = [
   [["go", "go-script"], goComments],
   [["typescript", "javascript"], scriptComments],
 ];
 
-function issueKeys(): RegExp {
+function issueKeys(): { cites: RegExp; key: RegExp } {
   const projects = new Set<string>();
   for (const line of git(["ls-remote", "origin", "refs/heads/legion/*"]).toString().split("\n")) {
     const match = LEGION_BRANCH.exec(line.split("\t")[1] ?? "");
@@ -236,14 +254,17 @@ function issueKeys(): RegExp {
       "UNKNOWN: no legion/<KEY>-<n> branch on origin names a Dispatch project, so the check cannot tell an issue key"
     );
   }
-  return new RegExp(
-    `dispatch://(?!${PLACEHOLDER}-)[A-Z][A-Z0-9]+-[0-9]+|(?<![A-Za-z0-9_-])(?:${[...projects].sort().join("|")})-[0-9]+(?![A-Za-z0-9_])`,
-    "g"
-  );
+  const key = `(?<![A-Za-z0-9_-])(?:${[...projects].sort().join("|")})-[0-9]+(?![A-Za-z0-9_])`;
+  return {
+    cites: new RegExp(`dispatch://(?!${PLACEHOLDER}-)[A-Z][A-Z0-9]+-[0-9]+|${key}`, "g"),
+    key: new RegExp(key, "g"),
+  };
 }
 
-function citations(comment: string, keys: RegExp): string[] {
-  const cited = [...comment.matchAll(keys)].map((match) => match[0]);
+function citations(comment: string, cites: RegExp, fixtures: Set<string>): string[] {
+  const cited = [...comment.matchAll(cites)]
+    .map((match) => match[0])
+    .filter((key) => !fixtures.has(key));
   for (const match of comment.matchAll(PULL_REQUEST)) {
     if (match[1] === undefined || THIS_REPOSITORY[match[1].toLowerCase()]) cited.push(match[0]);
   }
@@ -307,15 +328,19 @@ function main(argv: string[]): number {
     const added = addedLines(base, head, group);
     const paths = [...added.keys()].sort();
     if (paths.length === 0) continue;
-    const comments = commentsOf(contents(head, paths));
+    const reads = commentsOf(contents(head, paths));
     for (const path of paths) {
       const numbers = added.get(path) ?? new Set<number>();
       read += numbers.size;
+      const fileRead = reads.get(path);
+      const fixtures = new Set(
+        (fileRead?.strings ?? []).flatMap((text) => [...text.matchAll(keys.key)].map((m) => m[0]))
+      );
       for (const number of [...numbers].sort((a, b) => a - b)) {
-        const comment = comments.get(path)?.get(number);
+        const comment = fileRead?.comments.get(number);
         if (comment === undefined) continue;
         commented += 1;
-        const cited = citations(comment, keys);
+        const cited = citations(comment, keys.cites, fixtures);
         if (cited.length > 0) findings.push({ path, number, cited, comment: comment.trim() });
       }
     }
