@@ -14,11 +14,14 @@
 --                          their rows by.
 --   run_kind               for a run, the workflow the settings named it a run of when it was owed:
 --                          'deploy' or 'pr_checks', as delivery_runs.kind; null for a merge.
---   run_attempt            for a run, the highest attempt an owing envelope named; null where none
---                          named one.
---   completed              for a run, whether an owing envelope reported it completed: a read that
---                          finds GitHub still reporting it running leaves it owed, since the
---                          completion is what that envelope brought. False for a merge.
+--   run_attempt            for a run, the attempt the owing envelopes named, the latest where they
+--                          named several; null where none named one.
+--   completed              for a run, whether an owing envelope reported that attempt completed: a
+--                          read that finds GitHub still reporting it running, or an earlier attempt,
+--                          leaves it owed, since the completion is what that envelope brought. An
+--                          owe of a later attempt takes its own completion, since the run's row
+--                          holds its latest attempt alone (delivery.runObligation). False for a
+--                          merge.
 --   reason                 what the last read found: 'failure' where GitHub did not answer (a 5xx, a
 --                          timeout, a rate limit) or a write failed; 'refusal' where GitHub answered
 --                          that it cannot give the pull request or the run (a 404 or 410, a 403, a
@@ -26,8 +29,9 @@
 --                          GitHub not yet caught up; 'unmerged' where GitHub does not yet report
 --                          merged a pull request its event reported merged; 'unlabeled' where a pull
 --                          request of the deploy repository carries neither task label yet;
---                          'running' where GitHub does not yet report completed a run an envelope
---                          reported completed.
+--                          'behind' where GitHub's answer for a run is behind what an envelope
+--                          reported of it: an earlier attempt than it named, or still running after
+--                          it reported that attempt completed.
 --   delivery_id            the GitHub delivery (the envelope's source_event_id) that last owed the
 --                          read, empty where its envelope named none.
 --   reads                  how many reads of the repair left the row owed.
@@ -36,9 +40,10 @@
 --   next_read_at           when the repair reads the row next: the moment of its last owe, then
 --                          later after each repair read that leaves it owed
 --                          (delivery.owedReadBackoff).
---   revision               new at each owe. A reader takes it before it reads GitHub and deletes or
---                          moves the row only while the row still holds it, so an owe made during
---                          a read stands whatever that read found.
+--   revision               new at each owe. A reader takes it, with run_attempt and completed,
+--                          before it reads GitHub, and deletes or moves the row only while the row
+--                          still holds all three, so an owe made during a read stands whatever that
+--                          read found.
 --
 -- The repair drops a row first owed longer ago than the timeline's 28 days
 -- (delivery.BackfillWindow), naming it at ERROR.
@@ -55,7 +60,7 @@ create table delivery_reads_owed (
     run_kind text check (run_kind in ('deploy', 'pr_checks')),
     run_attempt bigint,
     completed boolean not null default false,
-    reason text not null check (reason in ('failure', 'refusal', 'unmerged', 'unlabeled', 'running')),
+    reason text not null check (reason in ('failure', 'refusal', 'unmerged', 'unlabeled', 'behind')),
     delivery_id text not null,
     reads bigint not null default 0,
     owed_at timestamptz not null,

@@ -537,11 +537,11 @@ func (d *intakeDelivery) handBack(msg *natsgo.Msg) {
 }
 
 // handBackOwn publishes msg's hand-back after after, the answer a handler makes of its own
-// (Intake.deliver's ErrHeadNotStored, errMergeGroupNotRecorded and errDeliveryReadNotOwed cases,
-// and legion.Intake's owed read through HeldMessage.HandBackAfter): only while this delivery may
-// answer the durable (mayAnswer), which needs !stopping. So the connected read in mayHandBack can
-// withhold only when a stop begins between the two checks. A handler makes it before or after any
-// stop begins, and the stop waits for that handler.
+// (Intake.deliver's hand-backs of a write it could not store, a head row, a merge group record and
+// an owed read's, and legion.Intake's owed read through HeldMessage.HandBackAfter): only while this
+// delivery may answer the durable (mayAnswer), which needs !stopping. So the connected read in
+// mayHandBack can withhold only when a stop begins between the two checks. A handler makes it
+// before or after any stop begins, and the stop waits for that handler.
 //
 // It reports publishHandBack's answer, whether the hand-back was admitted for its publish, and not
 // whether NATS took it. It returns false when it withheld the hand-back, and then it logs one line
@@ -758,8 +758,8 @@ func (d *intakeDelivery) holdCovers() bool {
 
 // mayAnswer reports whether this delivery may answer the durable with a hand-back of its own,
 // which is the one answer no stop of this intake makes for it (handBackOwn, for
-// HeldMessage.HandBackAfter and Intake.deliver's ErrHeadNotStored, errMergeGroupNotRecorded and
-// errDeliveryReadNotOwed cases). Two things have to hold, and both are the hold's:
+// HeldMessage.HandBackAfter and Intake.deliver's hand-backs of a write it could not store). Two
+// things have to hold, and both are the hold's:
 //
 //   - the hold has not passed its loss deadline (holdCovers), so no other process can hold the
 //     durable yet;

@@ -361,128 +361,83 @@ func TestAFailedReadOfAMergeOrADeployRunIsRepairedOnceWithoutTheScans(t *testing
 	}
 }
 
-// TestAnOweMadeDuringAReadOutlivesThatRead: a read takes its row's revision before it reads GitHub,
-// and an owe made meanwhile gives the row a new one, so neither that read's failure nor its success
-// moves the row: it stays due at the later owe's moment, naming the later owe's delivery, the
-// highest attempt any owe named and the completion an earlier owe reported, with its first owe's
-// time and no read counted. The read that takes the newest revision ends it.
-// Negative control: a settle keyed by the row and not its revision deletes the later owe, and the
-// row read after the stale success is gone.
+// TestAnOweMadeDuringAReadOutlivesThatRead: a read takes its row's state, the revision and the
+// obligation, before it reads GitHub, and an owe made meanwhile gives the row a new revision, so
+// neither that read's failure nor its success moves the row. The owes merge as runObligation.with
+// says: a `requested` owe of the attempt a `completed` owe named keeps the completion, an owe of an
+// earlier attempt changes nothing of it, and one of a later attempt takes its own. The row keeps its
+// first owe's time, names the last owe's delivery and counts no read. A settle that holds the
+// newest revision but another obligation moves nothing; the read that takes the newest state ends
+// it.
+// Negative control: a settle keyed by the row and not its state deletes the later owe, and the row
+// read after the stale success is gone.
 func TestAnOweMadeDuringAReadOutlivesThatRead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	key := owedReadKey{repo: "acme/widgets", subject: OwedReadRun, number: 78}
 	first := time.Date(2026, 12, 15, 5, 0, 0, 0, time.UTC)
 	attempt := func(n int64) *int64 { return &n }
-	owe := func(delivery string, attempt *int64, completed bool, at time.Time) {
+	owe := func(delivery string, need runObligation, at time.Time) {
 		t.Helper()
 		if err := writeOwedRead(ctx, pool, owedRead{
 			owedReadKey: key,
 			runKind:     DeliveryRunKindDeploy,
-			runAttempt:  attempt,
-			completed:   completed,
+			need:        need,
 			reason:      OwedReadFailure,
 			deliveryID:  delivery,
 		}, at); err != nil {
 			t.Fatalf("owe the read for %s: %v", delivery, err)
 		}
 	}
-	revision := func() int64 {
+	state := func() owedReadState {
 		t.Helper()
-		taken, owed, err := owedRevision(ctx, pool, key)
+		taken, owed, err := owedStateOf(ctx, pool, key)
 		if err != nil || !owed {
-			t.Fatalf("the revision of run 78's owed read = %d, owed %t, %v; want one owed", taken, owed, err)
+			t.Fatalf("the state of run 78's owed read = %+v, owed %t, %v; want one owed", taken, owed, err)
 		}
 		return taken
 	}
+	due := func(at time.Time) owedReadRow {
+		t.Helper()
+		rows, err := dueOwedReads(ctx, pool, at, 10)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("the owed reads due at %s = %+v, %v; want run 78's", at, rows, err)
+		}
+		return rows[0]
+	}
 
-	owe("delivery-1", attempt(1), true, first)
-	stale := revision()
-	owe("delivery-2", attempt(2), false, first.Add(time.Minute))
+	owe("delivery-1", runObligation{attempt: attempt(2), completed: true}, first)
+	stale := state()
+	owe("delivery-2", runObligation{attempt: attempt(2)}, first.Add(time.Minute))
 	if held, err := settleOwedRead(ctx, pool, key, stale, OwedReadRefusal, 0, first.Add(2*time.Minute)); err != nil || held {
 		t.Fatalf("a failed read that began before the second owe settled the row: held %t, %v; want the row left as the owe wrote it", held, err)
 	}
 	if held, err := settleOwedRead(ctx, pool, key, stale, "", 0, time.Time{}); err != nil || held {
 		t.Fatalf("a finished read that began before the second owe settled the row: held %t, %v; want the row left as the owe wrote it", held, err)
 	}
-	latestAt := first.Add(3 * time.Minute)
-	owe("delivery-3", nil, false, latestAt)
-	rows, err := dueOwedReads(ctx, pool, latestAt, 10)
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("the owed reads due at the last owe = %+v, %v; want run 78's", rows, err)
+	earlierAt := first.Add(3 * time.Minute)
+	owe("delivery-3", runObligation{attempt: attempt(1)}, earlierAt)
+	row := due(earlierAt)
+	if row.owedReadKey != key || row.deliveryID != "delivery-3" || row.need.attempt == nil || *row.need.attempt != 2 || !row.need.completed ||
+		row.reason != OwedReadFailure || row.reads != 0 || !row.owedAt.Equal(first) || !row.lastOwedAt.Equal(earlierAt) {
+		t.Fatalf("run 78's owed read = %+v (attempt %s), want delivery-3's, attempt 2 completed, failure, no read, first owed at %s and last at %s",
+			row, attemptText(row.need.attempt), first, earlierAt)
 	}
-	row := rows[0]
-	if row.owedReadKey != key || row.deliveryID != "delivery-3" || row.runAttempt == nil || *row.runAttempt != 2 || !row.completed ||
-		row.reason != OwedReadFailure || row.reads != 0 || !row.owedAt.Equal(first) || !row.lastOwedAt.Equal(latestAt) {
-		t.Fatalf("run 78's owed read = %+v (attempt %v), want delivery-3's, attempt 2, completed, failure, no read, first owed at %s and last at %s",
-			row, row.runAttempt, first, latestAt)
+	laterAt := first.Add(4 * time.Minute)
+	owe("delivery-4", runObligation{attempt: attempt(3)}, laterAt)
+	if row := due(laterAt); row.need.attempt == nil || *row.need.attempt != 3 || row.need.completed {
+		t.Fatalf("run 78's owed read after an owe of attempt 3 = %+v (attempt %s), want attempt 3 with no completion owed", row, attemptText(row.need.attempt))
 	}
-	if held, err := settleOwedRead(ctx, pool, key, revision(), "", 0, time.Time{}); err != nil || !held {
-		t.Fatalf("a finished read that took the newest revision: held %t, %v; want the row ended", held, err)
+	newest := state()
+	other := owedReadState{revision: newest.revision, need: runObligation{attempt: attempt(2), completed: true}}
+	if held, err := settleOwedRead(ctx, pool, key, other, "", 0, time.Time{}); err != nil || held {
+		t.Fatalf("a finished read made for attempt 2's completion ended attempt 3's obligation: held %t, %v; want the row left", held, err)
 	}
-	if _, owed, err := owedRevision(ctx, pool, key); err != nil || owed {
-		t.Fatalf("run 78's read is owed %t (%v) after the read that took its newest revision finished, want not", owed, err)
+	if held, err := settleOwedRead(ctx, pool, key, newest, "", 0, time.Time{}); err != nil || !held {
+		t.Fatalf("a finished read that took the newest state: held %t, %v; want the row ended", held, err)
 	}
-}
-
-// TestAFailedReadWhoseOweCannotBeWrittenIsHandedBack: a merged pull request's read fails while the
-// owed reads' table is away, so its owe cannot be written either. The envelope is handed back
-// rather than acknowledged, logged at WARN with its delivery GUID; once the table is back, its
-// redelivery owes the read under that delivery before it is acknowledged.
-// Negative control: a deliver that acknowledges an errDeliveryReadNotOwed answer is delivered once
-// and the row never written.
-func TestAFailedReadWhoseOweCannotBeWrittenIsHandedBack(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	issue := seedHeadIssue(t, ctx, pool, 953)
-	logs := captureIntakeLogs(t)
-	answers := &deliveryAnswers{}
-	answers.failing.Store(true)
-	fake := deliveryGitHubWith(t, issue, time.Date(2024, 1, 1, 7, 0, 0, 0, time.UTC), answers)
-	if _, err := pool.Exec(ctx, `alter table delivery_reads_owed rename to delivery_reads_owed_away`); err != nil {
-		t.Fatalf("take the owed reads' table away: %v", err)
-	}
-	natsClient := intakeTestClient(t)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
-		loadedSettingsCache(t, ctx, pool), NewAttributor()))
-	awaitBoundDurable(t, natsClient)
-	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
-
-	const guid = "delivery-unowed"
-	publishDelivery(t, natsClient, contracts.GithubResourceSubject("acme", "widgets", "pr", "42"), guid, map[string]string{
-		"kind": "pr", "action": "closed", "merged": "true", "state": "closed", "repo": "acme/widgets", "number": "42",
-		"title": issue + ": a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
-		"head_repo": "acme/widgets", "head_ref": "topic/widget", "base_ref": "main",
-		"head_sha": fmt.Sprintf("%040x", 4241), "merge_commit_sha": fmt.Sprintf("%040x", 4242),
-		"updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
-	})
-	var delivered uint64
-	waitFor(t, func() bool {
-		delivered = deliveryConsumerInfo(t, natsClient).Delivered.Consumer - before
-		return delivered >= 2
-	}, func() string {
-		return fmt.Sprintf("the envelope was delivered %d time(s) and never handed back, though its read was neither finished nor owed", delivered)
-	})
-	handedBack := false
-	for _, record := range logs() {
-		if record["msg"] == "dispatch delivery: a read of the delivery timeline was neither finished nor owed; handing the envelope back" &&
-			record["level"] == "WARN" && record["delivery_guid"] == guid {
-			handedBack = true
-		}
-	}
-	if !handedBack {
-		t.Fatalf("the intake logged no hand-back naming delivery %s: %v", guid, logs())
-	}
-
-	if _, err := pool.Exec(ctx, `alter table delivery_reads_owed_away rename to delivery_reads_owed`); err != nil {
-		t.Fatalf("put the owed reads' table back: %v", err)
-	}
-	awaitAcknowledged(t, natsClient)
-	var deliveryID, reason string
-	if err := pool.QueryRow(ctx, `select delivery_id, reason from delivery_reads_owed where repo = 'acme/widgets' and subject = 'merge' and number = 42`).
-		Scan(&deliveryID, &reason); err != nil || deliveryID != guid || reason != string(OwedReadFailure) {
-		t.Fatalf("the read owed once the table was back = delivery %q, reason %q, %v; want %s's, failure", deliveryID, reason, err, guid)
+	if _, owed, err := owedStateOf(ctx, pool, key); err != nil || owed {
+		t.Fatalf("run 78's read is owed %t (%v) after the read that took its newest state finished, want not", owed, err)
 	}
 }
 

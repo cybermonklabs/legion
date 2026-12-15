@@ -166,7 +166,7 @@ func startBackfill(t *testing.T, reconcile *Reconcile, through, beganAt time.Tim
 
 func (r *Reconcile) backfillDeploys(t *testing.T, now time.Time) {
 	t.Helper()
-	r.backfillRuns(t.Context(), backfillStep(DeliveryRunKindDeploy), "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, Production{}, now)
+	r.backfillRuns(t.Context(), backfillStep(DeliveryRunKindDeploy), "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, Production{}, now, nil)
 }
 
 // TestBackfillRunsAdvancesOneFinishedHourAtATime: GitHub lists a window newest first, so the
@@ -234,6 +234,43 @@ func TestBackfillRunsAdvancesOneFinishedHourAtATime(t *testing.T) {
 	reconcile.backfillDeploys(t, now)
 	if third := fake.listingCalls()[before:]; len(third) != 0 {
 		t.Fatalf("a third pass listed %v, want nothing once the step is finished", third)
+	}
+}
+
+func TestBackfillRunsListsEachDeployHourOnceForBothFields(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake, github := newBackfillFake(t, nil, 10)
+	github.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
+	})
+	github.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
+		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
+	})
+	now := time.Now().UTC().Truncate(time.Second)
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
+	reconcile.clock = clocktest.New(now)
+	scope := runsProgressScope("acme/widgets", backfillWorkflow)
+	for pass := 1; pass <= 2; pass++ {
+		reconcile.runOnce(ctx)
+		want := now.Add(-BackfillWindow + time.Duration(pass*backfillWindowsPerPass)*time.Hour)
+		for _, step := range []string{backfillStep(DeliveryRunKindDeploy), createdAtBackfillStep} {
+			progress, err := readBackfillProgress(ctx, pool, step, scope)
+			if err != nil || !progress.found || !progress.through.Equal(want) {
+				t.Fatalf("pass %d: %s progress %+v, %v, want through %s", pass, step, progress, err, want)
+			}
+		}
+	}
+	seen := make(map[string]int)
+	for _, call := range fake.listingCalls() {
+		seen[call]++
+	}
+	for hour := range 2 * backfillWindowsPerPass {
+		window := hourWindow(now.Add(-BackfillWindow+time.Duration(hour)*time.Hour)) + " page 1"
+		if seen[window] != 1 {
+			t.Fatalf("GitHub listed %s %d times, want one listing for both backfills", window, seen[window])
+		}
 	}
 }
 
@@ -664,7 +701,7 @@ func TestCreatedAtBackfillFillsDeployRunsAfterTheRunsBackfillFinished(t *testing
 		t.Fatalf("run before the created_at backfill = %+v, %v: want no created_at, read as its started_at", before, err)
 	}
 
-	reconcile.backfillRuns(ctx, createdAtBackfillStep, "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, Production{}, hourA.Add(time.Hour))
+	reconcile.backfillRuns(ctx, createdAtBackfillStep, "acme", "widgets", "acme/widgets", backfillWorkflow, DeliveryRunKindDeploy, Production{}, hourA.Add(time.Hour), nil)
 	if calls := fake.listingCalls(); !slices.Equal(calls, []string{hourWindow(hourA) + " page 1"}) {
 		t.Fatalf("the created_at backfill listed %v, want hour A once", calls)
 	}

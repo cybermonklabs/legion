@@ -2,12 +2,18 @@ kind: Fixed
 body: |-
   The GitHub intake no longer drops a merged pull request or a deploy repository's run whose
   read of GitHub fails after the listener has answered GitHub for its delivery. It records the
-  read as owed (`delivery_reads_owed`) before it acknowledges the envelope, and hands the
-  envelope back to NATS when it cannot. The delivery reconcile reads each owed row with a
-  backoff from 10 minutes to 6 hours, including a run whose completion no listing would find and
-  a pull request whose task label arrives after its merge; a `labeled` event reads such a pull
-  request at once. Each pass logs what the merged-PR search and the run listings stored that no
-  event or owed read brought, so the scans can be compared before they are removed.
+  read as owed (`delivery_reads_owed`) before it acknowledges the envelope. When the database
+  cannot take that record, it hands the envelope back to NATS, with a delay that grows to one
+  minute, until the database takes it. A run whose GitHub answer is behind its event, still
+  running or an earlier attempt, stays owed, and a later delivery of the same event still
+  stores the completion. The delivery reconcile reads each owed row with a backoff from 10
+  minutes to 6 hours, including a run whose completion no listing would find and a pull request
+  whose task label arrives after its merge; a `labeled` event reads such a pull request at once.
+  Each pass logs what the merged-PR search and the run listings stored that no event or owed
+  read brought, at any age, with whether each scan finished, failed or was skipped, so the
+  scans can be compared before they are removed.
+  The deployment history backfills share the hours they finish in one pass instead of
+  asking GitHub twice for each hour. Older installations keep their independent progress.
 time: 2026-12-15T05:28:33Z
 custom:
   Issue: INFRA-3663

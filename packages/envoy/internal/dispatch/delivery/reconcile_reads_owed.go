@@ -8,7 +8,7 @@ package delivery
 import (
 	"context"
 	"log/slog"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -66,13 +66,10 @@ func (r *Reconcile) repairOwedReads(ctx context.Context, settings DeliverySettin
 func (r *Reconcile) dropExpiredOwedReads(ctx context.Context, c *owedReadCounts, now time.Time) {
 	dropped, err := dropOwedReadsBefore(ctx, r.pool, now.Add(-BackfillWindow))
 	for _, row := range dropped {
-		attempt := int64(0)
-		if row.runAttempt != nil {
-			attempt = *row.runAttempt
-		}
 		slog.Error("dispatch delivery: dropped an owed read no read finished within the timeline's window",
 			"repo", row.repo, "subject", row.subject, "number", row.number, "reason", row.reason, "reads", row.reads,
-			"owed_at", row.owedAt, "last_owed_at", row.lastOwedAt, "delivery_guid", row.deliveryID, "run_attempt", attempt)
+			"owed_at", row.owedAt, "last_owed_at", row.lastOwedAt, "delivery_guid", row.deliveryID,
+			"run_attempt", attemptText(row.need.attempt), "completed", row.need.completed)
 	}
 	c.expired += len(dropped)
 	if err != nil && ctx.Err() == nil {
@@ -130,7 +127,7 @@ func (r *Reconcile) readOwedRows(ctx context.Context, settings DeliverySettings,
 					"delivery_guid", row.deliveryID, "error", err)
 			}
 		}
-		held, err := settleOwedRead(ctx, r.pool, row.owedReadKey, row.revision, again, row.reads, now)
+		held, err := settleOwedRead(ctx, r.pool, row.owedReadKey, row.state(), again, row.reads, now)
 		switch {
 		case err != nil:
 			c.failed++
@@ -154,8 +151,9 @@ func (r *Reconcile) readOwedRows(ctx context.Context, settings DeliverySettings,
 
 // readOwedRow reads what row names as the intake would have read it: a merge through readMerge
 // under the settings in force, and a run through readDeliveryRun, as the kind it was owed as, under
-// the production rule in force, held to the completion an owing envelope reported. A repository
-// name GitHub does not allow is an error that leaves nothing owed, since no read can have it.
+// the production rule in force, held to the attempt and the completion the owing envelopes
+// reported (owedRead.need). A repository name GitHub does not allow is an error that leaves nothing
+// owed, since no read can have it.
 func (r *Reconcile) readOwedRow(ctx context.Context, settings DeliverySettings, row owedReadRow) (bool, OwedReadReason, error) {
 	owner, repo, err := refs.SplitGitHubRepo(row.repo)
 	if err != nil {
@@ -164,55 +162,148 @@ func (r *Reconcile) readOwedRow(ctx context.Context, settings DeliverySettings, 
 	if row.subject == OwedReadMerge {
 		return r.attributor.readMerge(ctx, r.clock, r.pool, r.github, settings, owner, repo, row.repo, int(row.number), nil)
 	}
-	return readDeliveryRun(ctx, r.clock, r.pool, r.github, owner, repo, row.repo, row.runKind, settings.Production(), row.number, row.completed)
+	return readDeliveryRun(ctx, r.clock, r.pool, r.github, owner, repo, row.repo, row.runKind, settings.Production(), row.number, row.need)
 }
 
-// scanRecoveryGrace is how old a fact a scan stores must be before the scan counts it as one no
-// event brought: the intake's ack wait (intakeTuning.ackWait at production's tuning), the longest
-// an envelope of it can wait for its handler before NATS hands it again. A younger fact may be one
-// whose event the intake has not handled yet.
+// scanRecoveryGrace is the age under which a fact a scan alone brought is counted as lagging too
+// (scanRecoveries): the intake's ack wait (intakeTuning.ackWait at production's tuning), the
+// longest an envelope of it can wait for its handler before NATS hands it again. Such a fact may be
+// one whose event the intake had not handled yet, so the lagging count tells the intake's lag
+// apart from a loss; both are counted.
 const scanRecoveryGrace = intakeMaxAckPending*intakeMessageTimeout + intakeAckLanding
 
-// scanRecoveries counts, for one pass, the facts its fallback scans stored that neither an event
-// nor an owed read had brought: a merged pull request of the population the merged-PR search found
-// with no row stored and no read owed, and a run a listing named whose attempt, or whose
-// completion, no stored row and no owed read held. Only a fact older than scanRecoveryGrace is
-// counted. unknown counts the facts whose check Postgres did not answer, so a count it could not
-// make never reads as none. A pass logs the counts once (log) and each fact as it is counted, so
-// a comparison over days names each fact the scans alone brought before a scan is removed. The
-// first pass of a deployment backfills BackfillWindow and counts what it imports; the passes after
-// it are the comparison. Each PR-checks run of a pull request of the deploy repository's own is
-// counted, since the listener publishes no envelope of a run that names a pull request.
+// scanKind is one of the pass's fallback scans, as its counts name it (scanRecoveries).
+type scanKind int
+
+const (
+	scanMergedPullRequests scanKind = iota
+	scanDeployRuns
+	scanPRChecksRuns
+	scanKinds
+)
+
+// scanNames name the scans in the counts' line, by scanKind.
+var scanNames = [scanKinds]string{"merged_pull_requests", "deploy_runs", "pr_checks_runs"}
+
+// runScan is the scan that lists the runs of kind.
+func runScan(kind DeliveryRunKind) scanKind {
+	if kind == DeliveryRunKindDeploy {
+		return scanDeployRuns
+	}
+	return scanPRChecksRuns
+}
+
+// scanTally is what one scan did in one pass: its status, skipped until it ends, then finished or
+// failed, with why (reason: why it was skipped, or what failed); what it covered, the earliest start
+// of the windows it read (from, zero for none), the windows it visited and the facts it examined;
+// and of those, the facts it alone brought (recovered), those of them younger than
+// scanRecoveryGrace (lagging), and those whose check Postgres did not answer (unknown).
+type scanTally struct {
+	status, reason                                 string
+	from                                           time.Time
+	windows, examined, recovered, lagging, unknown int64
+}
+
+// scanRecoveries counts, for one pass, what each fallback scan stored that neither an event nor an
+// owed read had brought: a merged pull request of the population the merged-PR search found with no
+// row stored and no read owed, and a run a listing named whose attempt, or whose completion, no
+// stored row and no owed read held. It counts each such fact whatever its age, as the scan is
+// about to store it, so a fact whose write then fails is counted again at the pass that stores it:
+// the counts err high and never low. Each fact counted is logged as it is (noteMerge, noteRun),
+// with its age, and the pass logs every scan's tally once (log), with the scan's status, so a scan
+// that failed, or did not run, never reads as one that found nothing. The first pass of a
+// deployment backfills BackfillWindow and counts what it imports; the passes after it are the
+// comparison a scan is removed on. Each PR-checks run of a pull request of the deploy repository's
+// own is counted, since the listener publishes no envelope of a run that names a pull request.
+//
+// The merged-PR search visits its installations' windows on goroutines of its own, so every
+// method takes mu. A nil *scanRecoveries counts nothing.
 type scanRecoveries struct {
-	merges, deployRuns, prChecksRuns, unknown atomic.Int64
+	mu    sync.Mutex
+	until time.Time
+	scans [scanKinds]scanTally
+}
+
+// newScanRecoveries is the tally of a pass whose moment is until, every scan skipped until it ends.
+func newScanRecoveries(until time.Time) *scanRecoveries {
+	s := &scanRecoveries{until: until}
+	for kind := range s.scans {
+		s.scans[kind] = scanTally{status: "skipped", reason: "the pass ended before the scan ran"}
+	}
+	return s
+}
+
+// skipAll marks every scan skipped, for reason.
+func (s *scanRecoveries) skipAll(reason string) {
+	for kind := range scanKinds {
+		s.skip(kind, reason)
+	}
+}
+
+// skip marks scan skipped, for reason.
+func (s *scanRecoveries) skip(scan scanKind, reason string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scans[scan].status, s.scans[scan].reason = "skipped", reason
+}
+
+// finish marks scan ended: finished where err is nil, and failed with err otherwise.
+func (s *scanRecoveries) finish(scan scanKind, err error) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.scans[scan].status, s.scans[scan].reason = "failed", err.Error()
+		return
+	}
+	s.scans[scan].status, s.scans[scan].reason = "finished", ""
+}
+
+// reads notes that scan reads from since.
+func (s *scanRecoveries) reads(scan scanKind, since time.Time) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if from := s.scans[scan].from; from.IsZero() || since.Before(from) {
+		s.scans[scan].from = since
+	}
+}
+
+// visited notes that scan visited a window holding facts facts.
+func (s *scanRecoveries) visited(scan scanKind, facts int) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scans[scan].windows++
+	s.scans[scan].examined += int64(facts)
 }
 
 // noteMerge counts a merged pull request of the population the merged-PR search is about to store
-// (scanRecoveries), merged at mergedAt, with now the pass's moment. A nil s counts nothing.
-func (s *scanRecoveries) noteMerge(ctx context.Context, q store.Queryer, repoFull string, number int, mergedAt, now time.Time) {
-	if s == nil || mergedAt.After(now.Add(-scanRecoveryGrace)) {
+// (scanRecoveries), merged at mergedAt.
+func (s *scanRecoveries) noteMerge(ctx context.Context, q store.Queryer, repoFull string, number int, mergedAt time.Time) {
+	if s == nil {
 		return
 	}
 	var alone bool
-	if err := q.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select not exists (select 1 from delivery_pull_requests where repo = $1 and number = $2)
 			and not exists (select 1 from delivery_reads_owed where repo = $1 and subject = 'merge' and number = $2)`,
-		repoFull, number).Scan(&alone); err != nil {
-		s.unknown.Add(1)
-		slog.Warn("dispatch delivery: read no record of whether an event brought a merge the scan found", "repo", repoFull, "number", number, "error", err)
-		return
-	}
-	if alone {
-		s.merges.Add(1)
-		slog.Info("dispatch delivery: a scan stored a fact no event or owed read brought",
-			"scan", "merged_pull_requests", "repo", repoFull, "number", number, "merged_at", mergedAt)
-	}
+		repoFull, number).Scan(&alone)
+	s.note(scanMergedPullRequests, alone, err, mergedAt, "repo", repoFull, "number", number)
 }
 
-// noteRun counts a run of kind a run listing is about to store (scanRecoveries), with now the
-// pass's moment: its completion, or its start while it runs, is the fact's time. A nil s counts
-// nothing.
-func (s *scanRecoveries) noteRun(ctx context.Context, q store.Queryer, repoFull string, kind DeliveryRunKind, run FetchedRun, now time.Time) {
+// noteRun counts a run of kind a run listing is about to store (scanRecoveries): its completion, or
+// its start while it runs, is the fact's time.
+func (s *scanRecoveries) noteRun(ctx context.Context, q store.Queryer, repoFull string, kind DeliveryRunKind, run FetchedRun) {
 	if s == nil {
 		return
 	}
@@ -220,41 +311,56 @@ func (s *scanRecoveries) noteRun(ctx context.Context, q store.Queryer, repoFull 
 	if run.CompletedAt != nil {
 		at = *run.CompletedAt
 	}
-	if at.After(now.Add(-scanRecoveryGrace)) {
-		return
-	}
 	var alone bool
-	if err := q.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select not exists (
 				select 1 from delivery_runs
 				where repo = $1 and run_id = $2 and run_attempt is not distinct from $3 and (completed_at is not null or not $4))
 			and not exists (select 1 from delivery_reads_owed where repo = $1 and subject = 'run' and number = $2)`,
-		repoFull, run.RunID, run.RunAttempt, run.CompletedAt != nil).Scan(&alone); err != nil {
-		s.unknown.Add(1)
-		slog.Warn("dispatch delivery: read no record of whether an event brought a run the scan listed", "repo", repoFull, "run_id", run.RunID, "error", err)
-		return
-	}
-	if !alone {
-		return
-	}
-	scan := "deploy_runs"
-	if kind == DeliveryRunKindDeploy {
-		s.deployRuns.Add(1)
-	} else {
-		scan = "pr_checks_runs"
-		s.prChecksRuns.Add(1)
-	}
-	attempt := 0
-	if run.RunAttempt != nil {
-		attempt = *run.RunAttempt
-	}
-	slog.Info("dispatch delivery: a scan stored a fact no event or owed read brought",
-		"scan", scan, "repo", repoFull, "run_id", run.RunID, "run_attempt", attempt, "completed", run.CompletedAt != nil, "at", at)
+		repoFull, run.RunID, run.RunAttempt, run.CompletedAt != nil).Scan(&alone)
+	s.note(runScan(kind), alone, err, at, "repo", repoFull, "run_id", run.RunID, "run_attempt", attemptText(run.RunAttempt),
+		"completed", run.CompletedAt != nil)
 }
 
-// log writes the pass's one line of the counts.
+// note counts, for scan, a fact of time at whose check answered alone, or failed with err, and logs
+// it, named by fields, where it is counted.
+func (s *scanRecoveries) note(scan scanKind, alone bool, err error, at time.Time, fields ...any) {
+	age := s.until.Sub(at)
+	s.mu.Lock()
+	tally := &s.scans[scan]
+	switch {
+	case err != nil:
+		tally.unknown++
+	case alone:
+		tally.recovered++
+		if age < scanRecoveryGrace {
+			tally.lagging++
+		}
+	}
+	s.mu.Unlock()
+	switch {
+	case err != nil:
+		slog.Warn("dispatch delivery: read no record of whether an event brought a fact a scan found",
+			append([]any{"scan", scanNames[scan], "error", err}, fields...)...)
+	case alone:
+		slog.Info("dispatch delivery: a scan stored a fact no event or owed read brought",
+			append([]any{"scan", scanNames[scan], "at", at, "age", age.Round(time.Second).String(), "lagging", age < scanRecoveryGrace}, fields...)...)
+	}
+}
+
+// log writes the pass's one line of every scan's tally, a group for each named by scanNames.
 func (s *scanRecoveries) log() {
-	slog.Info("dispatch delivery: what the scans stored that no event or owed read brought",
-		"merged_pull_requests", s.merges.Load(), "deploy_runs", s.deployRuns.Load(), "pr_checks_runs", s.prChecksRuns.Load(),
-		"unknown", s.unknown.Load())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	attrs := []any{"until", s.until}
+	for kind, tally := range s.scans {
+		var from any = "none"
+		if !tally.from.IsZero() {
+			from = tally.from
+		}
+		attrs = append(attrs, slog.Group(scanNames[kind],
+			"status", tally.status, "reason", tally.reason, "from", from, "windows", tally.windows, "examined", tally.examined,
+			"recovered", tally.recovered, "lagging", tally.lagging, "unknown", tally.unknown))
+	}
+	slog.Info("dispatch delivery: what the scans stored that no event or owed read brought", attrs...)
 }

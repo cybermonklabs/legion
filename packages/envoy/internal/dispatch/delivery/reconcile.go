@@ -213,8 +213,9 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // paths) or run against the deploy repository's own grants. The repair's failures stay its own,
 // as the backfills' do: a row it does not finish stays owed for a later pass. The merged-PR search
 // and the run listings are the fallback scans: each counts what it stores that neither an event
-// nor an owed read brought, and the pass logs those counts once (scanRecoveries), which is the
-// comparison a scan is removed on.
+// nor an owed read brought, and every pass, one that stops early too, logs each scan's tally once
+// with whether the scan finished, failed or was skipped and what it covered (scanRecoveries), which
+// is the comparison a scan is removed on.
 //
 // The intake's NATS consumer follows the same split: it binds its durable and writes every
 // `pull_request` envelope's head row whatever the settings say, and hands its delivery-timeline
@@ -238,6 +239,10 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
+	// Every pass logs its scans' tally once, each scan skipped until it ends, so a pass that never
+	// reached a scan reads as one that skipped it, and never as one that found nothing.
+	finds := newScanRecoveries(now)
+	defer finds.log()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
 	// The intake records the effects of each delivery it applies whether or not delivery is
 	// configured (a pull request's head among them), so their prune runs beside the head pass,
@@ -271,9 +276,11 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if err != nil {
 		logEarlyFailures()
 		if errors.Is(err, ErrNoSettings) {
+			finds.skipAll("delivery is not configured")
 			slog.Info("dispatch delivery: delivery is not configured — its steps are idle and the pull request head pass has run")
 			return
 		}
+		finds.skipAll("the delivery settings could not be read")
 		slog.Error("dispatch delivery: read settings for reconcile", "error", err)
 		return
 	}
@@ -282,6 +289,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if err != nil {
 		logEarlyFailures()
 		slog.Error("dispatch delivery: deploy_repo setting", "error", err)
+		finds.skipAll("the deploy_repo setting names no repository")
 		r.fail(ctx, err)
 		return
 	}
@@ -297,6 +305,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		// The App not installed on the deploy repository, or lacking a grant, is an answer the
 		// client leaves to its caller, and it ends every step below: the pass notes it.
 		githubreads.NoteFailure(ctx, err)
+		finds.skipAll("the GitHub App permission check failed: " + err.Error())
 		r.fail(ctx, err)
 		return
 	}
@@ -326,28 +335,35 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	// The reads the intake owed come first: a fact the repair stores is one the scans below then
 	// find stored, which is what their counts of the facts they alone brought compare against.
 	r.repairOwedReads(ctx, settings, now)
-	finds := &scanRecoveries{}
-	recordRead("reconcile merged pull requests", r.reconcileMergedPullRequests(ctx, settings, searchScope, now, finds))
+	mergedErr := r.reconcileMergedPullRequests(ctx, settings, searchScope, now, finds)
+	finds.finish(scanMergedPullRequests, mergedErr)
+	recordRead("reconcile merged pull requests", mergedErr)
 	recordRead("reconcile partial pull requests", r.reconcilePartialPullRequests(ctx))
 	// The refresh and any close step ran before the settings were read. Record their failures
 	// here so last_error names the steps in this list's order.
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("close pull requests", closeErr)
-	recordRead("reconcile deploy workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now, finds))
+	deployErr := r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now, finds)
+	finds.finish(scanDeployRuns, deployErr)
+	recordRead("reconcile deploy workflow runs", deployErr)
 	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
-		recordRead("reconcile PR-checks workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now, finds))
+		prChecksErr := r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now, finds)
+		finds.finish(scanPRChecksRuns, prChecksErr)
+		recordRead("reconcile PR-checks workflow runs", prChecksErr)
+	} else {
+		finds.skip(scanPRChecksRuns, "the PR-checks workflow is the deploy workflow, whose listing stores its runs")
 	}
-	finds.log()
 	// The runs backfills log and resume their own failures and never reach record(): a rate limit
 	// one meets must not hold last_reconcile_at or set last_error while every regular step
 	// succeeded. Each walks at most backfillWindowsPerPass hours a pass. The created_at backfill
 	// reads deploy runs alone, since only the reads of deploy runs (a window's apply runs and their
 	// bound, firstShipCompletion) read a run's creation.
-	r.backfillRuns(ctx, backfillStep(DeliveryRunKindDeploy), owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now)
+	var deployHours backfilledHours
+	r.backfillRuns(ctx, backfillStep(DeliveryRunKindDeploy), owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now, &deployHours)
 	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
-		r.backfillRuns(ctx, backfillStep(DeliveryRunKindPRChecks), owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now)
+		r.backfillRuns(ctx, backfillStep(DeliveryRunKindPRChecks), owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now, nil)
 	}
-	r.backfillRuns(ctx, createdAtBackfillStep, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now)
+	r.backfillRuns(ctx, createdAtBackfillStep, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now, &deployHours)
 	// The attribution backfill runs last, within its own call budget: it is the one step whose
 	// work can wait a pass, so the timeline's own facts take the rate limit first.
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
@@ -468,15 +484,21 @@ const mergedPullRequestsStepPrefix = "merged_pull_requests/installation/"
 // classify/upsert failure are errors.Joined into one returned error -- not stringified into a
 // plain errors.New, so a *githubapp.RateLimitError among them still answers errors.As for a
 // caller that needs to tell it apart from an ordinary failure, the same reason
-// reconcileWorkflow's own per-run aggregation keeps its typed error with %w. Each pull request of
-// the population it stores that no event or owed read brought is counted in finds.
+// reconcileWorkflow's own per-run aggregation keeps its typed error with %w. finds tallies what it
+// covered, the windows it visited and the pull requests they held, from the earliest start any
+// installation's search read, and each pull request of the population it stores that no event or
+// owed read brought.
 func (r *Reconcile) reconcileMergedPullRequests(ctx context.Context, settings DeliverySettings, scope string, until time.Time, finds *scanRecoveries) error {
 	var mu sync.Mutex
 	var failures []error
 	blocked := map[int64]bool{}
 
 	since := func(installationID int64) (time.Time, error) {
-		return r.stepSince(ctx, mergedPullRequestsStep(installationID), scope, until)
+		from, err := r.stepSince(ctx, mergedPullRequestsStep(installationID), scope, until)
+		if err == nil {
+			finds.reads(scanMergedPullRequests, from)
+		}
+		return from, err
 	}
 
 	// The listing this search already makes is the only answer to which installations still
@@ -495,6 +517,7 @@ func (r *Reconcile) reconcileMergedPullRequests(ctx context.Context, settings De
 	}
 
 	visit := func(installation githubapp.Installation, windowUntil time.Time, prs []FetchedPullRequest) error {
+		finds.visited(scanMergedPullRequests, len(prs))
 		var windowFailures []error
 		for _, pr := range prs {
 			if pr.MergedAt == nil {
@@ -563,7 +586,7 @@ func (r *Reconcile) searchResultRepo(pr FetchedPullRequest) (string, error) {
 // the label rule cannot classify yet (IsTaskPR's "neither label" error) is logged and left for a
 // later pass. now is the pass's moment (runOnce, on r.clock): the window the classification reads
 // ends an hour past it. A pull request of the population is counted in finds before its row is
-// written, where no event or owed read brought it (scanRecoveries.noteMerge).
+// written, where no event or owed read brought it, whatever its age (scanRecoveries.noteMerge).
 func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliverySettings, repoFull string, pr FetchedPullRequest, now time.Time, finds *scanRecoveries) error {
 	raw := RawPullRequest{Repo: repoFull, Number: pr.Number, Title: pr.Title, Author: pr.Author, Labels: pr.Labels, MergedAt: *pr.MergedAt}
 	isPopulation, err := IsPopulationPR(raw, settings, TimeWindow{Start: time.Unix(0, 0), End: now.Add(time.Hour)})
@@ -573,7 +596,7 @@ func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliveryS
 	if !isPopulation {
 		return DeletePullRequest(ctx, r.pool, repoFull, pr.Number)
 	}
-	finds.noteMerge(ctx, r.pool, repoFull, pr.Number, *pr.MergedAt, now)
+	finds.noteMerge(ctx, r.pool, repoFull, pr.Number, *pr.MergedAt)
 	return UpsertPullRequest(ctx, r.pool, DeliveryPullRequest{
 		Repo: repoFull, Number: pr.Number, Title: pr.Title, URL: pr.URL, Author: pr.Author,
 		CreatedAt: &pr.CreatedAt, MergedAt: pr.MergedAt, Rework: IsRework(pr.Title),
@@ -904,8 +927,9 @@ func runsStep(kind DeliveryRunKind) string {
 // runs listing above it already succeeded) must not let this pass report itself healthy.
 // Reads which of a window's completed runs it lists no jobs of in one bulk query per window
 // (ListRunIDsSkippingJobs): those GitHub has answered a permanent 404 for, and those whose stored
-// jobs a final listing of the attempt listed still proves. Each run it stores whose attempt or
-// completion no event or owed read brought is counted in finds, before its row is written
+// jobs a final listing of the attempt listed still proves. finds tallies what it covered, from
+// since, the windows it visited and the runs they held, and each run it stores whose attempt or
+// completion no event or owed read brought, whatever its age, before its row is written
 // (scanRecoveries.noteRun); a nil finds counts nothing.
 //
 // The listing names a run by its creation, so a run created before the window's start, one that
@@ -917,12 +941,14 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 	if err != nil {
 		return err
 	}
+	finds.reads(runScan(kind), since)
 
 	var failures []string
 	attempted := 0
 	blocked := false
 
 	visit := func(windowUntil time.Time, runs []FetchedRun) error {
+		finds.visited(runScan(kind), len(runs))
 		skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, runs, production)
 		if err != nil {
 			blocked = true
@@ -931,7 +957,7 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 		windowFailed := false
 		for _, run := range runs {
 			attempted++
-			finds.noteRun(ctx, r.pool, repoFull, kind, run, until)
+			finds.noteRun(ctx, r.pool, repoFull, kind, run)
 			err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, skipJobs)
 			if err == nil {
 				continue

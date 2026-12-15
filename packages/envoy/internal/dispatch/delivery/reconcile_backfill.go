@@ -29,6 +29,13 @@ func backfillStep(kind DeliveryRunKind) string {
 // their bound, firstShipCompletion) read a run's creation.
 const createdAtBackfillStep = "backfill/created_at/" + string(DeliveryRunKindDeploy)
 
+// Both deploy backfills store the same run fields. Only hours this pass
+// finished for the same workflow can satisfy both cursors. Older progress
+// might predate created_at, so it is not evidence of a complete listing.
+type backfilledHours struct {
+	from, through time.Time
+}
+
 // backfillRuns re-lists the last BackfillWindow of kind's runs once under step, so every stored
 // run carries what only the listing carries: GitHub's head_branch and event (backfillStep; a row
 // stored before those columns has neither, and counts in no measure that filters on them), and
@@ -45,7 +52,7 @@ const createdAtBackfillStep = "backfill/created_at/" + string(DeliveryRunKindDep
 // Every failure is logged and the pass resumes next time, never returned: runOnce's health state
 // (last_reconcile_at, last_error) describes the regular steps, which a backfill rate limit must
 // not make look failed.
-func (r *Reconcile) backfillRuns(ctx context.Context, step, owner, repo, repoFull, workflowPath string, kind DeliveryRunKind, production Production, now time.Time) {
+func (r *Reconcile) backfillRuns(ctx context.Context, step, owner, repo, repoFull, workflowPath string, kind DeliveryRunKind, production Production, now time.Time, deployHours *backfilledHours) {
 	scope := runsProgressScope(repoFull, workflowPath)
 	warn := func(message string, err error, args ...any) {
 		slog.Warn("dispatch delivery: backfill runs: "+message, append([]any{"step", step, "error", err}, args...)...)
@@ -75,9 +82,17 @@ func (r *Reconcile) backfillRuns(ctx context.Context, step, owner, repo, repoFul
 		if progress.beganAt.Before(until) {
 			until = progress.beganAt
 		}
-		if err := r.backfillWindow(ctx, owner, repo, repoFull, workflowPath, kind, production, since, until); err != nil {
-			warn("window", err, "window_start", formatWindowBound(since), "window_end", formatWindowBound(until))
-			return
+		if deployHours == nil || since.Before(deployHours.from) || until.After(deployHours.through) {
+			if err := r.backfillWindow(ctx, owner, repo, repoFull, workflowPath, kind, production, since, until); err != nil {
+				warn("window", err, "window_start", formatWindowBound(since), "window_end", formatWindowBound(until))
+				return
+			}
+			if deployHours != nil && step != createdAtBackfillStep {
+				if deployHours.from.IsZero() {
+					deployHours.from = since
+				}
+				deployHours.through = until
+			}
 		}
 		if err := AdvanceBackfillProgress(ctx, r.pool, step, scope, until); err != nil {
 			warn("record progress", err, "through", formatWindowBound(until))

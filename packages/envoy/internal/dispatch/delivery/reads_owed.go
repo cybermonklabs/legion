@@ -49,12 +49,14 @@ const (
 	// OwedReadUnlabeled: a pull request of the deploy repository carries neither task label, so
 	// whether it belongs to the population waits for its classifier (IsTaskPR).
 	OwedReadUnlabeled OwedReadReason = "unlabeled"
-	// OwedReadRunning: GitHub does not report completed a run an envelope reported completed.
-	OwedReadRunning OwedReadReason = "running"
+	// OwedReadBehind: GitHub's answer for a run is behind what an envelope reported of it
+	// (runObligation.metBy): an earlier attempt than the envelope named, or the run still running
+	// after an envelope reported its attempt completed.
+	OwedReadBehind OwedReadReason = "behind"
 )
 
 // OwedReadReasons are the reasons delivery_reads_owed holds.
-var OwedReadReasons = []OwedReadReason{OwedReadFailure, OwedReadRefusal, OwedReadUnmerged, OwedReadUnlabeled, OwedReadRunning}
+var OwedReadReasons = []OwedReadReason{OwedReadFailure, OwedReadRefusal, OwedReadUnmerged, OwedReadUnlabeled, OwedReadBehind}
 
 // owedReadBackoffLimit is the longest the repair waits to read an owed row again
 // (owedReadBackoff).
@@ -85,17 +87,70 @@ type owedReadKey struct {
 	number  int64
 }
 
+// runObligation is what a read of a run must find for the facts its envelopes reported: the attempt
+// they named, nil where none named one, and whether they reported that attempt completed. A merge
+// owes no run, and its obligation is the zero value.
+type runObligation struct {
+	attempt   *int64
+	completed bool
+}
+
+// with is the obligation of o and other together: the later attempt's where they name two, since
+// a run's row holds its latest attempt alone, and where they name the same attempt, or either
+// names none, that attempt with the completion either reported. writeOwedRead's statement merges an
+// owe into a row already owed the same way.
+func (o runObligation) with(other runObligation) runObligation {
+	switch {
+	case o.attempt != nil && other.attempt != nil && *other.attempt > *o.attempt:
+		return other
+	case o.attempt != nil && other.attempt != nil && *other.attempt < *o.attempt:
+		return o
+	case o.attempt == nil:
+		return runObligation{attempt: other.attempt, completed: o.completed || other.completed}
+	default:
+		return runObligation{attempt: o.attempt, completed: o.completed || other.completed}
+	}
+}
+
+// ahead reports whether o names a later attempt than attempt, GitHub's answer, does: an answer
+// that names no attempt, or an obligation that names none, is behind in no attempt.
+func (o runObligation) ahead(attempt *int) bool {
+	return o.attempt != nil && attempt != nil && int64(*attempt) < *o.attempt
+}
+
+// metBy reports whether GitHub's answer for the run, the attempt it names (nil for none) and
+// whether it reports the run completed, meets o. An earlier attempt than o names never does (ahead).
+// A later one does whatever its state: the run's row holds its latest attempt alone, and GitHub's
+// read of a run answers that attempt, so no read can bring the earlier one's completion. The
+// attempt o names, or any attempt where either names none, meets o once completed, and at once
+// where o reports no completion.
+func (o runObligation) metBy(attempt *int, completed bool) bool {
+	switch {
+	case o.ahead(attempt):
+		return false
+	case o.attempt != nil && attempt != nil && int64(*attempt) > *o.attempt:
+		return true
+	default:
+		return completed || !o.completed
+	}
+}
+
 // owedRead is one owe of a read: its key; for a run, the workflow kind the settings named it a run
-// of, the highest attempt an owing envelope named (nil for none), and whether an owing envelope
-// reported it completed; what the read found; and the GitHub delivery that owed it, "" where its
-// envelope named none.
+// of and what its reads must find (need); what the read found; and the GitHub delivery that owed
+// it, "" where its envelope named none.
 type owedRead struct {
 	owedReadKey
 	runKind    DeliveryRunKind
-	runAttempt *int64
-	completed  bool
+	need       runObligation
 	reason     OwedReadReason
 	deliveryID string
+}
+
+// owedReadState is what a reader takes of an owed row before it reads GitHub, and what settling
+// the read compares (settleOwedRead): its revision, and the obligation its read must meet.
+type owedReadState struct {
+	revision int64
+	need     runObligation
 }
 
 // owedReadRow is a row of delivery_reads_owed as the repair reads it.
@@ -106,6 +161,11 @@ type owedReadRow struct {
 	revision           int64
 }
 
+// state is the row's owedReadState.
+func (row owedReadRow) state() owedReadState {
+	return owedReadState{revision: row.revision, need: row.need}
+}
+
 // owedReadColumns is the select list scanOwedRead reads, in its order.
 const owedReadColumns = `repo, subject, number, coalesce(run_kind, ''), run_attempt, completed, reason, delivery_id,
 	reads, owed_at, last_owed_at, revision`
@@ -113,67 +173,75 @@ const owedReadColumns = `repo, subject, number, coalesce(run_kind, ''), run_atte
 func scanOwedRead(row pgx.CollectableRow) (owedReadRow, error) {
 	var owed owedReadRow
 	var subject, runKind, reason string
-	err := row.Scan(&owed.repo, &subject, &owed.number, &runKind, &owed.runAttempt, &owed.completed, &reason,
+	err := row.Scan(&owed.repo, &subject, &owed.number, &runKind, &owed.need.attempt, &owed.need.completed, &reason,
 		&owed.deliveryID, &owed.reads, &owed.owedAt, &owed.lastOwedAt, &owed.revision)
 	owed.subject, owed.runKind, owed.reason = OwedReadSubject(subject), DeliveryRunKind(runKind), OwedReadReason(reason)
 	return owed, err
 }
 
 // writeOwedRead owes the read owe names, at at. An owe of a row already owed makes it due at at,
-// takes owe's reason, run kind and delivery, the higher of the two attempts, and the completion
-// either reported, and gives the row a new revision, so a reader that took the row's revision before
-// this owe deletes nothing and moves nothing (settleOwedRead). It keeps the row's owed_at and
-// reads.
+// takes owe's reason, run kind and delivery, merges owe's obligation into the row's as
+// runObligation.with does, and gives the row a new revision, so a reader that took the row's state
+// before this owe deletes nothing and moves nothing (settleOwedRead). It keeps the row's owed_at
+// and reads.
 func writeOwedRead(ctx context.Context, pool *store.Pool, owe owedRead, at time.Time) error {
 	var runKind *string
 	if owe.subject == OwedReadRun {
 		kind := string(owe.runKind)
 		runKind = &kind
 	}
+	// A comparison with a null attempt is null, so the case falls to its else: either names none.
 	_, err := pool.Exec(ctx, `
 		insert into delivery_reads_owed as o (repo, subject, number, run_kind, run_attempt, completed, reason, delivery_id,
 			owed_at, last_owed_at, next_read_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $9)
 		on conflict (repo, subject, number) do update set
-			run_kind = excluded.run_kind, run_attempt = greatest(o.run_attempt, excluded.run_attempt),
-			completed = o.completed or excluded.completed, reason = excluded.reason, delivery_id = excluded.delivery_id,
+			run_kind = excluded.run_kind,
+			completed = case
+				when o.run_attempt > excluded.run_attempt then o.completed
+				when o.run_attempt < excluded.run_attempt then excluded.completed
+				else o.completed or excluded.completed end,
+			run_attempt = greatest(o.run_attempt, excluded.run_attempt),
+			reason = excluded.reason, delivery_id = excluded.delivery_id,
 			last_owed_at = excluded.last_owed_at, next_read_at = excluded.next_read_at, revision = excluded.revision`,
-		owe.repo, string(owe.subject), owe.number, runKind, owe.runAttempt, owe.completed, string(owe.reason), owe.deliveryID, at)
+		owe.repo, string(owe.subject), owe.number, runKind, owe.need.attempt, owe.need.completed, string(owe.reason), owe.deliveryID, at)
 	return err
 }
 
-// owedRevision is the revision of key's owed row, and whether a read of key is owed.
-func owedRevision(ctx context.Context, q store.Queryer, key owedReadKey) (int64, bool, error) {
-	var revision int64
-	err := q.QueryRow(ctx, `select revision from delivery_reads_owed where repo = $1 and subject = $2 and number = $3`,
-		key.repo, string(key.subject), key.number).Scan(&revision)
+// owedStateOf is the state of key's owed row, and whether a read of key is owed.
+func owedStateOf(ctx context.Context, q store.Queryer, key owedReadKey) (owedReadState, bool, error) {
+	var state owedReadState
+	err := q.QueryRow(ctx, `select revision, run_attempt, completed from delivery_reads_owed where repo = $1 and subject = $2 and number = $3`,
+		key.repo, string(key.subject), key.number).Scan(&state.revision, &state.need.attempt, &state.need.completed)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return 0, false, nil
+		return owedReadState{}, false, nil
 	case err != nil:
-		return 0, false, err
+		return owedReadState{}, false, err
 	}
-	return revision, true, nil
+	return state, true, nil
 }
 
-// settleOwedRead settles the read of key that a reader made after it took revision, the row's
-// revision then: where again is "" it deletes the row, and otherwise it keeps the row for a read
+// settleOwedRead settles the read of key that a reader made after it took state, the row's state
+// then: where again is "" it deletes the row, and otherwise it keeps the row for a read
 // owedReadBackoff after now, reads, the row's count when the reader took it, plus one, with again
-// as its reason. Either applies only while the row still holds revision: an owe made during the
-// read gave the row another (writeOwedRead), and its row stands as that owe wrote it. It answers
-// whether the row held revision.
-func settleOwedRead(ctx context.Context, pool *store.Pool, key owedReadKey, revision int64, again OwedReadReason, reads int64, now time.Time) (bool, error) {
+// as its reason. Either applies only while the row still holds state's revision and obligation: an
+// owe made during the read gave the row another revision, and maybe another obligation
+// (writeOwedRead), so a read made for the obligation before it neither ends nor moves it, and its
+// row stands as that owe wrote it. It answers whether the row held state.
+func settleOwedRead(ctx context.Context, pool *store.Pool, key owedReadKey, state owedReadState, again OwedReadReason, reads int64, now time.Time) (bool, error) {
 	var (
 		tag pgconn.CommandTag
 		err error
 	)
+	const held = `repo = $1 and subject = $2 and number = $3 and revision = $4 and run_attempt is not distinct from $5 and completed = $6`
 	if again == "" {
-		tag, err = pool.Exec(ctx, `delete from delivery_reads_owed where repo = $1 and subject = $2 and number = $3 and revision = $4`,
-			key.repo, string(key.subject), key.number, revision)
+		tag, err = pool.Exec(ctx, `delete from delivery_reads_owed where `+held,
+			key.repo, string(key.subject), key.number, state.revision, state.need.attempt, state.need.completed)
 	} else {
-		tag, err = pool.Exec(ctx, `update delivery_reads_owed set reads = $5, reason = $6, next_read_at = $7
-			where repo = $1 and subject = $2 and number = $3 and revision = $4`,
-			key.repo, string(key.subject), key.number, revision, reads+1, string(again), now.Add(owedReadBackoff(reads+1)))
+		tag, err = pool.Exec(ctx, `update delivery_reads_owed set reads = $7, reason = $8, next_read_at = $9 where `+held,
+			key.repo, string(key.subject), key.number, state.revision, state.need.attempt, state.need.completed,
+			reads+1, string(again), now.Add(owedReadBackoff(reads+1)))
 	}
 	return tag.RowsAffected() == 1, err
 }
@@ -268,23 +336,35 @@ func (a *Attributor) readMerge(ctx context.Context, waits pageClock, pool *store
 // readDeliveryRun reads run runID of repoFull (owner/repo) from GitHub and stores it as a run of
 // kind, and, once GitHub reports it concluded, its jobs under production's rule, recording the final
 // listing of its attempt where the listing is one (finalListingAttempt). Every stored field comes
-// from GitHub's answer, never from an envelope, which any Envoy /v1 bearer can publish. completed
-// says an envelope reported the run completed: a run GitHub still reports running is then stored
-// as GitHub reports it and stays owed (OwedReadRunning), since the run's completion is what that
-// envelope brought. It answers whether it stored the run, and, where the read did not finish, the
-// reason it stays owed, with the read's error, as readMerge does.
-func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, kind DeliveryRunKind, production Production, runID int64, completed bool) (bool, OwedReadReason, error) {
+// from GitHub's answer, never from an envelope, which any Envoy /v1 bearer can publish. need is what
+// the envelopes reported of the run, the attempt they named and whether they reported it completed.
+// An answer behind it (runObligation.metBy) leaves the read owed (OwedReadBehind), since that fact
+// is what those envelopes brought: an earlier attempt than need names is stored not at all, since it
+// would move the run's row back an attempt, and the attempt need names, still running, is stored as
+// GitHub reports it for no delivery (withoutDeliveryID), so a later read of the same delivery, a
+// redelivery or a replay, still stores the completion GitHub reports by then. It answers whether it
+// stored the run, and, where the read did not finish, the reason it stays owed, with the read's
+// error, as readMerge does.
+func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, kind DeliveryRunKind, production Production, runID int64, need runObligation) (bool, OwedReadReason, error) {
 	fetched, err := FetchWorkflowRun(ctx, waits, github, owner, repo, runID)
 	if err != nil {
 		return false, owedReasonOf(err), fmt.Errorf("verify run %d against GitHub: %w", runID, err)
+	}
+	if !need.metBy(fetched.RunAttempt, fetched.CompletedAt != nil) {
+		behind := fmt.Errorf("run %d of %s: GitHub reports attempt %s %q, behind the envelopes' attempt %s, completed %t",
+			runID, repoFull, attemptText(fetched.RunAttempt), fetched.Status, attemptText(need.attempt), need.completed)
+		if need.ahead(fetched.RunAttempt) {
+			return false, OwedReadBehind, behind
+		}
+		if err := UpsertRun(withoutDeliveryID(ctx), pool, StoredRun(repoFull, kind, fetched)); err != nil {
+			return false, OwedReadFailure, fmt.Errorf("upsert run %d: %w", runID, err)
+		}
+		return true, OwedReadBehind, behind
 	}
 	if err := UpsertRun(ctx, pool, StoredRun(repoFull, kind, fetched)); err != nil {
 		return false, OwedReadFailure, fmt.Errorf("upsert run %d: %w", runID, err)
 	}
 	if fetched.CompletedAt == nil {
-		if completed {
-			return true, OwedReadRunning, fmt.Errorf("run %d of %s: an envelope reported it completed, but GitHub reports it %q", runID, repoFull, fetched.Status)
-		}
 		return true, "", nil
 	}
 	fetchedJobs, whole, err := listWorkflowRunJobs(ctx, waits, github, owner, repo, runID)
@@ -296,4 +376,12 @@ func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, git
 		return true, OwedReadFailure, fmt.Errorf("upsert jobs of run %d: %w", runID, err)
 	}
 	return true, "", nil
+}
+
+// attemptText is attempt for a log line or an error, "none" where it is nil.
+func attemptText[N int | int64](attempt *N) string {
+	if attempt == nil {
+		return "none"
+	}
+	return strconv.FormatInt(int64(*attempt), 10)
 }

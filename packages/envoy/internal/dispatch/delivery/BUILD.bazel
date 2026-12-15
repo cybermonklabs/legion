@@ -203,6 +203,7 @@ go_test(
         "pull_request_state_test.go",
         "push_closed_heads_test.go",
         "read_only_fold_test.go",
+        "reads_owed_edges_test.go",
         "reconcile_backfill_test.go",
         "reconcile_lease_test.go",
         "reconcile_quiet_test.go",

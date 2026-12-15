@@ -52,6 +52,16 @@ func deliveryIDOf(ctx context.Context) string {
 	return delivery
 }
 
+// withoutDeliveryID is ctx carrying no delivery, so an effect written under it is claimed for
+// none (appliedOnce): the write of what GitHub answered where the answer is behind the fact the
+// delivery reported, which a later read of that same delivery must still be free to write.
+func withoutDeliveryID(ctx context.Context) context.Context {
+	if deliveryIDOf(ctx) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, deliveryIDKey{}, "")
+}
+
 // dbWriter is what a write of one effect runs on: the pool, or the transaction that records the
 // effect beside it.
 type dbWriter interface {

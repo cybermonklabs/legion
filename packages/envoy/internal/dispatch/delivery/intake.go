@@ -32,6 +32,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/githubrate"
@@ -571,12 +572,21 @@ func consumerGenerationMetadata() map[string]string {
 // finds the event: it leaves an open event, and one decided cancelled or kept, as it stands, and
 // opens again one decided failed or handed_off (cancel.RecordEvent).
 //
-// A read of a merged pull request or of a run that did not finish and whose owe could not be
-// written either (errDeliveryReadNotOwed, readOwing) is handed back the same way, under the same
-// bound, and logged with its delivery GUID: the listener has answered GitHub for that delivery,
-// so an acknowledged envelope loses the fact its read was for. A redelivery reads it again, and
-// its effects are written once for the delivery (appliedOnce), so one that had in fact landed
-// writes nothing new.
+// A read of a merged pull request or of a run that did not finish and whose owe the database did
+// not take (errDeliveryReadNotOwed, readOwing) is handed back too, logged with its delivery GUID,
+// but under no cap: the listener has answered GitHub for that delivery, so an acknowledged
+// envelope loses the fact its read was for, and a database away, however long, is no reason to
+// lose it. Its delay doubles from headWriteRedeliverAfter at each delivery, to at most
+// owedWriteRedeliverLimit (owedWriteRedeliverAfter), so a database away for an hour costs it a
+// write a minute and not one each ten seconds. It holds one of the in-flight slots throughout, as
+// every delayed hand-back does, and four such envelopes hold all four; but the database they wait
+// for is the one every other envelope's writes need too, and once it is back each comes round
+// within owedWriteRedeliverLimit. An owe whose row Postgres refused for what it holds
+// (errOwedReadRefused, owedWriteRefused), which no later delivery writes either, is handed back
+// under the head row's cap instead, below, and then acknowledged. A redelivery reads GitHub again,
+// and its effects are written once for the delivery (appliedOnce), so one that had in fact landed
+// writes nothing new; an answer behind what the envelope reported claims no effect for it
+// (readDeliveryRun), so its redelivery still writes what GitHub reports by then.
 //
 // That hand-back is this process's own answer to the durable, and it is made only while the
 // hold still covers it (intakeDelivery.mayAnswer): a hand-back a process makes after its hold
@@ -587,8 +597,9 @@ func consumerGenerationMetadata() map[string]string {
 // on a reconnecting link between attempts it is refused at once, and while an
 // attempt holds nats.go's lock it waits until the attempt ends (intakeDelivery.handBackOwn).
 //
-// It is handed back a bounded number of times and then acknowledged, with an Error naming the
-// envelope and the deliveries it spent (headWriteMaxDeliveries): a message handed back with a
+// A head row, a merge group record and a refused owe are handed back a bounded number of times
+// and then acknowledged, with an Error naming the envelope and the deliveries it spent
+// (headWriteMaxDeliveries): a message handed back with a
 // delay stays in the consumer's ack-pending set for the whole of that delay, so a write that
 // fails the same way every time would hold one of the four in-flight slots
 // (intakeMaxAckPending) for ever. The count is the server's own, read off the message
@@ -602,10 +613,10 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// notStored is set by the three route errors NATS must redeliver, a head row, a merge group
-	// record and an owed read that were not stored, which the deferred answer below reads: every
-	// other path acknowledges.
-	notStored := false
+	// notStored is set by the four route errors NATS must redeliver, a head row, a merge group
+	// record, an owe the database did not take and one Postgres refused, which the deferred answer
+	// below reads, handing the message back after redeliverAfter: every other path acknowledges.
+	notStored, redeliverAfter := false, in.tuning.headWriteRedeliverAfter
 	defer func() {
 		if handling.Err() != nil {
 			in.tuning.log.Warn("dispatch delivery: the intake stopped before the event's handling finished; handing it back", "subject", msg.Subject)
@@ -613,7 +624,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			return
 		}
 		if notStored {
-			d.handBackOwn(msg, in.tuning.headWriteRedeliverAfter)
+			d.handBackOwn(msg, redeliverAfter)
 			return
 		}
 		d.acknowledge(msg)
@@ -647,9 +658,12 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"delivery_guid", envelope.SourceEventID)
 		return
 	case errors.Is(err, errDeliveryReadNotOwed):
+		notStored, redeliverAfter = true, in.owedReadHandBack(msg, err, "delivery_guid", envelope.SourceEventID)
+		return
+	case errors.Is(err, errOwedReadRefused):
 		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: a read of the delivery timeline could be neither finished nor owed in the deliveries allowed; acknowledging the envelope, whose fact only a scan of the delivery reconcile can still find",
-			"dispatch delivery: a read of the delivery timeline was neither finished nor owed; handing the envelope back",
+			"dispatch delivery: Postgres refused the owe of an unfinished read of the delivery timeline in the deliveries allowed; acknowledging the envelope, whose fact only a scan of the delivery reconcile can still find",
+			"dispatch delivery: Postgres refused the owe of an unfinished read of the delivery timeline; handing the envelope back",
 			"delivery_guid", envelope.SourceEventID)
 		return
 	case err != nil:
@@ -664,9 +678,9 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 }
 
 // notStoredHandBack reports whether deliver hands msg back, an envelope whose write failed with
-// err (ErrHeadNotStored, errMergeGroupNotRecorded, errDeliveryReadNotOwed): false once it has
-// spent the deliveries allowed (headWriteMaxDeliveries), logged at ERROR as spent, and true
-// before, logged at WARN as handBack. fields follow the subject in both lines.
+// err (ErrHeadNotStored, errMergeGroupNotRecorded, errOwedReadRefused): false once it has spent the
+// deliveries allowed (headWriteMaxDeliveries), logged at ERROR as spent, and true before, logged at
+// WARN as handBack. fields follow the subject in both lines.
 func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack string, fields ...any) bool {
 	delivered, done := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	attrs := append([]any{"subject", msg.Subject}, fields...)
@@ -679,12 +693,43 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 	return true
 }
 
+// owedReadHandBack is the delay deliver hands msg back with, an envelope whose read was neither
+// finished nor owed because the database did not take the owe (errDeliveryReadNotOwed), logged at
+// WARN with fields after the subject: owedWriteRedeliverAfter for the delivery the server counts.
+// No count of deliveries ends it (deliver).
+func (in *Intake) owedReadHandBack(msg *natsgo.Msg, err error, fields ...any) time.Duration {
+	delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
+	after := owedWriteRedeliverAfter(in.tuning.headWriteRedeliverAfter, delivered)
+	in.tuning.log.Warn("dispatch delivery: a read of the delivery timeline was neither finished nor owed; handing the envelope back",
+		append(append([]any{"subject", msg.Subject}, fields...), "delivery", delivered, "redeliver_after", after, "error", err)...)
+	return after
+}
+
+// owedWriteRedeliverLimit is the longest deliver waits to hand back again an envelope whose owe the
+// database did not take (owedWriteRedeliverAfter): a minute, below the intake's five-minute ack
+// wait (intakeTuning.ackWait), so the delay and not the ack wait says when the message comes back,
+// and once the database is back, an envelope waiting on it comes round within the minute.
+const owedWriteRedeliverLimit = time.Minute
+
+// owedWriteRedeliverAfter is the delay of the hand-back of an envelope whose owe the database did
+// not take, at its delivered-th delivery: base, the intake's headWriteRedeliverAfter, doubled for
+// each delivery after the first, to at most owedWriteRedeliverLimit. A delivered of 0, a message
+// whose count could not be read, waits base.
+func owedWriteRedeliverAfter(base time.Duration, delivered uint64) time.Duration {
+	after := base
+	for n := uint64(1); n < delivered && after < owedWriteRedeliverLimit; n++ {
+		after *= 2
+	}
+	return min(after, owedWriteRedeliverLimit)
+}
+
 // headWriteRedeliverAfter is how long NATS waits before handing back an envelope whose pull
 // request's head row, whose merge group event's record for the merge-group cancel, or whose owe
-// of an unfinished read could not be stored (deliver). It is not zero because the write that
-// failed is the same write each time: a plain Nak would have the server redeliver at once, and
-// a database that is refusing writes would then spin the consumer against it as fast as the
-// round trip allows.
+// of an unfinished read Postgres refused could not be stored (deliver), and the first delay of an
+// envelope whose owe the database did not take (owedWriteRedeliverAfter). It is not zero because
+// the write that failed is the same write each time: a plain Nak would have the server redeliver
+// at once, and a database that is refusing writes would then spin the consumer against it as fast
+// as the round trip allows.
 //
 // What the delay does not do is give the in-flight slot back. A delayed Nak leaves the message
 // in the consumer's ack-pending set — nats-server's processNak moves that pending entry's
@@ -701,9 +746,10 @@ func (in *Intake) notStoredHandBack(msg *natsgo.Msg, err error, spent, handBack 
 const headWriteRedeliverAfter = 10 * time.Second
 
 // headWriteMaxDeliveries is how many deliveries one envelope whose head row, merge group record or
-// owed read could not be stored gets before deliver acknowledges it and logs the loss. A merge
-// group record and an owed read are held to the same cap for the same reasons; the reasoning below
-// is the head row's, which it was measured for. Without it there is no bound
+// refused owe could not be stored gets before deliver acknowledges it and logs the loss. A merge
+// group record and a refused owe are held to the same cap for the same reasons; the reasoning below
+// is the head row's, which it was measured for. An owe the database did not take is held to no
+// cap (deliver). Without it there is no bound
 // at all: the durable sets no MaxDeliver, and a delayed Nak holds the message in the
 // consumer's ack-pending set, so a write that fails the same way every time is redelivered
 // every headWriteRedeliverAfter for ever and holds an in-flight slot throughout. Four such
@@ -743,8 +789,8 @@ const headWriteRedeliverAfter = 10 * time.Second
 const headWriteMaxDeliveries uint64 = 30
 
 // headWriteDeliveriesSpent reports how many times the server has delivered msg and whether
-// that is every delivery the intake allows a head write, a merge group record or an owe to fail in
-// (allowed, its headWriteMaxDeliveries), writing a metadata read that fails to logger, the
+// that is every delivery the intake allows a head write, a merge group record or a refused owe to
+// fail in (allowed, its headWriteMaxDeliveries), writing a metadata read that fails to logger, the
 // intake's.
 //
 // A message whose metadata cannot be read is not a JetStream message at all (Msg.Metadata
@@ -838,15 +884,31 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		return false, fmt.Errorf("pull-request envelope: malformed number %q: no pull request has it", payload["number"])
 	}
 	owe := owedRead{owedReadKey: owedReadKey{repo: repoFull, subject: OwedReadMerge, number: int64(number)}, deliveryID: deliveryIDOf(ctx)}
-	return in.readOwing(ctx, owe, action != "closed", func() (bool, OwedReadReason, error) {
+	return in.readOwing(ctx, owe, action != "closed", func(runObligation) (bool, OwedReadReason, error) {
 		return in.attributor.readMerge(ctx, in.clock, in.pool, in.github, *settings, owner, repo, repoFull, number, messages)
 	})
 }
 
 // errDeliveryReadNotOwed is readOwing's answer where a read did not finish and its owe could not
-// be written either: nothing else would read the fact, so deliver hands the envelope back, as it
-// does a head row that was not stored.
+// be written because the database did not take it then (owedWriteRefused says which): nothing else
+// would read the fact, so deliver hands the envelope back for as long as that lasts
+// (owedWriteRedeliverAfter).
 var errDeliveryReadNotOwed = errors.New("a read of the delivery timeline was neither finished nor owed")
+
+// errOwedReadRefused is readOwing's answer where a read did not finish and Postgres refused the
+// owe's row itself (owedWriteRefused), as it refuses a delivery GUID holding a NUL byte: no later
+// delivery writes that row either, so deliver hands the envelope back under the cap a head row has
+// (headWriteMaxDeliveries) and then acknowledges it.
+var errOwedReadRefused = errors.New("a read of the delivery timeline was not finished, and Postgres refused its owe")
+
+// owedWriteRefused reports whether Postgres refused an owe's row for what it holds: a data
+// exception (SQLSTATE class 22, such as a NUL byte in a delivery GUID) or a constraint the row breaks
+// (class 23). Every other failure, a database away, a connection lost, a deadline, a table
+// missing, may pass, and its write is made again at the envelope's next delivery.
+func owedWriteRefused(err error) bool {
+	var pgError *pgconn.PgError
+	return errors.As(err, &pgError) && (strings.HasPrefix(pgError.Code, "22") || strings.HasPrefix(pgError.Code, "23"))
+}
 
 // owedReadWriteTimeout bounds the write of an owe (readOwing), which runs on a context of its own:
 // one row, which Postgres answers in milliseconds, and within the intake's stop budget
@@ -854,36 +916,42 @@ var errDeliveryReadNotOwed = errors.New("a read of the delivery timeline was nei
 const owedReadWriteTimeout = 5 * time.Second
 
 // readOwing makes read, the read of GitHub an envelope asks for of owe's pull request or run, and
-// keeps what it leaves owed. It takes the revision of the row owed for that key before the read
-// begins (owedRevision). Where onlyOwed is set and no read is owed, it reads nothing. A read that
-// finishes deletes the row, only while the row still holds that revision, so an owe a concurrent
-// read or repair made since stands (settleOwedRead). A read that does not finish owes the read,
-// with the reason read gave, the delivery and, for a run, the attempt and completion owe names
-// (writeOwedRead), on a context that ctx's end does not end, since a read that ran out of the
-// message's time is the one most in need of its owe; where that write fails it answers the read's
-// error joined with errDeliveryReadNotOwed, which deliver hands back. It answers whether read
-// stored the fact, and read's error, which deliver logs at WARN (`process event`) once the read is
-// owed.
+// keeps what it leaves owed. It takes the state of the row owed for that key before the read begins
+// (owedStateOf), and read gets the obligation of owe and that row together (runObligation.with), so
+// a read made for an envelope that reported less of a run than the row was owed for, a `requested`
+// one after a `completed` one or an earlier attempt's, finishes only where GitHub meets the row's
+// obligation too. Where onlyOwed is set and no read is owed, it reads nothing. A read that finishes
+// deletes the row, only while the row still holds that state, so an owe a concurrent read or repair
+// made since stands (settleOwedRead). A read that does not finish owes the read, with the reason
+// read gave, the delivery and the obligation read was given (writeOwedRead), on a context that
+// ctx's end does not end, since a read that ran out of the message's time is the one most in need of
+// its owe. Where that write fails it answers the read's error joined with errDeliveryReadNotOwed,
+// or with errOwedReadRefused where Postgres refused the row itself, which deliver hands back. It
+// answers whether read stored the fact, and read's error, which deliver logs at WARN (`process
+// event`) once the read is owed.
 //
-// A failed read of the owed row's revision is logged and the read goes on: a read that finishes
-// then deletes no row, which the repair reads again and finds stored, and one that does not still
-// owes it. With onlyOwed set it reads nothing and answers that failure.
-func (in *Intake) readOwing(ctx context.Context, owe owedRead, onlyOwed bool, read func() (bool, OwedReadReason, error)) (bool, error) {
-	revision, owed, err := owedRevision(ctx, in.pool, owe.owedReadKey)
+// A failed read of the owed row's state is logged and the read goes on, for owe's obligation
+// alone: a read that finishes then deletes no row, which the repair reads again for the row's own,
+// and one that does not still owes it. With onlyOwed set it reads nothing and answers that failure.
+func (in *Intake) readOwing(ctx context.Context, owe owedRead, onlyOwed bool, read func(need runObligation) (bool, OwedReadReason, error)) (bool, error) {
+	state, owed, err := owedStateOf(ctx, in.pool, owe.owedReadKey)
 	if err != nil {
 		if onlyOwed {
 			return false, fmt.Errorf("read whether a read of %s %s #%d is owed: %w", owe.subject, owe.repo, owe.number, err)
 		}
-		in.tuning.log.Warn("dispatch delivery: read no owed read's revision; reading GitHub all the same",
+		in.tuning.log.Warn("dispatch delivery: read no owed read's state; reading GitHub all the same",
 			"repo", owe.repo, "subject", owe.subject, "number", owe.number, "error", err)
 	}
 	if onlyOwed && !owed {
 		return false, nil
 	}
-	wrote, again, readErr := read()
+	if owed {
+		owe.need = owe.need.with(state.need)
+	}
+	wrote, again, readErr := read(owe.need)
 	if again == "" {
 		if owed {
-			if _, err := settleOwedRead(ctx, in.pool, owe.owedReadKey, revision, "", 0, time.Time{}); err != nil {
+			if _, err := settleOwedRead(ctx, in.pool, owe.owedReadKey, state, "", 0, time.Time{}); err != nil {
 				in.tuning.log.Warn("dispatch delivery: a finished read did not end its owed row; the repair reads it again",
 					"repo", owe.repo, "subject", owe.subject, "number", owe.number, "error", err)
 			}
@@ -894,10 +962,15 @@ func (in *Intake) readOwing(ctx context.Context, owe owedRead, onlyOwed bool, re
 	oweCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), owedReadWriteTimeout)
 	defer cancel()
 	if err := writeOwedRead(oweCtx, in.pool, owe, in.clock.Now()); err != nil {
-		return wrote, errors.Join(readErr, fmt.Errorf("%w: %w", errDeliveryReadNotOwed, err))
+		notOwed := errDeliveryReadNotOwed
+		if owedWriteRefused(err) {
+			notOwed = errOwedReadRefused
+		}
+		return wrote, errors.Join(readErr, fmt.Errorf("%w: %w", notOwed, err))
 	}
 	in.tuning.log.Info("dispatch delivery: owed a read the delivery timeline's repair makes",
-		"repo", owe.repo, "subject", owe.subject, "number", owe.number, "reason", again, "delivery_guid", owe.deliveryID)
+		"repo", owe.repo, "subject", owe.subject, "number", owe.number, "reason", again, "delivery_guid", owe.deliveryID,
+		"run_attempt", attemptText(owe.need.attempt), "completed", owe.need.completed)
 	return wrote, readErr
 }
 
@@ -963,11 +1036,11 @@ func liveIntakeWindow() TimeWindow {
 // value could otherwise rewrite a real run's stored facts. The read (readDeliveryRun) writes a run
 // row whatever its current state (so an in-progress run appears before it concludes, per
 // CONTRACT.md), and its jobs only once GitHub reports the run concluded. It runs under readOwing:
-// a read that does not finish, the jobs' included, or that finds running a run whose envelope
-// (action "completed") reported it completed, is owed to the reconcile's repair before the
-// envelope is acknowledged, since no listing of the reconcile names a run created before its
-// window, and an owe that cannot be written hands the envelope back. It reports whether it stored
-// the run, with or without its jobs.
+// a read that does not finish, the jobs' included, or whose answer is behind what this envelope or
+// the read already owed reported of the run (an earlier attempt, or running after a `completed`
+// envelope), is owed to the reconcile's repair before the envelope is acknowledged, since no listing
+// of the reconcile names a run created before its window, and an owe that cannot be written hands
+// the envelope back. It reports whether it stored the run, with or without its jobs.
 func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
@@ -984,16 +1057,14 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	if runID <= 0 {
 		return false, fmt.Errorf("workflow envelope: malformed run_id %q: no run has it", payload["run_id"])
 	}
-	completed := payload["action"] == "completed"
 	owe := owedRead{
 		owedReadKey: owedReadKey{repo: repoFull, subject: OwedReadRun, number: runID},
 		runKind:     kind,
-		runAttempt:  runAttemptOf(payload),
-		completed:   completed,
+		need:        runObligation{attempt: runAttemptOf(payload), completed: payload["action"] == "completed"},
 		deliveryID:  deliveryIDOf(ctx),
 	}
-	return in.readOwing(ctx, owe, false, func() (bool, OwedReadReason, error) {
-		return readDeliveryRun(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, kind, settings.Production(), runID, completed)
+	return in.readOwing(ctx, owe, false, func(need runObligation) (bool, OwedReadReason, error) {
+		return readDeliveryRun(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, kind, settings.Production(), runID, need)
 	})
 }
 
