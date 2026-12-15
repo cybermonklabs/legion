@@ -215,19 +215,26 @@ func TestAnEventNamesNoRoleItsReaderMayNotSee(t *testing.T) {
 	}
 }
 
-// TestAnEventNamesNoPersonItsRestrictedReaderMayNotSee: dana, a full member, comments on SEEN's
-// issue and approves its spec while every project is public, and once HIDDEN is private becomes a
-// restricted member on HIDDEN's list alone, so she sees no project sightRestricted sees
-// (access.PersonClause). sightRestricted's reads of SEEN's issue feed and of the event log, at both
-// versions, hold the comment's event and name dana nowhere. In its issue feed the comment's event
-// and its author are a person with no id, and so are the approval's event and its payload's actor,
-// which is the one name of a person the artifact.approved payload holds; sightOutsider, an open
-// viewer, whom every person passes, reads her login in each read.
+// TestAnEventNamesNoPersonItsRestrictedReaderMayNotSee: while every project is public dana, a full
+// member, comments on SEEN's issue, approves its spec and pins the issue, and her session, which
+// acted in SEEN alone, writes a version of a document of the issue under her broker token. Once
+// HIDDEN is private she becomes a restricted member on HIDDEN's list alone, so she sees no project
+// sightRestricted sees (access.PersonClause), while her session, which acted in SEEN alone, is one
+// sightRestricted still sees (access.SessionClause). sightRestricted's reads of SEEN's issue feed
+// and of the event log, at both versions, hold the comment's event and name dana nowhere:
+//   - the comment's event and its author, and the approval's event and its payload's actor, are a
+//     person with no id;
+//   - the version's event and its author keep the session and name no owner, its author an entry
+//     of the version's list of authors;
+//   - the pin's user_state.updated names no login.
+//
+// sightOutsider, an open viewer, whom every person passes, reads her login in each read, as the
+// version's author's owner and as the pin's login.
 func TestAnEventNamesNoPersonItsRestrictedReaderMayNotSee(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
-	const dana = "dana@example.com"
-	var comment, spec string
+	const dana, danasSession = "dana@example.com", "session-of-dana-0001"
+	var comment, spec, notes string
 	f := sightFixtureOn(t, rig, func(f *sightFixture) {
 		seedMember(t, rig.database, rig.deps, dana, "full", "")
 		comment = seededRowID(t, dana+"'s comment on SEEN's issue", http.StatusCreated,
@@ -239,11 +246,31 @@ func TestAnEventNamesNoPersonItsRestrictedReaderMayNotSee(t *testing.T) {
 			map[string]any{"state": "approved"}, dana); reviewed.Code != http.StatusCreated {
 			t.Fatalf("%s's approval of SEEN's spec: %d %s", dana, reviewed.Code, reviewed.Body.String())
 		}
+		if pinned := dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/issues/"+f.seen.issue+"/state",
+			map[string]any{"pinned": true}, dana); pinned.Code != http.StatusOK {
+			t.Fatalf("%s's pin of SEEN's issue: %d %s", dana, pinned.Code, pinned.Body.String())
+		}
+		owner := "/api/v1/issues/" + f.seen.issue
+		notes = uploadDocument(t, rig.handler, owner, "dana-notes.md", "# Notes\n\nThe first version.\n").Artifact.ID
+		awaitSettled(t, rig.database, notes)
+		seedExec(t, rig.database, "place dana's session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
+			danasSession, sightSeen)
+		caller := newBrokerCaller(t)
+		const token = "a-token-of-danas-session"
+		answer := personScopedTokenAnswer(caller.jkt)
+		answer.Session, answer.Person = danasSession, dana
+		rig.broker.Says(token, answer)
+		if versioned := rig.serve(caller.presenting(t, http.MethodPost, owner+"/artifacts", token, map[string]any{
+			"name": "dana-notes.md", "content": "# Notes\n\nThe version dana's session wrote.\n",
+			"precondition": uploadBaseNamed(t, rig.handler, owner+"/artifacts", "dana-notes.md"),
+		})); versioned.Code != http.StatusCreated {
+			t.Fatalf("dana's session's version of %s: %d %s", notes, versioned.Code, versioned.Body.String())
+		}
 		awaitBackgroundWrites(t, rig.served)
 	})
 	seedMember(t, rig.database, rig.deps, dana, "restricted", sightHidden)
-	feed := "/api/v1/issues/" + f.seen.issue + "/events"
-	for _, read := range []string{feed, "/api/v2/issues/" + f.seen.issue + "/events", "/api/v1/events/log", "/api/v2/events"} {
+	feed, log := "/api/v1/issues/"+f.seen.issue+"/events", "/api/v1/events/log"
+	for _, read := range []string{feed, "/api/v2/issues/" + f.seen.issue + "/events", log, "/api/v2/events"} {
 		restricted := dispatchRequest(t, rig.handler, http.MethodGet, read, nil, sightRestricted)
 		if body := restricted.Body.String(); restricted.Code != http.StatusOK || !strings.Contains(body, comment) || strings.Contains(body, dana) {
 			t.Errorf("%s as %s: %d %.600s; want the comment's event, naming %s nowhere", read, sightRestricted, restricted.Code, body, dana)
@@ -253,18 +280,35 @@ func TestAnEventNamesNoPersonItsRestrictedReaderMayNotSee(t *testing.T) {
 			t.Errorf("%s as %s: %d %.600s; want %s named", read, sightOutsider, outsider.Code, outsider.Body.String(), dana)
 		}
 	}
-	var events []struct {
+	type readEvent struct {
 		Type    string         `json:"type"`
+		Project string         `json:"project"`
 		Actor   map[string]any `json:"actor"`
 		Payload map[string]any `json:"payload"`
 	}
-	answer := dispatchRequest(t, rig.handler, http.MethodGet, feed, nil, sightRestricted)
-	if err := json.Unmarshal(answer.Body.Bytes(), &events); err != nil {
-		t.Fatalf("read the events of %s as %s: %v: %s", feed, sightRestricted, err, answer.Body.String())
+	eventsOf := func(read, login string) []readEvent {
+		t.Helper()
+		var events []readEvent
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, read, nil, login)
+		if err := json.Unmarshal(answer.Body.Bytes(), &events); answer.Code != http.StatusOK || err != nil {
+			t.Fatalf("read the events of %s as %s: %d %v: %s", read, login, answer.Code, err, answer.Body.String())
+		}
+		return events
+	}
+	// authorOf is the author of the version dana's session wrote, in a payload of artifact.version.
+	authorOf := func(event readEvent) map[string]any {
+		version, _ := event.Payload["version"].(map[string]any)
+		authors, _ := version["authors"].([]any)
+		for _, author := range authors {
+			if author, ok := author.(map[string]any); ok && author["id"] == danasSession {
+				return author
+			}
+		}
+		return nil
 	}
 	nobody := map[string]any{"kind": "user", "id": ""}
-	commented, reviewed := false, false
-	for _, event := range events {
+	commented, reviewed, versioned := false, false, false
+	for _, event := range eventsOf(feed, sightRestricted) {
 		switch {
 		case event.Type == "comment.created" && event.Payload["id"] == comment:
 			commented = true
@@ -278,11 +322,46 @@ func TestAnEventNamesNoPersonItsRestrictedReaderMayNotSee(t *testing.T) {
 				t.Errorf("%s as %s: the approval's event has actor %v and its payload's actor %v, want a person with no id for both",
 					feed, sightRestricted, event.Actor, event.Payload["actor"])
 			}
+		case event.Type == "artifact.version" && event.Payload["artifact_id"] == notes:
+			versioned = true
+			author := authorOf(event)
+			_, actorOwned := event.Actor["owner"]
+			_, authorOwned := author["owner"]
+			if event.Actor["id"] != danasSession || actorOwned || author == nil || authorOwned {
+				t.Errorf("%s as %s: the version's event has actor %v and author %v, want the session %s with no owner for both",
+					feed, sightRestricted, event.Actor, author, danasSession)
+			}
 		}
 	}
-	if !commented || !reviewed {
-		t.Errorf("%s as %s: the comment's event found %t, the approval's %t, want both: %s",
-			feed, sightRestricted, commented, reviewed, answer.Body.String())
+	if !commented || !reviewed || !versioned {
+		t.Errorf("%s as %s: the comment's event found %t, the approval's %t, the version's %t, want each",
+			feed, sightRestricted, commented, reviewed, versioned)
+	}
+	versionOwned := false
+	for _, event := range eventsOf(feed, sightOutsider) {
+		versionOwned = versionOwned || event.Type == "artifact.version" && event.Payload["artifact_id"] == notes && authorOf(event)["owner"] == dana
+	}
+	if !versionOwned {
+		t.Errorf("%s as %s: no artifact.version of %s whose author %s names its owner %s", feed, sightOutsider, notes, danasSession, dana)
+	}
+	pins := 0
+	for _, event := range eventsOf(log, sightRestricted) {
+		if event.Type != "user_state.updated" || event.Project != sightSeen {
+			continue
+		}
+		pins++
+		if login, carried := event.Payload["login"]; !maps.Equal(event.Actor, nobody) || !carried || login != "" {
+			t.Errorf("%s as %s: a pin's user_state.updated has actor %v and login %v, want a person with no id and an empty login",
+				log, sightRestricted, event.Actor, event.Payload["login"])
+		}
+	}
+	pinnedOpen := false
+	for _, event := range eventsOf(log, sightOutsider) {
+		pinnedOpen = pinnedOpen || event.Type == "user_state.updated" && event.Project == sightSeen && event.Payload["login"] == dana
+	}
+	if pins == 0 || !pinnedOpen {
+		t.Errorf("%s: %d pins of SEEN's issue as %s, and %s's login read by %s %t; want a pin read by each",
+			log, pins, sightRestricted, dana, sightOutsider, pinnedOpen)
 	}
 }
 

@@ -33,8 +33,8 @@ func TestADismissedPositionPastAHiddenDismissalAnswersAsNothingReachesIt(t *test
 			dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+f.hidden.issue+"/comments",
 				map[string]any{"body": "The outsider's remark on HIDDEN."}, sightOutsider))
 		seededRowID(t, "alice's reply to the outsider's comment", http.StatusCreated,
-			dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+thread+"/reply",
-				map[string]any{"body": "Alice's reply on HIDDEN."}, "alice"))
+			dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+f.hidden.issue+"/comments",
+				map[string]any{"body": "Alice's reply on HIDDEN.", "reply_to": thread}, "alice"))
 		if dismissed := dismissRows(t, rig.handler, rig.database, sightOutsider, inboxDismissReplyPrefix+thread); dismissed != 1 {
 			t.Fatalf("%s's dismissal of its thread on HIDDEN's issue changed %d threads, want 1", sightOutsider, dismissed)
 		}

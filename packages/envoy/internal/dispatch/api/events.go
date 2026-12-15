@@ -1262,9 +1262,10 @@ var eventIssueKeyFields = []string{"parent", "priority_from", "child_key", "from
 var eventIssueKeyListFields = []string{"blocked_by", "needs", "ancestors"}
 
 // eventPersonFields are the payload fields whose value is one person's login: an issue's and a
-// project's assignee, whom an ask waits on and who handed it there (model.Ask), and who gave an
-// answer (model.AskAnswer).
-var eventPersonFields = []string{"assignee", "asked_of", "asked_of_by", "user"}
+// project's assignee, whom an ask waits on and who handed it there (model.Ask), who gave an answer
+// (model.AskAnswer), and whose mark user_state.updated, user_thread_state.updated and
+// user_agent_state.updated record (login).
+var eventPersonFields = []string{"assignee", "asked_of", "asked_of_by", "user", "login"}
 
 // eventPersonListFields are the payload fields whose value is a list of logins: the people whose
 // Inbox a write moves (thread_logins) and a document's human editors (artifact.human_edited).
@@ -1593,8 +1594,11 @@ func leaveOutActor(actor *model.Actor, hides func(kind namedRow, name string) bo
 // whose name ends in session or session_id by a session's id, one whose name ends in route or
 // target by a route (session:<id> or role:<name>), one of eventPersonFields by a login, and a list
 // whose name ends in sessions or targets, or is one of eventPersonListFields, by ids, routes or
-// logins. Such an actor keeps its kind with no id (leaveOutActor), the owner and the act's session
-// are left out, and a field reads maskedField. A list leaves out each entry that names one
+// logins. An actor is read the same wherever it sits, a field's value, a list's entry (a version's
+// authors) or deeper: one whose id hides reads as its kind with no id where it is a field's value
+// (leaveOutActor) and is left out where it is a list's entry, and every object reached is checked
+// for an owner as a session actor, so a visible session names no hidden person. The act's session
+// is left out, and a field reads maskedField. A list leaves out each entry that names one
 // (entryHides): an id, a route, a login, an actor, or a record of a session or a role, a delivery
 // attempt, a mention, a follower or a role holder. An object whose own session_id or target names
 // one is such a record as a whole, a receipt or a follow, so its title and its error, the
@@ -1604,6 +1608,10 @@ func leaveOutActor(actor *model.Actor, hides func(kind namedRow, name string) bo
 // It reports whether it left out any.
 func leaveOutWho(eventType string, object map[string]any, hides func(kind namedRow, name string) bool) bool {
 	left, record, targeted := false, false, false
+	if owner, ok := object["owner"].(string); ok && owner != "" && object["kind"] == "session" && hides(namedPerson, owner) {
+		delete(object, "owner")
+		left = true
+	}
 	for key, value := range object {
 		switch value := value.(type) {
 		case string:
@@ -1623,10 +1631,6 @@ func leaveOutWho(eventType string, object map[string]any, hides func(kind namedR
 					left = true
 				}
 			default:
-				if owner, ok := value["owner"].(string); ok && owner != "" && value["kind"] == "session" && hides(namedPerson, owner) {
-					delete(value, "owner")
-					left = true
-				}
 				left = leaveOutWho(eventType, value, hides) || left
 			}
 		case []any:
