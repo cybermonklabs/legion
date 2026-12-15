@@ -907,6 +907,7 @@ filegroup(
         "//packages/envoy/githubrate:all_files",
         "//packages/envoy/going:all_files",
         "//packages/envoy/going/goingtest:all_files",
+        "//packages/envoy/hopheader:all_files",
         "//packages/envoy/httpoutage:all_files",
         "//packages/envoy/infra:all_files",
         "//packages/envoy/infra/aws:all_files",

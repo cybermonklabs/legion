@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -172,14 +174,24 @@ func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 }
 
 // A replay carries every header the first answer's handler set, not its Content-Type alone, so a
-// header a write answers with (a Location) reaches the client that asks again too.
+// header a write answers with (a Location) reaches the client that asks again too. It carries none
+// of the first answer's connection (RFC 9110 section 7.6.1): the Connection: close that
+// cmd/dispatch's connection age limit sets before the keyed layer runs goes out on that answer
+// alone, and is neither stored nor sent to a client that asks again on another connection, while
+// a repeat on a connection past its age still gets its own. A row that holds such headers, as one
+// an earlier build stored, is replayed without them and with every other header as before.
 func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Location", "/test/a/writes/1")
 		answerRun(run, w, r)
 	})
-	first := rig.send(t, "a", nil, "alice", "located")
+	// The connection age limit (maxConnAgeHandler) on a connection past its age.
+	aged := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		rig.handler.ServeHTTP(w, r)
+	})
+	first := keyedRequest(t, aged, http.MethodPost, "/test/a/writes", nil, "alice", "located")
 	again := rig.send(t, "a", nil, "alice", "located")
 	for name, response := range map[string]*httptest.ResponseRecorder{"first": first, "the replay": again} {
 		if response.Header().Get("Location") != "/test/a/writes/1" || !strings.HasPrefix(response.Header().Get("Content-Type"), "application/json") {
@@ -189,6 +201,40 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 	if !replayed(again) || again.Header().Get(contracts.IdempotencyKeyHeader) != "located" {
 		t.Fatalf("the replay: headers %v, want it replayed under its key", again.Header())
 	}
+	if sent := first.Result().Header.Get("Connection"); sent != "close" {
+		t.Fatalf("first: Connection %q, want the close its connection's age set", sent)
+	}
+	var stored http.Header
+	if err := rig.database.Pool.QueryRow(context.Background(),
+		`select headers from request_keys where login = 'alice' and idempotency_key = 'located'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if values, kept := stored["Connection"]; kept || stored.Get("Location") != "/test/a/writes/1" {
+		t.Errorf("the stored headers = %v, want the Location and no Connection (kept %q)", stored, values)
+	}
+	if values, sent := again.Result().Header["Connection"]; sent {
+		t.Errorf("the replay sent Connection %q, the first answer's connection's", values)
+	}
+	if repeat := keyedRequest(t, aged, http.MethodPost, "/test/a/writes", nil, "alice", "located"); !replayed(repeat) || repeat.Result().Header.Get("Connection") != "close" {
+		t.Errorf("a replay on a connection past its age: headers %v, want it replayed with its own Connection: close", repeat.Result().Header)
+	}
+
+	t.Run("a row that holds the connection headers", func(t *testing.T) {
+		if _, err := rig.database.Pool.Exec(context.Background(), `
+			update request_keys set headers = headers || $1::jsonb
+			where login = 'alice' and idempotency_key = 'located'
+		`, http.Header{
+			"Connection": {"close, X-Hop"}, "X-Hop": {"1"}, "Keep-Alive": {"timeout=5"},
+			"Proxy-Authenticate": {"stand-in"}, "Proxy-Authorization": {"stand-in"}, "Proxy-Connection": {"keep-alive"},
+			"Te": {"trailers"}, "Trailer": {"X-Trail"}, "Transfer-Encoding": {"chunked"}, "Upgrade": {"websocket"},
+		}); err != nil {
+			t.Fatalf("store the connection headers in the row: %v", err)
+		}
+		held := rig.send(t, "a", nil, "alice", "located")
+		if got, want := held.Result().Header, again.Result().Header; !replayed(held) || !maps.EqualFunc(got, want, slices.Equal[[]string]) {
+			t.Fatalf("the replay sent %v, want %v, as before the row held them", got, want)
+		}
+	})
 }
 
 // A write that committed its recovery point and then answered a refusal - a delivery Dispatch could

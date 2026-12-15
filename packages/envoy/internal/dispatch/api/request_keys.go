@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/hopheader"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -1236,7 +1237,9 @@ func (s *server) claimRequestKey(
 }
 
 // readHeldRequestKey reads the row login's key holds, its recovery point as every reader reads it
-// (recoveryPointRead); found is false when it holds none.
+// (recoveryPointRead); found is false when it holds none. Its headers leave out those of the first
+// answer's connection (hopheader), which settleRequestKey does not store but a row an earlier
+// build stored can hold, so no replay sends them to the connection that asks again.
 func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (held heldRequestKey, found bool, err error) {
 	err = s.deps.Store.Pool.QueryRow(ctx, `
 		select request_digest, method, path, attempt, status, headers, response,
@@ -1258,6 +1261,7 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	held.recipients = takeStoredWriteRecipients(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
 	held.filePickerUpload = takeFilePickerUpload(held.headers)
+	hopheader.Remove(held.headers)
 	return held, true, nil
 }
 
@@ -1721,9 +1725,11 @@ func storedStatus(status int, keepsFailure bool) bool {
 // 4xx. A row another attempt has taken over is left as it is. A failure to record the answer is
 // logged and the caller is still answered, since the handler has run: its row stays in flight, and
 // a repeat past the lease is answered KEY_COMMITTED (or from its recovery point) when the request
-// committed a write, and runs it again when it did not. The answer is kept with the values the
-// handler recorded on r for a /api/v1 answer's Link and with the facts of a marked file-picker
-// upload. Neither is part of the stored answer's public headers.
+// committed a write, and runs it again when it did not. The answer is kept without the headers of
+// its connection (hopheader), such as the Connection: close of an answer on a connection past its
+// age, which a replay to another connection must not send; and with the values the handler
+// recorded on r for a /api/v1 answer's Link and with the facts of a marked file-picker upload.
+// Neither of those is part of the stored answer's public headers.
 func (s *server) settleRequestKey(
 	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure bool,
 ) {
@@ -1739,7 +1745,11 @@ func (s *server) settleRequestKey(
 	}
 	bookkeeping, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
-	headers := withSuccessorValues(r, answer.Header())
+	// A copy: the answer's own headers are the live answer deliver writes next, its connection's
+	// among them.
+	headers := maps.Clone(answer.Header())
+	hopheader.Remove(headers)
+	headers = withSuccessorValues(r, headers)
 	if response != nil {
 		if answer.recipients != nil {
 			encoded, err := json.Marshal(answer.recipients)
@@ -1747,11 +1757,9 @@ func (s *server) settleRequestKey(
 				slog.Error("dispatch: store a keyed request's recipients", "error", err)
 				return
 			}
-			headers = maps.Clone(headers)
 			headers[storedWriteRecipients] = []string{string(encoded)}
 		}
 		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
-			headers = maps.Clone(headers)
 			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
 		}
 	}
@@ -1990,8 +1998,8 @@ func replayKeptOrRecovered[T recoveryPoint](
 // key has stored it, so a client that is answered finds its key answered too; an answer past
 // keyedAnswerKept is written through as it comes, and kept as its status alone. Its headers are
 // its own, the ones the handler set, and the key keeps them with the answer, so a replay carries
-// every header the first answer did (a Location as much as a Content-Type); they reach the client
-// with the answer.
+// every header the first answer did (a Location as much as a Content-Type) but those of its
+// connection (settleRequestKey); they reach the client with the answer.
 //
 // It has no Flush, Hijack or Unwrap on purpose: a handler that streamed or took the connection
 // would hand its client an answer the key had not kept, so http.ResponseController refuses it

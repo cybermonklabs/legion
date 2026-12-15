@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/hopheader"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -417,7 +418,7 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 	if noStore || answer.StatusCode != http.StatusOK || answer.ContentLength > githubBodyLimit {
 		return answer, nil
 	}
-	removeConnectionHeaders(answer.Header)
+	hopheader.Remove(answer.Header)
 	held, _ := t.cache.prepare(key, request, answer.Header, credentials)
 	if held == nil {
 		return answer, nil
@@ -441,7 +442,7 @@ func (t *githubConditionalTransport) replay(answer *http.Response, entry *github
 	t.result.cache = "revalidated"
 	answer.Body.Close()
 	header := entry.header.Clone()
-	removeConnectionHeaders(answer.Header)
+	hopheader.Remove(answer.Header)
 	update := answer.Header
 	update.Del("Content-Length")
 	if entry.uncompressed {

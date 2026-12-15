@@ -268,28 +268,6 @@ func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error
 	return answer, err
 }
 
-// connectionHeaders belong to one connection, not to the forwarded representation.
-// ReverseProxy removes them from requests and responses before forwarding.
-var connectionHeaders = []string{
-	"Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization", "Proxy-Connection",
-	"Te", "Trailer", "Transfer-Encoding", "Upgrade",
-}
-
-// removeConnectionHeaders removes the fixed connection fields and each field
-// nominated by Connection.
-func removeConnectionHeaders(header http.Header) {
-	for _, value := range header.Values("Connection") {
-		for name := range strings.SplitSeq(value, ",") {
-			if name = strings.TrimSpace(name); name != "" {
-				header.Del(name)
-			}
-		}
-	}
-	for _, name := range connectionHeaders {
-		header.Del(name)
-	}
-}
-
 // serveBound answers one request on a connection the proxy decrypted: the whole of what the
 // airlock does to a request, in the order the refusals have to run in. The grant is read again
 // for each of them, so that what a connection may carry is what the grant holds now and not

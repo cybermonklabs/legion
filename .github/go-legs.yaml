@@ -356,6 +356,7 @@ packages/envoy:
       - mergegroupcancel
       - mergegroupcancel/mergegroupcanceltest
       - httpoutage
+      - hopheader
       - natsconn
       - natsurl
       - pgdsn
