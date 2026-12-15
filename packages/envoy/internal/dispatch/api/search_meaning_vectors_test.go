@@ -468,6 +468,10 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 					t.Errorf("control: with the copies' dead entries in the graph the walk answered the exact answer %v, so this cannot tell the VACUUM", truth.items)
 				}
 				w.prewarm(t, project)
+				if cleaned := readStatementAnswer(t, ctx, w.database, statement, arguments, walk); !slices.Equal(cleaned.rows, truth.rows) {
+					t.Errorf("after the pass the walk answered %v (total %d, reachable %d), the exact answer %v (total %d, reachable %d)",
+						cleaned.items, cleaned.total, cleaned.reachable, truth.items, truth.total, truth.reachable)
+				}
 				index := "meaning_vectors_p_" + strings.ToLower(project) + "_hnsw"
 				var through float64
 				for _, node := range explaintest.Nodes(t, explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, statement, walk, arguments...)) {
@@ -476,11 +480,7 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 					}
 				}
 				if through == 0 {
-					t.Fatalf("the statement read no row through %s, so its walk is no graph walk and this reads nothing", index)
-				}
-				if cleaned := readStatementAnswer(t, ctx, w.database, statement, arguments, walk); !slices.Equal(cleaned.rows, truth.rows) {
-					t.Errorf("after the pass the walk answered %v (total %d, reachable %d), the exact answer %v (total %d, reachable %d)",
-						cleaned.items, cleaned.total, cleaned.reachable, truth.items, truth.total, truth.reachable)
+					t.Errorf("after the pass the statement read no row through %s: its walk is no graph walk, or the graph's entries still end it", index)
 				}
 				if _, record := publishedAnswer(t, w.handler, target); !strings.HasSuffix(shape(record), searchShapeVectors) {
 					t.Errorf("after the pass the search ran the shape %q, which walks no graph", shape(record))
