@@ -1925,6 +1925,45 @@ test("an Inbox open whose body formats after the second a native paint is waited
   });
 });
 
+// A result that draws again after its frame bound (a body pending once more) gets the whole wait
+// for a native paint again once it is drawn, rather than its estimate a second after the bound.
+test("an Inbox open whose result draws again after its frame bound waits for the redrawn body's paint", async () => {
+  await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+    frame(216);
+    frame(232);
+    const reply = document.createElement("div");
+    reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+    reply.setAttribute("data-markdown-pending", "true");
+    reply.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
+    const text = document.createElement("p");
+    text.textContent = "A reply drawn after the bound";
+    text.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
+    reply.append(text);
+    result.append(reply);
+    await batchesRun();
+    frame(250);
+    to(1_300);
+    expect(screen.mark).not.toHaveBeenCalled();
+    reply.removeAttribute("data-markdown-pending");
+    text.setAttribute("elementtiming", "inbox-open:row-1:reply");
+    to(1_410);
+    screen.emit([elementPaint(content, 240), elementPaint(text, 1_390)]);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 1_290,
+          element_timing: "supported",
+          estimate_ms: 132,
+          press_to_mark_ms: 1_310,
+          render_source: "element",
+        },
+      ],
+    ]);
+  });
+});
+
 const OPEN_RESULT = '#inbox-pane [data-inbox-thread="row-1"]';
 
 // A readiness commit can leave the same element connected with the same identifier. Its earlier

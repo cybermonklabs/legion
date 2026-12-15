@@ -96,8 +96,8 @@ export const INBOX_OPEN_INCOMPLETE = {
 export type InboxOpenIncomplete =
   (typeof INBOX_OPEN_INCOMPLETE)[keyof typeof INBOX_OPEN_INCOMPLETE];
 /** Why a body was renewed: its completion, a readiness change, a visible target whose paint came
- *  clipped, a visible target with no paint of its own in a frame the browser reported after the
- *  target's renewal, or a watch's rescan of a shown body without a visible target. */
+ *  clipped, a visible target with no accepted paint of its own from a reported frame painted after
+ *  the target's renewal, or a watch's rescan of a shown body without a visible target. */
 export const INBOX_RENEWAL_REASONS = [
   "complete",
   "ready",
@@ -127,8 +127,9 @@ export const INBOX_OPEN_RECORD_LIMIT = 20;
 
 /** Why an Inbox open's mark ended at a frame estimate where Element Timing is supported. Times
  *  are ms from the press. Each list keeps at most `INBOX_OPEN_RECORD_LIMIT` items (`unpainted` in
- *  page order, the others in time order), and its `_more` counts the rest; where a list keeps fewer than it has, it keeps the first and
- *  the latest of the items it ranks first. An `id` is `inboxOpenRecordId`'s. */
+ *  page order, the others in time order), and its `_more` counts the rest; where a list keeps
+ *  fewer than it has, it keeps the first and the latest of the items it ranks first. An `id` is
+ *  `inboxOpenRecordId`'s. */
 export type InboxOpenMissedPaint = {
   /** The commit that armed the watch: a paint at or before it is an earlier stage's. */
   commit_ms: number;
@@ -164,8 +165,8 @@ export type InboxOpenMissedPaint = {
   }[];
   renewals_more?: number;
   /** What the watch asked to renew: shown bodies with no visible target, one count per body each
-   *  pass; and visible targets whose paint came clipped, or that a frame the browser reported
-   *  after their renewal left without a paint, one count per target each pass. */
+   *  pass; and visible targets whose paint came clipped, or with no accepted paint from a
+   *  reported frame painted after their renewal, one count per target each pass. */
   recover: { bodies: number; clipped: number; unreported: number };
   /** The page changes the watch counted after it armed. */
   layout_changes: number;

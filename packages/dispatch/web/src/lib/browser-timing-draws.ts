@@ -21,8 +21,9 @@ export interface ElementPaint extends PerformanceEntry {
   readonly element: Element | null;
   readonly identifier: string;
   readonly renderTime: number;
-  /** When the paint phase of the entry's frame started on the main thread (Chromium 145 on),
-   *  where `renderTime` is when that frame was presented, which can come after later tasks. */
+  /** When the paint phase of the entry's frame started on the main thread (Chrome 145 on, as
+   *  MDN's browser-compat-data gives it), where `renderTime` is when that frame was presented,
+   *  which can come after later tasks. */
   readonly paintTime?: number;
 }
 
@@ -365,9 +366,9 @@ export class BrowserDraws {
         : (inboxOpen.held?.clipped ?? new WeakMap<Element, number>());
     // The latest paint phase of a frame that painted part of the result and that the browser
     // reported to this watch, taken or clipped. A frame reports every element it first painted
-    // together, so a visible target renewed before that paint phase, with no accepted paint, was
-    // painted there without an entry. `renderTime` cannot say this: a frame painted before the
-    // renewal can be presented after it.
+    // together, so a visible target renewed before that paint phase that still has no accepted
+    // paint got none the watch could take from that frame, and is renewed once. `renderTime`
+    // cannot say this: a frame painted before the renewal can be presented after it.
     let reported = Number.NEGATIVE_INFINITY;
     const owner = root.ownerDocument ?? document;
     // What an estimate's missed-paint record names, kept only for an Inbox open: every entry from
@@ -775,14 +776,24 @@ export class BrowserDraws {
         return;
       }
       frameBound = draw;
-      clearTimeout(timeout);
-      timeout = setTimeout(() => {
-        // Entries the browser made and has not delivered yet can still complete the open:
-        // nothing else drains them before the estimate ends the watch.
-        this.flush();
-        if (isCurrent()) output(draw, missedPaint());
-        else finish();
-      }, FIRST_SCREEN_ELEMENT_WAIT_MS);
+      const waitNative = (wait: number) => {
+        clearTimeout(timeout);
+        timeout = setTimeout(() => {
+          // Entries the browser made and has not delivered yet can still complete the open:
+          // nothing else drains them before the estimate ends the watch.
+          this.flush();
+          if (!isCurrent()) {
+            finish();
+            return;
+          }
+          // A result that went back to drawing after its bound (a body pending again, replies
+          // still to draw in view) gets the whole wait again once drawn, up to the open's bound.
+          const left = untilBound(started);
+          if (drawing && left > 0) waitNative(Math.min(FIRST_SCREEN_ELEMENT_WAIT_MS, left));
+          else output(draw, missedPaint());
+        }, wait);
+      };
+      waitNative(FIRST_SCREEN_ELEMENT_WAIT_MS);
       inboxOpen.estimated();
     };
     const watch = this.watchFrames(

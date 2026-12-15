@@ -151,8 +151,8 @@ test("the bodies completed in one task are all read before any of them is renewe
   }
 });
 
-test("a body whose completion throws leaves the bodies after it in the batch renewed, then throws", () => {
-  const roots = [0, 1].map((index) => {
+test("bodies whose completion throws leave the rest of the batch renewed, then every failure is thrown", () => {
+  const roots = [0, 1, 2].map((index) => {
     const root = document.createElement("div");
     root.innerHTML = `<p>Reply ${index} words</p>`;
     document.body.append(root);
@@ -169,7 +169,7 @@ test("a body whose completion throws leaves the bodies after it in the batch ren
         current: () => true,
         done: (target) => {
           fresh.push(target);
-          if (index === 0) throw new Error("the first body's highlight failed");
+          if (index < 2) throw new Error(`body ${index}'s highlight failed`);
         },
         identifier: `inbox-open:thread:body-${index}`,
         portalHosts: [],
@@ -178,8 +178,22 @@ test("a body whose completion throws leaves the bodies after it in the batch ren
       });
     }
     expect(batches).toHaveLength(1);
-    expect(() => batches[0]?.()).toThrow("the first body's highlight failed");
-    expect(fresh.map((target) => target?.textContent)).toEqual(["Reply 0 words", "Reply 1 words"]);
+    let thrown: unknown;
+    try {
+      batches[0]?.();
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown instanceof AggregateError).toBe(true);
+    expect((thrown as AggregateError).errors.map((error) => (error as Error).message)).toEqual([
+      "body 0's highlight failed",
+      "body 1's highlight failed",
+    ]);
+    expect(fresh.map((target) => target?.textContent)).toEqual([
+      "Reply 0 words",
+      "Reply 1 words",
+      "Reply 2 words",
+    ]);
   } finally {
     microtask.mockRestore();
     for (const root of roots) root.remove();

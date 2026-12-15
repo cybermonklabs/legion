@@ -83,9 +83,9 @@ func describeBool(value *bool) string {
 // The read of one ask runs every statement of its batch under the generic plan the batch's first
 // statement sets (queueBatchLocalSetting), as auto_explain reports the planner settings each ran
 // under on the read's connection; the server sends no other notice for the read, so it logs no
-// warning, where SET LOCAL there would log "SET LOCAL can only be used in transaction blocks" on
-// every read; and the connection's plan_cache_mode is its own again once the batch's implicit
-// transaction has ended.
+// warning (PostgreSQL logs "SET LOCAL can only be used in transaction blocks" for SET LOCAL in a
+// batch, since it runs no transaction block); and the connection's plan_cache_mode is its own
+// again once the batch's implicit transaction has ended.
 func TestTheAskReadPlansItsBatchGenericAndLogsNoWarning(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

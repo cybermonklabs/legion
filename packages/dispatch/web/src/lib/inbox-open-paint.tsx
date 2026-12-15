@@ -242,8 +242,13 @@ const queuedHolders = new Set<ReactHolder>();
 /** A React-owned holder's tagged element joins the tags the last release removes; one that
  *  mounts after that release, from a renewal an open claimed, loses its tag before it paints. */
 function keepTagged(element: HTMLElement): void {
-  if (claims > 0) tagged.add(element);
-  else element.removeAttribute("elementtiming");
+  if (claims > 0) {
+    tagged.add(element);
+    // A frame painted before this element mounted says nothing of its paint.
+    renewedAt.set(element, performance.now());
+  } else {
+    element.removeAttribute("elementtiming");
+  }
 }
 
 /** Lets renewals serve an Inbox open until the returned release: a body that completes, or is
@@ -288,9 +293,9 @@ const clipAnswered = new WeakMap<
   Element,
   { readonly renderTime: number; readonly layout: number; readonly reader: readonly unknown[] }
 >();
-/** The body generations already renewed once because the browser painted a frame after the
- *  target's renewal without reporting the target: a second renewal of the same generation would
- *  meet the same browser, so it waits for the next generation instead. */
+/** The body generations already renewed once because a reported frame painted after the target's
+ *  renewal held no accepted paint of the target: such a renewal is answered once, so a target the
+ *  watch keeps turning away costs one extra paint, not one per frame. */
 const unreportedAnswered = new WeakSet<InboxOpenRenewal>();
 
 function recoveryOf(renewal: InboxOpenRenewal): Recovery {
@@ -491,6 +496,17 @@ function renewBatch(): void {
   batch = undefined;
   const remounts = new Set(queuedHolders);
   queuedHolders.clear();
+  // A body's completion draws its own extras (highlights, diagrams, column widths); one body that
+  // throws there, or whose target cannot be read, must not leave the rest of the batch without its
+  // target or its remount. Every failure is thrown once the batch has run.
+  const failures: unknown[] = [];
+  const attempt = (step: () => void) => {
+    try {
+      step();
+    } catch (error) {
+      failures.push(error);
+    }
+  };
   const renewals = new Map<InboxOpenRenewal, InboxRenewalReason>();
   for (const { reason, renewal } of queued) {
     recoveryOf(renewal).queued = undefined;
@@ -503,7 +519,7 @@ function renewBatch(): void {
     // The renewal stays registered, so the next open's watch renews this body when it rescans; the
     // completion still hands back no target, which ends the body's deferred drawing.
     if (claims === 0) {
-      if (reason === "complete") renewal.done(undefined);
+      if (reason === "complete") attempt(() => renewal.done(undefined));
       continue;
     }
     const prior = renewals.get(renewal);
@@ -511,23 +527,17 @@ function renewBatch(): void {
       renewals.set(renewal, reason);
     }
   }
-  const decisions = [...renewals].map(([renewal, reason]) => {
-    const target = paintTarget(renewal.root, renewal.portalHosts, reason !== "complete");
-    return { candidate: candidateOf(target), target };
-  });
-  // A body's completion draws its own extras (highlights, diagrams, column widths); one that throws
-  // must not leave the bodies after it in the batch without a target.
-  let failure: { readonly error: unknown } | undefined;
-  const done = (renewal: InboxOpenRenewal, fresh: () => HTMLElement | undefined) => {
-    try {
-      renewal.done(fresh());
-    } catch (error) {
-      failure ??= { error };
-    }
-  };
-  let index = 0;
+  const decisions = new Map<InboxOpenRenewal, { candidate: Candidate; target: PaintTarget }>();
   for (const [renewal, reason] of renewals) {
-    const { candidate, target } = decisions[index++];
+    attempt(() => {
+      const target = paintTarget(renewal.root, renewal.portalHosts, reason !== "complete");
+      decisions.set(renewal, { candidate: candidateOf(target), target });
+    });
+  }
+  for (const [renewal, reason] of renewals) {
+    const decision = decisions.get(renewal);
+    if (decision === undefined) continue;
+    const { candidate, target } = decision;
     const recovery = recoveryOf(renewal);
     if (
       reason === "rescan" &&
@@ -541,23 +551,26 @@ function renewBatch(): void {
     recovery.wait = waits;
     report(renewal, reason, RENEWED[candidate.kind]);
     if (target === null) {
-      if (reason === "complete") done(renewal, () => undefined);
+      if (reason === "complete") attempt(() => renewal.done(undefined));
       // What the body shows may be React's alone, as a picture-only body's picture is.
       for (const holder of bodyHolders.get(renewal.root) ?? []) remounts.add(holder);
       continue;
     }
-    done(renewal, () => renew(renewal, target));
+    attempt(() => renewal.done(renew(renewal, target)));
   }
   if (claims > 0 && remounts.size > 0) {
     // Remounted now, the holders paint in the same frame as the nodes this batch moved.
-    flushSync(() => {
-      for (const holder of remounts) {
-        holder.wait = waits;
-        holder.renew();
-      }
-    });
+    attempt(() =>
+      flushSync(() => {
+        for (const holder of remounts) {
+          holder.wait = waits;
+          holder.renew();
+        }
+      })
+    );
   }
-  if (failure !== undefined) throw failure.error;
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, "Inbox body renewals failed");
 }
 
 const TEXT_BLOCKS = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";
