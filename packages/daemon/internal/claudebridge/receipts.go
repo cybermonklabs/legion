@@ -135,11 +135,31 @@ func (b *bridge) removeReceipts(w *receiptsWatch) {
 // publishReceipts writes on each receipts connection each receipt the journal owes that it has
 // not written there yet. A connection whose writer has fallen inboxPending lines behind is closed;
 // its client reconnects and is written every one again.
+//
+// A settled line goes out only once a sync of the transcript has covered its take's row
+// (transcriptRows), since Claude Code never syncs it and the client's receipt is its last record
+// of the take: a line whose row waits for its sync goes out once the sync counts it (counted), a
+// line whose row no read has found yet has the transcript read for it (syncedTakeWaits), and a
+// line whose row's sync failed is never written, so its client holds the Send.
 func (b *bridge) publishReceipts() {
 	if b.journal == nil || len(b.receiptConns) == 0 {
 		return
 	}
-	owed := b.journal.Receipts()
+	unread := false
+	var owed []JournalReceipt
+	for _, r := range b.journal.Receipts() {
+		if r.Of == JournalAckSettled {
+			if synced, found, _ := b.rows.rowSync(r.Attempt.UUID); !synced {
+				unread = unread || !found
+				continue
+			}
+		}
+		owed = append(owed, r)
+	}
+	if unread {
+		b.readFromNow()
+		b.rereadOwed()
+	}
 	for w := range b.receiptConns {
 		for _, r := range owed {
 			if w.sent[r] {
@@ -162,6 +182,15 @@ func (b *bridge) publishReceipts() {
 			}
 		}
 	}
+}
+
+// syncedTakeWaits is whether a settled line the journal owes waits for a read to find its take's
+// row, or for a sync that a file that could not be opened stopped (publishReceipts).
+func (b *bridge) syncedTakeWaits() bool {
+	return b.journal != nil && slices.ContainsFunc(b.journal.Receipts(), func(r JournalReceipt) bool {
+		synced, _, lost := b.rows.rowSync(r.Attempt.UUID)
+		return r.Of == JournalAckSettled && !synced && !lost
+	})
 }
 
 // acknowledged journals a client's ack of a receipt line, which retires it once durable.
@@ -213,19 +242,24 @@ var errSeenRefused = errors.New("the bridge refused this attempt on evidence tha
 // UUID this bridge holds answers it as that frame is decided, as it answers a client's
 // resubmission of a frame it holds (answeredNatively, joinHeld), and a row of its UUID in the
 // loaded snapshot of the transcript answers it taken once that take is durable (answerTaken).
-// With none of these, it is owed until a read finds its row (oweSeen).
+// With none of these, it is owed until a read finds its row (oweSeen). A take is answered at once
+// only where a sync has covered its row; otherwise the line is owed, and its settled line follows
+// once one has (publishReceipts).
 func (b *bridge) answerSeen(d delivery) {
 	s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]
 	earlier := s != nil && s.handover != nil && s.earlier
 	_, written := b.native[d.uuid]
+	synced, _, _ := b.rows.rowSync(d.uuid)
 	switch {
-	case s != nil && s.taken:
+	case s != nil && s.taken && synced:
 		b.log.Printf("Envoy delivery %s, whose client saw its row, is taken: the journal holds its take", d.id)
 		d.respond(nil)
 	case s != nil && s.refused > 0:
 		b.log.Printf("Envoy delivery %s, whose client saw its row, is refused: the journal holds a refusal of its attempt", d.id)
 		d.respond(errSeenRefused)
-	case earlier && (!b.recovered || s.outcome == recoveredOwed):
+	case s != nil && s.taken:
+		b.oweSeen(d)
+	case earlier && (!b.recovered || s.outcome == recoveredOwed || s.outcome == recoveredTaken && !synced):
 		b.oweSeen(d)
 	case earlier && b.answeredFromJournal(&d):
 		b.log.Printf("Envoy delivery %s, whose client saw its row, is answered as the restart decided its attempt (%s)", d.id, s.outcome)
@@ -234,7 +268,7 @@ func (b *bridge) answerSeen(d delivery) {
 		if b.native == nil || !b.answeredNatively(d, b.queue, false) {
 			b.joinHeld(d, b.queue)
 		}
-	case written:
+	case written && synced:
 		b.log.Printf("Envoy delivery %s, whose client saw its row, is in the native transcript, so Claude Code took it", d.id)
 		b.answerTaken(d, JournalEvidenceRow)
 	default:

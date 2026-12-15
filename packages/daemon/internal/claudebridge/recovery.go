@@ -388,8 +388,8 @@ func (b *bridge) decideOwed() {
 			b.startQueued()
 		}
 	}
-	if b.reading == nil && b.lateOwedWaits() {
-		b.log.Printf("the native transcript is read again for a Send an owed mark keeps")
+	if b.reading == nil && (b.lateOwedWaits() || b.syncedTakeWaits()) {
+		b.log.Printf("the native transcript is read again for a Send an owed mark keeps, or a settled line whose row waits for its sync")
 		b.readNative()
 	}
 	b.rereadOwed()
@@ -419,15 +419,15 @@ func (b *bridge) lateOwedWaits() bool {
 	})
 }
 
-// rereadOwed has the transcript read again (decideOwed) while an owed mark waits, so a session
-// that reads it for nothing else still decides it: after a wait on the clock that backs off with
-// each read in a row (readBackoff), from 1 s to 30 s. Once no owed mark waits, the next one waits
-// 1 s again.
+// rereadOwed has the transcript read again (decideOwed) while an owed mark waits, or a settled line
+// waits for its row to be found and synced (syncedTakeWaits), so a session that reads it for
+// nothing else still decides it: after a wait on the clock that backs off with each read in a row
+// (readBackoff), from 1 s to 30 s. Once nothing waits, the next one waits 1 s again.
 func (b *bridge) rereadOwed() {
 	if !b.recovered || b.recoverRetry != nil {
 		return
 	}
-	if len(b.owedAttempts()) == 0 && !b.lateOwedWaits() {
+	if len(b.owedAttempts()) == 0 && !b.lateOwedWaits() && !b.syncedTakeWaits() {
 		b.owedReads = 0
 		return
 	}
