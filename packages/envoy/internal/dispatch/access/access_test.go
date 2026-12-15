@@ -233,7 +233,7 @@ func TestARestrictedMemberIsNeverAdmittedByAGroup(t *testing.T) {
 func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 	for name, fragment := range map[string]string{
 		"PersonSeesProjectSQL":       store.PersonSeesProjectSQL("$1", "$2", "p"),
-		"VisibleProjectsSQL":         VisibleProjectsSQL(),
+		"VisibleProjectsSQL":         VisibleProjectsSQL,
 		"ProjectClause":              ProjectClause("p.key", "$1"),
 		"EveryProjectClause":         EveryProjectClause("$1"),
 		"OpenClause":                 OpenClause("$1"),

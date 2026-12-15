@@ -1368,6 +1368,8 @@ go_test(
         "keyed_bookkeeping_test.go",
         "keyed_delivery_repeat_test.go",
         "keyed_detached_test.go",
+        "keyed_write_guard_interface_controls_test.go",
+        "keyed_write_guard_interface_test.go",
         "keyed_write_guard_test.go",
         "large_write_arguments_test.go",
         "late_index_publication_test.go",

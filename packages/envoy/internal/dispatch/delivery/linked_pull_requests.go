@@ -91,19 +91,18 @@ type LinkedPullRequest struct {
 	Number int
 }
 
-// linkedPullRequestsQuery reads linkedPullRequestTerms in the order the links are listed in.
-// NewAttributor builds it once, as it builds every statement of the Attributor.
-func linkedPullRequestsQuery() string {
-	return `with recursive ` + linkedPullRequestTerms() + `
+// linkedPullRequestsRead reads linkedPullRequestTerms in the order the links are listed in. It is a
+// variable, not a field NewAttributor sets, so the keyed-write guard (api's
+// keyed_write_guard_test.go) reads its text where LinkedPullRequests sends it.
+var linkedPullRequestsRead = `with recursive ` + linkedPullRequestTerms() + `
 	select repo, number from linked_pulls order by url`
-}
 
 // LinkedPullRequests is every pull request the external links of issueKey name in a repository
 // the issue does not resolve to, in the order the issue lists its links. The result route reads
 // it to say which repositories a result of the issue may name a commit of (api/results_linked.go,
 // refuseUnknownCommit), so the route and the results read take one list.
 func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, issueKey string) ([]LinkedPullRequest, error) {
-	rows, err := q.Query(ctx, a.linkedQuery, issueKey)
+	rows, err := q.Query(ctx, linkedPullRequestsRead, issueKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the pull requests %s links: %w", issueKey, err)
 	}
