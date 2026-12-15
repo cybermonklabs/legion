@@ -696,11 +696,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   let recoverAgain = false
   options.inbox?.receipts?.bind({
     saved: state.inboxHolds(),
-    save: (holds) =>
-      state.saveInboxHolds(holds).catch((error: unknown) => {
-        warn(`could not save the inbox's held deliveries: ${messageFor(error)}`)
-        throw error
-      }),
+    save: (holds) => state.saveInboxHolds(holds),
     saveTake: async (hold) => {
       const late = lateWrite(hold)
       if (late !== undefined) {
@@ -817,11 +813,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const late = lateWrite(hold)
     const attempt = late === undefined ? undefined : parseAttemptKey(late.key)
     if (late === undefined || attempt === undefined) return
-    options.log?.(
-      withdrawn
-        ? `the Legion bridge withdrew attempt ${late.key}: ${reason}`
-        : `the Legion bridge decided Claude Code did not take attempt ${late.key}: ${reason}`,
-    )
     const target = messageReplyTarget({ id: attempt.messageId, attempt: attempt.attempt })
     const text = withdrawn ? bridgeWithdrewReply(reason) : NATIVE_WRITE_REFUSED_REPLY
     const posted = async (): Promise<boolean> => {
@@ -841,9 +832,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       else await errorReplyRecorded(target, text, recordReply)
       lateWrites.delete(hold[1])
       await persistLateWrites()
-    }).catch((error: unknown) => {
-      warn(replyWarning(attempt.messageId, error))
-      throw error
+      options.log?.(
+        withdrawn
+          ? `the Legion bridge withdrew attempt ${late.key}: ${reason}`
+          : `the Legion bridge decided Claude Code did not take attempt ${late.key}: ${reason}`,
+      )
     })
   }
 

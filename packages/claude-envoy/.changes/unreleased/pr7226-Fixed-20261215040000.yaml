@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In a Legion pane whose bridge takes receipts, when the plugin cannot save what a receipts line changes, or a restarted plugin cannot read Dispatch's thread for a watched Send, it now reopens the receipts connection after a wait that doubles from 250 ms up to 30 s while the failure lasts, and logs one line when the failing starts and one when an acknowledged line ends it. Before, it reopened the connection every 250 ms, and logged each failed attempt and each closed connection.
+time: 2026-12-15T04:00:00Z
+custom:
+  Issue: pr7226

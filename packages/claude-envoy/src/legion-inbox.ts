@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { createConnection, type Socket } from "node:net"
 import type { DeliveryCapability } from "@legion/contracts"
+import { messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import { rememberBounded } from "./bounded-set"
 import type {
@@ -215,6 +216,9 @@ export class InboxUnrecordedSendError extends Error {
 }
 
 const RECEIPTS_RECONNECT_MS = 250
+/** The longest wait before the receipts connection reopens while what its lines change cannot be
+ *  saved: each failure in a row doubles the wait from `RECEIPTS_RECONNECT_MS`, up to this. */
+const RECEIPTS_BACKOFF_MAX_MS = 30_000
 /** The refusal number at which the bridge drops a held frame and the session gives it up. */
 const GIVE_UP_REFUSAL = 3
 /** The refusal numbers remembered, so a refused line the bridge sends again after a lost
@@ -279,6 +283,14 @@ export interface InboxNotifierOptions {
   /** Ends the receipts connection and its reconnects. */
   readonly signal?: AbortSignal
   readonly log?: (text: string) => void
+  /** Reopens the receipts connection after `ms`, and answers how to cancel that: `setTimeout`
+   *  unless a test names another. */
+  readonly reopenAfter?: (reopen: () => void, ms: number) => () => void
+}
+
+function reopenWithTimer(reopen: () => void, ms: number): () => void {
+  const timer = setTimeout(reopen, ms)
+  return () => clearTimeout(timer)
 }
 
 /**
@@ -317,7 +329,7 @@ export function createInboxNotifier(
   receiptsVariable?: string,
   options: InboxNotifierOptions = {},
 ): InboxNotifier {
-  const { signal, log } = options
+  const { signal, log, reopenAfter = reopenWithTimer } = options
   const rows: InboxRows = attemptRows === socketPath ? "attempt" : "message"
   const takesReceipts = receiptsVariable === socketPath
   interface Waiting {
@@ -350,17 +362,23 @@ export function createInboxNotifier(
   let applying = 0
   let host: InboxReceiptsHost | undefined
   let receipts: Socket | undefined
-  let reconnect: ReturnType<typeof setTimeout> | undefined
+  /** Cancels the pending reopening of the receipts connection, if one is pending. */
+  let reconnect: (() => void) | undefined
+  /** How many effects in a row failed to save since the last ack after one (`acknowledgeAfter`):
+   *  the receipts connection reopens after a wait that doubles with each, and the failing state
+   *  is logged once as it starts and once as it ends. */
+  let failures = 0
   const holdKey = (id: string, uuid: string): string => `${id}\n${uuid}`
 
   const save = (): Promise<void> =>
     host?.save([...holds.values()].map(({ id, uuid }): InboxHold => [id, uuid])) ??
     Promise.resolve()
 
-  /** Saves a hold that begins, which no line waits on: the host reports its own failure, and the
-   *  next save holds the hold again. */
+  /** Saves a hold that begins, which no line waits on: the next save holds the hold again. */
   const saveUnawaited = (): void => {
-    void save().catch(() => undefined)
+    void save().catch((error: unknown) => {
+      log?.(`could not save the Legion inbox's held deliveries: ${messageFor(error)}`)
+    })
   }
 
   /** Once nothing is held and no line read waits for its ack, ends the receipts connection, after
@@ -368,7 +386,7 @@ export function createInboxNotifier(
   const closeIfIdle = (): void => {
     queueMicrotask(() => {
       if (holds.size > 0 || applying > 0) return
-      clearTimeout(reconnect)
+      reconnect?.()
       reconnect = undefined
       const open = receipts
       receipts = undefined
@@ -445,18 +463,30 @@ export function createInboxNotifier(
 
   /** Acknowledges `line` on `socket` once `effect`, what the line changes, is saved (see
    *  `InboxReceiptsHost`). An effect that rejects closes the connection unacknowledged, so the
-   *  next one gets the line again; one that closed meanwhile cannot carry the ack either. */
+   *  next one gets the line again; one that closed meanwhile cannot carry the ack either. Each
+   *  connection so closed in a row counts one failure (`failures`); the first is logged, and so
+   *  is the ack that ends them. */
   const acknowledgeAfter = (socket: Socket, line: ReceiptLine, effect: Promise<void>): void => {
     applying += 1
     void effect
       .then(
         () => {
-          if (!socket.destroyed) acknowledge(socket, line)
+          if (socket.destroyed) return
+          acknowledge(socket, line)
+          if (failures === 0) return
+          log?.(
+            `the Legion inbox saves what the bridge's receipts lines change again, after ${failures} failed attempts`,
+          )
+          failures = 0
         },
         (error: unknown) => {
-          log?.(
-            `could not save what the Legion bridge's ${line.kind} line of delivery ${line.id} changes, so it is not acknowledged and comes again: ${error instanceof Error ? error.message : String(error)}`,
-          )
+          if (socket.destroyed) return
+          failures += 1
+          if (failures === 1) {
+            log?.(
+              `could not save what the Legion bridge's ${line.kind} line of delivery ${line.id} changes, so it is not acknowledged and comes again on a receipts connection reopened after a wait that grows to ${RECEIPTS_BACKOFF_MAX_MS / 1000} s while saves fail: ${messageFor(error)}`,
+            )
+          }
           socket.destroy()
         },
       )
@@ -529,12 +559,18 @@ export function createInboxNotifier(
       (error) => {
         if (receipts !== socket) return
         receipts = undefined
-        if (opened) log?.(`the Legion inbox's receipts connection ended: ${error.message}`)
+        if (opened && failures === 0) {
+          log?.(`the Legion inbox's receipts connection ended: ${error.message}`)
+        }
         if (holds.size === 0 || signal?.aborted === true) return
-        reconnect = setTimeout(() => {
+        const wait =
+          failures === 0
+            ? RECEIPTS_RECONNECT_MS
+            : Math.min(RECEIPTS_RECONNECT_MS * 2 ** failures, RECEIPTS_BACKOFF_MAX_MS)
+        reconnect = reopenAfter(() => {
           reconnect = undefined
           openReceipts()
-        }, RECEIPTS_RECONNECT_MS)
+        }, wait)
       },
     )
     receipts = socket
@@ -548,7 +584,7 @@ export function createInboxNotifier(
   }
 
   signal?.addEventListener("abort", () => {
-    clearTimeout(reconnect)
+    reconnect?.()
     reconnect = undefined
     receipts?.destroy()
     receipts = undefined

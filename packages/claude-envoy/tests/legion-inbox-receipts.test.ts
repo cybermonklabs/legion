@@ -459,6 +459,49 @@ test("a settled line is acknowledged only once the host has saved its take, and 
   expect(settles).toEqual([["evt-saved", "uuid-saved"]])
 })
 
+// A save that keeps failing leaves its line unacknowledged on each connection, and the receipts
+// connection reopens after a wait that doubles from 250 ms with each failure in a row, up to
+// 30 s. One line is logged as the failing starts and one as the ack after a save ends it.
+test("a save that keeps failing reopens the receipts connection after waits that grow to 30 s, logs the failing once and its end once, and the line is acknowledged once the save succeeds", async () => {
+  const inbox = await bridge(({ id }) => ({ id, ok: true }))
+  const waits: number[] = []
+  const reopens: (() => void)[] = []
+  const logs: string[] = []
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, {
+    signal: inbox.signal,
+    log: (text) => logs.push(text),
+    reopenAfter: (reopen, ms) => {
+      waits.push(ms)
+      reopens.push(reopen)
+      return () => undefined
+    },
+  })
+  let failing = true
+  const { host, settles } = recordingHost([["evt-saved", "uuid-saved"]], {
+    saveTake: async () => {
+      if (failing) throw new Error("the disk is full")
+    },
+  })
+  notifier.receipts?.bind(host)
+  for (let attempt = 0; attempt < 9; attempt += 1) {
+    const socket = await until(`receipts connection ${attempt + 1}`, () => inbox.receipts[attempt])
+    send(socket, { kind: "settled", id: "evt-saved", uuid: "uuid-saved" })
+    await until(`reopening ${attempt + 1}`, () => waits.length === attempt + 1)
+    reopens[attempt]?.()
+  }
+  expect(waits).toEqual([500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000])
+  expect(inbox.acks()).toEqual([])
+  expect(logs).toHaveLength(1)
+  expect(logs[0]).toContain("the disk is full")
+  failing = false
+  const last = await until("receipts connection 10", () => inbox.receipts[9])
+  send(last, { kind: "settled", id: "evt-saved", uuid: "uuid-saved" })
+  await until("the acknowledgement", () => inbox.acks().length === 1)
+  expect(settles).toEqual([["evt-saved", "uuid-saved"]])
+  expect(logs).toHaveLength(2)
+  expect(logs[1]).toContain("after 9 failed attempts")
+})
+
 test("a frame's settled or refused line is acknowledged only once the hold's end is saved", async () => {
   const inbox = await bridge(({ id }) =>
     id === "evt-taken" || id === "evt-refused"
