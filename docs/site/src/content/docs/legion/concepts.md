@@ -837,16 +837,15 @@ repository setting or an App permission only a person can change.
 On a repository that deletes a merged branch, GitHub points a pull request whose base is another
 Legion issue's branch at the default branch by itself when the base merges. A merge of a task's own
 pull request into the branch of an issue above it, its parent's or an ancestor's, is that task's
-merge: the issue moves to `verifying` and closes on its checks, and its production check, where
-the project runs one, waits for the merge that carries the change to the default branch or to a
-branch not recorded for another issue's pull request. A merge into the branch of any other issue,
+merge: the issue moves to `verifying` and waits until GitHub confirms that a merge to the default
+branch contains the child's merge. It then closes on its checks. When the project runs a production
+check, that check uses the containing merge. A merge into the branch of any other issue,
 by a person or by a merger, closes nothing and moves no phase:
 the daemon records the merge and tells the architect that owns the issue (the architect above a
 child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
 and the base. A child then ends by a `done` that the controller or a person writes: its architect
 writes no status on a child, and the daemon sets such a write back, so the architect asks the
-controller (`escalate`) or a person. A root ends by a person's close. Neither waits for the base to
-merge; the production check waits as above.
+controller (`escalate`) or a person. A root ends by a person's close.
 
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
