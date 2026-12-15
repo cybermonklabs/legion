@@ -1,6 +1,6 @@
 // results_ci_live_heads_test.go holds Dispatch's copy of intake's CI evidence to a rule: the copy
 // keeps exactly the heads the results read can read. One set of issues and pull requests is read
-// by ciHeadsOf at each input a results read supports, the scope of a check that names no
+// by issueCIHeads at each input a results read supports, the scope of a check that names no
 // repository and of each repository's, at no named commit and at each commit a reader can name
 // (`?at=`). Each head of the world holds a revision 30 days old with check runs and commit
 // statuses. The protected set is the rows surviving the real retention statement: the heads the
@@ -346,19 +346,19 @@ func liveHeadsInputs() []liveHeadsInput {
 	return inputs
 }
 
-// liveHeadsRead is what ciHeadsOf answered for one issue at one input: each head it selected, as
+// liveHeadsRead is what issueCIHeads answered for one issue at one input: each head it selected, as
 // the copy keys it, and whether it could order the merges it read.
 type liveHeadsRead struct {
 	heads   []delivery.CIHead
 	ordered bool
 }
 
-// readLiveHeads is ciHeadsOf's answer for issue at input, using the request's own reader, each
+// readLiveHeads is issueCIHeads' answer for issue at input, using the request's own reader, each
 // selection keyed as the copy keys it (delivery.CIHeadOf).
 func readLiveHeads(t *testing.T, ctx context.Context, reader *comparisonReader, issue string, input liveHeadsInput) liveHeadsRead {
 	t.Helper()
 	served := reader.server
-	heads, ordered, err := served.ciHeadsOf(ctx, issue, input.scope, reader)
+	heads, ordered, err := served.issueCIHeads(ctx, issue, input.scope, reader)
 	if err != nil {
 		t.Fatalf("read the CI heads of %s in scope %q at %q: %v", issue, input.scope, input.at, err)
 	}
@@ -398,7 +398,7 @@ func liveHeadRows(t *testing.T, database *store.Store, head delivery.CIHead) [3]
 }
 
 // TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads: Over the issues of liveHeadsCases,
-// the heads ciHeadsOf selects at every input of liveHeadsInputs are, with the heads of merges a
+// the heads issueCIHeads selects at every input of liveHeadsInputs are, with the heads of merges a
 // read cannot order, exactly the heads the copy's retention protects, compared as the copy keys a
 // head: by its repository and its commit, so two repositories at one commit are two heads. Each
 // case's reads select its heads and no other, each by the input it names, before any head of the
@@ -456,14 +456,14 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 			if each.answers == nil {
 				before, after := reads[index][input], readOnly[index][input]
 				if before.ordered != after.ordered || !slices.Equal(before.heads, after.heads) {
-					t.Errorf("read-only ciHeadsOf(%s) in scope %q at %q = %+v, want the stored selection %+v",
+					t.Errorf("read-only issueCIHeads(%s) in scope %q at %q = %+v, want the stored selection %+v",
 						issues[index], input.scope, input.at, after, before)
 				}
 			}
 			after := readLiveHeads(t, t.Context(), newComparisonReader(t.Context(), served, input.at), issues[index], input)
 			before := reads[index][input]
 			if before.ordered != after.ordered || !slices.Equal(before.heads, after.heads) {
-				t.Errorf("after the read-only read, stored ciHeadsOf(%s) in scope %q at %q = %+v, want unchanged %+v",
+				t.Errorf("after the read-only read, stored issueCIHeads(%s) in scope %q at %q = %+v, want unchanged %+v",
 					issues[index], input.scope, input.at, after, before)
 			}
 		}
@@ -501,10 +501,10 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 				selectedBy[selected.head] = true
 				head, input := selected.head, selected.input
 				if read := reads[index][input]; !slices.Contains(read.heads, head) {
-					t.Errorf("ciHeadsOf(%s) in scope %q at %q selects %v before its copy rows were aged, want %s@%s among them", issues[index], input.scope, input.at, read.heads, head.Repo, head.HeadSHA)
+					t.Errorf("issueCIHeads(%s) in scope %q at %q selects %v before its copy rows were aged, want %s@%s among them", issues[index], input.scope, input.at, read.heads, head.Repo, head.HeadSHA)
 				}
 				if !protected[head] {
-					t.Errorf("the retention does not protect %s@%s, which ciHeadsOf(%s) selects in scope %q at %q", head.Repo, head.HeadSHA, issues[index], input.scope, input.at)
+					t.Errorf("the retention does not protect %s@%s, which issueCIHeads(%s) selects in scope %q at %q", head.Repo, head.HeadSHA, issues[index], input.scope, input.at)
 				}
 				if rows := liveHeadRows(t, database, head); rows != kept {
 					t.Errorf("the copy holds %v rows (head, checks, statuses) of %s@%s after the retention, want %v: a read selects it", rows, head.Repo, head.HeadSHA, kept)
@@ -513,7 +513,7 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 			for _, selected := range append(slices.Clone(each.selected), each.transient...) {
 				head, input := selected.head, selected.input
 				if read := readOnly[index][input]; !slices.Contains(read.heads, head) {
-					t.Errorf("read-only ciHeadsOf(%s) in scope %q at %q selects %v, want %s@%s among them",
+					t.Errorf("read-only issueCIHeads(%s) in scope %q at %q selects %v, want %s@%s among them",
 						issues[index], input.scope, input.at, read.heads, head.Repo, head.HeadSHA)
 				}
 			}
@@ -524,7 +524,7 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 			for _, input := range inputs {
 				for _, head := range readOnly[index][input].heads {
 					if !readOnlySelected[head] {
-						t.Errorf("read-only ciHeadsOf(%s) in scope %q at %q selects unexpected %s@%s",
+						t.Errorf("read-only issueCIHeads(%s) in scope %q at %q selects unexpected %s@%s",
 							issues[index], input.scope, input.at, head.Repo, head.HeadSHA)
 					}
 				}
@@ -532,14 +532,14 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 			for _, input := range inputs {
 				for _, head := range reads[index][input].heads {
 					if !selectedBy[head] {
-						t.Errorf("ciHeadsOf(%s) in scope %q at %q selects %s@%s, which the case names no read of", issues[index], input.scope, input.at, head.Repo, head.HeadSHA)
+						t.Errorf("issueCIHeads(%s) in scope %q at %q selects %s@%s, which the case names no read of", issues[index], input.scope, input.at, head.Repo, head.HeadSHA)
 					}
 				}
 			}
 			for _, scope := range each.unordered {
 				for _, input := range inputs {
 					if read := reads[index][input]; input.scope == scope && (read.ordered || len(read.heads) > 0) {
-						t.Errorf("ciHeadsOf(%s) in scope %q at %q = %v, ordered %t; want no head and the merges unordered", issues[index], scope, input.at, read.heads, read.ordered)
+						t.Errorf("issueCIHeads(%s) in scope %q at %q = %v, ordered %t; want no head and the merges unordered", issues[index], scope, input.at, read.heads, read.ordered)
 					}
 				}
 			}
@@ -567,7 +567,7 @@ func TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads(t *testing.T) {
 	slices.SortFunc(want, compareLiveHeads)
 	slices.SortFunc(protectedList, compareLiveHeads)
 	if !slices.Equal(protectedList, want) {
-		t.Errorf("the retention protects %v, want exactly %v: the heads ciHeadsOf selects at every input, and the heads of merges it cannot order", protectedList, want)
+		t.Errorf("the retention protects %v, want exactly %v: the heads issueCIHeads selects at every input, and the heads of merges it cannot order", protectedList, want)
 	}
 	if deleted != outside {
 		t.Errorf("the retention deleted %d heads, want %d: each head no read can read", deleted, outside)

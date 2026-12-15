@@ -26,13 +26,13 @@ const ciReadableSubjects = `subjects as (
 // ciReadableTerms are the WITH list of retention: issue_heads over every issue
 // (ciReadableSubjects, issueHeadsTerms), over the stored rows, the table itself, as a read with no
 // answers of its own request reads it. issue_heads is the relation every head the results read
-// selects from the stored rows comes from (HeadsAttributedTo, which api's ciHeadsOf reads in each
-// repository scope and at each named commit), so the retention keeps no second, narrower list. It
-// also keeps a head ciHeadsOf cannot select now because it cannot order its scope's merges: an open
-// pull request that later appears there, or a time of merge a later read learns, makes it a head a
-// read at its commit selects again. A head a read selects only from what its own request learned
-// and did not store (HeadAnswers) holds no row here, so the retention treats it as any head no
-// stored row selects.
+// selects from the stored rows comes from (HeadsAttributedTo, which api's issueCIHeads and
+// headBases read in each repository scope, on each check's branches and at each named commit), so
+// the retention keeps no second, narrower list. It also keeps a head a read cannot select now
+// because it cannot order its scope's merges: an open pull request that later appears there, or a
+// time of merge a later read learns, makes it a head a read at its commit selects again. A head a
+// read selects only from what its own request learned and did not store (HeadAnswers) holds no row
+// here, so the retention treats it as any head no stored row selects.
 func ciReadableTerms() string {
 	return `with recursive ` + ciReadableSubjects + `, ` + issueHeadsTerms()
 }

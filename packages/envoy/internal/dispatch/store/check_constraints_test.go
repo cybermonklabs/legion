@@ -211,6 +211,7 @@ var checkKinds = map[string]checkClass{
 	"ci_reconcile_passes.ci_reconcile_passes_ended_with_an_outcome":                   rowInvariant,
 	"comment_blocks.comment_blocks_check":                                             rowInvariant,
 	"comment_fallback_copies.comment_fallback_copies_check":                           rowInvariant,
+	"comment_list_marks.comment_list_marks_one_owner":                                 rowInvariant,
 	"comment_thread_follows.comment_thread_follows_session_id_check":                  canonicalText,
 	"comment_watermarks.comment_watermarks_one_owner":                                 rowInvariant,
 	"comments.comments_one_owner":                                                     rowInvariant,

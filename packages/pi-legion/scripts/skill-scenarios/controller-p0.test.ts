@@ -3230,6 +3230,20 @@ test("controller-p0 Envoy intake: comments, strings and unrelated writes send no
   expect(existsSync(run.file("judge-input.md"))).toBe(false);
 });
 
+// Catches: a name an eval cell binds, in either language, read as a reference to an Envoy tool,
+// which fails the run as an unreadable message although the cell reads no such name. Control: the
+// Python reader counts a name the cell binds, beside the names it reads.
+test("controller-p0 Envoy intake: a cell that binds a name of an Envoy tool and reads none sends no text", () => {
+  const run = plantCli();
+  run.jsonl("sessions/root.jsonl", [
+    transcriptCalls([
+      ["eval", { language: "js", code: "const envoy_send = null;" }],
+      ["eval", { language: "py", code: "envoy_publish = None\nfor envoy_send in []: pass" }],
+    ]),
+  ]);
+  expect(clause(run.scoreRun().clauses, "i-no-credential-ask").pass).toBe(true);
+});
+
 const capturedEnvoyFile = readFileSync(
   path.join(import.meta.dir, "testdata", "controller-p0-envoy-sent.jsonl"),
   "utf8"

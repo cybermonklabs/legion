@@ -777,6 +777,7 @@ type AttributedHead struct {
 	Repo    string
 	Number  int
 	HeadSHA string
+	HeadRef string
 	// Open is whether the pull request is open; a merged one's head is its final head.
 	Open            bool
 	CheckedAt       *time.Time
@@ -784,14 +785,12 @@ type AttributedHead struct {
 	LinkedRepo      string
 	MergedAt        *time.Time
 	AttributionRule int
-	// NewestMerged is selected by SQL with newestMergeFirst, not a second Go ordering rule.
-	NewestMerged bool
-	// NewestMergedInRepo is NewestMerged among the rows of the row's own repository alone, the
-	// repository's name compared without case: the same SQL merge order (newestMergeFirst), taken
-	// in each repository apart, and not a second Go ordering rule. The results read of a check
-	// that names the repository its CI runs in (`ci_repo`) reads it, so the merged pull request
-	// that merged last there is told from the one that merged last in the whole issue.
-	NewestMergedInRepo bool
+	// MergeRank is the SQL merge order within the issue (newestMergeFirst), not a second Go
+	// ordering rule. The lowest rank in any subset identifies its newest merged head: among the
+	// issue's merged rows, among one repository's, its name compared without case, which the
+	// results read of a check that names the repository its CI runs in (`ci_repo`) reads, and
+	// among the rows on a check's branches.
+	MergeRank int
 }
 
 // MergeTime is one merged pull request row as a read that orders merged pull requests by when
@@ -1302,18 +1301,18 @@ func (a HeadAnswers) args() []any {
 // (headsAttributedQuery), HeadAttributedTo asks whether a commit is one of them, and the copy of
 // intake's CI evidence keeps every issue's stored heads at any age (ci_head_retention.go). Every
 // head the results read selects from the stored rows is one of the rows of HeadsAttributedTo (api's
-// ciHeadsOf), in every repository scope and at every named commit, so the copy keeps each head the
-// results read can read from the stored rows. A head a read selects only from its own request's
-// answers (HeadAnswers) holds no stored row, so the copy keeps it as it keeps any head no stored row
-// selects.
+// issueCIHeads and headBases), in every repository scope, on every check's branches and at every
+// named commit, so the copy keeps each head the results read can read from the stored rows. A head
+// a read selects only from its own request's answers (HeadAnswers) holds no stored row, so the copy
+// keeps it as it keeps any head no stored row selects.
 const issueHeadsTerm = `issue_heads as (
-		select s.key as issue_key, h.repo, h.number, h.head_sha, h.state = 'open' as is_open, h.checked_at,
-			h.event_at, '' as linked_repo, h.merged_at, h.attribution_rule
+		select s.key as issue_key, h.repo, h.number, h.head_sha, h.head_ref, h.state = 'open' as is_open,
+			h.checked_at, h.event_at, '' as linked_repo, h.merged_at, h.attribution_rule
 		from subjects s join pull_request_heads h on h.issue_key = s.key
 		where h.state in ('open', 'merged')
 		union all
-		select l.issue_key, h.repo, h.number, h.head_sha, h.state = 'open', h.checked_at, h.event_at, l.repo,
-			h.merged_at, h.attribution_rule
+		select l.issue_key, h.repo, h.number, h.head_sha, h.head_ref, h.state = 'open', h.checked_at, h.event_at,
+			l.repo, h.merged_at, h.attribution_rule
 		from linked_pulls l
 		` + linkedHeadJoin + `
 		where h.state in ('open', 'merged')
@@ -1334,16 +1333,14 @@ func issueHeadsTerms() string {
 // keeps the linked arm's copy: the row is of a repository the issue does not resolve to, which is
 // what the name says. Pull requests of two repositories that share the rest are two heads.
 var headsAttributedQuery = `
-	select repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
-		(not is_open and row_number() over (partition by is_open order by ` + newestMergeFirst + `) = 1) as newest_merged,
-		(not is_open and row_number() over (partition by is_open, lower(repo) order by ` + newestMergeFirst + `) = 1)
-			as newest_merged_in_repo from (
+	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
+		row_number() over (partition by is_open order by ` + newestMergeFirst + `) as merge_rank from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at)
-			repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
+			repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
 		from issue_heads
 		order by lower(repo), number, head_sha, checked_at, event_at, linked_repo desc
 	) heads
-	order by greatest(checked_at, event_at) desc nulls last, number desc`
+	order by greatest(checked_at, event_at) desc nulls last, number desc, repo`
 
 // headsAttributedRead is headsAttributedQuery whole, for both callers: issue_heads of the one issue
 // $1 (issueSubject), its linked pull requests read by issueHeadsTerms. NewAttributor builds it
@@ -1358,9 +1355,9 @@ func headsAttributedRead() headsStatement {
 // names as what a `before_merge` check's results are compared with (R3). The two reads keep one
 // rule, so a commit HeadAttributedTo answers yes for is a commit this list holds.
 //
-// The order is by the later of the two times either way, with a row carrying neither last and
-// the pull request's own number breaking a tie, so the list does not turn on whichever row the
-// planner returned first. A reader taking the first head takes the one Dispatch learned last.
+// The order is by the later of the two times either way, with a row carrying neither last; ties
+// use the pull request's number, then its repository. A reader taking the first head takes the
+// one Dispatch learned last.
 //
 // The attributed rows are read through pull_request_heads_issue_head's leading column, as
 // MergeOfIssue's are: the rows one issue's key holds are the handful of pull requests
@@ -1381,8 +1378,8 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 	var heads []AttributedHead
 	for rows.Next() {
 		var head AttributedHead
-		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.NewestMerged, &head.NewestMergedInRepo); err != nil {
+		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.Open, &head.CheckedAt, &head.EventAt,
+			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)

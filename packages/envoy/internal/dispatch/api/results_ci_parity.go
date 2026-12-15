@@ -93,7 +93,7 @@ type ciCopyRead struct {
 // readCICopy reads what the copy holds of heads and of their checks named in names, in one
 // statement (delivery.ReadCIHeadCopies) on a hold mark of its own (store.ForConcurrentRead).
 // readCIHeads runs it beside the reads of GitHub under the same ciReadDeadline. Both reads choose
-// the run of each name at each head by newerCIRun, and ciAnswerAtHead derives both answers. The
+// the run of each name at each head by newerCIRun, and ciAnswerOf derives both answers. The
 // copy keys each head by its repository, lower-cased, and its commit (delivery.CIHeadOf), and
 // stores each run under its canonical name, as a check names it.
 func (s *server) readCICopy(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}) ciCopyRead {
@@ -175,7 +175,7 @@ func (c *ciParity) githubUnreadable() {
 // newest revision is not complete and holds no run of p's name; its chosen run is unresolved;
 // GitHub's chosen run is newer than its own (ciCopyBehind), or its complete head holds no run of a
 // name GitHub has; and else the copy's answer, derived by the rule GitHub's answer is
-// (ciAnswerAtHead), matches GitHub's on every field of the parity list or differs on some. GitHub's
+// (ciAnswerOf), matches GitHub's on every field of the parity list or differs on some. GitHub's
 // answer there is answer, with result, derived from run, GitHub's chosen run of p's name, nil where
 // it has none. head is at headAt in the heads the read of the copy was given. Each outcome but a
 // match and copy_unreadable is recorded: the fields that differ each in a row of its own, and the
@@ -184,7 +184,7 @@ func (c *ciParity) githubUnreadable() {
 // Two observations of one run, one check-run id both hold, are compared field by field where the CI
 // evidence contract's order finds them equal, finds that neither settles the other, as of two
 // completed observations that differ, or finds the copy's further on.
-func (c *ciParity) compare(p provedCI, head delivery.NewestHead, headAt int, job jobAtHead, words lineWords, run *ciRun, answer *model.CheckCI, result *displaymodel.CheckResult) {
+func (c *ciParity) compare(p provedCI, head delivery.NewestHead, headAt int, words lineWords, run *ciRun, answer *model.CheckCI, result *displaymodel.CheckResult) {
 	if c == nil {
 		return
 	}
@@ -217,7 +217,7 @@ func (c *ciParity) compare(p provedCI, head delivery.NewestHead, headAt int, job
 		c.add(outcome, c.row(p, key, ciParityOutcomeNames[outcome], ciParityRunValue(chosen.run), ciParityRunValue(run)))
 		return
 	}
-	copyAnswer, copyResult := ciAnswerAtHead(c.issueKey, p, head, chosen.run, job, words)
+	copyAnswer, copyResult := ciAnswerOf(*p.check, p.name, head, chosen.run, words)
 	ours, theirs := ciParityValues(copyAnswer, copyResult, chosen.run), ciParityValues(answer, result, run)
 	var rows []delivery.CIParityRow
 	for index, field := range ciParityFieldNames {
