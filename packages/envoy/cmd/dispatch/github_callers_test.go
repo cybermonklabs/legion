@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -53,19 +55,20 @@ import (
 //
 // The rows cover every call site of the GitHub client that a path of the server reaches, as
 //
-//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|CheckRun|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CreateCheckRun|CreateIssueComment|DefaultBranch|Deliveries|DeliveryPermissions|Dir|DirFiles|File|ForceCancel|GraphQL|HasCommit|Installation|Installed|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|NewestIssueCloseEventSince|Read|ReadConditionalWithin|ReadInstallations|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
+//	git grep -n -E '\b(client|github|gitHub|GitHub)\.(AppIdentity|ArtifactZip|Branch|CheckRun|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CreateCheckRun|CreateIssueComment|DefaultBranch|Deliveries|DeliveryPermissions|Dir|DirFiles|File|ForceCancel|GraphQL|HasCommit|Installation|Installed|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|NewestIssueCloseEventSince|Read|ReadConditionalWithin|ReadInstallations|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
 // finds them, and a path of the server reaches every call site it finds.
-// Four of the call sites are method values: the token mints the merge window evaluator hands its
-// token cache (mergewindow/evaluator.go), and the cancel client's ReadToken and WriteToken, which
+// Five of the call sites are method values: the token mints the merge window evaluator hands its
+// token cache (mergewindow/evaluator.go), the cancel client's ReadToken and WriteToken, which
 // the cancel worker's pass hands takeToken (mergewindow/cancel/modes.go, readToken and
-// writeToken). Two matching lines are comments (delivery/github_prs.go and redeliver/doc.go). The
-// methods include every exported githubapp.Client method that sends a request: each
-// `func (c *Client)` of the package but RequestDeadline, TokenScope, RateBucket, OwnCalls,
-// AppJWTCalls and SecondaryUntil, which read the client's own state. ReadToken, WriteToken, Read
-// and ForceCancel also cover each exported method of the cancel App's own client
-// (githubapp.CancelClient). The reached call sites are grouped by the code path that reaches each
-// one, one row for each path a tag of its own covers:
+// writeToken), and the installation lookup startDelivery hands the CI head backfill's budget
+// (startup_delivery.go, delivery.CIHeadBudget.InstallationOf). Two matching lines are comments
+// (delivery/github_prs.go and redeliver/doc.go). The methods include every exported
+// githubapp.Client method that sends a request: each `func (c *Client)` of the package but
+// RequestDeadline, TokenScope, RateBucket, OwnCalls, AppJWTCalls and SecondaryUntil, which read
+// the client's own state. ReadToken, WriteToken, Read and ForceCancel also cover each exported
+// method of the cancel App's own client (githubapp.CancelClient). The reached call sites are
+// grouped by the code path that reaches each one, one row for each path a tag of its own covers:
 //
 //   - results: api/results_ci.go, from both results routes (deriveCIResults).
 //   - proxy: githubapi/proxy.go, from the proxy's mount (routes/router.go).
@@ -101,6 +104,9 @@ import (
 //     and ArtifactZip).
 //   - ci_verify: cireconcile/verify.go and heads.go, from the verify loop's answers to a verify
 //     request and to a read request.
+//   - ci_head_backfill: cmd/dispatch/startup_delivery.go's installation lookup, from the CI head
+//     backfill's pass (delivery.CIHeadBackfill.Run), which looks up the installation of an
+//     enrolled head's repository to read its budget.
 //   - webhook_redelivery: redeliver/sweep.go.
 //   - rate_reading: cmd/dispatch/ratereading.go.
 //   - merge_group_cancel: mergewindow/cancel/github.go and modes.go, from the cancel worker's pass
@@ -461,6 +467,38 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			sha := fmt.Sprintf("%040d", 12)
 			verifyAnswer(t, "read."+cistore.Key("acme", "requested", "12", sha),
 				fmt.Sprintf(`{"kind":"read","owner":"acme","repo":"requested","number":"12","sha":%q}`, sha))
+		}},
+		{"ci_head_backfill", "the CI head backfill's pass, which looks up the installation of an enrolled head's repository to read its budget (delivery.CIHeadBackfill.Run)", "ci_head_backfill", func(t *testing.T) {
+			// No row before this one asked GitHub about the head's repository, so the client's
+			// cache does not answer the pass's lookup of its installation.
+			head := delivery.CIHeadOf("acme/backfilled", fmt.Sprintf("%040d", 13))
+			if _, err := delivery.RecordCIParity(t.Context(), database.Pool, nil, []delivery.CIHead{head}, time.Now()); err != nil {
+				t.Fatalf("enroll %s@%s: %v", head.Repo, head.HeadSHA, err)
+			}
+			// Built as startDelivery builds it, but for its asks, which go to intake and not to
+			// GitHub, and for its rate reading, which is not started: a started one would call
+			// GitHub as rate_reading during the row.
+			var lines logtest.Buffer
+			reading := newRateReading(appCtx.GitHub(), slog.New(slog.DiscardHandler), "", nil, githubrate.BeforeReset)
+			backfill := delivery.NewCIHeadBackfill(database.Pool, attributor, func(context.Context, delivery.CIHead, time.Time) error { return nil },
+				nil, slog.New(slog.NewJSONHandler(&lines, nil))).
+				HoldBackBy(delivery.CIHeadBudget{InstallationOf: appCtx.GitHub().RepositoryInstallation, NewestCore: reading.newestCore})
+			backfillLeases := leases(t, "process registry prune")
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				backfill.Run(ctx, backfillLeases, delivery.LeasedPass{
+					Lease:    processes.PruneLease,
+					Interval: processes.PruneInterval,
+					Pass:     func(ctx context.Context) { processes.PrunePass(ctx, database.Pool) },
+				})
+			}()
+			testwait.Eventually(t, "the CI head backfill's first pass to log its line", func() bool {
+				return strings.Contains(lines.String(), `"msg":"ci_head_backfill_pass"`)
+			})
+			cancel()
+			testwait.Receive(t, "the CI head backfill to stop", done)
 		}},
 		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
 			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, counter)

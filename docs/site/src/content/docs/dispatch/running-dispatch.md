@@ -727,7 +727,9 @@ before. It holds:
   (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other
   route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
   names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
-  installation's token; today it calls with the App's own credential alone.
+  installation's token; today it calls with the App's own credential alone. The CI head
+  backfill's lookups of the installation whose budget it reads, `ci_head_backfill`, also use the
+  App's own credential alone, so they appear in neither own count.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names

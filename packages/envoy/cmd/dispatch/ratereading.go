@@ -87,9 +87,10 @@ const rateReadingCaller = "rate_reading"
 // (api.server.deriveCIResults) whichever route reads it, proxy for the GitHub proxy
 // (/api/github/rest/*), api for every other route of the API, rate_reading for the reading itself,
 // and other for a call nothing tagged, which no caller of the process makes
-// (TestEveryGitHubCallerCountsUnderItsOwnKind). webhook_redelivery
-// would appear in them only were the sweep to call with an installation token, and it calls with
-// the App's JWT alone, so its calls count in app_jwt_own.
+// (TestEveryGitHubCallerCountsUnderItsOwnKind). webhook_redelivery and ci_head_backfill, the CI
+// head backfill's lookups of the installations whose budget it reads (delivery.CIHeadBackfill),
+// would appear in them only were the sweep or the backfill to call with an installation token,
+// and both call with the App's JWT alone, so their calls count in app_jwt_own.
 //
 // The reading prints no line of the cancel App's installation: it lists the primary App's
 // installations alone. The cancel's calls with installation tokens count on the shared counter
