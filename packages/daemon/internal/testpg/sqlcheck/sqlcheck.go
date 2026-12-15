@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"runtime"
 	"slices"
@@ -102,20 +103,23 @@ func (t *Tracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.Trac
 func (*Tracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // trace notes who sent sql where it names pull_requests (writers), and records it when it reads
-// tree state project-wide, or cannot be classed, the daemon's code, not a test's, sent it, and no
-// function of allowed is on the stack.
+// tree state project-wide, or cannot be classed, the daemon's code, not a test's, sent it, and the
+// allow table does not admit its sender.
 func (t *Tracer) trace(ctx context.Context, sql string, args []any) {
-	if t == Process && strings.Contains(sql, "pull_requests") {
-		if _, sender, product := senders(); product {
-			noteWriter(sql, sender)
-		}
-	}
 	refused := treelock.ProjectRead(ctx) != nil
 	held := treelock.HeldOf(ctx)
 	taken := held != nil && held.Mark()
 	t.mu.Lock()
 	t.sent++
 	t.mu.Unlock()
+	names := strings.Contains(sql, "pull_requests")
+	if !refused && !t.All && !names {
+		return
+	}
+	callers, sender, product := senders()
+	if names && t == Process && product {
+		noteWriter(sql, sender)
+	}
 	if !refused && !t.All {
 		return
 	}
@@ -128,8 +132,7 @@ func (t *Tracer) trace(ctx context.Context, sql string, args []any) {
 	if err == nil && !read {
 		return
 	}
-	callers, _, product := senders()
-	if !product || slices.ContainsFunc(callers, isAllowed) {
+	if !product || isAllowed(sender, callers) {
 		return
 	}
 	t.mu.Lock()
@@ -137,36 +140,73 @@ func (t *Tracer) trace(ctx context.Context, sql string, args []any) {
 	t.reads = append(t.reads, Read{SQL: sql, Args: slices.Clone(args), Refused: refused, Taken: taken, Err: err, Callers: callers})
 }
 
-// allowed are the functions under which a read of tree state across the project may be sent under
-// a tree scope, by frame name, with the reason. A frame of a function's closure or of a generic
-// function's instance counts as the function's.
-var allowed = map[string]string{
-	"internal/treelock.": "the fence's own reads: those that resolve a scope before its take, and the guards' reads of " +
-		"what the held scope covers (ProjectReadOfNews, projectReadOfIssueTrees)",
-	"internal/record.(*Postgres).OpenPullRequestsOnBase": "treelock.ProjectReadOfBase: the read of a base the held scope names",
-	"internal/record.(*Postgres).StackedCheckWaits":      "treelock.ProjectReadOfBase: the read of a base the held scope names",
-	"internal/record.(*Postgres).GatesRestingOn":         "treelock.ProjectReadOfAncestors: every writer of these steps holds the ancestors' keys",
-	"internal/record.(*Postgres).GatesByPendingAsk":      "treelock.ProjectReadOfAncestors: every writer of these steps holds the ancestors' keys",
-	"internal/record.(*Postgres).GatesForBasisArtifact":  "treelock.ProjectReadOfAncestors: every writer of these steps holds the ancestors' keys",
-	"internal/record.(*Postgres).TreeTold":               "treelock.ProjectReadOfNews: the held scope holds every tree whose deliveries carry the tree's news",
-	"internal/workflow.(*Engine).stackedBaseRow":         "treelock.ProjectReadOfIssues: the held scope holds the trees of the pull requests on the stacked base",
-	"internal/record.(*Postgres).SessionClaim": "one session's claim, by the key (project, kind, name) of claim_sessions, " +
-		"which the classifier does not read as a key",
-	"internal/store.(*PodRecords).ClaimBySession": "one session's claim, by the claims' session index (md5(session) = md5($2) and session = $2), " +
-		"which the classifier does not read as a key",
-	"internal/store.(*PodRecords).ClaimInReleaseBySession": "one session's claim in a release, by the claims' session index, " +
-		"which the classifier does not read as a key",
+// Allowance is why a read of tree state across the project may be sent under a tree scope.
+type Allowance struct {
+	// Guard is the function of treelock that admits the read where the held scope holds what the
+	// read names, and "" for a read the classifier reads as unkeyed that one key does bind. A read
+	// with a guard refuses under a scope that holds none of it, which record's
+	// TestEveryProjectReadOfTreeStateRefusesUnderATreeScope holds it to (scopeGuarded); a read
+	// without one never refuses.
+	Guard string
+	// Under is the function that must be on the stack beneath the sender, and "" where the sender
+	// is admitted whoever called it: a read one caller's guard admits is allowed under that caller
+	// alone.
+	Under string
+	// Reason is why the read is admitted.
+	Reason string
 }
 
-// isAllowed is whether frame is of a function allowed names.
-func isAllowed(frame string) bool {
-	for name := range allowed {
-		if strings.HasSuffix(name, ".") && strings.HasPrefix(frame, name) ||
-			frame == name || strings.HasPrefix(frame, name+".func") || strings.HasPrefix(frame, name+"[") {
+// allowed are the senders of a read of tree state across the project that may be sent under a tree
+// scope, by frame name. A key ending in a dot names a package, every sender of which is admitted.
+// A sender's closure, and a generic function's instance, count as the sender.
+var allowed = map[string]Allowance{
+	"internal/treelock.": {Reason: "the fence's own reads: those that resolve a scope before its take, and the guards' reads of " +
+		"what the held scope covers (ProjectReadOfNews, projectReadOfIssueTrees)"},
+	"internal/record.(*Postgres).OpenPullRequestsOnBase": {Guard: "treelock.ProjectReadOfBase",
+		Reason: "the read of a base the held scope names"},
+	"internal/record.(*Postgres).StackedCheckWaits": {Guard: "treelock.ProjectReadOfBase",
+		Reason: "the read of a base the held scope names"},
+	"internal/record.(*Postgres).GatesRestingOn": {Guard: "treelock.ProjectReadOfAncestors",
+		Reason: "every writer of these steps holds the ancestors' keys"},
+	"internal/record.(*Postgres).GatesByPendingAsk": {Guard: "treelock.ProjectReadOfAncestors",
+		Reason: "every writer of these steps holds the ancestors' keys"},
+	"internal/record.(*Postgres).GatesForBasisArtifact": {Guard: "treelock.ProjectReadOfAncestors",
+		Reason: "every writer of these steps holds the ancestors' keys"},
+	"internal/record.(*Postgres).TreeTold": {Guard: "treelock.ProjectReadOfNews",
+		Reason: "the held scope holds every tree whose deliveries carry the tree's news"},
+	"internal/record.(*Postgres).SessionClaim": {
+		Reason: "one session's claim, by the key (project, kind, name) of claim_sessions, which the classifier does not read as a key"},
+	"internal/store.(*PodRecords).ClaimBySession": {
+		Reason: "one session's claim, by the claims' session index (md5(session) = md5($2) and session = $2), " +
+			"which the classifier does not read as a key"},
+	"internal/store.(*PodRecords).ClaimInReleaseBySession": {
+		Reason: "one session's claim in a release, by the claims' session index, which the classifier does not read as a key"},
+}
+
+// Allowed is the allow table: each sender admitted, by frame name.
+func Allowed() map[string]Allowance { return maps.Clone(allowed) }
+
+// isAllowed is whether allowed admits the read that sender sent with callers beneath it: a sender
+// the table names, under the caller its entry names where it names one.
+func isAllowed(sender string, callers []string) bool {
+	for name, allowance := range allowed {
+		if !frameIs(sender, name) {
+			continue
+		}
+		if allowance.Under == "" || slices.ContainsFunc(callers, func(frame string) bool { return frameIs(frame, allowance.Under) }) {
 			return true
 		}
 	}
 	return false
+}
+
+// frameIs is whether frame is of the function name, or of name's package where name ends in a dot:
+// the function itself, a closure of it, or an instance of a generic one.
+func frameIs(frame, name string) bool {
+	if strings.HasSuffix(name, ".") {
+		return strings.HasPrefix(frame, name)
+	}
+	return frame == name || strings.HasPrefix(frame, name+".func") || strings.HasPrefix(frame, name+"[")
 }
 
 // Mark is how many reads the tracer holds: what a step sends is read from there (Since).
@@ -231,18 +271,23 @@ func report(w io.Writer, tracer *Tracer) bool {
 
 const module = "github.com/sjawhar/legion/daemon/"
 
-// plumbing are the frames between pgx and the function that sends a statement: the pool's and
-// transaction's send methods, and this package.
+// plumbing are the frames between pgx and the function whose statement it is: the pool's and
+// transaction's send methods, this package, and the shared senders, each of which sends the
+// statement of the function that handed it a predicate. The read's owner is the innermost frame
+// that is none of them, so an allowance is judged against the function the read belongs to and not
+// against a caller above it, which would admit every read beneath that caller.
 var plumbing = []string{
 	module + "internal/platform/pg.",
 	module + "internal/store.(*Pool).Query", module + "internal/store.(*Pool).QueryRow", module + "internal/store.(*Pool).Exec",
 	module + "internal/testpg/sqlcheck.",
+	module + "internal/record.gatesWhere",
+	module + "internal/store.(*PodRecords).listenerClaim", module + "internal/store.claimInRelease",
 }
 
-// senders is the daemon's function frames at the send, innermost first; the innermost one that is
-// no plumbing, the sender; and whether the sender is the daemon's own code, not a test's: a test's
-// function that sends its own SQL inside a transaction the store opens is the test's statement, not
-// the product's.
+// senders is the daemon's function frames at the send, innermost first; the read's owner, the
+// innermost frame that is no plumbing; and whether the owner is the daemon's own code, not a
+// test's: a test's function that sends its own SQL inside a transaction the store opens is the
+// test's statement, not the product's.
 func senders() ([]string, string, bool) {
 	size := 64
 	for {

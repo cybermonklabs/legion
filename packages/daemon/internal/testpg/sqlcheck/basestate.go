@@ -26,18 +26,17 @@ const BaseStateWriter = "internal/record.(*Postgres).PutPullRequest"
 // writes it.
 const TestSchema = "legion_test"
 
-// baseStateLog is the test schema's log of each statement that changed a pull request's base or
-// state, as PostgreSQL read it (current_query()), which a trigger on pull_requests writes: an insert,
-// or an update whose new base or state differs from the old. It is in a schema of its own, so no
-// test that reads the daemon's own schema sees it, and the write fence holds none of it. A text is
-// kept once, by its digest: a long text is past what a btree index holds.
+// baseStateLog is the test schema's log of each statement that writes a pull request's base or
+// state, as PostgreSQL read it (current_query()), which a trigger on pull_requests writes: every
+// insert, and every update that names either column, whatever the values it writes. A second
+// writer that sets a column to what it already holds is a second writer still, and the walk this
+// replaces failed it whatever the value. It is in a schema of its own, so no test that reads the
+// daemon's own schema sees it, and the write fence holds none of it. A text is kept once, by its
+// digest: a long text is past what a btree index holds.
 const baseStateLog = `create schema legion_test;
 create table legion_test.base_state_writes (digest text primary key, query text not null);
 create function legion_test.log_base_state_write() returns trigger language plpgsql as $$
 begin
-  if tg_op = 'UPDATE' and old.base is not distinct from new.base and old.state is not distinct from new.state then
-    return null;
-  end if;
   insert into legion_test.base_state_writes (digest, query) values (md5(current_query()), current_query())
     on conflict do nothing;
   return null;

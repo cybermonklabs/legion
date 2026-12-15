@@ -153,6 +153,20 @@ func ForIssueIfRecorded(issue string) Scope {
 	return Scope{Kind: KindTrees, OptionalIssues: []string{issue}}
 }
 
+// ForIssueWithAncestor is the scope of issue's tree and of ancestor's, with ancestor's own issue
+// key where no record holds it: the scope of a write that reads or writes a step of issue resting
+// on ancestor (ProjectReadOfAncestors, the design_gates fence).
+func ForIssueWithAncestor(issue, ancestor string) Scope {
+	return Scope{Kind: KindTrees, Issues: []string{issue}, OptionalIssues: []string{ancestor}, IssueKeys: []string{ancestor}}
+}
+
+// ForIssueKey is the scope of the tree of the issue key names where a record holds it, as
+// ForIssueIfRecorded is, and of that issue's own key whether or not one does: the scope of a write
+// of an issue that may not be recorded, which readers and writers of a step resting on it hold.
+func ForIssueKey(key string) Scope {
+	return Scope{Kind: KindTrees, OptionalIssues: []string{key}, IssueKeys: []string{key}}
+}
+
 // ForOwnIssueIfRecorded is ForIssueIfRecorded of an issue of the transaction's own project, and no
 // tree for an issue of another project (OwnProjectOnly filters OptionalIssues alone). It is the
 // issue half of a push to an issue's branch: the push also writes every pull request recorded on

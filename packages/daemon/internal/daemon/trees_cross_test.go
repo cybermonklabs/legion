@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -137,29 +136,15 @@ func (h heldWrite) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.
 	return intake.Result{}, nil
 }
 
-// applyingAsync applies fact on pool with handlers, marked as source's id, on a goroutine of its
-// own, and answers its error.
-func applyingAsync(ctx context.Context, pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) <-chan error {
-	done := make(chan error, 1)
-	go func() {
-		result, err := intake.ApplyFact(pg.InClass(ctx, pg.ClassFacts), pool, source, id, fact, handlers...)
-		if err == nil && result.Refusal != nil {
-			err = fmt.Errorf("refused: %#v", result.Refusal)
-		}
-		done <- err
-	}()
-	return done
-}
-
-func receive(t *testing.T, what string, done <-chan error) error {
+// receive is what receiveOutcome answers read as one error, a refusal among them: the callers that
+// judge only whether the fact applied.
+func receive(t *testing.T, what string, done <-chan factOutcome) error {
 	t.Helper()
-	select {
-	case err := <-done:
-		return err
-	case <-time.After(crossWait):
-		t.Fatalf("%s did not end", what)
-		return nil
+	outcome := receiveOutcome(t, what, done)
+	if outcome.err == nil && outcome.result.Refusal != nil {
+		return fmt.Errorf("refused: %#v", outcome.result.Refusal)
 	}
+	return outcome.err
 }
 
 // secondPool is a pool of pool's database apart from it, for project: facts applied on it meet
@@ -173,17 +158,6 @@ func secondPool(t *testing.T, pool *store.Pool, project string) *store.Pool {
 	t.Cleanup(st.Close)
 	st.Pool().UseProject(project)
 	return st.Pool()
-}
-
-// barrierWaiting says whether a backend waits on project's barrier in mode.
-func barrierWaiting(t *testing.T, pool *store.Pool, project, mode string) bool {
-	t.Helper()
-	var waits bool
-	if err := pool.QueryRow(context.Background(), `select exists (select 1 from pg_locks where not granted and mode = $2 and `+barrierWhere+`)`,
-		project, mode).Scan(&waits); err != nil {
-		t.Fatalf("read the barrier's waiters: %v", err)
-	}
-	return waits
 }
 
 // fallbackLines captures the runner's fallback lines (treelock.NoteFallback writes them to the
@@ -266,9 +240,9 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		seedWaitingRoot(t, pool, queued, "B")
 		held := newTreesHold()
 		t.Cleanup(held.let)
-		fact := applyingAsync(t.Context(), w.pool, "test", "x-held", labelledUpdate(queued), heldWrite{hold: held})
+		fact := applyingOutcome(t.Context(), w.pool, "test", "x-held", labelledUpdate(queued), heldWrite{hold: held})
 		held.await(t, "the fact of tree A")
-		adopted := applyingAsync(t.Context(), w.pool, "api", "waves/adopt", adoption, w.handlers...)
+		adopted := applyingOutcome(t.Context(), w.pool, "api", "waves/adopt", adoption, w.handlers...)
 		time.Sleep(500 * time.Millisecond)
 		if got := readCrossIssue(t, pool, queued); got.tree != queued {
 			t.Fatalf("%s is in tree %s while the fact of its tree is held, want %s: the adoption did not wait", queued, got.tree, queued)
@@ -302,12 +276,12 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		adopting := newTreesTakeHold(marked("adoption"))
 		useTakeHolds(t, takes.hook, adopting)
 		fallbacks := fallbackLines(t)
-		adopted := applyingAsync(markHold(t.Context(), "adoption"), w.pool, "api", "waves/adopt", adoption, w.handlers...)
+		adopted := applyingOutcome(markHold(t.Context(), "adoption"), w.pool, "api", "waves/adopt", adoption, w.handlers...)
 		adopting.await(t, "the adoption")
 		// The late fact runs on a pool of its own, under the copy runtime's pool's project, so it
 		// meets the adoption at the database's barrier, where pg_locks shows its wait.
 		lateFact := intake.DispatchIssue{Key: queued, Status: "todo", HandedOver: true, Seq: 1}
-		late := applyingAsync(markHold(t.Context(), "late"), secondPool(t, pool, w.pool.Project()), "test", "x-late", lateFact,
+		late := applyingOutcome(markHold(t.Context(), "late"), secondPool(t, pool, w.pool.Project()), "test", "x-late", lateFact,
 			heldWrite{key: queued, title: "written by the late fact"})
 		testwait.Eventually(t, "the late fact of X to wait on the barrier", func() bool { return barrierWaiting(t, pool, w.pool.Project(), "ShareLock") })
 		adopting.let()
@@ -386,12 +360,12 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 				return err
 			}
 			run := map[string]func(context.Context) error{"admit": admit, "pause": pauseOp}
-			done := map[string]chan error{"admit": make(chan error, 1), "pause": make(chan error, 1)}
+			done := map[string]chan factOutcome{"admit": make(chan factOutcome, 1), "pause": make(chan factOutcome, 1)}
 			for _, op := range []string{first, second} {
 				if op == second {
 					hold.await(t, "the "+first)
 				}
-				go func() { done[op] <- run[op](markHold(t.Context(), op)) }()
+				go func() { done[op] <- factOutcome{err: run[op](markHold(t.Context(), op))} }()
 			}
 			// The second waits on the barrier the first holds; where nothing orders them it ends
 			// while the first is held, and the outcome below shows what that cost.
@@ -434,9 +408,9 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		seedTickMirror(t, pool, queued, "todo", 1)
 		seedWaitingRoot(t, pool, other, "B")
 		seedTickMirror(t, pool, other, "todo", 1)
-		var dones []<-chan error
+		var dones []<-chan factOutcome
 		for _, key := range []string{queued, other} {
-			dones = append(dones, applyingAsync(t.Context(), w.pool, "dispatch", "todo-"+key, intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated",
+			dones = append(dones, applyingOutcome(t.Context(), w.pool, "dispatch", "todo-"+key, intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated",
 				Status: "todo", Title: key, Rank: map[string]string{queued: "A", other: "B"}[key], ResolvedRepo: "acme/widgets", HandedOver: true}, w.handlers...))
 		}
 		for _, done := range dones {
@@ -457,15 +431,15 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		}
 		held := newTreesTakeHold(marked("first pass"))
 		useTakeHolds(t, nil, held)
-		first := applyingAsync(markHold(t.Context(), "first pass"), w.pool, "controller", "tick-first", intake.ControllerTick{}, w.handlers...)
+		first := applyingOutcome(markHold(t.Context(), "first pass"), w.pool, "controller", "tick-first", intake.ControllerTick{}, w.handlers...)
 		held.await(t, "the first pass")
-		second := applyingAsync(t.Context(), secondPool(t, pool, w.pool.Project()), "controller", "tick-second", intake.ControllerTick{}, w.handlers...)
+		second := applyingOutcome(t.Context(), secondPool(t, pool, w.pool.Project()), "controller", "tick-second", intake.ControllerTick{}, w.handlers...)
 		testwait.Eventually(t, "the second pass to wait on the barrier, or to end", func() bool {
-			return barrierWaitingHere(t, pool, w.pool.Project(), "ExclusiveLock") || len(second) > 0
+			return barrierWaiting(t, pool, w.pool.Project(), "ExclusiveLock") || len(second) > 0
 		})
 		waited := len(second) == 0
 		held.let()
-		for name, done := range map[string]<-chan error{"the first pass": first, "the second pass": second} {
+		for name, done := range map[string]<-chan factOutcome{"the first pass": first, "the second pass": second} {
 			if err := receive(t, name, done); err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
@@ -486,12 +460,12 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		// holds the tree's key and no row lock: only the key orders the grant behind it.
 		held := newTreesTakeHold(marked("bump"))
 		useTakeHolds(t, nil, held)
-		bump := applyingAsync(markHold(t.Context(), "bump"), w.pool, "test", "x-generation", labelledUpdate(queued), generationBump{key: queued})
+		bump := applyingOutcome(markHold(t.Context(), "bump"), w.pool, "test", "x-generation", labelledUpdate(queued), generationBump{key: queued})
 		held.await(t, "the fact that moves the granted tree's generation")
 		// The grant comes of a Dispatch fact of the granted tree, run on a pool of its own so it
 		// meets the held fact at the database alone: it waits for the tree's key, so it has not
 		// committed while that fact is held.
-		granted := applyingAsync(t.Context(), secondPool(t, pool, w.pool.Project()), "dispatch", "grant", intake.DispatchIssue{Key: queued, Seq: 2,
+		granted := applyingOutcome(t.Context(), secondPool(t, pool, w.pool.Project()), "dispatch", "grant", intake.DispatchIssue{Key: queued, Seq: 2,
 			Type: "issue.updated", Status: "todo", Title: queued, Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true}, w.handlers...)
 		time.Sleep(500 * time.Millisecond)
 		var committed bool
@@ -529,10 +503,10 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		useTakeHolds(t, takes.hook)
 		fallbacks := fallbackLines(t)
 		meeting := newRendezvous(2)
-		var dones []<-chan error
+		var dones []<-chan factOutcome
 		for _, pair := range [][2]string{{queued, other}, {other, queued}} {
 			name := "fact of " + pair[0]
-			dones = append(dones, applyingAsync(markHold(t.Context(), name), w.pool, "test", name, labelledUpdate(pair[0]),
+			dones = append(dones, applyingOutcome(markHold(t.Context(), name), w.pool, "test", name, labelledUpdate(pair[0]),
 				crossWrite{own: pair[0], other: pair[1], meeting: meeting}))
 		}
 		for _, done := range dones {

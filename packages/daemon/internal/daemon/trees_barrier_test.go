@@ -39,11 +39,11 @@ func (r *takeTimes) at(name string) (time.Time, bool) {
 // adoptOutside applies an adoption of no children on pool, outside the daemon, its context marked
 // name for the take holds, and answers its result when it ends. No handler runs: the adoption takes
 // the barrier as its scope says (intake.ScopeOf) and writes its mark alone.
-func adoptOutside(r *treesRig, name string) <-chan error {
+func adoptOutside(r *treesRig, name string) <-chan factOutcome {
 	pool := r.outsidePool()
-	done := make(chan error, 1)
+	done := make(chan factOutcome, 1)
 	go func() {
-		done <- applyOutside(markHold(context.Background(), name), pool, "trees-test", name, intake.ChildAdoption{Tree: r.roots[0].key})
+		done <- factOutcome{err: applyOutside(markHold(context.Background(), name), pool, "trees-test", name, intake.ChildAdoption{Tree: r.roots[0].key})}
 	}()
 	return done
 }
@@ -88,8 +88,8 @@ func TestTheExclusiveBarrierBlocksAnUnrelatedTree(t *testing.T) {
 		t.Fatalf("the settlement of %s committed while the adoption held the barrier", c.key)
 	}
 	adoption.let()
-	if err := <-adopted; err != nil {
-		t.Fatalf("the adoption: %v", err)
+	if outcome := <-adopted; outcome.err != nil {
+		t.Fatalf("the adoption: %v", outcome.err)
 	}
 	r.awaitApplied("github", checks)
 }
@@ -126,7 +126,7 @@ func TestAWaitingExclusiveGoesBeforeALaterShared(t *testing.T) {
 
 			held := r.publishChecks(a, 1)
 			first.await(t, "the settlement of "+a.key)
-			var adopted <-chan error
+			var adopted <-chan factOutcome
 			if tc.exclusive {
 				adopted = adoptOutside(r, "exclusive")
 				r.waitOn("ExclusiveLock", "the cross-tree operation")
@@ -143,8 +143,8 @@ func TestAWaitingExclusiveGoesBeforeALaterShared(t *testing.T) {
 			}
 			r.waitOn("ShareLock", "the third tree's fact")
 			first.let()
-			if err := <-adopted; err != nil {
-				t.Fatalf("the cross-tree operation: %v", err)
+			if outcome := <-adopted; outcome.err != nil {
+				t.Fatalf("the cross-tree operation: %v", outcome.err)
 			}
 			r.awaitApplied("dispatch", third)
 			exclusive, ok := times.at("exclusive")

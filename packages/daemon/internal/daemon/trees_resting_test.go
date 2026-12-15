@@ -308,7 +308,7 @@ func unnamedWriteRun(t *testing.T) {
 			return true
 		default:
 		}
-		return barrierWaitingHere(t, pool, "BET", "ExclusiveLock")
+		return barrierWaiting(t, pool, "BET", "ExclusiveLock")
 	})
 	close(writer.release)
 	if outcome := receiveOutcome(t, "BET's fact", written); outcome.err != nil || outcome.result.Refusal != nil {
@@ -352,15 +352,4 @@ func (w baseMovedWrite) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (in
 		err = fmt.Errorf("the write of base_moved on #%d changed %d rows, want 1", w.number, tag.RowsAffected())
 	}
 	return intake.Result{}, err
-}
-
-// barrierWaitingHere says whether a backend of pool's database waits on project's barrier in mode.
-func barrierWaitingHere(t *testing.T, pool *store.Pool, project, mode string) bool {
-	t.Helper()
-	var waits bool
-	if err := pool.QueryRow(context.Background(), `select exists (select 1 from pg_locks where not granted and mode = $2
-		and database = (select oid from pg_database where datname = current_database()) and `+barrierWhere+`)`, project, mode).Scan(&waits); err != nil {
-		t.Fatalf("read the waits on %s's barrier: %v", project, err)
-	}
-	return waits
 }
