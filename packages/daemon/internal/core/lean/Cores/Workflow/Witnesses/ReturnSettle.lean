@@ -1,15 +1,14 @@
 import Cores.Workflow.C5
 
 /-!
-# A return while waiting for attestation, settled again in the same step
+# A return while waiting for attestation ends the wait
 
 A tester's failing report on a task that waits for attestation returns the task to its implementing
-step, and `returnWork` keeps its attestation wait. The same step's settle pass then moves the task on
-to testing again. The task ends at testing, still owed to the implementer at the place it left.
-The Go core does the same: `TestReturnWhileWaitingForAttestationOwesTheReturnPlaceOnly` on
-`infra-6532/return-wait-test` fails on it. A rule of the entries an event makes (a move on, a return,
-an input returned for attestation, a waiting task settled, a held start started) holds no second
-entry of a returned task.
+step. The return clears the task's attestation wait (`returnWork`, `step.go`), so the same step's
+settle pass does not move the task on again: the task stands at the return place, owed there only.
+Before the fix the settle pass entered the task a second time, at testing, and left the implementer
+owed at a place the task had left. The Go regression is
+`TestReturnWhileWaitingForAttestationOwesTheReturnPlaceOnly`.
 -/
 
 namespace Workflow.Witnesses.ReturnSettle
@@ -30,16 +29,17 @@ def waitingTest : State :=
 
 def testerFails : Report := by_ Tester "t" 1 "{}" VerdictFail
 
-/-- The return and the settle both enter task `a`: it ends at testing, owed at both places. -/
-theorem return_then_settle :
-    ((step waitingTest (NewReport 200 testerFails)).1.tasks.getD 0 default).«at» = 2 ∧
+/-- The return enters task `a` once: it stands at its implementing step with no wait, owed there only. -/
+theorem return_ends_wait :
+    ((step waitingTest (NewReport 200 testerFails)).1.tasks.getD 0 default).«at» = 1 ∧
+    ((step waitingTest (NewReport 200 testerFails)).1.tasks.getD 0 default).wait = "" ∧
     (step waitingTest (NewReport 200 testerFails)).1.owed.map (fun o => (o.task, o.place, o.role)) =
-      [("a", 1, Implementer), ("a", 2, Tester)] := by
+      [("a", 1, Implementer)] := by
   decide
 
 /--
-info: 'Workflow.Witnesses.ReturnSettle.return_then_settle' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Witnesses.ReturnSettle.return_ends_wait' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms return_then_settle
+#guard_msgs in #print axioms return_ends_wait
 
 end Workflow.Witnesses.ReturnSettle

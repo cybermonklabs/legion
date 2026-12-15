@@ -1733,6 +1733,7 @@ theorem Ok.enter {st : Stepping} {t : Task} {movedBack : Bool} {carried : Handof
   repeat' ok_entry_step
   all_goals first
     | exact ((Ok.holdsStart (Ok.forgetRunningAgent h) ht).lines)
+    | exact C5Frames.linked_getD (Ok.holdsStart (Ok.forgetRunningAgent h) ht).lines _
     | (rw [forgetRunningAgent_tasks]; exact h.lines)
 
 theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ok s e A st) :
@@ -2011,6 +2012,40 @@ theorem ok_startClose {st : Stepping} {f : Effect} (h : Ok s e A st) (hk : f.kin
 
 theorem id_bind {α β : Type} (x : Id α) (f : α → Id β) : x >>= f = f x := rfl
 
+theorem invalidAgentWait_found {s : State} {w : AgentWaiter} (h : invalidAgentWait s w = "") :
+    (taskIndex s.tasks w.task).2 = true := by
+  unfold invalidAgentWait at h
+  simp only [Id.run] at h
+  cases hf : (taskIndex s.tasks w.task).2
+  · simp only [hf, Bool.not_false, ↓reduceIte] at h
+    split at h <;> exact absurd h (by decide)
+  · rfl
+
+/-- `holdsStart` that holds nothing keeps the line and place of the task at `t`'s index. -/
+theorem holdsStart_task {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {ti : Nat}
+    (hti : (taskIndex st.s.tasks t.id).1 = ti)
+    (hat : (st.s.tasks.getD ti default).line = t.line ∧ (st.s.tasks.getD ti default).«at» = t.«at»)
+    (hf : (holdsStart st t mb c n).1 = false) :
+    ((holdsStart st t mb c n).2.s.tasks.getD ti default).line = t.line ∧
+      ((holdsStart st t mb c n).2.s.tasks.getD ti default).«at» = t.«at» := by
+  unfold holdsStart at hf ⊢
+  simp only [Id.run] at hf ⊢
+  split
+  · next h1 => simp [h1] at hf
+  next h1 =>
+  split
+  · next h2 => simp [h1, h2] at hf
+  next h2 =>
+  split
+  · rw [hti]
+    show ((st.s.tasks.set ti _).getD ti default).line = t.line ∧ ((st.s.tasks.set ti _).getD ti default).«at» = t.«at»
+    by_cases hlt : ti < st.s.tasks.length
+    · rw [C5Frames.getD_set_self hlt]
+      exact ⟨rfl, rfl⟩
+    · rw [List.set_eq_of_length_le (Nat.le_of_not_gt hlt)]
+      exact hat
+  · exact hat
+
 /-- `agentAvailable` moots each stale held start by its withdrawal word, and closes a held start only
 where its event can close it (`hpt`). -/
 theorem good_agentAvailable {at_ : Core.Time} {generation : Int64} {point : Option WorkPoint}
@@ -2047,14 +2082,44 @@ theorem good_agentAvailable {at_ : Core.Time} {generation : Int64} {point : Opti
          · exact hb
          · rename_i hc
            simp only [Bool.not_eq_true, Bool.or_eq_false_iff] at hc
-           obtain ⟨⟨⟨⟨h1, -⟩, -⟩, h4⟩, -⟩ := hc
+           obtain ⟨⟨⟨⟨h1, -⟩, h3⟩, h4⟩, -⟩ := hc
            have hep : (b.1.s.agentWaiters.getD b.2 default).episode ≠ 0 := by simpa using h1
+           have hfound := invalidAgentWait_found (s := b.1.s) (w := b.1.s.agentWaiters.getD b.2 default)
+             (by simpa using h3)
+           obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hfound
            dsimp only [Id.run, ForInStep.value]
-           refine Ok.enterReady ?_ ?_ ?_
-           · exact ok_update (Ok.removeAgentWait (ok_startClose hb rfl ⟨rfl, rfl, hep, hstart _ _ hep h4⟩))
-               (C5Frames.lines_putTask hb.lines (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines _) rfl rfl))
-           · exact C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines _) rfl rfl
-           · rfl)
+           have hlink : C5Frames.Linked s { b.1.s.tasks.getD (taskIndex b.1.s.tasks
+               (b.1.s.agentWaiters.getD b.2 default).task).1 default with wait := "" } :=
+             C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines _) rfl rfl
+           split
+           all_goals rename_i b' heq
+           all_goals split at heq
+           all_goals cases heq
+           · refine Ok.rememberHeldRetroAgent (Ok.holdsStart ?_ hlink)
+             exact ok_update (Ok.removeAgentWait (ok_startClose hb rfl ⟨rfl, rfl, hep, hstart _ _ hep h4⟩))
+               (C5Frames.lines_putTask hb.lines hlink)
+           · rename_i hf
+             dsimp only
+             refine Ok.enterReady (Ok.holdsStart ?_ hlink) ?_ ?_
+             · exact ok_update (Ok.removeAgentWait (ok_startClose hb rfl ⟨rfl, rfl, hep, hstart _ _ hep h4⟩))
+                 (C5Frames.lines_putTask hb.lines hlink)
+             · exact C5Frames.linked_getD (Ok.holdsStart (ok_update (Ok.removeAgentWait
+                 (ok_startClose hb rfl ⟨rfl, rfl, hep, hstart _ _ hep h4⟩)) (C5Frames.lines_putTask hb.lines hlink))
+                 hlink).lines _
+             have hmap : (b.1.s.tasks.set (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD b.2 default).task).1
+                 { b.1.s.tasks.getD (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD b.2 default).task).1 default with
+                   wait := "" }).map (·.id) = b.1.s.tasks.map (·.id) := C5Frames.map_id_set rfl
+             obtain ⟨hl, ha⟩ := holdsStart_task (hf := Bool.eq_false_iff.mpr hf)
+               (ti := (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD b.2 default).task).1)
+               (by
+                 show (taskIndex (b.1.s.tasks.set _ _) _).1 = _
+                 rw [C5Frames.taskIndex_ids hmap]
+                 exact congrArg (fun x => (taskIndex b.1.s.tasks x).1) hid)
+               (by
+                 show ((b.1.s.tasks.set _ _).getD _ default).line = _ ∧ ((b.1.s.tasks.set _ _).getD _ default).«at» = _
+                 rw [C5Frames.getD_set_self hlt]
+                 exact ⟨rfl, rfl⟩)
+             simp only [stepAt, hl, ha])
 
 /-- The effects of every step of the copy: each `Open` right after its trigger, each `Close` at its
 outcome, each `Moot` at its withdrawal. -/
