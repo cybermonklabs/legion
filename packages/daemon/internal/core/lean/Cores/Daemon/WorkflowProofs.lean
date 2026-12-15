@@ -174,6 +174,14 @@ theorem core_open {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effe
   rw [ho]
   exact expects_shape hexp
 
+theorem core_close_valid {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
+    (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectClose) :
+    validOutcome f.close.kind f.close.outcome = true := by
+  obtain ⟨o, _, hc, hout⟩ := Workflow.close_only_at_outcome si ev f hf hk
+  have hkind : f.close.kind = Workflow.ObligationStep := by rw [hc]
+  rcases hout with ⟨ho, _⟩ | ⟨ho, _⟩ <;>
+    simp [hkind, ho, validOutcome, Workflow.ObligationStep, Delivered, Advanced]
+
 /-- Each Moot the workflow core emits names a withdrawing event. -/
 theorem core_moot {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectMoot) :
@@ -812,19 +820,17 @@ theorem workflow_obligation_kept : WorkflowKept stepWorkflow := by
   refine ⟨?_, ?_⟩
   · rintro ⟨f, hf, hend⟩
     obtain ⟨hp, hstep⟩ := mem_coreAnswer hf
-    have hnot : id.kind ≠ noticeKind := by
-      intro hn
-      apply workflow_no_notice_end s e id
-        (by simpa [noticeKind, Workflow.ObligationNotice] using hn)
-      exact ⟨f, hf, hend⟩
     have hF := route_workflow l s e hp
     obtain ⟨ev, hc, hev⟩ : ∃ ev, c5Event e.workflow.«at» f = some ev ∧
-        ((ev.kind = "close" ∧ closeID ev.close = id ∧ id.kind ≠ noticeKind) ∨
+        ((ev.kind = "close" ∧ closeID ev.close = id ∧ validOutcome id.kind ev.close.outcome = true) ∨
           (ev.kind = "moot" ∧ mootID ev.moot = id ∧ withdrawing ev.moot.by_ = true)) := by
       rcases hend with ⟨hk, hid⟩ | ⟨hk, hid⟩
-      · exact ⟨closeEvent e.workflow.«at» f.close,
+      · have hv : validOutcome id.kind f.close.outcome = true := by
+          have hknd : f.close.kind = id.kind := congrArg ID.kind hid
+          simpa [hknd] using core_close_valid hstep hk
+        exact ⟨closeEvent e.workflow.«at» f.close,
           by simp [c5Event, hk, show Workflow.EffectClose ≠ Workflow.EffectOpen by decide],
-          Or.inl ⟨rfl, hid, hnot⟩⟩
+          Or.inl ⟨rfl, hid, hv⟩⟩
       · exact ⟨mootEvent e.workflow.«at» f.moot,
           by simp [c5Event, hk, show Workflow.EffectMoot ≠ Workflow.EffectOpen by decide,
             show Workflow.EffectMoot ≠ Workflow.EffectClose by decide],
