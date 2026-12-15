@@ -497,12 +497,13 @@ type PublishResponse struct {
 	RecipientsConnected *int `json:"recipients_connected,omitempty"`
 	// Duplicate reports that the stream already held another request's copy of this message,
 	// under this one's message id, so it stored nothing new and the envelope comes from the copy it
-	// holds (the listener's publishHeld) as a send's does (SendResponse). A publish gets a message
-	// id only where its dedupe key names its event (contracts.DedupeKeyNamesTheUpstreamEvent in
-	// the listener's module) or begins with legion-outbox:, the Legion daemon's outbox key, whose
-	// message id carries a hash of the payload_summary and payload too (bus.MsgIDKey), so only
-	// such a repeat gets it: the shared transport's, under the idempotency_key it mints once per
-	// message, and the daemon's republish of a row with the same content, among them. A role send's
+	// holds (the listener's publishHeld) as a send's does (SendResponse). Every stored publish with
+	// an event_id gets a message id; only a dedupe key that names its event
+	// (contracts.DedupeKeyNamesTheUpstreamEvent in the listener's module), or one that begins with
+	// legion-outbox:, the Legion daemon's outbox key, whose message id carries a hash of the
+	// payload_summary and payload too (bus.MsgIDKey), gets one built from the key, so only such a
+	// repeat gets it: the shared transport's, under the idempotency_key it mints once per message,
+	// and the daemon's republish of a row with the same content, among them. A role send's
 	// 200 carries it for a forward the stream already held for its holder (the
 	// listener's roleSend.deliveredHeld), whatever the key's form, since every forward has a
 	// message id, and its 202 for a repeat whose kept copy is another request's (roleSend.kept).

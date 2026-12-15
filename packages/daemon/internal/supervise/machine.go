@@ -2144,14 +2144,14 @@ type Machine struct {
 	heldSend string
 	// refusedEarly is an unawaited refusal of the send in flight, by its request id, that reached
 	// the machine before the send's outcome did (fence, sending.request). The outcome comes from the
-	// send's goroutine after a store write, and the refusal from the stream's queue, so either can
-	// be first; before its outcome the send is no held prompt and has set no read mark, so the fence
-	// would drop a refusal of it, or admit it only to clear an earlier mark under the same id. The
-	// fence keeps it before any other check, and the row that decides the outcome reads it once
-	// decided, as though it came then (acked, ackedInTurn, refused: takeRefusedEarly,
-	// readRefusedEarly). An outcome no row decides — dropped at the fence, or ignored by a claim
-	// with no process to prompt — leaves it unread, and a new send, a let-go and a rebuild forget
-	// it, as they do heldSend. It is memory only.
+	// send's goroutine, after its write of the send's result to the worker lane where it makes one,
+	// and the refusal from the stream's queue, so either can be first; before its outcome the send
+	// is no held prompt and has set no read mark, so the fence would drop a refusal of it, or admit
+	// it only to clear an earlier mark under the same id. The fence keeps it before any other
+	// check, and the row that decides the outcome reads it once decided, as though it came then
+	// (acked, ackedInTurn, refused: takeRefusedEarly, readRefusedEarly). An outcome no row decides —
+	// dropped at the fence, or ignored by a claim with no process to prompt — leaves it unread, and a
+	// new send, a let-go and a rebuild forget it, as they do heldSend. It is memory only.
 	refusedEarly *StreamLateRefusal
 	// unsaved is a pending delivery the store's row does not hold as memory holds it — a write of
 	// it the store did not take (saved), a row a rotation the daemon never heard of left under

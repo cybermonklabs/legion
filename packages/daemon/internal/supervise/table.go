@@ -2109,14 +2109,17 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 //
 // A refusal of the send that reached the machine before this acknowledgement did (one the shim
 // replayed on a later connection) is read once the acknowledgement is decided, as though it came
-// then (takeRefusedEarly, readRefusedEarly): it clears the read mark this acknowledgement set.
+// then (takeRefusedEarly, readRefusedEarly): it clears the read mark this acknowledgement set, or,
+// where a turn confirmed the task first and this acknowledgement marked nothing, takes the
+// confirmation back (takesBackConfirmed), so the task goes back unread under a new id.
 func acked(m *Machine, ctx context.Context, ev Event) (err error) {
 	defer m.readRefusedEarly(ctx, m.takeRefusedEarly(ev.(PromptAcked).SendID), &err)
 	p := m.takeAck(ev)
 	if !p.ConfirmedAt.IsZero() {
 		// The task's turn started and ended before this acknowledgement reached the machine, which
 		// kept the task pending with its confirmation (settle). The agent ran that turn, so a running
-		// claim that records no agent takes it here too; nothing else moves.
+		// claim that records no agent takes it here too; nothing else moves here, though a refusal of
+		// this send that came first is read after (readRefusedEarly).
 		_, err := m.recordSessionAgent(ctx, p)
 		return err
 	}

@@ -1481,9 +1481,10 @@ named by the envelope's `event_id` and the agent subject, since two distinct env
 key their sender chose.
 So the stream stores one copy of a message per recipient however often it is forwarded, and
 two messages under one key as two. Upgrade every Legion daemon before the listener: a daemon that
-composes a retried notice again sends other bytes under the same key, which this listener names as
-another message and delivers again, where a listener that names an outbox message by its key alone
-drops the retry ([Contract discipline](../../../docs/kubernetes.md#contract-discipline)).
+composes a retried notice again sends other bytes under the same key where the text's source
+changed between tries, which this listener names as another message and can deliver again, where a
+listener that names an outbox message by its key alone drops the retry
+([Contract discipline](../../../docs/kubernetes.md#contract-discipline)).
 
 When a role delivery has no holder, or the stream stored no forward for the holder it found,
 Envoy emits an envelope on `notifications.envoy.exceptions.<original-topic>`. So does a role-lane

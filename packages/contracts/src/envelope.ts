@@ -116,14 +116,14 @@ const mintedDedupeKey = new RegExp(MINTED_DEDUPE_KEY_PATTERN);
  * key minted once per message (`MINTED_DEDUPE_KEY_PATTERN`). Any other key is not a dedupe key at
  * all, because its producer can give two distinct events one: the MCP bridge's content hash
  * (LEGION-423), the Go daemon's outbox row id, which restarts with each new store (LEGION-426).
- * Every host decides its own dedupe by this rule. In Go it also decides the MsgId a JetStream
- * publish of an envelope on its own topic is stored under
- * (`contracts.DedupeKeyNamesTheUpstreamEvent`, `bus.envelopeMsgID`): the dedupe key and topic for
- * a key that names its event; otherwise the envelope's own `event_id` and topic, and no MsgId for
- * an envelope with no `event_id` or for a delivery exception. The stream also gives the Go daemon's
- * outbox key a MsgId, made of the key, a hash of the envelope's `payload_summary` and `payload`
- * (`bus.MsgIDKey`) and the topic, so it stores the daemon's republish of one row once and a distinct
- * message under the key as its own.
+ * Every host decides its own dedupe by this rule. In Go, the MsgId a JetStream publish of an
+ * envelope on its own topic is stored under follows it with one exception, the Go daemon's outbox
+ * key (`bus.KeyNamesTheMessage`, `bus.envelopeMsgID`): a key that names its event, or an outbox
+ * key, gives the MsgId the key builds (`bus.MsgIDKey`: for an outbox key, the key and a hash of the
+ * envelope's `payload_summary` and `payload`) and the topic, so the stream stores the daemon's
+ * republish of one row once and a distinct message under the key as its own; any other key gives the
+ * envelope's own `event_id` and topic; and an envelope with no `event_id`, or a delivery exception,
+ * gets no MsgId.
  */
 export function dedupeKeyNamesItsEvent(envelope: {
   readonly source?: string | undefined;

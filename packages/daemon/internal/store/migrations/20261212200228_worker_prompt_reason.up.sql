@@ -4,9 +4,9 @@
 -- The sessions are rows of their own, issue_release_worker_sessions, not a column of the release's
 -- mark: the claim write that keeps a session (store's queueClaimWorker) can run inside a pause's
 -- stop, which locks the mark for share and then takes the issue's pause lock (internal/daemon's
--- projectPause.stopTx). Updating the mark's row there let two stops of one pod's roles deadlock
--- (SQLSTATE 40P01); inserting a row here locks the mark only for key share, which a share lock does
--- not refuse. A row goes with its mark (on delete cascade).
+-- projectPause.stopTx). An update of the mark's row there would deadlock two stops of one pod's
+-- roles (SQLSTATE 40P01); inserting a row here locks the mark only for key share, which a share
+-- lock does not refuse. A row goes with its mark (on delete cascade).
 --
 -- The way back first deletes every queued worker_event row, of every project, so the worker events
 -- not yet published are lost. No release before this one knows the kind: none of its outbox lanes

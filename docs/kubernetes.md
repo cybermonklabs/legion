@@ -3985,9 +3985,9 @@ That last loss is the one this order accepts, so the window between the listener
 A release that changes how the listener names a message it stores is rolled in its own order.
 The release whose listener names a Legion daemon outbox message by its key and a hash of its content (`bus.MsgIDKey`) rolls **every Legion daemon first, then the listener**:
 
-- **The listener before the daemon wakes a role twice.**
+- **The listener before the daemon can wake a role twice.**
   A daemon of the release before composes a catch-up, an owner-step, a merge-queue removal, a merge-forward message or a conflict notice again at each attempt.
-  So its retry after a lost answer, a `503` or a crash between the publish and the row's end carries other bytes, and the new listener gives it another hash, another message id on the role forward and the kept copy, and another entry in its record of what the holder took: the holder is sent the message twice.
+  Where the state its text is built from changed between the tries, its retry after a lost answer, a `503` or a crash between the publish and the row's end carries other bytes, and the new listener gives it another hash, another message id on the role forward and the kept copy, and another entry in its record of what the holder took: the holder can be sent the message twice.
   The listener of the release before names that retry by its key alone, so the stream drops it.
 
 - **The daemon before the listener costs nothing.**

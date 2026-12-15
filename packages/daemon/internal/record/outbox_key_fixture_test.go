@@ -12,7 +12,7 @@ import (
 // tested against too (TestIsLegionOutboxKey in packages/envoy/internal/contracts): the listener
 // hashes every key the daemon writes with its content (bus.MsgIDKey), so a change of the daemon's
 // key that the listener would stop hashing fails here or there, rather than leaving the daemon's
-// publishes with no message id.
+// republish of one row stored twice.
 func TestOutboxKeyAgreesWithTheSharedFixture(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dedupe-keys.json"))

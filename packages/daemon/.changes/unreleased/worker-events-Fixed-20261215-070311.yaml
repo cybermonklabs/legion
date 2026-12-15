@@ -10,10 +10,11 @@ body: >-
   connection that sent it, the supervisor dropped a replayed one as stale, and in both the task
   waited out the wait for that prompt's turn and then went again under the refused prompt's id. A
   refusal of an earlier send of the same delivery leaves the held prompt standing, unless it takes
-  back such a confirmation as the held send's refusal would. A refusal of a send that reaches the
-  daemon before that send's own outcome does is read once the outcome is decided, as though it came
-  then: the held send's refusal still takes the task back at once, and a replayed refusal of an
-  acknowledged send still clears the task's read mark, where before either was dropped.
+  back such a confirmation as the held send's refusal would. An unawaited refusal of a send, named
+  by its request id, that reaches the daemon before that send's own outcome does is read once the
+  outcome is decided, as though it came then: the held send's refusal still takes the task back at
+  once, and a replayed refusal of an acknowledged send still clears the task's read mark, or takes
+  the task back unread where a turn confirmed it first, where before either was dropped.
 time: 2026-12-15T07:03:11Z
 custom:
     Issue: worker-events

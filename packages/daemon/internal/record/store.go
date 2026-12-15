@@ -6103,7 +6103,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // LaneState says what a failed row holds). And a worker event row waits while an older worker
 // event row of its project is in the outbox: every worker event row carries the bare project key
 // as its issue (internal/daemon's queueWorkerEvent), so the project's worker lane runs its rows one
-// at a time, in the order they were queued.
+// at a time, in id order among committed rows.
 //
 // The teardown rule has two halves. Before the release commits, a start waits only for an older
 // teardown row. That is what makes a wake taken after a release recorded its role's claim as

@@ -307,8 +307,8 @@ func TestARefusalOfThePromptTheHandoffHeldTakesTheTaskBackAtOnce(t *testing.T) {
 // so its turn can still start. The refusal names D but carries the earlier send's request id, so it
 // says nothing of the held prompt (answersEarlierSend): the task keeps its id and its held prompt,
 // nothing is charged or sent, and the held send's own refusal, when it comes, still takes the task
-// back. Matched by D alone, the earlier send's refusal took the task back and sent it again while
-// the held prompt could still run.
+// back. Matched by D alone, the earlier send's refusal would take the task back and send it again
+// while the held prompt could still run.
 func TestARefusalOfAnEarlierSendOfTheHeldDeliveryLeavesTheHeldPrompt(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

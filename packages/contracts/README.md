@@ -78,8 +78,8 @@ A replay of an answer to a known send answered otherwise records no `prompt_refu
 A send's reading is order-free. Any refusal or result error other than `timeout` or `closed` means not delivered. Otherwise a `sent` result or `prompt_confirmed` means delivered. Otherwise, with no result or only `timeout` and `closed`, it is unknown.
 Measures count delivered deliveries, not sends: the shim can acknowledge multiple sends for a single delivery.
 A delivery was delivered when one of its sends was.
-Releases name the pod, and ends name the session.
-An empty pod name means the runtime could not read its identity.
+Releases name the pod by its uid, and ends name the session.
+An empty pod uid means the runtime could not read its identity.
 Each message's `dedupe_key` is its outbox key, `legion-outbox:<row id>`, and the listener stores it under a `Nats-Msg-Id` made of that key, the subject and a hash of the message's content.
 The daemon composes a worker row's message from the row alone, so every try publishes the same bytes: a republish of one row after a crash or a lost answer is stored once within the stream's duplicate window, and a different message under the same key is stored as its own.
 
