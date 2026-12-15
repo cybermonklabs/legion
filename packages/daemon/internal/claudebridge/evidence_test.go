@@ -1417,12 +1417,14 @@ func TestAMarkedLineBehindAFrameWithNoStateIsAnsweredUndecidedAndHandedOverOnce(
 // A stop of the frame's turn withdraws the person's Sends G and H, held behind it and answered
 // undecided, as it withdraws any person's Send it captured queued: its answer names both, and
 // neither reaches Claude Code. The journal holds their saved frames, so their withdrawn records
-// join the batch the stop makes durable before its cancel and interrupt (review round 7, 1);
-// once it is, the receipts connection gets one refused line of each, its first refusal, with the
-// withdrawal's reason, since their client holds each until a settled or refused line: claude-envoy
-// ends a hold on such a line (legion-inbox.ts, receiptLine), and its next offer of the Send is
-// answered withdrawn. The agent's message A is no Send a stop withdraws, and is handed over once
-// the turn ends. Acknowledged, no line is sent again, by this bridge or the next.
+// join the batch the stop makes durable before its cancel and interrupt (review round 7, 1). The
+// withdrawals stay provisional until the stop's result, which may yet give them back, so the
+// receipts connection gets no refused line while the frozen Claude Code holds the turn; once the
+// turn's result comes, it gets one refused line of each, its first refusal, with the withdrawal's
+// reason, since their client holds each until a settled or refused line: claude-envoy ends a hold
+// on such a line (legion-inbox.ts, receiptLine), and its next offer of the Send is answered
+// withdrawn. The agent's message A is no Send a stop withdraws, and is handed over once the turn
+// ends. Acknowledged, no line is sent again, by this bridge or the next.
 func TestAStopEndsTheHoldOfMarkedSendsHeldBehindAFrameWithNoState(t *testing.T) {
 	held, clock, files := &fakeHeld{}, &advanceClock{}, &journalFiles{}
 	c := chainBehindFrozen(t, held, clock, files)
@@ -1438,20 +1440,33 @@ func TestAStopEndsTheHoldOfMarkedSendsHeldBehindAFrameWithNoState(t *testing.T) 
 	stop.noAnswer()
 	freeHeldSyncs(files)
 	batch.free()
-	reason := "withdrawn by a stop of turn " + c.turn
-	for _, line := range []JournalAttempt{{ID: "g", UUID: gUUID}, {ID: "h", UUID: hUUID}} {
-		if got := receipts.receipt(JournalAckRefused, line.ID, line.UUID, 1); got.Error != reason {
-			t.Fatalf("the refused line of %s says %q, want the withdrawal's reason %q", line.ID, got.Error, reason)
-		}
-		if c.r.journalHolds(JournalWithdrawn, line.UUID) == nil {
-			t.Fatalf("the refused line of %s came with no withdrawn record", line.ID)
-		}
-	}
 	// The stop cancels the frame, which Claude Code reports nothing of, before its interrupt; the
 	// frozen Claude Code reads that cancel first, answers it false once thawed, and runs the frame.
 	c.r.waitFor("Claude Code to read the stop's cancel", func() bool { return strings.Contains(c.r.recorded(), "cancel_async_message") })
+	receipts.noAnswer()
 	c.r.release("thaw")
-	receipts.receipt(JournalAckSettled, "frozen", dispatchUUID, 0)
+	// The frame's take and the stop's result, which makes its withdrawals, race: their lines come
+	// in either order.
+	reason := "withdrawn by a stop of turn " + c.turn
+	want := map[JournalAttempt]receiptLine{
+		{ID: "frozen", UUID: dispatchUUID}: {Kind: JournalAckSettled, ID: "frozen", UUID: dispatchUUID},
+		{ID: "g", UUID: gUUID}:             {Kind: JournalAckRefused, ID: "g", UUID: gUUID, Error: reason, Count: 1, Withdrawn: true},
+		{ID: "h", UUID: hUUID}:             {Kind: JournalAckRefused, ID: "h", UUID: hUUID, Error: reason, Count: 1, Withdrawn: true},
+	}
+	for range len(want) {
+		var got receiptLine
+		receipts.readLine(&got)
+		a := JournalAttempt{ID: got.ID, UUID: got.UUID}
+		if w, ok := want[a]; !ok || got != w {
+			t.Fatalf("receipt %+v, want one each of %+v", got, want)
+		}
+		delete(want, a)
+	}
+	for _, uuid := range []string{gUUID, hUUID} {
+		if c.r.journalHolds(JournalWithdrawn, uuid) == nil {
+			t.Fatalf("the refused line of %s came with no withdrawn record", uuid)
+		}
+	}
 	stop.stopAnswerNaming("stop", "stopped", "dispatch-g", "dispatch-h")
 	receipts.receipt(JournalAckSettled, "a", agentUUID, 0)
 	receipts.noAnswer()
