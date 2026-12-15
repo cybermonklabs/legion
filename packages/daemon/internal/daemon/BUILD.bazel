@@ -221,6 +221,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/runtime/tmux:testdata/launch_spec_names.txt",  # keep
+    "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
@@ -1263,7 +1264,6 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
-        "//packages/daemon/internal/textcheck/claimwalk",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
@@ -1324,9 +1324,9 @@ go_test(
     }),
 )
 
-# The race legs' first two groups of the package's tests (test_groups.bzl); daemon_test runs the rest.
-# Group 1 also loads the claims inventory from the checkout with host Go. Only this part holds
-# the module trees and workspace files that walk reads, alongside the shared test fixtures.
+# Group 1's TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord reads daemon
+# source and runs go list -deps -export through testtypes.CompiledDependencies.
+# Its declared inputs include the module trees and workspace files that go list reads.
 # keep
 go_test_part(
     name = "daemon_group1_test",
