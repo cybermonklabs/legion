@@ -393,7 +393,7 @@ const r4WindowSettleBound = r4PreparedWait
 // has passed, so a stream of new rows each settled by its first reading cannot hold the window
 // open. Every row a window's comparison or single-build oracle (identifierOwnWriteProblems) reads
 // passes through here. Where the window reads a stack's fronts, the delta also carries what they
-// logged (endFronts).
+// logged (endFronts) and the stack's build (identifierRequestEffectDelta.BuildCommit).
 func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	t.Helper()
 	deadline := time.Now().Add(r4WindowSettleBound)
@@ -425,6 +425,7 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 			}
 			if w.stack != nil {
 				w.endFronts(t, delta)
+				delta.BuildCommit, delta.BuiltCommit = w.stack.Health.Commit, w.stack.Input.DispatchCommit
 			}
 			delta.SourceTimes = r4WindowSourceTimes(delta, after)
 			return delta
@@ -450,9 +451,9 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 
 // r4WindowSourceTimes is, by source (identifierRequestEffectDelta.SourceTimes), the time each
 // search item the window wrote copies into written_at (store/search_items.go searchItemSources) as
-// after, the window's last snapshot, holds it: an issue's created_at, and the created_at of a
-// document's search row. An issue is named by its key and a document by its issue or project and
-// its slug, as both sides name them.
+// after, the window's last snapshot, holds it: an issue's created_at, the created_at of a
+// document's search row, and a message's edited_at or, never edited, its created_at. An issue is
+// named by its key, a document by its issue or project and its slug, and a message by its id.
 func r4WindowSourceTimes(delta *identifierRequestEffectDelta, after identifierEffectSnapshot) map[string]time.Time {
 	column := func(table string, key map[string]any, name string) json.RawMessage {
 		encoded, err := json.Marshal(key)
@@ -485,6 +486,13 @@ func r4WindowSourceTimes(delta *identifierRequestEffectDelta, after identifierEf
 				owner = "issue=" + issue
 			}
 			keep("document_search.created_at["+owner+",slug="+text(column("artifacts", artifact, "slug"))+"]", column("document_search", map[string]any{"artifact_id": id}, "created_at"))
+		case "message":
+			message := map[string]any{"id": id}
+			copied := "created_at"
+			if text(column("messages", message, "edited_at")) != "" {
+				copied = "edited_at"
+			}
+			keep("messages."+copied+"[id="+id+"]", column("messages", message, copied))
 		}
 	}
 	return out
@@ -983,8 +991,9 @@ func r4UnsettledRows(delta *identifierRequestEffectDelta, after identifierEffect
 }
 
 // r4ObserveWindow puts a window's delta on the observed answer name of obs, which the case's
-// comparison then compares with the other side's. A request whose case keeps no answer of its own
-// gets an answer named window:<name> that holds the delta alone.
+// comparison then compares with the other side's, with the build of the stack the window read it
+// on. A request whose case keeps no answer of its own gets an answer named window:<name> that
+// holds the delta alone.
 func r4ObserveWindow(obs *r4Observation, name string, delta *identifierRequestEffectDelta) {
 	if obs.Answers == nil {
 		obs.Answers = map[string]identifierObservedAnswer{}
@@ -995,12 +1004,17 @@ func r4ObserveWindow(obs *r4Observation, name string, delta *identifierRequestEf
 		answer = identifierObservedAnswer{Window: delta.Window}
 	}
 	answer.RequestEffects = delta
+	if delta != nil && delta.BuildCommit != "" {
+		answer.BuildCommit, answer.BuiltCommit = delta.BuildCommit, delta.BuiltCommit
+	}
 	obs.Answers[name] = answer
 }
 
 // captureSchemaRows is a row snapshot of every table of pool's schema public in two statements: the
 // catalog's list of the tables with their primary keys, and one statement that reads every row of
-// them. A partitioned table's rows are its partitions', each a table of its own.
+// them, each artifact_versions row with its render stamp witness beside it, as captureEffectTables
+// reads it (identifierEffectSnapshot.RenderStamps). A partitioned table's rows are its partitions',
+// each a table of its own.
 func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffectSnapshot, error) {
 	snap := identifierEffectSnapshot{
 		Tables: map[string]string{},
@@ -1018,19 +1032,23 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 		SELECT c.relname, coalesce((
 			SELECT array_agg(a.attname::text ORDER BY array_position(i.indkey, a.attnum))
 			FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
-			WHERE i.indrelid = c.oid AND i.indisprimary), '{}')
+			WHERE i.indrelid = c.oid AND i.indisprimary), '{}'),
+			c.relname = 'artifact_versions' AND EXISTS (
+				SELECT 1 FROM pg_attribute a
+				WHERE a.attrelid = c.oid AND a.attname = 'head_version' AND a.attnum > 0 AND NOT a.attisdropped)
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'public' AND c.relkind = 'r' ORDER BY c.relname`)
 	if err != nil {
 		return identifierEffectSnapshot{}, fmt.Errorf("list the tables of schema public: %w", err)
 	}
 	type table struct {
-		name string
-		pk   []string
+		name    string
+		pk      []string
+		stamped bool
 	}
 	tables, err := pgx.CollectRows(listed, func(row pgx.CollectableRow) (table, error) {
 		var tbl table
-		err := row.Scan(&tbl.name, &tbl.pk)
+		err := row.Scan(&tbl.name, &tbl.pk, &tbl.stamped)
 		return tbl, err
 	})
 	if err != nil {
@@ -1045,7 +1063,11 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 		if i > 0 {
 			query.WriteString("\nUNION ALL ")
 		}
-		fmt.Fprintf(&query, `SELECT %d, row_to_json(r)::text FROM %s r`, i, pgx.Identifier{"public", tbl.name}.Sanitize())
+		stamp := "NULL::text"
+		if tbl.stamped {
+			stamp = `(SELECT u.xmin::text FROM public.doc_updates u WHERE u.artifact_id = r.artifact_id AND u.version = r.head_version)`
+		}
+		fmt.Fprintf(&query, `SELECT %d, row_to_json(r)::text, %s FROM %s r`, i, stamp, pgx.Identifier{"public", tbl.name}.Sanitize())
 	}
 	rows, err := pool.Query(ctx, query.String())
 	if err != nil {
@@ -1055,7 +1077,8 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 	for rows.Next() {
 		var at int
 		var line string
-		if err := rows.Scan(&at, &line); err != nil {
+		var stamp *string
+		if err := rows.Scan(&at, &line, &stamp); err != nil {
 			return identifierEffectSnapshot{}, fmt.Errorf("scan a row of schema public: %w", err)
 		}
 		tbl := tables[at]
@@ -1069,6 +1092,12 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 		}
 		snap.Rows[tbl.name].Rows[key] = cols
 		snap.Counts[tbl.name]++
+		if stamp != nil {
+			if snap.RenderStamps == nil {
+				snap.RenderStamps = map[string]string{}
+			}
+			snap.RenderStamps[key] = *stamp
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return identifierEffectSnapshot{}, fmt.Errorf("read the rows of schema public: %w", err)

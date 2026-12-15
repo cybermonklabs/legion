@@ -856,6 +856,16 @@ func (fp *r4NativeFaultProxy) Calls() []listenerProxyCall {
 // too, logged with status 0 as the listener proxy logs a cut.
 func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn string) string {
 	t.Helper()
+	probes.GitHubRequests = new(atomic.Int64)
+	probes.GitHubURL = r4ServeGitHubFront(t, standIn, func() *identifierExternalProbes { return probes })
+	return probes.GitHubURL
+}
+
+// r4ServeGitHubFront serves the front r4StartGitHubFront describes in front of standIn, logging
+// each call on the probes probesOf answers as the call arrives. A call that arrives while it
+// answers none is refused with 502, so no process's call goes unlogged.
+func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifierExternalProbes) string {
+	t.Helper()
 	target, err := url.Parse(standIn)
 	if err != nil {
 		t.Fatalf("parse GitHub stand-in %s: %v", standIn, err)
@@ -877,8 +887,12 @@ func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn 
 			w.WriteHeader(http.StatusBadGateway)
 		},
 	}
-	probes.GitHubRequests = new(atomic.Int64)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes := probesOf()
+		if probes == nil {
+			http.Error(w, "no stack of the case runs on this GitHub front", http.StatusBadGateway)
+			return
+		}
 		request := captureIdentifierHTTPRequest(r)
 		probes.GitHubRequests.Add(1)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
@@ -890,8 +904,66 @@ func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn 
 		forward.ServeHTTP(rec, r)
 	}))
 	t.Cleanup(server.Close)
-	probes.GitHubURL = server.URL
 	return server.URL
+}
+
+// r4CaseGitHubFront is the one GitHub front every prepared stack of a case that calls one stand-in
+// reaches: Dispatch writes the base it calls into texts it stores (a failed read's error), so each
+// side, and a probe stack whose text seeds a prior, calls one address. A case runs its stacks of one
+// stand-in one at a time, so the front logs each call on the probes of the newest of them still
+// running (enter).
+type r4CaseGitHubFront struct {
+	url     string
+	mu      sync.Mutex
+	running []*identifierExternalProbes
+}
+
+var (
+	r4CaseGitHubFrontsMu sync.Mutex
+	r4CaseGitHubFronts   = map[string]*r4CaseGitHubFront{}
+)
+
+// r4CaseGitHubFrontOf is the case front of standIn, started under t, the case whose first stack of
+// that stand-in asks for it, and gone with t.
+func r4CaseGitHubFrontOf(t *testing.T, standIn string) *r4CaseGitHubFront {
+	t.Helper()
+	r4CaseGitHubFrontsMu.Lock()
+	defer r4CaseGitHubFrontsMu.Unlock()
+	if front, ok := r4CaseGitHubFronts[standIn]; ok {
+		return front
+	}
+	front := &r4CaseGitHubFront{}
+	front.url = r4ServeGitHubFront(t, standIn, front.current)
+	r4CaseGitHubFronts[standIn] = front
+	t.Cleanup(func() {
+		r4CaseGitHubFrontsMu.Lock()
+		defer r4CaseGitHubFrontsMu.Unlock()
+		delete(r4CaseGitHubFronts, standIn)
+	})
+	return front
+}
+
+func (f *r4CaseGitHubFront) current() *identifierExternalProbes {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.running) == 0 {
+		return nil
+	}
+	return f.running[len(f.running)-1]
+}
+
+// enter makes probes, a stack's, the front's GitHub endpoint and the probes it logs each later
+// call on until leave, unless a stack that entered later still runs.
+func (f *r4CaseGitHubFront) enter(probes *identifierExternalProbes) (leave func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	probes.GitHubRequests, probes.GitHubURL = new(atomic.Int64), f.url
+	f.running = append(f.running, probes)
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.running = slices.DeleteFunc(f.running, func(p *identifierExternalProbes) bool { return p == probes })
+	}
 }
 
 // r4StackEnv is the settings an R4 stack's process starts with: base, the role stacks' background

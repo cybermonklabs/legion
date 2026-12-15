@@ -380,6 +380,17 @@ func r4PreparedPermitCopies(rule string, obs *r4Observation, value string) []r4P
 	return out
 }
 
+// r4PreparedWithoutStoredImages is permits less each permission at a window row's image from
+// before the window (before.<column>) of a row of tables that a seeder or B stored and H reads as
+// it was stored: H's image there is B's own value, which H did not write.
+func r4PreparedWithoutStoredImages(permits []r4PermittedTransform, tables ...string) []r4PermittedTransform {
+	return slices.DeleteFunc(permits, func(permit r4PermittedTransform) bool {
+		location := permit.Location
+		return location.Kind == r4LocTableColumn && location.Answer != "" && slices.Contains(tables, location.Table) &&
+			strings.HasPrefix(location.Column, "before.")
+	})
+}
+
 // r4PreparedWindowLocation is the column (a path below a row image, before.<column> or
 // after.<column>) of the row keyed key of table that answer's window changed: a table location
 // scoped to that one answer's window rows.
@@ -444,6 +455,27 @@ func r4PermitStoredErrors(cfg *r4ComparisonConfig, left, right r4Observation, an
 	}
 }
 
+// r4PermitStoredAnswerBytes permits, in cfg, the bytes of each answer a keyed write stored in a
+// window both sides observed (a request_keys row's response.raw) whose decoded answer holds value at
+// path, a copy of a prepared value the case permits (r4PreparedPermitCopies): H's string at path must
+// be B's with its lone CRs written as LF, and the rest of the bytes compare under the comparison's
+// bound ids and times (r4TablePermission.Member).
+func r4PermitStoredAnswerBytes(cfg *r4ComparisonConfig, left, right r4Observation, ruleID, path, value string) {
+	if !r4PreparedHoldsLoneCR(value) {
+		return
+	}
+	transform := r4FixedTransform(r4PermittedTransform{RuleID: ruleID, Kind: r4TransformLoneCRToLF})
+	for _, c := range r4WindowCopies(left, right, []string{"request_keys"}, "response.json."+path) {
+		if stored, _ := c.value.(string); stored != value {
+			continue
+		}
+		c.path = "response.raw"
+		cfg.TablePermissions = append(cfg.TablePermissions, r4TablePermission{
+			RuleID: ruleID, Location: c.location(), Member: path, Check: r4NativeExactStringPerm(ruleID, "", transform).Check,
+		})
+	}
+}
+
 // r4AddEffectCopies adds to cfg, for each answer whose window copies one of sources names, the
 // effect-call permissions of the notifications that answer's window published whose event carries
 // that stored text as its payload's error (r4EffectCopiesOf at $.payload.error, the event the
@@ -489,7 +521,8 @@ func r4FixedTransform(transform r4PermittedTransform) func(bVal string) (string,
 // of one name hold (r4ObserveWindow) needs bound from each side's own capture: the clock rule's
 // binding of each time the window copied from an older row of its side's database
 // (identifierRequestEffectDelta.SourceTimes), found before the window as the row that holds it
-// was, and the ids each side drew on its own (r4BindDraws).
+// was, its row named on the right as the binder pairs the left's name (r4BoundSource), and the ids
+// each side drew on its own (r4BindDraws).
 func r4BindWindows(cfg *r4ComparisonConfig, left, right r4Observation) {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -504,21 +537,21 @@ func r4BindWindows(cfg *r4ComparisonConfig, left, right r4Observation) {
 			continue
 		}
 		answer := cfg.AnswerConfigs[name]
+		binder := answer.IDBinder
+		if binder == nil {
+			binder = cfg.IDBinder
+		}
 		answer.TimestampPaths = maps.Clone(answer.TimestampPaths)
 		if answer.TimestampPaths == nil {
 			answer.TimestampPaths = map[string]identifierTimestampBinding{}
 		}
 		for source, lt := range l.SourceTimes {
-			if rt, ok := r.SourceTimes[source]; ok {
+			if rt, ok := r.SourceTimes[r4BoundSource(binder, source)]; ok {
 				column, _, _ := strings.Cut(source, "[")
 				answer.TimestampPaths["source:"+source] = identifierTimestampBinding{SourceColumn: column, LeftExpected: lt, RightExpected: rt, Preexisting: true}
 			}
 		}
 		cfg.AnswerConfigs[name] = answer
-		binder := answer.IDBinder
-		if binder == nil {
-			binder = cfg.IDBinder
-		}
 		r4BindDraws(binder, l, r)
 	}
 }
@@ -763,7 +796,8 @@ func r4PreparedRolesOf(h *identifierRefusalsHarness) r4PreparedRoles {
 // r4PreparedStackOptions is what one case's processes need beyond Dispatch itself.
 type r4PreparedStackOptions struct {
 	DatabaseURL string
-	// GitHubURL is the loopback GitHub the process's App calls go to; empty configures no App.
+	// GitHubURL is the loopback GitHub stand-in the process's App calls reach through the case's
+	// one front before it (r4CaseGitHubFront); empty configures no App.
 	GitHubURL string
 	// Listener starts a native listener of the role's own build in front of the process.
 	Listener bool
@@ -798,9 +832,10 @@ type r4PreparedStack struct {
 	harness *identifierRefusalsHarness
 	// releaseNoNATS ends the publication hold (r4HoldEffects) of a stack started without NATS.
 	releaseNoNATS func()
-	// gitHubStandIn is the case's GitHub stand-in, which the stack's GitHub front forwards to
-	// (r4StartGitHubFront); a peer fronts its peer's.
+	// gitHubStandIn is the case's GitHub stand-in, which the case's one GitHub front forwards to
+	// (r4CaseGitHubFront); a peer calls its peer's. leaveGitHub ends the stack's turn on that front.
 	gitHubStandIn string
+	leaveGitHub   func()
 	// background is the idle duties whose leases the stack leaves free (r4PreparedStackOptions).
 	background []string
 }
@@ -914,7 +949,9 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 	if stack.gitHubStandIn != "" {
 		// Each stack's App signs with the rig's App key under one client ID, so a comparison
 		// verifies each side's App JWTs by one key (r4WindowTokenKeys).
-		app := githubAppEnv(t, r4StartGitHubFront(t, probes, stack.gitHubStandIn))
+		front := r4CaseGitHubFrontOf(t, stack.gitHubStandIn)
+		stack.leaveGitHub = front.enter(probes)
+		app := githubAppEnv(t, front.url)
 		app["DISPATCH_APP_CLIENT_ID"], app["DISPATCH_APP_PEM_B64"] = idRefGitHubAppClientID, h.Rig.githubPEM
 		maps.Copy(env, app)
 	}
@@ -1029,6 +1066,17 @@ func (s *r4PreparedStack) restart(t *testing.T, env map[string]string) {
 	maps.Copy(merged, env)
 	s.env = merged
 	s.launch(t)
+}
+
+// stop stops the stack as a role stack stops (identifierRoleStack.stop), after which its case's
+// GitHub front logs no call on the stack's probes.
+func (s *r4PreparedStack) stop(t testing.TB) {
+	t.Helper()
+	s.identifierRoleStack.stop(t)
+	if s.leaveGitHub != nil {
+		s.leaveGitHub()
+		s.leaveGitHub = nil
+	}
 }
 
 // call sends one request to the stack's process under a credential of the core harness, with the

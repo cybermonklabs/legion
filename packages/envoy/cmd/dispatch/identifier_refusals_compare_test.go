@@ -431,6 +431,10 @@ type identifierR4Permission struct {
 	RuleID string
 	Path   string
 	Check  func(left, right any) error
+	// Member, on a permission at a stored answer's bytes, is the JSON path in the answer of the one
+	// string the permission lets differ: Check gets B's and H's strings there, and the bytes around
+	// it compare as any stored answer's do (compareR4StoredMember).
+	Member string
 }
 
 type identifierComparisonConfig struct {
@@ -452,6 +456,10 @@ type identifierComparisonConfig struct {
 	// r4EffectCopies is the R4 comparison's effect-call permissions of this answer, which its
 	// request effects' calls take (identifierEffectContext.r4Copies).
 	r4EffectCopies []identifierR4EffectCopy
+	// storedMember is, while a stored answer's bytes are compared under a permission of one of its
+	// members (compareR4StoredMember), the member's name and B's and H's strings there, which the
+	// permission verified.
+	storedMember [3]string
 }
 
 // identifierR4EffectCopy is an effect-call permission (r4EffectCopyPermission) as an answer's
@@ -1762,6 +1770,12 @@ func decodeStrictJSON(raw []byte) (any, error) {
 }
 
 func compareJSONValues(path string, left, right any, lObs, rObs identifierObservedAnswer, cfg identifierComparisonConfig, r4ByPath map[string]identifierR4Permission, res *identifierComparisonResult) {
+	// A stored answer that is a JSON text takes the nested-JSON binding (nestedJSON) unless a
+	// permission names one of its members, whose comparison binds the rest of it the same way.
+	if perm, ok := r4ByPath[path]; ok && perm.Member != "" {
+		compareR4StoredMember(path, left, right, lObs, rObs, cfg, perm, res)
+		return
+	}
 	if bind, ok := cfg.TimestampPaths[path]; ok && bind.Derived != nil {
 		bind.Derived(path, left, right, r4ByPath[path].Check, res)
 		return
@@ -6925,6 +6939,9 @@ type r4TablePermission struct {
 	Location    r4Location
 	Check       func(left, right any) error
 	AllowAbsent bool
+	// Member, at a stored answer's bytes, names the one string of the answer the permission lets
+	// differ, which Check then receives on both sides (identifierR4Permission.Member).
+	Member string
 }
 
 // r4EffectCopyPermission lets the value at an effect-call location (r4EffectCallLocation) differ
@@ -7173,6 +7190,7 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 		tablePermsOf(p.Location)[column] = identifierR4Permission{
 			RuleID: p.RuleID,
 			Path:   column,
+			Member: p.Member,
 			Check: func(lv, rv any) error {
 				customUsed[i] = true
 				if lv == nil && rv == nil {
@@ -7594,6 +7612,85 @@ func resolveR4RightRowKey(leftKey string, rightByKey map[string]r4TableRow, bind
 	return "", false
 }
 
+// r4BindWindowEvents binds, in binder, each events row a window of left wrote to the row right's
+// window of the same answer (r4ObserveWindow) wrote of the same type for the same item: the message
+// or comment a receipt names (payload.message_id, payload.comment_id) or the item a creation event
+// carries (payload.id), the left's id of it as binder pairs it with the right's. Two sides that
+// number their events apart, as two role stacks do, then pair those rows by key, and each value that
+// names one of them, whatever else of the two rows differs. Rows of one type and item pair in id
+// order where both windows hold as many of them, and none where they do not.
+func r4BindWindowEvents(binder *identifierIDBinder, left, right r4Observation) {
+	events := func(d *identifierRequestEffectDelta, item func(string) string) map[string][]int64 {
+		out := map[string][]int64{}
+		for _, row := range d.Tables["events"] {
+			after, _ := row.Columns["after"].(map[string]any)
+			number, _ := after["id"].(json.Number)
+			id, err := number.Int64()
+			kind, _ := after["type"].(string)
+			payload, _ := after["payload"].(map[string]any)
+			var named string
+			for _, member := range []string{"message_id", "comment_id", "id"} {
+				if named, _ = payload[member].(string); named != "" {
+					break
+				}
+			}
+			if err != nil || kind == "" || named == "" {
+				continue
+			}
+			key := kind + "\x00" + item(named)
+			out[key] = append(out[key], id)
+		}
+		for _, ids := range out {
+			slices.Sort(ids)
+		}
+		return out
+	}
+	leftItem := func(id string) string {
+		if partner, bound := binder.leftToRight[id]; bound {
+			return partner
+		}
+		return id
+	}
+	for _, name := range sortedMapKeys(left.Answers, nil) {
+		l, r := left.Answers[name].RequestEffects, right.Answers[name].RequestEffects
+		if !identifierRequestEffectsObserved(l) || !identifierRequestEffectsObserved(r) {
+			continue
+		}
+		lEvents, rEvents := events(l, leftItem), events(r, func(id string) string { return id })
+		for _, key := range sortedMapKeys(lEvents, nil) {
+			ls, rs := lEvents[key], rEvents[key]
+			if len(ls) != len(rs) {
+				continue
+			}
+			for i := range ls {
+				if ls[i] != rs[i] {
+					_ = binder.BindPair(strconv.FormatInt(ls[i], 10), strconv.FormatInt(rs[i], 10), "events.id")
+				}
+			}
+		}
+	}
+}
+
+// r4BoundSource is source, a name a window's delta gives a copied time by
+// (identifierRequestEffectDelta.SourceTimes, "table.column[name=value,...]"), with each value binder
+// pairs written as its partner: the right side's name of the same source, where a row is named by an
+// id each side drew on its own.
+func r4BoundSource(binder *identifierIDBinder, source string) string {
+	head, rest, opened := strings.Cut(source, "[")
+	body, closed := strings.CutSuffix(rest, "]")
+	if !opened || !closed {
+		return source
+	}
+	parts := strings.Split(body, ",")
+	for i, part := range parts {
+		name, value, _ := strings.Cut(part, "=")
+		if partner, bound := binder.leftToRight[value]; bound {
+			parts[i] = name + "=" + partner
+		}
+	}
+	return head + "[" + strings.Join(parts, ",") + "]"
+}
+
 func expandR4TablePaths[T any](table, rowRoot string, src map[string]T) map[string]T {
 	if len(src) == 0 {
 		return nil
@@ -7954,6 +8051,88 @@ func r4StoredAnswerBytesCheck(member string, transform func(bVal string) (string
 		}
 		return fmt.Errorf("B's stored bytes do not hold member %q once as their encoder writes it", member)
 	}
+}
+
+// compareR4StoredMember compares a stored answer, its bytes or a JSON text a string holds, under an
+// R4 permission of one of its members (identifierR4Permission.Member): Check verifies H's string at
+// the member from B's, B's answer holds that string nowhere else, and the rest of the answer
+// compares token by token under the comparison's verified id and time substitutions, with that one
+// pair of strings taken as one more (compareIdentifierRawJSON).
+func compareR4StoredMember(path string, left, right any, lObs, rObs identifierObservedAnswer, cfg identifierComparisonConfig, perm identifierR4Permission, res *identifierComparisonResult) {
+	failed := func(err error) {
+		res.differ(fmt.Sprintf("%s failed R4 rule %s: %v", path, perm.RuleID, err), identifierDifferenceFact{
+			Kind: "r4-permission", Location: path, Detail: "failed R4 rule " + perm.RuleID, Left: identifierFactOf(left), Right: identifierFactOf(right),
+		})
+	}
+	stored := func(v any) ([]byte, string, bool) {
+		switch tv := v.(type) {
+		case identifierRawJSONBytes:
+			return tv, "raw bytes differ outside verified value substitutions", true
+		case string:
+			return []byte(tv), "nested JSON text differs outside verified value substitutions", identifierNestedJSON(tv)
+		}
+		return nil, "", false
+	}
+	lRaw, detail, lOK := stored(left)
+	rRaw, rDetail, rOK := stored(right)
+	if !lOK || !rOK || detail != rDetail {
+		failed(fmt.Errorf("expected a stored JSON answer of one form on both sides, got left=%T right=%T", left, right))
+		return
+	}
+	lDoc, lErr := decodeStrictJSON(lRaw)
+	rDoc, rErr := decodeStrictJSON(rRaw)
+	if lErr != nil || rErr != nil {
+		failed(fmt.Errorf("stored answers are not one JSON text each (left: %v, right: %v)", lErr, rErr))
+		return
+	}
+	lv, _ := identifierJSONAt(lDoc, "$."+perm.Member)
+	rv, _ := identifierJSONAt(rDoc, "$."+perm.Member)
+	ls, lText := lv.(string)
+	rs, rText := rv.(string)
+	if !lText || !rText {
+		failed(fmt.Errorf("no string at %q on both sides", perm.Member))
+		return
+	}
+	if held := identifierStringValues(lDoc, ls); held != 1 {
+		failed(fmt.Errorf("B's stored answer holds the string at %q %d times", perm.Member, held))
+		return
+	}
+	if err := perm.Check(ls, rs); err != nil {
+		failed(err)
+		return
+	}
+	cfg.storedMember = [3]string{perm.Member[strings.LastIndexByte(perm.Member, '.')+1:], ls, rs}
+	if !compareIdentifierRawJSON(path, lRaw, rRaw, lObs, rObs, cfg, res) {
+		res.differ(path+" "+detail, identifierDifferenceFact{
+			Kind: "raw-bytes", Location: path, Detail: detail, Left: identifierFactOf(left), Right: identifierFactOf(right),
+		})
+		return
+	}
+	res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "r4-permission", Source: perm.RuleID})
+}
+
+// identifierStringValues counts the string values, not member names, of a decoded JSON value
+// equal to s.
+func identifierStringValues(v any, s string) int {
+	switch tv := v.(type) {
+	case string:
+		if tv == s {
+			return 1
+		}
+	case map[string]any:
+		n := 0
+		for _, member := range tv {
+			n += identifierStringValues(member, s)
+		}
+		return n
+	case []any:
+		n := 0
+		for _, element := range tv {
+			n += identifierStringValues(element, s)
+		}
+		return n
+	}
+	return 0
 }
 
 func sortedMapKeys[V any](a, b map[string]V) []string {
@@ -10745,6 +10924,10 @@ type identifierRequestEffectDelta struct {
 	StreamHead int64
 	// Endpoints is, by call log, the host this stack's own stand-in answers that log's calls on.
 	Endpoints map[string]string
+	// BuildCommit and BuiltCommit are the /healthz commit of the stack an R4 window read the delta
+	// on and the commit the harness built that stack's binary from, which the window's answer
+	// carries as a role stack's answer does (identifierObservedAnswer.BuildCommit, BuiltCommit).
+	BuildCommit, BuiltCommit string `json:"-"`
 	// RenderStamps is, by artifact_versions row key and image ("before", "after"), the xmin text of
 	// the head doc_updates row the image's doc_update_row names, as the snapshot that read the
 	// image read it (identifierEffectSnapshot.RenderStamps).
@@ -14137,6 +14320,12 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 			return false
 		}
 		at := fmt.Sprintf("%s.token[%d]", path, n)
+		if ls, isText := lv.(string); isText && cfg.storedMember[0] != "" {
+			if rs, _ := rv.(string); cfg.storedMember == [3]string{member, ls, rs} {
+				bindings = append(bindings, identifierBindingRecord{Path: at, Kind: "r4-stored-member", Source: member + ": the stored answer's member its R4 permission verified"})
+				continue
+			}
+		}
 		if ls, isText := lv.(string); isText && cfg.effect != nil {
 			if rs, _ := rv.(string); slices.Contains(cfg.effect.copied, [3]string{member, ls, rs}) {
 				bindings = append(bindings, identifierBindingRecord{Path: at, Kind: "r4-copy", Source: member + ": the call's copy of its side's stored text, which an effect-call permission verified"})
@@ -15816,6 +16005,95 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		return map[string][]r4TableRow{"request_keys": {{Key: requestKey, Columns: map[string]any{"operation": "added", "after": after}}}}
 	}
 
+	t.Run("window-events-bind-by-type-and-the-item-they-name", func(t *testing.T) {
+		const lMsg, rMsg = "0195d1a0-3242-7000-8000-0000000000e1", "0195d1a0-3242-7000-8000-0000000000e2"
+		const create = "window:create"
+		event := func(id int, kind, member, item string, destinations ...any) r4TableRow {
+			return r4TableRow{Key: fmt.Sprintf("id=%d", id), Columns: map[string]any{"operation": "added", "after": map[string]any{
+				"id": json.Number(strconv.Itoa(id)), "type": kind, "payload": map[string]any{member: item}, "published_destinations": destinations,
+			}}}
+		}
+		window := func(win identifierTimeWindow, answer string, seq, source int, events ...r4TableRow) r4Observation {
+			tuple := r4TableRow{Key: fmt.Sprintf("seq=%d", seq), Columns: map[string]any{"operation": "added", "after": map[string]any{
+				"seq": json.Number(strconv.Itoa(seq)), "from_kind": "issue", "from_id": "K-1", "kind": "state",
+				"to_kind": "value", "to_id": "open", "source_event": json.Number(strconv.Itoa(source)),
+			}}}
+			return r4Observation{Answers: map[string]identifierObservedAnswer{answer: answerOf(delta(win, 0, nil, map[string][]map[string]any{},
+				map[string][]r4TableRow{"events": events, "graph_tuples": {tuple}}))}}
+		}
+		messages := func() *identifierIDBinder {
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair(lMsg, rMsg, "messages.id"); err != nil {
+				t.Fatal(err)
+			}
+			return binder
+		}
+		bindsEvents := func(binder *identifierIDBinder, pairs ...[2]int) bool {
+			for _, p := range pairs {
+				if source, ok := binder.match(strconv.Itoa(p[0]), strconv.Itoa(p[1])); !ok || source != "events.id" {
+					return false
+				}
+			}
+			return true
+		}
+		// B publishes an issue's events on a second subject, so its rows' signatures differ from W's.
+		w := window(lWin, create, 1, 3, event(3, "message.created", "id", lMsg, "issue"), event(4, "message.delivery", "message_id", lMsg, "issue"))
+		b := window(rWin, create, 6, 10, event(10, "message.created", "id", rMsg, "issue", "project"), event(11, "message.delivery", "message_id", rMsg, "issue", "project"))
+		bound := messages()
+		r4BindWindowEvents(bound, w, b)
+		if !bindsEvents(bound, [2]int{3, 10}, [2]int{4, 11}) {
+			t.Fatal("each window's events rows of one type naming one message must bind")
+		}
+		elsewhere := func(f identifierDifferenceFact) bool {
+			return !strings.HasSuffix(f.Location, ".after.published_destinations")
+		}
+		if res := compare(w.Answers[create], b.Answers[create], identifierComparisonConfig{IDBinder: bound}); len(res.facts) == 0 || slices.ContainsFunc(res.facts, elsewhere) {
+			t.Fatalf("events rows numbered apart must pair, and the tuple naming one must bind, leaving the rows' own difference alone: %v", res.Differences)
+		}
+		if res := compare(w.Answers[create], b.Answers[create], identifierComparisonConfig{IDBinder: messages()}); !rowUnpaired(res, "events") {
+			t.Fatalf("the same rows with their ids unbound must not pair: %v", res.Differences)
+		}
+		for _, c := range []struct {
+			name    string
+			binder  *identifierIDBinder
+			right   r4Observation
+			unbound [2]int
+		}{
+			{"message-ids-unbound", newIdentifierIDBinder(), b, [2]int{3, 10}},
+			{"another-type", messages(), window(rWin, create, 6, 10, event(10, "message.updated", "id", rMsg), event(11, "message.delivery", "message_id", rMsg)), [2]int{3, 10}},
+			{"more-rows-of-one-type-and-item", messages(), window(rWin, create, 6, 10, event(10, "message.created", "id", rMsg), event(11, "message.delivery", "message_id", rMsg), event(12, "message.delivery", "message_id", rMsg)), [2]int{4, 11}},
+			{"another-window", messages(), window(rWin, "window:retry", 6, 10, event(10, "message.created", "id", rMsg), event(11, "message.delivery", "message_id", rMsg)), [2]int{3, 10}},
+		} {
+			r4BindWindowEvents(c.binder, w, c.right)
+			if bindsEvents(c.binder, c.unbound) {
+				t.Errorf("%s: the events rows must not bind", c.name)
+			}
+		}
+		ordered := messages()
+		r4BindWindowEvents(ordered,
+			window(lWin, create, 1, 4, event(5, "message.delivery", "message_id", lMsg), event(4, "message.delivery", "message_id", lMsg)),
+			window(rWin, create, 6, 11, event(11, "message.delivery", "message_id", rMsg), event(12, "message.delivery", "message_id", rMsg)))
+		if !bindsEvents(ordered, [2]int{4, 11}, [2]int{5, 12}) {
+			t.Fatal("rows of one type and message must bind in their id order")
+		}
+	})
+
+	t.Run("a-copied-time's-source-is-named-on-the-right-as-the-binder-pairs-its-row", func(t *testing.T) {
+		const lMsg, rMsg = "0195d1a0-3242-7000-8000-0000000000e3", "0195d1a0-3242-7000-8000-0000000000e4"
+		binder := newIdentifierIDBinder()
+		if err := binder.BindPair(lMsg, rMsg, "messages.id"); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := r4BoundSource(binder, "messages.created_at[id="+lMsg+"]"), "messages.created_at[id="+rMsg+"]"; got != want {
+			t.Fatalf("the left's source is named %q on the right, want %q", got, want)
+		}
+		for _, source := range []string{"messages.created_at[id=" + rMsg + "]", "issues.created_at[key=K-1]", "document_search.created_at[issue=K-1,slug=d]", "messages.created_at"} {
+			if got := r4BoundSource(binder, source); got != source {
+				t.Errorf("a source that names no left id of a pair, %q, must stand as it is, got %q", source, got)
+			}
+		}
+	})
+
 	t.Run("effect-calls-pair-by-subject-in-stream-order", func(t *testing.T) {
 		const issue, project, wake = "notifications.dispatch.issue.K-1.issue.created", "notifications.dispatch.project.P.issue.created", "notifications.legion.wake"
 		natsCalls := func(win identifierTimeWindow, head int64, calls ...map[string]any) identifierObservedAnswer {
@@ -16960,6 +17238,72 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{member}}); res.Equal || !located(res, "answer:window:claim:table:request_keys["+key+"].after.response.raw") {
 			t.Fatalf("the stored bytes with no permission of their own must fail there: %v", res.Differences)
+		}
+	})
+
+	t.Run("a-stored-answer's-member-takes-its-transform-and-the-rest-its-bindings", func(t *testing.T) {
+		const key = "idempotency_key=k,login=ada"
+		const lID, rID = "0195d1a0-3242-7000-8000-0000000000f8", "0195d1a0-3242-7000-8000-0000000000f9"
+		rawPath := "answer:window:create:table:request_keys[" + key + "].after.response.raw"
+		stamp := func(win identifierTimeWindow) string {
+			return win.Start.Add(time.Second).UTC().Format(time.RFC3339Nano)
+		}
+		answer := func(id string, win identifierTimeWindow, session, title, extra string) string {
+			return `{"id":"` + id + `","created_at":"` + stamp(win) + `","excluded":[{"session_id":"` + session + `","title":"` + title + `"}]` + extra + `}` + "\n"
+		}
+		window := func(win identifierTimeWindow, body string) r4Observation {
+			d := delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"request_keys": {{
+				Key: key, Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"login": "ada", "idempotency_key": "k", "response": identifierEffectPayload([]byte(body)),
+				}},
+			}}})
+			return r4Observation{Answers: map[string]identifierObservedAnswer{"window:create": {Window: win, RequestEffects: d}}}
+		}
+		at := func(path string) r4Location {
+			location := r4TableLocation("request_keys", key, path)
+			location.Answer = "window:create"
+			return location
+		}
+		lineFeeds := func(l, r any) error {
+			ls, _ := l.(string)
+			if rs, _ := r.(string); rs == ls || rs != r4StringLoneCRToLF(ls) {
+				return fmt.Errorf("H's string is not B's with each lone CR written as LF")
+			}
+			return nil
+		}
+		compareStored := func(b, h r4Observation, bindIDs bool) identifierComparisonResult {
+			binder := newIdentifierIDBinder()
+			if bindIDs {
+				if err := binder.BindPair(lID, rID, "broadcasts.id"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return compareR4BToH(b, h, r4ComparisonConfig{
+				IDBinder:         binder,
+				Permitted:        []r4PermittedTransform{{RuleID: "R4/title", Location: at("after.response.json.excluded[0].title"), Kind: r4TransformLoneCRToLF}},
+				TablePermissions: []r4TablePermission{{RuleID: "R4/title-stored", Location: at("after.response.raw"), Member: "excluded[0].title", Check: lineFeeds}},
+			})
+		}
+		b := window(lWin, answer(lID, lWin, "s1", `R4A\rR4B`, ""))
+		h := window(rWin, answer(rID, rWin, "s1", `R4A\nR4B`, ""))
+		res := compareStored(b, h, true)
+		if !res.Equal || !slices.ContainsFunc(res.Bindings, func(r identifierBindingRecord) bool { return r.Kind == "r4-stored-member" }) {
+			t.Fatalf("a stored answer whose ids and times bind and whose member takes its transform must pass: %v", res.Differences)
+		}
+		if res := compareStored(b, h, false); res.Equal || !located(res, rawPath) {
+			t.Fatalf("a stored answer holding an unbound generated id beside its member must fail at its bytes: %v", res.Differences)
+		}
+		for name, pair := range map[string][2]r4Observation{
+			"member-changed-otherwise": {b, window(rWin, answer(rID, rWin, "s1", `R4A\nR4BX`, ""))},
+			"member-unchanged":         {b, window(rWin, answer(rID, rWin, "s1", `R4A\rR4B`, ""))},
+			"a-sibling-member-changed": {b, window(rWin, answer(rID, rWin, "s2", `R4A\nR4B`, ""))},
+			"member-held-twice": {window(lWin, answer(lID, lWin, "s1", `R4A\rR4B`, `,"title":"R4A\rR4B"`)),
+				window(rWin, answer(rID, rWin, "s1", `R4A\nR4B`, `,"title":"R4A\rR4B"`))},
+			"path-absent-on-B": {window(lWin, `{"id":"`+lID+`","excluded":[]}`), window(rWin, `{"id":"`+rID+`","excluded":[]}`)},
+		} {
+			if res := compareStored(pair[0], pair[1], true); res.Equal || !located(res, rawPath) {
+				t.Errorf("%s: the stored answer must fail at its bytes: %v", name, res.Differences)
+			}
 		}
 	})
 

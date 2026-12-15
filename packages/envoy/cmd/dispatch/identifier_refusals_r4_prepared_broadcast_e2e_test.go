@@ -117,17 +117,20 @@ func r4PreparedFirstExcludedTitle(body []byte) string {
 	return title
 }
 
-// r4PreparedSendBroadcast sends one keyed broadcast and adds its answer to obs as name.
+// r4PreparedSendBroadcast sends one keyed broadcast and adds its answer, with the request it sent
+// for it, to obs as name.
 func r4PreparedSendBroadcast(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, version, body, key, prefer string) httpAnswer {
 	t.Helper()
 	header := http.Header{"Idempotency-Key": {key}}
 	if prefer != "" {
 		header.Set("Prefer", prefer)
 	}
+	path := "/api/" + version + "/broadcasts"
 	win := identifierTimeWindow{Start: time.Now()}
-	answer, effects := s.windowedCall(t, credPersonalPerson, http.MethodPost, "/api/"+version+"/broadcasts", body, header)
+	answer, effects := s.windowedCall(t, credPersonalPerson, http.MethodPost, path, body, header)
 	win.End = time.Now()
 	r4PreparedObserveAnswer(obs, name, http.MethodPost, answer, win)
+	r4PreparedObserveSent(obs, name, s, identifierBuiltRequest{Method: http.MethodPost, Path: path, Body: body, Headers: header}, path)
 	r4ObserveWindow(obs, name, effects)
 	return answer
 }
@@ -419,7 +422,9 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 	if left == nil {
 		left = wObs
 	}
-	var permitted []r4PermittedTransform
+	// Compatibility list v1 maps neither fresh broadcast answers nor broadcast recovery replays,
+	// so W-to-B applies no rule and any write_recipients difference stays an unexplained failure.
+	var wToB, bToH r4ComparisonConfig
 	for index, variant := range variants {
 		if !variant.prepared {
 			continue
@@ -431,10 +436,12 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 			slot := func(rule string, location r4Location) r4PermittedTransform {
 				return r4PermittedTransform{RuleID: rule, Location: location, Kind: r4TransformLoneCRToLF, Slot: variant.title}
 			}
-			permitted = append(permitted,
+			stored := slot("P11-refusal-stored", r4TableLocation(prefix+"request_keys", row, "response.error"))
+			bToH.Permitted = append(bToH.Permitted,
 				slot("P11-refusal", r4JSONLocation(prefix+"create", "$.error")),
 				slot("P11-refusal-replay", r4JSONLocation(prefix+"replay", "$.error")),
-				slot("P11-refusal-stored", r4TableLocation(prefix+"request_keys", row, "response.error")))
+				stored)
+			r4PermitStoredErrors(&bToH, *left, *hObs, prefix+"create", stored.RuleID, r4FixedTransform(stored))
 			continue
 		}
 		// Every copy of the title in the answers and stored rows, but the listener's own record,
@@ -443,8 +450,9 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 			if permit.Location.Kind == r4LocTableColumn && strings.HasSuffix(permit.Location.Table, "|listener") {
 				continue
 			}
-			permitted = append(permitted, permit)
+			bToH.Permitted = append(bToH.Permitted, permit)
 		}
+		r4PermitStoredAnswerBytes(&bToH, *left, *hObs, "P11-title", "excluded[0].title", variant.title)
 	}
 	if bObs == nil {
 		for answerName, answer := range hObs.Answers {
@@ -453,9 +461,6 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 			}
 		}
 	}
-	// Compatibility list v1 maps neither fresh broadcast answers nor broadcast recovery replays,
-	// so W-to-B applies no rule and any write_recipients difference stays an unexplained failure.
-	wToB, bToH := r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted}
 	if name == "new-recovery" {
 		for _, cfg := range []*r4ComparisonConfig{&wToB, &bToH} {
 			for index := range variants {
@@ -463,6 +468,10 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 			}
 		}
 	}
+	if wObs != nil && bObs != nil {
+		r4BindWindows(&wToB, *wObs, *bObs)
+	}
+	r4BindWindows(&bToH, *left, *hObs)
 	r4PreparedCompare(t, "broadcast-title/"+version+"/"+name, wObs, nil, bObs, hObs, wToB, bToH)
 }
 

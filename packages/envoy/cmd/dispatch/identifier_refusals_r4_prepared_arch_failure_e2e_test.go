@@ -160,17 +160,21 @@ func r4PreparedSendArchSync(t *testing.T, obs *r4Observation, answer string, s *
 		header.Set("Prefer", prefer)
 	}
 	path := "/api/v1/projects/" + r4PreparedArchFailProject + "/architecture-sources/acme/arch-a/sync"
+	pattern := "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync"
 	switch shape {
 	case "plural":
 		path = "/api/v1/projects/" + r4PreparedArchFailProject + "/architecture-sources/sync"
+		pattern = "/api/v1/projects/{key}/architecture-sources/sync"
 	case "page":
 		path = "/api/v2/projects/" + r4PreparedArchFailProject + "/architecture-syncs"
+		pattern = "/api/v2/projects/{key}/architecture-syncs"
 	}
 	before := r4PreparedArchCatalog(t, s, "architecture_sources")
 	win := identifierTimeWindow{Start: time.Now()}
 	ans, effects := s.windowedCall(t, credPersonalPerson, http.MethodPost, path, "", header)
 	win.End = time.Now()
 	r4PreparedObserveAnswer(obs, answer, http.MethodPost, ans, win)
+	r4PreparedObserveSent(obs, answer, s, identifierBuiltRequest{Method: http.MethodPost, Path: path, Headers: header}, pattern)
 	r4ObserveWindow(obs, answer, effects)
 	// A kept replay answers the stored answer, whose last_sync_at the first send's failure record
 	// wrote (architecture's recordFailure); the replay writes none.
@@ -675,6 +679,11 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		baseline = r4PreparedArchFailView(t, left)
 	}
 	bToH := r4ComparisonConfig{Permitted: r4PreparedPermitCopies("P12-last-error", baseline, leftLastError)}
+	if r4PreparedArchFailPrior(name, raw) != nil {
+		// The seed stored source A's prior, the image each window found before it on both sides.
+		bToH.Permitted = r4PreparedWithoutStoredImages(bToH.Permitted, "architecture_sources")
+	}
+	r4PermitStoredAnswerBytes(&bToH, *baseline, *hObs, "P12-last-error", "items[0].last_error", leftLastError)
 	if name == "leased-loop" {
 		if cause, _ := baseline.Tables["github_read_attempts"][0].Columns["cause"].(string); cause != leftLastError {
 			bToH.Permitted = append(bToH.Permitted, r4PreparedPermitCopies("P09-cause", baseline, cause)...)
@@ -732,7 +741,8 @@ const r4PreparedInterestReads = "listener interests reads"
 // reaches no session, so B's recipients follow the known-event, no-recipient pattern with the
 // events B's own events table holds for that write. An object answer takes WB-1 and its kept
 // replays WB-5, the unkeyed array WB-2 without the preference and WB-3 with it, and a keyed
-// object's stored answer WB-1's storage clause. The leased loop's pass answers no write.
+// object's stored answer WB-1's storage clause, in the row the case reads and in the row the
+// keyed sync's window stored. The leased loop's pass answers no write.
 func r4PreparedArchFailWToB(name string, base *r4Observation) r4ComparisonConfig {
 	wantOf := func(table string) expectedWriteRecipients {
 		want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
@@ -761,6 +771,11 @@ func r4PreparedArchFailWToB(name string, base *r4Observation) r4ComparisonConfig
 		}
 		cfg.TableCompatRules = append(cfg.TableCompatRules,
 			wb1StoredResponseTableRule(r4TableLocation("request_keys", "idempotency_key=r4p-arch-fail-key", "response"), "$", want))
+		if key, found := identifierStoredRequestKey(base.Answers["sync"].RequestEffects); found {
+			keyed := cfg.AnswerConfigs["sync"]
+			keyed.Effects.TableCompat = append(keyed.Effects.TableCompat, identifierWB1StoredResponseRule(key, want))
+			cfg.AnswerConfigs["sync"] = keyed
+		}
 	case "shared-flight":
 		rule("sync-a", wb1FreshObjectWriteRecipients(want))
 		rule("sync-b", wb1FreshObjectWriteRecipients(want))
