@@ -25,15 +25,18 @@ stay green. This program holds the targets' lists, read from Bazel, to these rul
    or a part of the package whose names match it. A tagged wrapper runs only its tag's tests, so
    it covers none of these.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
-   run by another go_test target of the package by its `-test.run`: where a BUILD file writes a
-   skip and its part's run as two lists, a name renamed or dropped in one would run nowhere.
+   run by another Go test target of the package by its `-test.run` and not excluded by its
+   `-test.skip`: where a BUILD file writes a skip and its part's run as two lists, a name renamed
+   or dropped in one would run nowhere.
 
-The targets are read from the graph, in one query of every go_test and sh_test of
-//packages/... and //tools/... (go_tests). A go_test tagged ci-inner is the inner test of a
-wrapper (bazel/go/defs.bzl, and packages/envoy/scripts/defs.bzl's two-build scenarios), which
-only the wrapper's public test runs, so it is no target here: the public test is, by its own
-label, read as its inner (the inner's package and race) with the arguments it passes the inner
-(its effective -test.run and -test.skip).
+The targets are read from the graph, in one query of every go_test, sh_test, service_test and
+timed_service_test of //packages/... and //tools/... (go_tests). A go_test tagged ci-inner is the
+inner test of a wrapper (bazel/go/defs.bzl, and packages/envoy/scripts/defs.bzl's two-build
+scenarios), which only the wrapper's public test runs, so it is no target here: the public test
+(a tools, tagged or deadline sh_test, or a service owner's service_test or timed_service_test) is,
+by its own label, read as its inner (the inner's package and race) with the arguments it passes
+the inner (its effective -test.run and -test.skip). A shell service test holds no inner Go test,
+so it is no target here either.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -391,7 +394,8 @@ def main():
                 problems.append(f"{label}: its -test.run names {alternative}, which no _test.go file of {package} "
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                 "the name out of the list")
-            names_of.setdefault(label, set()).update(hit)
+            skip = flag_value(args, "-test.skip")
+            names_of.setdefault(label, set()).update(hit - (matched(skip, hit) if skip else set()))
     # Rule 1, over each test_groups.bzl: every name of its lists, the last group's among them.
     for groups in group_files:
         package = groups.parent.as_posix()
@@ -422,9 +426,9 @@ def main():
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                 "the name out of the list")
             for test in sorted(hit - elsewhere):
-                problems.append(f"{label}: its -test.skip takes {test}, which no other go_test target of {package} "
-                                "runs by its -test.run, so no target runs it: name it in the part that runs it, or "
-                                "take it out of the skip")
+                problems.append(f"{label}: its -test.skip takes {test}, which no other Go test target of {package} "
+                                "runs by its -test.run without skipping it, so no target runs it: name it in the "
+                                "part that runs it, or take it out of the skip")
     # Rule 3.
     race = {label for label, test in rules.items() if test.race}
     if not race:
@@ -459,7 +463,8 @@ def main():
                             "runs it: name it in a plain part of the package (its _norace_test)")
 
 
-main()
-for problem in problems:
-    print(problem)
-sys.exit(1 if problems else 0)
+if __name__ == "__main__":
+    main()
+    for problem in problems:
+        print(problem)
+    sys.exit(1 if problems else 0)

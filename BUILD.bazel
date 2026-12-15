@@ -781,7 +781,6 @@ filegroup(
         "//packages/daemon/internal/testtypes:all_files",
         "//packages/daemon/internal/testwait:all_files",
         "//packages/daemon/internal/textcheck:all_files",
-        "//packages/daemon/internal/textcheck/claimwalk:all_files",
         "//packages/daemon/internal/timewords:all_files",
         "//packages/daemon/internal/treelifecycle:all_files",
         "//packages/daemon/internal/volumestat:all_files",
@@ -1272,9 +1271,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The workspace files go list reads, for the tests that run it (textcheck_go_list_test,
-# textcheck_claims_walk_test and claimwalk_go_list_test), and the worker image's build, which
-# copies them.
+# The workspace files go list reads for textcheck_go_list_test and the worker
+# image's build, which copies them.
 # keep
 exports_files(
     [
@@ -1284,7 +1282,6 @@ exports_files(
     visibility = [
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
-        "//packages/daemon/internal/textcheck/claimwalk:__pkg__",
     ],
 )
 

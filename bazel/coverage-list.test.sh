@@ -6,9 +6,10 @@
 # list and names it, a BEP file of a run under Bazel lists the tests of the targets its legs ran
 # under the race flag and tags they ran with (a wrapper's as its inner's), the head's graph puts
 # each test in the unit of its class and holds what each wrapper runs (a deadline's src, a Go
-# wrapper's inner test), each job of ci.yaml a merge group runs that runs no unit holds the tests
-# its own steps run, and --compare passes when every test is held, fails naming a test no target
-# of a unit holds, and lists a test the head deleted with its reason.
+# wrapper's inner test, a service owner's inner test or harness, and an owner whose inner the graph
+# lacks fails), each job of ci.yaml a merge group runs that runs no unit holds the tests its own
+# steps run, and --compare passes when every test is held, fails naming a test no target of a unit
+# holds, and lists a test the head deleted with its reason.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
 # are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the
@@ -422,6 +423,94 @@ check "the fresh run's target is the leg's, under the race flag its command line
   "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}test-arm64/arm64${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test (leg 1)")"
 check "and the ordinary run's targets are still listed" \
   "$(has "$list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}test-arm64/arm64${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test (leg 1)")"
+
+# The graph of the service owners bazel/go/defs.bzl and bazel/sh/defs.bzl write, as bazel query
+# --output=streamed_jsonproto prints it: a Go owner's public service_test holds its ci-inner Go test
+# in data and runs it through its manual runner, tagged ci-service-inner; a timed owner's public
+# timed_service_test holds the inner too, with the deadline and its manual service_test before its
+# args; a shell owner's service_test holds the harness runner and passes it the harness.
+srule() {
+  python3 - "$@" <<'PY'
+import json
+import sys
+
+label, kind, tags, srcs, data, race, *args = sys.argv[1:]
+listed = lambda text: [] if text == "-" else text.split(",")
+attributes = [{"name": name, "stringListValue": value} for name, value in
+              (("tags", listed(tags)), ("srcs", listed(srcs)), ("data", listed(data)), ("args", args))]
+if race != "-":
+    attributes.append({"name": "race", "stringValue": race})
+print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
+PY
+}
+{
+  srule //plain:plain_test go_test - //plain:plain_test.go //plain:all_files auto
+  srule //db:store_test service_test block-network - \
+    //db:fixture,//db:store_test_inner,//db:store_test_run,//bazel/go:service-test-run.sh - '-test.run=^TestKeep$'
+  srule //db:store_test_run sh_test manual,ci-service-inner //bazel/go:service-test-run.sh //db:store_test_inner -
+  srule //db:store_test_inner go_test ci-inner,manual //db:store_test.go //db:all_files on '-test.run=^TestKeep$'
+  srule //db:timed_test timed_service_test block-network,deadline:900 - \
+    //db:timed_test_service,//db:timed_test_inner,//db:timed_test_run - 900 '$(rootpath :timed_test_service)'
+  srule //db:timed_test_service service_test manual,ci-service-inner - //db:timed_test_inner,//db:timed_test_run -
+  srule //db:timed_test_run sh_test manual,ci-service-inner //bazel/go:service-test-run.sh //db:timed_test_inner -
+  srule //db:timed_test_inner go_test ci-inner,manual //db:store_test.go //db:all_files auto
+  srule //shell:db_test service_test block-network - //shell:db.test.sh,//bazel/sh:harness.sh,//:bazel_pins - \
+    shell/db.test.sh
+  srule //shell:db_test_inner sh_test manual,ci-service-inner //bazel/sh:harness.sh //shell:db.test.sh -
+} > "$work/service-query.jsonl"
+
+echo "case: the graph lists each service owner's tests under its public label"
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-service.log" STUB_QUERY="$work/service-query.jsonl" \
+  python3 "$tool" --from-graph --root "$root" 2> "$work/err") || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "keeps a plain Go test" "$(has "$list" "go${tab}plain tags=- race=off${tab}test-arm64/arm64${tab}//plain:plain_test")"
+check "lists a Go owner's package, under its inner's race, by the owner's label" \
+  "$(has "$list" "go${tab}db tags=- race=on${tab}test-arm64/arm64${tab}//db:store_test")"
+check "lists a timed Go owner's package by the owner's label" \
+  "$(has "$list" "go${tab}db tags=- race=off${tab}test-arm64/arm64${tab}//db:timed_test")"
+check "lists a shell owner's harness by the owner's label" \
+  "$(has "$list" "harness${tab}shell/db.test.sh${tab}test-arm64/arm64${tab}//shell:db_test")"
+check "lists no runner as a harness" "$(lacks "$list" "service-test-run.sh")"
+check "lists a shell owner as no Go test" "$(lacks "$list" "^go${tab}shell ")"
+check "leaves no owner's internal test in no unit" "$(lacks "$list" "^target${tab}")"
+check "lists no internal test as a holder" "$(lacks "$list" "_\(run\|service\|inner\)$")"
+
+echo "case: the BEP lists each service owner's tests under its public label"
+mkdir -p "$work/service-bep/bazel-bep-test-arm64-1/ordinary"
+cat > "$work/service-bep/bazel-bep-test-arm64-1/ordinary/bep.json" <<'JSON'
+{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"sections":[{"optionList":{"option":[{"combinedForm":"--@@rules_go+//go/config:tags=integration"},{"combinedForm":"--@@rules_go+//go/config:race=true"}]}}]}}
+{"id":{"testResult":{"label":"//plain:plain_test"}},"testResult":{}}
+{"id":{"testResult":{"label":"//db:store_test"}},"testResult":{"executionInfo":{"cachedRemotely":true}}}
+{"id":{"testResult":{"label":"//db:timed_test"}},"testResult":{}}
+{"id":{"testResult":{"label":"//shell:db_test"}},"testResult":{}}
+JSON
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-service-bep.log" STUB_QUERY="$work/service-query.jsonl" \
+  python3 "$tool" --from-bep "$work/service-bep" --root "$root" 2> "$work/err") || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "keeps a plain Go test's mode" \
+  "$(has "$list" "go${tab}plain tags=integration race=on${tab}test-arm64/arm64${tab}//plain:plain_test (leg 1)")"
+check "lists a reused Go owner's package by the owner's label" \
+  "$(has "$list" "go${tab}db tags=integration race=on${tab}test-arm64/arm64${tab}//db:store_test (leg 1)")"
+check "lists a timed Go owner's package by the owner's label" \
+  "$(has "$list" "go${tab}db tags=integration race=on${tab}test-arm64/arm64${tab}//db:timed_test (leg 1)")"
+check "lists a shell owner's harness by the owner's label" \
+  "$(has "$list" "harness${tab}shell/db.test.sh${tab}test-arm64/arm64${tab}//shell:db_test (leg 1)")"
+check "lists a shell owner as no Go test" "$(lacks "$list" "^go${tab}shell ")"
+
+echo "case: a service owner whose inner test the graph lacks is an error, not a clean list"
+grep -v '"name": "//db:store_test_inner"' "$work/service-query.jsonl" > "$work/service-missing.jsonl"
+check "the control: the fixture lost exactly the inner" \
+  "$(is "$(($(wc -l < "$work/service-query.jsonl") - $(wc -l < "$work/service-missing.jsonl")))" 1)"
+status=0
+BAZEL="$work/bazel" STUB_LOG="$work/stub-service-missing.log" STUB_QUERY="$work/service-missing.jsonl" \
+  python3 "$tool" --from-bep "$work/service-bep" --root "$root" > /dev/null 2> "$work/err" || status=$?
+check "exits 2" "$(is "$status" 2)"
+check "names the owner" \
+  "$(contains "$(cat "$work/err")" "//db:store_test: its service_test holds 0 inner tests the graph has and 0 harness runners in its data")"
 
 echo "case: a BEP directory that names no job of the head is refused"
 mkdir -p "$work/bep-odd"
