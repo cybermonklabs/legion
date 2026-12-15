@@ -880,7 +880,6 @@ func (s *server) background() Background {
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
-		ForgetSessionReach: s.forgetSessionReach,
 	}
 }
 
@@ -930,13 +929,6 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
-	// ForgetSessionReach drops what this process remembers of the private projects each session's
-	// token was recorded as reaching (forgetSessionReach), so the next request of each session
-	// records its list again. The process calls it on each notification of
-	// store.AccessChangedChannel, which a switch of a project to private announces, and after each
-	// LISTEN of the shared listener that hears it, which catches up a notification sent while it had
-	// no connection.
-	ForgetSessionReach func()
 }
 
 // waitBackground waits for every keyed handler and every delivery a request left running past

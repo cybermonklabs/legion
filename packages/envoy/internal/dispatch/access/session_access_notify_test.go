@@ -2,6 +2,7 @@ package access
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -71,16 +72,20 @@ func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
 	}
 	silent("a tie a row already holds")
 
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PUB"}); err != nil {
-		t.Fatalf("record a public project's reach: %v", err)
+	reach := func(what string, projects []string, want []string) {
+		t.Helper()
+		private, err := RecordListedReach(ctx, database.Pool, "ses_token", projects)
+		if err != nil {
+			t.Fatalf("record %s: %v", what, err)
+		}
+		if !slices.Equal(private, want) {
+			t.Fatalf("recording %s answered the private projects %v, want %v", what, private, want)
+		}
 	}
+	reach("a public project's reach", []string{"PUB"}, []string{})
 	silent("a list naming only a public project")
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PRIV", "PUB"}); err != nil {
-		t.Fatalf("record a private project's reach: %v", err)
-	}
+	reach("a private project's reach", []string{"PRIV", "PUB"}, []string{"PRIV"})
 	announced("the session's first reach of PRIV")
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PRIV"}); err != nil {
-		t.Fatalf("record PRIV's reach again: %v", err)
-	}
+	reach("PRIV's reach again", []string{"PRIV"}, []string{"PRIV"})
 	silent("a reach a row already holds")
 }

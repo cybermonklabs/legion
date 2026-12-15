@@ -2058,8 +2058,8 @@ func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
 // its session's tie to the person it acts for (session_owners) and each private project of its
 // list as one the session reached (session_reached_projects), and a public project of the list as
 // none. A token that names a service and no person ties its session to nobody. A project of the
-// list made private since is recorded from the session's next request once the process has
-// dropped what it remembers (forgetSessionReach), as an access change makes it.
+// list made private after the session's first request is recorded at its next one: the process
+// remembers only the private projects a row holds, never a public one.
 //
 // Control: take recordSessionToken out of brokerTokenActor, and no tie and no reach is recorded.
 func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
@@ -2111,9 +2111,8 @@ func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
 	}
 
 	seedExec(t, rig.database, "TIEPUB made private", `update projects set visibility = 'private' where key = 'TIEPUB'`)
-	rig.served.forgetSessionReach()
 	whoami(acting)
 	if got, want := reached(), []string{brokerTestSession + " TIEPRIV", brokerTestSession + " TIEPUB"}; !slices.Equal(got, want) {
-		t.Fatalf("after TIEPUB turned private and the process forgot its sessions' reach, session_reached_projects holds %v, want %v", got, want)
+		t.Fatalf("after TIEPUB turned private, the session's next request left session_reached_projects at %v, want %v", got, want)
 	}
 }

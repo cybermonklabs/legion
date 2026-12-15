@@ -6087,7 +6087,7 @@ The session rule (`access.SessionClause`) places a session in each project it ac
 
 - Each request under a broker-issued token ties its session to the token's person and records each private project of the token's list, before the request does anything else (`api`'s `recordSessionToken`).
   A token that names a service and no person ties its session to nobody, and an approve-only token records no project.
-  Each process remembers what it wrote for the 4096 sessions it saw last, so it writes each fact once; a notification of `dispatch_access_changed` drops the projects it remembers, so a project made private since is recorded at the session's next request.
+  Each process remembers, for the 4096 sessions it saw last, the person it tied each to and the private projects a row records for it, so it writes a tie once; a token whose list names a public project asks on each request, so a project made private since is recorded at the session's next request.
   A write that fails answers the request 500.
 
 - Each boot fills `session_projects` from the stored events, beside serving and in one transaction under its own lock (`access.FillSessionProjects`).

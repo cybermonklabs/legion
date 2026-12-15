@@ -430,38 +430,24 @@ const brokerResultsWriterPrefix = "ci-results:"
 // keeps the memory to a few MiB.
 const sessionRecordsLimit = 4096
 
-// sessionRecord is what recordSessionToken has written in this process for one session: the
-// person of the last tie it wrote ("" before any), and the projects it passed to
-// access.RecordListedReach while forgets stood at reachedAt, which count only while it still
-// does (forgetSessionReach).
+// sessionRecord is what this process knows a row holds for one session: the person of the last
+// tie recordSessionToken wrote ("" before any), and the private projects
+// access.RecordListedReach answered it had a pair of. A row of either table is never removed, so
+// neither goes stale. A public project is never remembered: it may be made private before the
+// session's next request, which must then record it.
 type sessionRecord struct {
-	session   string
-	person    string
-	reached   map[string]struct{}
-	reachedAt uint64
+	session string
+	person  string
+	reached map[string]struct{}
 }
 
-// sessionRecords is what recordSessionToken has written in this process, for at most
-// sessionRecordsLimit sessions a broker-issued token proved (serverSessionsState): a map of the
-// sessions to their places in order, the most recently seen first. forgets counts
-// forgetSessionReach calls, so a forget drops every session's reached projects at once, and a
-// request whose writes raced with a forget puts no project of before the forget back.
+// sessionRecords is what recordSessionToken knows of at most sessionRecordsLimit sessions a
+// broker-issued token proved (serverSessionsState): a map of the sessions to their places in
+// order, the most recently seen first.
 type sessionRecords struct {
-	mu      sync.Mutex
-	forgets uint64
-	order   list.List
-	items   map[string]*list.Element
-}
-
-// forgetSessionReach drops every session's reached projects in this process and keeps each
-// session's tie. cmd/dispatch calls it on each notification of store.AccessChangedChannel and
-// after each LISTEN of its shared listener (Background.ForgetSessionReach), so a project that was
-// public when a session's token first listed it and is private since is recorded as reached from
-// that session's next request: RecordListedReach records private projects alone.
-func (s *server) forgetSessionReach() {
-	s.sessionRecords.mu.Lock()
-	s.sessionRecords.forgets++
-	s.sessionRecords.mu.Unlock()
+	mu    sync.Mutex
+	order list.List
+	items map[string]*list.Element
 }
 
 // recordSessionToken records what caller, a verified broker-issued token, says of the session it
@@ -475,13 +461,12 @@ func (s *server) forgetSessionReach() {
 //     (access.RecordListedReach, session_reached_projects), for every such token but an
 //     approve-only one, whose grant drops the session's list.
 //
-// access.SessionContentClause reads both. What this process wrote is remembered for each session
-// it remembers (sessionRecords), so it writes the tie where the token names a person other than
-// the one it last tied the session to, and the reach for each project of the list it has not
-// passed for the session since the last forgetSessionReach. It is remembered only once every write
-// returned, so a write that failed is made again by the session's next request, and two concurrent
-// first requests of one session may both write. A server with no store has no database to record
-// them in.
+// access.SessionContentClause reads both. It writes the tie where the token names a person other
+// than the one this process last tied the session to, and the reach where the list names a project
+// this process does not know a pair of (sessionRecord): a token that lists a public project asks
+// on each request. It remembers what a write answered only once every write returned, so a write
+// that failed is made again by the session's next request, and two concurrent first requests of
+// one session may both write. A server with no store has no database to record them in.
 //
 // A write that fails refuses the request, which every layer answers 500 as a caller that did not
 // resolve for a fault of the server's (writeAuthenticationError), sound as the token is: a request
@@ -496,28 +481,25 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	session, person := caller.Session, caller.Person
 	records := &s.sessionRecords
 	records.mu.Lock()
-	forgets := records.forgets
 	var tied string
 	var reached map[string]struct{}
 	if element, held := records.items[session]; held {
 		records.order.MoveToFront(element)
 		record := element.Value.(*sessionRecord)
-		tied = record.person
-		if record.reachedAt == forgets {
-			reached = record.reached
-		}
+		tied, reached = record.person, record.reached
 	}
 	tie := person != "" && tied != person
-	var reach []string
+	reach := false
 	if !caller.ApproveOnly {
 		for _, project := range caller.Projects {
 			if _, ok := reached[project]; !ok {
-				reach = append(reach, project)
+				reach = true
+				break
 			}
 		}
 	}
 	records.mu.Unlock()
-	if !tie && len(reach) == 0 {
+	if !tie && !reach {
 		return nil
 	}
 	pool := s.deps.Store.Pool
@@ -526,8 +508,10 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 			return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
 		}
 	}
-	if len(reach) > 0 {
-		if err := access.RecordListedReach(ctx, pool, session, reach); err != nil {
+	var private []string
+	if reach {
+		var err error
+		if private, err = access.RecordListedReach(ctx, pool, session, caller.Projects); err != nil {
 			return fmt.Errorf("record the private projects the broker-issued token that proved a session lists: %w", err)
 		}
 	}
@@ -537,13 +521,10 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tie {
 		record.person = person
 	}
-	if len(reach) == 0 || records.forgets != forgets {
-		return nil
+	if len(private) > 0 && record.reached == nil {
+		record.reached = make(map[string]struct{}, len(private))
 	}
-	if record.reachedAt != forgets || record.reached == nil {
-		record.reached, record.reachedAt = make(map[string]struct{}, len(reach)), forgets
-	}
-	for _, project := range reach {
+	for _, project := range private {
 		record.reached[project] = struct{}{}
 	}
 	return nil
