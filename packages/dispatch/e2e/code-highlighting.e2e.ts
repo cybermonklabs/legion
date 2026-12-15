@@ -98,7 +98,7 @@ async function checkCode(page: Page, scope: Locator): Promise<void> {
       selection?.addRange(range);
     });
     await page.keyboard.press("Control+c");
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(text);
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(text);
   }
 }
 
