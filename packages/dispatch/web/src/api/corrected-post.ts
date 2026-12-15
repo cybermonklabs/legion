@@ -304,6 +304,16 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "issues advances": "the issues advancing a priority",
   "issues pinned": "the reader's pinned issues",
   "issues project": "a project's issue list",
+  "kept-edits":
+    "the prefix every query of the edits this browser keeps and cannot send sits under, which a Discard reads again",
+  "kept-edits answer":
+    "what the reader's read of a kept edit's document answered: live with its count of deletes, removed, deleted, or nothing",
+  "kept-edits documents":
+    "the documents this browser keeps edits of for the reader, each with its id, rows and name",
+  "kept-edits name": "the name Dispatch gives a document a kept edit belongs to",
+  "kept-edits rows":
+    "the rows of edits this browser keeps of one document: Yjs updates the reader typed, never stored in Dispatch",
+  "kept-edits transport": "the editor's transport module, which reads a kept row's text",
   "known-session": "whether Dispatch holds any record of a session, and its title: no post",
   "legion-daemon": "a project's Legion daemon setting",
   "legion-issue":
