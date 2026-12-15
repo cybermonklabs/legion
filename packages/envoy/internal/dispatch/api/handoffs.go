@@ -255,7 +255,8 @@ var handoffByIDQuery = `
 	`
 
 // writeHandoff answers the one handoff query selects (handoffColumns, then body), or 404
-// HANDOFF_NOT_FOUND with missing when it selects none. A caller that asked for the trees is given
+// HANDOFF_NOT_FOUND with missing when it selects none. Its author is answered blank where it names
+// a session the caller does not see (actorsSeenBy). A caller that asked for the trees is given
 // the tree of each text the body's card draws (handoffRead), each read where it stands
 // (shapeBuilt): they are values inside the body, which no writer stores a tree of.
 func (s *server) writeHandoff(w http.ResponseWriter, r *http.Request, missing, query string, args ...any) {
@@ -264,6 +265,14 @@ func (s *server) writeHandoff(w http.ResponseWriter, r *http.Request, missing, q
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.HandoffNotFound, missing)
 		return
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	viewer, err := s.callerViewer(r)
+	if err == nil {
+		err = actorsSeenBy(r.Context(), s.deps.Store.Pool, viewer, []*model.Actor{&summary.Author})
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)

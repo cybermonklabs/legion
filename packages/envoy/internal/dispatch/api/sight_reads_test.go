@@ -469,3 +469,58 @@ func TestAReadersWordOfNoProjectIsTheReadersAloneWhileAProjectIsPrivate(t *testi
 	f.hiddenNoLonger(t)
 	read(t, "the agent token", agentRequest(t, f.rig.handler, http.MethodGet, target, nil, "agent-token"), true)
 }
+
+// TestAWriterThatIsAHiddenSessionAnswersBlankOnTheRecordReads: SEEN's handoff, near-copy record,
+// check result and architecture source, each written by HIDDEN's session, are read by
+// sightOutsider with no writer and by sightControl naming that session.
+func TestAWriterThatIsAHiddenSessionAnswersBlankOnTheRecordReads(t *testing.T) {
+	t.Parallel()
+	var result string
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
+		writer := `jsonb_build_object('kind', 'session', 'id', $2::text)`
+		seedExec(t, f.rig.database, "record a handoff of SEEN's issue by HIDDEN's session", `
+			insert into handoffs (issue_key, phase, version, body, author) values ($1, 'plan', 1, '{}', `+writer+`)`,
+			f.seen.issue, f.hiddenSession)
+		seedExec(t, f.rig.database, "record a near-copy check in SEEN by HIDDEN's session", `
+			insert into near_copy_checks (project_key, actor_kind, actor_id, outcome, force, title, spec_sha256, issue_key,
+				refuse_score, nudge_score)
+			values ($1, 'session', $2, 'passed', false, 'Written by a session', repeat('0', 64), $3, 0.9, 0.5)`,
+			sightSeen, f.hiddenSession, f.seen.issue)
+		seedExec(t, f.rig.database, "add an architecture source to SEEN by HIDDEN's session", `
+			insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+			values ($1, 'example-org/seen-architecture', 'main', 1, `+writer+`)`, sightSeen, f.hiddenSession)
+		uploadDocument(t, f.rig.handler, "/api/v1/issues/"+f.seen.issue, "verification.md", twoChecks)
+		result = recordResultAsSession(t, f.rig.handler, f.seen.issue, brokerTestSession, resultBody("k1", "pass", headCommit, nil)).ID
+		seedExec(t, f.rig.database, "make HIDDEN's session the result's writer", `
+			update check_results set session = $2, actor = `+writer+` where id = $1::uuid`, result, f.hiddenSession)
+	})
+	handoff := f.lookup(`select id::text from handoffs where issue_key = $1`, f.seen.issue)
+	record := f.lookup(`select id::text from near_copy_checks where title = 'Written by a session'`)
+	reads := map[string]string{
+		"/api/v1/handoffs/" + handoff:                                   handoff,
+		"/api/v2/handoffs/" + handoff:                                   handoff,
+		"/api/v1/near-copy-checks?project=" + sightSeen:                 record,
+		"/api/v2/projects/" + sightSeen + "/near-copy-checks?limit=200": record,
+		"/api/v1/near-copy-checks/" + record:                            record,
+		"/api/v2/near-copy-checks/" + record:                            record,
+		"/api/v1/issues/" + f.seen.issue + "/results":                   result,
+		"/api/v2/issues/" + f.seen.issue + "/checks":                    result,
+		"/api/v1/settings/architecture-sources":                         "example-org/seen-architecture",
+	}
+	for path, row := range reads {
+		for _, viewer := range []struct {
+			login string
+			names bool
+		}{{sightOutsider, false}, {sightControl, true}} {
+			response := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, viewer.login)
+			body := response.Body.String()
+			if response.Code != http.StatusOK || !strings.Contains(body, row) {
+				t.Fatalf("%s as %s: %d %s, want SEEN's row %s", path, viewer.login, response.Code, body, row)
+			}
+			if strings.Contains(body, f.hiddenSession) != viewer.names {
+				t.Errorf("%s as %s names HIDDEN's session %s: %t, want %t: %s", path, viewer.login, f.hiddenSession,
+					!viewer.names, viewer.names, body)
+			}
+		}
+	}
+}

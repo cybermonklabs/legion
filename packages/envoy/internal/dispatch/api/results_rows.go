@@ -48,8 +48,10 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.Chec
 // loadCheckResults is every result recorded against the checks of one Verification document,
 // from any issue whose project viewer sees (access.IssueProjectClause), by the block id of the
 // check each names, newest first within each: a result recorded from an issue of a project the
-// reader does not see is no result of the check to that reader. One query serves the whole
-// document: a Verification document holding twenty checks is one round trip, not twenty.
+// reader does not see is no result of the check to that reader. A result's session and actor are
+// answered blank where they name a session the reader does not see (actorsSeenBy). One query
+// serves the whole document: a Verification document holding twenty checks is one round trip, not
+// twenty.
 func loadCheckResults(ctx context.Context, q queryer, viewer model.Viewer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
 	rows, err := q.Query(ctx, `
 		select `+checkResultColumns+`
@@ -71,6 +73,30 @@ func loadCheckResults(ctx context.Context, q queryer, viewer model.Viewer, artif
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
+	}
+	if viewerSeesEveryRow(viewer) {
+		return results, nil
+	}
+	var writers []*model.Actor
+	recorders := map[*displaymodel.CheckResult]*model.Actor{}
+	for block := range results {
+		for index := range results[block] {
+			result := &results[block][index]
+			writers = append(writers, &result.Actor)
+			if result.Session != "" {
+				recorder := &model.Actor{Kind: "session", ID: result.Session}
+				recorders[result] = recorder
+				writers = append(writers, recorder)
+			}
+		}
+	}
+	if err := actorsSeenBy(ctx, q, viewer, writers); err != nil {
+		return nil, err
+	}
+	for result, recorder := range recorders {
+		if recorder.ID == "" {
+			result.Session = ""
+		}
 	}
 	return results, nil
 }
