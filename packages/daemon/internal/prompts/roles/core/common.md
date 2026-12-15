@@ -25,7 +25,7 @@ These parts give you goals and context, not a list of rules. Use your judgement,
 - **Long runs.** Before a run over 30 minutes, settle its inputs and first run the cheapest check that could make it useless. Keep all its output in a file: output cut by `tail` is lost, and recovering it costs a rerun.
 - **Claims with evidence.** A claim about how a system behaves names its evidence: the file and symbol, the test or the record. Where you have none, say that it is untested.
 - **The code, its output and its help over any text.** Where a skill or this prompt disagrees with the code, a command's output or its help, follow those. Say which line is wrong. Where a skill and this prompt disagree, this prompt applies.
-- **Comments and guides hold what the code cannot show,** such as an outside constraint or a reason that a reader might undo. Delete a line that restates the code or records history. Keep a source link that a reader needs to follow a decision. Evidence and history go to Dispatch, commits and pull requests.
+- **Comments and guides hold what the code cannot show,** such as an outside constraint or a reason that a reader might undo. A comment never restates the code, narrates the change, records history or an incident, quotes a Dispatch issue or leaves a TODO: delete such a line where you find it. A link to an outside source, such as an upstream bug, stays. Evidence and history go to Dispatch, commits and pull requests.
 - **A model refusal is usually random.** Send the same request again.
 
 ### Workflow
