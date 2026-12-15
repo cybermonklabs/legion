@@ -352,16 +352,18 @@ var identifierOwnRequestTables = map[string]bool{"dpop_proofs": true, "agent_tok
 
 // identifierTableImage is a judged table as one snapshot read it: its rows by key, and what its
 // rule reads beside them. For event_horizon, the log's largest event id (LogMax) and the created_at
-// of the event each row's safe names (SafeCreatedAt), read in the same statement, and the highest
-// safe any earlier snapshot of the same database read (Floor). For a table of
-// identifierOwnRequestTables, the database (a digest of its URL) and how many credentials the
-// harness had presented to it when the snapshot was read (PresentedAt), so the presentations
-// between two snapshots are the ledger's entries between their two counts.
+// of the event each row's safe names (SafeCreatedAt), read in the same statement, the highest safe
+// any earlier snapshot of the same database read (Floor), and whether any earlier snapshot of it
+// held the row (Held). For a table of identifierOwnRequestTables, the database (a digest of its
+// URL) and how many credentials the harness had presented to it when the snapshot was read
+// (PresentedAt), so the presentations between two snapshots are the ledger's entries between their
+// two counts.
 type identifierTableImage struct {
 	Rows          map[string]map[string]any `json:"rows"`
 	LogMax        *json.Number              `json:"log_max,omitempty"`
 	SafeCreatedAt map[string]any            `json:"safe_created_at,omitempty"`
 	Floor         int64                     `json:"floor,omitempty"`
+	Held          bool                      `json:"held,omitempty"`
 	Database      string                    `json:"database,omitempty"`
 	PresentedAt   int                       `json:"presented_at,omitempty"`
 }
@@ -389,8 +391,8 @@ func identifierDecodeImage(raw string) (*identifierTableImage, error) {
 }
 
 // identifierCompleteImage is the image a snapshot of the database at databaseURL read of table
-// (raw), with what the harness itself knows beside it: event_horizon's Floor, which it then raises
-// to the safe this image holds, and an own-request table's database and PresentedAt.
+// (raw), with what the harness itself knows beside it: event_horizon's Floor and Held, which it
+// then raises to what this image holds, and an own-request table's database and PresentedAt.
 func identifierCompleteImage(databaseURL, table, raw string) (string, error) {
 	image, err := identifierDecodeImage(raw)
 	if err != nil {
@@ -400,9 +402,12 @@ func identifierCompleteImage(databaseURL, table, raw string) (string, error) {
 	identifierPresentedMu.Lock()
 	switch {
 	case table == "event_horizon":
-		image.Floor = identifierHorizonFloor[database]
+		image.Floor, image.Held = identifierHorizonFloor[database], identifierHorizonHeld[database]
 		if safe, ok := identifierHorizonSafe(image); ok && safe > image.Floor {
 			identifierHorizonFloor[database] = safe
+		}
+		if len(image.Rows) > 0 {
+			identifierHorizonHeld[database] = true
 		}
 	case identifierOwnRequestTables[table]:
 		image.Database, image.PresentedAt = database, len(identifierPresentedTo[database])
@@ -465,12 +470,14 @@ type identifierPresentation struct {
 }
 
 // The ledger of what the harness presented to each database's processes, and the highest
-// event_horizon safe each database's snapshots read, by identifierDatabaseKey.
+// event_horizon safe each database's snapshots read and whether any of them held its row, by
+// identifierDatabaseKey.
 var (
 	identifierPresentedMu  sync.Mutex
 	identifierDatabaseOf   = map[string]string{}
 	identifierPresentedTo  = map[string][]identifierPresentation{}
 	identifierHorizonFloor = map[string]int64{}
+	identifierHorizonHeld  = map[string]bool{}
 )
 
 // identifierDatabaseKey names the database at databaseURL in the ledger without its credentials.
@@ -584,11 +591,17 @@ const (
 // process's clock plus identifierProofRetention, so it falls between the proof's iat plus the
 // retention and the window's end plus the acceptance and the retention. An agent_tokens or
 // agent_read_tokens row may only move last_used_at, forward, into the window, and only on the row
-// of a presented token (its token_hash). Any other insert, delete or column fails.
+// of a presented token (its token_hash), where that row's own earlier last use decides whether it
+// must, may or must not move (identifierTokenUseOwed). Any other insert, delete or column fails.
 func identifierOwnRequestRowChanges(table string, before, after map[string]map[string]any, presented []identifierPresentation, window identifierTimeWindow) []string {
 	var violations []string
 	refuse := func(key, format string, args ...any) {
 		violations = append(violations, fmt.Sprintf("%s row %s ", table, key)+fmt.Sprintf(format, args...))
+	}
+	presentedToken := func(row map[string]any) bool {
+		return slices.ContainsFunc(presented, func(p identifierPresentation) bool {
+			return p.TokenSHA256 != "" && `\x`+p.TokenSHA256 == fmt.Sprint(row["token_hash"])
+		})
 	}
 	for _, key := range sortedMapKeys(before, after) {
 		old, had := before[key]
@@ -598,6 +611,17 @@ func identifierOwnRequestRowChanges(table string, before, after map[string]map[s
 			for _, column := range sortedMapKeys(old, next) {
 				if !jsonEqualExact(old[column], next[column]) {
 					moved = append(moved, column)
+				}
+			}
+			if table != "dpop_proofs" && presentedToken(old) {
+				mustMove, mayMove := identifierTokenUseOwed(old["last_used_at"], window)
+				switch {
+				case len(moved) == 0 && mustMove:
+					refuse(key, "last_used_at=%v did not move, though it was null or more than a minute before the window opened", old["last_used_at"])
+					continue
+				case len(moved) > 0 && !mayMove:
+					refuse(key, "moved %s, though last_used_at=%v was less than a minute before the window closed", strings.Join(moved, ", "), old["last_used_at"])
+					continue
 				}
 			}
 			if len(moved) == 0 {
@@ -627,9 +651,7 @@ func identifierOwnRequestRowChanges(table string, before, after map[string]map[s
 			refuse(key, "inserted")
 		case !slices.Equal(moved, []string{"last_used_at"}):
 			refuse(key, "changed %s, not only its last_used_at", strings.Join(moved, ", "))
-		case !slices.ContainsFunc(presented, func(p identifierPresentation) bool {
-			return p.TokenSHA256 != "" && `\x`+p.TokenSHA256 == fmt.Sprint(next["token_hash"])
-		}):
+		case !presentedToken(old):
 			refuse(key, "is the row of no token a request in the window presented")
 		default:
 			used, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["last_used_at"]))
@@ -645,6 +667,32 @@ func identifierOwnRequestRowChanges(table string, before, after map[string]map[s
 		}
 	}
 	return violations
+}
+
+// identifierTokenUseGap is how old a token's last use must be before a request's use of it stamps
+// it again (api/agent_tokens.go agentTokenUse, :45-48, the same at W 6cece6d2, B d4ead431 and H).
+const identifierTokenUseGap = time.Minute
+
+// identifierTokenUseOwed is the ruling on a presented token's last_used_at (dispatch://LINUX-3242/
+// comment/4de91330, item 1): the side's own earlier value (before) decides. Null, or more than
+// identifierTokenUseGap before the window opened, and the request's use must move it (mustMove);
+// less than the gap before the window closed, and it must not move (mayMove false); between the
+// two, either holds. So a move on one side alone is no difference between the sides.
+func identifierTokenUseOwed(before any, window identifierTimeWindow) (mustMove, mayMove bool) {
+	if before == nil {
+		return true, true
+	}
+	was, err := time.Parse(time.RFC3339Nano, fmt.Sprint(before))
+	if err != nil {
+		return false, true
+	}
+	switch {
+	case was.Before(window.Start.Add(-identifierTokenUseGap)):
+		return true, true
+	case was.After(window.End.Add(-identifierTokenUseGap)):
+		return false, false
+	}
+	return false, true
 }
 
 // identifierProofHTU is the htu a proof names as dpop_proofs stores it: without its query and
@@ -677,10 +725,10 @@ func identifierHorizonSafe(image *identifierTableImage) (int64, bool) {
 // snapshot of a side must hold exactly one row, id 1, whose safe is an id of the side's own events
 // at that snapshot (SafeCreatedAt), whose safe_at is that event's created_at, and whose safe is at
 // most the log's largest id (LogMax) and at least the highest safe an earlier snapshot of the side
-// read (Floor); a snapshot taken before the writer's first write, when no earlier snapshot read a
-// row, holds none. Between before and after, no column but safe, safe_at and updated_at moves, the
-// row is never deleted, and updated_at moves by the clock rule, into window, exactly where the row
-// changed in the window, and stays as it was otherwise.
+// read (Floor); a snapshot without the row fails unless identifierEventHorizonMayHoldNoRow allows
+// it. Between before and after, no column but safe, safe_at and updated_at moves, the row is never
+// deleted, and updated_at moves by the clock rule, into window, exactly where the row changed in
+// the window, and stays as it was otherwise.
 func identifierEventHorizonViolations(before, after *identifierTableImage, window identifierTimeWindow) []string {
 	var violations []string
 	refuse := func(format string, args ...any) {
@@ -692,8 +740,8 @@ func identifierEventHorizonViolations(before, after *identifierTableImage, windo
 	}{{"before", before}, {"after", after}} {
 		image := side.image
 		if len(image.Rows) == 0 {
-			if image.Floor > 0 {
-				refuse("%s holds no row after an earlier snapshot read safe %d", side.name, image.Floor)
+			if !identifierEventHorizonMayHoldNoRow(image) {
+				refuse("%s holds no row, want exactly one, id 1 (an earlier snapshot of the side read safe %d)", side.name, image.Floor)
 			}
 			continue
 		}
@@ -729,9 +777,11 @@ func identifierEventHorizonViolations(before, after *identifierTableImage, windo
 	case !has:
 	default:
 		var moved []string
-		for _, column := range sortedMapKeys(old, next) {
-			if !jsonEqualExact(old[column], next[column]) {
-				moved = append(moved, column)
+		if had {
+			for _, column := range sortedMapKeys(old, next) {
+				if !jsonEqualExact(old[column], next[column]) {
+					moved = append(moved, column)
+				}
 			}
 		}
 		for _, column := range moved {
@@ -751,6 +801,14 @@ func identifierEventHorizonViolations(before, after *identifierTableImage, windo
 	return violations
 }
 
+// identifierEventHorizonMayHoldNoRow is the ruling on a side without the event_horizon row
+// (dispatch://LINUX-3242/comment/4de91330, item 2): a snapshot may hold none only while its
+// database has never held the row, before the writer's first write; once any snapshot of that side
+// read it (Held), holding none fails.
+func identifierEventHorizonMayHoldNoRow(image *identifierTableImage) bool {
+	return !image.Held
+}
+
 // identifierEventHorizonRefusalViolations is the refusal's part of the event_horizon rule: a
 // refusal creates no event, so the safe after it is at most the largest event id before it.
 func identifierEventHorizonRefusalViolations(before, after *identifierTableImage) []string {
@@ -764,6 +822,42 @@ func identifierEventHorizonRefusalViolations(before, after *identifierTableImage
 	}
 	if safe > logMax {
 		return []string{fmt.Sprintf("event_horizon safe=%d after the refusal exceeds the largest event id %d before it", safe, logMax)}
+	}
+	return nil
+}
+
+// identifierTimerFirstPass is the ruling on an insert into duty_passes (dispatch://LINUX-3242/
+// comment/4de91330, item 3): only the first pass of a timer on the stack's own list
+// (identifierOwnTimers) inserts, once per timer, so before holds no row of the timer and the window
+// inserts at most one row of its period (<name>/<period_ns>) and one of its name, which recordPass
+// writes together (duty/exclusive.go); and the pass's time, the start of the period its tick was due
+// in (boundary), lies in the window by the clock rule, as a renewal's does (identifierOwnRowChanges).
+// A row of the timer that before held means this insert is a second one.
+func identifierTimerFirstPass(key string, before, after map[string]map[string]any, window identifierTimeWindow) error {
+	timer, _, periodRow := strings.Cut(key, "/")
+	if !identifierOwnTimers[timer] {
+		return fmt.Errorf("%s is a pass of no timer the stack runs", timer)
+	}
+	for held := range before {
+		if name, _, _ := strings.Cut(held, "/"); name == timer {
+			return fmt.Errorf("a second insert of timer %s, whose row %s the database already held", timer, held)
+		}
+	}
+	for inserted := range after {
+		name, _, isPeriod := strings.Cut(inserted, "/")
+		if _, had := before[inserted]; !had && name == timer && isPeriod == periodRow && inserted != key {
+			return fmt.Errorf("a second insert of timer %s in one window (%s and %s)", timer, key, inserted)
+		}
+	}
+	row := after[key]
+	period, err := strconv.ParseInt(fmt.Sprint(row["period_ns"]), 10, 64)
+	if err != nil || period <= 0 {
+		return fmt.Errorf("timer %s's row has no period (%v)", timer, row["period_ns"])
+	}
+	boundary, err := time.Parse(time.RFC3339Nano, fmt.Sprint(row["boundary"]))
+	earliest := window.Start.Add(-2 * time.Duration(period))
+	if err != nil || boundary.Before(earliest) || boundary.After(window.End) {
+		return fmt.Errorf("timer %s's pass time %v lies outside %s..%s", timer, row["boundary"], earliest.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano))
 	}
 	return nil
 }
@@ -803,11 +897,11 @@ func identifierSuggestionPassOwed(oldest *time.Duration, lead time.Duration) (du
 }
 
 // identifierFixtureRenewalDue reports whether a request's send must register the stack's fixture
-// sessions again: unless the case keeps them, exactly where no renewal finished after the stack's
-// last request was sent. A renewal since then was a settle's, which a caller may have followed with
-// its own before snapshot, so a renewal now could write inside that caller's window.
-func identifierFixtureRenewalDue(renewedAt, lastSentAt time.Time, kept bool) bool {
-	return !kept && !renewedAt.After(lastSentAt)
+// sessions again: exactly where no renewal finished after the stack's last request was sent. A
+// renewal since then was a settle's, which a caller may have followed with its own before snapshot,
+// so a renewal now could write inside that caller's window.
+func identifierFixtureRenewalDue(renewedAt, lastSentAt time.Time) bool {
+	return !renewedAt.After(lastSentAt)
 }
 
 // identifierFixtureRenewalPrecedes is the check that the fixture sessions' last renewal, finished
@@ -909,8 +1003,9 @@ func identifierOwnRowsOf(processesBefore, processesAfter, holds map[string]map[s
 // identifierOwnHolds under an own holder moves expires_at, to now() + its TTL (duty/hold.go
 // renewHold); a pass row of a timer of identifierOwnTimers moves boundary, to the start of the
 // period its tick was due in (duty/exclusive.go recordPass, periodBoundary), a tick due at most one
-// period before the window; an own registry row moves heartbeat_at, to now(). Any insert, any
-// delete, any other column, any row of another holder, timer or process, and a renewal going
+// period before the window; an own registry row moves heartbeat_at, to now(). Any insert but a
+// timer's first pass (identifierTimerFirstPass), any delete, any other column, any row of another
+// holder, timer or process, and a renewal going
 // backwards or outside the window is a violation. The table guard calls it on a stack's two
 // snapshots (identifierJudgedViolations); a comparator or an R4 window that holds both tables'
 // rows calls it as well.
@@ -935,7 +1030,11 @@ func identifierOwnRowChanges(table string, before, after map[string]map[string]a
 		old, had := before[key]
 		next, has := after[key]
 		if !had {
-			refuse(key, "inserted")
+			if table != "duty_passes" {
+				refuse(key, "inserted")
+			} else if err := identifierTimerFirstPass(key, before, after, window); err != nil {
+				refuse(key, "inserted: %v", err)
+			}
 			continue
 		}
 		if !has {
@@ -1456,5 +1555,302 @@ func TestIdentifierFixtureTokensBindToEachSidesOwnRow(t *testing.T) {
 				t.Errorf("the right side's %s bound to the left's %s", c.rToken, lPerson)
 			}
 		})
+	}
+}
+
+// identifierRuleRows is a table's rows by key for the rule controls below, each row a copy.
+func identifierRuleRows(rows map[string]map[string]any) map[string]map[string]any {
+	out := make(map[string]map[string]any, len(rows))
+	for key, row := range rows {
+		out[key] = maps.Clone(row)
+	}
+	return out
+}
+
+// TestIdentifierOwnRowRuleRejectsOtherWrites holds identifierOwnRowChanges to the stack's own
+// renewals and to the first pass of a timer on its list (identifierTimerFirstPass): the own hold's
+// expires_at, the own timer's boundary and the own process's heartbeat moving forward into the
+// window pass, and a timer's first pass inserting its two rows passes. Another holder's row moving,
+// a renewal going backwards, an insert, a delete, a non-renewal column, an unlisted timer, a second
+// insert of one timer, a first pass of an unlisted timer and a pass time outside the window fail.
+func TestIdentifierOwnRowRuleRejectsOtherWrites(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	window := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	at := func(d time.Duration) string { return start.Add(d).Format(time.RFC3339Nano) }
+	own := identifierOwnRows{Instances: map[string]bool{"inst-own": true}, Holders: map[string]bool{"holder-own": true}}
+	holds := map[string]map[string]any{
+		"dispatch-outbox": {"name": "dispatch-outbox", "holder": "holder-own", "token": "", "expires_at": at(time.Second)},
+	}
+	renewedHolds := identifierRuleRows(holds)
+	renewedHolds["dispatch-outbox"]["expires_at"] = at(time.Second + 6*time.Second)
+	const prunePeriod = "54000000000"
+	passes := map[string]map[string]any{
+		"server-processes/" + prunePeriod: {"lease": "server-processes/" + prunePeriod, "boundary": at(-time.Minute), "period_ns": json.Number(prunePeriod)},
+		"server-processes":                {"lease": "server-processes", "boundary": at(-time.Minute), "period_ns": json.Number(prunePeriod)},
+	}
+	renewedPasses := identifierRuleRows(passes)
+	for _, key := range []string{"server-processes/" + prunePeriod, "server-processes"} {
+		renewedPasses[key]["boundary"] = at(-5 * time.Second)
+	}
+	const fillPeriod = "3240000000000"
+	firstPass := identifierRuleRows(passes)
+	firstPass["text-tree-fill/"+fillPeriod] = map[string]any{"lease": "text-tree-fill/" + fillPeriod, "boundary": at(-10 * time.Minute), "period_ns": json.Number(fillPeriod)}
+	firstPass["text-tree-fill"] = map[string]any{"lease": "text-tree-fill", "boundary": at(-10 * time.Minute), "period_ns": json.Number(fillPeriod)}
+	processes := map[string]map[string]any{
+		"inst-own": {"instance": "inst-own", "commit": "c", "heartbeat_at": at(-5 * time.Minute)},
+	}
+	beatProcesses := identifierRuleRows(processes)
+	beatProcesses["inst-own"]["heartbeat_at"] = at(time.Second)
+
+	for _, c := range []struct {
+		name          string
+		table         string
+		before, after map[string]map[string]any
+		fails         bool
+	}{
+		{"own hold renewed", "duty_holds", holds, renewedHolds, false},
+		{"own timer passed", "duty_passes", passes, renewedPasses, false},
+		{"own process beat", "server_processes", processes, beatProcesses, false},
+		{"a timer's first pass inserts its rows", "duty_passes", passes, firstPass, false},
+		{"another holder's row moving", "duty_holds", func() map[string]map[string]any {
+			rows := identifierRuleRows(holds)
+			rows["dispatch-outbox"]["holder"] = "holder-other"
+			return rows
+		}(), func() map[string]map[string]any {
+			rows := identifierRuleRows(renewedHolds)
+			rows["dispatch-outbox"]["holder"] = "holder-other"
+			return rows
+		}(), true},
+		{"a renewal going backwards", "duty_holds", holds, func() map[string]map[string]any {
+			rows := identifierRuleRows(holds)
+			rows["dispatch-outbox"]["expires_at"] = at(0)
+			return rows
+		}(), true},
+		{"an insert", "duty_holds", map[string]map[string]any{}, holds, true},
+		{"a delete", "duty_holds", holds, map[string]map[string]any{}, true},
+		{"a non-renewal column", "duty_holds", holds, func() map[string]map[string]any {
+			rows := identifierRuleRows(renewedHolds)
+			rows["dispatch-outbox"]["token"] = "taken-over"
+			return rows
+		}(), true},
+		{"an unlisted timer's pass", "duty_passes", map[string]map[string]any{
+			"made-up-timer": {"lease": "made-up-timer", "boundary": at(-time.Minute), "period_ns": json.Number(prunePeriod)},
+		}, map[string]map[string]any{
+			"made-up-timer": {"lease": "made-up-timer", "boundary": at(-5 * time.Second), "period_ns": json.Number(prunePeriod)},
+		}, true},
+		{"another process's beat", "server_processes", map[string]map[string]any{
+			"inst-other": {"instance": "inst-other", "heartbeat_at": at(-5 * time.Minute)},
+		}, map[string]map[string]any{
+			"inst-other": {"instance": "inst-other", "heartbeat_at": at(time.Second)},
+		}, true},
+		{"a second insert of the same timer", "duty_passes", firstPass, func() map[string]map[string]any {
+			rows := identifierRuleRows(firstPass)
+			rows["text-tree-fill/1800000000000"] = map[string]any{"lease": "text-tree-fill/1800000000000", "boundary": at(-10 * time.Minute), "period_ns": json.Number("1800000000000")}
+			return rows
+		}(), true},
+		{"two period rows of one timer in one window", "duty_passes", passes, func() map[string]map[string]any {
+			rows := identifierRuleRows(firstPass)
+			rows["text-tree-fill/1800000000000"] = map[string]any{"lease": "text-tree-fill/1800000000000", "boundary": at(-10 * time.Minute), "period_ns": json.Number("1800000000000")}
+			return rows
+		}(), true},
+		{"an unlisted timer's first pass", "duty_passes", passes, func() map[string]map[string]any {
+			rows := identifierRuleRows(passes)
+			rows["made-up-timer"] = map[string]any{"lease": "made-up-timer", "boundary": at(-10 * time.Minute), "period_ns": json.Number(fillPeriod)}
+			return rows
+		}(), true},
+		{"a first pass's time outside the window", "duty_passes", passes, func() map[string]map[string]any {
+			rows := identifierRuleRows(firstPass)
+			rows["text-tree-fill/"+fillPeriod]["boundary"] = at(10 * time.Second)
+			return rows
+		}(), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := identifierOwnRowChanges(c.table, c.before, c.after, own, window)
+			if c.fails != (len(got) > 0) {
+				t.Errorf("violations=%q, want fails=%t", got, c.fails)
+			}
+		})
+	}
+}
+
+// TestIdentifierEventHorizonRuleHoldsEachSideToItsOwnLog holds identifierEventHorizonViolations and
+// identifierEventHorizonRefusalViolations to each condition of the ruling: an unmoved row, a persist
+// in the window and no row before the database ever held it pass on each side alone, so a persist
+// on one side only is no failure; a safe outside the side's own log, a safe_at of another event,
+// another column's change, a second row, a row of id 2, a safe below an earlier snapshot's or above
+// the side's largest event id, a refusal window whose safe passes the log before it, updated_at
+// outside the window where the row changed or moving where it did not, and no row after a snapshot
+// held it fail.
+func TestIdentifierEventHorizonRuleHoldsEachSideToItsOwnLog(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	window := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	at := func(d time.Duration) string { return start.Add(d).Format(time.RFC3339Nano) }
+	number := func(n int64) *json.Number {
+		v := json.Number(strconv.FormatInt(n, 10))
+		return &v
+	}
+	image := func(safe int64, safeAt, created, updated string, logMax, floor int64, held bool) *identifierTableImage {
+		return &identifierTableImage{
+			Rows:          map[string]map[string]any{"1": {"id": json.Number("1"), "safe": json.Number(strconv.FormatInt(safe, 10)), "safe_at": safeAt, "updated_at": updated}},
+			LogMax:        number(logMax),
+			SafeCreatedAt: map[string]any{"1": created},
+			Floor:         floor,
+			Held:          held,
+		}
+	}
+	before := image(5, at(-time.Minute), at(-time.Minute), at(-50*time.Second), 5, 5, true)
+	persisted := image(7, at(time.Second), at(time.Second), at(1500*time.Millisecond), 7, 5, true)
+	empty := func(held bool) *identifierTableImage {
+		return &identifierTableImage{Rows: map[string]map[string]any{}, LogMax: number(3), Held: held}
+	}
+	for _, c := range []struct {
+		name          string
+		before, after *identifierTableImage
+		fails         bool
+	}{
+		{"an unmoved row", before, image(5, at(-time.Minute), at(-time.Minute), at(-50*time.Second), 6, 5, true), false},
+		{"a persist in the window", before, persisted, false},
+		{"no row before the database held one", empty(false), empty(false), false},
+		{"a first persist in the window", empty(false), image(3, at(time.Second), at(time.Second), at(1500*time.Millisecond), 3, 0, false), false},
+		{"a safe not in the side's own log", before, func() *identifierTableImage {
+			after := image(7, at(time.Second), at(time.Second), at(1500*time.Millisecond), 7, 5, true)
+			after.SafeCreatedAt = map[string]any{"1": nil}
+			return after
+		}(), true},
+		{"a safe_at of another event", before, image(7, at(-time.Minute), at(time.Second), at(1500*time.Millisecond), 7, 5, true), true},
+		{"another column's change", before, func() *identifierTableImage {
+			after := image(5, at(-time.Minute), at(-time.Minute), at(-50*time.Second), 5, 5, true)
+			after.Rows["1"]["id"] = json.Number("2")
+			return after
+		}(), true},
+		{"a second row", before, func() *identifierTableImage {
+			after := image(5, at(-time.Minute), at(-time.Minute), at(-50*time.Second), 5, 5, true)
+			after.Rows["2"] = maps.Clone(after.Rows["1"])
+			return after
+		}(), true},
+		{"a row whose id is not 1", empty(false), &identifierTableImage{Rows: map[string]map[string]any{"2": {"id": json.Number("2"), "safe": json.Number("3"), "safe_at": at(time.Second), "updated_at": at(time.Second)}}, LogMax: number(3)}, true},
+		{"a safe below an earlier snapshot's", before, image(4, at(-2*time.Minute), at(-2*time.Minute), at(time.Second), 7, 5, true), true},
+		{"a safe above the side's largest event id", before, image(7, at(time.Second), at(time.Second), at(1500*time.Millisecond), 6, 5, true), true},
+		{"updated_at outside the window where the row changed", before, image(7, at(time.Second), at(time.Second), at(10*time.Second), 7, 5, true), true},
+		{"updated_at moving where the row did not change", before, image(5, at(-time.Minute), at(-time.Minute), at(time.Second), 5, 5, true), true},
+		{"no row after a snapshot held it", before, empty(true), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := identifierEventHorizonViolations(c.before, c.after, window)
+			if c.fails != (len(got) > 0) {
+				t.Errorf("violations=%q, want fails=%t", got, c.fails)
+			}
+		})
+	}
+	t.Run("a refusal window", func(t *testing.T) {
+		if got := identifierEventHorizonRefusalViolations(before, image(5, at(-time.Minute), at(-time.Minute), at(-50*time.Second), 5, 5, true)); len(got) > 0 {
+			t.Errorf("a safe at the log's largest id before the refusal failed: %q", got)
+		}
+		if got := identifierEventHorizonRefusalViolations(before, persisted); len(got) == 0 {
+			t.Error("a safe past the largest event id before the refusal passed")
+		}
+	})
+}
+
+// TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation holds identifierOwnRequestRowChanges
+// to what the window's requests presented: the proof they sent stored with its own jti and htu,
+// and a presented token's last use moving as its own earlier value decides
+// (identifierTokenUseOwed), pass. A jti from another request, a proof's expires_at outside its
+// bounds, a last use outside the window, a move the earlier value owed that is missing, a move it
+// forbade and another token's row moving fail.
+func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	window := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	at := func(d time.Duration) string { return start.Add(d).Format(time.RFC3339Nano) }
+	presented := []identifierPresentation{
+		{JTI: "jti-own", HTU: "https://dispatch.example/api/v1/issues?q=1", IAT: start.Unix()},
+		{TokenSHA256: "aa"},
+	}
+	proof := func(jti string, expires time.Duration) map[string]map[string]any {
+		return map[string]map[string]any{"k": {"jti": jti, "htu": "https://dispatch.example/api/v1/issues", "expires_at": at(expires)}}
+	}
+	token := func(hash string, lastUsed any) map[string]map[string]any {
+		return map[string]map[string]any{"t": {"id": "t", "name": "n", "token_hash": `\x` + hash, "last_used_at": lastUsed}}
+	}
+	for _, c := range []struct {
+		name          string
+		table         string
+		before, after map[string]map[string]any
+		fails         bool
+	}{
+		{"the window's own proof", "dpop_proofs", map[string]map[string]any{}, proof("jti-own", 2*time.Minute), false},
+		{"a jti from another request", "dpop_proofs", map[string]map[string]any{}, proof("jti-other", 2*time.Minute), true},
+		{"a proof's expires_at outside its bounds", "dpop_proofs", map[string]map[string]any{}, proof("jti-own", 10*time.Minute), true},
+		{"an owed move of a stale last use", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(time.Second)), false},
+		{"an owed move of a null last use", "agent_tokens", token("aa", nil), token("aa", at(time.Second)), false},
+		{"a move between the bounds", "agent_tokens", token("aa", at(-59*time.Second)), token("aa", at(time.Second)), false},
+		{"no move between the bounds", "agent_tokens", token("aa", at(-59*time.Second)), token("aa", at(-59*time.Second)), false},
+		{"no move of a fresh last use", "agent_tokens", token("aa", at(-10*time.Second)), token("aa", at(-10*time.Second)), false},
+		{"a last use outside the window", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(10*time.Second)), true},
+		{"an owed move that is missing", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(-5*time.Minute)), true},
+		{"an owed move of a null last use that is missing", "agent_read_tokens", token("aa", nil), token("aa", nil), true},
+		{"a move the fresh last use forbids", "agent_tokens", token("aa", at(-10*time.Second)), token("aa", at(time.Second)), true},
+		{"another token's row moving", "agent_tokens", token("bb", at(-5*time.Minute)), token("bb", at(time.Second)), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := identifierOwnRequestRowChanges(c.table, c.before, c.after, presented, window)
+			if c.fails != (len(got) > 0) {
+				t.Errorf("violations=%q, want fails=%t", got, c.fails)
+			}
+		})
+	}
+}
+
+// TestIdentifierSuggestionPassSettleWaitsOutADuePass holds identifierSuggestionPassOwed: a pass
+// due within the lead, or already due, is waited for; one due past the lead and an empty backlog
+// are not.
+func TestIdentifierSuggestionPassSettleWaitsOutADuePass(t *testing.T) {
+	t.Parallel()
+	const lead = 20 * time.Second
+	age := func(d time.Duration) *time.Duration { return &d }
+	for _, c := range []struct {
+		name   string
+		oldest *time.Duration
+		dueIn  time.Duration
+		owed   bool
+	}{
+		{"nothing pending", nil, 0, false},
+		{"due past the lead", age(10 * time.Second), 50 * time.Second, false},
+		{"due within the lead", age(45 * time.Second), 15 * time.Second, true},
+		{"already due", age(70 * time.Second), -10 * time.Second, true},
+	} {
+		if dueIn, owed := identifierSuggestionPassOwed(c.oldest, lead); dueIn != c.dueIn || owed != c.owed {
+			t.Errorf("%s: dueIn=%s owed=%t, want %s %t", c.name, dueIn, owed, c.dueIn, c.owed)
+		}
+	}
+}
+
+// TestIdentifierFixtureRenewalPrecedesTheWindow holds the send's renewal: it is due only where no
+// renewal finished since the stack's last request (identifierFixtureRenewalDue), and a renewal
+// that finished at or after the window opened fails the case (identifierFixtureRenewalPrecedes).
+func TestIdentifierFixtureRenewalPrecedesTheWindow(t *testing.T) {
+	t.Parallel()
+	sent := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
+	if !identifierFixtureRenewalDue(time.Time{}, time.Time{}) {
+		t.Error("a stack's first request did not renew")
+	}
+	if !identifierFixtureRenewalDue(sent.Add(-time.Second), sent) {
+		t.Error("a request after another, with no settle between, did not renew")
+	}
+	if identifierFixtureRenewalDue(sent.Add(time.Second), sent) {
+		t.Error("a request a settle renewed for renewed again inside the caller's window")
+	}
+	open := sent.Add(time.Minute)
+	if err := identifierFixtureRenewalPrecedes(open.Add(-time.Millisecond), open); err != nil {
+		t.Errorf("a renewal done before the window failed: %v", err)
+	}
+	if err := identifierFixtureRenewalPrecedes(open.Add(time.Millisecond), open); err == nil {
+		t.Error("a renewal whose write landed after the window opened passed")
+	}
+	if err := identifierFixtureRenewalPrecedes(open, open); err == nil {
+		t.Error("a renewal finished as the window opened passed")
 	}
 }

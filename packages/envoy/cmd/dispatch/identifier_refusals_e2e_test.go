@@ -207,12 +207,8 @@ type identifierBuiltRequest struct {
 	AfterWToHComparison func(t *testing.T, req *identifierBuiltRequest, wStack, hStack *identifierRoleStack, wAns, hAns identifierObservedAnswer, binder *identifierIDBinder)
 	// ExchangeHook reads a source of the case's answer on the stack that serves each request of the
 	// case, at that request (identifierExchangeHook).
-	ExchangeHook identifierExchangeHook
-	// KeepFixtureSessions keeps the stack's fixture sessions in the state the case's builder left
-	// them, for a case whose subject is a fixture session's own lapsed, stopped or gone state: no
-	// settle or send of the case registers them again (keepFixtureSessions).
-	KeepFixtureSessions bool
-	inventoryEffects    *identifierRequestEffectDelta
+	ExchangeHook     identifierExchangeHook
+	inventoryEffects *identifierRequestEffectDelta
 }
 
 // identifierExchangeMoment is when sendBuiltWitnessed calls a request's exchange hook.
@@ -1464,19 +1460,17 @@ type identifierRoleStack struct {
 	natsDisabled       bool
 	listenerSessionsMu sync.Mutex
 	listenerSessions   identifierListenerRegistrations
-	// fixtureRenewedAt is when renewFixtureSessions last finished, lastSentAt when
-	// sendBuiltWitnessed last sent a request, and fixtureSessionsKept whether the case under way
-	// keeps its fixture sessions (keepFixtureSessions); listenerSessionsMu guards the three.
-	fixtureRenewedAt    time.Time
-	lastSentAt          time.Time
-	fixtureSessionsKept bool
-	stopped             bool
-	startupDur          time.Duration
-	dutyLeaseConn       *pgx.Conn
-	githubWindowStart   time.Time
-	listenerReadyMu     sync.Mutex
-	listenerReadyCount  int
-	listenerReadyAt     time.Time
+	// fixtureRenewedAt is when renewFixtureSessions last finished and lastSentAt when
+	// sendBuiltWitnessed last sent a request; listenerSessionsMu guards both.
+	fixtureRenewedAt   time.Time
+	lastSentAt         time.Time
+	stopped            bool
+	startupDur         time.Duration
+	dutyLeaseConn      *pgx.Conn
+	githubWindowStart  time.Time
+	listenerReadyMu    sync.Mutex
+	listenerReadyCount int
+	listenerReadyAt    time.Time
 	// passes are the witnessed reconcile passes launched on the stack, settled at stop while its
 	// pool is open (identifierPassRecord.settle).
 	passes []*identifierPassRecord
@@ -2128,9 +2122,8 @@ func (s *identifierRoleStack) ensureListenerSession(t *testing.T, sessionID stri
 	}
 }
 
-// renewFixtureSessions registers each of the stack's fixture sessions again (renewal), unless the
-// case under way keeps them (keepFixtureSessions), and records when the last registration was
-// listed.
+// renewFixtureSessions registers each of the stack's fixture sessions again (renewal) and records
+// when the last registration was listed.
 func (s *identifierRoleStack) renewFixtureSessions(t *testing.T) {
 	t.Helper()
 	if s == nil || s.Listener == nil {
@@ -2138,31 +2131,13 @@ func (s *identifierRoleStack) renewFixtureSessions(t *testing.T) {
 	}
 	s.listenerSessionsMu.Lock()
 	ids := s.listenerSessions.renewal()
-	kept := s.fixtureSessionsKept
 	s.listenerSessionsMu.Unlock()
-	if kept {
-		return
-	}
 	for _, id := range ids {
 		s.registerListenerSession(t, id)
 	}
 	s.listenerSessionsMu.Lock()
 	s.fixtureRenewedAt = time.Now()
 	s.listenerSessionsMu.Unlock()
-}
-
-// keepFixtureSessions keeps the stack's fixture sessions as they stand until t ends: no settle or
-// send of t's case registers them again (identifierBuiltRequest.KeepFixtureSessions).
-func (s *identifierRoleStack) keepFixtureSessions(t *testing.T) {
-	t.Helper()
-	s.listenerSessionsMu.Lock()
-	s.fixtureSessionsKept = true
-	s.listenerSessionsMu.Unlock()
-	t.Cleanup(func() {
-		s.listenerSessionsMu.Lock()
-		s.fixtureSessionsKept = false
-		s.listenerSessionsMu.Unlock()
-	})
 }
 
 // logFixtureSessions logs, on the line prefixed "fixture-sessions:", the state of each fixture
@@ -2196,7 +2171,7 @@ func (s *identifierRoleStack) logFixtureSessions(t *testing.T, req identifierBui
 		}
 		parts = append(parts, fmt.Sprintf("%s state=%s registered=%s", identifierFixtureSessionLabel(id), state, identifierRegistrationAgeBucket(now.Sub(regs[id]))))
 	}
-	t.Logf("fixture-sessions: role=%s method=%s keep=%t listing=%s %s", s.Role, req.Method, req.KeepFixtureSessions, listing, strings.Join(parts, " "))
+	t.Logf("fixture-sessions: role=%s method=%s listing=%s %s", s.Role, req.Method, listing, strings.Join(parts, " "))
 }
 
 // identifierFixtureSessionLabel names a fixture session in the fixture-sessions log line.
@@ -3006,11 +2981,8 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	// inside it: here only where no settle has renewed them since the stack's last request
 	// (identifierFixtureRenewalDue), since a caller that settled and then took its own before
 	// snapshot has opened its window already; the capture's settle and before snapshot follow it.
-	if req.KeepFixtureSessions {
-		s.keepFixtureSessions(t)
-	}
 	s.listenerSessionsMu.Lock()
-	due := identifierFixtureRenewalDue(s.fixtureRenewedAt, s.lastSentAt, s.fixtureSessionsKept)
+	due := identifierFixtureRenewalDue(s.fixtureRenewedAt, s.lastSentAt)
 	s.listenerSessionsMu.Unlock()
 	if due {
 		s.renewFixtureSessions(t)
@@ -4011,9 +3983,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 						}
 						env := &identifierCaseEnv{Stack: target, Project: idRefProjectKey, Form: form, Seq: h.caseSeq(id, form)}
 						req := reg.Builder(t, env, entry, form)
-						if req.KeepFixtureSessions {
-							env.Stack.keepFixtureSessions(t)
-						}
 						if inputs.Mode == idRefModeComplete && identifierInventoryEnabled() {
 							req.inventoryEffects = &identifierRequestEffectDelta{}
 						}
@@ -4196,9 +4165,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							}
 							env := &identifierCaseEnv{Stack: targetHead, Project: idRefProjectKey, Form: form, Seq: h.caseSeq(id, form)}
 							req := reg.Builder(t, env, entry, form)
-							if req.KeepFixtureSessions {
-								env.Stack.keepFixtureSessions(t)
-							}
 							if req.UserAgent == "" {
 								req.UserAgent = h.nextUserAgent("h-" + id + "-" + form)
 							}
@@ -4250,9 +4216,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
-									if baseReq.KeepFixtureSessions {
-										baseEnv.Stack.keepFixtureSessions(t)
-									}
 									if identifierInventoryEnabled() {
 										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									}
@@ -4327,9 +4290,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
-									if baseReq.KeepFixtureSessions {
-										baseEnv.Stack.keepFixtureSessions(t)
-									}
 									if identifierInventoryEnabled() {
 										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									}
@@ -4387,9 +4347,6 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								if inputs.Mode == idRefModeComplete && targetBase != nil {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
-									if baseReq.KeepFixtureSessions {
-										baseEnv.Stack.keepFixtureSessions(t)
-									}
 									if identifierInventoryEnabled() {
 										baseReq.inventoryEffects = &identifierRequestEffectDelta{}
 									}
