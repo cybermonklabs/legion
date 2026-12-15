@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import type { Artifact } from "../../api/types";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
+import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { buildIssuePath, type DispatchRoute } from "../refs/page-routes";
 import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
@@ -13,7 +14,8 @@ import { DeletedDocumentRoute } from "./DeletedDocument";
 /**
  * The issue's Artifacts panel: the issue's document list, or the page of the one document the
  * route names. A document the issue read does not hold is a deleted one, whose page says who
- * deleted it and when and offers Restore (`DeletedDocumentRoute`), or one the issue never held.
+ * deleted it and when (`DeletedDocumentRoute`), or one the issue does not hold, whose branch shows
+ * the edits this browser kept of the document this tab had open there (`KeptEditsNotFound`).
  */
 export function ArtifactRoutePanel({
   active,
@@ -65,6 +67,10 @@ export function ArtifactRoutePanel({
                   >
                     View artifacts
                   </Link>
+                  <KeptEditsNotFound
+                    owner={{ issue: artifactRoute.key }}
+                    slug={artifactRoute.slug}
+                  />
                 </section>
               }
               owner={{ issue: artifactRoute.key }}

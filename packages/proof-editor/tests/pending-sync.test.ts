@@ -10,7 +10,7 @@ import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
 import * as Y from "yjs";
 
-import type { PendingEdits, PendingKey } from "../src/pending-edits";
+import { newFormKey, type PendingEdits, type PendingKey } from "../src/pending-edits";
 import { type PendingSync, startPendingSync } from "../src/pending-sync";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import {
@@ -24,6 +24,7 @@ import {
   SERVER,
   savedChanges,
   savedEdit,
+  savedOldFormChanges,
   scripted,
   serverWith,
   serverWithHeading,
@@ -35,6 +36,7 @@ import {
   typeParagraph,
   updateFrame,
 } from "./pending-fixture";
+import { storedRowsOf, v36Reach } from "./pending-raw";
 
 withFakeIndexedDB();
 
@@ -83,6 +85,11 @@ async function admit(sync: PendingSync, readOnly: boolean): Promise<void> {
   await sync.synced();
 }
 
+/** Keys in the order of their clients, so a row can name keys whose client ids are random. */
+function byClient(keys: readonly (PendingKey | undefined)[]): (PendingKey | undefined)[] {
+  return [...keys].sort((left, right) => (left?.[1] ?? 0) - (right?.[1] ?? 0));
+}
+
 test("a local edit is recorded, and an acknowledgement of its frame clears that row only", async () => {
   const { artifact, doc, sync, type } = await scripted();
   sync.socketOpened();
@@ -93,7 +100,7 @@ test("a local edit is recorded, and an acknowledgement of its frame clears that 
 
   await sync.frameReceived(syncStatusFrame(true));
 
-  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 2]]);
+  expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 2)]);
 });
 
 // What the document's indicator times the room's acknowledgement from (Dispatch's
@@ -121,7 +128,7 @@ test("a report names when its oldest held edit was recorded, and moves it on onc
     count: 2,
     oldestAt: typedAt,
     readOnly: false,
-    rebuiltAt: undefined,
+    kept: 0,
     stored: true,
   });
   sync.frameWritten(updateFrame(first));
@@ -133,7 +140,7 @@ test("a report names when its oldest held edit was recorded, and moves it on onc
       count: 1,
       oldestAt: typedAt + 1_000,
       readOnly: false,
-      rebuiltAt: undefined,
+      kept: 0,
       stored: true,
     })
   );
@@ -143,7 +150,7 @@ test("a report names when its oldest held edit was recorded, and moves it on onc
     expect(states.at(-1)).toStrictEqual({
       count: 0,
       readOnly: false,
-      rebuiltAt: undefined,
+      kept: 0,
       stored: true,
     })
   );
@@ -181,7 +188,7 @@ test("an update that changes only attributes the editor derives is stored only a
   loadedHeading.setAttribute("level", "3");
   await eventually("the person's edit stored after the derived update", async () =>
     expect(await rowsOf(artifact)).toEqual(
-      [1, 2].map((seq): PendingKey => [artifact, doc.clientID, seq])
+      [1, 2].map((seq): PendingKey => newFormKey(artifact, doc.clientID, seq))
     )
   );
 });
@@ -206,7 +213,7 @@ for (const queued of [0, 1, 3]) {
       await sync.frameReceived(syncStatusFrame(true));
       remaining.shift();
       expect(await rowsOf(artifact)).toEqual(
-        [1, ...remaining].map((seq): PendingKey => [artifact, doc.clientID, seq])
+        [1, ...remaining].map((seq): PendingKey => newFormKey(artifact, doc.clientID, seq))
       );
     }
     // The SyncStep2 carried the edit the dropped socket never confirmed.
@@ -224,7 +231,7 @@ test("an acknowledgement of 0 clears nothing", async () => {
   await sync.frameReceived(syncStatusFrame(false));
   await sync.frameReceived(syncStatusFrame(false));
 
-  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
+  expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
 });
 
 test("a SyncStatus frame that ends before its flag consumes no sent frame", async () => {
@@ -283,7 +290,7 @@ test("a read-only first sync applies nothing and keeps the saved edits", async (
     count: 1,
     oldestAt: expect.any(Number),
     readOnly: true,
-    rebuiltAt: undefined,
+    kept: 0,
     stored: true,
   });
 });
@@ -303,72 +310,68 @@ test("a read-only admission stores none of the editor's own updates", async () =
   expect(states.at(-1)).toEqual({
     count: 0,
     readOnly: true,
-    rebuiltAt: undefined,
+    kept: 0,
     stored: true,
   });
 });
 
-test("a read-only load drops the heading id an earlier read-only load stored once it derives the id again, and keeps a person's saved edit", async () => {
+// What a read-only page's editor derives on load can leave a row an earlier read-only load stored
+// changing nothing. The page drops it no more: only Discard removes a row a page cannot send.
+test("a read-only admission keeps a saved row its editor's own derived updates leave changing nothing", async () => {
   const artifact = artifactId();
   const server = serverWithHeading(100);
   // An earlier read-only load stored its editor's heading-id stamp as though it were an edit.
-  await savedChanges(artifact, server, stampHeadingId);
+  const [stamp] = await savedChanges(artifact, server, stampHeadingId);
   // A person typed a paragraph while the document was writable, and it never reached the server.
   const [typed] = await savedChanges(artifact, server, typeParagraph);
   const { doc, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
-
-  // Before the editor exists, each row still changes what the document shows.
-  await admit(sync, true);
-  expect((await rowsOf(artifact)).length).toBe(2);
-  expect(states.at(-1)?.count).toBe(2);
-
+  // This load's editor derives the same stamp before its admission is known.
   stampHeadingId(doc);
 
-  await eventually("the person's saved edit kept alone", async () =>
-    expect(await rowsOf(artifact)).toEqual([typed?.key])
-  );
-  await eventually("the report of one read-only row", () =>
-    expect(states.at(-1)).toEqual({
-      count: 1,
-      oldestAt: expect.any(Number),
-      readOnly: true,
-      rebuiltAt: undefined,
-      stored: true,
-    })
-  );
+  await admit(sync, true);
+
+  expect(byClient(await rowsOf(artifact))).toEqual(byClient([stamp?.key, typed?.key]));
+  expect(states.at(-1)).toEqual({
+    count: 2,
+    kept: 0,
+    oldestAt: expect.any(Number),
+    readOnly: true,
+    stored: true,
+  });
 });
 
-test("a read-only load keeps an earlier row of a browser whose later rows build on it", async () => {
+// A local update the editor makes while read-only, derived or other, judges no row: the page
+// neither reads the rows to judge them nor drops one. One IndexedDB round trip through another
+// store runs after every microtask such an update queued, so a judging it started has begun.
+test("a local update a read-only page's editor makes judges and drops no saved row, and a later writable load restores them", async () => {
   const artifact = artifactId();
   const server = serverWithHeading(100);
-  // A writable load stamped the heading's id, then its reader typed a paragraph; the socket was
-  // down for both, so the paragraph's row continues the stamp's clock.
   const saved = await savedChanges(artifact, server, stampHeadingId, typeParagraph);
   let judged = 0;
   const { doc, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server), (store) => ({
     ...store,
     async restoreRows() {
-      const rows = await store.restoreRows();
       judged += 1;
-      return rows;
+      return store.restoreRows();
     },
   }));
   await admit(sync, true);
 
-  // The read-only load's editor derives the same stamp, which leaves the stamp's row alone
-  // changing nothing; dropping it would leave the paragraph's row nothing to apply after.
   stampHeadingId(doc);
-  await eventually("both rows judged", () => expect(judged).toBe(2));
+  typeParagraph(doc);
+  await (await storeFor(artifact, -2)).tally();
+
+  expect(judged).toBe(0);
   expect(await rowsOf(artifact)).toEqual(saved.map((row) => row.key));
 
   // The issue reopens: the next, writable load restores the paragraph.
   const reopened = await scripted(artifact, Y.encodeStateAsUpdate(server));
   await admit(reopened.sync, false);
   expect(reopened.doc.getXmlFragment("prosemirror").toString()).toContain("Typed.");
-  expect(reopened.states.at(-1)?.rebuiltAt).toBeUndefined();
+  expect(reopened.states.at(-1)?.kept).toBe(0);
 });
 
-test("a read-only first sync drops a saved row the server already holds", async () => {
+test("a read-only first sync keeps a saved row the server already holds", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const saved = await savedEdit(artifact, server, " saved");
@@ -378,11 +381,12 @@ test("a read-only first sync drops a saved row the server already holds", async 
 
   await admit(sync, true);
 
-  expect(await rowsOf(artifact)).toEqual([]);
+  expect((await rowsOf(artifact)).length).toBe(1);
   expect(states.at(-1)).toEqual({
-    count: 0,
+    count: 1,
+    kept: 0,
+    oldestAt: expect.any(Number),
     readOnly: true,
-    rebuiltAt: undefined,
     stored: true,
   });
 });
@@ -410,12 +414,14 @@ test("a read-only first sync keeps a saved row that changes an object attribute"
     count: 1,
     oldestAt: expect.any(Number),
     readOnly: true,
-    rebuiltAt: undefined,
+    kept: 0,
     stored: true,
   });
 });
 
-test("a read-only first sync drops a saved row that only splits the same text into other items", async () => {
+// While read-only, as on every closed issue's document, a page drops no other tab's row by
+// itself: its copy can hold text the server relayed and Postgres never stored.
+test("a read-only first sync keeps a saved row that only splits the same text into other items", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   // The same text typed again in two pieces, the later one before the earlier, which Yjs keeps
@@ -432,16 +438,17 @@ test("a read-only first sync drops a saved row that only splits the same text in
 
   await admit(sync, true);
 
-  expect(await rowsOf(artifact)).toEqual([]);
+  expect((await rowsOf(artifact)).length).toBe(1);
   expect(states.at(-1)).toEqual({
-    count: 0,
+    count: 1,
+    kept: 0,
+    oldestAt: expect.any(Number),
     readOnly: true,
-    rebuiltAt: undefined,
     stored: true,
   });
 });
 
-test("a read-only first sync drops a saved row that inserts and deletes the same text", async () => {
+test("a read-only first sync keeps a saved row that inserts and deletes the same text", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   await savedChanges(artifact, server, (browser) => {
@@ -455,11 +462,12 @@ test("a read-only first sync drops a saved row that inserts and deletes the same
 
   await admit(sync, true);
 
-  expect(await rowsOf(artifact)).toEqual([]);
+  expect((await rowsOf(artifact)).length).toBe(1);
   expect(states.at(-1)).toEqual({
-    count: 0,
+    count: 1,
+    kept: 0,
+    oldestAt: expect.any(Number),
     readOnly: true,
-    rebuiltAt: undefined,
     stored: true,
   });
 });
@@ -479,7 +487,7 @@ test("a read-only first sync keeps a saved row that writes a margin record", asy
     count: 1,
     oldestAt: expect.any(Number),
     readOnly: true,
-    rebuiltAt: undefined,
+    kept: 0,
     stored: true,
   });
 });
@@ -499,7 +507,7 @@ test("a read-only first sync keeps a saved row that writes a root other than the
     count: 1,
     oldestAt: expect.any(Number),
     readOnly: true,
-    rebuiltAt: undefined,
+    kept: 0,
     stored: true,
   });
 });
@@ -525,7 +533,7 @@ test("a connection first admitted read-only and later writable stores and counts
       count: 2,
       oldestAt: expect.any(Number),
       readOnly: false,
-      rebuiltAt: undefined,
+      kept: 0,
       stored: true,
     })
   );
@@ -548,19 +556,16 @@ test("a later writable admission keeps this tab's own unacknowledged rows", asyn
   expect(await rowsOf(artifact)).toEqual(mine);
 });
 
-test("a restore that parks on a scratch document is dropped, reported, and leaves the live document alone", async () => {
+// A row typed against a history the server no longer has parks: the live document cannot take
+// it. The page keeps it, marks it in the store so that no page sends it again, and reports it as a
+// row it keeps and cannot send; it sets no time of a rebuild.
+test("a restore that parks keeps its row, marked to send no more, reports it kept, and leaves the live document alone", async () => {
   const artifact = artifactId();
   // The edit was typed against a history the server no longer has: a rebuild reseeded the same
-  // text from a fresh document, so the items the edit sits beside are gone. The clock is held at
-  // a moment of the row's own while the edit is saved, so that moment is the one the report
-  // must name as when the rebuild lost it.
-  const savedAt = Date.UTC(2026, 10, 14, 15, 30, 12, 345);
-  setSystemTime(savedAt);
-  try {
-    await savedEdit(artifact, serverWith("shared", 100), " saved");
-  } finally {
-    setSystemTime();
-  }
+  // text from a fresh document, so the items the edit sits beside are gone.
+  const [saved] = await savedChanges(artifact, serverWith("shared", 100), (browser) =>
+    typeInto(browser, " saved")
+  );
   const rebuilt = serverWith("shared", 200);
   const { doc, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(rebuilt));
   const stateVector = Y.encodeStateVector(doc);
@@ -570,10 +575,51 @@ test("a restore that parks on a scratch document is dropped, reported, and leave
   expect(Y.encodeStateVector(doc)).toEqual(stateVector);
   expect(doc.store.pendingStructs).toBeNull();
   expect(paragraphText(doc).toString()).toBe("shared");
-  expect(await rowsOf(artifact)).toEqual([]);
-  const reported = states.at(-1);
-  expect(reported?.count).toBe(0);
-  expect(reported?.rebuiltAt).toBe(savedAt);
+  expect(await rowsOf(artifact)).toEqual([saved?.key]);
+  expect((await storedRowsOf(artifact)).map((row) => row.parked)).toEqual([true]);
+  expect(states.at(-1)).toEqual({ count: 0, kept: 1, readOnly: false, stored: true });
+
+  // The next writable load neither applies nor drops it.
+  const again = await scripted(artifact, Y.encodeStateAsUpdate(rebuilt));
+  await admit(again.sync, false);
+  expect(paragraphText(again.doc).toString()).toBe("shared");
+  expect(await rowsOf(artifact)).toEqual([saved?.key]);
+});
+
+// A row of v36.7.0's form that parks moves to this build's form in the transaction that marks it,
+// with no login added, so no path of that build - a v36.7.0 tab's restore or its delete on a 404 -
+// reaches it once this build's page has seen it.
+test("a restore that parks a row of v36.7.0's form moves it to this build's form, out of that build's reach", async () => {
+  const artifact = artifactId();
+  const [old] = await savedOldFormChanges(artifact, serverWith("shared", 100), (browser) =>
+    typeInto(browser, " old")
+  );
+  const { states, sync } = await scripted(
+    artifact,
+    Y.encodeStateAsUpdate(serverWith("shared", 200))
+  );
+  expect(await v36Reach(artifact)).toBe(1);
+
+  await admit(sync, false);
+
+  expect(await v36Reach(artifact)).toBe(0);
+  const clientId = old?.key[1] ?? -1;
+  expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, clientId, 1)]);
+  const [moved] = await storedRowsOf(artifact);
+  expect([moved?.parked, moved?.login, moved?.update]).toEqual([true, undefined, old?.update]);
+  expect(states.at(-1)).toEqual({ count: 0, kept: 1, readOnly: false, stored: true });
+});
+
+test("a restore of a row of v36.7.0's form that applies sends it under the new client and drops the old row", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  await savedOldFormChanges(artifact, server, (browser) => typeInto(browser, " old"));
+  const { doc, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
+
+  await admit(sync, false);
+
+  expect(paragraphText(doc).toString()).toBe("shared old");
+  expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
 });
 
 test("a restore the server already holds fires no update and drops its rows", async () => {
@@ -602,19 +648,21 @@ test("a restore that merges is recorded under the new client and the old rows ar
   await admit(sync, false);
 
   expect(paragraphText(doc).toString()).toBe("shared saved");
-  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
+  expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
   expect(states.at(-1)).toEqual({
     count: 1,
+    kept: 0,
     oldestAt: expect.any(Number),
     readOnly: false,
-    rebuiltAt: undefined,
     stored: true,
   });
 });
 
-test("a stale saved row does not discard another row that still applies", async () => {
+test("a stale saved row does not discard another row that still applies, and is kept", async () => {
   const artifact = artifactId();
-  await savedEdit(artifact, serverWith("shared", 100), " stale");
+  const [stale] = await savedChanges(artifact, serverWith("shared", 100), (browser) =>
+    typeInto(browser, " stale")
+  );
   const server = serverWith("shared", 200);
   await savedEdit(artifact, server, " valid");
   const { doc, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
@@ -622,8 +670,10 @@ test("a stale saved row does not discard another row that still applies", async 
   await admit(sync, false);
 
   expect(paragraphText(doc).toString()).toBe("shared valid");
-  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
-  expect(states.at(-1)?.rebuiltAt).toBeDefined();
+  expect(byClient(await rowsOf(artifact))).toEqual(
+    byClient([stale?.key, newFormKey(artifact, doc.clientID, 1)])
+  );
+  expect(states.at(-1)?.kept).toBe(1);
 });
 
 test("a stale row does not let a later row from the same lost history through", async () => {
@@ -632,8 +682,8 @@ test("a stale row does not let a later row from the same lost history through", 
   // same missing client, so a check that kept the first row's parked structs as its baseline
   // would let the second row onto the live document.
   const lost = serverWith("shared", 100);
-  await savedEdit(artifact, lost, " stale one");
-  await savedEdit(artifact, lost, " stale two");
+  const [one] = await savedChanges(artifact, lost, (browser) => typeInto(browser, " stale one"));
+  const [two] = await savedChanges(artifact, lost, (browser) => typeInto(browser, " stale two"));
   const server = serverWith("shared", 200);
   await savedEdit(artifact, server, " valid");
   const { doc, states, sync } = await scripted(artifact, Y.encodeStateAsUpdate(server));
@@ -642,13 +692,17 @@ test("a stale row does not let a later row from the same lost history through", 
 
   expect(paragraphText(doc).toString()).toBe("shared valid");
   expect(doc.store.pendingStructs).toBeNull();
-  expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
-  expect(states.at(-1)?.rebuiltAt).toBeDefined();
+  expect(byClient(await rowsOf(artifact))).toEqual(
+    byClient([one?.key, two?.key, newFormKey(artifact, doc.clientID, 1)])
+  );
+  expect(states.at(-1)?.kept).toBe(2);
 });
 
-test("a first sync deletes every row it handled in one IndexedDB write", async () => {
+test("a first sync deletes every row it applied in one IndexedDB write, and none that parks", async () => {
   const artifact = artifactId();
-  await savedEdit(artifact, serverWith("shared", 100), " stale");
+  const [stale] = await savedChanges(artifact, serverWith("shared", 100), (browser) =>
+    typeInto(browser, " stale")
+  );
   const server = serverWith("shared", 200);
   await savedEdit(artifact, server, " one");
   await savedEdit(artifact, server, " two");
@@ -674,11 +728,15 @@ test("a first sync deletes every row it handled in one IndexedDB write", async (
   await admit(sync, false);
 
   expect(drops).toHaveLength(1);
-  expect(drops[0]).toHaveLength(3);
-  expect(await rowsOf(artifact)).toEqual([
-    [artifact, doc.clientID, 1],
-    [artifact, doc.clientID, 2],
-  ]);
+  expect(drops[0]).toHaveLength(2);
+  expect(drops[0]).not.toContainEqual(stale?.key);
+  expect(byClient(await rowsOf(artifact))).toEqual(
+    byClient([
+      stale?.key,
+      newFormKey(artifact, doc.clientID, 1),
+      newFormKey(artifact, doc.clientID, 2),
+    ])
+  );
 });
 
 test("a later SyncStep2 acknowledgement retries an earlier row whose individual clear failed", async () => {
@@ -719,7 +777,7 @@ test("a later SyncStep2 acknowledgement retries an earlier row whose individual 
     })();
     sync.frameWritten(updateFrame(first));
     await sync.frameReceived(syncStatusFrame(true));
-    expect(await rowsOf(artifact)).toEqual([[artifact, doc.clientID, 1]]);
+    expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
 
     typeInto(doc, " second");
     sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
@@ -795,8 +853,8 @@ test("a row whose write the store refuses still asks for the count the dropped r
   let refuseNextWrite = false;
   const wrapStore = (edits: PendingEdits): PendingEdits => ({
     ...edits,
-    async count() {
-      const taken = await edits.count();
+    async tally() {
+      const taken = await edits.tally();
       if (!holdNextCount) {
         return taken;
       }

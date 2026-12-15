@@ -2,17 +2,21 @@ import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import * as Y from "yjs";
 
 import {
-  deletePendingEdits,
-  deleteStalePendingEdits,
+  discardPendingEdits,
+  listKeptDocuments,
+  newFormKey,
   openPendingEdits,
   type PendingEdits,
   type PendingKey,
+  type RowWriter,
+  readKeptRows,
 } from "../src/pending-edits";
 import { withFakeIndexedDB } from "./fake-indexeddb";
+import { deleteAsV36, putOldFormRow, storedRowsOf, v36Reach } from "./pending-raw";
 
 withFakeIndexedDB();
 
-// Each test names its own artifact, and its rows are deleted after it: fake-indexeddb keeps one
+// Each test names its own artifact, and its rows are discarded after it: fake-indexeddb keeps one
 // database for the whole test process, and a rerun of this file names the same artifacts again.
 let next = 0;
 const named: string[] = [];
@@ -28,7 +32,12 @@ afterEach(async () => {
   for (const store of opened.splice(0)) {
     store.close();
   }
-  await Promise.all(named.splice(0).map(deletePendingEdits));
+  for (const artifact of named.splice(0)) {
+    const rows = await storedRowsOf(artifact);
+    await discardPendingEdits(
+      rows.map((row) => [row.artifactId, row.clientId, row.seq] as PendingKey)
+    );
+  }
 });
 
 // A row that pins the clock (`setSystemTime`) and is ended by the command's guard never reaches
@@ -40,9 +49,10 @@ afterEach(() => {
 async function open(
   artifact: string,
   clientId: number,
-  deleteCount?: number
+  deleteCount?: number,
+  writer?: RowWriter
 ): Promise<PendingEdits> {
-  const store = await openPendingEdits(artifact, clientId, deleteCount);
+  const store = await openPendingEdits(artifact, clientId, deleteCount, writer);
   if (store === undefined) {
     throw new Error("fake-indexeddb refused to open");
   }
@@ -84,6 +94,12 @@ async function keysOf(store: PendingEdits): Promise<PendingKey[]> {
   return (await store.restoreRows()).map((row) => row.key);
 }
 
+const alice: RowWriter = {
+  document: { issue: "INFRA-1", name: "Notes", slug: "notes-md" },
+  login: "alice",
+};
+const bob: RowWriter = { document: undefined, login: "bob" };
+
 test("two clients on one document keep their own rows, under the same sequence numbers", async () => {
   const artifact = artifactId();
   const first = await open(artifact, 1);
@@ -94,9 +110,9 @@ test("two clients on one document keep their own rows, under the same sequence n
   await Promise.all([recordedA.written, recordedB.written]);
 
   expect([recordedA.seq, recordedB.seq]).toEqual([1, 1]);
-  expect(await first.count()).toBe(2);
+  expect((await first.tally()).count).toBe(2);
   await first.clear(1);
-  expect(await second.count()).toBe(1);
+  expect((await second.tally()).count).toBe(1);
   expect(textOf((await second.restoreRows()).map((row) => row.update))).toBe("b");
 });
 
@@ -109,10 +125,7 @@ test("clear deletes this client's row at exactly that sequence number", async ()
 
   await store.clear(2);
 
-  expect(await keysOf(store)).toEqual([
-    [artifact, 7, 1],
-    [artifact, 7, 3],
-  ]);
+  expect(await keysOf(store)).toEqual([newFormKey(artifact, 7, 1), newFormKey(artifact, 7, 3)]);
 });
 
 test("clearThrough leaves a row recorded after the clear was queued", async () => {
@@ -128,7 +141,7 @@ test("clearThrough leaves a row recorded after the clear was queued", async () =
   await Promise.all([cleared, third.written]);
 
   expect(third.seq).toBe(3);
-  expect(await keysOf(store)).toEqual([[artifact, 9, 3]]);
+  expect(await keysOf(store)).toEqual([newFormKey(artifact, 9, 3)]);
 });
 
 test("restoreRows reads every client's rows for the document, each with its key, update and time", async () => {
@@ -155,9 +168,9 @@ test("restoreRows reads every client's rows for the document, each with its key,
   const rows = await first.restoreRows();
 
   expect(rows.map((row) => row.key)).toEqual([
-    [artifact, 11, 1],
-    [artifact, 11, 2],
-    [artifact, 12, 1],
+    newFormKey(artifact, 11, 1),
+    newFormKey(artifact, 11, 2),
+    newFormKey(artifact, 12, 1),
   ]);
   expect(rows.map((row) => row.update)).toEqual([...firstUpdates, secondUpdate]);
   expect(rows.map((row) => row.at)).toEqual([recordedAt, recordedAt, recordedAt]);
@@ -168,12 +181,12 @@ test("restoreRows of a document with no rows reads none", async () => {
   expect(await store.restoreRows()).toEqual([]);
 });
 
-test("oldestAt reads when the oldest row of the document, from any client, was recorded", async () => {
+test("the tally's oldest time is when the oldest row of the document, from any client, was recorded", async () => {
   const artifact = artifactId();
   const first = await open(artifact, 21);
   const second = await open(artifact, 22);
   const other = await open(artifactId(), 21);
-  expect(await first.oldestAt()).toBeUndefined();
+  expect((await first.tally()).oldestAt).toBeUndefined();
 
   // The clock is held at a moment of each row's own while it is recorded. The other document's
   // row is the oldest of all, and the second client's row comes between the first client's two.
@@ -192,14 +205,14 @@ test("oldestAt reads when the oldest row of the document, from any client, was r
     setSystemTime();
   }
 
-  expect(await second.oldestAt()).toBe(recordedAt + 1_000);
+  expect((await second.tally()).oldestAt).toBe(recordedAt + 1_000);
   await first.clear(1);
-  expect(await first.oldestAt()).toBe(recordedAt + 2_000);
+  expect((await first.tally()).oldestAt).toBe(recordedAt + 2_000);
   await second.clear(1);
-  expect(await first.oldestAt()).toBe(recordedAt + 3_000);
+  expect((await first.tally()).oldestAt).toBe(recordedAt + 3_000);
   await first.clear(2);
-  expect(await first.oldestAt()).toBeUndefined();
-  expect(await other.oldestAt()).toBe(recordedAt);
+  expect((await first.tally()).oldestAt).toBeUndefined();
+  expect((await other.tally()).oldestAt).toBe(recordedAt);
 });
 
 test("drop deletes exactly the keys it is given", async () => {
@@ -211,12 +224,9 @@ test("drop deletes exactly the keys it is given", async () => {
     second.record(edit(22, "c")).written,
   ]);
 
-  await first.drop([
-    [artifact, 21, 1],
-    [artifact, 22, 1],
-  ]);
+  await first.drop([newFormKey(artifact, 21, 1), newFormKey(artifact, 22, 1)]);
 
-  expect(await keysOf(first)).toEqual([[artifact, 21, 2]]);
+  expect(await keysOf(first)).toEqual([newFormKey(artifact, 21, 2)]);
 });
 
 test("a client reopened on a document continues after its last sequence number", async () => {
@@ -227,24 +237,6 @@ test("a client reopened on a document continues after its last sequence number",
   const after = await open(artifact, 31);
 
   expect(after.record(edit(31, "c")).seq).toBe(3);
-});
-
-test("deleting a document's edits removes every client's rows and no other document's", async () => {
-  const artifact = artifactId();
-  const elsewhere = artifactId();
-  const first = await open(artifact, 41);
-  const second = await open(artifact, 42);
-  const other = await open(elsewhere, 41);
-  await Promise.all([
-    first.record(edit(41, "a")).written,
-    second.record(edit(42, "b")).written,
-    other.record(edit(41, "c")).written,
-  ]);
-
-  await deletePendingEdits(artifact);
-
-  expect(await first.count()).toBe(0);
-  expect(await other.count()).toBe(1);
 });
 
 test("an IndexedDB that throws on open leaves the browser keeping no edits, and says so", async () => {
@@ -275,59 +267,42 @@ test("a browser without IndexedDB keeps no edits", async () => {
   }
 });
 
-// A row names the count of the document's deletes its tab's connection carried. The rows of a
-// document that has been deleted since - written at a lower count than the fresh read answered -
-// are dropped, whichever tab wrote them, and the rows written at that count or a higher one stay.
-// A row of an earlier build names none and reads as count 0. Another document's rows stay.
-test("the rows written at a lower count of deletes than a fresh read answered are dropped, whoever wrote them", async () => {
+// legion-envoy-v36.7.0's page reaches the store only through one document's range,
+// `[artifactId] .. [artifactId, []]`, and deletes that whole range when its admission read
+// answers 404 ARTIFACT_NOT_FOUND. A row this build writes lies outside that range, so no read and
+// no delete of that build reaches it; the control is a row of v36.7.0's own form, which its delete
+// does reach.
+test("a row is stored under a key that v36.7.0's reads and deletes of the document never reach", async () => {
   const artifact = artifactId();
-  const elsewhere = artifactId();
-  const written = [
-    [1, 2],
-    [2, 2],
-    [3, undefined],
-    [4, 3],
-    [5, 4],
-  ] as const;
-  const stores: PendingEdits[] = [];
-  for (const [client, count] of written) {
-    const store = await open(artifact, client, count);
-    await store.record(edit(client, "typed")).written;
-    stores.push(store);
-  }
-  const other = await open(elsewhere, 1, 0);
-  await other.record(edit(1, "elsewhere")).written;
+  const store = await open(artifact, 41, 0, alice);
+  await store.record(edit(41, "kept")).written;
+  await putOldFormRow({ artifactId: artifact, at: 1, clientId: 42, seq: 1, update: edit(42, "o") });
 
-  await deleteStalePendingEdits(artifact, 3);
+  expect(await v36Reach(artifact)).toBe(1);
+  await deleteAsV36(artifact);
 
-  // Read through a store that holds its rows to no count of its own, so the sweep alone decides.
-  const reader = await open(artifact, 9);
-  expect((await keysOf(reader)).map(([, client]) => client)).toEqual([4, 5]);
-  expect(await other.count()).toBe(1);
+  expect(await v36Reach(artifact)).toBe(0);
+  expect((await storedRowsOf(artifact)).map((row) => row.clientId)).toEqual([41]);
+  expect(textOf((await store.restoreRows()).map((row) => row.update))).toBe("kept");
 });
 
-test("a fresh count of 0, or none, drops no row, one that names no count among them", async () => {
+// The same database at the same version holds both forms, and a store reads both: the rows of
+// v36.7.0's tabs, which carry no count, no login and no name, are restored and counted for
+// whoever is signed in, beside the rows of this build.
+test("a store reads the rows of both forms, v36.7.0's beside its own", async () => {
   const artifact = artifactId();
-  const unnamed = await open(artifact, 1);
-  await unnamed.record(edit(1, "earlier build")).written;
-  const named = await open(artifact, 2, 0);
-  await named.record(edit(2, "never deleted")).written;
+  await putOldFormRow({ artifactId: artifact, at: 5, clientId: 51, seq: 1, update: edit(51, "a") });
+  const store = await open(artifact, 52, 0, alice);
+  await store.record(edit(52, "b")).written;
 
-  await deleteStalePendingEdits(artifact, 0);
-  await deleteStalePendingEdits(artifact, undefined);
-
-  expect(await unnamed.count()).toBe(2);
+  expect(await keysOf(store)).toEqual([newFormKey(artifact, 52, 1), [artifact, 51, 1]]);
+  expect((await store.tally()).count).toBe(2);
 });
 
-// The rows a connection replays are read by `restoreRows`, long after the sweep that ran as the
-// connection opened, and a tab still open at a lower count can record one in between. The store
-// holds each row it restores to its own count: a row written at a lower count is deleted in the
-// transaction that reads the rows and is not returned, one written at the store's count is
-// returned, and one written at a higher count is left where it is to the tab that wrote it: a tab
-// that read the document after a restore this page has not heard of. A row that names no count
-// reads as written at 0. A store with no count of its own, a server that answers none, restores
-// every row.
-test("a store restores the rows written at its own count alone, deletes the rows written at a lower one and leaves the rows written at a higher one", async () => {
+// A row stamped below the document's delete count was written before the document's last delete.
+// It is kept and shown, never sent and never deleted: rows of every client and every form, a row
+// that names no count reading as count 0. A row stamped above it is another tab's, left alone.
+test("the rows stamped below the document's delete count are kept, never restored, and counted as kept", async () => {
   const artifact = artifactId();
   const written = [
     [1, 2],
@@ -341,37 +316,9 @@ test("a store restores the rows written at its own count alone, deletes the rows
   }
   const reader = await open(artifact, 9, 3);
 
-  const restored = await reader.restoreRows();
-
-  expect(restored.map((row) => row.key[1])).toEqual([3]);
-  expect(await reader.count()).toBe(2);
-  // The row of the higher count stays for its own tab's store, which restores it at its count.
-  const higher = await open(artifact, 8, 4);
-  expect((await higher.restoreRows()).map((row) => row.key[1])).toEqual([4]);
-});
-
-// A page that has read a count of the document's deletes and then learns the document is deleted
-// drops the rows written at that count or lower, and the rows of a tab that read it after a
-// restore this page has not heard of stay; a page that has read none drops every row.
-test("deletePendingEdits drops the rows through the count it is given, and every row where it is given none", async () => {
-  const artifact = artifactId();
-  const written = [
-    [1, undefined],
-    [2, 0],
-    [3, 1],
-    [4, 2],
-  ] as const;
-  for (const [client, count] of written) {
-    const writer = await open(artifact, client, count);
-    await writer.record(edit(client, "typed")).written;
-  }
-  const reader = await open(artifact, 9);
-
-  await deletePendingEdits(artifact, 1);
-  expect((await reader.restoreRows()).map((row) => row.key[1])).toEqual([4]);
-
-  await deletePendingEdits(artifact);
-  expect(await reader.count()).toBe(0);
+  expect((await reader.restoreRows()).map((row) => row.key[1])).toEqual([3]);
+  expect(await reader.tally()).toEqual({ count: 2, kept: 2, oldestAt: expect.any(Number) });
+  expect((await storedRowsOf(artifact)).map((row) => row.clientId)).toEqual([1, 2, 3, 4]);
 });
 
 test("a store of count 0, or of none, restores every row, one that names no count among them", async () => {
@@ -384,6 +331,98 @@ test("a store of count 0, or of none, restores every row, one that names no coun
     const reader = await open(artifact, 9, count);
 
     expect((await reader.restoreRows()).map((row) => row.key[1])).toEqual([1, 2]);
-    expect(await reader.count()).toBe(2);
+    expect((await reader.tally()).count).toBe(2);
   }
+});
+
+// A row that parks is kept, marked, and never sent again. The mark is written in one transaction
+// that first reads the row, so a row another page sent and cleared meanwhile does not come back;
+// a row of v36.7.0's form moves to this build's in that same transaction, with no login added,
+// so no path of v36.7.0 reaches it once it parks.
+test("park marks a row of this build's form and moves a row of v36.7.0's form to it, and brings back no cleared row", async () => {
+  const artifact = artifactId();
+  const oldUpdate = edit(61, "old");
+  await putOldFormRow({ artifactId: artifact, at: 7, clientId: 61, seq: 1, update: oldUpdate });
+  const writer = await open(artifact, 62, 0, alice);
+  await writer.record(edit(62, "new")).written;
+  const reader = await open(artifact, 9, 0, alice);
+
+  await reader.park([[artifact, 61, 1], newFormKey(artifact, 62, 1), newFormKey(artifact, 63, 1)]);
+
+  expect(await v36Reach(artifact)).toBe(0);
+  const stored = await storedRowsOf(artifact);
+  expect(stored.map((row) => [row.artifactId, row.clientId, row.parked, row.login])).toEqual([
+    [newFormKey(artifact, 0, 0)[0], 61, true, undefined],
+    [newFormKey(artifact, 0, 0)[0], 62, true, "alice"],
+  ]);
+  expect(stored[0]?.update).toEqual(oldUpdate);
+  expect(stored[0]?.at).toBe(7);
+  expect(await reader.restoreRows()).toEqual([]);
+  expect(await reader.tally()).toEqual({ count: 0, kept: 2, oldestAt: undefined });
+});
+
+// A kept row is the typing of the login that made it. A row of another login is not restored,
+// counted, kept or listed, and stays stored; a row with no login, which v36.7.0's tabs write, is
+// for whoever is signed in.
+test("a row of another login is neither restored, counted nor listed, and stays; a row with no login is anyone's", async () => {
+  const artifact = artifactId();
+  const byAlice = await open(artifact, 71, 0, alice);
+  await byAlice.record(edit(71, "alice")).written;
+  const byBob = await open(artifact, 72, 0, bob);
+  await byBob.record(edit(72, "bob")).written;
+  await putOldFormRow({ artifactId: artifact, at: 1, clientId: 73, seq: 1, update: edit(73, "o") });
+
+  const reader = await open(artifact, 9, 0, bob);
+
+  expect((await reader.restoreRows()).map((row) => row.key[1])).toEqual([72, 73]);
+  expect((await reader.tally()).count).toBe(2);
+  expect((await readKeptRows(artifact, "bob")).map((row) => row.clientId)).toEqual([72, 73]);
+  const listed = (await listKeptDocuments("bob")).find((entry) => entry.artifactId === artifact);
+  expect(listed?.rows.map((row) => row.clientId)).toEqual([72, 73]);
+  expect((await storedRowsOf(artifact)).map((row) => row.clientId)).toEqual([71, 72, 73]);
+});
+
+test("the kept documents name each document holding rows once, in either form, with what its rows record", async () => {
+  const oldOnly = artifactId();
+  const named = artifactId();
+  const othersOnly = artifactId();
+  await putOldFormRow({ artifactId: oldOnly, at: 3, clientId: 81, seq: 1, update: edit(81, "a") });
+  const writer = await open(named, 82, 0, alice);
+  await writer.record(edit(82, "b")).written;
+  await writer.record(edit(82, "c")).written;
+  const other = await open(othersOnly, 83, 0, bob);
+  await other.record(edit(83, "d")).written;
+
+  const listed = (await listKeptDocuments("alice")).filter((entry) =>
+    [oldOnly, named, othersOnly].includes(entry.artifactId)
+  );
+
+  expect(listed.map((entry) => entry.artifactId).sort()).toEqual([named, oldOnly].sort());
+  const namedRows = listed.find((entry) => entry.artifactId === named)?.rows ?? [];
+  expect(namedRows.map((row) => [row.seq, row.login, row.document, row.parked])).toEqual([
+    [1, "alice", alice.document, false],
+    [2, "alice", alice.document, false],
+  ]);
+  const oldRows = listed.find((entry) => entry.artifactId === oldOnly)?.rows ?? [];
+  expect(oldRows.map((row) => [row.key, row.login, row.document, row.deletes])).toEqual([
+    [[oldOnly, 81, 1], undefined, undefined, undefined],
+  ]);
+});
+
+test("discarding deletes exactly the keys it is given, in either form", async () => {
+  const artifact = artifactId();
+  await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 1, update: edit(91, "a") });
+  await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 2, update: edit(91, "b") });
+  const writer = await open(artifact, 92, 0, alice);
+  await writer.record(edit(92, "c")).written;
+  await writer.record(edit(92, "d")).written;
+
+  await discardPendingEdits([[artifact, 91, 2], newFormKey(artifact, 92, 1)]);
+
+  expect(
+    (await storedRowsOf(artifact)).map((row) => [row.artifactId === artifact, row.seq])
+  ).toEqual([
+    [false, 2],
+    [true, 1],
+  ]);
 });

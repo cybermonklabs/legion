@@ -89,6 +89,7 @@ test("a connection presents its schema version and creatable version, and its ve
       onSynced() {},
       schemaCreatable: 1,
       schemaVersion: 2,
+      writer: { document: undefined, login: "alice" },
     });
     await waitFor(() => expect(OpenSocket.opened).toHaveLength(1));
     const socket = OpenSocket.opened[0] as OpenSocket;
@@ -141,6 +142,7 @@ async function admitted(
     },
     schemaCreatable: compiledSchemaCreatable,
     schemaVersion: compiledBlockSchema.version,
+    writer: { document: undefined, login: "alice" },
   });
   await waitFor(() => expect(OpenSocket.opened[0]?.sent.length).toBeGreaterThan(0));
   const socket = OpenSocket.opened[0] as OpenSocket;
@@ -338,14 +340,14 @@ test("a count taken before a row was written is never reported, and answers no w
   let counts = 0;
   const wrapStore = (edits: PendingEdits): PendingEdits => ({
     ...edits,
-    async count() {
+    async tally() {
       counts += 1;
       if (counts > 1) {
-        return edits.count();
+        return edits.tally();
       }
       // The first count - the one the sync takes as it starts - reads the store now and answers
       // later, exactly as a count a row's own write queues behind does.
-      const taken = await edits.count();
+      const taken = await edits.tally();
       await held.promise;
       return taken;
     },
@@ -375,6 +377,6 @@ test("a count taken before a row was written is never reported, and answers no w
 
   // The report that comes once the server has taken that row does answer it, so the wait was
   // waiting for the one thing the dropped report could not say.
-  waiter.report(artifact, { count: 0, readOnly: false, rebuiltAt: undefined, stored: true });
+  waiter.report(artifact, { count: 0, kept: 0, readOnly: false, stored: true });
   await waitFor(() => expect(answered).toBe(true));
 });

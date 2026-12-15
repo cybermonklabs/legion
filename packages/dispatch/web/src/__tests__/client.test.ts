@@ -13,6 +13,7 @@ import {
   isCredentialFeatureOff,
   isDeliveryNotConfigured,
   isDocumentNewerContent,
+  isDocumentRemoved,
   isDocumentSchemaError,
   isPreconditionFailed,
   isReferencesTimeout,
@@ -1327,25 +1328,21 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
 
 // A deleted document's page reads its mark from its owner's list asked with `include_deleted`,
 // since a read of the document by its own address answers `410 ARTIFACT_DELETED`; the delete is
-// a `DELETE` with no key and the restore a `POST` under the press's key.
-test("API client reads an owner's deleted documents and deletes and restores a document", async () => {
+// a `DELETE` with no key.
+test("API client reads an owner's deleted documents and deletes a document", async () => {
   const stub = stubFetch(() => Response.json({}));
   const api = createApiClient(stub.fetch);
 
   await api.listArtifacts("CORE-1");
   await api.listArtifacts("CORE-1", { include_deleted: true });
   await api.deleteArtifact("artifact-1", keyed("delete-1"));
-  await api.restoreArtifact("artifact-1", keyed("restore-1"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/issues/CORE-1/artifacts?include_deleted=true"],
     ["DELETE", "/api/v1/artifacts/artifact-1"],
-    ["POST", "/api/v1/artifacts/artifact-1/restores"],
   ]);
   expect(new Headers(stub.requests[2]?.init?.headers).has("Idempotency-Key")).toBe(false);
-  expect(new Headers(stub.requests[3]?.init?.headers).get("Idempotency-Key")).toBe("restore-1");
-  expect(stub.requests[3]?.body).toBeUndefined();
 });
 test("API client reaches an agent conversation's artifacts under the agent's session", async () => {
   const stub = stubFetch(() => Response.json({}));
@@ -1543,6 +1540,23 @@ test("isRetryableQueryError does not retry a deleted document's 410", async () =
   const other = await answered("GONE");
   expect(isArtifactDeleted(other)).toBe(false);
   expect(isRetryableQueryError(other)).toBe(true);
+});
+
+// A by-id text read that finds no document answers `404 ARTIFACT_TEXT_NOT_FOUND` from this
+// build's server and `404 ARTIFACT_NOT_FOUND` from a server of legion-envoy-v36.7.0: both name a
+// document whose saved edits the page cannot send. Any other 404 - a proxy's, a route a server
+// does not serve - says nothing of the document, and stays retryable.
+test("a removed document is the by-id text read's 404 of either build's code, and no other 404", async () => {
+  const answered = (code: string) =>
+    createApiClient(stubFetch(() => Response.json({ code, error: "gone" }, { status: 404 })).fetch)
+      .getArtifactText("artifact-1")
+      .catch((error: unknown) => error);
+
+  expect(isDocumentRemoved(await answered("ARTIFACT_TEXT_NOT_FOUND"))).toBe(true);
+  expect(isDocumentRemoved(await answered("ARTIFACT_NOT_FOUND"))).toBe(true);
+  for (const code of ["PROXY_NOT_FOUND", "NOT_FOUND", "SOURCE_NOT_FOUND"]) {
+    expect(isDocumentRemoved(await answered(code))).toBe(false);
+  }
 });
 
 test("a refusal keeps the server's Retry-After in delta-seconds, and no delay for a date or junk", async () => {

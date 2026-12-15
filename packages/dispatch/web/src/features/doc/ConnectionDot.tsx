@@ -1,5 +1,6 @@
 import type { PendingState } from "@legion/proof-editor/transport";
 import { type ReactNode, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import {
@@ -9,7 +10,15 @@ import {
   connectionDotOffline,
   pageWaitingBg,
 } from "../../theme/classes";
-import { pageQuietText, pageSegmentDoneBg, textMutedOnSurface } from "../../theme/shell-classes";
+import {
+  linkHoverText,
+  linkText,
+  pageQuietText,
+  pageSegmentDoneBg,
+  textMutedOnSurface,
+} from "../../theme/shell-classes";
+import { KeptEditsLink } from "../kept-edits/KeptEdits";
+import { keptEditsPath } from "../kept-edits/kept-rows";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import {
   awaitsAcknowledgement,
@@ -36,11 +45,15 @@ const PAGE_DOT_CLASS_BY_STATE: Record<ConnectionState, string> = {
 };
 
 /** The document's live-connection indicator. A pending-edit notice expands it only while the
- * reader needs one; otherwise it stays a compact dot in the document header. */
+ * reader needs one; otherwise it stays a compact dot in the document header. While the page keeps
+ * rows of `artifactId` it cannot send, it shows the line to them (`KeptEditsLink`), and a
+ * read-only document's notice opens the panel of the rows it holds. */
 export function ConnectionDot({
+  artifactId,
   connection,
   pending,
 }: {
+  artifactId: string;
   connection: ConnectionState;
   pending: PendingState | undefined;
 }): ReactNode {
@@ -80,6 +93,7 @@ export function ConnectionDot({
       : lateForOldestAt === oldestAt || oldestAt + SEND_DEADLINE_MS <= Date.now();
   const notice = pendingNotice(connection, pending, acknowledgementLate);
   const label = connectionLabel(connection, notice);
+  const readOnlyNotice = notice !== undefined && pending?.readOnly === true;
   // Inside `NoTooltips` the dot is named by `aria-label`, not by a `title`: that surface draws
   // no tooltip (`components/tooltips.tsx`, the new issue page), and the indicator still has to
   // say which state it is in. The socket's state and the count of unacknowledged edits are
@@ -99,7 +113,16 @@ export function ConnectionDot({
         aria-hidden
         className={`h-2.5 w-2.5 rounded-full ${(tooltips ? DOT_CLASS_BY_STATE : PAGE_DOT_CLASS_BY_STATE)[connection]}`}
       />
-      {notice === undefined ? null : (
+      {notice === undefined ? null : readOnlyNotice ? (
+        // The rows a read-only document holds wait until it is writable again, and only Discard
+        // removes one: the notice opens the panel that shows them.
+        <Link
+          className={`text-xs underline ${linkText} ${linkHoverText}`}
+          to={keptEditsPath(artifactId, { readOnly: true })}
+        >
+          {notice}
+        </Link>
+      ) : (
         // Inside `NoTooltips` the notice is a reading of the document, a value, so it keeps
         // `max-w-full` and breaks anywhere.
         <span
@@ -110,6 +133,7 @@ export function ConnectionDot({
           {notice}
         </span>
       )}
+      {pending !== undefined && pending.kept > 0 ? <KeptEditsLink artifactId={artifactId} /> : null}
       <span className="sr-only" {...page?.authorText}>
         {label}
       </span>

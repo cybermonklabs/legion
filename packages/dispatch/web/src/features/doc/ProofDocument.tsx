@@ -19,8 +19,8 @@ import { Link, useLocation } from "react-router-dom";
 import {
   api,
   isArtifactDeleted,
-  isArtifactNotFound,
   isDocumentNewerContent,
+  isDocumentRemoved,
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
@@ -58,6 +58,8 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { KeptEditsPanel } from "../kept-edits/KeptEdits";
+import { recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
@@ -76,13 +78,7 @@ import type { RequirementBlockHost } from "./ask-block";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { ChangeView } from "./ChangeView";
-import {
-  type ConnectionState,
-  colorForLogin,
-  dropPendingEdits,
-  lastReadDeleteCount,
-  recordDeleteCount,
-} from "./connection";
+import { type ConnectionState, colorForLogin } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
 import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
@@ -169,9 +165,10 @@ export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | nul
 /** Why an admission left the live editor closed, from its own `/text` read: a tree outside the
  * Proof schema the page offers to repair from markdown, a stored history that cannot load the page
  * offers to rebuild, content this build of Dispatch cannot read yet, which the page reads again on
- * its own, or any other failure. */
+ * its own, a document that is gone or deleted, whose saved edits the page shows, or any other
+ * failure. */
 interface AdmissionBlock {
-  readonly kind: "repair" | "rebuild" | "newer" | "failed";
+  readonly kind: "repair" | "rebuild" | "newer" | "removed" | "deleted" | "failed";
   readonly message: string;
 }
 
@@ -185,6 +182,12 @@ function admissionBlock(error: unknown): AdmissionBlock {
   }
   if (isDocumentNewerContent(error)) {
     return { kind: "newer", message };
+  }
+  if (isDocumentRemoved(error)) {
+    return { kind: "removed", message };
+  }
+  if (isArtifactDeleted(error)) {
+    return { kind: "deleted", message };
   }
   return { kind: "failed", message };
 }
@@ -225,6 +228,8 @@ function editorAccess(
 /** The document chrome reports its state upward so an issue can place its controls in the active
  * Spec tab row. Project document pages retain their artifact-header toolbar. */
 export interface DocumentToolbar {
+  /** The document the toolbar is of, whose kept rows its connection dot links to. */
+  artifactId: string;
   connection: ConnectionState;
   pending: PendingState | undefined;
   isNamingVersion: boolean;
@@ -516,10 +521,18 @@ export function ProofDocument({
   // nothing of it, since it has already reported the block upward and its host shows the
   // question's own card instead.
   const newerContent = page && admission?.kind === "newer";
-  // An admission the page explains in place of the editor: the repair and rebuild offers, and the
-  // newer-content note.
+  // An admission the page explains in place of the editor: the repair and rebuild offers, the
+  // newer-content note, and a document that is gone or deleted (`isDocumentRemoved`,
+  // `isArtifactDeleted`), where the page shows the edits this browser kept of it.
+  const removedAdmission =
+    page && (admission?.kind === "removed" || admission?.kind === "deleted")
+      ? { kind: admission.kind, message: admission.message }
+      : undefined;
   const admissionHidesEditor =
-    repairError !== undefined || rebuildError !== undefined || newerContent;
+    repairError !== undefined ||
+    rebuildError !== undefined ||
+    newerContent ||
+    removedAdmission !== undefined;
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
@@ -837,6 +850,22 @@ export function ProofDocument({
 
   const openDecision = openBlockAsks[Math.min(openDecisionIndex, openBlockAsks.length - 1)];
 
+  // The address names this document by owner and slug, which a removal frees: the address's
+  // not-found branch finds the edits this browser kept of it through this record
+  // (`KeptEditsNotFound`). An issue's address takes the slug or the file name.
+  useEffect(() => {
+    if (!page) {
+      return;
+    }
+    if (owner.kind === "issue") {
+      for (const slug of [artifact.slug, artifact.name]) {
+        recordShownDocument({ issue: owner.key }, slug, artifact.id);
+      }
+    } else {
+      recordShownDocument({ project: owner.project }, owner.slug, artifact.id);
+    }
+  }, [artifact.id, artifact.name, artifact.slug, owner, page]);
+
   // A pane reports no toolbar: the version controls, the connection dot and the block-link copy
   // belong to the page the document is the page of, never to a column beside a list.
   useEffect(() => {
@@ -844,6 +873,7 @@ export function ProofDocument({
       return;
     }
     onToolbarChange?.({
+      artifactId: artifact.id,
       connection,
       pending,
       copyBlockLink,
@@ -852,6 +882,7 @@ export function ProofDocument({
       versions,
     });
   }, [
+    artifact.id,
     connection,
     pending,
     copyBlockLink,
@@ -1081,30 +1112,11 @@ export function ProofDocument({
           (text) => {
             // A server of the build before the count answers none, and the socket sends none.
             deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
-            // The tab's record of it, which a read that finds the document deleted drops the saved
-            // edits by: this editor's admission read, in this mount or a later one, and the
-            // document's deleted page.
-            if (deleteCount !== undefined) {
-              recordDeleteCount(artifact.id, deleteCount);
-            }
             return undefined;
           },
-          async (error: unknown) => {
-            // The server's answer that the document is gone, or deleted: either way no room
-            // takes what this browser kept of it, and a restore would bring the document back
-            // for the first editor after it to send those rows (`dropPendingEdits`). A deleted
-            // document drops the rows written at the count of its deletes this tab last read, in
-            // this mount of the editor or an earlier one (`lastReadDeleteCount`), or lower, or
-            // every row where the tab has read none: a row at a higher count was written by a tab
-            // that read the document after a restore this tab has not heard of, and that tab
-            // keeps it.
-            if (isArtifactNotFound(error)) {
-              await dropPendingEdits(artifact.id);
-            } else if (isArtifactDeleted(error)) {
-              await dropPendingEdits(artifact.id, lastReadDeleteCount(artifact.id));
-            }
-            return admissionBlock(error);
-          }
+          // An answer that the document is gone or deleted blocks the admission like any other
+          // failure, and deletes no saved row: the block shows the rows the browser kept of it.
+          (error: unknown) => admissionBlock(error)
         );
       void Promise.all([textRead, loadTransport()])
         .then(([block, connect]) => {
@@ -1153,10 +1165,9 @@ export function ProofDocument({
             // The document was deleted after this connection's read of it, or this connection
             // joined a room that did not hold the document the read answered. The editor and its
             // connection go, and the read that follows answers the count the next connection
-            // sends, which sweeps the edits this browser kept at a lower one before it restores
-            // any (`deleteStalePendingEdits`): what was typed while the document was deleted goes,
-            // and what a tab opened after the restore kept, at the count it answers, stays. A read
-            // that finds the document deleted or gone drops every edit of it (`admit`).
+            // sends; that connection keeps every row this browser kept at a lower count and sends
+            // none of them. A read that finds the document deleted or gone shows the rows the
+            // browser kept of it (`admit`).
             onDeletedSinceOpened: () => readAfterRefusal(),
             onStatus: (status) => {
               if (!failed) {
@@ -1168,6 +1179,17 @@ export function ProofDocument({
                 setPending(state);
                 pendingWaiter.report(artifact.id, state);
               }
+            },
+            // Each row this page saves names the signed-in login, whose rows alone, with the rows
+            // of no login, it restores and counts, and the document, so the row can be named once
+            // the document is gone.
+            writer: {
+              document: {
+                issue: owner.kind === "issue" ? owner.key : null,
+                name: artifact.name,
+                slug: artifact.slug,
+              },
+              login: userRef.current.login,
             },
             onSynced: () => {
               refusals = 0;
@@ -1410,6 +1432,20 @@ export function ProofDocument({
         </p>
       ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
+      {removedAdmission === undefined ? null : (
+        // The document is gone or deleted: no room takes what this browser kept of it, and the
+        // page keeps every such row and shows it here, where the editor was.
+        <div className="space-y-3" data-testid="removed-document">
+          <p className={failedText} role="alert">
+            {removedAdmission.message}
+          </p>
+          <KeptEditsPanel
+            answer={{ kind: removedAdmission.kind }}
+            artifactId={artifact.id}
+            login={user.login}
+          />
+        </div>
+      )}
       {repairError === undefined ? null : (
         <div className="space-y-3" role="alert">
           <p className={failedText}>{repairError.message}</p>

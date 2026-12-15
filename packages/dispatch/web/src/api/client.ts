@@ -464,17 +464,30 @@ export function isSourceNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "SOURCE_NOT_FOUND";
 }
 
-// A document that no longer exists cannot be restored, so its browser-held edits are discarded
-// when the admission read confirms this exact server response. Other 404s remain retryable.
+// A document that is gone answers a read or a delete by its id with this code: a delete that
+// finds none reads it as the delete done (`removedEvenIfGone`), and the first upload of a name
+// reads it as "no base" from the owner/slug text read. Other 404s remain retryable.
 export function isArtifactNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.code === "ARTIFACT_NOT_FOUND";
 }
 
+/** Whether `error` is the answer of a document's by-id text read that the document is gone:
+ *  `404 ARTIFACT_TEXT_NOT_FOUND` from this build's server, or `404 ARTIFACT_NOT_FOUND` from a
+ *  server of a build before that code, legion-envoy-v36.7.0 among them. The edits this browser
+ *  saved of it can no longer be sent: they are kept and shown (`features/kept-edits`). Every
+ *  other 404 remains retryable. */
+export function isDocumentRemoved(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    (error.code === "ARTIFACT_TEXT_NOT_FOUND" || error.code === "ARTIFACT_NOT_FOUND")
+  );
+}
+
 /** Whether `error` is Dispatch's answer that the document a read or a write names was deleted
- *  (`410 ARTIFACT_DELETED`), whose body says who deleted it and when. Its rows are kept, so it is
- *  no missing document: its page reads the deleted mark from the `include_deleted` list and offers
- *  the restore. Asking again answers the same until someone restores it, so no read retries it
- *  (`isRetryableQueryError`). */
+ *  (`410 ARTIFACT_DELETED`), whose body says who deleted it and when. This build writes no such
+ *  mark and restores no document; a database that already holds a mark answers it. Asking again
+ *  answers the same, so no read retries it (`isRetryableQueryError`). */
 export function isArtifactDeleted(error: unknown): boolean {
   return error instanceof ApiError && error.status === 410 && error.code === "ARTIFACT_DELETED";
 }
@@ -2323,17 +2336,12 @@ export class DispatchApiClient {
     return this.patch("/api/v1/artifacts/{id}", { id }, input, bounds);
   }
 
-  /** Deletes a document of an issue or of a project, on an open or a closed issue. Dispatch keeps
-   *  its rows and marks it deleted, and refuses the primary document and a role document
-   *  (`409 ARTIFACT_NOT_DELETABLE`); a second delete of a deleted document answers as the first. */
+  /** Removes a document of an open issue for good: Dispatch removes only a document no one has
+   *  written in, read, reviewed, asked on or linked, and refuses every other one with a sentence
+   *  that names the test it failed (`409 ARTIFACT_NOT_UNTOUCHED`, `409 ISSUE_CLOSED`). Nothing
+   *  brings a removed document back. */
   async deleteArtifact(id: string, bounds: WriteBounds): Promise<void> {
     await this.remove("/api/v1/artifacts/{id}", { id }, bounds);
-  }
-
-  /** Restores a deleted document with every version, comment, ask, review and link it kept, and
-   *  answers it live; a restore of a live document changes nothing and answers it too. */
-  restoreArtifact(id: string, bounds: WriteBounds) {
-    return this.post("/api/v1/artifacts/{id}/restores", { id }, undefined, bounds);
   }
 
   getArtifact(id: string) {

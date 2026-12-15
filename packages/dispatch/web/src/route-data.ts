@@ -54,6 +54,13 @@ export const ROUTES = [
     load: "lazy",
   },
   {
+    id: "unsent-edits",
+    paths: ["/unsent-edits", "/unsent-edits/:artifactId"],
+    module: "features/kept-edits/KeptEditsPage.tsx",
+    component: "KeptEditsPage",
+    load: "lazy",
+  },
+  {
     id: "replies",
     paths: ["/replies"],
     module: "route-redirect.tsx",

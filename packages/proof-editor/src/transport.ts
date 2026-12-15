@@ -14,15 +14,16 @@ import { DOCUMENT_DELETED_CLOSE_CODE } from "@legion/contracts/dispatch-api-limi
 import type { Awareness } from "y-protocols/awareness";
 import { Doc } from "yjs";
 
-import { deleteStalePendingEdits, openPendingEdits } from "./pending-edits";
+import { openPendingEdits, type RowWriter } from "./pending-edits";
 import { type PendingState, type PendingSync, startPendingSync } from "./pending-sync";
 
+export { type KeptEntry, keptEntries } from "./kept-text";
 export {
-  deletePendingEdits,
   openPendingEdits,
   type PendingEdits,
   type PendingKey,
   type RestoredEdit,
+  type RowWriter,
 } from "./pending-edits";
 export {
   type PendingState,
@@ -77,8 +78,8 @@ export interface ConnectionCallbacks {
    * document that read answered. The connection has stopped reconnecting, since the provider would
    * send the same count, and the same copy of the document, again; the host drops the connection
    * and its copy and reads the document again, which opens a new connection with the count of that
-   * read. That connection's sweep drops the edits the browser kept at a lower count
-   * (`deleteStalePendingEdits`), and no other.
+   * read. That connection keeps the rows the browser kept at a lower count and sends none of them
+   * (`restoreRows`).
    */
   onDeletedSinceOpened(): void;
   onStatus(state: ConnectionStatus): void;
@@ -86,6 +87,9 @@ export interface ConnectionCallbacks {
   onPending(state: PendingState): void;
   /** Fires once, when the server's first sync completes after admission. */
   onSynced(): void;
+  /** What each row this connection's page writes records: the signed-in login, whose rows alone,
+   *  with the rows of no login, the connection restores and counts, and the document. */
+  writer: RowWriter;
 }
 
 export interface DocumentConnectionOptions {
@@ -259,15 +263,10 @@ export function createDocumentConnection({
     doc,
     onChange: callbacks.onPending,
     remoteOrigin: provider,
-    // The rows the browser kept of this document at a lower count of deletes than the read that
-    // opened this connection answered are dropped before the store opens, so no row is restored
-    // first: a tab that closed before the server's `DOCUMENT_DELETED_CLOSE_CODE` reached it
-    // left what its person typed while the document was deleted, and the restore that brought
-    // the document back would let this load send it. A drop that fails leaves no store, and
-    // the sync then restores nothing.
-    store: deleteStalePendingEdits(artifactId, callbacks.deleteCount).then(() =>
-      openPendingEdits(artifactId, doc.clientID, callbacks.deleteCount)
-    ),
+    // The store holds every row it restores to the count of deletes the read that opened this
+    // connection answered: a row stamped below it is kept and never sent (`restoreRows`). Each
+    // row this page writes names the signed-in login and the document (`writer`).
+    store: openPendingEdits(artifactId, doc.clientID, callbacks.deleteCount, callbacks.writer),
   });
   void websocket.connect();
   return {

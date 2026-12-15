@@ -50,7 +50,12 @@ import {
   NEW_DOCUMENT_LABEL,
   useNewDocument,
 } from "./CreateDocument";
-import { ARTIFACTS_NOT_LOADED, RemoveDocument, removalIsOffered } from "./DocumentWayBack";
+import {
+  ARTIFACTS_NOT_LOADED,
+  CLOSED_ISSUE_DELETE_REFUSAL,
+  RemoveDocument,
+  removalIsOffered,
+} from "./DocumentWayBack";
 
 function kindIcon(kind: Artifact["kind"]): ReactNode {
   const common = {
@@ -378,7 +383,15 @@ const References = memo(function References({
  * chip); and its actions (copy the reference, download, delete). When the row is too narrow a
  * group moves to the next line whole.
  */
-function ArtifactRow({ artifact, issueKey }: { artifact: Artifact; issueKey: string }): ReactNode {
+function ArtifactRow({
+  artifact,
+  isClosed,
+  issueKey,
+}: {
+  artifact: Artifact;
+  isClosed: boolean;
+  issueKey: string;
+}): ReactNode {
   const versions = versionsNewestFirst(artifact.versions);
   const latestVersion = versions[0];
 
@@ -448,10 +461,16 @@ function ArtifactRow({ artifact, issueKey }: { artifact: Artifact; issueKey: str
           </a>
         )}
         {/* A delete is offered only where the server can take one: a document of this issue
-            that is neither its primary document nor a document that plays a role, since those
-            are refused whatever state they are in (`removalIsOffered`), on an open or a closed
-            issue alike. Every other refusal is the server's, shown in the delete's dialog. */}
-        {removalIsOffered(artifact) ? <RemoveDocument artifact={artifact} /> : null}
+            that is neither its spec nor a document that plays a role, since those are refused
+            whatever state they are in (`removalIsOffered`). A closed issue's is refused here, as
+            Dispatch refuses it. Every other refusal is the server's, shown in the delete's
+            dialog. */}
+        {removalIsOffered(artifact) ? (
+          <RemoveDocument
+            artifact={artifact}
+            refusal={isClosed ? CLOSED_ISSUE_DELETE_REFUSAL : null}
+          />
+        ) : null}
       </div>
     </li>
   );
@@ -605,7 +624,12 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         ) : (
           <ul className={`rounded-lg border px-3 ${borderDefault}`}>
             {visibleArtifacts.map((artifact) => (
-              <ArtifactRow artifact={artifact} issueKey={issueKey} key={artifact.id} />
+              <ArtifactRow
+                artifact={artifact}
+                isClosed={isClosed}
+                issueKey={issueKey}
+                key={artifact.id}
+              />
             ))}
           </ul>
         )}
