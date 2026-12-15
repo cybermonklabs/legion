@@ -291,15 +291,17 @@ func TestTheHeadFenceHoldsOnThreeCopies(t *testing.T) {
 	if err := change(testwait.Context(t), "queued"); err != nil {
 		t.Fatal(err)
 	}
-	read := func() headSnapshot {
+	read := func(t *testing.T) headSnapshot {
+		t.Helper()
 		snap, err := store.readHead(testwait.Context(t), head)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return snap
 	}
-	held := func(literal bool) func() {
-		source := evidenceSubject(head, sourceKeyPrefix+read().source.Series)
+	held := func(t *testing.T, literal bool) func() {
+		t.Helper()
+		source := evidenceSubject(head, sourceKeyPrefix+read(t).source.Series)
 		if literal {
 			return cluster.HoldReplicatingWrite(t, evidenceStream, source)
 		}
@@ -339,8 +341,8 @@ func TestTheHeadFenceHoldsOnThreeCopies(t *testing.T) {
 	} {
 		t.Run(row.name+" against a filtered write being replicated", func(t *testing.T) {
 			drain()
-			before := read()
-			release := held(false)
+			before := read(t)
+			release := held(t, false)
 			defer release()
 			done := make(chan error, 1)
 			go func() { done <- row.transition(testwait.Context(t)) }()
@@ -358,7 +360,7 @@ func TestTheHeadFenceHoldsOnThreeCopies(t *testing.T) {
 			if err := testwait.Receive(t, "the transition once the held write landed", done); err != nil {
 				t.Fatalf("the transition failed: %v", err)
 			}
-			if after := read(); !row.counted(before, after) {
+			if after := read(t); !row.counted(before, after) {
 				t.Fatalf("the transition is not counted once: before %+v, after %+v", before.ledger(), after.ledger())
 			}
 		})
@@ -373,20 +375,20 @@ func TestTheHeadFenceHoldsOnThreeCopies(t *testing.T) {
 			return err
 		}
 		streams.mu.Unlock()
-		before := read()
+		before := read(t)
 		if err := change(testwait.Context(t), "completed"); err != nil {
 			t.Fatal(err)
 		}
 		if code := apiErrorCode(testwait.Receive(t, "the refusal of the raced write", conflicts)); code != jetstream.JSErrCodeStreamWrongLastSequence {
 			t.Fatalf("the raced write was refused with code %d, want 10071", code)
 		}
-		if after := read(); after.source.Ledger.Changes != before.ledger().Changes+2 || len(after.source.Record.Statuses) != 1 {
+		if after := read(t); after.source.Ledger.Changes != before.ledger().Changes+2 || len(after.source.Record.Statuses) != 1 {
 			t.Fatalf("the raced writes left %+v, want both changes, each counted once", after.source.Ledger)
 		}
 	})
 
 	// settle sends and marks every revision the head owes, so the next change has a slot.
-	settle := func() {
+	settle := func(t *testing.T) {
 		t.Helper()
 		for {
 			next, ok, err := store.startSend(testwait.Context(t), head)
@@ -413,14 +415,14 @@ func TestTheHeadFenceHoldsOnThreeCopies(t *testing.T) {
 	}
 
 	t.Run("a lost acknowledgement", func(t *testing.T) {
-		settle()
-		before := read()
+		settle(t)
+		before := read(t)
 		streams.mu.Lock()
 		streams.publishes = 0
 		streams.after = func() error { return context.DeadlineExceeded }
 		streams.mu.Unlock()
 		newRun(t)
-		after := read()
+		after := read(t)
 		streams.mu.Lock()
 		publishes := streams.publishes
 		streams.mu.Unlock()
@@ -430,10 +432,10 @@ func TestTheHeadFenceHoldsOnThreeCopies(t *testing.T) {
 	})
 
 	t.Run("a leader change", func(t *testing.T) {
-		settle()
-		stale := read().frontier
+		settle(t)
+		stale := read(t).frontier
 		newRun(t)
-		settle()
+		settle(t)
 		cluster.MoveStreamLeader(t, evidenceStream, 1)
 		newRun(t)
 		_, err := handle.Streams().PublishMsg(testwait.Context(t), &natsgo.Msg{Subject: evidenceSubject(head, sentKey), Data: []byte(`{}`)},
@@ -441,14 +443,20 @@ func TestTheHeadFenceHoldsOnThreeCopies(t *testing.T) {
 		if !evidenceConflict(err) || apiErrorCode(err) != jetstream.JSErrCodeStreamWrongLastSequence {
 			t.Fatalf("a write at the frontier before the leader moved was answered %v, want refused 10071", err)
 		}
-		settle()
+		settle(t)
 		cluster.MoveStreamLeader(t, evidenceStream, 0)
 	})
 
 	// The negative control sends the head's sending state again, unchanged, under the head's filter
 	// expectation at its frontier: against a filtered write of the head in process the leader refuses
 	// it 10164 at once, and against a literal update of the head's source key in process it proposes
-	// it, so it waits, unanswered while the routes are frozen, and lands beside the literal update.
+	// it, so it waits, unanswered while the routes are frozen, and lands beside the literal update. A
+	// probe of the head's filter at a sequence the filter does not hold shows the proposal: the leader
+	// refuses it 10164 while a write naming the filter is in process, and 10071 before. The routes
+	// thaw as soon as the probe says so. A freeze that outlasts a Raft election timeout (4 s at the
+	// least) can start an election of the JetStream metadata leader, and a member that knows no such
+	// leader answers each JetStream API request, a read of the head among them, 503 (nats-server's
+	// isLeaderless).
 	t.Run("negative control: a literal update is no competitor", func(t *testing.T) {
 		newRun(t)
 		if _, _, err := store.startSend(testwait.Context(t), head); err != nil {
@@ -458,35 +466,51 @@ func TestTheHeadFenceHoldsOnThreeCopies(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("read the sending state: %v", err)
 		}
-		send := func(frontier uint64) error {
-			ctx, cancel := context.WithTimeout(testwait.Context(t), 2*recordBudget)
-			defer cancel()
+		send := func(ctx context.Context, frontier uint64) error {
 			_, err := handle.Streams().PublishMsg(ctx, &natsgo.Msg{Subject: sent.Subject, Data: sent.Data},
 				jetstream.WithExpectLastSequenceForSubject(frontier, evidenceFilter(head)), jetstream.WithExpectStream(evidenceStream))
 			return err
 		}
-		release := held(false)
-		filtered := read().frontier
-		if code := apiErrorCode(send(filtered)); code != jetstream.JSErrCodeStreamWrongLastSequenceConstant {
+		release := held(t, false)
+		filtered := read(t).frontier
+		refusal, cancel := context.WithTimeout(testwait.Context(t), 2*recordBudget)
+		code := apiErrorCode(send(refusal, filtered))
+		cancel()
+		if code != jetstream.JSErrCodeStreamWrongLastSequenceConstant {
 			release()
 			t.Fatalf("a filtered write in process left the head's write refused with code %d, want 10164", code)
 		}
 		release()
 
-		before := read()
-		release = held(true)
-		err = send(before.frontier)
-		if code := apiErrorCode(err); code != 0 || !errors.Is(err, context.DeadlineExceeded) {
+		before := read(t)
+		release = held(t, true)
+		answered := make(chan error, 1)
+		go func() { answered <- send(testwait.Context(t), before.frontier) }()
+		var early bool
+		var earlyErr error
+		testwait.Until(t, "a probe of the head's filter refused 10164, the filtered write in process beside the literal update", func() (error, bool) {
+			select {
+			case earlyErr = <-answered:
+				early = true
+				return earlyErr, true
+			default:
+			}
+			probe, cancel := context.WithTimeout(testwait.Context(t), recordBudget)
+			defer cancel()
+			err := send(probe, before.frontier+1)
+			return err, apiErrorCode(err) == jetstream.JSErrCodeStreamWrongLastSequenceConstant
+		})
+		if early {
 			release()
-			t.Fatalf("a literal update in process answered the head's filtered write %v (code %d), want it proposed and waiting for the frozen routes", err, code)
+			t.Fatalf("a literal update in process answered the head's filtered write %v (code %d), want it proposed and waiting for the frozen routes", earlyErr, apiErrorCode(earlyErr))
 		}
 		release()
-		after := testwait.Until(t, "the filtered write to land beside the literal one", func() (headSnapshot, bool) {
-			snap := read()
-			return snap, snap.frontier == before.frontier+2
-		})
-		if after.sentAt != after.frontier || after.sourceAt != before.frontier+1 {
-			t.Fatalf("the literal update (%d) and the filtered write (%d) did not both land after %d", after.sourceAt, after.sentAt, before.frontier)
+		if err := testwait.Receive(t, "the head's filtered write once the routes thawed", answered); err != nil {
+			t.Fatalf("the head's filtered write, proposed beside the literal update, was answered %v once the routes thawed", err)
+		}
+		after := read(t)
+		if after.frontier != before.frontier+2 || after.sentAt != after.frontier || after.sourceAt != before.frontier+1 {
+			t.Fatalf("the literal update (%d) and the filtered write (%d) did not both land after %d, the frontier at %d", after.sourceAt, after.sentAt, before.frontier, after.frontier)
 		}
 	})
 }
