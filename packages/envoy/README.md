@@ -147,14 +147,24 @@ the repository root show how CI runs each.
 
 The event-store command reads `NATS_URLS`, `CLICKHOUSE_URLS`, `CLICKHOUSE_USER` and
 `CLICKHOUSE_PASSWORD`.
-`CLICKHOUSE_URLS` lists the replicas, separated by commas: the writer uses one at a time and moves
-to the next, in order, after any failure. Its coverage comes from the replica it writes and never
-passes the coverage it held before the failure; `last_seen` is the highest that replica, every
-other replica that answers, and the writer itself hold, the writer keeping one it saw and could not
-write and writing it to the replica it now writes, so a replica that lags hides no message any of
-them recorded. When the replica it writes saw another message at its own `last_seen` than the
-stream now holds, whatever coverage setup kept, that replica's rows predate a restore, which setup
-then records and reads back.
+`CLICKHOUSE_URLS` lists one address per replica, separated by commas: each ClickHouse pod's own
+name, never a Service name that reaches several. The writer reads each address's `{replica}` macro
+and server name when it first answers; it stops when two addresses reach one replica or a host
+resolves to more than one address, and takes an answer from another server as a failed request.
+It writes through one replica at a time and moves to the next, in order, after any failure.
+Coverage rows in `events.writer_coverage` are kept per replica, and a row vouches for its replica
+only: the writer writes the serving replica's row after its own inserts there, and another
+replica's row only once `SYSTEM SYNC REPLICA … LIGHTWEIGHT` of `events.bus` and `events.gaps`
+returned on that replica. Setup takes coverage from the serving replica's own row alone, after the
+same two SYNCs there; when one runs out of time, a part that replica is still to fetch below the
+row's recorded block bound (one past the highest block each table held) sets its coverage to 0.
+`last_seen` is the highest that any row and the writer itself hold, so a replica that lags hides no
+message any of them recorded. When the own row's
+`last_seen` holds another message than it saw, or has left the stream, that replica's rows may
+predate a restore, and setup reads back. A read-back runs a batch at a time between delivered
+batches, so new messages are stored while it runs. The ClickHouse user needs `SELECT` and `INSERT`
+on `events.*`, `SYSTEM SYNC REPLICA` on `events.bus` and `events.gaps`, and `SELECT` on
+`system.parts` and `system.replication_queue`.
 For a service account, set `NATS_SERVICE_TOKEN_FILE` to its projected token file and
 `ENVOY_ALLOW_REMOTE_NATS=1` when NATS is remote.
 The database schema must exist before the command starts.
@@ -167,7 +177,7 @@ row.
 The writer sends every insert with `deduplicate_insert=disable`, which on ClickHouse 26.8
 supersedes `insert_deduplicate`: each table's key collapses a repeat, and a block Keeper keeps
 through a restore would drop an insert the writer must make again.
-The checkpoint, keyed by the stream's persistent id, serves gap accounting only.
+Coverage rows, keyed by the stream's persistent id and the replica, serve gap accounting only.
 Gap rows are potential losses: expired messages may have belonged to subjects the writer excludes.
 Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario.
 Each run prints a new directory, where it keeps one log file per case and the whole `go test` output.

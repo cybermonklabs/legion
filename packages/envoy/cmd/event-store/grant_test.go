@@ -29,31 +29,34 @@ func TestWriterRunsUnderTheEventStoreGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	notificationStream(t, js, "granted")
-	tables := newFakeTables()
-	_, replica := serveReplica(t, tables)
+	cluster := newFakeCluster(t)
+	replica := cluster.replica("first")
 	t.Setenv("NATS_NKEY_SEED", seed)
 	publishAll(t, js, "notifications.legion.p.state", "first")
 	stop := startWriter(t, server.URL(), replica)
-	waitUntil(t, "first stored", 15*time.Second, func() bool { return tables.raws()["first"] == 1 && settled(js) })
+	waitUntil(t, "first stored", 15*time.Second, func() bool { return replica.raws()["first"] == 1 && settled(js) })
 	stop()
-	backup := tables.copy()
+	backup := replica.backup()
 	publishAll(t, js, "notifications.dispatch.issue.TEST-1.updated", "second")
 	stop = startWriter(t, server.URL(), replica)
-	waitUntil(t, "second stored", 15*time.Second, func() bool { return tables.raws()["second"] == 1 && settled(js) })
+	waitUntil(t, "second stored", 15*time.Second, func() bool { return replica.raws()["second"] == 1 && settled(js) })
 	stop()
-	tables.restore(backup)
+	cluster.restore(backup)
+	if got := replica.raws(); got["second"] != 0 {
+		t.Fatalf("the restored replica holds %v, want no second: the case judges nothing", got)
+	}
 	stop = startWriter(t, server.URL(), replica)
-	waitUntil(t, "second read back", 15*time.Second, func() bool { return tables.raws()["second"] == 1 })
+	waitUntil(t, "second read back", 15*time.Second, func() bool { return replica.raws()["second"] == 1 })
 	if err := js.DeleteConsumer(streamName, natsgrant.EventStoreDurable); err != nil {
 		t.Fatal(err)
 	}
 	publishAll(t, js, "notifications.github.org.repo.pr.1", "third")
-	waitUntil(t, "third stored after the durable's recreation", 15*time.Second, func() bool { return tables.raws()["third"] == 1 })
+	waitUntil(t, "third stored after the durable's recreation", 15*time.Second, func() bool { return replica.raws()["third"] == 1 })
 	stop()
-	if got := tables.subjects(); !slices.Equal(got, []string{"notifications.dispatch.issue.TEST-1.updated", "notifications.github.org.repo.pr.1", "notifications.legion.p.state"}) {
+	if got := replica.subjects(); !slices.Equal(got, []string{"notifications.dispatch.issue.TEST-1.updated", "notifications.github.org.repo.pr.1", "notifications.legion.p.state"}) {
 		t.Fatalf("stored subjects = %v", got)
 	}
-	if gaps := tables.gapList(); len(gaps) != 0 {
+	if gaps := replica.gapList(); len(gaps) != 0 {
 		t.Fatalf("gaps = %v, want none", gaps)
 	}
 	if _, err := js.ConsumerInfo(streamName, natsgrant.EventStoreDurable, nats.MaxWait(time.Second)); err != nil {

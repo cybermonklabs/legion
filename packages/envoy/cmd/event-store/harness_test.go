@@ -14,6 +14,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,24 +65,77 @@ func storedReader(t *testing.T, url string) func(context.Context, string, uint64
 	return client.NextStoredMessage
 }
 
-// stepWriter builds a writer that a test drives one call at a time, over js and the fake replica
-// server, with a stored-message reader of its own.
-func stepWriter(t *testing.T, js nats.JetStreamContext, url string, server *httptest.Server) writer {
+// stepWriter builds a writer that a test drives one call at a time, over js and the fake
+// replicas, in that order, with a stored-message reader of its own.
+func stepWriter(t *testing.T, js nats.JetStreamContext, url string, replicas ...*fakeReplica) writer {
 	t.Helper()
-	return writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
+	urls := make([]string, len(replicas))
+	for i, replica := range replicas {
+		urls[i] = replica.URL()
+	}
+	return writer{js: js, stored: storedReader(t, url), clickhouse: clickhouse{urls: urls, client: &http.Client{Timeout: 30 * time.Second}}}
 }
 
-// fakeTables holds the events tables as the writer's reads see them: bus rows by
-// (stream, message_key), as a FINAL read collapses them, beside the count of rows inserted;
-// gaps by their sorting key; and every checkpoint row, of which the newest wins.
-type fakeTables struct {
-	mu          sync.Mutex
-	bus         map[fakeBusKey]fakeBusRow
-	inserted    int
-	tokens      map[string]bool
-	gaps        map[fakeGap]bool
-	checkpoints []fakeCheckpoint
+// setUp runs setup and the read-back it starts, which the serve loop otherwise runs between
+// fetches.
+func setUp(ctx context.Context, w *writer) error {
+	if err := w.setup(ctx); err != nil {
+		return err
+	}
+	for w.readBack != nil {
+		if err := w.readBackStep(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
+
+// fetchOne fetches one message through the writer's durable.
+func fetchOne(t *testing.T, js nats.JetStreamContext) []*nats.Msg {
+	t.Helper()
+	sub, err := js.PullSubscribe("", "", nats.Bind(streamName, "event-store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	msgs, err := sub.Fetch(1, nats.MaxWait(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return msgs
+}
+
+// seedCoverage inserts rows into events.writer_coverage through replica, as a writer process that
+// ran before the test's would have left them there.
+func seedCoverage(t *testing.T, replica *fakeReplica, rows ...fakeCoverage) {
+	t.Helper()
+	var body []byte
+	for _, row := range rows {
+		line, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = append(append(body, line...), '\n')
+	}
+	resp, err := http.Post(replica.URL()+"/?deduplicate_insert=disable&query="+url.QueryEscape("INSERT INTO events.writer_coverage FORMAT JSONEachRow"), "application/x-ndjson", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		detail, _ := io.ReadAll(resp.Body)
+		t.Fatalf("seed coverage rows on %s: %s %s", replica.name, resp.Status, detail)
+	}
+}
+
+// The tables a fake replica holds, each replicated through its own queue.
+const (
+	busTable      = "bus"
+	gapsTable     = "gaps"
+	coverageTable = "writer_coverage"
+)
+
+var fakeTableNames = []string{busTable, gapsTable, coverageTable}
 
 type fakeBusKey struct{ stream, key string }
 
@@ -99,16 +154,24 @@ type fakeGap struct {
 	Reason string `json:"reason"`
 }
 
-type fakeCheckpoint struct {
+// fakeCoverage is a row of events.writer_coverage as the writer inserts it.
+type fakeCoverage struct {
 	Stream     string `json:"stream"`
+	Replica    string `json:"replica"`
 	Covered    uint64 `json:"covered_through"`
 	LastSeen   uint64 `json:"last_seen"`
 	LastSeenAt string `json:"last_seen_published_at"`
+	BusBlock   uint64 `json:"bus_block"`
+	GapsBlock  uint64 `json:"gaps_block"`
 	At         string `json:"at"`
 }
 
-func newFakeTables() *fakeTables {
-	return &fakeTables{bus: map[fakeBusKey]fakeBusRow{}, tokens: map[string]bool{}, gaps: map[fakeGap]bool{}}
+// fakePart is one insert's rows in one table, numbered by its block.
+type fakePart struct {
+	block    uint64
+	bus      []fakeBusRow
+	gaps     []fakeGap
+	coverage []fakeCoverage
 }
 
 // contractKey derives message_key as the plan's contract and the test schema do: the hex SHA-256
@@ -122,40 +185,335 @@ func contractKey(t testing.TB, row fakeBusRow) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// copy returns the tables as a backup holds them.
-func (f *fakeTables) copy() *fakeTables {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return &fakeTables{bus: maps.Clone(f.bus), inserted: f.inserted, tokens: maps.Clone(f.tokens), gaps: maps.Clone(f.gaps), checkpoints: slices.Clone(f.checkpoints)}
+// fakeCluster is the fake replicas of one test, which replicate each table separately, as
+// ReplicatedMergeTree does: a replica fetches the parts the others hold whenever it answers, unless
+// the test stopped its fetches of that table or the replica holding a part is down.
+type fakeCluster struct {
+	t        testing.TB
+	mu       sync.Mutex
+	replicas []*fakeReplica
+	// blocks is the next block number each table allocates, from 0, one counter for every replica,
+	// as Keeper's allocator is.
+	blocks map[string]uint64
+	// tokens is Keeper's block history of the inserts that ask for deduplication.
+	tokens map[string]bool
 }
 
-// restore sets the tables back to backup, as DROP ... SYNC and RESTORE do: Keeper's block history,
-// the deduplication tokens, goes with the dropped tables.
-func (f *fakeTables) restore(backup *fakeTables) {
-	f.restoreRows(backup, map[string]bool{})
+// newFakeCluster starts a test's fake replicas. Their SYNCs that cannot complete wait out the
+// writer's receive_timeout, so the test shortens it to the least ClickHouse accepts.
+func newFakeCluster(t testing.TB) *fakeCluster {
+	held := syncWait
+	syncWait = time.Second
+	t.Cleanup(func() { syncWait = held })
+	return &fakeCluster{t: t, blocks: map[string]uint64{}, tokens: map[string]bool{}}
 }
 
-// restoreKeepingBlockHistory sets the rows back to backup while Keeper keeps the token of every
-// insert since, as a restore into tables whose replication path survives does.
-func (f *fakeTables) restoreKeepingBlockHistory(backup *fakeTables) {
-	f.mu.Lock()
-	tokens := maps.Clone(f.tokens)
-	f.mu.Unlock()
-	f.restoreRows(backup, tokens)
+// fakeReplica serves one replica's HTTP interface. Its {replica} macro is its name; every answer
+// names its server in X-ClickHouse-Server-Display-Name. The cluster's lock guards its parts.
+type fakeReplica struct {
+	cluster *fakeCluster
+	name    string
+	server  *httptest.Server
+	display string
+	parts   map[string]map[uint64]*fakePart
+	stopped map[string]bool
+	// cloned lists, per table, the blocks a clone dropped, as the parts the replica is to fetch.
+	cloned    map[string]map[uint64]bool
+	down      bool
+	refuseBus bool
+	syncCode  int
+	// queueCleared makes system.replication_queue read empty until the replica's fetches start
+	// again, as a cloning replica's does once cloneReplicaIfNeeded cleared its queue.
+	queueCleared bool
+	reads        int
+	inserted     int
+	busInserts   int
+	// beforeBusInsert, when set, runs before the replica applies its nth bus insert, from 1.
+	beforeBusInsert func(n int)
 }
 
-func (f *fakeTables) restoreRows(backup *fakeTables, tokens map[string]bool) {
-	saved := backup.copy()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.bus, f.inserted, f.tokens, f.gaps, f.checkpoints = saved.bus, saved.inserted, tokens, saved.gaps, saved.checkpoints
+// replica starts a fake replica named name, holding what the cluster's other replicas hold, and
+// stops it when the test ends.
+func (c *fakeCluster) replica(name string) *fakeReplica {
+	r := &fakeReplica{cluster: c, name: name, display: name + ".fake", parts: map[string]map[uint64]*fakePart{}, stopped: map[string]bool{}, cloned: map[string]map[uint64]bool{}}
+	for _, table := range fakeTableNames {
+		r.parts[table], r.cloned[table] = map[uint64]*fakePart{}, map[uint64]bool{}
+	}
+	c.mu.Lock()
+	c.replicas = append(c.replicas, r)
+	c.mu.Unlock()
+	r.server = httptest.NewServer(r)
+	c.t.Cleanup(r.server.Close)
+	return r
+}
+
+func (r *fakeReplica) URL() string { return r.server.URL }
+
+// pull fetches each part another replica holds and r lacks, table by table, unless r's fetches of
+// that table are stopped or the holder is down. The caller holds the cluster's lock.
+func (r *fakeReplica) pull() {
+	for _, table := range fakeTableNames {
+		if r.stopped[table] {
+			continue
+		}
+		for _, other := range r.cluster.replicas {
+			if other == r || other.down {
+				continue
+			}
+			for block, part := range other.parts[table] {
+				if _, ok := r.parts[table][block]; !ok {
+					r.parts[table][block] = part
+					delete(r.cloned[table], block)
+				}
+			}
+		}
+	}
+}
+
+// lacking lists the blocks of table that another replica holds, or that a clone dropped, and r
+// does not hold. The caller holds the cluster's lock.
+func (r *fakeReplica) lacking(table string) []uint64 {
+	missing := map[uint64]bool{}
+	for _, other := range r.cluster.replicas {
+		if other == r {
+			continue
+		}
+		for block := range other.parts[table] {
+			if _, ok := r.parts[table][block]; !ok {
+				missing[block] = true
+			}
+		}
+	}
+	for block := range r.cloned[table] {
+		missing[block] = true
+	}
+	return slices.Sorted(maps.Keys(missing))
+}
+
+func (r *fakeReplica) lock() func() {
+	r.cluster.mu.Lock()
+	return r.cluster.mu.Unlock
+}
+
+// view locks the cluster for a read of the replica, which first fetches what it can, as a replica
+// that is up does in the background.
+func (r *fakeReplica) view() func() {
+	unlock := r.lock()
+	if !r.down {
+		r.pull()
+	}
+	return unlock
+}
+
+// set puts the replica down, so it answers nothing and no replica fetches from it, and makes it
+// refuse bus inserts.
+func (r *fakeReplica) set(down, refuseBus bool) {
+	defer r.lock()()
+	r.down, r.refuseBus = down, refuseBus
+}
+
+// stop fetches what the replica can fetch now and then stops its fetches of tables, every table
+// when none is named, as SYSTEM STOP FETCHES does.
+func (r *fakeReplica) stop(tables ...string) {
+	defer r.lock()()
+	r.pull()
+	if len(tables) == 0 {
+		tables = fakeTableNames
+	}
+	for _, table := range tables {
+		r.stopped[table] = true
+	}
+}
+
+// start lets the replica fetch tables again, every table when none is named.
+func (r *fakeReplica) start(tables ...string) {
+	defer r.lock()()
+	if len(tables) == 0 {
+		tables = fakeTableNames
+	}
+	for _, table := range tables {
+		delete(r.stopped, table)
+	}
+	r.queueCleared = false
+}
+
+// clearQueue empties what the replica's system.replication_queue answers until start.
+func (r *fakeReplica) clearQueue() {
+	defer r.lock()()
+	r.queueCleared = true
+}
+
+// clone drops the replica's parts of table from block from up to, not including, block to (a
+// coverage row's bound), and lists them as parts it is to fetch, as a clone of a lost replica
+// detaches the parts the source does not hold under the same name. The parts below from stay.
+func (r *fakeReplica) clone(table string, from, to uint64) {
+	defer r.lock()()
+	for block := range r.parts[table] {
+		if block >= from && block < to {
+			delete(r.parts[table], block)
+			r.cloned[table][block] = true
+		}
+	}
+}
+
+// refuseSync makes the replica answer each SYNC with exception code, 0 for none.
+func (r *fakeReplica) refuseSync(code int) {
+	defer r.lock()()
+	r.syncCode = code
+}
+
+// answerAs makes the replica's answers name another server, as an address that now reaches
+// another replica does.
+func (r *fakeReplica) answerAs(display string) {
+	defer r.lock()()
+	r.display = display
+}
+
+func (r *fakeReplica) onBusInsert(hook func(n int)) {
+	defer r.lock()()
+	r.beforeBusInsert = hook
+}
+
+func (r *fakeReplica) coverageReads() int {
+	defer r.lock()()
+	return r.reads
+}
+
+// insertedRows counts every bus row inserted through the replica, before a FINAL read collapses
+// them.
+func (r *fakeReplica) insertedRows() int {
+	defer r.lock()()
+	return r.inserted
+}
+
+// busRows is the replica's bus rows as a FINAL read sees them. The caller holds the cluster's lock.
+func (r *fakeReplica) busRows() map[fakeBusKey]fakeBusRow {
+	rows := map[fakeBusKey]fakeBusRow{}
+	for _, part := range r.parts[busTable] {
+		for _, row := range part.bus {
+			rows[fakeBusKey{row.Stream, contractKey(r.cluster.t, row)}] = row
+		}
+	}
+	return rows
+}
+
+// raws counts the stored rows of each payload the replica holds, as a FINAL read sees them.
+func (r *fakeReplica) raws() map[string]int {
+	defer r.view()()
+	counts := map[string]int{}
+	for _, row := range r.busRows() {
+		counts[row.Raw]++
+	}
+	return counts
+}
+
+func (r *fakeReplica) subjects() []string {
+	defer r.view()()
+	var subjects []string
+	for _, row := range r.busRows() {
+		subjects = append(subjects, row.Subject)
+	}
+	slices.Sort(subjects)
+	return subjects
+}
+
+func (r *fakeReplica) gapList() []fakeGap {
+	defer r.view()()
+	set := map[fakeGap]bool{}
+	for _, part := range r.parts[gapsTable] {
+		for _, gap := range part.gaps {
+			set[gap] = true
+		}
+	}
+	gaps := slices.Collect(maps.Keys(set))
+	slices.SortFunc(gaps, func(a, b fakeGap) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+	return gaps
+}
+
+// coverageRows is the replica's coverage rows as a FINAL read sees them: the newest by at of each
+// (stream, replica). The caller holds the cluster's lock.
+func (r *fakeReplica) coverageRows() []fakeCoverage {
+	newest := map[[2]string]fakeCoverage{}
+	for _, block := range slices.Sorted(maps.Keys(r.parts[coverageTable])) {
+		for _, row := range r.parts[coverageTable][block].coverage {
+			key := [2]string{row.Stream, row.Replica}
+			if kept, ok := newest[key]; !ok || row.At >= kept.At {
+				newest[key] = row
+			}
+		}
+	}
+	rows := slices.Collect(maps.Values(newest))
+	slices.SortFunc(rows, func(a, b fakeCoverage) int {
+		return strings.Compare(a.Stream+"\x00"+a.Replica, b.Stream+"\x00"+b.Replica)
+	})
+	return rows
+}
+
+// coverage is the newest row the replica holds under key, of any stream, or none.
+func (r *fakeReplica) coverage(key string) fakeCoverage {
+	defer r.view()()
+	var newest fakeCoverage
+	for _, row := range r.coverageRows() {
+		if row.Replica == key && row.At >= newest.At {
+			newest = row
+		}
+	}
+	return newest
+}
+
+// own is the newest row the replica holds of itself, of any stream, or none.
+func (r *fakeReplica) own() fakeCoverage { return r.coverage(r.name) }
+
+// allCoverage is every coverage row the replica holds, as a FINAL read sees them.
+func (r *fakeReplica) allCoverage() []fakeCoverage {
+	defer r.view()()
+	return r.coverageRows()
+}
+
+// fakeBackup is a replica's tables as a backup holds them.
+type fakeBackup map[string]map[uint64]*fakePart
+
+func (r *fakeReplica) backup() fakeBackup {
+	defer r.lock()()
+	r.pull()
+	saved := fakeBackup{}
+	for _, table := range fakeTableNames {
+		saved[table] = maps.Clone(r.parts[table])
+	}
+	return saved
+}
+
+// restore sets every replica's tables back to backup, as DROP … SYNC and RESTORE do: Keeper's
+// block history goes with the dropped tables.
+func (c *fakeCluster) restore(backup fakeBackup) {
+	c.restoreParts(backup, false)
+}
+
+// restoreKeepingBlockHistory sets every replica's tables back to backup while Keeper keeps the
+// token of every insert since, as a restore into tables whose replication path survives does.
+func (c *fakeCluster) restoreKeepingBlockHistory(backup fakeBackup) {
+	c.restoreParts(backup, true)
+}
+
+func (c *fakeCluster) restoreParts(backup fakeBackup, keepHistory bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, r := range c.replicas {
+		for _, table := range fakeTableNames {
+			r.parts[table] = maps.Clone(backup[table])
+			r.cloned[table] = map[uint64]bool{}
+		}
+	}
+	if !keepHistory {
+		c.tokens = map[string]bool{}
+	}
 }
 
 // duplicate reports whether Keeper's block history drops this insert, and records it otherwise.
 // ClickHouse 26.8 deduplicates every insert into a replicated table unless deduplicate_insert is
 // disable, which supersedes insert_deduplicate; it knows an insert by its token, or by its bytes
-// when it has none. The caller holds f.mu.
-func (f *fakeTables) duplicate(req *http.Request, query string, body []byte) bool {
+// when it has none. The caller holds the cluster's lock.
+func (c *fakeCluster) duplicate(req *http.Request, query string, body []byte) bool {
 	if req.URL.Query().Get("deduplicate_insert") == "disable" {
 		return false
 	}
@@ -164,96 +522,23 @@ func (f *fakeTables) duplicate(req *http.Request, query string, body []byte) boo
 		sum := sha256.Sum256(append([]byte(query+"\n"), body...))
 		block = "content:" + hex.EncodeToString(sum[:])
 	}
-	if f.tokens[block] {
+	if c.tokens[block] {
 		return true
 	}
-	f.tokens[block] = true
+	c.tokens[block] = true
 	return false
 }
 
-// insertedRows counts every bus row inserted, before a FINAL read collapses them.
-func (f *fakeTables) insertedRows() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.inserted
-}
+var (
+	ownRowFilter = regexp.MustCompile(`stream = '((?:[^'\\]|\\.)*)' AND replica = '((?:[^'\\]|\\.)*)'`)
+	syncQuery    = regexp.MustCompile(`^SYSTEM SYNC REPLICA events\.(\w+) LIGHTWEIGHT$`)
+)
 
-// raws counts the stored rows of each payload, as a FINAL read sees them.
-func (f *fakeTables) raws() map[string]int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	counts := map[string]int{}
-	for _, row := range f.bus {
-		counts[row.Raw]++
-	}
-	return counts
-}
-
-func (f *fakeTables) subjects() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var subjects []string
-	for _, row := range f.bus {
-		subjects = append(subjects, row.Subject)
-	}
-	slices.Sort(subjects)
-	return subjects
-}
-
-func (f *fakeTables) gapList() []fakeGap {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	gaps := slices.Collect(maps.Keys(f.gaps))
-	slices.SortFunc(gaps, func(a, b fakeGap) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
-	return gaps
-}
-
-func (f *fakeTables) checkpoint() fakeCheckpoint {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.newestCheckpoint()
-}
-
-func (f *fakeTables) newestCheckpoint() fakeCheckpoint {
-	var newest fakeCheckpoint
-	for _, row := range f.checkpoints {
-		if row.At >= newest.At {
-			newest = row
-		}
-	}
-	return newest
-}
-
-// fakeReplica serves one replica's HTTP interface over tables. Two replicas that share tables are
-// replicated; two that do not are a replica and a stale copy.
-type fakeReplica struct {
-	t         testing.TB
-	tables    *fakeTables
-	mu        sync.Mutex
-	down      bool
-	refuseBus bool
-	reads     int
-	// beforeBusInsert, when set, runs before the replica applies its nth bus insert, from 1.
-	beforeBusInsert func(n int)
-	busInserts      int
-}
-
-func (r *fakeReplica) set(down, refuseBus bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.down, r.refuseBus = down, refuseBus
-}
-
-func (r *fakeReplica) onBusInsert(hook func(n int)) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.beforeBusInsert = hook
-}
-
-func (r *fakeReplica) checkpointReads() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.reads
+// exception answers as ClickHouse refuses a request: with its exception code in a header and in
+// the body.
+func exception(w http.ResponseWriter, code int, name, message string) {
+	w.Header().Set("X-ClickHouse-Exception-Code", strconv.Itoa(code))
+	http.Error(w, fmt.Sprintf("Code: %d. DB::Exception: %s. (%s)", code, message, name), http.StatusInternalServerError)
 }
 
 func (r *fakeReplica) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -262,26 +547,94 @@ func (r *fakeReplica) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	r.mu.Lock()
-	down, refuseBus := r.down, r.refuseBus
-	r.mu.Unlock()
-	if down {
+	unlock := r.lock()
+	if r.down {
+		unlock()
 		http.Error(w, "replica down", http.StatusServiceUnavailable)
 		return
 	}
+	w.Header().Set(displayHeader, r.display)
+	r.pull()
 	query := req.URL.Query().Get("query")
-	f := r.tables
+	statement := strings.TrimSpace(string(body))
+	if match := syncQuery.FindStringSubmatch(statement); query == "" && match != nil {
+		unlock()
+		r.sync(w, req, match[1])
+		return
+	}
+	defer unlock()
 	switch {
-	case query == "" && bytes.Contains(body, []byte("events.writer_checkpoint")):
-		r.mu.Lock()
-		r.reads++
-		r.mu.Unlock()
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if len(f.checkpoints) == 0 {
-			return
+	case query == "" && statement == "SELECT getMacro('replica')":
+		fmt.Fprintln(w, r.name)
+	case query == "" && strings.Contains(statement, "FROM system.parts"):
+		for _, table := range []string{busTable, gapsTable} {
+			if len(r.parts[table]) > 0 {
+				fmt.Fprintf(w, "{\"table\":%q,\"bound\":\"%d\"}\n", table, slices.Max(slices.Collect(maps.Keys(r.parts[table])))+1)
+			}
 		}
-		row := f.newestCheckpoint()
+	case query == "" && strings.Contains(statement, "FROM system.replication_queue"):
+		for _, table := range []string{busTable, gapsTable} {
+			if r.queueCleared {
+				break
+			}
+			for _, block := range r.lacking(table) {
+				fmt.Fprintf(w, "{\"table\":%q,\"new_part_name\":\"all_%d_%d_0\"}\n", table, block, block)
+			}
+		}
+	case query == "" && strings.Contains(statement, "FROM events.writer_coverage"):
+		r.reads++
+		r.answerCoverage(w, statement)
+	case strings.HasPrefix(query, "INSERT INTO events."):
+		r.insert(w, req, query, body, unlock)
+	default:
+		r.cluster.t.Errorf("unexpected request: query %q, body %q", query, body)
+		http.Error(w, "unexpected request", http.StatusBadRequest)
+	}
+}
+
+// sync answers SYSTEM SYNC REPLICA: success once the replica holds every part of the table another
+// replica holds; otherwise, after the request's receive_timeout, Code 159.
+func (r *fakeReplica) sync(w http.ResponseWriter, req *http.Request, table string) {
+	unlock := r.lock()
+	code := r.syncCode
+	lacking := len(r.lacking(table)) > 0
+	unlock()
+	if code != 0 {
+		exception(w, code, "TABLE_IS_READ_ONLY", "Table is in readonly mode")
+		return
+	}
+	if !lacking {
+		return
+	}
+	wait, err := strconv.ParseFloat(req.URL.Query().Get("receive_timeout"), 64)
+	if err != nil {
+		wait = 300
+	}
+	select {
+	case <-req.Context().Done():
+		return
+	case <-time.After(time.Duration(wait * float64(time.Second))):
+	}
+	unlock = r.lock()
+	r.pull()
+	lacking = len(r.lacking(table)) > 0
+	unlock()
+	if lacking {
+		exception(w, 159, "TIMEOUT_EXCEEDED", "SYNC REPLICA events."+table+": command timed out. See the 'receive_timeout' setting")
+	}
+}
+
+// answerCoverage answers a read of events.writer_coverage FINAL, every row or the one row a
+// stream and replica filter names. The caller holds the cluster's lock.
+func (r *fakeReplica) answerCoverage(w http.ResponseWriter, statement string) {
+	stream, replica, filtered := "", "", false
+	if match := ownRowFilter.FindStringSubmatch(statement); match != nil {
+		stream, replica, filtered = unquote(match[1]), unquote(match[2]), true
+	}
+	for _, row := range r.coverageRows() {
+		if filtered && (row.Stream != stream || row.Replica != replica) {
+			continue
+		}
 		lastSeen, err := time.ParseInLocation("2006-01-02 15:04:05.999999999", row.LastSeenAt, time.UTC)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -292,84 +645,77 @@ func (r *fakeReplica) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		fmt.Fprintf(w, "{\"stream\":%q,\"covered_through\":\"%d\",\"last_seen\":\"%d\",\"last_seen_ns\":\"%d\",\"at_ms\":\"%d\"}\n", row.Stream, row.Covered, row.LastSeen, lastSeen.UnixNano(), at.UnixMilli())
-	case query == "INSERT INTO events.bus FORMAT JSONEachRow":
-		if refuseBus {
-			http.Error(w, "insert refused", http.StatusServiceUnavailable)
-			return
-		}
-		r.mu.Lock()
-		r.busInserts++
-		n, hook := r.busInserts, r.beforeBusInsert
-		r.mu.Unlock()
-		if hook != nil {
-			hook(n)
-		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if f.duplicate(req, query, body) {
-			return
-		}
-		scanner := bufio.NewScanner(bytes.NewReader(body))
-		scanner.Buffer(nil, 1<<20)
-		for scanner.Scan() {
-			var row fakeBusRow
-			if err := json.Unmarshal(scanner.Bytes(), &row); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			f.bus[fakeBusKey{row.Stream, contractKey(r.t, row)}] = row
-			f.inserted++
-		}
-	case query == "INSERT INTO events.gaps FORMAT JSONEachRow":
-		var gap fakeGap
-		if err := json.Unmarshal(body, &gap); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if f.duplicate(req, query, body) {
-			return
-		}
-		f.gaps[gap] = true
-	case query == "INSERT INTO events.writer_checkpoint FORMAT JSONEachRow":
-		var row fakeCheckpoint
-		if err := json.Unmarshal(body, &row); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if row.LastSeenAt == "" {
-			row.LastSeenAt = "1970-01-01 00:00:00.000000000"
-		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if f.duplicate(req, query, body) {
-			return
-		}
-		f.checkpoints = append(f.checkpoints, row)
-	default:
-		r.t.Errorf("unexpected request: query %q, body %q", query, body)
-		http.Error(w, "unexpected request", http.StatusBadRequest)
+		fmt.Fprintf(w, "{\"stream\":%q,\"replica\":%q,\"covered_through\":\"%d\",\"last_seen\":\"%d\",\"last_seen_ns\":\"%d\",\"bus_block\":\"%d\",\"gaps_block\":\"%d\",\"at_ms\":\"%d\"}\n",
+			row.Stream, row.Replica, row.Covered, row.LastSeen, lastSeen.UnixNano(), row.BusBlock, row.GapsBlock, at.UnixMilli())
 	}
 }
 
-// serveReplica starts a fake replica over tables and stops it when the test ends.
-func serveReplica(t *testing.T, tables *fakeTables) (*fakeReplica, *httptest.Server) {
-	t.Helper()
-	replica := &fakeReplica{t: t, tables: tables}
-	server := httptest.NewServer(replica)
-	t.Cleanup(server.Close)
-	return replica, server
+func unquote(literal string) string {
+	return strings.NewReplacer(`\\`, `\`, `\'`, `'`).Replace(literal)
+}
+
+// insert applies an insert as a part of its own, numbered by the table's next block. The caller
+// holds the cluster's lock, which insert releases around the bus insert hook.
+func (r *fakeReplica) insert(w http.ResponseWriter, req *http.Request, query string, body []byte, unlock func()) {
+	table := strings.TrimSuffix(strings.TrimPrefix(query, "INSERT INTO events."), " FORMAT JSONEachRow")
+	if !slices.Contains(fakeTableNames, table) {
+		r.cluster.t.Errorf("insert into an unknown table: %q", query)
+		http.Error(w, "unknown table", http.StatusBadRequest)
+		return
+	}
+	if table == busTable {
+		if r.refuseBus {
+			http.Error(w, "insert refused", http.StatusServiceUnavailable)
+			return
+		}
+		r.busInserts++
+		if hook := r.beforeBusInsert; hook != nil {
+			n := r.busInserts
+			unlock()
+			hook(n)
+			r.cluster.mu.Lock()
+		}
+	}
+	if r.cluster.duplicate(req, query, body) {
+		return
+	}
+	part := &fakePart{}
+	scanner := bufio.NewScanner(bytes.NewReader(body))
+	scanner.Buffer(nil, 1<<20)
+	for scanner.Scan() {
+		var err error
+		switch table {
+		case busTable:
+			var row fakeBusRow
+			err = json.Unmarshal(scanner.Bytes(), &row)
+			part.bus = append(part.bus, row)
+		case gapsTable:
+			var gap fakeGap
+			err = json.Unmarshal(scanner.Bytes(), &gap)
+			part.gaps = append(part.gaps, gap)
+		case coverageTable:
+			var row fakeCoverage
+			err = json.Unmarshal(scanner.Bytes(), &row)
+			part.coverage = append(part.coverage, row)
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	part.block = r.cluster.blocks[table]
+	r.cluster.blocks[table]++
+	r.parts[table][part.block] = part
+	r.inserted += len(part.bus)
 }
 
 // startWriter runs the writer's command against natsURL and the replicas, in that order, and
 // returns a stop that waits for it to end.
-func startWriter(t *testing.T, natsURL string, replicas ...*httptest.Server) (stop func()) {
+func startWriter(t *testing.T, natsURL string, replicas ...*fakeReplica) (stop func()) {
 	t.Helper()
 	urls := make([]string, len(replicas))
 	for i, replica := range replicas {
-		urls[i] = replica.URL
+		urls[i] = replica.URL()
 	}
 	t.Setenv("NATS_URLS", natsURL)
 	t.Setenv("CLICKHOUSE_URLS", strings.Join(urls, ","))

@@ -4,6 +4,8 @@ go_library(
     name = "event-store_lib",
     srcs = [
         "checkpoint.go",
+        "clickhouse.go",
+        "coverage.go",
         "main.go",
         "writer.go",
     ],
@@ -27,6 +29,9 @@ go_test(
     srcs = [
         "acceptance_proxy_test.go",  # keep: selected only with the eventstorelive Go build tag
         "acceptance_test.go",  # keep: selected only with the eventstorelive Go build tag
+        "addresses_test.go",
+        "anchor_test.go",
+        "bus_lag_test.go",
         "capture_test.go",
         "checkpoint_merge_test.go",
         "checkpoint_test.go",
@@ -34,8 +39,11 @@ go_test(
         "failover_test.go",
         "forced_order_test.go",
         "grant_test.go",
+        "guard_test.go",
         "harness_test.go",
         "observed_test.go",
+        "peers_test.go",
+        "readback_capture_test.go",
         "readback_test.go",
         "restore_test.go",
         "writer_test.go",

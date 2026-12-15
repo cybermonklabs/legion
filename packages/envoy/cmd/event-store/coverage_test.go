@@ -98,16 +98,16 @@ func TestCoverageDoesNotTrustAPendingCountBehindTheStream(t *testing.T) {
 		info, err := js.ConsumerInfo(streamName, "event-store")
 		return err == nil && info.NumPending == 1
 	})
-	tables := newFakeTables()
-	_, server := serveReplica(t, tables)
-	w := stepWriter(t, staleCount{js}, url, server)
+	replica := newFakeCluster(t).replica("first")
+	w := stepWriter(t, staleCount{js}, url, replica)
+	identifyReplicas(t, &w)
 	w.stream = checkpointKey("stale-count")
 	ctx := context.Background()
 	if err = w.checkCoverage(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if w.covered != 0 || tables.checkpoint().Covered != 0 {
-		t.Fatalf("covered through %d, stored %d, while the stream holds uncounted-1 at sequence 1 undelivered", w.covered, tables.checkpoint().Covered)
+	if w.covered != 0 || replica.own().Covered != 0 {
+		t.Fatalf("covered through %d, stored %d, while the stream holds uncounted-1 at sequence 1 undelivered", w.covered, replica.own().Covered)
 	}
 	// Control: once the durable delivered the message and the writer stored it, the check covers it.
 	sub, err := js.PullSubscribe("", "", nats.Bind(streamName, "event-store"))
@@ -130,7 +130,8 @@ func TestCoverageDoesNotTrustAPendingCountBehindTheStream(t *testing.T) {
 }
 
 func TestCoveredExcludedMessagesExpireWithoutGap(t *testing.T) {
-	nc := testnats.Connect(t, testnats.URL(t))
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
 	defer nc.Close()
 	js, err := nc.JetStream()
 	if err != nil {
@@ -147,9 +148,10 @@ func TestCoveredExcludedMessagesExpireWithoutGap(t *testing.T) {
 	if _, err = js.Publish("notifications.agent.test", []byte("excluded")); err != nil {
 		t.Fatal(err)
 	}
-	tables := newFakeTables()
-	_, server := serveReplica(t, tables)
-	w := writer{js: js, stored: storedReader(t, testnats.URL(t)), stream: checkpointKey("coverage"), clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
+	replica := newFakeCluster(t).replica("first")
+	w := stepWriter(t, js, url, replica)
+	identifyReplicas(t, &w)
+	w.stream = checkpointKey("coverage")
 	if err = w.checkCoverage(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +175,7 @@ func TestCoveredExcludedMessagesExpireWithoutGap(t *testing.T) {
 	if err = w.checkCoverage(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if gaps := tables.gapList(); len(gaps) != 0 {
+	if gaps := replica.gapList(); len(gaps) != 0 {
 		t.Fatalf("gaps = %v for covered messages", gaps)
 	}
 }
