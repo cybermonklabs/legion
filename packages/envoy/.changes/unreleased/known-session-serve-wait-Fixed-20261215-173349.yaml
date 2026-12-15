@@ -1,11 +1,12 @@
 kind: Fixed
 body: |-
-  A known-session write whose caller's context names no deadline, such as the store's own sweep
-  touch, now waits the store's serve wait (10 s) for each bucket call's answer, as its handle's
-  documentation says, where it waited nats.go's own five seconds: the jetstream handle a write goes
-  through is now made with that wait as its default timeout (`bus.OpenKeyValueWaiting`), and keeps
-  it when a reconnect moves the store's watcher. A write whose caller's context names a deadline
-  keeps that deadline.
+  A known-session write or watch whose caller's context names no deadline, such as the store's own
+  sweep touch and its cache watcher's create, now waits the store's serve wait (10 s) for each
+  bucket call's answer, as its handle's documentation says, where it waited nats.go's own five
+  seconds: the jetstream handle a write goes through is now made with that wait as its default
+  timeout (`bus.OpenKeyValueWaiting`), a watch's consumer create is held to the same wait, and both
+  keep it when a reconnect moves the store's watcher. A call whose caller's context names a
+  deadline keeps that deadline.
 time: 2026-12-15T17:33:49Z
 custom:
     Issue: known-session-serve-wait
