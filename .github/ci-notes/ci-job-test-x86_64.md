@@ -1,0 +1,104 @@
+# Notes for test-x86_64
+
+The legs, as many as the selection needs and at most 15 ([legs from the selection](ci-job-targets.md#legs-from-the-selection)), run tests tagged `x86_64` without `browser`, using the [shared test-leg steps](ci-job-test-arm64.md).
+The tag is for a machine requirement: a pinned tool or image with no arm64 build, the pinned linux-x64 Oh My Pi release, or Playwright using the runner's libraries.
+A source language alone is no reason to choose x86_64.
+Playwright preparation is .github/scripts/dispatch-e2e-prepare.sh, which reads the leg's manifest facts and no label: `playwright` (a test reaches `//packages/dispatch:e2e_data`) builds the contracts bundle; `dispatch_host`, from the tag `leg-prepare:dispatch-host` on a Dispatch Playwright target that runs on the host, installs packages/dispatch's Chromium and pulls the pinned Postgres image; `docs_chromium`, from the tag `leg-prepare:docs-chromium` on `//docs/site:build`, installs docs/site's Chromium.
+A new target gets a preparation by declaring its tag; no list of names in a script decides it.
+
+## Earlier Dispatch builds
+
+Each leg with a test fetches main's history and release tags without their files. A leg whose selected tests inherit `DISPATCH_BUILD_CACHE` then resolves the previous, first-rollout and base builds with packages/envoy/scripts/dispatch-build-prepare.sh.
+It restores each build by its commit and the hash of packages/envoy/scripts/build-dispatch-build.sh.
+ci-caches.yaml's dispatch-builds job fills them on main, including after a release is tagged; test legs save none.
+Wrappers copy verified cache entries into private test directories rather than writing the shared restored directories.
+Other legs do not resolve or restore those builds.
+
+A release dispatch names `two-builds-previous` and starts `targets` and `test-x86_64`.
+Only `release-comparison` targets run, with the input inherited as `TWO_BUILDS_PREVIOUS`.
+The same-build scenario has no release-comparison tag and is not selected by this route.
+The two-build work keeps `merge-group-placement`, so it runs on a reached group selection, schedule or applicable dispatch, not a pull request.
+The [release workflow notes](release-envoy-listener.md#why-release_publish-dispatches-the-release-comparison-at-the-tag-it-pushed) explain why the explicit previous release is necessary.
+
+## Why the legs restore go-envoy-test after go-daemon
+
+Several x86_64 tests run the host go outside the sandbox, so that go reads the leg's restored caches: setup-bazel's `export-go-env` exports their paths, and the `test:ci` lines of `.bazelrc` pass `GOCACHE` and `GOMODCACHE` to the tests.
+The pi-legion suite builds the Dispatch server of each of controller-start-omp.test.ts's four open-records cases with `go build ./cmd/dispatch`, as packages/envoy-client/test/dispatch-stack.ts runs it.
+Its controller-p0-run.test.ts rig batches (rows T36 and T37) build rig.sh's listener, run `go run ./internal/dispatch/store/cmd/connections`, build the Dispatch server of packages/dispatch/e2e/run-server.sh and the loopback host of packages/envoy/scripts/lib/nats-host.sh.
+Its skill scenarios build Dispatch's parser under `-trimpath` ([the go-envoy-test fill](ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath)).
+The two-build wrappers build earlier Dispatch releases with the host go.
+
+Restored with go-daemon alone, each of those compiled the envoy module's packages from nothing.
+In the scheduled run of 2026-12-12 on main 72f8c297 (run 48952209070, job 150566875388), the first open-records case in file order took 232.9 s and the other three 76.6, 58.1 and 56.9 s; T36 took 233.6 s and T37, which runs the same builds after it in the same worker, 23.4 s.
+That the difference is a cold compile of the envoy module is an inference from those times, not a timed breakdown.
+
+Each push to main fills go-envoy-test on ubuntu-24.04, this job's runner, with the listener, natsd and the test binary of every package of the envoy module, built with cgo on and without `-trimpath`, and with the parser's closure under `-trimpath`.
+The legs set their Go up from packages/envoy/go.mod, and the key carries that Go's version.
+The restore reads an entry that already exists: it adds no fill and no job.
+
+go-envoy-test comes second, after the go-daemon restore.
+Go leaves each module it extracts read-only, and the two entries can hold the same modules, so with nothing between the two restores the second one's tar would log `Cannot open: File exists` for each file of those modules, exit 2 and read as a miss.
+The step between them makes the module cache writable; when the go-daemon restore missed, it does nothing.
+The build cache needs no such step: it is writable, and a build cache output file is named by the hash of its content, so a file both entries hold is the same in each.
+Each run's go-envoy-test restore log shows whether that held: no `Cannot open: File exists` line, and the key it restored.
+
+## Ask-card placement
+
+`//packages/dispatch:e2e_ask_card` is an x86_64 target with `merge-group-excluded`.
+It runs when reached on a pull request, on scheduled full and on named `test-x86_64` dispatches.
+It is excluded from merge groups and authorized trains, and from full runs started by a dispatch of main, including the bypass check's dispatch.
+No new route or label override admits it there.
+
+## The listener image
+
+Where the selection holds a test that inherits `ENVOY_SMOKE_IMAGE` or `ENVOY_SMOKE_HELD_PORT_IMAGE`, every such test runs in the job's last leg, the image leg, and the other x86_64 tests pack into the legs before it (.github/scripts/ci-targets/targets.py), so the image leg exists on every selection that holds a reader.
+In `.github/ci/test-times.json` these readers are `//packages/envoy/internal/smoke:smoke_test` (77.9 s uncached), `//packages/envoy:smoke_image_notices` (1.4 s) and `//packages/envoy/infra/host:host_pulumilive_test` (353.5 s): one leg holds them.
+The image leg's prepare step (.github/scripts/ci-leg.sh) builds the listener image with its image target, `//packages/envoy:smoke_image`, under `--nocache_test_results`, since a cached result loads no image into the runner's Docker, and then the held-port image on it with `//packages/envoy/infra/host/heldportwrapper:heldport_image` where a test reads that.
+It then reads each image back with `docker image inspect` and fails the leg unless Docker holds it under its tag on linux/amd64.
+Both image targets carry `ci-shared-image`, so no route selects either as a test: the held-port target inherits both image variables, and selected, it would be built in prepare for itself and again in the ordinary run. A part that holds either fails prepare by name. The readers hold the image targets in their data, so a change to an image's inputs reaches them.
+No other leg builds the image, and no job waits for it. With no reader selected, the job has no image leg.
+A reader outside the x86_64 class refuses the selection, as the image is linux/amd64.
+
+A `smoke-image` job built the image before: after `targets`, and before any x86_64 or browser leg could start, since both jobs needed it for its artifact.
+It took 5.2 to 5.6 minutes in runs 49453248856 (cold) and 49459318325 (warm), both at c01806ec, as its build never takes a cached result, so those legs started about six minutes after the arm64 legs.
+No browser target reads the image.
+
+## Other image builds
+
+The worker image target keeps `merge-group-placement`; the real-cluster sandbox rigs that need a head-built image also retain their group and daily placement.
+It is not a pull-request image build.
+Other image targets use their graph inputs and any separately recorded slow hold rather than inheriting the worker image's placement.
+CI builds and probes without publishing; the release workflows own publication and attestation.
+
+## The Claude Code coverage run
+
+The Claude Code bridge replays a hand-over after a crash only into a Claude Code release whose every model call its capture is known to see.
+Those releases are listed, each with its count of direct client-factory calls, in `packages/daemon/internal/claudebridge/coverage-versions.json`.
+The bridge's `coverage.go` embeds that list.
+A release joins the list only once the coverage test has passed against it.
+That test is `TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed` in `packages/daemon/internal/claudebridge/capture_coverage_test.go`.
+It checks the binary's count of direct client-factory calls against the list.
+It then drives each known model caller through the bridge's capture, with real Claude Code and a stand-in provider.
+Its cases are listed in `packages/daemon/internal/claudebridge/testdata/README.md`, under "The coverage test".
+
+`//.github/scripts:capture_coverage_run` runs that test in CI.
+Its data holds the coverage list and the Go sources of the test (`//packages/daemon/internal/claudebridge:claudebridge_test_go_srcs`), so the graph selects it on a pull request whose change reaches the list or the test, and on every merge group and scheduled run.
+It is tagged `requires-network`, so it is `external` and never answered from the test cache: each selected run reads the list again.
+Before #9174 a job of its own, `capture-coverage`, ran the same script, selected by a population whose target read the list.
+
+The target runs `.github/scripts/capture-coverage-run.sh` through `.github/scripts/with-legion-base.sh`, which sets `BASE` from the run's `LEGION_BASE_SHA`.
+The script reads the list at the head and at that base.
+For each release on the head's list and not on the base's, it installs `@anthropic-ai/claude-code` at that release with bun.
+It then runs the test against the platform package's own `claude`, the binary a pod runs.
+A release passes only on the test's own `pass` event.
+A skip, which is what the test does without a binary, fails the target like a failure.
+A change that adds no release runs nothing and passes.
+`.github/scripts/capture-coverage-run.test.sh` (`//.github/scripts:capture_coverage_run_test`) holds the controls: the run fails when an added release's test fails, when it is skipped, when `go test` fails after a pass, and when no base is set.
+
+The target is tagged `x86_64`: it installs linux-x64, the platform the worker image installs.
+The scan does not depend on the platform: the linux-arm64 binaries of 2.1.310 and 2.1.311 have one factory each and 11 direct calls, as the linux-x64 ones do.
+Its deadline, 3,600 s, which sets its leg's limit with the leg's setup, is the 60 minutes the job had, an estimate, not yet a measurement.
+Per added release it allows about 1 minute of install, 3 of build and 9 of run, the 300-second non-streaming fallback case among them, twice that for two releases, plus setup.
+
+`.github/scripts/check-claude-code-pin.sh` (`//.github/scripts:check_claude_code_pin`, a test-arm64 tree check) refuses a change to `.claude-code-pin` or to the worker image's `packages/daemon/docker/claude-code/package-lock.json` that pins a release the list lacks.
+So a pin moves only in a change that adds its release to the list, and that change runs the coverage run for it.

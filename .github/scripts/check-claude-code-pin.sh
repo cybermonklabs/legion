@@ -6,13 +6,14 @@
 # image's packages/daemon/docker/claude-code/package-lock.json, which every pod installs. A pin
 # moved to a release the list does not hold would leave every session on it with recovery closed,
 # so this check refuses that change until the same change adds the release to the list, which
-# runs the coverage test for it (.github/ci-notes/ci-job-claude-envoy.md#capture-coverage).
+# runs the coverage test for it (.github/ci-notes/ci-job-test-x86_64.md#the-claude-code-coverage-run).
 #
 # Read from the lockfile: the version it locks for @anthropic-ai/claude-code and for the
 # linux-x64 package whose binary a pod runs (internal/runtime/sandbox's claudeCodeBinary).
 #
 # Run from anywhere: .github/scripts/check-claude-code-pin.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_claude_code_pin, and its tests as
+# //.github/scripts:check_claude_code_pin_test.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

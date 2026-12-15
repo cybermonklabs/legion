@@ -405,7 +405,7 @@ func (r *planRolesRig) proberLaunched(model, prompt, bot string, planRole bool) 
 func TestAnIssueThatRanBeforePlanRolesGoesOn(t *testing.T) {
 	t.Parallel()
 	r := newEarlierReleaseRig(t, planRolesMigration)
-	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
 	if kind, position := r.taskPlace(); kind != "step" || position != 3 {
 		t.Fatalf("after the tester's pass %s's task a stands at %s %d, want step 3", r.key, kind, position)
 	}

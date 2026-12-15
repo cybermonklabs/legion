@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+    On an issue whose plan holds several tasks, each act on a task's step reads that step's worker, not the role's current phases row, which can belong to another task.
+    A start, a failed claim (which holds that agent's task alone), a stop of a task, a work-back hook's prompt, the hold of a merge forward and the ready of a claim each read the worker of their own task's step, and a ready reads only its own task's queued starts and its own agent's queued stops.
+    A retry of a phase worker's claim (`POST /legion/v1/agents/retry`, `POST /legion/v1/operator/claims/{token}/retry` and `POST /legion/v1/claims/fresh-session`) on such an issue retries the one held task whose held step is of the claim's role and of the agent the claim's token names, where two tasks held at steps of one role stand under two agents that differ; where no held task is the claim's, or two or more are, it names no task, as before.
+    The boot resumes every eligible suspended task claim, including two steps of one role, and resumes one shared keyed claim once.
+    The silence repair (weighed against the phases row of its own task's step), a CI settlement's wake and notices to the task's current or stopped worker and implementer, the design gate's close and opening, the ask and the withdrawal of a merge forward, its ask again at a launch or a reopen, the completion's fence of one agent on two steps, and the reviewer a review-App review is judged by (on webhook, pull-request review read and deferred-review expiry) and a stuck round is told to, each read the agent of their own task's step too.
+    Each task agent's gate opening is settled on its own news record, and a CI settlement sends no second notice to a claim it already woke.
+    The idle release's reminder hold, workspace checks, paused-cancel backstops, pod-update keep notices, stranded-claim reporting, approved-design news holders, admission's silent-worker selection and held-start fence repair, and `legion state`'s projected entry and handshake each read the agent of each task's own step as well.
+    Admission resends a missed entry to the agent of the step it was raised for. When a tree is readmitted, its members' open steps each start on their own task, even when several of them have the same role.
+    Other stored claims come back only if they are not already running or queued to start in that tree.
+    Admission and the outbox keep queued starts whose task still stands at the named step. A newer entry on another task does not supersede a start, and a parked launch remembers its own task across a restart.
+    A task's queued start can run while a sibling task waits for children. The waiting task's start stays held.
+    Contract entry `20261204104720` (`claim-by-plan-task`) adds an optional `planTask` field to the operator's spawn (`POST /legion/v1/operator/claims`) and to every action of the controller's agent door (`POST /legion/v1/agents/{stop,retry,suspend,resume}`, `POST /legion/v1/claims/fresh-session` and `POST /legion/v1/claims/compact`): on such an issue a request reaches the agent of its named task's step, or of the one running step of its role, and one that names neither a task nor a claim while two or more running steps are its role's is refused `409` naming those tasks (`TASK_REQUIRED` at the agent door) and records nothing.
+    A `planTask` that is no task of the plan, or whose task has no step of the role, is refused `409` naming the plan's tasks or the tasks that have a step of the role (`PLAN_TASK_NOT_OF_ROLE` at the agent door), with a `claim` named or not, and records nothing; the role's phases row, which names whichever task's agent completed last, is never read for it.
+    The task routing leaves an issue of one task unchanged.
+time: 2026-12-04T06:32:42Z
+custom:
+    Issue: pr6145

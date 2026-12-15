@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The capture-coverage job's run (.github/ci-notes/ci-job-claude-envoy.md#capture-coverage): for
+# The Claude Code coverage run (.github/ci-notes/ci-job-test-x86_64.md#the-claude-code-coverage-run): for
 # each Claude Code release this change adds to the bridge's coverage list
 # (packages/daemon/internal/claudebridge/coverage-versions.json, read at HEAD and at BASE), install
 # that release and run the coverage test against its own binary,
@@ -9,12 +9,13 @@
 # event: a skip, which is what the test does without a binary, fails here like a failure.
 # A change that adds no release runs nothing and passes.
 #
-# Usage: .github/scripts/capture-coverage-run.sh BASE
-#   BASE   the commit the change is measured against (ci.yaml's changes.outputs.base).
+# Run in the checkout: BASE=<commit> .github/scripts/capture-coverage-run.sh, where BASE is the
+# commit the change is measured against. Its Bazel target (//.github/scripts:capture_coverage_run)
+# runs it through .github/scripts/with-legion-base.sh, which sets BASE from LEGION_BASE_SHA.
 # Installs under $RUNNER_TEMP (or TMPDIR) with bun, and runs go from packages/daemon.
 set -euo pipefail
 
-base=${1:?usage: capture-coverage-run.sh BASE}
+base=${BASE:?BASE names no commit: run this through .github/scripts/with-legion-base.sh, which sets it from LEGION_BASE_SHA}
 cd "$(dirname "$0")/../.."
 list=packages/daemon/internal/claudebridge/coverage-versions.json
 test_name=TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed

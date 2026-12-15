@@ -181,7 +181,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib-remark-frontmatter-plugin.ts` keeps `libraryRemarkFrontmatterPlugin`, which nothing registers either, so that the file stays one of the 23 copies.
 
 60. A load repairs no table.
-    `src/lib.ts` puts `proofTableEditingPlugin` from `./table-editing`, legion's own, in `gfm`'s place of `tableEditingPlugin`, and its `setMarkdown` and `setDocumentJSON` set that module's `DOCUMENT_LOAD_META` on the transaction that loads their document, each with a comment saying why: prosemirror-tables' `fixTables` waits for a table's first edit.
+    `src/lib.ts` puts `proofTableEditingPlugin` from `./table-editing`, legion's own, in `gfm`'s place of `tableEditingPlugin`, and its `setMarkdown` and `setDocumentJSON` load their document through `./document-load` (88), which sets that module's `DOCUMENT_LOAD_META` on the transaction that loads it: prosemirror-tables' `fixTables` waits for a table's first edit.
 
 61. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
 
@@ -265,10 +265,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 76. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
 
-77. The generic `minutes` attribute kind, with its parser, numeric validator and canonical writer in legion's own `src/minutes-attribute.ts`.
-    In `src/block-schema.ts`: `parseAttribute` delegates the kind to that module, the typed-value union admits numbers, `validateBlockSchema` checks numeric defaults, and `attributeText` takes the type and attribute names and delegates minutes for both Markdown and DOM output.
-    In `src/typed-block-commands.ts`: `TypedBlockAttributeValue` admits numbers and `validateValue` delegates the kind to the same numeric validator.
-    `src/tests/block-schema.test.ts` drives a fixture schema through parsing, editing, JSON, Yjs, Markdown and the DOM copy rules, including zero defaults and refused values.
+77. The generic `minutes` attribute kind, a whole number of minutes from 1 to `MINUTES_ATTRIBUTE_MAX` wherever the editor sets one, the bound pmdoc holds as `contracts.MinutesAttributeMax`, with its parsers, its numeric validator and its writer in legion's own `src/minutes-attribute.ts`: `parseMinutesAttribute` reads the written value as a base-10 integer, ASCII digits alone or followed by one `m`, then `Number`, as any whole count a document may hold, `parseWrittenMinutesAttribute` reads it as a write sets it, ASCII digits alone and a count `minutesValue` takes, `minutesValue` refuses any value the editor may not set in pmdoc's words, and `minutesText` writes a count a document holds as the plain integer.
+    In `src/block-schema.ts`: `parseAttribute` delegates the kind to `parseMinutesAttribute`, or to `parseWrittenMinutesAttribute` for a write's parse (its `written`), the typed-value union admits numbers, `validateBlockSchema` checks numeric defaults through `minutesValue`, and `attributeText` takes the type and attribute names and writes the plain integer through `minutesText`, for both Markdown and DOM output.
+    `directiveAttrs` and `typedBlockRefusal` take `written` too, and `directiveAttrs` passes it to `parseAttribute` for an attribute the editor may create, as pmdoc's typedDirectiveRefusal does; `parsedDomAttrs` passes it for every section, which only a paste or a drop brings; the comments of the three say so.
+    In `src/lib.ts`: the shared parser's typed-block step is a write's parse (`written: true` on its `'live'` policy, read by `remarkLiveTypedBlocks`), with a comment saying why; `setMarkdown`'s is not, so a load reads the `<n>m` form and any count.
+    In `src/typed-block-commands.ts`: `TypedBlockAttributeValue` admits numbers and `validateValue` checks the kind through `minutesValue`.
+    `src/tests/block-schema.test.ts` drives a fixture schema through parsing, editing, JSON, Yjs, Markdown and the DOM copy rules, with numeric defaults, an explicit value over a default, and refused values, of which it serializes a whole count outside the bound, one a document may hold, as the plain count.
     Its written-value corpus is `packages/contracts/fixtures/minutes-attribute-values.json`, shared with Go's behavior tests.
 
 78. The scalar `issue` attribute.
@@ -314,7 +316,18 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped, as the Go renderer writes it.
     Upstream's handler writes every link and decides which are autolinks; each writer's own `text` handler writes the text of every other link.
 
-84. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
+85. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
+
+86. `src/lib.ts` installs `taskFormCommentPlugin` from `./task-form-comment-plugin` right after `taskCheckboxesPlugin`, with a comment saying what it draws, and `src/lib.css` holds the rule that hides the comment it marks (`.dispatch-task-form-comment`) and the rule that draws the mark of a hidden comment the selection covers (`.dispatch-task-form-comment-selected`).
+    The plugin marks the comment through a view decoration; the class keeps its element in the line as a box of zero width with its text clipped away, so the browser keeps a caret target on each side as it does beside a comment it draws.
+    While a node selection of a hidden comment or a text selection over it covers it whole, the plugin gives its element the second class too, read from the selection alone; that rule's outline, inside an editable view alone (`.ProseMirror[contenteditable="true"]`), draws a mark as wide as a caret in `Highlight`, changes no layout and shows no glyph of the comment, so a person sees what the next key replaces.
+    The plugin writes no transaction and handles no input; the document, its Yjs fragment and Markdown keep the comment, and the editor's ordinary input paths handle typing, composition, Enter and Backspace.
+
+87. `src/lib.ts` installs `copySelectionPlugin` from `./copy-selection`, the plugin that reads the browser selection before a read-only copy, right after `codeHighlightingPlugin`.
+
+88. A load that no Undo takes back.
+    `src/lib.ts`'s `setMarkdown` and `setDocumentJSON` put their document in place through `loadDocument` from `./document-load`, legion's own, which empties both undo histories and keeps the load out of them, in place of dispatching the load themselves.
+    `setMarkdown` takes `options` (`DocumentLoadOptions`, imported from the same module), whose `undoable` makes the load an undo step for a text the person chose, and the handle's doc comments on both say so.
 
 ## The two micromark copies
 

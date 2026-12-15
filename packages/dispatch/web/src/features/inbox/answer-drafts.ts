@@ -96,7 +96,8 @@ export function answerDraft(askId: string): string {
 }
 
 /** A real change of the words lets a held pick go; a question back and a held pick stay held while
- *  the words differ only in surrounding whitespace, which a send trims. */
+ *  the words differ only in whitespace at their ends, which no landing of this store reads either
+ *  (`clearAnswerDraft`). */
 function withText(current: AnswerDraft, next: SetStateAction<string>): AnswerDraft {
   const text = nextOf(next, current.text);
   if (text === current.text) return current;

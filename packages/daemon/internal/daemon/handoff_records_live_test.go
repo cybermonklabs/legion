@@ -65,6 +65,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -93,9 +94,8 @@ type handoffRecordsLive struct {
 	github   string
 	cliHome  string
 	// a6 is the issue A6 writes to, on Dispatch alone; a3 and a10 are in planning, a7 in testing,
-	// and renew implementing, the HANDOFF_NOT_NEW step's. headNamed and headNone are the
-	// `completion head` step's, on Dispatch alone too: the records of the first name a head, the
-	// records of the second name none.
+	// and renew implementing, the HANDOFF_NOT_NEW step's. headNamed and headNone keep completed
+	// runs so their reports cannot infer a completion phase from the issue's standing.
 	a6, a3, a7, renew, a10, headNamed, headNone string
 	// claimants is each claim's latest registered claimant (its latest launch's pane), by token.
 	claimants map[claim.Token]*handoffClaimant
@@ -180,9 +180,7 @@ func (r *handoffRecordsLive) boot() {
 		r.dispatch.base, r.cfg.Project, liveRepo, r.cfg.DispatchURL)
 }
 
-// setUpDispatch creates the issues. The workflow's issues are in progress and carry the legion
-// label, as a running daemon leaves them; A6's issue and the two the `completion head` step reads
-// are no Legion issues and sit in the backlog.
+// The head issues stay open in Dispatch because it refuses handoff writes on closed issues.
 func (r *handoffRecordsLive) setUpDispatch() {
 	r.t.Helper()
 	r.a6 = r.createIssue("A6: a 40 KB handoff round trip", "backlog", []string{})
@@ -259,11 +257,11 @@ func (r *handoffRecordsLive) seedIssues(issues []dispatchSeed) {
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, s := range issues {
 			listed := r.dispatch.issue(s.key)
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: s.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: s.key, Project: r.cfg.Project,
 				Title: listed.Title, Phase: s.phase, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: listed.Rank,
 				LastDispatchSeq: listed.LastSeq,
-			}); err != nil {
+			}, s.phase); err != nil {
 				return err
 			}
 			if s.pr != 0 {
@@ -532,32 +530,27 @@ func (r *handoffRecordsLive) notNew() {
 	r.note("read back: %s is in testing again", r.renew)
 }
 
-// Step `completion head`. What a file-backed role's `handoff_complete` reports beside its summary
-// is the real `findHandoffReport` (packages/pi-shared/src/handoff-record.ts), run under bun by
-// scripts/e2e/completion-head.ts against this run's own Dispatch with this session's own
-// credential: for the tester, the planner and the reviewer alike, the completion it would send
-// carries the commit the newest record of that role's phase names under `head`, beside that
-// record's own id and version. The three read one issue, each the record of its own phase and
-// each naming a head of its own, so a report that read another phase's record would carry another
-// commit.
-//
-// The control is those same three against records naming no head - the body every other step of
-// this proof writes, and the body every role wrote before the head moved into the record: the
-// completion carries no commit at all, and the daemon refuses such a completion
-// HANDOFF_STALE_ENTRY when it is of an earlier phase entry, since it says nothing about a head.
+// Keeping both issues done distinguishes each claim's completion phase from aggregate standing.
 func (r *handoffRecordsLive) completionHead() {
 	t := r.t
-	roles := []struct{ phase, word, role, session string }{
-		{"testing", "test", "tester", "ses_head_tester"},
-		{"planning", "plan", "planner", "ses_head_planner"},
-		{"reviewing", "review", "reviewer", "ses_head_reviewer"},
+	roles := []struct {
+		phase phase.Phase
+		word  string
+		role  claim.Role
+	}{
+		{phase.Testing, "test", claim.RoleTester},
+		{phase.Planning, "plan", claim.RolePlanner},
+		{phase.Reviewing, "review", claim.RoleReviewer},
 	}
+	named := r.completionHeadClaims(r.headNamed)
+	none := r.completionHeadClaims(r.headNone)
 	for _, each := range roles {
+		c := named[each.role]
 		head := headCommit(r.headNamed, each.word)
-		written := r.write(each.session, r.headNamed, each.word, headBody(r.headNamed, each.word, head))
-		r.note("handoff-write as %s: %s, its body naming head %s", each.session, written.line, head)
-		line, report := r.completionReport(each.session, r.headNamed, each.phase, each.role)
-		r.note("the completion findHandoffReport would send as the %s of %s in %s: %s", each.role, r.headNamed, each.phase, line)
+		written := r.write(c.Session, r.headNamed, each.word, headBody(r.headNamed, each.word, head))
+		r.note("handoff-write as %s: %s, its body naming head %s", c.Session, written.line, head)
+		line, report := r.completionReport(c, each.phase)
+		r.note("the completion findHandoffReport would send as the %s of %s completing %s: %s", each.role, r.headNamed, each.phase, line)
 		if report.Commit == nil || *report.Commit != head {
 			t.Fatalf("the %s's completion of %s is %s, want its commit to be the head its %s record names, %s", each.role, r.headNamed, line, each.word, head)
 		}
@@ -566,10 +559,11 @@ func (r *handoffRecordsLive) completionHead() {
 		}
 	}
 	for _, each := range roles {
-		written := r.write(each.session, r.headNone, each.word, r.smallBody(r.headNone, each.word, "a record naming no head"))
-		r.note("control: handoff-write as %s: %s, its body naming no head", each.session, written.line)
-		line, report := r.completionReport(each.session, r.headNone, each.phase, each.role)
-		r.note("control: the completion findHandoffReport would send as the %s of %s in %s: %s", each.role, r.headNone, each.phase, line)
+		c := none[each.role]
+		written := r.write(c.Session, r.headNone, each.word, r.smallBody(r.headNone, each.word, "a record naming no head"))
+		r.note("control: handoff-write as %s: %s, its body naming no head", c.Session, written.line)
+		line, report := r.completionReport(c, each.phase)
+		r.note("control: the completion findHandoffReport would send as the %s of %s completing %s: %s", each.role, r.headNone, each.phase, line)
 		if report.Commit != nil || strings.Contains(line, "commit") {
 			t.Fatalf("the %s's completion of %s, whose %s record names no head, is %s, want no commit in it at all", each.role, r.headNone, each.word, line)
 		}
@@ -577,6 +571,58 @@ func (r *handoffRecordsLive) completionHead() {
 			t.Fatalf("the %s's completion of %s is %s, want it to name record %s version %d", each.role, r.headNone, line, written.id, written.version)
 		}
 	}
+	c := none[claim.RoleTester]
+	out, code := r.bun(c.Session, []string{"LEGION_ISSUE=" + r.headNamed},
+		filepath.Join(r.root, "scripts", "e2e", "completion-head.ts"), r.d.base, string(c.Token), string(c.Role))
+	if code != 1 || len(out.stdout) != 0 || !strings.Contains(string(out.stderr), "names no completionPhase for this claim") {
+		t.Fatalf("completion-head.ts on %s naming %s's claim exited %d: %s%s, want no report and the missing completionPhase refusal",
+			r.headNamed, r.headNone, code, out.stdout, out.stderr)
+	}
+	r.note("control: %s's claim cannot select a completion phase on %s: %s", r.headNone, r.headNamed, strings.TrimSpace(string(out.stderr)))
+}
+
+func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]supervise.Claim {
+	r.t.Helper()
+	ctx := context.Background()
+	listed := r.dispatch.issue(key)
+	claims := make(map[claim.Role]supervise.Claim, 3)
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		// Matching Dispatch's status makes later issue events edits that preserve the done standing.
+		seeded, err := seedIssueAt(ctx, tx, r.records, record.Issue{
+			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
+			Title: listed.Title, Generation: 1, Status: "done", DispatchStatus: listed.Status, Rank: listed.Rank,
+			LastDispatchSeq: listed.LastSeq,
+		}, phase.Reviewing)
+		if err != nil {
+			return err
+		}
+		if _, err := seedIssueAt(ctx, tx, r.records, seeded, phase.Done); err != nil {
+			return err
+		}
+		for _, role := range []claim.Role{claim.RoleTester, claim.RolePlanner, claim.RoleReviewer} {
+			run, err := recordtest.SeedEntry(ctx, tx, r.records, key, role, record.RunEntry{Entry: 1}, time.Time{})
+			if err != nil {
+				return err
+			}
+			session := "ses_head_" + strings.ToLower(key) + "_" + string(role)
+			c := supervise.Claim{
+				Token: run.Claim, Project: r.project, Tree: key, Issue: key, Role: run.Role,
+				Generation: 1, State: supervise.StateRetired, Session: session, SessionFile: handoffSessionFile(session),
+				ServingGeneration: run.Ref.Generation(), GivenEntry: run.Entry.Entry, ServedEntry: run.Entry.Entry,
+				PluginContract: api.DaemonAPIVersion(),
+			}
+			if err := r.st.PutClaimTx(ctx, tx, c); err != nil {
+				return err
+			}
+			claims[role] = c
+			r.note("%s's retained %s claim %s owns task %s, %s place %d run %d, entry %d",
+				key, role, c.Token, run.Ref.Task(), run.Ref.Kind(), run.Ref.Position(), run.Ref.Starts(), run.Entry.Entry)
+		}
+		return nil
+	}); err != nil {
+		r.t.Fatalf("seed the completed runs of %s: %v", key, err)
+	}
+	return claims
 }
 
 // Step A10's control. With Dispatch up, the planner's first write succeeds.
@@ -856,17 +902,22 @@ type completionHeadReport struct {
 	HandoffVersion int     `json:"handoffVersion"`
 }
 
-// completionReport runs scripts/e2e/completion-head.ts under bun as session, with issue in
-// LEGION_ISSUE as a pane carries it, and answers the one line it printed and the completion that
-// line holds: what the real findHandoffReport would have a completion of phase by role carry,
-// read from this run's own Dispatch.
-func (r *handoffRecordsLive) completionReport(session, issue, phase, role string) (string, completionHeadReport) {
+func (r *handoffRecordsLive) completionReport(c supervise.Claim, want phase.Phase) (string, completionHeadReport) {
 	r.t.Helper()
-	out, code := r.bun(session, []string{"LEGION_ISSUE=" + issue},
-		filepath.Join(r.root, "scripts", "e2e", "completion-head.ts"), phase, role)
+	path := "/legion/v1/issues/" + c.Issue + "/record?claim=" + string(c.Token)
+	status, body := r.d.request(http.MethodGet, path, nil, false)
+	var current api.Issue
+	if err := json.Unmarshal(body, &current); err != nil || status != http.StatusOK ||
+		current.Key != c.Issue || current.Generation != c.ServingGeneration || current.Phase != phase.Done || current.CompletionPhase != want {
+		r.t.Fatalf("GET %s = %d %s, decode %v; want %s generation %d done with completionPhase %s",
+			path, status, body, err, c.Issue, c.ServingGeneration, want)
+	}
+	r.note("GET %s: issue %s generation %d stands in %s; this claim completes %s", path, current.Key, current.Generation, current.Phase, current.CompletionPhase)
+	out, code := r.bun(c.Session, []string{"LEGION_ISSUE=" + c.Issue},
+		filepath.Join(r.root, "scripts", "e2e", "completion-head.ts"), r.d.base, string(c.Token), string(c.Role))
 	line := strings.TrimSpace(string(out.stdout))
 	if code != 0 || line == "" {
-		r.t.Fatalf("completion-head.ts %s %s on %s exited %d: %s%s", phase, role, issue, code, out.stdout, out.stderr)
+		r.t.Fatalf("completion-head.ts %s %s on %s exited %d: %s%s", c.Token, c.Role, c.Issue, code, out.stdout, out.stderr)
 	}
 	var report completionHeadReport
 	if err := json.Unmarshal([]byte(line), &report); err != nil {
@@ -1278,6 +1329,7 @@ func (d *handoffDispatch) do(request *http.Request) (int, []byte) {
 // handoffDispatchIssue is the part of a Dispatch issue the seed copies into the daemon's record.
 type handoffDispatchIssue struct {
 	Title   string `json:"title"`
+	Status  string `json:"status"`
 	Rank    string `json:"rank"`
 	LastSeq int64  `json:"last_seq"`
 }

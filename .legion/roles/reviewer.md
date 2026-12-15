@@ -6,8 +6,9 @@
 | A change to a role prompt, a skill or a task agent | `skill://writing-skills` |
 
 - **CI lanes.**
-  `.github/ci/pull-request-held-back.json` lists the held-back jobs, and `.github/workflows/ci.yaml` also keeps `worker-image` and `private-names` off pull requests; no label changes that.
-  A `before_merge` `ci_check` names none of the jobs or legs it lists, nor `worker-image` or `private-names`.
+  A pull request leaves out every test tagged `slow` or `merge-group-placement`, and `.github/workflows/ci.yaml` keeps `private-names` off pull requests; the merge group runs them, and no label changes that.
+  A test's result is found by its Bazel label in the run's `bazel-bep-*` artifacts, never by a leg: packing moves a test between legs from run to run.
+  So a `before_merge` `ci_check` names neither a leg's check run, such as `test-arm64 (3)`, nor `private-names`.
   A change that puts a slow suite on the pull request is a smaller finding.
   So is a job that runs the same tests twice on one tree.
 
@@ -15,9 +16,9 @@
   Read `legion-remote-test.md` beside it, and write no Job runner of your own.
 
 - **The architecture records.**
-  A change to a component's responsibilities or dependencies updates its package's `ARCHITECTURE.md` in the same pull request.
-  A change to its code layout or dependencies also updates the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note.
-  A missing update is a finding.
+  An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
+  A change to one of those updates its package's `ARCHITECTURE.md` in the same pull request, and a change to the code layout or dependencies also updates the front matter (`paths`, `parent`, `depends_on`) of its `.dispatch/architecture/<id>.md` note.
+  A missing update is a finding, and so is a line that lists a file or restates what code does.
 
 - **A change to the daemon API** adds one contract entry and edits no contract number.
 

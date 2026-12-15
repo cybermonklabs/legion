@@ -2,15 +2,15 @@
 # Tests for `capture-coverage-run.sh`: a change that adds a Claude Code release to the bridge's
 # coverage list runs the coverage test against that release, and passes only on the test's own
 # pass. The controls are a run whose test fails, one whose test is skipped (as it is when no
-# binary reaches it) and one whose go test fails after a pass event: each fails the job, which
-# ci-ok then fails as it fails every selected job that does not succeed (ci-ok.sh).
+# binary reaches it) and one whose go test fails after a pass event: each fails the run, and so
+# its Bazel target (//.github/scripts:capture_coverage_run).
 #
 # Each case builds a miniature git repository under a temporary directory, with bun and go
 # stand-ins on PATH, and symlinks the real script into it, so the script under test is the file
 # CI runs.
 #
 # Run from anywhere: .github/scripts/capture-coverage-run.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:capture_coverage_run_test.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -81,8 +81,8 @@ fixture() {
 run() {
   local root=$1 base=$2
   set +e
-  out=$(cd "$root" && PATH="$work/bin:$PATH" FAKE_RECORD="$root/record" RUNNER_TEMP="$root" \
-    ./.github/scripts/capture-coverage-run.sh "$base" 2>&1)
+  out=$(cd "$root" && PATH="$work/bin:$PATH" FAKE_RECORD="$root/record" RUNNER_TEMP="$root" BASE="$base" \
+    ./.github/scripts/capture-coverage-run.sh 2>&1)
   status=$?
   set -e
   record=$(cat "$root/record" 2>/dev/null || true)
@@ -144,6 +144,16 @@ root=$(fixture no-base 2.1.310 2.1.311)
 FAKE_GO_OUTCOME=pass run "$root" 0123456789abcdef0123456789abcdef01234567
 check "exits 1" "$(is "$status" 1)"
 check "says the base is missing" "$(contains "$out" "is not in this checkout")"
+
+echo "case: a run with no base"
+root=$(fixture unset-base 2.1.310 2.1.311)
+set +e
+out=$(cd "$root" && env -u BASE PATH="$work/bin:$PATH" FAKE_RECORD="$root/record" RUNNER_TEMP="$root" \
+  ./.github/scripts/capture-coverage-run.sh 2>&1)
+status=$?
+set -e
+check "fails" "$(is "$status" 1)"
+check "names BASE and the wrapper that sets it" "$(contains "$out" "BASE names no commit: run this through .github/scripts/with-legion-base.sh")"
 
 echo "case: the committed list: the run reads every release it holds"
 root=$(fixture committed)
