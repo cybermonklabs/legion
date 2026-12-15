@@ -8,6 +8,7 @@ import { getArtifactBlocks } from "../api";
 import { sql } from "../psql";
 import { commentField, openFresh } from "../ref-picker";
 import { RENDERED_BODY } from "../reference-surfaces";
+import { searchable } from "../search";
 import { sqlLiteral } from "../seed";
 import { settledValue } from "../settled";
 import { expect, type Locator, type Page } from "../test";
@@ -583,6 +584,7 @@ export async function expectDrawnUnderEmptyCut(
  *  (`AskHitStatus`): the hit's second preview, the first being its snippet, once it has finished
  *  drawing from its tree. */
 export async function answerPreview(page: Page, askId: string): Promise<Locator> {
+  await searchable(ANSWER_QUERY, "ask", askId);
   const dialog = await openSearch(page, ANSWER_QUERY);
   const { option } = await searchOption(dialog, "ask", askId);
   const previews = option.locator("[data-markdown-preview]");

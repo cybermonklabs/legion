@@ -27,25 +27,23 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
 
 ## 2. Read the required checks and reviews
 
+When GitHub refuses a read of this part, what it reads is unknown: tell the architect.
+
 1. **Read what the base requires,** from both sources, because a repository can use either or both:
    - every page of the rulesets, `repos/<o>/<r>/rules/branches/<base>`: each entry of type `required_status_checks`, `workflows` or `code_scanning`
-   - the branch protection, `repos/<o>/<r>/branches/<base>`: `protection.required_status_checks.checks`
+   - the classic branch protection, `repos/<o>/<r>/branches/<base>`: `protection.enabled` and `protection.required_status_checks.checks`
 
-   URL-encode each part of the base name between its slashes. When GitHub refuses either read, the required set is unknown: tell the architect.
+   URL-encode each part of the base name between its slashes.
+   Never read `repos/<o>/<r>/branches/<base>/protection` or a path under it, nor GraphQL `branchProtectionRule` or `branchProtectionRules`: GitHub serves them only to a token with `administration` read, which no Legion role token holds. Other tokens get 403 or `FORBIDDEN`, or `null` from `Ref.branchProtectionRule` where the base has no classic rule.
 2. **Read what the head has:** every page of its check runs and commit statuses. The newest run of a name decides. Read the list, not the combined `state`, which reads `pending` for a head with no status at all. A skipped check ran nothing.
 
-   A `merge-window` verdict holds merge or enqueue only when the base requires that check.
-   An advisory cap or holder title adds no gate.
-   For a required `merge-window`, select the newest run in this order:
-   1. Read every page of `repos/<o>/<r>/commits/<headRefOid>/check-runs?check_name=merge-window&filter=all&per_page=100`.
-   2. Keep runs whose `.app.id` matches a required `merge-window` `integration_id` in the base's `required_status_checks` rules. Without a required App, keep all Apps.
-   3. Select the greatest check-run id (`max_by(.id)`) across the retained runs from all pages. Read its `status`, `conclusion` and `.output.title`.
+   A `merge-window` verdict holds merge or enqueue only when the base requires that check: for that check, read `skill://legion-pr-state/references/base-rules.md`.
 
 3. **A run that has not concluded** (`queued`, `requested`, `waiting`, `pending` or `in_progress`) decides nothing yet. Legion wakes you when CI settles. A run that waits for an environment's approval does not settle: tell the architect.
    While any head check still runs, push no merge of the base for a required check with no pass: its push would cancel that run.
-4. **A required check with no run:** read `skill://legion-pr-state/references/check-with-no-run.md` and take its first row that fits.
+4. **A required check with no run:** read `skill://legion-pr-state/references/check-with-no-run.md`, and take its first row that fits.
 
-5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push. A code owner's rule needs that owner's review.
+5. **Reviews.** `reviewDecision` reads `REVIEW_REQUIRED` or `CHANGES_REQUESTED` when a required review is missing. A base that sets `require_last_push_approval` needs an approval after the last push. A code owner's rule needs that owner's review. Read the base's review rules, of its rulesets and its classic protection, as `skill://legion-pr-state/references/base-rules.md` says.
 6. **A required check that fails on the base too is no fault of the change.** The merger fixes its cause in a separate pull request against the base, from a branch of the tree, never in this issue's approved change, and links it on no issue. The tree's architect takes that pull request to its merge as its part says for a pull request that no merger merges, and tells the merger once it merges. Then the merger merges the base forward only where a trigger of part 4 holds. No other role waits for that fix.
 
 ## 3. A refused merge or a queue entry

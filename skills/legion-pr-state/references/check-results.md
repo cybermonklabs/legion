@@ -79,7 +79,7 @@ Also read it before a tester's, reviewer's or accepting architect's neutral clea
    The subagent's neutrality review does not replace that decision.
    An accepted neutral cleanup needs neither an implementer-answer round nor an invented red regression test.
    It never permits approval of behaviour implemented by the deciding session.
-   Keep each repository's protection and last-push-approval restrictions.
+   Keep each repository's protection and last-push-approval restrictions, read as part 2 of `skill://legion-pr-state` says.
 
 6. **Mark live checks only where compatible.**
    For a live `after_merge` or `default_branch` check, use `subject=production`, or `subject=graph` for Dispatch's stored graph.

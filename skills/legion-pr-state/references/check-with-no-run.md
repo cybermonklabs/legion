@@ -1,6 +1,7 @@
 # A required check with no run
 
-Read it when a required check of the head has no run. Take the first row that fits.
+Read it when the base requires a check that has no run on the head, at `skill://legion-pr-state` part 2.
+Take the first row that fits.
 
 | What you read | Why no run starts | Do |
 | --- | --- | --- |
