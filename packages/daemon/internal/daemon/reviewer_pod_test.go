@@ -204,6 +204,16 @@ func TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions(t *testing.T)
 	}
 }
 
+// reviewStepRunner is runnerIn at the step of role, of the type review: LEGION-208's plan holds that
+// one step (seedRoleStep), which the issue's seed then places (runnerOn).
+func reviewStepRunner(t *testing.T, role claim.Role, publisher outboxNotices) (*outbox, *supervisor, *store.Pool) {
+	t.Helper()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	seedRoleStep(t, pool, records, role, planwords.TypeReview)
+	runner, sup := runnerOn(t, pool, records, phase.Step, "in_progress", publisher, quietLogger())
+	return runner, sup, pool
+}
+
 // A message the daemon holds for a review role the deployment defines, here a merge forward's
 // landed message, waits, published nowhere, while the role's pod lacks the role-init that prepares
 // its recorded review commits, and is published once, to the role at its recorded head, once the
@@ -214,7 +224,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 		t.Run(string(role), func(t *testing.T) {
 			t.Parallel()
 			publisher := &holderPublisher{}
-			runner, sup, _ := runnerIn(t, phase.Step, "in_progress", publisher, quietLogger())
+			runner, sup, _ := reviewStepRunner(t, role, publisher)
 			deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
 			deployment.Roles[string(role)] = planwords.RoleDef{Name: string(role), Type: planwords.TypeReview}
 			sup.deps.RoleCommits = deployment.CommitsOf(nil)
@@ -259,7 +269,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 // and naming the claim's wait from a delivery no longer held, or dropped the date of one still held.
 func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	t.Parallel()
-	runner, sup, _ := runnerIn(t, phase.Step, "in_progress", &holderPublisher{}, quietLogger())
+	runner, sup, _ := reviewStepRunner(t, "critic", &holderPublisher{})
 	pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
 	sup.deps.DeliveryWaits, sup.reviewHolds = pods.waits, pods
 	token := mustClaimToken(t, "LEGION-208", "critic")
@@ -320,16 +330,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 	const key = "LEGION-208"
 	ctx := context.Background()
 	publisher := &holderPublisher{}
-	runner, sup, pool := runnerIn(t, phase.Step, "in_progress", publisher, quietLogger())
-	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
-	deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
-	sup.deps.RoleCommits = deployment.CommitsOf(nil)
-	recorded := &pullRequestHead{head: "sha-2"}
-	sup.deps.ReviewHead = recorded.read
-	sup.deps.Specs = headSpecs{recorded: recorded, commits: sup.deps.RoleCommits}
-	pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
-	sup.deps.DeliveryWaits = pods.waits
-
+	pool, records := isolatedOutboxPool(t), record.NewStore()
 	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
 		{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "critic", Type: planwords.TypeReview},
 		{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "critic", Type: planwords.TypeReview},
@@ -339,15 +340,38 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 	}
 	numbered := mustClaimToken(t, key, claim.Role(steps[1].Agent))
 	architect := mustClaimToken(t, key, claim.RoleArchitect)
-	pr := record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 86, Branch: "legion/" + key, Base: "main",
-		HeadSHA: "sha-2", HeadUpdatedAt: time.Now(), Failing: []string{}, CheckRuns: []record.AttemptRun{}, ConflictingHead: "sha-2",
-		ConflictNotice: &record.ConflictNoticeState{Head: "sha-2", Generation: 1, Phase: phase.Step, Owner: numbered}}
+	// The issue's seed places the plan's task at its first step, the first critic's.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: time.Now().UTC()}
 		task := record.PlanTask{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Review the widget twice.", State: record.TaskWaiting}
-		if err := runner.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan of %s: %v", key, err)
+	}
+	runner, sup := runnerOn(t, pool, records, phase.Step, "in_progress", publisher, quietLogger())
+	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
+	deployment.Roles["critic"] = planwords.RoleDef{Name: "critic", Type: planwords.TypeReview}
+	sup.deps.RoleCommits = deployment.CommitsOf(nil)
+	recorded := &pullRequestHead{head: "sha-2"}
+	sup.deps.ReviewHead = recorded.read
+	sup.deps.Specs = headSpecs{recorded: recorded, commits: sup.deps.RoleCommits}
+	pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
+	sup.deps.DeliveryWaits = pods.waits
+
+	pr := record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 86, Branch: "legion/" + key, Base: "main",
+		HeadSHA: "sha-2", HeadUpdatedAt: time.Now(), Failing: []string{}, CheckRuns: []record.AttemptRun{}, ConflictingHead: "sha-2",
+		ConflictNotice: &record.ConflictNoticeState{Head: "sha-2", Generation: 1, Phase: phase.Step, Owner: numbered}}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		// The first critic's step passed: its run ends as the task moves on to critic-2's step.
+		open, err := runner.records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
 			return err
+		}
+		for _, run := range open {
+			if _, _, err := runner.records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			}
 		}
 		taskID := storedTaskID(t, tx, runner.records, key, 1, "a")
 		place := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
@@ -503,7 +527,7 @@ func TestARowTheWorkflowNoLongerOwesEndsItsOwnHold(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			runner, sup, pool := runnerIn(t, phase.Step, "in_progress", &holderPublisher{}, quietLogger())
+			runner, sup, pool := reviewStepRunner(t, "critic", &holderPublisher{})
 			pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
 			sup.deps.DeliveryWaits, sup.reviewHolds = pods.waits, pods
 			critic := mustClaimToken(t, key, "critic")
