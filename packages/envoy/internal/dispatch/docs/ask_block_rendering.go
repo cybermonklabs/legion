@@ -47,18 +47,26 @@ func AskBlockRenderings(markdown string, blockIDs []string, stamp *int) map[stri
 }
 
 // AskRenderings is AskBlockRenderings over the document's current reading, read once for every
-// block. A reading keeps its tree only where the document holds an ask. A document whose stored
-// history does not load, that holds what this build's schema refuses, or that holds an element
-// only a newer build knows is a state of the document like a block settlement cannot read: it
-// gives no block, and its asks' readers keep the rows' texts. Any other failure to read the
-// document is an error.
+// block. A reading keeps its tree only where the document holds an ask. A failure to read the
+// document fails it only where a store or a room could not serve the document
+// (ErrServiceUnavailable) or the request has gone away; every other failure gives no block, and
+// the asks' readers keep the rows' texts. A stored history that does not load, a tree this build's
+// schema refuses and an element only a newer build knows are states of the document, as a block
+// settlement cannot read is, and give no block even where a failed room carries them. Any other
+// failure, a fold of the stored history that failed on its own (errFoldFault) among them, is
+// logged with the document's id.
 func (s *Service) AskRenderings(ctx context.Context, artifactID string, blockIDs []string) (map[string]AskBlockRendering, error) {
 	read, tree, err := s.readDocumentForAsks(ctx, artifactID)
-	if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrDocOutsideSchema) || errors.Is(err, ErrDocNewerContent) {
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrDocOutsideSchema) || errors.Is(err, ErrDocNewerContent):
 		return map[string]AskBlockRendering{}, nil
-	}
-	if err != nil {
+	case ctx.Err() != nil || errors.Is(err, ErrServiceUnavailable) && !errors.Is(err, errFoldFault):
 		return nil, err
+	default:
+		s.log().Warn("dispatch: read a document's asks from their rows: the document read failed",
+			"artifact", artifactID, "error", LoggedError(err))
+		return map[string]AskBlockRendering{}, nil
 	}
 	if tree == nil && read != nil {
 		tree = read.tree

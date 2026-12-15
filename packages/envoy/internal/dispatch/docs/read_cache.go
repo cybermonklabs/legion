@@ -85,6 +85,11 @@ func readBudgetFor(memoryLimit int64) int64 {
 // on the service's clock (Deps.Clock), so a test drives it with a fake.
 var coldReadTimeout = 60 * time.Second
 
+// errFoldFault marks a cold read's fold that failed on its own rather than on a store statement:
+// one that panicked, or ran past coldReadTimeout. coldRead fails the room on it and answers it as
+// ErrServiceUnavailable, as it answers the store's failure; AskRenderings tells the two apart by it.
+var errFoldFault = errors.New("the fold's own failure")
+
 // documentRead is the rendering, tokens, blocks and paths of one document tree. A cold entry
 // belongs to the stored state its stamp names; a resident entry belongs to a room's fragment
 // generation. Nothing writes the entry once built. Reads hand out its strings, a copy of its
@@ -435,7 +440,7 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold coldFold, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("cold document read panicked: %v\n%s", recovered, debug.Stack())
+			err = fmt.Errorf("cold document read panicked: %v (%w)\n%s", recovered, errFoldFault, debug.Stack())
 			s.log().Error("dispatch: cold document read panicked", "room", artifactID, "error", err)
 		}
 	}()
@@ -445,7 +450,7 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 	loaded, err := s.persistence.LoadDocument(foldCtx, artifactID)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && errors.Is(foldCtx.Err(), context.DeadlineExceeded) {
-			return coldFold{}, fmt.Errorf("cold document read timed out after %s", coldReadTimeout)
+			return coldFold{}, fmt.Errorf("cold document read timed out after %s (%w)", coldReadTimeout, errFoldFault)
 		}
 		if errors.Is(err, ErrDocumentUnloadable) {
 			s.reads.keepFailure(artifactID, loaded.Stamp, schema, err)
