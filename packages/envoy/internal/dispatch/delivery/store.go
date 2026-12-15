@@ -954,25 +954,25 @@ func ListRunIDsSkippingJobs(ctx context.Context, pool *store.Pool, repo string, 
 	return skip, rows.Err()
 }
 
-// finalListingStands is the condition, over delivery_runs r, under which the run's final listing
-// (upsertRunJobs) still proves its jobs at attempt, the SQL expression of the attempt GitHub names
-// (0 for none), under the rule $4 (jobsRule): the stored run and its jobs_final_attempt both name
-// that attempt, jobs_final_rule is that rule, and the run's job rows still have the digest recorded
-// with the listing, so no write changed them since.
+// finalListingStands is the condition, over delivery_runs r and the rule $4 (jobsRule), under which
+// the run's final listing (upsertRunJobs) still proves its jobs at attempt, the SQL expression of
+// the attempt GitHub names (0 for none): a change to a job row's hashed values changes the digest.
 func finalListingStands(attempt string) string {
 	return attempt + ` > 0 and r.jobs_final_attempt = ` + attempt + ` and r.run_attempt = ` + attempt + `
 		and r.jobs_final_rule = $4 and r.jobs_final_digest = ` + runJobsDigest
 }
 
-// runJobsProved reports whether the final listing of run, concluded, still stands for the attempt
-// GitHub names and production's rule (finalListingStands), so a delivery of the run need not read
-// its jobs again. A run with no attempt named, or not concluded, is not proved.
+// runJobsProved reports whether the final listing of run still stands for the attempt GitHub names
+// and production's rule (finalListingStands), so a delivery of the run need not read its jobs
+// again. A run carrying a MarkRunJobsUnfetchable mark is read, since a successful listing clears it
+// (upsertRunJobs): a mark that raced past the proof's write would otherwise keep the reconcile from
+// reading the run once the proof no longer holds.
 func runJobsProved(ctx context.Context, q store.Queryer, repo string, run FetchedRun, production Production) (bool, error) {
 	if run.CompletedAt == nil || run.RunAttempt == nil {
 		return false, nil
 	}
 	var proved bool
-	err := q.QueryRow(ctx, `select exists (select from delivery_runs r where r.repo = $1 and r.run_id = $2 and `+
+	err := q.QueryRow(ctx, `select exists (select from delivery_runs r where r.repo = $1 and r.run_id = $2 and r.jobs_unfetchable_at is null and `+
 		finalListingStands("$3::integer")+`)`, repo, run.RunID, *run.RunAttempt, jobsRule(production)).Scan(&proved)
 	return proved, err
 }

@@ -342,9 +342,10 @@ func TestIntakeWritesTheDeployedEvent(t *testing.T) {
 
 // TestARepeatedDeliveryOfAProvedRunReadsNoJobs: the intake stores concluded deploy run 900's jobs
 // from a whole listing of its attempt, which proves them (upsertRunJobs). A repeated delivery of
-// the run at that attempt reads the run but not its jobs, and the run is still written. Once a job
-// row changes, the next delivery reads the jobs again. It fails where each delivery of a concluded
-// run reads its jobs, and where a changed row is taken as proved.
+// the run at that attempt reads the run but not its jobs. A delivery of the run while it carries an
+// unfetchable mark reads its jobs, which clears the mark, and once a job row changes the next
+// delivery reads the jobs again. It fails where each delivery of a concluded run reads its jobs,
+// and where a marked run or a changed row is taken as proved.
 func TestARepeatedDeliveryOfAProvedRunReadsNoJobs(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -389,6 +390,15 @@ func TestARepeatedDeliveryOfAProvedRunReadsNoJobs(t *testing.T) {
 	}
 	if got := deliver("repeated"); got != 0 {
 		t.Fatalf("the repeated delivery of run 900 at its proved attempt read its jobs %d times, want none", got)
+	}
+	if _, err := pool.Exec(ctx, `update delivery_runs set jobs_unfetchable_at = now(), jobs_unfetchable_reason = 'test' where repo = 'acme/widgets' and run_id = 900`); err != nil {
+		t.Fatalf("mark run 900's jobs unfetchable: %v", err)
+	}
+	if got := deliver("marked"); got != 1 {
+		t.Fatalf("the delivery of run 900 carrying an unfetchable mark read its jobs %d times, want once", got)
+	}
+	if marked, err := RunJobsUnfetchable(ctx, pool, "acme/widgets", 900); err != nil || marked {
+		t.Fatalf("run 900 after the marked delivery's listing is marked unfetchable %v (err %v), want the mark cleared", marked, err)
 	}
 	if _, err := pool.Exec(ctx, `update delivery_run_jobs set conclusion = 'failure' where repo = 'acme/widgets' and run_id = 900`); err != nil {
 		t.Fatalf("change run 900's job row: %v", err)
