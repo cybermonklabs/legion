@@ -4,6 +4,7 @@ go_library(
     name = "appauth",
     srcs = [
         "appauth.go",
+        "bundles.go",
         "credential.go",
         "exchange.go",
         "identity.go",
