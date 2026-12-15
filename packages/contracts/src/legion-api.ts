@@ -434,8 +434,8 @@ const legionClaimView = z.object({
    * the launch with the runtime's provisioning bound beside the base bound, from the shim's first
    * hello on the base bound alone, and from the agent's registration. `launchFailures` beside it is
    * the stored claim's count of failed launches since its agent was last ready or the claim was
-   * last retried, zero included (a production check's retry with one attempt left keeps it one
-   * short of the limit), and `launchFailureLimit` the count at which the claim fails
+   * last retried, zero included (a production check's retry of a claim whose launches ran out
+   * keeps it one short of the limit), and `launchFailureLimit` the count at which the claim fails
    * (`launch_failure_limit`). All three are absent while no deadline watches the process the claim
    * records, which includes a launch that waits in the pacing or for its pod's start and an agent
    * that said it is ready. A caller whose contract is below the daemon entry

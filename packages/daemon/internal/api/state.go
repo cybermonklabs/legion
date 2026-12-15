@@ -1632,10 +1632,10 @@ type ClaimView struct {
 	// bound beside the base bound, from the shim's first hello on the base bound alone, and from
 	// the agent's registration. LaunchFailures is the stored claim's count of failed launches since
 	// its agent was last ready or the claim was last retried (supervise.Budgets.LaunchFailures),
-	// zero included, except that a production check's retry with one attempt left keeps it one
-	// short of the limit (supervise.Budgets.OneAttemptLeft), and LaunchFailureLimit the count at
-	// which the claim fails
-	// (`launch_failure_limit`, supervise.Limits.LaunchFailures). All three are absent while no
+	// zero included, except that a production check's retry of a claim whose launches ran out
+	// keeps it one short of the limit (supervise.Budgets.OneAttemptLeft), and LaunchFailureLimit
+	// the count at which the claim fails (`launch_failure_limit`, supervise.Limits.LaunchFailures).
+	// All three are absent while no
 	// machine watches the process this claim records, which includes a launch that waits in the
 	// pacing or for its pod's start, and an agent that said it is ready (WithRegistration). The
 	// store keeps no deadline, so the view takes it from the machine's memory.

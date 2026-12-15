@@ -136,7 +136,8 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 	// claim records none: the absence here is that of a claim with no process (the publish and the
 	// fence both require one). The park of a relaunch over a recorded process is the next subtest's.
 	// The other issue's architect, which the burst let out, carries all three keys in the same
-	// state body, so the absence is the wait's and not a body that shows no deadline at all.
+	// state body, so the absence is the paced claim's own and not a body that shows no deadline at
+	// all.
 	t.Run("a launch waiting in the pacing has no deadline", func(t *testing.T) {
 		r := registrationRig(t, func(cfg *config.Config) { cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 8, 1 })
 		for i := 1; i <= 2; i++ {
