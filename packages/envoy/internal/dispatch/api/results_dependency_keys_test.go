@@ -52,10 +52,6 @@ const (
 	tokenRow        = "the installation's token"
 )
 
-// pageAttempts is delivery's githubPageAttempts: how many times readGitHubPage asks for one page
-// that GitHub answered with a timeout, a 502 or a 504.
-const pageAttempts = 3
-
 // dependencyKeys is the key table: every GitHub route the results read calls, keyed as the code
 // keys it. A route the read calls that no row names fails
 // TestEveryGitHubRouteOfTheResultsReadHasAKeyRow; a comparison read on the request path is no
@@ -132,17 +128,6 @@ func tokenKey(installation string) string {
 // standInRepo is the repository a request to the stand-in names.
 func standInRepo(r *http.Request) string {
 	return r.PathValue("owner") + "/" + r.PathValue("repo")
-}
-
-// isCommitSHA is whether name is a commit, as a result's commit is spelled, and not a branch.
-func isCommitSHA(name string) bool {
-	return resultCommitSHA.MatchString(name)
-}
-
-// compareSides is the base and the head a compare read names.
-func compareSides(r *http.Request) (string, string) {
-	base, head, _ := strings.Cut(r.PathValue("basehead"), "...")
-	return base, head
 }
 
 // rowOf is the row of the key table a request the stand-in served under route is of, and the key

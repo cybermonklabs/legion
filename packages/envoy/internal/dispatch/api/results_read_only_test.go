@@ -1375,18 +1375,6 @@ func storeUnattributedHead(t *testing.T, database *store.Store, repo string, num
 	}
 }
 
-// parityAttributionComplete is whether database stores the attribution of parityRepo's pull
-// request number as read from every source (pull_request_heads.attribution_complete).
-func parityAttributionComplete(t *testing.T, database *store.Store, number int) bool {
-	t.Helper()
-	var complete bool
-	if err := database.Pool.QueryRow(context.Background(),
-		`select attribution_complete from pull_request_heads where repo = $1 and number = $2`, parityRepo, number).Scan(&complete); err != nil {
-		t.Fatalf("read the attribution of %s#%d: %v", parityRepo, number, err)
-	}
-	return complete
-}
-
 // parityRows is every pull_request_heads and branch_commits row database holds, each named by its
 // key and what it says, without the moments it was written at.
 func parityRows(t *testing.T, database *store.Store) map[string]bool {
