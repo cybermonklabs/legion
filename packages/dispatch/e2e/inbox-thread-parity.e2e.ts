@@ -589,6 +589,51 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
           await isolated.close();
         }
       }
+      const diagOrder = process.env.DIAG_ORDER ?? "natural";
+      const diagT0 = Date.now();
+      const diagLog: { t: number; what: string }[] = [];
+      const diagNote = (what: string) => diagLog.push({ t: Date.now() - diagT0, what });
+      let diagHeld = false;
+      const diagQueue: (() => void)[] = [];
+      await page.routeWebSocket(
+        (url) => url.pathname === "/ws/live",
+        (route) => {
+          const server = route.connectToServer();
+          server.onMessage((frame) => {
+            const text = frame.toString();
+            const value = JSON.parse(text) as { type?: string; event?: { type?: string } };
+            const label = `ws ${value.type ?? "?"} ${value.event?.type ?? ""}`;
+            if (diagHeld && value.type === "event") {
+              diagNote(`held ${label}`);
+              diagQueue.push(() => {
+                diagNote(`released ${label}`);
+                route.send(frame);
+              });
+            } else {
+              diagNote(label);
+              route.send(frame);
+            }
+          });
+        }
+      );
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith("/api/")) diagNote(`req ${url.pathname}${url.search}`);
+      });
+      page.on("response", (response) => {
+        const url = new URL(response.url());
+        if (!url.pathname.startsWith("/api/") || url.pathname.includes("rum/forward")) return;
+        const at = Date.now() - diagT0;
+        void response
+          .text()
+          .catch(() => "")
+          .then((body) =>
+            diagLog.push({
+              t: at,
+              what: `res ${response.status()} ${url.pathname}${url.search}${url.pathname.includes("comments") ? ` reply=${body.includes("Reader-switch refresh")}` : ""}`,
+            })
+          );
+      });
       await holdReadMarks(page);
       await enableOpenMarks(page);
       await page.goto("/?assignee=everyone");
@@ -600,19 +645,51 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
         )
       );
       expectNoCandidateFailures(records);
+      diagNote("signIn bob");
       await signIn(context, "bob");
       const reusedView = watchReplyView(page, blockReply, seed.aliases);
+      if (diagOrder !== "natural") diagHeld = true;
+      diagNote("writeReply");
       const refresh = await writeReply(thread, "Reader-switch refresh");
+      diagNote("wrote reply");
       seed.aliases[refresh.id] = "reader-switch/reply";
       await navigateInApp(page, `/issues/${seed.press.issue}`);
+      diagNote("on issue page");
+      if (diagOrder === "before") {
+        await pause(500);
+        diagHeld = false;
+        for (const send of diagQueue.splice(0)) send();
+        await pause(2_500);
+      }
       await navigateInApp(page, "/?assignee=everyone");
+      diagNote("back on inbox");
       const reused = `reader/${readerKind}/bob/reused-context`;
       records.push(...setupRecords(reused, await openThreadStages(page, seed, thread)));
+      diagNote("reopened");
+      await writeFile(
+        info.outputPath(`diag-${readerKind}-${diagOrder}-mark.json`),
+        JSON.stringify(records.filter((record) => record.key.startsWith(reused)))
+      );
+      if (diagOrder === "after") {
+        diagHeld = false;
+        for (const send of diagQueue.splice(0)) send();
+      }
       expectNoCandidateFailures(records);
-      // The page applies the reply's event after its batch window and re-reads an open thread no
-      // sooner than a second after its last read, so the re-read lands after the thread reopens.
+      await pause(3_000);
+      diagNote(
+        `reply in pane: ${await inboxPane(page).getByText("Reader-switch refresh", { exact: true }).count()}`
+      );
+      await writeFile(
+        info.outputPath(`diag-${readerKind}-${diagOrder}-log.json`),
+        JSON.stringify(diagLog, null, 1)
+      );
       await expectBody(page, "Reader-switch refresh");
       await Promise.all(reusedView.pending);
+      diagNote("reply drawn");
+      await writeFile(
+        info.outputPath(`diag-${readerKind}-${diagOrder}-log.json`),
+        JSON.stringify(diagLog, null, 1)
+      );
       expect(reusedView.seen).toBe(true);
       expect(reusedView.block).toBeNull();
       records.push({
