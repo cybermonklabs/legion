@@ -1,0 +1,705 @@
+#!/usr/bin/env bash
+# LINUX-2471, Row Upgrade of c-legacy-pending-compatibility: a throwaway driver, on the scratch
+# branch legion/LINUX-2471.scratch-upgrade alone. It asserts the root's upgrade condition, "no
+# accepted Send or resume is lost or duplicated during the upgrade", across the daemon's
+# stale-plugin relaunch of a Claude Code tmux pane: each person's Send reaches the model once.
+#
+# The rig is a real `legion start` daemon under `runtime: tmux`, real Claude Code (the pinned
+# native build), the Envoy listener, Dispatch and NATS, every service this checkout's, and a
+# Messages stand-in of the run's own as every pane's model (upgrade-row.ts provider). The tree's
+# root architect is lib/pane-stub.py, the stub Oh My Pi that answers the boot gate and sleeps; the
+# implementer is the pane under test (`worker_backends: {implementer: claude}`). The panes reach
+# Dispatch as a tmux deployment's do, through DISPATCH_URL and DISPATCH_TOKEN_FILE, here given as
+# provider keys: a daemon with a dispatch_url opens the workflow, which logs in as GitHub Apps.
+#
+# Cases (UPGRADE_ROW_CASES, comma-separated):
+#   A  the daemon built at UPGRADE_ROW_OLD_ROOT starts the pane with claude-envoy 7.3.0
+#      (UPGRADE_ROW_LEGACY_TGZ, held to its sha256) in LEGION_CLAUDE_PLUGIN_DIR; that daemon
+#      stops, the directory takes this checkout's plugin, and this checkout's daemon boots on the
+#      same state directory, whose stale-plugin lane relaunches the pane.
+#   B  this checkout's daemon starts the pane on 7.3.0; the directory takes this checkout's plugin
+#      the moment the daemon logs the relaunch the 7.3.0 registration's refusal raised.
+#   C  a pane that the daemon at UPGRADE_ROW_OLD_ROOT (a pre-#7226 main commit at the head's
+#      contract) started with that commit's own claude-envoy; this checkout's daemon boots, the
+#      stale-plugin lane stays idle, and the pane's Claude Code is killed with S1's turn in flight,
+#      so the daemon's own resume is its first launch on this checkout's bridge.
+#   D  as C, with the operator's `legion claims suspend` at idle, S1 sent in the same instant, and
+#      `legion claims resume` as the relaunch.
+#   W  as A, with S0's turn in flight across the restart: the lane holds the relaunch to the turn's
+#      end, S1 arrives during that turn.
+# Sends, each a person's through Dispatch with a token of its own: an anchor before the upgrade
+# (A0), S1 and S2 at the relaunch as each case says, in B S3 sent the moment the 7.3.0 session
+# registers with Envoy, and an anchor after (A1).
+# The last line is `upgrade row: <case>/<Send> <verdict>, …`; table.md in the evidence holds the
+# per-Send table.
+#
+# Inputs: UPGRADE_ROW_PIN (2.1.310 or 2.1.311), UPGRADE_ROW_OLD_ROOT, UPGRADE_ROW_LEGACY_TGZ,
+# UPGRADE_ROW_EVIDENCE (kept), UPGRADE_ROW_TMUX_SRC (tmux sources for lib/build-tmux.sh, read
+# only where no tmux is on PATH), LEGION_TEST_PG_DSN (a loopback PostgreSQL the run creates and
+# drops its databases on).
+set -Eeuo pipefail
+# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
+. "$(dirname "$0")/lib/subreaper.sh"
+
+cases=${UPGRADE_ROW_CASES:-A,B}
+pin=${UPGRADE_ROW_PIN:-}
+old_root=${UPGRADE_ROW_OLD_ROOT:-}
+legacy_tgz=${UPGRADE_ROW_LEGACY_TGZ:-}
+evidence=${UPGRADE_ROW_EVIDENCE:-}
+tmux_src=${UPGRADE_ROW_TMUX_SRC:-}
+for variable in $(compgen -e); do
+  case $variable in
+    LEGION_E2E_SUBREAPER | LEGION_TEST_PG_DSN) ;;
+    DISPATCH_* | ENVOY_* | LEGION_* | NATS_* | OMP* | PI_* | TMUX* | ANTHROPIC_* | CLAUDE_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$variable" ;;
+  esac
+done
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+check=setup
+timeout_hook=
+person=upgrade-row
+note() { printf '   %s\n' "$*"; }
+begin() {
+  check=$1
+  printf '== %s %s\n' "$(date -u +%FT%T.%3NZ)" "$check"
+}
+fail() {
+  printf 'FAIL %s: %s\n' "$check" "$*" >&2
+  exit 1
+}
+[ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/upgrade-row-evidence.XXXXXX")
+mkdir -p "$evidence/logs"
+work=$(mktemp -d "${TMPDIR:-/tmp}/ur.XXXXXX")
+export LEGION_E2E_RUN=$work
+# shellcheck source-path=SCRIPTDIR source=lib/rig.sh
+. "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
+. "$root/scripts/e2e/lib/dispatch-identity.sh"
+
+daemons=()
+tmux_servers=()
+databases=()
+case_name='' cdir='' cev='' state='' token='' session='' cli='' ptoken=''
+cleanup() {
+  local status=$? name pid
+  trap - EXIT
+  set +e
+  if [ "$status" != 0 ]; then
+    [ -z "${cev:-}" ] || { claim_json >"$cev/claim-final.json" && collect; } >/dev/null 2>&1
+    for name in "${daemons[@]}"; do
+      printf '== the last 20 lines of logs/%s.log\n' "$name"
+      tail -n 20 "$evidence/logs/$name.log" | cut -c1-700
+    done
+  fi
+  for name in "${daemons[@]}"; do
+    pid=${name}_pid
+    stop_pid "${!pid:-}"
+  done
+  for name in "${tmux_servers[@]}"; do
+    TMUX_TMPDIR=${name%%|*} "$tmux_bin" -L "${name#*|}" kill-server >/dev/null 2>&1
+  done
+  for name in monitor provider dispatch listener dispatch_identity_issuer natsd; do
+    pid=${name}_pid
+    stop_pid "${!pid:-}"
+  done
+  for name in "${!keeper_pids[@]}"; do stop_pid "${keeper_pids[$name]}"; done
+  stop_marked_processes "$work" || echo "the sweep of the run's processes failed" >&2
+  for name in "${databases[@]}"; do
+    psql_env LEGION_TEST_PG_DSN -X -q -c "drop database if exists \"$name\" with (force)" >>"$evidence/logs/psql.log" 2>&1
+  done
+  rm -rf -- "$work"
+  printf 'upgrade row: driver exit %s (evidence %s)\n' "$status" "$evidence"
+  exit "$status"
+}
+trap cleanup EXIT
+declare -A keeper_pids=()
+tmux_bin=
+
+# ---- prerequisites ------------------------------------------------------------------------------
+begin prerequisites
+for tool in bun go jq curl psql python3 tar sha256sum od; do
+  command -v "$tool" >/dev/null || fail "$tool is not on PATH"
+done
+[[ $pin == 2.1.310 || $pin == 2.1.311 ]] || fail "UPGRADE_ROW_PIN is '$pin'; it is 2.1.310 or 2.1.311"
+[ -n "${LEGION_TEST_PG_DSN:-}" ] || fail "LEGION_TEST_PG_DSN is required"
+IFS=, read -r -a wanted <<<"$cases"
+for name in "${wanted[@]}"; do
+  case $name in
+    A | C | D | W) [ -d "$old_root/packages/daemon" ] || fail "case $name needs UPGRADE_ROW_OLD_ROOT, a checkout of the daemon that starts the pane" ;;
+    B) ;;
+    *) fail "'$name' is no case; the cases are A, B, C, D and W" ;;
+  esac
+  case $name in A | B | W) [ -r "$legacy_tgz" ] || fail "case $name needs UPGRADE_ROW_LEGACY_TGZ, the claude-envoy 7.3.0 tarball" ;; esac
+done
+if command -v tmux >/dev/null; then
+  tmux_bin=$(command -v tmux)
+else
+  [ -r "$tmux_src" ] || fail "no tmux on PATH and no UPGRADE_ROW_TMUX_SRC to build one from"
+  mkdir -p "$work/tmux-build/src"
+  tar -xzf "$tmux_src" -C "$work/tmux-build/src"
+  tmux_bin=$(TMUX_BUILD_PREFIX="$work/tmux-build" bash "$root/scripts/e2e/lib/build-tmux.sh" 2>"$evidence/logs/tmux-build.log")/tmux ||
+    fail "tmux did not build; see logs/tmux-build.log"
+fi
+note "tmux $("$tmux_bin" -V) at $tmux_bin; work $work; evidence $evidence"
+head_commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)
+old_commit=$( [ -z "$old_root" ] || git -C "$old_root" rev-parse HEAD 2>/dev/null || echo unknown)
+note "head $head_commit (parent $(git -C "$root" rev-parse --verify -q 'HEAD^' 2>/dev/null || echo 'not fetched')), old $old_commit, pin $pin, cases $cases"
+
+# ---- builds -------------------------------------------------------------------------------------
+begin build
+mkdir -p "$work/bin" "$work/old" "$work/plugins" "$work/claude"
+{
+  go -C "$root/packages/daemon" build -o "$work/bin/legion" ./cmd/legion &&
+    go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener &&
+    go -C "$root/packages/envoy" build -ldflags "-X main.buildCommit=$head_commit" -o "$work/bin/dispatch" ./cmd/dispatch &&
+    go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd &&
+    go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+} >"$evidence/logs/go-head.log" 2>&1 || fail "the head's Go builds failed; see logs/go-head.log"
+if [ -n "$old_root" ]; then
+  go -C "$old_root/packages/daemon" build -o "$work/old/legion" ./cmd/legion >"$evidence/logs/go-old.log" 2>&1 ||
+    fail "the old daemon did not build; see logs/go-old.log"
+fi
+(cd "$root" && bun install --frozen-lockfile) >"$evidence/logs/bun-install.log" 2>&1 || fail "bun install failed; see logs/bun-install.log"
+bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/plugins/head" >"$evidence/logs/plugin-head.log" 2>&1 ||
+  fail "the head's claude-envoy did not build; see logs/plugin-head.log"
+head_contract=$(bash "$root/scripts/daemon-contract.sh")
+old_contract=
+[ -z "$old_root" ] || old_contract=$(bash "$old_root/scripts/daemon-contract.sh")
+if [[ ,$cases, == *,C,* || ,$cases, == *,D,* ]]; then
+  (cd "$old_root" && bun install --frozen-lockfile) >"$evidence/logs/bun-install-old.log" 2>&1 || fail "bun install at the old checkout failed"
+  bun "$old_root/packages/claude-envoy/scripts/build.ts" --out "$work/plugins/old" >"$evidence/logs/plugin-old.log" 2>&1 ||
+    fail "the old checkout's claude-envoy did not build; see logs/plugin-old.log"
+fi
+if [ -n "$legacy_tgz" ]; then
+  printf '9dc441313fbbcf606536b56df3ac1b16695c38e01dbdea9ea0c726fc3428a127  %s\n' "$legacy_tgz" | sha256sum --check >"$evidence/legacy-sha256.txt" ||
+    fail "the legacy tarball is not the published @sjawhar/claude-envoy@7.3.0"
+  mkdir -p "$work/plugins/legacy"
+  tar -xzf "$legacy_tgz" -C "$work/plugins/legacy" --strip-components=1
+  jq -e '.name == "@sjawhar/claude-envoy" and .version == "7.3.0"' "$work/plugins/legacy/package.json" >/dev/null ||
+    fail "the legacy tarball is not claude-envoy 7.3.0"
+fi
+for dir in "$work"/plugins/*; do
+  note "plugin $(basename "$dir"): $(jq -c '{name, version, daemonApiVersion: .legion.daemonApiVersion}' "$dir/package.json")"
+done
+python3 - "$pin" "$work/claude/claude" >"$evidence/logs/claude-fetch.log" 2>&1 <<'PY' || fail "Claude Code $pin was not fetched; see logs/claude-fetch.log"
+# The native build the worker image pins, from the registry, held to the registry's integrity
+# and to the binary's own sha256 (the item 3 rig's pins).
+import base64, hashlib, io, json, os, sys, tarfile, urllib.parse, urllib.request
+pins = {"2.1.310": "b73676430af12f97316a798b8371f81d640f90a58bdcb8f3ce56a835bb47df56",
+        "2.1.311": "86dc1fcc69498159eaf15f446613e847010f9036bfbbdffd4c49350be8489ada"}
+version, out = sys.argv[1], sys.argv[2]
+meta = json.load(urllib.request.urlopen("https://registry.npmjs.org/" + urllib.parse.quote("@anthropic-ai/claude-code-linux-x64", safe="") + "/" + version, timeout=60))
+data = urllib.request.urlopen(meta["dist"]["tarball"], timeout=600).read()
+algo, integrity = meta["dist"]["integrity"].split("-", 1)
+assert base64.b64encode(hashlib.new(algo, data).digest()).decode() == integrity, "registry integrity"
+with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+    binary = archive.extractfile("package/claude").read()
+assert hashlib.sha256(binary).hexdigest() == pins[version], "binary sha256"
+with open(out, "wb") as written:
+    written.write(binary)
+os.chmod(out, 0o755)
+print("claude", version, pins[version])
+PY
+claude_bin=$work/claude/claude
+note "Claude Code $("$claude_bin" --version) at $claude_bin; contracts: head $head_contract, old ${old_contract:-none}"
+sha256sum "$work/bin/legion" "$work/old/legion" "$claude_bin" 2>/dev/null | tee "$evidence/build-sha256.txt" | sed 's/^/   /'
+bun_bin=$(command -v bun)
+
+# ---- services -----------------------------------------------------------------------------------
+begin services
+start_process natsd "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
+await_start natsd "$natsd_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$evidence/logs/natsd.log"
+nats_url=nats://$(report_address "$evidence/logs/natsd.log" 'Listening for client connections on ') || fail "natsd logged no address"
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
+(
+  umask 077
+  od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/envoy-token"
+  od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/dispatch-token"
+  printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header"
+)
+dispatch_identity_start
+listener_port='' dispatch_port='' provider_port=''
+listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" ENVOY_API_TOKEN="$(cat "$work/envoy-token")"
+  ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="upgrade-row-$$" NATS_URLS="$nats_url" "${dispatch_identity_listener_env[@]}")
+setting_flags "${listener_settings[@]}"
+start_held listener listener_port ENVOY_LISTEN_FD "${setting_flags[@]}" --env 'PORT={port}' -- "$work/bin/envoy-listener"
+envoy_url=http://127.0.0.1:$listener_port
+until_true 60 "the listener" curl -fsS --max-time 2 -H "@$work/envoy-auth-header" "$envoy_url/v1/sessions"
+dispatch_database=ur_dispatch_$$
+psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$dispatch_database\"" >>"$evidence/logs/psql.log" 2>&1 ||
+  fail "could not create $dispatch_database"
+databases+=("$dispatch_database")
+run_database_url_env dispatch_dsn LEGION_TEST_PG_DSN "$dispatch_database" "the run creates and drops a database there" || fail "$dispatch_dsn"
+dispatch_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" DATABASE_URL="$dispatch_dsn"
+  DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")" DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_IDENTITY=header:X-Dispatch-User
+  DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  ENVOY_URL="$envoy_url" ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" "${dispatch_identity_dispatch_env[@]}")
+setting_flags "${dispatch_settings[@]}"
+start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" --env 'DISPATCH_PORT={port}' \
+  --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$work/bin/dispatch"
+dispatch_url=http://127.0.0.1:$dispatch_port
+until_true 120 Dispatch sh -c "curl -fsS --max-time 2 '$dispatch_url/healthz' | jq -e '.ok and .nats'"
+start_process provider bun "$root/scripts/e2e/upgrade-row.ts" provider --log "$evidence/provider.jsonl" --port-file "$work/provider.port"
+until_true 30 "the Messages stand-in" test -s "$work/provider.port"
+provider_url=http://127.0.0.1:$(cat "$work/provider.port")
+start_process monitor bun "$root/scripts/e2e/upgrade-row.ts" monitor --out "$evidence/processes.jsonl" --mark "$work" \
+  --legion "$work/bin/legion,$work/old/legion" --claude "$claude_bin"
+note "NATS $nats_url, listener $envoy_url, Dispatch $dispatch_url, Messages stand-in $provider_url"
+
+# ---- one case's rig -----------------------------------------------------------------------------
+helper() { bun "$root/scripts/e2e/upgrade-row.ts" "$@"; }
+token_of() { printf 'UR%s%s-%s' "$1" "$2" "$(od -An -N5 -tx1 /dev/urandom | tr -d ' \n')"; }
+
+# case_setup NAME lays out one case: its project, state directory, database, kept port, the
+# implementer claim's Claude Code directory (model and key helper), the provider keys and
+# legion.yaml. The case's own variables are globals the steps below read.
+case_setup() {
+  case_name=$1
+  cdir=$work/case-$1
+  cev=$evidence/case-$1
+  mkdir -p "$cdir"/{home,tmp,xdg,stub,provider} "$cev/sends" "$cev/watch"
+  mkdir -m 0700 "$cdir/tmux" "$cdir/state"
+  state=$cdir/state
+  project=UR$1$((RANDOM % 90000 + 10000))
+  ptoken=${project,,}
+  issue_root=UPG-1
+  issue=UPG-2
+  token=legion-$ptoken-upg-2-implementer
+  plugin_live=$cdir/plugin
+  tmux_servers+=("$cdir/tmux|legion-$ptoken")
+  local db=ur_${1,,}_$$
+  psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$db\"" >>"$evidence/logs/psql.log" 2>&1 || fail "could not create $db"
+  databases+=("$db")
+  run_database_url_env daemon_dsn LEGION_TEST_PG_DSN "$db" "the run creates and drops a database there" || fail "$daemon_dsn"
+  keep_port "keeper_$1" daemon_port
+  local keeper=keeper_${1}_pid
+  keeper_pids[$1]=${!keeper}
+  (umask 077 && printf 'upgrade-row-operator-%s\n' "$project" >"$cdir/operator-token")
+  (
+    umask 077
+    printf '%s' "$dispatch_url" >"$cdir/provider/DISPATCH_URL"
+    printf '%s' "$work/dispatch-token" >"$cdir/provider/DISPATCH_TOKEN_FILE"
+  )
+  printf '#!/bin/sh\necho upgrade-row-stand-in-key\n' >"$cdir/claude-key-command"
+  chmod 0700 "$cdir/claude-key-command"
+  mkdir -p "$state/claude/$token"
+  jq -n --arg helper "$cdir/claude-key-command" --arg model claude-sonnet-4-5 '{apiKeyHelper: $helper, model: $model}' \
+    >"$state/claude/$token/settings.json"
+  printf 'You are the implementer of a Legion upgrade proof. Answer each message in one line.\n' >"$cdir/role-prompt.md"
+  printf '{"ignore_sigterm": [], "hostile": {"issues": []}, "reads": []}\n' >"$cdir/stub/instructions.json"
+  local pane_path
+  pane_path=$(legion_path "$state" "$PATH")
+  (
+    umask 077
+    cat >"$cdir/legion.yaml" <<EOF
+project: $project
+port: $daemon_port
+postgres_dsn: '${daemon_dsn//\'/\'\'}'
+state_dir: $state
+operator_token_file: $cdir/operator-token
+envoy_url: $envoy_url
+envoy_token_file: $work/envoy-token
+nats_urls:
+  - $nats_url
+probe_interval_seconds: 5
+worker_wakes_per_minute: 0
+# The root architect is a stub that never registers; its registration deadline is three of these.
+worker_boot_timeout_seconds: 1200
+worker_backends:
+  implementer: claude
+provider_keys:
+  DISPATCH_URL: "file:$cdir/provider/DISPATCH_URL"
+  DISPATCH_TOKEN_FILE: "file:$cdir/provider/DISPATCH_TOKEN_FILE"
+runtime:
+  tmux:
+    pane_env:
+      PATH: "$pane_path"
+      ANTHROPIC_BASE_URL: "$provider_url"
+      LEGION_E2E_RUN: "$work"
+      XDG_CONFIG_HOME: "$state/home/.config"
+      XDG_CACHE_HOME: "$state/home/.cache"
+      XDG_DATA_HOME: "$state/home/.local/share"
+      XDG_STATE_HOME: "$state/home/.local/state"
+EOF
+  )
+  jq -n --arg case "$1" --arg project "$project" --arg token "$token" --arg head "$head_commit" --arg old "$old_commit" \
+    --arg pin "$pin" --arg headContract "$head_contract" --arg oldContract "$old_contract" \
+    '{case: $case, project: $project, token: $token, head: $head, old: $old, pin: $pin, headContract: $headContract, oldContract: $oldContract}' \
+    >"$cev/case.json"
+  note "case $1: project $project, claim $token, state $state"
+}
+
+# gate_for CHECKOUT CONTRACT writes the stub Oh My Pi from CHECKOUT's lib/pane-stub.py and the two
+# plugin manifests its boot gate reads, pi-legion's declaring CONTRACT (lib/pane-rig.sh's).
+gate_for() {
+  local checkout=$1 contract=$2 plugins=$cdir/home/.omp/plugins/node_modules/@sjawhar
+  python3 -c 'import sys; print("#!/usr/bin/env python3"); print("INSTRUCTIONS = " + repr(sys.argv[1]))' \
+    "$cdir/stub/instructions.json" >"$cdir/stub/omp.next"
+  cat "$checkout/scripts/e2e/lib/pane-stub.py" >>"$cdir/stub/omp.next"
+  chmod 0755 "$cdir/stub/omp.next"
+  mv -f "$cdir/stub/omp.next" "$cdir/stub/omp"
+  mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
+  python3 -c 'import json, os, sys
+package = json.load(open(sys.argv[1], encoding="utf-8"))
+legion = dict(package.get("legion", {}))
+legion["daemonApiVersion"] = int(sys.argv[3])
+for skills in legion.get("skills") or []:
+    os.makedirs(os.path.join(os.path.dirname(sys.argv[2]), skills), exist_ok=True)
+json.dump({"name": package["name"], "version": package["version"], "legion": legion}, open(sys.argv[2], "w", encoding="utf-8"))
+' "$checkout/packages/pi-legion/package.json" "$plugins/pi-legion/package.json" "$contract"
+  python3 -c 'import json, sys
+package = json.load(open(sys.argv[1], encoding="utf-8"))
+json.dump({"name": package["name"], "version": package["version"]}, open(sys.argv[2], "w", encoding="utf-8"))
+' "$checkout/packages/pi-envoy/package.json" "$plugins/pi-envoy/package.json"
+}
+
+# put_plugin SOURCE replaces the case's LEGION_CLAUDE_PLUGIN_DIR with a copy of SOURCE by a rename,
+# keeping the directory it replaces beside it.
+put_plugin() {
+  rm -rf -- "$plugin_live.next"
+  cp -a "$1" "$plugin_live.next"
+  if [ -e "$plugin_live" ]; then mv "$plugin_live" "$plugin_live.$(date +%s%N)"; fi
+  mv "$plugin_live.next" "$plugin_live"
+  note "LEGION_CLAUDE_PLUGIN_DIR $plugin_live now holds $(jq -c '{version, daemonApiVersion: .legion.daemonApiVersion}' "$plugin_live/package.json")"
+}
+
+# start_daemon NAME BINARY starts BINARY's `legion start` on the case's legion.yaml and kept port.
+start_daemon() {
+  local name=$1 binary=$2 pid
+  daemons+=("$name")
+  cli=$binary
+  start_kept "$name" "keeper_$case_name" LEGION_LISTEN_FD -- env -i PATH="$(legion_path "$state" "$PATH")" LEGION_E2E_RUN="$work" \
+    LEGION_LISTEN_FD=3 HOME="$cdir/home" TERM=dumb TMPDIR="$cdir/tmp" TMUX_TMPDIR="$cdir/tmux" XDG_STATE_HOME="$cdir/xdg" \
+    LEGION_OMP_PATH="$cdir/stub/omp" LEGION_TMUX_PATH="$tmux_bin" LEGION_CLAUDE_PATH="$claude_bin" LEGION_BUN_PATH="$bun_bin" \
+    LEGION_CLAUDE_PLUGIN_DIR="$plugin_live" "$binary" start --config "$cdir/legion.yaml"
+  pid=${name}_pid
+  await_start "$name" "${!pid}" 300 "the daemon $name to answer /healthz" curl -fsS --max-time 5 "http://127.0.0.1:$daemon_port/healthz"
+  note "daemon $name ($binary) serves on 127.0.0.1:$daemon_port"
+}
+
+stop_daemon() {
+  local name=$1 pid start i
+  pid=${name}_pid
+  pid=${!pid}
+  start=${started_at[$pid]}
+  freeze_if "$pid" "$start" TERM || fail "the daemon $name could not be sent SIGTERM"
+  for ((i = 0; i < 600; i++)); do
+    [ "$(proc_start "$pid")" = "$start" ] || break
+    sleep 0.2
+  done
+  [ "$(proc_start "$pid")" != "$start" ] || fail "the daemon $name did not exit within 120 s of SIGTERM"
+  note "the daemon $name exited on SIGTERM"
+}
+
+claims() { "$cli" claims "$1" --config "$cdir/legion.yaml" --operator-token-file "$cdir/operator-token" "${@:2}"; }
+claim_json() { claims list --json 2>>"$cev/legion-cli.log" | jq -ce --arg t "$token" '.claims[] | select(.token == $t)'; }
+claim_is() { claim_json | jq -e "$1" >/dev/null; }
+spawn() {
+  claims spawn --json --tree "$issue_root" --issue "$1" --role "$2" --prompt-file "$cdir/role-prompt.md" \
+    >"$cev/spawn-$1-$2.json" 2>>"$cev/legion-cli.log" || fail "the spawn of $2 on $1 was refused; see $cev/legion-cli.log"
+  note "spawned $(jq -r .token "$cev/spawn-$1-$2.json")"
+}
+envoy_live() {
+  curl -fsS --max-time 3 -H "@$work/envoy-auth-header" "$envoy_url/v1/registry/$1?include=unresponsive" | jq -e '.state == "live"' >/dev/null
+}
+dispatch_knows() {
+  curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/agents" |
+    jq -e --arg s "$1" '(if type == "array" then . else (.agents // []) end) | any(.session_id == $s)' >/dev/null
+}
+# answered TOKEN: the stand-in answered a conversation request whose newest user text names TOKEN.
+answered() {
+  jq -s -e --arg t "$1" '([.[] | select(.kind == "request" and .main and (.lastUserTokens | index($t))) | .seq]) as $s
+    | any(.[]; .kind == "answered" and ((.seq as $q | $s | index($q)) != null))' "$evidence/provider.jsonl" >/dev/null
+}
+requested() {
+  jq -s -e --arg t "$1" 'any(.[]; .kind == "request" and .main and (.lastUserTokens | index($t)))' "$evidence/provider.jsonl" >/dev/null
+}
+settled() {
+  curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/messages/$1" |
+    jq -e '.message.deliveries[-1] | (.accepted_as != null or .write_receipt == "written" or .reply_id != null or .state == "failed")' >/dev/null
+}
+at_rest() { claim_is '(.state == "idle" or .state == "ready") and .pending == null'; }
+delay() { curl -fsS -X POST -H 'content-type: application/json' -d "{\"token\":\"$1\",\"ms\":$2}" "$provider_url/__ur/delay" >/dev/null; }
+spec() {
+  jq -cn --arg label "$1" --arg case "$case_name" --arg token "$2" --arg text "$3" --arg session "${4:-}" \
+    '{label: $label, case: $case, token: $token, text: $text, session: $session}'
+}
+send_now() {
+  helper send --dispatch "$dispatch_url" --user "$person" --spec "$1" --out "$cev/sends/$2.json" --deadline-ms 60000 ||
+    fail "the Send $2 was not stored; see $cev/sends/$2.json"
+}
+# soft_wait SECONDS DESCRIPTION COMMAND… is until_true for a wait whose running out is a finding,
+# not the end of the run: it notes the timeout and returns 1.
+soft_wait() {
+  local limit=$1 what=$2 began=$SECONDS
+  shift 2
+  while ((SECONDS - began < limit)); do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    sleep 0.5
+  done
+  note "NOTE: ${limit}s passed and $what did not happen"
+  return 1
+}
+# anchor LABEL: an ordinary Send, waited for until the stand-in answered it, the claim is at rest and
+# Dispatch holds an outcome for it.
+anchor() {
+  local label=$1 tok id
+  tok=$(token_of "$case_name" "$label")
+  send_now "$(spec "$label" "$tok" "Upgrade row case $case_name, anchor $label: reply with $tok." "$session")" "$label"
+  id=$(jq -r .id "$cev/sends/$label.json")
+  until_true 180 "the stand-in to answer $label" answered "$tok"
+  until_true 120 "the claim to be at rest after $label" at_rest
+  soft_wait 60 "Dispatch to hold an outcome for $label" settled "$id" || true
+}
+# quiet SECONDS LIMIT waits, bounded by LIMIT, for SECONDS with no new model request while the
+# claim is at rest: what a late redelivery would break.
+quiet_since() {
+  local last
+  last=$(jq -s '[.[] | select(.kind == "request") | .at] | max // 0' "$evidence/provider.jsonl")
+  [ $(($(date +%s%3N) - last)) -ge $(($1 * 1000)) ] && at_rest
+}
+quiet() { until_true "$2" "${1}s with no model request and the claim at rest" quiet_since "$1"; }
+pipe_pane() {
+  local pane
+  pane=$(claim_json | jq -r '.locator.tmux.pane // empty') || return 0
+  [ -n "$pane" ] || return 0
+  TMUX_TMPDIR=$cdir/tmux "$tmux_bin" -L "legion-$ptoken" pipe-pane -o -t "$pane" "cat >>'$cev/pane-$1.log'" 2>>"$cev/legion-cli.log" || true
+}
+generation() { claim_json | jq -r .generation; }
+record() { claim_json >"$cev/claim-$1.json" || true; }
+collect() {
+  local file
+  claims list --json >"$cev/claims.json" 2>>"$cev/legion-cli.log" || true
+  file=$(jq -r '.sessionFile // empty' "$cev/claim-final.json" 2>/dev/null)
+  [ -z "$file" ] || cp -- "$file" "$cev/transcript.jsonl" || true
+  curl -fsS --max-time 10 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/agents/$session/messages" >"$cev/dispatch-thread.json" || true
+  [ ! -d "$state/claude/$token/legion-bridge" ] || cp -a "$state/claude/$token/legion-bridge" "$cev/bridge-journal" || true
+  [ ! -d "$state/claude/$token/envoy-plugin-data" ] || cp -a "$state/claude/$token/envoy-plugin-data" "$cev/plugin-data" || true
+  cp "$cdir/legion.yaml" "$cev/legion.yaml.txt"
+}
+end_case() {
+  local name=$1
+  stop_daemon "$name"
+  TMUX_TMPDIR=$cdir/tmux "$tmux_bin" -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
+}
+# the_pane: spawn the root and the implementer, and wait for the implementer's registered session.
+the_pane() {
+  spawn "$issue_root" architect
+  spawn "$issue" implementer
+  [ "$(jq -r .token "$cev/spawn-$issue-implementer.json")" = "$token" ] || fail "the implementer's token is not $token"
+  until_true 300 "the implementer to register" claim_is '(.state == "ready" or .state == "idle") and (.session // "") != "" and (.sessionFile // "") != ""'
+  session=$(claim_json | jq -r .session)
+  until_true 120 "the session $session to read live at the listener" envoy_live "$session"
+  until_true 120 "Dispatch to list the session $session" dispatch_knows "$session"
+  record gen1
+  pipe_pane gen1
+  note "pane generation $(generation), session $session, plugin contract $(claim_json | jq -r .pluginContract)"
+}
+
+# ---- case A: a 7.3.0 pane an older daemon started, relaunched by the head daemon's boot ---------
+run_case_A() {
+  local s1 s2 gen1 claude_pid
+  case_setup A
+  put_plugin "$work/plugins/legacy"
+  gate_for "$old_root" "$old_contract"
+  start_daemon A_daemon_old "$work/old/legion"
+  the_pane
+  anchor A0
+  gen1=$(generation)
+  stop_daemon A_daemon_old
+  claude_pid=$(jq -s -r --arg i "$issue" '[.[] | select(.kind == "start" and .issue == $i and .session != null)] | last | .pid // empty' "$evidence/processes.jsonl")
+  note "the old daemon is down; the pane's Claude Code ${claude_pid:-?} runs on: $( [ -n "$claude_pid" ] && kill -0 "$claude_pid" 2>/dev/null && echo alive || echo NOT FOUND)"
+  s1=$(token_of A S1)
+  delay "$s1" 45000
+  send_now "$(spec S1 "$s1" "Upgrade row case A, Send S1, sent while no daemon runs so its turn is in flight when the head daemon boots: reply with $s1." "$session")" S1
+  soft_wait 90 "S1's turn to reach the stand-in" requested "$s1" || true
+  put_plugin "$work/plugins/head"
+  gate_for "$root" "$head_contract"
+  s2=$(token_of A S2)
+  helper watch-a --log "$evidence/logs/A_daemon_head.log" --claim "$token" --dispatch "$dispatch_url" --user "$person" \
+    --spec "$(spec S2 "$s2" "Upgrade row case A, Send S2, sent the moment the head daemon logs the stale-plugin relaunch: reply with $s2." "$session")" \
+    --sent "$cev/sends/S2.json" --out "$cev/watch/watch-a.jsonl" --deadline-ms 900000 &
+  local watcher=$!
+  start_daemon A_daemon_head "$work/bin/legion"
+  wait "$watcher" || note "watch-a ended $?: see $cev/watch/watch-a.jsonl"
+  until_true 600 "the relaunched pane to register on the head plugin" \
+    claim_is "(.generation > $gen1) and (.pluginContract == $head_contract) and (.state == \"ready\" or .state == \"idle\" or .state == \"working\")"
+  delay "$s1" 0
+  record gen2
+  pipe_pane gen2
+  quiet 30 300
+  anchor A1
+  quiet 150 400
+  record final
+  collect
+  end_case A_daemon_head
+}
+
+# ---- case B: the head daemon starts the pane on 7.3.0, the directory replaced before the relaunch
+run_case_B() {
+  local s3 from
+  case_setup B
+  put_plugin "$work/plugins/legacy"
+  rm -rf -- "$cdir/plugin.head"
+  cp -a "$work/plugins/head" "$cdir/plugin.head"
+  gate_for "$root" "$head_contract"
+  start_daemon B_daemon_head "$work/bin/legion"
+  spawn "$issue_root" architect
+  from=$(stat -c %s "$evidence/logs/B_daemon_head.log")
+  s3=$(token_of B S3)
+  helper watch-b --log "$evidence/logs/B_daemon_head.log" --from "$from" --claim "$token" --issue "$issue" --mark "$work" \
+    --claude "$claude_bin" --plugin-live "$plugin_live" --plugin-next "$cdir/plugin.head" --plugin-kept "$cdir/plugin.legacy" \
+    --envoy "$envoy_url" --envoy-auth-header "$work/envoy-auth-header" --dispatch "$dispatch_url" --user "$person" \
+    --spec "$(spec S3 "$s3" "Upgrade row case B, Send S3, sent the moment the 7.3.0 session registers, before its registration is refused: reply with $s3.")" \
+    --sent "$cev/sends/S3.json" --out "$cev/watch/watch-b.jsonl" --deadline-ms 600000 &
+  local watcher=$!
+  spawn "$issue" implementer
+  wait "$watcher" || note "watch-b ended $?: see $cev/watch/watch-b.jsonl"
+  until_true 600 "the pane to register on the head plugin" \
+    claim_is "(.pluginContract == $head_contract) and (.state == \"ready\" or .state == \"idle\" or .state == \"working\") and (.session // \"\") != \"\""
+  session=$(claim_json | jq -r .session)
+  record gen-head
+  pipe_pane gen-head
+  until_true 120 "Dispatch to list the session $session" dispatch_knows "$session"
+  quiet 30 300
+  anchor A1
+  quiet 150 400
+  record final
+  collect
+  end_case B_daemon_head
+}
+
+# ---- cases C and D: a pre-#7226 pane at the head's contract, first relaunched onto the head's ----
+# bridge after the head daemon boots. Equal contracts leave the stale-plugin lane idle, so the
+# relaunch is staged: C kills the pane's Claude Code with S1's turn in flight and the daemon
+# resumes the claim itself; D is the operator's `legion claims suspend` at idle, with S1 sent in
+# the same instant, then `legion claims resume`.
+old_pane_under_head() {
+  case_setup "$1"
+  put_plugin "$work/plugins/old"
+  gate_for "$old_root" "$old_contract"
+  start_daemon "$1_daemon_old" "$work/old/legion"
+  the_pane
+  anchor A0
+  gen1=$(generation)
+  stop_daemon "$1_daemon_old"
+  put_plugin "$work/plugins/head"
+  gate_for "$root" "$head_contract"
+  start_daemon "$1_daemon_head" "$work/bin/legion"
+  until_true 120 "the head daemon to hold the claim at rest" at_rest
+  sleep 15
+  record boot
+  note "after the head daemon's boot: generation $(generation) (was $gen1), plugin contract $(claim_json | jq -r .pluginContract)"
+  [ "$(generation)" = "$gen1" ] || note "NOTE: the head daemon's boot relaunched the claim itself"
+}
+after_relaunch() {
+  until_true 600 "the relaunched pane to register" claim_is "(.generation > $gen1) and (.state == \"ready\" or .state == \"idle\" or .state == \"working\")"
+  delay "$1" 0
+  record gen2
+  pipe_pane gen2
+  quiet 30 300
+  anchor A1
+  quiet 150 400
+  record final
+  collect
+  end_case "${case_name}_daemon_head"
+}
+pane_claude() { jq -s -c --arg i "$issue" '[.[] | select(.kind == "start" and .issue == $i and .session != null)] | last' "$evidence/processes.jsonl"; }
+
+run_case_C() {
+  local s1 s2 claude pid
+  old_pane_under_head C
+  s1=$(token_of C S1)
+  delay "$s1" 60000
+  send_now "$(spec S1 "$s1" "Upgrade row case C, Send S1, taken and in flight when the pane's Claude Code is killed: reply with $s1." "$session")" S1
+  soft_wait 90 "S1's turn to reach the stand-in" requested "$s1" || true
+  claude=$(pane_claude)
+  pid=$(jq -r .pid <<<"$claude")
+  [ "$(proc_start "$pid")" = "$(jq -r .start <<<"$claude")" ] || fail "the pane's Claude Code $pid is not the process the monitor recorded"
+  kill -KILL "$pid"
+  note "SIGKILLed the pane's Claude Code $pid at $(date +%s%3N)"
+  s2=$(token_of C S2)
+  send_now "$(spec S2 "$s2" "Upgrade row case C, Send S2, sent right after the kill while the bridge winds down: reply with $s2." "$session")" S2
+  after_relaunch "$s1"
+}
+
+run_case_D() {
+  local s1 s2 claude from
+  old_pane_under_head D
+  s1=$(token_of D S1)
+  delay "$s1" 60000
+  claude=$(pane_claude)
+  from=$(stat -c %s "$evidence/logs/D_daemon_head.log")
+  s2=$(token_of D S2)
+  helper watch-c --log "$evidence/logs/D_daemon_head.log" --from "$from" --claim "$token" --claude-pid "$(jq -r .pid <<<"$claude")" \
+    --claude-start "$(jq -r .start <<<"$claude")" --dispatch "$dispatch_url" --user "$person" \
+    --spec "$(spec S2 "$s2" "Upgrade row case D, Send S2, sent at the first sign of the suspension: reply with $s2." "$session")" \
+    --sent "$cev/sends/S2.json" --out "$cev/watch/watch-c.jsonl" --deadline-ms 300000 &
+  local watcher=$!
+  send_now "$(spec S1 "$s1" "Upgrade row case D, Send S1, sent in the same instant as the operator's suspend: reply with $s1." "$session")" S1
+  claims suspend --claim "$token" >"$cev/suspend.txt" 2>&1 || note "legion claims suspend answered $?: $(tail -c 400 "$cev/suspend.txt")"
+  wait "$watcher" || note "watch-c ended $?: see $cev/watch/watch-c.jsonl"
+  until_true 180 "the claim to be suspended" claim_is '.state == "suspended"'
+  record suspended
+  claims resume --claim "$token" >"$cev/resume.txt" 2>&1 || fail "legion claims resume answered $?: $(tail -c 400 "$cev/resume.txt")"
+  after_relaunch "$s1"
+}
+
+# ---- case W: a phase worker in a turn when the stale-plugin relaunch is due ------------------------
+# As A, but S0's turn is in flight under the old daemon and held there across the restart, so the
+# head daemon's boot finds the claim working and holds the relaunch to the turn's end; S1 arrives
+# during that turn, then S0 is released, and S2 goes the moment the relaunch the turn's end runs
+# is logged.
+run_case_W() {
+  local s0 s1 s2 gen1
+  case_setup W
+  put_plugin "$work/plugins/legacy"
+  gate_for "$old_root" "$old_contract"
+  start_daemon W_daemon_old "$work/old/legion"
+  the_pane
+  anchor A0
+  gen1=$(generation)
+  s0=$(token_of W S0)
+  delay "$s0" 1800000
+  send_now "$(spec S0 "$s0" "Upgrade row case W, Send S0, whose turn is in flight across the daemon's restart: reply with $s0." "$session")" S0
+  until_true 90 "S0's turn to reach the stand-in" requested "$s0"
+  until_true 60 "the old daemon to hold the claim working" claim_is '.state == "working"'
+  record working
+  stop_daemon W_daemon_old
+  put_plugin "$work/plugins/head"
+  gate_for "$root" "$head_contract"
+  s2=$(token_of W S2)
+  helper watch-a --log "$evidence/logs/W_daemon_head.log" --claim "$token" --dispatch "$dispatch_url" --user "$person" \
+    --spec "$(spec S2 "$s2" "Upgrade row case W, Send S2, sent the moment the head daemon logs the relaunch the turn's end runs: reply with $s2." "$session")" \
+    --sent "$cev/sends/S2.json" --out "$cev/watch/watch-a.jsonl" --deadline-ms 900000 &
+  local watcher=$!
+  start_daemon W_daemon_head "$work/bin/legion"
+  soft_wait 120 "the head daemon to log that the relaunch waits for the turn's end" \
+    grep -q "its relaunch waits for the agent's turn to end" "$evidence/logs/W_daemon_head.log" || true
+  record boot
+  s1=$(token_of W S1)
+  send_now "$(spec S1 "$s1" "Upgrade row case W, Send S1, arriving during the turn the relaunch waits for: reply with $s1." "$session")" S1
+  sleep 10
+  delay "$s0" 0
+  note "released S0's held model request at $(date +%s%3N)"
+  wait "$watcher" || note "watch-a ended $?: see $cev/watch/watch-a.jsonl"
+  until_true 600 "the relaunched pane to register on the head plugin" \
+    claim_is "(.generation > $gen1) and (.pluginContract == $head_contract) and (.state == \"ready\" or .state == \"idle\" or .state == \"working\")"
+  record gen2
+  pipe_pane gen2
+  quiet 30 300
+  anchor A1
+  quiet 150 400
+  record final
+  collect
+  end_case W_daemon_head
+}
+
+for name in "${wanted[@]}"; do
+  begin "case-$name"
+  "run_case_$name"
+done
+
+begin table
+helper read --evidence "$evidence" --repo "$root" --dispatch "$dispatch_url" --user "$person" | tee "$evidence/table.txt"
+printf 'upgrade row: %s\n' "$(jq -r '[.rows[] | "\(.case)/\(.label) \(.verdict)"] | join(", ")' "$evidence/table.json")"
