@@ -500,7 +500,8 @@ jobs:
       # download, and passed at one fixed path (GOCACHE in the leg's runtime.bazelrc). setup-go
       # runs in every leg with tests, so the go the other legs refuse is the one it installed.
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
-      - if: steps.restores.outputs.host-go == 'true'
+      - &restore-go-daemon
+        if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -777,14 +778,7 @@ jobs:
       # setup-bazel and any module download; setup-bazel's export-go-env hands their GOCACHE and
       # GOMODCACHE to the tests (.bazelrc's test:ci --test_env=GOCACHE).
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath
-      - if: steps.restores.outputs.host-go == 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      - *restore-go-daemon
       # The module cache made writable, then go-envoy-test, as on the arm64 legs.
       - *writable-go-modules
       - *restore-go-envoy-test

@@ -165,7 +165,6 @@ USERNS_TAG = "requires-userns"
 # lengthens its longest leg by no more than HOST_GO_SECONDS. A browser leg restores no Go cache, so
 # the tag places no browser test.
 HOST_GO_TAG = "host-go"
-HOST_GO_JOBS = ("test-arm64", "test-x86_64")
 # The Go setup a leg without host-go saves, in seconds: setup-go, every cache restore step (the Go
 # caches, the elan restore that every test-arm64 leg makes, and the image leg's) and the chmod steps,
 # the median per leg of the host-go legs less that of the others. Run 49546740381 (test-arm64):
@@ -611,16 +610,16 @@ def select(args):
         # test-arm64's leg 1, which runs the graph checks' `go list`, restores them whenever the
         # class has a host-go test.
         host = {label: seconds for label, seconds in others.items()
-                if job in HOST_GO_JOBS and HOST_GO_TAG in tests[label]["tags"]}
+                if job in HOST_GO_SECONDS and HOST_GO_TAG in tests[label]["tags"]}
         plain = {label: seconds for label, seconds in others.items() if label not in host}
         room = most - 1 if image else most
         together = leg_count(others, room)
         whole, whole_loads = pack(others, together)
         order = sorted(range(len(whole)), key=lambda index: not any(label in host for label in whole[index]))
         whole, whole_loads = [whole[index] for index in order], [whole_loads[index] for index in order]
-        counts = group_counts([host, plain], together)
+        counts = group_counts([host, plain], together) if host and plain else None
         parts, predicted = whole, whole_loads
-        if counts is not None and host and plain:
+        if counts is not None:
             split, split_loads = [], []
             for group, count in zip((host, plain), counts):
                 packed, loads = pack(group, count)
@@ -647,7 +646,7 @@ def select(args):
                 "dispatch_host": any(DISPATCH_HOST_TAG in tests[label]["tags"] for label in part),
                 "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
                 "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
-                "host_go": job in HOST_GO_JOBS and any(HOST_GO_TAG in tests[label]["tags"] for label in part),
+                "host_go": job in HOST_GO_SECONDS and any(HOST_GO_TAG in tests[label]["tags"] for label in part),
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
                 "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
             }
