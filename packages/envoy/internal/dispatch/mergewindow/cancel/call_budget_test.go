@@ -269,10 +269,11 @@ func TestEverySharedCaseCountsCancelRequests(t *testing.T) {
 // budgetBoundaries are the boundaries of an event's calls past the shared table: the asking run
 // found on the last read and absent through three minutes, its listing answered 304, paged
 // listings, the 1,000-result split, the size refusal, every read tried as often as the worker
-// permits, the removal's wait to 60 s, a cold, a warm and an expired token, a missing grant and an
-// unknown attempt's recovery. Each holds the attempts of its one event, by delivery GUID, and
-// those answered 304, to the constants it names. A row that names a TestMergeGroupCancelCases row
-// runs that row, whose own checks hold the path it counts.
+// permits, the removal's wait to 60 s, a cold, a warm and an expired token, a missing grant, an
+// unknown attempt's recovery, a hint GitHub refused, and a second event 10 s and 30 s after the
+// worker's listing of the unfinished runs. Each holds the attempts of its one event, by delivery
+// GUID, and those answered 304, to the constants it names. A row that names a
+// TestMergeGroupCancelCases row runs that row, whose own checks hold the path it counts.
 var budgetBoundaries = []struct {
 	name, mode, event string
 	attempts          int
@@ -375,6 +376,9 @@ var budgetBoundaries = []struct {
 	{"token-expired", "started", "guid-b", 14, 0, tokenRow(time.Minute)},
 	{"missing-actions-write", "started", "guid-b", 13, 0, traceRow("missing-actions-write")},
 	{"unknown-attempt-recovered", "started", "guid-b", 31, 0, traceRow("unknown-attempt-still-unfinished")},
+	{"refused-hint-read-once", "started", "guid-b", 16, 0, traceRow("a-refused-hint-is-read-once")},
+	{"recorded-runs-within-30s", "started", "guid-d", 5, 0, traceRow("a-second-event-within-30-s-takes-the-first-listing")},
+	{"listing-30s-old", "started", "guid-d", 13, 0, traceRow("a-listing-30-s-old-is-taken-again")},
 }
 
 // everyReadAnsweredThirdTime is a fault that answers 502 to the first two attempts of every read

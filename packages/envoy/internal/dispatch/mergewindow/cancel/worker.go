@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/mergegroupcancel"
 )
 
 // The worker's bounds. Every wait is a due time a pass persists (Wait),
@@ -40,6 +41,15 @@ const (
 	// eventBudget is how long after its receipt an event may still make a request: past it the
 	// event is handed to CI's own act, whose run started with the group.
 	eventBudget = 5 * time.Minute
+	// listingFresh is how long after a listing of the unfinished runs began a pass of the worker
+	// decides on it, with each run a workflow_run delivery recorded since read by its ID, rather
+	// than list again: the 30 seconds after which a run the store lacks is read from GitHub. A
+	// decision taken on it misses a run of the asking pull request whose every delivery is lost,
+	// which a decision after the 30 seconds lists again.
+	listingFresh = 30 * time.Second
+	// listingSkew is how long before a listing began a run's record may be stamped and still count
+	// as recorded since: the intake stamps a record with its own process's clock.
+	listingSkew = 10 * time.Second
 	// defaultClaimSpan is how long a claim, and the request deadline beside it, lasts from its
 	// claim or its last renewal, and from the next due time of an event its pass leaves waiting
 	// (Wait), and defaultRenewEvery how often a pass renews it while it works. The span is three
@@ -104,14 +114,15 @@ var errShutdown = errors.New("the process is stopping")
 // worker releases every event it left waiting (Run); a worker that stops with no release leaves
 // each to another worker once its claim and request deadline have passed.
 //
-// A checks_requested event reuses its saved asking run. Otherwise it verifies
-// a workflow_run hint against GitHub or lists runs by branch and head. It lists the
-// unfinished merge-group runs and the unfinished replacement dispatches on queue branches, and
-// hands them to mergegroupcancel.DecideStarted; a destroyed event reads the removed branch and its
-// base twice, ten seconds apart, once the branch no longer names the destroyed head, lists the
-// runs of that head, compares each unfinished head with the base, and hands them to
-// mergegroupcancel.DecideRemoval. The decision is the shared one, never a rule of the worker's
-// own. Each force-cancel the decision gives is recorded attempting before its POST, a
+// A checks_requested event reuses its saved asking run. Otherwise it verifies a workflow_run hint
+// against GitHub or lists runs by branch and head. It lists the unfinished merge-group runs and the
+// unfinished replacement dispatches on queue branches, or, within listingFresh of the start of the
+// worker's last such listing, takes that listing with each run of the asking pull request recorded
+// since read by its ID, and hands them to mergegroupcancel.DecideStarted; a destroyed event reads
+// the removed branch and its base twice, ten seconds apart, once the branch no longer names the
+// destroyed head, lists the runs of that head, compares each unfinished head with the base, and
+// hands them to mergegroupcancel.DecideRemoval. The decision is the shared one, never a rule of the
+// worker's own. Each force-cancel the decision gives is recorded attempting before its POST, a
 // compare-and-set on the run's row as the pass read it (RecordAttempt), and its answer after it
 // (RecordAnswer): a 202 or a 409 is never asked again.
 type Worker struct {
@@ -144,6 +155,16 @@ type Worker struct {
 	// scopes is the expiry of the last token of each repository and permission set whose scope
 	// line was written, so a token is described once however many events use it.
 	scopes map[string]time.Time
+	// listings is the last whole listing of the unfinished runs of each entry the worker took, which
+	// a pass that starts within listingFresh of its start decides on (pass.unfinishedRuns).
+	listings map[Entry]listing
+}
+
+// listing is a whole listing of an entry's unfinished runs (pass.activeRuns): when it began, and
+// the runs, with each run a later pass read by its ID since (pass.recordedRuns).
+type listing struct {
+	began time.Time
+	runs  []mergegroupcancel.Run
 }
 
 // Run runs the worker until ctx ends: a pass at once, then on each wake and at each due time a
@@ -174,7 +195,8 @@ func (w *Worker) Run(ctx context.Context) {
 func (w *Worker) Pass(ctx context.Context) time.Time {
 	c := w.clock()
 	w.purgeRetained(ctx, c.Now())
-	worked := map[int64]bool{}
+	// worked is the HintWakes each event this pass worked had as the pass claimed it.
+	worked := map[int64]int64{}
 	for ctx.Err() == nil {
 		now := c.Now()
 		span := w.span()
@@ -189,18 +211,22 @@ func (w *Worker) Pass(ctx context.Context) time.Time {
 		if !ok {
 			break
 		}
-		if worked[claimed.ID] && claimed.PreviousOwner == "" {
-			// Due again within this pass, at a due time its work set that has come already:
-			// leave it waiting for the next pass, still held for this worker, rather than spin on
-			// it. An event this pass took over from an expired claim is worked, whatever came
-			// before: its takeover marks the force-cancels left attempting unknown.
+		if wakes, done := worked[claimed.ID]; done && wakes == claimed.HintWakes && claimed.PreviousOwner == "" {
+			// Due again within this pass, at a due time its work set that has come already, and
+			// no hint recorded since: leave it waiting for the next pass, still held for this
+			// worker, rather than spin on it. A hint recorded while the pass worked it makes it due
+			// at once (Wait), and this pass works it again to read the hint; one recorded after this
+			// claim keeps it due at once through the Wait below, and its notice earns the next pass.
+			// An event this pass took over from an expired claim is worked, whatever came before:
+			// its takeover marks the force-cancels left attempting unknown.
 			next := now.Add(storeRetry)
-			if err := Wait(ctx, w.DB, claimed.ID, claimed.Owner, w.identity(), Progress{NextDueAt: next}, next.Add(span)); err != nil {
+			progress := Progress{NextDueAt: next, HintWake: &HintWake{Seen: claimed.HintWakes, DueAt: now}}
+			if err := Wait(ctx, w.DB, claimed.ID, claimed.Owner, w.identity(), progress, next.Add(span)); err != nil {
 				w.log().Error("dispatch: merge group cancel: leave an event due again waiting", "event_id", claimed.ID, "error", err)
 			}
 			return next
 		}
-		worked[claimed.ID] = true
+		worked[claimed.ID] = claimed.HintWakes
 		w.work(ctx, claimed)
 	}
 	next, ok, err := NextDue(ctx, w.DB, w.identity())
@@ -277,6 +303,32 @@ func (w *Worker) purgeRetained(ctx context.Context, now time.Time) {
 	case events > 0 || calls > 0 || hints > 0:
 		w.log().Info("dispatch: merge group cancel: purged the events and calls past their retention", "retention", Retention, "events", events, "calls", calls, "hints", hints)
 	}
+}
+
+// recentListing is a copy of the worker's last listing of entry's unfinished runs, and false where
+// none began within listingFresh before now.
+func (w *Worker) recentListing(entry Entry, now time.Time) (listing, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	kept, ok := w.listings[entry]
+	if !ok || now.Before(kept.began) || now.Sub(kept.began) >= listingFresh {
+		return listing{}, false
+	}
+	return listing{began: kept.began, runs: slices.Clone(kept.runs)}, true
+}
+
+// keepListing keeps a copy of l as the worker's last listing of entry's unfinished runs, unless the
+// one it keeps began later.
+func (w *Worker) keepListing(entry Entry, l listing) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if kept, ok := w.listings[entry]; ok && kept.began.After(l.began) {
+		return
+	}
+	if w.listings == nil {
+		w.listings = map[Entry]listing{}
+	}
+	w.listings[entry] = listing{began: l.began, runs: slices.Clone(l.runs)}
 }
 
 // logScope writes the safe line naming a token's repository, permissions and expiry, never the
@@ -358,6 +410,12 @@ type result struct {
 	first, second, last *RefSnapshot
 	asking              *AskingRun
 	answers             []string
+	// refused are the hinted runs GitHub's reads refused as the asking run, persisted with the
+	// event's progress.
+	refused []int64
+	// hintWakes, where set, is the event's HintWakes beside the hints the pass read, for a pass
+	// that leaves the event waiting for its asking run: a hint recorded since makes it due at once.
+	hintWakes *int64
 }
 
 // work works one claimed event and records what came of it.
@@ -436,7 +494,11 @@ func (p *pass) finish(ctx context.Context, r result) {
 	defer cancel()
 	now := p.clock.Now()
 	progress := func(next time.Time) Progress {
-		return Progress{NextDueAt: next, First: r.first, Second: r.second, Asking: r.asking}
+		progress := Progress{NextDueAt: next, First: r.first, Second: r.second, Asking: r.asking, RefusedHints: r.refused}
+		if r.hintWakes != nil {
+			progress.HintWake = &HintWake{Seen: *r.hintWakes, DueAt: now}
+		}
+		return progress
 	}
 	persist := func(next time.Time) error {
 		return Persist(ctx, p.w.DB, p.ev.ID, p.token, progress(next))
@@ -448,9 +510,9 @@ func (p *pass) finish(ctx context.Context, r result) {
 	var err error
 	switch r.disposition {
 	case dispositionLapse:
-		if r.first != nil || r.second != nil {
+		if r.first != nil || r.second != nil || r.asking != nil || len(r.refused) > 0 {
 			if err := persist(now); err != nil {
-				p.log.Error("dispatch: merge group cancel: persist the snapshots of an event whose claim is left to lapse", "error", err)
+				p.log.Error("dispatch: merge group cancel: persist the progress of an event whose claim is left to lapse", "error", err)
 			}
 		}
 		p.log.Warn("dispatch: merge group cancel: the claim is left to lapse, with the event neither released nor decided, so the pass that takes it over once the claim and its request deadline have passed marks the force-cancels left attempting unknown",

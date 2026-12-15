@@ -40,14 +40,15 @@ func (p *pass) started(ctx context.Context) result {
 		return p.failed(err, result{})
 	}
 	asking, found := p.knownAsking(branch)
-	var hints []int64
+	var hints, refused []int64
+	var wakes *int64
 	source := ""
 	if !found {
-		hints = p.hintedRuns(ctx, branch)
+		hints, wakes = p.hintedRuns(ctx, branch)
 		var err error
-		asking, found, err = p.hintedAsking(ctx, branch, hints)
+		asking, found, refused, err = p.hintedAsking(ctx, branch, hints)
 		if err != nil {
-			return p.failed(err, result{})
+			return p.failed(err, result{refused: refused})
 		}
 		source = askingFromHint
 	}
@@ -55,7 +56,7 @@ func (p *pass) started(ctx context.Context) result {
 		source = askingFromListing
 		runs, err := p.listRuns(ctx, "asking_lookup", runQuery{event: "merge_group", branch: branch, headSHA: p.ev.HeadSHA})
 		if err != nil {
-			return p.failed(err, result{})
+			return p.failed(err, result{refused: refused})
 		}
 		asking, found = askingRun(runs, branch, p.ev.HeadSHA)
 	}
@@ -66,31 +67,15 @@ func (p *pass) started(ctx context.Context) result {
 				"branch", branch, "bound", bound)
 			return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "the asking run was not listed by the three-minute bound; CI's own act cancels the older groups"}
 		}
-		return result{disposition: dispositionWait, next: next, why: "the asking run is not listed yet"}
+		return result{disposition: dispositionWait, next: next, why: "the asking run is not listed yet", refused: refused, hintWakes: wakes}
 	}
 	if source != "" {
 		p.log.Info("dispatch: merge group cancel: found the asking run", "asking_source", source, "run_id", asking.ID,
 			"run_created_at", asking.CreatedAt, "hints", len(hints))
 	}
-	r := result{asking: &AskingRun{ID: asking.ID, CreatedAt: asking.CreatedAt}}
-	listed, err := p.activeRuns(ctx)
+	r := result{asking: &AskingRun{ID: asking.ID, CreatedAt: asking.CreatedAt}, refused: refused}
+	listed, err := p.decisionRuns(ctx, branch, source, &asking, &r)
 	if err != nil {
-		return p.failed(err, r)
-	}
-	if !slices.ContainsFunc(listed, func(run mergegroupcancel.Run) bool { return run.ID == asking.ID }) {
-		listed = append(listed, asking)
-	}
-	if source != askingFromListing {
-		// An earlier pass may have persisted a hinted run before it could finish
-		// the active listing. In both cases use the earliest confirmed run.
-		if earliest, _ := askingRun(listed, branch, p.ev.HeadSHA); earliest.ID != asking.ID {
-			p.log.Warn("dispatch: merge group cancel: an unfinished merge_group run of the group's branch and head created before the hinted one is the asking run",
-				"run_id", earliest.ID, "hinted_run_id", asking.ID)
-			asking = earliest
-			r.asking = &AskingRun{ID: asking.ID, CreatedAt: asking.CreatedAt}
-		}
-	}
-	if listed, err = p.resolveNamed(ctx, listed); err != nil {
 		return p.failed(err, r)
 	}
 	return p.act(ctx, mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: asking.ID, HeadBranch: branch}, listed), r)
@@ -107,52 +92,83 @@ func (p *pass) knownAsking(branch string) (mergegroupcancel.Run, bool) {
 }
 
 // hintedRuns is the IDs of the runs that workflow_run deliveries named for the event's entry,
-// branch and head within Retention (RecordRunHint). A read that failed is logged and answers
-// none, so the pass lists the asking run as it does with no hint.
-func (p *pass) hintedRuns(ctx context.Context, branch string) []int64 {
-	hints, err := runHints(ctx, p.w.DB, p.ev.Repo, p.ev.Workflow, branch, p.ev.HeadSHA, p.clock.Now().Add(-Retention))
-	if err != nil && ctx.Err() == nil {
-		p.log.Warn("dispatch: merge group cancel: the run hints could not be read; the asking run is listed", "error", err)
+// branch and head within Retention (RecordRunHint) that GitHub has not refused for the event, and
+// the event's HintWakes beside them (eventHints). A read that failed is logged and answers no run
+// and the HintWakes the claim read, so the pass lists the asking run as it does with no hint, and a
+// hint recorded since the claim still makes the event due at once (Wait).
+func (p *pass) hintedRuns(ctx context.Context, branch string) ([]int64, *int64) {
+	wakes, hints, err := eventHints(ctx, p.w.DB, p.ev.ID, branch, p.clock.Now().Add(-Retention))
+	if err != nil {
+		if ctx.Err() == nil {
+			p.log.Warn("dispatch: merge group cancel: the run hints could not be read; the asking run is listed", "error", err)
+		}
+		claimed := p.ev.HintWakes
+		return nil, &claimed
 	}
-	return hints
+	return hints, &wakes
 }
 
 // hintedAsking reads each hinted run by its ID and answers the one askingRun chooses of those
-// GitHub's answer confirms (hintRefusal), and false where it confirms none. Every field of the run
-// it answers is GitHub's.
-func (p *pass) hintedAsking(ctx context.Context, branch string, hints []int64) (mergegroupcancel.Run, bool, error) {
+// GitHub's answer confirms (hintRefusal), and false where it confirms none, beside the hints
+// GitHub's answers refused. Every field of the run it answers is GitHub's.
+func (p *pass) hintedAsking(ctx context.Context, branch string, hints []int64) (mergegroupcancel.Run, bool, []int64, error) {
 	var confirmed []mergegroupcancel.Run
+	var refused []int64
 	for _, id := range hints {
 		item, found, err := p.readRunItem(ctx, "asking_hint", id)
 		if err != nil {
-			return mergegroupcancel.Run{}, false, err
+			return mergegroupcancel.Run{}, false, refused, err
 		}
 		if why := p.hintRefusal(item, found, branch); why != "" {
 			p.log.Warn("dispatch: merge group cancel: GitHub's read of a hinted run does not confirm it as the group's; the hint is not used",
 				"run_id", id, "why", why)
+			refused = append(refused, id)
 			continue
 		}
 		confirmed = append(confirmed, item.run())
 	}
 	asking, found := askingRun(confirmed, branch, p.ev.HeadSHA)
-	return asking, found, nil
+	return asking, found, refused, nil
 }
 
 // hintRefusal is why GitHub's read of a hinted run refuses it as the event's asking run, "" where
-// it confirms it: a merge_group run of the event's workflow file on the group's branch at its head,
-// created within the window the asking run's listing reads (listedCreation), so a hint confirms
-// only a run that listing names.
+// it confirms it: a merge_group run on the group's branch at its head that the listings could name
+// (runRefusal), so a hint confirms only a run the asking run's listing names.
 func (p *pass) hintRefusal(item runItem, found bool, branch string) string {
+	if why := p.runRefusal(item, found); why != "" {
+		return why
+	}
+	switch {
+	case item.Event != "merge_group":
+		return fmt.Sprintf("the run's event is %q", item.Event)
+	case item.HeadBranch != branch || item.HeadSHA != p.ev.HeadSHA:
+		return fmt.Sprintf("the run is on the branch %q at the head %q", item.HeadBranch, item.HeadSHA)
+	}
+	return ""
+}
+
+// recordRefusal is why GitHub's read of a run a delivery recorded refuses it as a run the listing
+// of the unfinished runs could name, "" where it confirms it: a merge_group run, or a
+// workflow_dispatch run on a queue branch, that the listings could name (runRefusal).
+func (p *pass) recordRefusal(item runItem, found bool) string {
+	if why := p.runRefusal(item, found); why != "" {
+		return why
+	}
+	if item.Event != "merge_group" && (item.Event != "workflow_dispatch" || !strings.HasPrefix(item.HeadBranch, queueBranch)) {
+		return fmt.Sprintf("the run's event is %q on the branch %q", item.Event, item.HeadBranch)
+	}
+	return ""
+}
+
+// runRefusal is why GitHub's read of a run a delivery named refuses it as a run of the event's
+// workflow file, created within the window the listings read (listedCreation), "" where it is one.
+func (p *pass) runRefusal(item runItem, found bool) string {
 	since, until := listedCreation(p.clock.Now())
 	switch {
 	case !found:
 		return "GitHub knows no such run"
 	case item.Path != WorkflowPath(p.ev.Workflow):
 		return fmt.Sprintf("the run is of the workflow %q", item.Path)
-	case item.Event != "merge_group":
-		return fmt.Sprintf("the run's event is %q", item.Event)
-	case item.HeadBranch != branch || item.HeadSHA != p.ev.HeadSHA:
-		return fmt.Sprintf("the run is on the branch %q at the head %q", item.HeadBranch, item.HeadSHA)
 	case item.CreatedAt.Before(since) || item.CreatedAt.After(until):
 		return fmt.Sprintf("the run was created at %s, outside the creation window the listing reads", item.CreatedAt.UTC().Format(time.RFC3339))
 	}
@@ -173,6 +189,167 @@ func askingRun(runs []mergegroupcancel.Run, branch, head string) (mergegroupcanc
 		}
 	}
 	return asking, found
+}
+
+// decisionRuns is the runs DecideStarted takes for asking: the unfinished runs (unfinishedRuns),
+// the asking run where they leave it out, and the runs a replacement's title names that they leave
+// out (resolveNamed). Where the asking run came from no listing of the event's own, an earlier run
+// of its branch and head among them is the asking run, set on asking and on r. Where they came
+// from the worker's recent listing, and that listing is listingFresh old once every read is
+// answered, it takes them again from a listing of the pass's own, so no decision rests on an older
+// listing. It logs where they came from.
+func (p *pass) decisionRuns(ctx context.Context, branch, source string, asking *mergegroupcancel.Run, r *result) ([]mergegroupcancel.Run, error) {
+	reuse := true
+	for {
+		u, err := p.unfinishedRuns(ctx, branch, asking.ID, source != askingFromListing, reuse)
+		if err != nil {
+			return nil, err
+		}
+		listed := u.runs
+		if !slices.ContainsFunc(listed, func(run mergegroupcancel.Run) bool { return run.ID == asking.ID }) {
+			listed = append(listed, *asking)
+		}
+		if source != askingFromListing {
+			// An earlier pass may have persisted a hinted run before it could finish
+			// the active listing. In both cases use the earliest confirmed run.
+			if earliest, _ := askingRun(listed, branch, p.ev.HeadSHA); earliest.ID != asking.ID {
+				p.log.Warn("dispatch: merge group cancel: a merge_group run of the group's branch and head created before the hinted one is the asking run",
+					"run_id", earliest.ID, "hinted_run_id", asking.ID)
+				*asking = earliest
+				r.asking = &AskingRun{ID: asking.ID, CreatedAt: asking.CreatedAt}
+			}
+		}
+		if listed, err = p.resolveNamed(ctx, listed); err != nil {
+			return nil, err
+		}
+		if age := p.clock.Now().Sub(u.began); u.recent && age >= listingFresh {
+			p.log.Info("dispatch: merge group cancel: the recent listing aged past 30 seconds during the pass's reads; the unfinished runs are listed",
+				"listed_at", u.began, "age", age, "recorded_reads", u.reads)
+			reuse = false
+			continue
+		}
+		from := "listing"
+		if u.recent {
+			from = "recent_listing"
+		}
+		p.log.Info("dispatch: merge group cancel: the unfinished runs", "source", from, "listed_at", u.began, "runs", len(u.runs),
+			"recorded_reads", u.reads)
+		return listed, nil
+	}
+}
+
+// unfinished is the unfinished runs a pass took (unfinishedRuns): when the listing they come from
+// began, whether that is the worker's recent listing, and how many recorded runs the pass read by
+// their IDs beside it.
+type unfinished struct {
+	runs   []mergegroupcancel.Run
+	began  time.Time
+	recent bool
+	reads  int
+}
+
+// unfinishedRuns is every unfinished merge_group run of the workflow and every unfinished
+// workflow_dispatch run on a queue branch: where reuse is set, the worker's last listing of the
+// entry, where it began within listingFresh of now, completed by recentRuns; else, or where
+// recentRuns cannot complete it, a listing of the pass's own (activeRuns). The worker keeps the
+// unfinished runs of either for the passes after it. Where lookup is set, the asking run came from
+// no listing of the event's own, and the worker's listing can predate an earlier run of its branch
+// and head, which is then the asking run, and no record shows there is none: before it takes that
+// listing it lists the branch and head again, and the runs it answers, whatever their status, stay
+// with the runs it answers either way.
+func (p *pass) unfinishedRuns(ctx context.Context, branch string, asking int64, lookup, reuse bool) (unfinished, error) {
+	entry := Entry{Repo: p.ev.Repo, Workflow: p.ev.Workflow}
+	var looked []mergegroupcancel.Run
+	if recent, ok := p.w.recentListing(entry, p.clock.Now()); reuse && ok {
+		if lookup {
+			var err error
+			if looked, err = p.listRuns(ctx, "asking_lookup", runQuery{event: "merge_group", branch: branch, headSHA: p.ev.HeadSHA}); err != nil {
+				return unfinished{}, err
+			}
+		}
+		runs, reads, ok, err := p.recentRuns(ctx, branch, asking, withRuns(recent.runs, looked), recent.began)
+		if err != nil {
+			return unfinished{}, err
+		}
+		if ok {
+			kept := slices.DeleteFunc(slices.Clone(runs), func(run mergegroupcancel.Run) bool { return run.Status == "completed" })
+			p.w.keepListing(entry, listing{began: recent.began, runs: kept})
+			return unfinished{runs: runs, began: recent.began, recent: true, reads: reads}, nil
+		}
+	}
+	now := p.clock.Now()
+	runs, err := p.activeRuns(ctx)
+	if err != nil {
+		return unfinished{}, err
+	}
+	p.w.keepListing(entry, listing{began: now, runs: runs})
+	return unfinished{runs: withRuns(runs, looked), began: now}, nil
+}
+
+// withRuns is runs with each of more whose ID runs does not hold.
+func withRuns(runs, more []mergegroupcancel.Run) []mergegroupcancel.Run {
+	for _, run := range more {
+		if !slices.ContainsFunc(runs, func(known mergegroupcancel.Run) bool { return known.ID == run.ID }) {
+			runs = append(runs, run)
+		}
+	}
+	return runs
+}
+
+// recentRuns is runs, a listing that began at began, with each run of the asking pull request
+// recorded since read by its ID (recordedRuns). It answers how many records it read, and false
+// where the records cannot be read.
+func (p *pass) recentRuns(ctx context.Context, branch string, asking int64, runs []mergegroupcancel.Run, began time.Time) ([]mergegroupcancel.Run, int, bool, error) {
+	records, err := runRecordsSince(ctx, p.w.DB, p.ev.Repo, p.ev.Workflow, began.Add(-listingSkew))
+	if err != nil {
+		if ctx.Err() == nil {
+			p.log.Warn("dispatch: merge group cancel: the recorded runs could not be read; the unfinished runs are listed", "error", err)
+		}
+		return nil, 0, false, nil
+	}
+	read, reads, err := p.recordedRuns(ctx, branch, asking, runs, records)
+	if err != nil {
+		return nil, reads, false, err
+	}
+	return append(runs, read...), reads, true, nil
+}
+
+// recordedRuns reads by its ID each run of records on a queue branch of the asking pull request
+// that listed does not name, other than the asking run, and answers those GitHub's answers confirm
+// (recordRefusal) and name unfinished, beside how many it read. A record names no run the decision
+// takes: GitHub's answer does. A run of another pull request is none the decision may cancel, and
+// is not read.
+func (p *pass) recordedRuns(ctx context.Context, branch string, asking int64, listed []mergegroupcancel.Run, records []runRecord) ([]mergegroupcancel.Run, int, error) {
+	pr, ok := mergegroupcancel.AskingPullRequest(branch)
+	if !ok {
+		return nil, 0, nil
+	}
+	known := map[int64]bool{asking: true}
+	for _, run := range listed {
+		known[run.ID] = true
+	}
+	var runs []mergegroupcancel.Run
+	reads := 0
+	for _, record := range records {
+		if known[record.ID] || !mergegroupcancel.OfPullRequest(record.HeadBranch, pr) {
+			continue
+		}
+		known[record.ID] = true
+		reads++
+		item, found, err := p.readRunItem(ctx, "run_read", record.ID)
+		if err != nil {
+			return nil, reads, err
+		}
+		if why := p.recordRefusal(item, found); why != "" {
+			p.log.Warn("dispatch: merge group cancel: GitHub's read of a recorded run does not confirm it as a run the listing names; the record is not used",
+				"run_id", record.ID, "why", why)
+			continue
+		}
+		if item.Status != "completed" {
+			runs = append(runs, item.run())
+		}
+	}
+	return runs, reads, nil
 }
 
 // activeRuns is every unfinished merge_group run of the workflow and every unfinished

@@ -373,17 +373,24 @@ func (r *rig) olderAndAsking(older, asking int64) (*fakeRun, *fakeRun) {
 }
 
 // hint records, received at at, the hint of run id for the branch and head of the group whose run
-// of is, as the intake records a workflow_run delivery's, and answers whether it was the run's
-// first and how many events it woke.
+// of is, as the intake records a workflow_run delivery that names no attempt or status, and
+// answers whether it was the run's first and how many events it woke.
 func (r *rig) hint(id int64, of *fakeRun, at time.Time) (bool, int64) {
 	r.t.Helper()
-	inserted, woken, err := cancel.RecordRunHint(r.t.Context(), r.db.Pool, cancel.RunHint{
-		Repo: testRepo, Workflow: testWorkflow, HeadBranch: of.HeadBranch, HeadSHA: of.HeadSHA, RunID: id,
-	}, at)
+	recorded, woken := r.runRecord(cancel.RunHint{HeadBranch: of.HeadBranch, HeadSHA: of.HeadSHA, RunID: id}, at)
+	return recorded == cancel.RunInserted, woken
+}
+
+// runRecord records h, of the rig's entry, received at at, as the intake records a workflow_run
+// delivery, and answers what it did and how many events it woke.
+func (r *rig) runRecord(h cancel.RunHint, at time.Time) (cancel.RunRecorded, int64) {
+	r.t.Helper()
+	h.Repo, h.Workflow = testRepo, testWorkflow
+	recorded, woken, err := cancel.RecordRunHint(r.t.Context(), r.db.Pool, h, at)
 	if err != nil {
-		r.t.Fatalf("hint run %d: %v", id, err)
+		r.t.Fatalf("record run %d: %v", h.RunID, err)
 	}
-	return inserted, woken
+	return recorded, woken
 }
 
 // found is guid's found line of its asking run, failing the row unless it has exactly one.
@@ -452,8 +459,8 @@ func (r *rig) requireReleased(id int64, guid string) cancel.Event {
 }
 
 // failingDB is a store that refuses each statement fail names, as one whose connection dropped
-// would: the statement is not sent and answers errRefused. Every other statement goes to DB. Exec
-// and Query are the routes of the statements a row refuses (RecordAnswer's, MarkUnknown's).
+// would: the statement is not sent and answers errRefused. Every other statement goes to DB. Exec,
+// Query and QueryRow are the routes of the statements a row refuses.
 type failingDB struct {
 	cancel.DB
 	fail    func(sql string) bool
@@ -483,6 +490,18 @@ func (d *failingDB) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 	}
 	return d.DB.Query(ctx, sql, args...)
 }
+
+func (d *failingDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if d.refuses(sql) {
+		return refusedRow{}
+	}
+	return d.DB.QueryRow(ctx, sql, args...)
+}
+
+// refusedRow is the row of a statement failingDB refused.
+type refusedRow struct{}
+
+func (refusedRow) Scan(...any) error { return errRefused }
 
 // markUnknownSQL and recordAnswerSQL name MarkUnknown's statement and RecordAnswer's, by text each
 // alone holds. A row counts what its store refused, so a statement that no longer holds its text

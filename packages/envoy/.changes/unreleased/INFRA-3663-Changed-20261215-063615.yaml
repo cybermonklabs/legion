@@ -2,14 +2,20 @@ kind: Changed
 body: |-
   The merge-group cancel takes the asking run of a `checks_requested` event from the
   `workflow_run` deliveries the delivery intake already receives, in place of listing the
-  workflow's runs every 15 seconds until the run appears. The intake records the run that each
-  merge_group run of a listed workflow names as a hint, and wakes an event that already waits.
-  The worker reads each hinted run by its ID and takes it only when GitHub's answer names the
-  entry's workflow file, the `merge_group` event, the group's branch and head, and a creation time
-  within the listing's window. Without a confirmed hint, it lists as before, through the same
-  three-minute bound. The worker logs `found the asking run` with `asking_source` `hint` or
-  `listing` for each asking run, and the request lines name the new `asking_hint` call. Migration
-  `20261215061628` adds `merge_group_cancel_run_hints`. The purge deletes hints older than
+  workflow's runs every 15 seconds until the run appears. The intake records each merge_group run,
+  and each workflow_dispatch run on a queue branch, of a listed workflow, with its attempt and
+  status; a merge_group run's first record is a hint, which wakes an event that waits for its run,
+  also while a pass holds that event. The worker reads each hinted run by its ID and takes it only
+  when GitHub's answer names the entry's workflow file, the `merge_group` event, the group's branch
+  and head, and a creation time within the listing's window; a hint GitHub refuses is read once for
+  an event. Without a confirmed hint, it lists as before, through the same three-minute bound. A
+  decision within 30 seconds of the worker's last listing of the unfinished runs takes that
+  listing, reading by its ID each run of the asking pull request recorded since and, where its
+  asking run came from a hint, listing the group's branch and head again, in place of ten more
+  listings. The worker logs `found the asking run` with `asking_source` `hint` or `listing`
+  for each asking run, and `the unfinished runs` with their `source`, and the request lines name
+  the new `asking_hint` call. Migration `20261215061628` adds `merge_group_cancel_run_hints` and
+  two columns of `merge_group_cancel_events`. The purge deletes the runs no delivery named in
   72 hours.
 time: 2026-12-15T06:36:15Z
 custom:

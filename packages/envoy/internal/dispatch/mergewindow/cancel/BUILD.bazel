@@ -43,6 +43,7 @@ go_test(
         "worker_lifecycle_test.go",
         "worker_removed_test.go",
         "worker_rig_test.go",
+        "worker_run_events_test.go",
         "worker_started_test.go",
         "worker_test.go",
     ],
