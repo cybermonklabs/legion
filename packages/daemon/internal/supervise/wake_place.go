@@ -87,8 +87,8 @@ func (w *wake) leave() {
 // position in memory (keepWakePlace), and so does the suspension of a fresh session one of them
 // asks for (RequestSuspend.KeepsWakePlace): its queue, its order among the pacing's joins, and its
 // original join time and turn. The claim's next launch takes the position back ahead of every
-// wake that joined that queue later (placeFor), in the first queue where the position was kept
-// there, even once the charged death that put it there is cleared, or where this rule names the
+// later join of the same rank in that queue (placeFor), in the first queue where the position was
+// kept there, even once the charged death that put it there is cleared, or where this rule names the
 // first now, including a standing sign-off mark. The line its let-out writes counts its wait and
 // turns from the original join, and a returned position counts in the bound the pacer keeps for a
 // first-queue wake (wakepace.Pacer).
