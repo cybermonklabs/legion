@@ -7,25 +7,42 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestTheFollowerReadsListNoSessionTheCallerDoesNotSee: HIDDEN's session follows SEEN's ask and
 // the thread of SEEN's comment, both rows every viewer reads, and holds a title of its own.
-// sightControl, which sees HIDDEN, reads it in both lists with that title; sightOutsider, which
-// does not, reads neither the session, nor its title, nor a row standing for it: its lists are
-// the control's less that one row, so no count of them says a session of a project it does not
-// see follows either. Once HIDDEN is no longer private the outsider reads what the control reads.
+// sightControl, which sees HIDDEN, reads it with that title in every read that carries a
+// follower: the two follower routes, the ask read of both versions, and an issue's ask list with
+// its threads, which reads them as the Inbox does (loadInboxAskFollowers). sightOutsider, which
+// does not see HIDDEN, reads neither the session, nor its title, nor a row standing for it: each
+// of its lists is the control's less that one row, so no count of them says a session of a
+// project it does not see follows either. Once HIDDEN is no longer private the outsider reads
+// what the control reads.
+//
+// The Inbox itself (GET /api/v1/inbox) is no read of this test: its row is sightUntilPrivate
+// (route_api_v1_inbox+get.go:13), so the gate refuses every caller while HIDDEN is private. The
+// issue's ask list drives the same followers read (loadAskThreads), and the Inbox binds the same
+// rule once E2a moves its row.
 //
 // Controls, each a scratch change that fails the test:
 //   - in listCommentThreadFollowers, drop the followersSeenBy call: the outsider reads the
 //     session, failing at "the outsider reads /api/v1/comments/<SEEN's comment>/followers naming
 //     HIDDEN's session";
 //   - in listAskFollowers, drop it: the same line for /api/v1/asks/<SEEN's ask>/followers;
-//   - in followersSeenBy, return rows before the viewer is read: both of those lines fail;
+//   - in getAsk (api/asks.go), drop it: the same line for /api/v1/asks/<SEEN's ask> and for its
+//     v2 twin with include=thread;
+//   - in loadInboxAskFollowers, drop the followerListsSeenBy call: the same line for
+//     /api/v1/issues/<SEEN's issue>/asks?thread=1;
+//   - in followersSeenBy, return rows before the viewer is read, and in followerListsSeenBy
+//     return nil first: every one of those lines fails;
 //   - in followersSeenBy, drop every row instead (`return !seen[session(row)]` to `return true`):
-//     the control reads neither list, failing at "the control reads … without HIDDEN's session".
+//     the control reads no follower anywhere, failing at "the control reads … without HIDDEN's
+//     session".
 func TestTheFollowerReadsListNoSessionTheCallerDoesNotSee(t *testing.T) {
 	t.Parallel()
 	const title = "The private follower"
@@ -43,6 +60,11 @@ func TestTheFollowerReadsListNoSessionTheCallerDoesNotSee(t *testing.T) {
 	})
 	askFollowers := "/api/v1/asks/" + f.seen.ask + "/followers"
 	threadFollowers := "/api/v1/comments/" + f.seen.comment + "/followers"
+	// The reads that carry a follower beside the rest of a thread: one ask in both versions, and
+	// an issue's ask list with its threads, whose followers are the Inbox's own read.
+	askThreadRead := "/api/v1/asks/" + f.seen.ask
+	askReadV2 := "/api/v2/asks/" + f.seen.ask + "?include=thread"
+	issueAsks := "/api/v1/issues/" + f.seen.issue + "/asks?thread=1"
 	read := func(t *testing.T, target, login string) string {
 		t.Helper()
 		response := dispatchRequest(t, f.rig.handler, http.MethodGet, target, nil, login)
@@ -51,17 +73,38 @@ func TestTheFollowerReadsListNoSessionTheCallerDoesNotSee(t *testing.T) {
 		}
 		return response.Body.String()
 	}
-	// listed is how many rows target answers login, read through each route's own shape.
+	// listed is how many follower rows target answers login, read through each route's own shape:
+	// a followers route's list, the thread an ask read carries (flattened in /api/v1, under
+	// "thread" in /api/v2), and the threads of an issue's ask list, each under its row.
 	listed := func(t *testing.T, target, login string) int {
 		t.Helper()
 		response := dispatchRequest(t, f.rig.handler, http.MethodGet, target, nil, login)
-		if target == askFollowers {
-			return len(decodeBody[askFollowersRead](t, response).Followers)
+		type thread struct {
+			Followers []model.AskFollower `json:"followers"`
 		}
-		return len(decodeBody[commentThreadFollowers](t, response).Followers)
+		switch target {
+		case askFollowers:
+			return len(decodeBody[askFollowersRead](t, response).Followers)
+		case threadFollowers:
+			return len(decodeBody[commentThreadFollowers](t, response).Followers)
+		case askReadV2:
+			return len(decodeBody[struct {
+				Thread thread `json:"thread"`
+			}](t, response).Thread.Followers)
+		case issueAsks:
+			total := 0
+			for _, row := range decodeBody[[]struct {
+				Thread thread `json:"thread"`
+			}](t, response) {
+				total += len(row.Thread.Followers)
+			}
+			return total
+		}
+		return len(decodeBody[thread](t, response).Followers)
 	}
+	carriers := []string{askFollowers, threadFollowers, askThreadRead, askReadV2, issueAsks}
 
-	for _, target := range []string{askFollowers, threadFollowers, "/api/v2/comments/" + f.seen.comment + "/followers"} {
+	for _, target := range append(slices.Clone(carriers), "/api/v2/comments/"+f.seen.comment+"/followers") {
 		if body := read(t, target, sightControl); !strings.Contains(body, f.hiddenSession) {
 			t.Errorf("the control reads %s without HIDDEN's session %s: %s", target, f.hiddenSession, body)
 		}
@@ -76,7 +119,7 @@ func TestTheFollowerReadsListNoSessionTheCallerDoesNotSee(t *testing.T) {
 	if body := read(t, threadFollowers, sightControl); !strings.Contains(body, title) {
 		t.Errorf("the control reads %s without the title %q of HIDDEN's session: %s", threadFollowers, title, body)
 	}
-	for _, target := range []string{askFollowers, threadFollowers} {
+	for _, target := range carriers {
 		control, outsider := listed(t, target, sightControl), listed(t, target, sightOutsider)
 		if control-outsider != 1 {
 			t.Errorf("%s lists %d rows to the control and %d to the outsider, want the control one more: HIDDEN's session",
@@ -85,7 +128,7 @@ func TestTheFollowerReadsListNoSessionTheCallerDoesNotSee(t *testing.T) {
 	}
 
 	f.hiddenNoLonger(t)
-	for _, target := range []string{askFollowers, threadFollowers} {
+	for _, target := range carriers {
 		if got, want := read(t, target, sightOutsider), read(t, target, sightControl); got != want {
 			t.Errorf("with HIDDEN public the outsider reads %s as\n%s\nwant the control's\n%s", target, got, want)
 		}

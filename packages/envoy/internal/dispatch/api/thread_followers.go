@@ -325,6 +325,35 @@ func followersSeenBy[Row any](s *server, r *http.Request, rows []Row, session fu
 	return slices.DeleteFunc(slices.Clone(rows), func(row Row) bool { return !seen[session(row)] }), nil
 }
 
+// followerListsSeenBy is lists, each a list of follower rows under its own key, without each row
+// naming a session the viewer ctx carries does not see (followersSeenBy's rule), in one read for
+// every list: the lists an ask-threads read answers (loadInboxAskFollowers), which no request
+// reaches. A context carrying no viewer, which is the server's own read and a route the gate
+// carries none for, and a viewer that sees every row, leave every list as it is and read nothing.
+func followerListsSeenBy[Row any](ctx context.Context, q queryer, lists map[string][]Row, session func(Row) string) error {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return nil
+	}
+	var ids []string
+	for _, rows := range lists {
+		for _, row := range rows {
+			ids = append(ids, session(row))
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	seen, err := sessionsSeenBy(ctx, q, viewer, ids)
+	if err != nil {
+		return err
+	}
+	for key, rows := range lists {
+		lists[key] = slices.DeleteFunc(rows, func(row Row) bool { return !seen[session(row)] })
+	}
+	return nil
+}
+
 // commentIssueReachQuery reads the issue the thread rooted at $1 is on, that issue's route and its
 // session claimant (threadreach.IssueSessionClaimantSQL): what threadreach.ReachesSpecCredits
 // decides from, as the outbox's batch read gives it a comment event's issue. Every comment of a
