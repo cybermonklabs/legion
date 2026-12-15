@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,10 +63,11 @@ func provisionCIEvidence(t *testing.T, conn *natsgo.Conn) {
 }
 
 // ciRouteStart is a listener's start of its GitHub webhook route over one account
-// (startCIRoute): the CI store openCIWebhookStore opened, the webhook routes main opens behind the
-// webhook gate, and what the start logged.
+// (startCIRoute): the CI store openCIWebhookStore opened, where it publishes its revision loop, the
+// webhook routes main opens behind the webhook gate, and what the start logged.
 type ciRouteStart struct {
 	ci       *ciWebhookStore
+	loops    *atomic.Pointer[cistore.RevisionLoop]
 	webhooks http.Handler
 	logs     *cmdtest.LockedBuffer
 }
@@ -79,7 +81,8 @@ func startCIRoute(t *testing.T, client *bus.Client, env map[string]string, optio
 	t.Helper()
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test", logs)
-	ci, err := openCIWebhookStore(testwait.Context(t), client, logger, func(name string) string { return env[name] }, "", 1, []string{client.Conn.ConnectedUrl()}, append(heldClient(t), options...)...)
+	loops := new(atomic.Pointer[cistore.RevisionLoop])
+	ci, err := openCIWebhookStore(testwait.Context(t), client, logger, func(name string) string { return env[name] }, "", 1, loops, []string{client.Conn.ConnectedUrl()}, append(heldClient(t), options...)...)
 	if err != nil {
 		t.Fatalf("the start ended at the CI store's open, where the listener exits: %v\n%s", err, logs.String())
 	}
@@ -87,13 +90,13 @@ func startCIRoute(t *testing.T, client *bus.Client, env map[string]string, optio
 		if !ci.stop(testwait.Context(t)) {
 			t.Errorf("the revision loop did not stop")
 		}
-		ci.store.StopWatch()
+		ci.ciStore().StopWatch()
 	})
-	return &ciRouteStart{ci: ci, webhooks: ciRouteWebhooks(ci, client, logger), logs: logs}
+	return &ciRouteStart{ci: ci, loops: loops, webhooks: ciRouteWebhooks(ci, client, logger), logs: logs}
 }
 
 // ciRouteWebhooks is the webhook gate main opens over ci: the GitHub and Slack routes, the GitHub
-// route closed while ci's evidence bucket is not ready.
+// route refusing the events that record checks while ci's evidence bucket is not ready.
 func ciRouteWebhooks(ci *ciWebhookStore, client *bus.Client, logger *logging.Logger) http.Handler {
 	hooks := webhookRoutes(&webhook.WebhookConfig{
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"},
@@ -101,28 +104,47 @@ func ciRouteWebhooks(ci *ciWebhookStore, client *bus.Client, logger *logging.Log
 		BodyBudget: webhook.DefaultBodyBudget,
 	}, nil)
 	gate := newStartingGate("webhook", logger)
-	openWebhooks(gate, ci.routes(hooks, logger), client, ci.ciStore())
+	openWebhooks(gate, ci.routes(hooks, logger), client, ci.recorder())
 	return gate
 }
 
-// post answers an unsigned delivery to path through webhooks: a route that serves refuses its
-// signature, and a closed one answers 503 "service starting".
-func post(t *testing.T, webhooks http.Handler, path string) (int, string) {
+// post answers an unsigned delivery of event to path through webhooks: a route that serves refuses
+// its signature, and a closed one answers 503 "service starting".
+func post(t *testing.T, webhooks http.Handler, path, event string) (int, string) {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"zen":"unsigned"}`)).WithContext(testwait.Context(t))
-	request.Header.Set("X-GitHub-Event", "ping")
+	request.Header.Set("X-GitHub-Event", event)
 	request.Header.Set("X-GitHub-Delivery", "ci-evidence-readiness")
 	testwait.Returns(t, "POST "+path+" to answer", func() { webhooks.ServeHTTP(recorder, request) })
 	return recorder.Code, recorder.Body.String()
 }
 
-// ciEvidenceHealth answers /healthz, as the listener mounts it, over healthy, with the CI evidence
-// refusal refused, which openCIWebhookStore's start hands it (listenerDeps.ciEvidence).
-func ciEvidenceHealth(t *testing.T, healthy *listenerDeps, refused error) (int, listenerwire.Health) {
+// refusedPullRequestDelivery is the delivery id of refusedPullRequest, which its envelope carries as
+// its source event id.
+const refusedPullRequestDelivery = "ci-evidence-refused-pull-request"
+
+// refusedPullRequest is the body of a pull request of acme/widgets#7 opened, which the GitHub route
+// publishes on that pull request's topic and records nothing of.
+const refusedPullRequest = `{"action":"opened","number":7,` +
+	`"pull_request":{"number":7,"title":"opened while the CI evidence bucket is not ready","html_url":"https://github.com/acme/widgets/pull/7","user":{"login":"example-author"},"body":"a pull request body with no trigger in it"},` +
+	`"repository":{"name":"widgets","owner":{"login":"acme"},"full_name":"acme/widgets"},` +
+	`"sender":{"login":"example-author","type":"User"}}`
+
+// githubRecordingEvents are the GitHub events whose deliveries the GitHub route records in the CI
+// store (webhook.GitHubHandler), and githubPublishingEvents some it records nothing of, a commit
+// status among them, which the route drops.
+var (
+	githubRecordingEvents  = []string{"check_run", "check_suite", "workflow_run"}
+	githubPublishingEvents = []string{"pull_request", "issue_comment", "push", "status", "ping"}
+)
+
+// ciEvidenceHealth answers /healthz, as the listener mounts it, over healthy, with ci as the
+// listener's CI store (listenerDeps.ci), whose refusal it reports.
+func ciEvidenceHealth(t *testing.T, healthy *listenerDeps, ci *ciWebhookStore) (int, listenerwire.Health) {
 	t.Helper()
 	deps := *healthy
-	deps.ciEvidence = refused
+	deps.ci = ci
 	var state atomic.Pointer[listenerDeps]
 	state.Store(&deps)
 	recorder := httptest.NewRecorder()
@@ -134,21 +156,46 @@ func ciEvidenceHealth(t *testing.T, healthy *listenerDeps, refused error) (int, 
 	return recorder.Code, health
 }
 
-// requireRouteClosed fails unless refused is a refusal of the CI evidence bucket that names reason
-// and is one of the three reasons a listener keeps its GitHub route closed for; unless that route
-// answers 503 "service starting" through the webhook gate while the Slack route serves; and unless
-// /healthz over healthy, given the refusal, answers 200 "degraded" naming the CI evidence bucket and
-// reason. logs, where not nil, is what the start logged, which must carry its ERROR line with the
-// reason.
-func requireRouteClosed(t *testing.T, healthy *listenerDeps, webhooks http.Handler, logs *cmdtest.LockedBuffer, refused, reason error, words string) {
+// requireRouteClosed fails unless ci's refusal is a refusal of the CI evidence bucket that names
+// reason and is one of the three reasons a listener refuses the events that record checks for;
+// unless the GitHub route answers a delivery of each such event (githubRecordingEvents) 503
+// "service starting" through the webhook gate, unsigned, so before it reads the body; unless it
+// serves each other event (githubPublishingEvents), refusing the unsigned delivery's signature, and
+// publishes a signed pull request's delivery on client's notification stream; unless the Slack
+// route serves; and unless /healthz over healthy, with ci, answers 200 "degraded" naming the CI
+// evidence bucket and reason. logs, where not nil, is what the start logged, which must carry its
+// ERROR line with the reason.
+func requireRouteClosed(t *testing.T, healthy *listenerDeps, webhooks http.Handler, client *bus.Client, logs *cmdtest.LockedBuffer, ci *ciWebhookStore, reason error, words string) {
 	t.Helper()
-	if refused == nil || !errors.Is(refused, reason) || !evidenceNotReady(refused) || !strings.Contains(refused.Error(), words) {
+	if refused := ci.refusal(); refused == nil || !errors.Is(refused, reason) || !evidenceNotReady(refused) || !strings.Contains(refused.Error(), words) {
 		t.Fatalf("the start's refusal of the CI evidence bucket is %v, want %v naming %q", refused, reason, words)
 	}
-	if code, answer := post(t, webhooks, "/webhook/github"); code != http.StatusServiceUnavailable || !strings.Contains(answer, "service starting") {
-		t.Fatalf("POST /webhook/github while the CI evidence bucket is not ready: %d %q, want the closed gate's 503 service starting", code, answer)
+	for _, event := range githubRecordingEvents {
+		if code, answer := post(t, webhooks, "/webhook/github", event); code != http.StatusServiceUnavailable || !strings.Contains(answer, "service starting") {
+			t.Fatalf("POST /webhook/github of a %s while the CI evidence bucket is not ready: %d %q, want the closed gate's 503 service starting", event, code, answer)
+		}
 	}
-	if code, answer := post(t, webhooks, "/webhook/slack"); code == http.StatusServiceUnavailable {
+	for _, event := range githubPublishingEvents {
+		if code, answer := post(t, webhooks, "/webhook/github", event); code != http.StatusUnauthorized {
+			t.Fatalf("POST /webhook/github of an unsigned %s while the CI evidence bucket is not ready: %d %q, want the route's 401 for its signature, since it records no check of a %s", event, code, answer, event)
+		}
+	}
+	recorder := httptest.NewRecorder()
+	request := githubDelivery("pull_request", refusedPullRequestDelivery, refusedPullRequest).WithContext(testwait.Context(t))
+	testwait.Returns(t, "the pull request's delivery to answer", func() { webhooks.ServeHTTP(recorder, request) })
+	if recorder.Code != http.StatusOK || recorder.Body.String() != "ok" {
+		t.Fatalf("a signed pull request's delivery while the CI evidence bucket is not ready: %d %q, want 200 ok", recorder.Code, recorder.Body.String())
+	}
+	subject := contracts.GithubSubject("acme", "widgets", "pr.7")
+	message, err := client.JS().GetLastMsg(bus.Stream, subject)
+	if err != nil {
+		t.Fatalf("the pull request answered 200 while the CI evidence bucket is not ready, and the stream holds nothing on %s: %v", subject, err)
+	}
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(message.Data, &envelope); err != nil || envelope.SourceEventID != refusedPullRequestDelivery {
+		t.Fatalf("the stream's last message on %s is %s (%v), want the pull request's delivery %s", subject, message.Data, err, refusedPullRequestDelivery)
+	}
+	if code, answer := post(t, webhooks, "/webhook/slack", "ping"); code == http.StatusServiceUnavailable {
 		t.Fatalf("POST /webhook/slack while the CI evidence bucket is not ready: %d %q, want the Slack route served, since it records no check", code, answer)
 	}
 	if logs != nil {
@@ -157,7 +204,7 @@ func requireRouteClosed(t *testing.T, healthy *listenerDeps, webhooks http.Handl
 			t.Fatalf("the start logged no ERROR %q naming %q:\n%s", ciEvidenceNotReadyLine, words, logs.String())
 		}
 	}
-	code, health := ciEvidenceHealth(t, healthy, refused)
+	code, health := ciEvidenceHealth(t, healthy, ci)
 	if code != http.StatusOK || health.Status != listenerwire.HealthDegraded || !strings.Contains(health.Error, "CI evidence bucket unavailable: ") || !strings.Contains(health.Error, words) {
 		t.Fatalf("/healthz while the CI evidence bucket is not ready: %d %+v, want 200 degraded naming the CI evidence bucket and %q", code, health, words)
 	}
@@ -167,24 +214,24 @@ func requireRouteClosed(t *testing.T, healthy *listenerDeps, webhooks http.Handl
 }
 
 // A listener with the GitHub webhook route opens the CI evidence bucket by name and never makes it,
-// and takes in no delivery on that route until the bucket is there, granted, and holds the
-// settings that decide how the store behaves (cistore.EvidenceBucketConfig, EvidenceBucketReady).
-// An absent bucket, a lookup the listener's grant refuses (natsgrant.WebhookListener less its
-// evidence entries, withoutEvidenceAccess) and a bucket that differs from its row in one such setting each
-// leave the start going, with no exit, its GitHub route answering the closed gate's 503 while the
-// Slack route serves, the reason logged at ERROR and named by /healthz, which answers 200
-// degraded. So the row's settings can make no store anywhere: a listener only reads them. Each row
-// plants one fault on a real NATS server, one setting at a time, from the row's own reduced copies
-// and byte limit, which are capacity and do not decide readiness: the bucket the topology service
-// makes from the row in topology.Declared(), with only those reduced (provisionCIEvidence), is
-// ready, and its route serves and its revision loop sends as ENVOY_CI_REVISIONS says. A backing
-// stream of another name and a bucket of no copy cannot be made, since the lookup
-// names the stream and NATS stores at least one copy, so those two rows hand the comparison the
-// ready bucket's configuration with that one difference.
+// and records no check until the bucket is there, granted, and holds the settings that decide how
+// the store behaves (cistore.EvidenceBucketConfig, EvidenceBucketReady). An absent bucket, a lookup
+// the listener's grant refuses (natsgrant.WebhookListener less its evidence entries,
+// withoutEvidenceAccess) and a bucket that differs from its row in one such setting each leave the
+// start going, with no exit, its GitHub route answering the closed gate's 503 to the events that
+// record checks while it publishes a pull request and the Slack route serves, the reason logged at
+// ERROR and named by /healthz, which answers 200 degraded. So the row's settings can make no store
+// anywhere: a listener only reads them. Each row plants one fault on a real NATS server, one setting
+// at a time, from the row's own reduced copies and byte limit, which are capacity and do not decide
+// readiness: the bucket the topology service makes from the row in topology.Declared(), with only
+// those reduced (provisionCIEvidence), is ready, and its route takes check events and its revision
+// loop sends as ENVOY_CI_REVISIONS says. A backing stream of another name and a bucket of no copy
+// cannot be made, since the lookup names the stream and NATS stores at least one copy, so those two
+// rows hand the comparison the ready bucket's configuration with that one difference.
 func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 	t.Parallel()
 	healthy := healthyListenerDeps(t, "listener-ci-evidence-readiness")
-	if code, health := ciEvidenceHealth(t, healthy, nil); code != http.StatusOK || health.Status != listenerwire.HealthHealthy {
+	if code, health := ciEvidenceHealth(t, healthy, &ciWebhookStore{}); code != http.StatusOK || health.Status != listenerwire.HealthHealthy {
 		t.Fatalf("control: /healthz over the rig with no CI evidence refusal: %d %+v, want 200 healthy", code, health)
 	}
 
@@ -192,8 +239,8 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 		t.Parallel()
 		client := setupPublishTestClient(t)
 		start := startCIRoute(t, client, nil)
-		requireRouteClosed(t, healthy, start.webhooks, start.logs, start.ci.refusal(), cistore.ErrEvidenceBucketAbsent, "envoy_ci_evidence does not exist")
-		if start.ci.loop != nil {
+		requireRouteClosed(t, healthy, start.webhooks, client, start.logs, start.ci, cistore.ErrEvidenceBucketAbsent, "envoy_ci_evidence does not exist")
+		if start.ci.revisionLoop() != nil {
 			t.Fatal("a revision loop runs over an absent bucket")
 		}
 		js, err := jetstream.New(client.Conn)
@@ -216,7 +263,7 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 		), []string{"-js"}, false)
 		// The admin makes both of the route's buckets, a hub's provisioning: the evidence bucket
 		// ready, and the CI state bucket as the listener's open makes it, so the listener's grant
-		// needs to make neither.
+		// needs to make neither. It owns the notification stream too, which the route publishes on.
 		admin, err := testnats.AwaitConnectSeed(t, uri, adminSeed)
 		if err != nil {
 			t.Fatalf("connect as the admin: %v", err)
@@ -230,13 +277,14 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 		if _, err := legacy.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: 7 * 24 * time.Hour}); err != nil {
 			t.Fatalf("the admin makes the CI state bucket: %v", err)
 		}
+		setupPublishTestClientOn(t, uri, bus.WithEnvironment(testnats.SeedOnly(adminSeed)))
 		client, err := bus.Connect([]string{uri}, bus.WithEnvironment(testnats.SeedOnly(listenerSeed)), answeredRequests(t))
 		if err != nil {
 			t.Fatalf("connect as the webhook listener's user: %v", err)
 		}
 		t.Cleanup(func() { bustest.Close(t, client) })
 		start := startCIRoute(t, client, nil, bus.WithEnvironment(testnats.SeedOnly(listenerSeed)))
-		requireRouteClosed(t, healthy, start.webhooks, start.logs, start.ci.refusal(), cistore.ErrEvidenceBucketRefused, "$JS.API.STREAM.INFO.KV_envoy_ci_evidence")
+		requireRouteClosed(t, healthy, start.webhooks, client, start.logs, start.ci, cistore.ErrEvidenceBucketRefused, "$JS.API.STREAM.INFO.KV_envoy_ci_evidence")
 	})
 
 	for _, row := range []struct {
@@ -291,8 +339,8 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 				}
 			}
 			start := startCIRoute(t, client, nil)
-			requireRouteClosed(t, healthy, start.webhooks, start.logs, start.ci.refusal(), cistore.ErrEvidenceBucketDiffers, row.words)
-			if start.ci.loop != nil {
+			requireRouteClosed(t, healthy, start.webhooks, client, start.logs, start.ci, cistore.ErrEvidenceBucketDiffers, row.words)
+			if start.ci.revisionLoop() != nil {
 				t.Fatalf("a revision loop runs over a bucket with %s", row.name)
 			}
 		})
@@ -326,7 +374,7 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 			}
 			row.plant(&config)
 			ci := &ciWebhookStore{refused: cistore.EvidenceBucketReady(config)}
-			requireRouteClosed(t, healthy, ciRouteWebhooks(ci, client, logging.New("test")), nil, ci.refusal(), cistore.ErrEvidenceBucketDiffers, row.words)
+			requireRouteClosed(t, healthy, ciRouteWebhooks(ci, client, logging.New("test")), client, nil, ci, cistore.ErrEvidenceBucketDiffers, row.words)
 		})
 	}
 
@@ -339,7 +387,7 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 				return "yes"
 			}
 			return ""
-		}, "", 1, []string{client.Conn.ConnectedUrl()})
+		}, "", 1, new(atomic.Pointer[cistore.RevisionLoop]), []string{client.Conn.ConnectedUrl()})
 		if err == nil || !strings.Contains(err.Error(), `ENVOY_CI_REVISIONS="yes"`) {
 			t.Fatalf("the start with ENVOY_CI_REVISIONS=yes answered %v, want its refusal naming the variable", err)
 		}
@@ -359,14 +407,16 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 		if lines := start.logs.Lines(`"msg":"ci revisions setting"`); strings.Count(lines, "\n") != 1 || !strings.Contains(lines, `"value":"on"`) {
 			t.Fatalf("the start logged %v, want one ci revisions setting line with the value on", lines)
 		}
-		if code, answer := post(t, start.webhooks, "/webhook/github"); code != http.StatusUnauthorized {
-			t.Fatalf("POST /webhook/github unsigned over a ready bucket: %d %q, want the open route's 401 for its signature", code, answer)
+		for _, event := range append([]string{"ping"}, githubRecordingEvents...) {
+			if code, answer := post(t, start.webhooks, "/webhook/github", event); code != http.StatusUnauthorized {
+				t.Fatalf("POST /webhook/github of an unsigned %s over a ready bucket: %d %q, want the open route's 401 for its signature", event, code, answer)
+			}
 		}
-		if code, health := ciEvidenceHealth(t, healthy, start.ci.refusal()); code != http.StatusOK || health.Status != listenerwire.HealthHealthy || health.Error != "" {
+		if code, health := ciEvidenceHealth(t, healthy, start.ci); code != http.StatusOK || health.Status != listenerwire.HealthHealthy || health.Error != "" {
 			t.Fatalf("/healthz over a ready bucket: %d %+v, want 200 healthy", code, health)
 		}
-		if start.ci.loop == nil {
-			t.Fatal("no revision loop runs over the ready bucket")
+		if start.ci.revisionLoop() == nil || start.loops.Load() != start.ci.revisionLoop() {
+			t.Fatalf("the revision loop over the ready bucket is %p and the start published %p for the legacy guard gauges, want one loop, published", start.ci.revisionLoop(), start.loops.Load())
 		}
 		// The loop sends, as the setting says: it recorded the setting on, and it holds the lease
 		// only a sending loop takes.
@@ -392,6 +442,223 @@ func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {
 			return "", true
 		})
 	})
+}
+
+// recordedEvents is a webhook.CIRecorder that keeps nothing and counts the records it is asked for.
+type recordedEvents struct{ records atomic.Int64 }
+
+func (r *recordedEvents) Record(context.Context, contracts.CIObservation) error {
+	r.records.Add(1)
+	return nil
+}
+
+func (r *recordedEvents) RecordSuite(context.Context, contracts.CIObservation) error {
+	r.records.Add(1)
+	return nil
+}
+
+// acceptedPublishes is a webhook.Publisher that takes every envelope and stores none.
+type acceptedPublishes struct{}
+
+func (acceptedPublishes) PublishEachWithin(context.Context, contracts.Envelope, func(string, bool, bool)) error {
+	return nil
+}
+
+// The events the closed GitHub route refuses while the CI evidence bucket is not ready
+// (githubEventRecordsChecks) are exactly the events the route records checks of. Each event below,
+// every one the route's handler names (webhook.GitHubHandler, contracts.GithubEnvelopes) and some it
+// does not, is delivered signed to the GitHub route as webhookRoutes builds it, with one body that
+// carries, under the event's own key and at its top level, every field any of them records from: a
+// completed run of GitHub Actions of acme/widgets#7, its suite, its workflow run and a commit
+// status. The route asks its recorder for a record for an event exactly where the gate refuses
+// that event: a gate that missed one would let its delivery record without the evidence bucket, and
+// one that refused another would hold back a delivery that records nothing, a commit status among
+// them, which the route drops.
+func TestTheClosedGitHubRouteRefusesTheEventsItRecordsChecksOf(t *testing.T) {
+	t.Parallel()
+	hooks := webhookRoutes(&webhook.WebhookConfig{GitHub: &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"}, BodyBudget: webhook.DefaultBodyBudget}, nil)
+	if len(hooks) != 1 || !hooks[0].recordsChecks {
+		t.Fatalf("the GitHub configuration built the routes %+v, want the one GitHub route, recording checks", hooks)
+	}
+	events := append(slices.Clone(githubRecordingEvents), githubPublishingEvents...)
+	events = append(events, "workflow_job", "merge_group", "pull_request_review", "pull_request_review_comment", "issues", "sub_issues", "repository", "release", "create", "delete")
+	for _, event := range events {
+		object := map[string]any{
+			"id": 4242, "number": 7, "name": "build", "head_sha": lateEvidenceSHA, "status": "completed", "conclusion": "success",
+			"started_at": "2026-12-15T10:00:00Z", "completed_at": "2026-12-15T10:01:00Z", "updated_at": "2026-12-15T10:01:00Z",
+			"html_url": "https://github.com/acme/widgets/runs/4242", "app": map[string]any{"id": 15368, "slug": "github-actions"},
+			"check_suite": map[string]any{"id": 420, "head_branch": "feature"}, "check_suite_id": 420, "event": "pull_request",
+			"pull_requests": []any{map[string]any{"number": 7}},
+		}
+		body, err := json.Marshal(map[string]any{
+			"action": "completed", "number": 7, "sha": lateEvidenceSHA, "state": "success", "context": "build", "id": 4243,
+			"repository": map[string]any{"name": "widgets", "owner": map[string]any{"login": "acme"}, "full_name": "acme/widgets"},
+			"sender":     map[string]any{"login": "github-actions[bot]", "type": "Bot"},
+			event:        object,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorder := &recordedEvents{}
+		answer := httptest.NewRecorder()
+		request := githubDelivery(event, "every-event-"+event, string(body)).WithContext(testwait.Context(t))
+		testwait.Returns(t, "the "+event+" delivery to answer", func() { hooks[0].handler(acceptedPublishes{}, recorder).ServeHTTP(answer, request) })
+		if recorded := recorder.records.Load() > 0; recorded != githubEventRecordsChecks(event) {
+			t.Errorf("a %s delivery asked for %d records (answered %d %q), and the closed route refuses a %s: %t, want it refused exactly when the route records checks of it",
+				event, recorder.records.Load(), answer.Code, answer.Body.String(), event, githubEventRecordsChecks(event))
+		}
+	}
+}
+
+// A listener whose start found its CI evidence bucket not ready looks at it again
+// (ciWebhookStore.recheck) until a look finds it ready. Started over no bucket, it logs its ERROR
+// line naming the absent bucket once, and two more looks at the absent bucket log nothing more. A
+// bucket made with a history of two is a new reason: the next look logs it once, and the route
+// still refuses the events that record checks while it publishes the rest (requireRouteClosed).
+// Once the bucket is made from its row, the next look finds it ready: it logs the ready line once at
+// INFO and no ERROR, opens a CI store over the bucket in place of the one the start opened, whose
+// watch of the CI state bucket it ends, so that bucket's stream keeps one consumer; it starts the
+// revision loop and publishes it for the legacy guard gauges, hands the new store to the start of
+// the CI summary loop (whenReady), and /healthz answers healthy. The route then takes a check run's
+// delivery and records it through the new store into the evidence bucket. A later look finds
+// nothing to do.
+func TestAListenerLooksAtItsEvidenceBucketAgainUntilItIsReady(t *testing.T) {
+	t.Parallel()
+	healthy := healthyListenerDeps(t, "listener-ci-evidence-recheck")
+	client := setupPublishTestClient(t)
+	js, err := jetstream.New(client.Conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := startCIRoute(t, client, nil)
+	original := start.ci.ciStore()
+	var summarized atomic.Pointer[cistore.Store]
+	start.ci.whenReady(testwait.Context(t), func(store *cistore.Store) { summarized.Store(store) })
+	notReady := func() int { return strings.Count(start.logs.Lines(ciEvidenceNotReadyLine), "\n") }
+	look := func(want bool) {
+		t.Helper()
+		if ready := start.ci.recheck(testwait.Context(t)); ready != want {
+			t.Fatalf("a look at the CI evidence bucket answered ready %t, want %t (refusal %v):\n%s", ready, want, start.ci.refusal(), start.logs.String())
+		}
+	}
+
+	requireRouteClosed(t, healthy, start.webhooks, client, start.logs, start.ci, cistore.ErrEvidenceBucketAbsent, "envoy_ci_evidence does not exist")
+	look(false)
+	look(false)
+	if lines := notReady(); lines != 1 {
+		t.Fatalf("the start and two looks at an absent bucket logged %d ERROR lines %q, want one, since the reason did not change:\n%s", lines, ciEvidenceNotReadyLine, start.logs.String())
+	}
+
+	differing := testEvidenceBucketConfig()
+	differing.History = 2
+	if _, err := js.CreateKeyValue(testwait.Context(t), differing); err != nil {
+		t.Fatalf("make the evidence bucket with a history of two: %v", err)
+	}
+	look(false)
+	look(false)
+	requireRouteClosed(t, healthy, start.webhooks, client, start.logs, start.ci, cistore.ErrEvidenceBucketDiffers, "history 2, want 1")
+	if lines := notReady(); lines != 2 {
+		t.Fatalf("after the bucket was made with a history of two, the looks logged %d ERROR lines %q in all, want two, one for each reason:\n%s", lines, ciEvidenceNotReadyLine, start.logs.String())
+	}
+	if summarized.Load() != nil {
+		t.Fatal("the CI summary loop was started over a bucket that is not ready")
+	}
+
+	deleteEvidenceBucket(t, client)
+	provisionCIEvidence(t, client.Conn)
+	look(true)
+	if lines := notReady(); lines != 2 {
+		t.Fatalf("the look that found the bucket ready logged an ERROR %q: %d in all, want two:\n%s", ciEvidenceNotReadyLine, lines, start.logs.String())
+	}
+	if lines := start.logs.Lines(ciEvidenceReadyLine); strings.Count(lines, "\n") != 1 || !strings.Contains(lines, `"level":"INFO"`) {
+		t.Fatalf("the look that found the bucket ready logged %q, want one INFO line %q", lines, ciEvidenceReadyLine)
+	}
+	replacement := start.ci.ciStore()
+	if replacement == original {
+		t.Fatal("the look that found the bucket ready kept the store the start opened without it")
+	}
+	if start.ci.revisionLoop() == nil || start.loops.Load() != start.ci.revisionLoop() {
+		t.Fatalf("the revision loop over the bucket is %p and the look published %p for the legacy guard gauges, want one loop, published", start.ci.revisionLoop(), start.loops.Load())
+	}
+	testwait.Until(t, "the CI summary loop's start to be handed the store opened over the bucket", func() (*cistore.Store, bool) {
+		return summarized.Load(), summarized.Load() == replacement
+	})
+	testwait.Until(t, "the CI state bucket's stream to keep the one consumer of the store opened over the evidence bucket", func() ([]string, bool) {
+		var consumers []string
+		for name := range client.JS().ConsumerNames("KV_" + bus.CIStateBucket) {
+			consumers = append(consumers, name)
+		}
+		return consumers, len(consumers) == 1
+	})
+	if code, health := ciEvidenceHealth(t, healthy, start.ci); code != http.StatusOK || health.Status != listenerwire.HealthHealthy || health.Error != "" {
+		t.Fatalf("/healthz once the bucket is ready: %d %+v, want 200 healthy", code, health)
+	}
+
+	recorder := httptest.NewRecorder()
+	request := githubDelivery("check_run", "ci-evidence-recheck-recorded", lateEvidenceCheckRun).WithContext(testwait.Context(t))
+	testwait.Returns(t, "the check run's delivery to answer", func() { start.webhooks.ServeHTTP(recorder, request) })
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("a check run's delivery once the bucket is ready: %d %q, want 200", recorder.Code, recorder.Body.String())
+	}
+	evidence, err := js.KeyValue(testwait.Context(t), cievidence.EvidenceBucketName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := evidence.ListKeys(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var heads []string
+	for key := range keys.Keys() {
+		if strings.Contains(key, lateEvidenceSHA) {
+			heads = append(heads, key)
+		}
+	}
+	if len(heads) == 0 {
+		t.Fatalf("the check run of %s the route answered 200 left no key of its head in the evidence bucket: the route recorded it through a store without the bucket", lateEvidenceSHA)
+	}
+	look(true)
+	if replaced := start.ci.ciStore(); replaced != replacement {
+		t.Fatal("a look after the bucket was found ready opened another store")
+	}
+}
+
+// A look that opens a CI store over the evidence bucket while the main connection is lost tells the
+// new store of the loss. The bus's disconnect hook tells the listener's CI cache
+// (ciStoreCache.Disconnected), which reaches only the store the look is about to replace, so
+// without this the new store would serve a copy that stopped following the CI state bucket and no
+// self-health check would see it. The loss is planted between the look's open and its swap
+// (ciWebhookStore.swapping), once the new store's first scan has completed and it follows its
+// bucket, so a scan that began after the loss cannot make the copy current again. After the look
+// the new store needs a read, which the reconnect's rewatch or the self-health rebuild makes. Before
+// the loss it needed none.
+func TestALookThatOpensAStoreAcrossALostConnectionTellsTheNewStore(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	start := startCIRoute(t, client, nil)
+	original := start.ci.ciStore()
+	provisionCIEvidence(t, client.Conn)
+	var opened *cistore.Store
+	start.ci.swapping = func(store *cistore.Store) {
+		opened = store
+		if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
+			t.Fatalf("the store the look opened did not complete its first scan: %v", err)
+		}
+		if store.NeedsRead() {
+			t.Fatal("the store the look opened needs a read before any loss of the connection")
+		}
+		start.ci.cache().Disconnected()
+	}
+	if !start.ci.recheck(testwait.Context(t)) {
+		t.Fatalf("the look over the bucket made from its row was refused: %v\n%s", start.ci.refusal(), start.logs.String())
+	}
+	replacement := start.ci.ciStore()
+	if replacement == original || replacement != opened {
+		t.Fatal("the look that found the bucket ready did not put the store it opened in place of the start's")
+	}
+	if !replacement.NeedsRead() {
+		t.Fatal("the connection was lost while the look opened its store, and that store needs no read: it was not told of the loss")
+	}
 }
 
 // withoutEvidenceAccess is grant with each entry that reaches the CI evidence bucket taken out: a
@@ -659,6 +926,92 @@ func TestAListenerWhoseEvidenceBucketIsNotReadyPublishesNoSettlement(t *testing.
 					entry.Revision(), seeded, row.words, entry.Value())
 			}
 		})
+	}
+}
+
+// lateEvidenceSHA is the head of acme/widgets#7 lateEvidenceCheckRun reports, whose settlement goes
+// to ciChecksSubject.
+const lateEvidenceSHA = "89abcdef0123456789abcdef0123456789abcdef"
+
+// lateEvidenceCheckRun is the body of GitHub Actions' check run build of acme/widgets#7 at
+// lateEvidenceSHA, completed with success: a delivery the GitHub route records in the CI store.
+const lateEvidenceCheckRun = `{"action":"completed",` +
+	`"check_run":{"id":4242,"name":"build","head_sha":"` + lateEvidenceSHA + `","status":"completed","conclusion":"success",` +
+	`"started_at":"2026-12-15T10:00:00Z","completed_at":"2026-12-15T10:01:00Z","html_url":"https://github.com/acme/widgets/runs/4242",` +
+	`"app":{"id":15368,"slug":"github-actions"},"check_suite":{"id":420,"head_branch":"feature"},"pull_requests":[{"number":7}]},` +
+	`"repository":{"name":"widgets","owner":{"login":"acme"},"full_name":"acme/widgets"},` +
+	`"sender":{"login":"github-actions[bot]","type":"Bot"}}`
+
+// deliverToListener posts one GitHub delivery of event, signed with secret, to listener's
+// /webhook/github route, and answers its status and body.
+func deliverToListener(t *testing.T, listener *listenerProcess, secret, event, delivery, body string) (int, string) {
+	t.Helper()
+	request, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/webhook/github", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("build the %s delivery %s: %v", event, delivery, err)
+	}
+	request.Header.Set("X-GitHub-Delivery", delivery)
+	request.Header.Set("X-GitHub-Event", event)
+	request.Header.Set("X-Hub-Signature-256", "sha256="+hmacHex(secret, body))
+	return do(t, request)
+}
+
+// A listener whose CI evidence bucket was absent at its start takes the bucket up once it is made,
+// with no restart. Before it is made, the built listener of the GitHub webhook route answers
+// /healthz degraded naming the absent bucket and a check run's delivery 503. Once the bucket is made
+// from its row (provisionCIEvidence), the same process, which looks at the bucket every 100 ms in a
+// test build, turns /healthz healthy, logs its ready line, having logged its ERROR line for the
+// absent bucket once however many looks found it so, answers the same check run 200, and its CI
+// summary loop publishes the head's settlement on its checks topic, passed as the run says: the
+// route records checks, and the loop runs, over the bucket made after the start. A listener that
+// exits on the way fails waitHealthy at once, and the process is still running at the end. The
+// control is a listener that never looks at the bucket again: its /healthz stays degraded.
+func TestAListenerTakesUpAnEvidenceBucketMadeAfterItsStart(t *testing.T) {
+	t.Parallel()
+	const (
+		machine = "ci-evidence-made-late"
+		secret  = "ci-evidence-made-late-secret"
+	)
+	admin, uri, env := ciSettlementServer(t, machine, false)
+	settlements := subscribeSettlements(t, admin.Conn)
+	listener := startListenerProcessAsIs(t, promptListenerBinary(t), uri, machine, append(env,
+		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+secret, "ENVOY_REVIEWER_APP_ID=1", "ENVOY_CI_DEBOUNCE=10ms")...)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
+
+	awaitCIEvidenceDegraded(t, listener, "envoy_ci_evidence does not exist")
+	if code, answer := deliverToListener(t, listener, secret, "check_run", "ci-evidence-made-late-refused", lateEvidenceCheckRun); code != http.StatusServiceUnavailable || !strings.Contains(answer, "service starting") {
+		t.Fatalf("a check run's delivery before the CI evidence bucket is made: %d %q, want 503 service starting", code, answer)
+	}
+
+	provisionCIEvidence(t, admin.Conn)
+	listener.waitHealthy(t)
+	listener.WaitForOutput(t, `"msg":"`+ciEvidenceReadyLine+`"`)
+	if lines := strings.Count(listener.Output.String(), `"msg":"`+ciEvidenceNotReadyLine+`"`); lines != 1 {
+		t.Fatalf("the listener logged %d ERROR lines %q while the bucket was absent, want one, since each look found the same reason", lines, ciEvidenceNotReadyLine)
+	}
+	if code, answer := deliverToListener(t, listener, secret, "check_run", "ci-evidence-made-late-recorded", lateEvidenceCheckRun); code != http.StatusOK {
+		t.Fatalf("a check run's delivery once the CI evidence bucket is made: %d %q, want 200", code, answer)
+	}
+	published := testwait.Receive(t, "the listener to settle the head on "+ciChecksSubject+" over the bucket made after its start", settlements)
+	var envelope contracts.Envelope
+	if err := json.Unmarshal([]byte(published), &envelope); err != nil {
+		t.Fatalf("decode the settlement %s: %v", published, err)
+	}
+	var summary cistore.Summary
+	if err := json.Unmarshal([]byte(envelope.Payload), &summary); err != nil {
+		t.Fatalf("decode the settlement's summary %s: %v", envelope.Payload, err)
+	}
+	if summary.Passed.Count != 1 || summary.Failed.Count != 0 {
+		t.Fatalf("the listener settled the head %d passed and %d failed, want the one passed run it recorded: %s", summary.Passed.Count, summary.Failed.Count, envelope.Payload)
+	}
+	select {
+	case <-listener.Exited:
+		t.Fatalf("the listener exited: %s", listener.Cmd.ProcessState)
+	default:
 	}
 }
 

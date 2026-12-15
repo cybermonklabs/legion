@@ -75,12 +75,10 @@ type listenerDeps struct {
 	// keepRoleWithoutSourceSession lets a role publish be kept even when no sender would hear
 	// that its copy expired (roleSend.noHolder). It is set once at startup and defaults to false.
 	keepRoleWithoutSourceSession bool
-	// ciStore is nil on a listener that mounts no GitHub webhook route, the one route that uses it.
-	ciStore *cistore.Store
-	// ciEvidence is why the CI evidence bucket of a listener with the GitHub webhook route is not
-	// ready (ciWebhookStore.refusal), which keeps that route closed and /healthz reports; nil where
-	// the bucket is ready, and on a listener without the route.
-	ciEvidence error
+	// ci is what a listener with the GitHub webhook route records checks in, nil on a listener
+	// that mounts no such route, the one route that uses it. Its refusal (ciWebhookStore.refusal) is
+	// why its CI evidence bucket is not ready, which /healthz reports while it stands.
+	ci *ciWebhookStore
 	// roleLane is the role lane's own client (bus.ConnectRoleLane), nil in a test that builds the
 	// handlers without it.
 	roleLane *bus.Client
@@ -221,16 +219,17 @@ func (c listenerCache) readsAnyOf(buckets []string) bool {
 // rewatch, self-health, /healthz and shutdown each reach every cache. The interest registry's two
 // watchers are two caches, each over its one bucket (store.Registry.InterestCache,
 // RoleClaimCache), so a missing role bucket leaves the interest watcher checked, rewatched and
-// rebuilt, and a missing interest bucket leaves the role claim watcher so. ciStore is nil on a
-// listener that mounts no GitHub webhook route, and then no site reaches a CI cache.
-func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry, ciStore *cistore.Store, missing *missingBuckets) []listenerCache {
+// rebuilt, and a missing interest bucket leaves the role claim watcher so. ci is the CI store's
+// cache (ciWebhookStore.cache), nil on a listener that mounts no GitHub webhook route, and then no
+// site reaches a CI cache.
+func listenerCaches(registry *store.Registry, sessions *session.SessionRegistry, ci kvCache, missing *missingBuckets) []listenerCache {
 	caches := []listenerCache{
 		{name: "interest", cache: registry.InterestCache(), buckets: []string{bus.InterestBucket}, missing: missing},
 		{name: "role claim", cache: registry.RoleClaimCache(), buckets: []string{bus.RoleClaimBucket}, missing: missing},
 		{name: "session", cache: sessions, buckets: []string{bus.SessionBucket}, missing: missing},
 	}
-	if ciStore != nil {
-		caches = append(caches, listenerCache{name: "CI", cache: ciStore, buckets: []string{bus.CIStateBucket}, missing: missing})
+	if ci != nil {
+		caches = append(caches, listenerCache{name: "CI", cache: ci, buckets: []string{bus.CIStateBucket}, missing: missing})
 	}
 	return caches
 }
@@ -804,14 +803,15 @@ type healthAnswer struct {
 // subscription inactive", since no role message is forwarded then. A listener that mounts no GitHub webhook route keeps no CI cache, and its answer carries
 // "ci_cache": "not_applicable".
 //
-// A listener with the GitHub webhook route whose start found the CI evidence bucket not ready
-// (listenerDeps.ciEvidence: absent, refused by its grant, or differing from its row,
-// openCIWebhookStore) keeps that route closed, and its answer reports the bucket as a 200
-// "degraded" naming "CI evidence bucket" and the reason, keeping the healthy body's fields, after
-// every check that can answer 503 and before the role claim view. Degraded and not unhealthy for
-// the reason the KV watch rebuild below is: the probes act on /healthz, and a 503 would have the
-// runtime replace or unroute the listener, which serves /v1 and the other webhook routes all the
-// same, for a bucket no restart provisions.
+// A listener with the GitHub webhook route whose CI evidence bucket is not ready (listenerDeps.ci:
+// absent, refused by its grant, or differing from its row, openCIWebhookStore) refuses the events
+// on that route that record checks, and its answer reports the bucket as a 200 "degraded" naming
+// "CI evidence bucket" and the reason, keeping the healthy body's fields, after every check that
+// can answer 503 and before the role claim view, until the listener's look at the bucket finds it
+// ready (ciWebhookStore.recheck). Degraded and not unhealthy for the reason the KV watch rebuild
+// below is: the probes act on /healthz, and a 503 would have the runtime replace or unroute the
+// listener, which serves /v1 and the rest of the webhooks all the same, for a bucket no restart
+// provisions.
 //
 // A rewatch of the KV caches that keeps failing after a reconnect ends no watcher and clears no
 // cache, so every other check still passes while the caches follow buckets they no longer watch
@@ -1027,14 +1027,14 @@ func listenerHealth(ctx context.Context, d *listenerDeps, missing *missingBucket
 		SessionCache:  sessionHealthFields(d.sessions),
 		DurableLag:    &listenerwire.DurableLag{NumAckPending: consumerInfo.NumAckPending, NumPending: consumerInfo.NumPending},
 	}
-	if d.ciStore == nil {
+	if d.ci == nil {
 		response.CICache = "not_applicable"
 	}
-	// The CI evidence bucket the start found not ready, which keeps the GitHub route closed: no
-	// check above answers for it, and no read repairs it, so it is reported on every answer until a
-	// start finds the bucket ready.
-	if d.ciEvidence != nil {
-		carryReport(&response, "CI evidence bucket", d.ciEvidence)
+	// The CI evidence bucket not ready, which keeps the GitHub route refusing the events that record
+	// checks: no check above answers for it, and only the listener's look at the bucket ends it, so
+	// it is reported on every answer until a look finds the bucket ready.
+	if refused := d.ci.refusal(); refused != nil {
+		carryReport(&response, "CI evidence bucket", refused)
 	}
 	// Last, so that no fault above is reported as this one: every check before it that can
 	// answer 503 has passed. The answer keeps the fields above it, so a reader of the counters
@@ -1158,16 +1158,18 @@ func dependencyUnavailable(dependency string, err error) string {
 }
 
 // webhookRoute is one configured webhook path and the handler it serves over the only
-// dependencies a webhook uses: the publisher it publishes through and the CI store the GitHub
-// route records checks in, which main opens only when that route is configured.
+// dependencies a webhook uses: the publisher it publishes through and the CI recorder the GitHub
+// route records checks through (ciWebhookStore.recorder), which main opens only when that route is
+// configured.
 //
 // The handler is built here, and not before webhookRoutes is called, because neither is open when
 // main registers the paths: the routes answer 503 until they are.
 type webhookRoute struct {
 	path    string
-	handler func(webhook.Publisher, *cistore.Store) http.Handler
+	handler func(webhook.Publisher, webhook.CIRecorder) http.Handler
 	// recordsChecks says the route records checks in the CI store, as the GitHub route does: it
-	// stays closed while the CI evidence bucket is not ready (ciWebhookStore.routes).
+	// refuses the events that record checks while the CI evidence bucket is not ready
+	// (ciWebhookStore.routes).
 	recordsChecks bool
 }
 
@@ -1190,12 +1192,12 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, opts ..
 	bodies := webhook.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
-		routes = append(routes, webhookRoute{path: "/webhook/github", recordsChecks: true, handler: func(publisher webhook.Publisher, ciStore *cistore.Store) http.Handler {
-			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies)
+		routes = append(routes, webhookRoute{path: "/webhook/github", recordsChecks: true, handler: func(publisher webhook.Publisher, recorder webhook.CIRecorder) http.Handler {
+			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, recorder, bodies)
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
-		routes = append(routes, webhookRoute{path: "/webhook/slack", handler: func(publisher webhook.Publisher, _ *cistore.Store) http.Handler {
+		routes = append(routes, webhookRoute{path: "/webhook/slack", handler: func(publisher webhook.Publisher, _ webhook.CIRecorder) http.Handler {
 			return webhook.SlackHandler(slack.Secret, publisher, bodies, opts...)
 		}})
 	}
@@ -1224,14 +1226,14 @@ func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server
 	}
 }
 
-// openWebhooks builds the webhook routes over the publisher they publish through and the CI store
-// (nil without the GitHub route) and opens the webhook gate onto them. A webhook waits on nothing
-// else, not even the interest and session caches /v1 waits on, and GitHub does not redeliver a
-// delivery refused while they warm.
-func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, ciStore *cistore.Store) {
+// openWebhooks builds the webhook routes over the publisher they publish through and the CI
+// recorder (nil without the GitHub route) and opens the webhook gate onto them. A webhook waits on
+// nothing else, not even the interest and session caches /v1 waits on, and GitHub does not
+// redeliver a delivery refused while they warm.
+func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, recorder webhook.CIRecorder) {
 	routes := http.NewServeMux()
 	for _, hook := range hooks {
-		routes.Handle(hook.path, hook.handler(publisher, ciStore))
+		routes.Handle(hook.path, hook.handler(publisher, recorder))
 	}
 	gate.open(routes)
 }
@@ -1833,7 +1835,7 @@ func main() {
 	// server before it starts the listener (internal/bus/bustest, the fixturebuckets command).
 	// The copied buckets this listener opens, which the start's wait and every self-health tick
 	// read: the CI state bucket only beside the GitHub webhook route, whose CI store a start that
-	// cannot open it ends (log.Fatalf below), so ciStore is set exactly when this names it.
+	// cannot open it ends (log.Fatalf below), so ci is set exactly when this names it.
 	copied := listenerCopiedBuckets(webhookCfg.GitHub != nil)
 	awaitBuckets := func() error {
 		return awaitCopiedBuckets(starting, logger, client.JS(), copied, missing)
@@ -1853,9 +1855,10 @@ func main() {
 	//
 	// Beside it the route opens the CI evidence bucket, which it never creates, and the revision
 	// loop over it (openCIWebhookStore). A bucket that is absent, whose lookup the grant refuses or
-	// whose settings differ from its row ends nothing: the GitHub route stays closed
-	// (ciWebhookStore.routes), no summary loop starts (Phase 6b2), and /healthz names why
-	// (listenerDeps.ciEvidence).
+	// whose settings differ from its row ends nothing: the GitHub route refuses the events that
+	// record checks (ciWebhookStore.routes), no summary loop starts (Phase 6b2), /healthz names why
+	// (listenerDeps.ci), and the listener looks at the bucket again each minute until it is ready
+	// (ciWebhookStore.startRecheck).
 	var ci *ciWebhookStore
 	var renames ghrename.Renames
 	if webhookCfg.GitHub != nil {
@@ -1864,17 +1867,14 @@ func main() {
 		ciOptions = append(ciOptions, publishAckWaitOptions()...)
 		ciOptions = append(ciOptions, start.options()...)
 		ci, err = openExisting(awaitBuckets, func() (*ciWebhookStore, error) {
-			return openCIWebhookStore(starting, client, logger, os.Getenv, webhookCfg.GitHub.MergeWindowAppID, cfg.NATSReplicas, cfg.NATSURLs, ciOptions...)
+			return openCIWebhookStore(starting, client, logger, os.Getenv, webhookCfg.GitHub.MergeWindowAppID, cfg.NATSReplicas, &ciRevisionLoop, cfg.NATSURLs, ciOptions...)
 		})
 		if err != nil {
 			log.Fatal(err)
 		}
+		ci.startRecheck(listenerCIEvidenceRecheck)
 	} else {
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")
-	}
-	ciStore := ci.ciStore()
-	if ci != nil {
-		ciRevisionLoop.Store(ci.loop)
 	}
 	// The one publisher every envelope goes out through: the webhook routes' deliveries and the CI
 	// summary loop's settlements alike, so a renamed repository's subscribers of the former name
@@ -1882,7 +1882,7 @@ func main() {
 	// carries the configured pairs, which the start-up line above names; a listener with no GitHub
 	// route configures none and publishes exactly what the client publishes.
 	publisher := ghrename.Publishing(client, renames, logger)
-	openWebhooks(webhookGate, ci.routes(hooks, logger), publisher, ciStore)
+	openWebhooks(webhookGate, ci.routes(hooks, logger), publisher, ci.recorder())
 	logger.Info("envoy-listener webhooks open (NATS connected)")
 
 	// The registry and its cache watcher log through the listener's own handler, so its role-restore
@@ -2086,7 +2086,7 @@ func main() {
 	// KV watchers are not bus subscriptions: tie them to the connection, so a disconnect stops each
 	// copy following its bucket, every recovered connection reads each bucket again, and the drain
 	// ends them before the connection's own.
-	caches := listenerCaches(registry, sessions, ciStore, missing)
+	caches := listenerCaches(registry, sessions, ci.cache(), missing)
 	hookListenerKVWatchers(client, caches)
 	client.AddReconnectHook(legionAgents.reconnect)
 	client.AddDrainHook(legionAgents.close)
@@ -2343,8 +2343,7 @@ func main() {
 		known:        known,
 		legionAgents: legionAgents,
 		handoff:      handoff,
-		ciStore:      ciStore,
-		ciEvidence:   ci.refusal(),
+		ci:           ci,
 		caches:       caches,
 		consumer:     consumer,
 		streamName:   bus.Stream,
@@ -2546,15 +2545,18 @@ func main() {
 	// settlement is a GitHub envelope like any other, and a subscriber of a renamed repository's
 	// former name waits on its checks as much as on its comments.
 	//
-	// A listener whose evidence bucket is not ready (ciWebhookStore.refusal) starts no loop and so
+	// A listener whose evidence bucket is not ready (ciWebhookStore.refusal) starts the loop only
+	// once its look at the bucket finds it ready (ciWebhookStore.whenReady), so until then it
 	// publishes no settlement: its store holds no evidence, and a pull request's record alone can
 	// pass a head whose evidence fails. A writer of the release before drops the record's Ext, which
 	// leaves of each check name only the run of highest id, so another App's failure of that name is
 	// gone from the record while the evidence keeps it.
 	summaryCtx, summaryCancel := context.WithCancel(context.Background())
-	if ciStore != nil && ci.refusal() == nil {
+	if ci != nil {
 		ciDebounce := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second)
-		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, listenerCISummaryTick, ciLegacyHeld, logger)
+		ci.whenReady(summaryCtx, func(store *cistore.Store) {
+			cistore.StartSummaryLoop(summaryCtx, store, publisher, ciDebounce, listenerCISummaryTick, ciLegacyHeld, logger)
+		})
 	}
 
 	// Phase 6b3: Say we are alive and reporting, now and every listenerReadyInterval, on the shared
@@ -2881,9 +2883,10 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	}
 	// The revision loop stops with the CI store, whose watcher is retired below: it lets its lease
 	// go, so another listener's loop takes up the sending at once rather than after the lease's
-	// life, and ends its watch of the evidence bucket before the drain.
+	// life, and ends its watch of the evidence bucket before the drain. A look at the CI evidence
+	// bucket still under way ends first, so it opens no store after the caches stop.
 	if !parts.ci.stop(shutdownCtx) {
-		logger.Warn("the CI revision loop still running at shutdown")
+		logger.Warn("the CI revision loop or a look at the CI evidence bucket still running at shutdown")
 	}
 	// The role lane drains before the main client: a delivery still in its handler, and each role
 	// forward, publishes through the main client and reads the caches stopped below. Core NATS
