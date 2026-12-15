@@ -3022,16 +3022,22 @@ func TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds(t *testing.T) {
 		t.Fatalf("the read inside the span asked GitHub %d times, want none", asked)
 	}
 
-	// 4. Past the span. The results clock moves to the moment the settling step 1's read stored
-	// runs out (commit_pull_reads.not_before, which the delivery reconcile stamps on its own clock),
-	// as the clock does on its own between a reviewer's refetches, without the test waiting an hour
-	// for it: nothing else holds the pair off.
+	// 4. Past the span. The span step 1's read stored (commit_pull_reads.not_before) runs out, as
+	// it does on its own between a reviewer's refetches, without the test waiting an hour for it:
+	// the span is ended at the results clock's moment, so the results read and the delivery
+	// reconcile, which reads the store on its own clock before it asks GitHub, both find it run out.
 	var settledUntil time.Time
 	if err := database.Pool.QueryRow(context.Background(),
 		`select not_before from commit_pull_reads where repo = 'acme/widgets' and sha = $1`, headCommit).Scan(&settledUntil); err != nil {
 		t.Fatalf("read the span the delivery reconcile settled the commit for: %v", err)
 	}
-	stamps.Set(settledUntil)
+	if !settledUntil.After(stamps.Now()) {
+		t.Fatalf("the span the delivery reconcile settled the commit for ends at %s, not after the read inside it at %s", settledUntil, stamps.Now())
+	}
+	if _, err := database.Pool.Exec(context.Background(),
+		`update commit_pull_reads set not_before = $2 where repo = 'acme/widgets' and sha = $1`, headCommit, stamps.Now()); err != nil {
+		t.Fatalf("end the settled span: %v", err)
+	}
 	spent = fake.asks("acme/widgets")
 	standsAt(t, readResultsAfterDrain(t, handler, issue.Key), "k1", recorded.Result.ID,
 		"the read past the settled span, where a pull request has opened at the commit",
