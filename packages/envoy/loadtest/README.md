@@ -6435,6 +6435,63 @@ the attempt's lapse, on the database's clock; another backend's write never pair
 Until the diagnostic measures them, each takes the measured time of the drive most like it in the
 schedule (`timedLike`) and stays missing for a counted run.
 
+Three more sites drive the same Retry beside a mention sender of the release before that holds
+no owner lock (`delivery-attempt-row`, `delivery-watermark-unowned`, `delivery-watermark-made`).
+Such a sender holds the attempt's row from its update to its commit, and the list's watermark row
+at its commit, where it inserts that row uncommitted if the list had none. The base's Retry waits
+for each inside its transaction (in its update; in its commit's deferred upsert). The head's waits
+for each outside it, one row a statement, holding the owner (`writeHoldingCommentOwners`:
+`commentAttemptWait`, `commentWatermarkMade`, `commentWatermarkWait`). Each holder holds its row
+alone, with no owner lock, during the Retry's lookup of the session, after its claim committed:
+the attempt's row (`comment-attempt-row`; the Retry writes attempt 2, since the mention's first
+attempt settled), or the watermark row `for update` (`comment-watermark-unowned`). For
+`delivery-watermark-made`, just before the hold the staging session deletes the list's watermark
+row, turning its delete guard off and on again (`ENABLE ALWAYS`) in the same transaction with a
+2 s lock timeout, where the guard stands (the base has none), and the holder inserts the row
+again uncommitted (`insert into comment_watermarks (issue_key, seq) values ($1, 1)`). Each wait
+pairs as the watermark row's does, by the backend that waited, with that backend's write of the
+held row in a transaction that wrote the site's delivery too; the head's make of the row, in its
+wait's own statement, writes no delivery and is passed over for its next transaction. Each
+completes, as `delivery-resolution` does, once the Retry's attempt records its session.
+
+Two sites drive the outbox's expiry pass on a role's copy that cannot be kept again
+(`keepExpiredCopiesAgain`, `recordCannotKeep`), on the auxiliary server with NATS. The staging
+session writes an expiry of the site's issue's first event, owed a keep, for the role
+`short-transactions-expiry` at stream sequence 999991, which no one publishes on, so the pass
+reads no copy back and records it, in one holder transaction: the expiry settled undelivered, the
+event's `role.undelivered` record appended on its owner, and the publisher hold's row read
+`for share` last. That record runs under its own 5 s (`recordTimeout`), at the base and the head,
+so no base transaction can stand past 5 s: each site's base control is its contention drive's
+shared virtualtransaction, and each holds 8 s once the record waits, after which the next pass,
+once the claim has lapsed (a minute), records it, which the proof reads. `expiry-event-owner`
+holds the event's issue owner, staged under the hold; the head waits for it before the
+transaction (`eventOwnerHold`), the base inside its append; its contention drive lets go 2 s
+after the wait is seen. `expiry-publisher-hold-row` holds the `dispatch-outbox` row of
+`duty_holds` `for no key update`, as duty's renewal does. The record reaches that row a moment
+after its pass claims the expiry, and no hold may keep the row from the renewals until a pass
+comes, so the holder first takes the issue's owner, stages the expiry under it, and once the
+record waits for that owner takes the row and lets the owner go: the base's record then waits on
+its last statement (`lockPublisherHold`), the head's fails its no-wait take, rolls back and waits
+outside (`waitForPublisherHoldRow`). Duty's renewals and a standby's take wait on the row too, so
+only a backend in the record's read of the row for share is the reach, and it pairs with the
+expiry's one settle from the row capture (`outbox_role_copy_expiries` is a `CAPTURE_ROW_TABLES`
+table): at the base in the transaction that waited, before its wait; at the head the settle at
+or after the request. Its contention drive lets go 2 s after the wait, inside the 2.75 s stall
+the hold survives from any offset to its last renewal (`publisherHoldOptions`), so the record
+still holds the hold at its take. No two sites that need the publisher hold's row (these two and
+the parked lanes) share a wave (`outbox-publisher-hold`).
+
+Two of the comment-list fix's writers are covered by these drives rather than driven apart.
+`holdCommentDeliveryClaim`, the Retry's renewal of its claim after the copy rule, makes the same
+call of `writeHoldingCommentOwners`, with the same owners and attempt, on the same Retry, a moment
+after `recordCommentDeliveryResolution`; no listener call comes between them unless a publishing
+outbox owes an earlier event's role route, so `delivery-resolution`, `delivery-attempt-row` and the
+two watermark drives cover it. `settleKeptDelivery` has no writer at the base (`31c9b42d`
+`outbox/role_expiry_notices.go:174-233`, `recordKeptExpiry`, records the expiry and the cursor
+only), and settles in the same holder transaction (`inHolderTransaction`, a post's owner held
+before it begins, the publisher hold's row last) as `recordCannotKeep`, which the two expiry sites
+drive.
+
 Three more sites exercise an ask's Rewrite on the auxiliary Dispatch: starting the rewrite,
 applying it, and recording a failed rewrite. The auxiliary process enables the existing
 `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_MODEL_URL` settings and its Rewrite/Define model group.
@@ -6560,10 +6617,11 @@ returns. For a watched backend whose own `backend_start` is the one marked, it r
 once. It records in `short_transactions_writes` the virtualtransaction holding the statement's
 lock on the table it writes and the advisory locks the backend holds. The record is written
 inside the writing transaction, so a write that rolls back leaves none. It writes only the capture
-table, which has no trigger, so nothing recurs. A row-level trigger on
-`suggestion_outcome_cursor`, `write_suggestions` and `applied_deliveries` records every row
-written there, by any backend, with its virtualtransaction (`short_transactions_rows`): the
-cursor's protected writes, which no waiting backend makes. Each table's trigger is made and
+table, which has no trigger, so nothing recurs. A row-level trigger on each `CAPTURE_ROW_TABLES`
+table (`suggestion_outcome_cursor`, `write_suggestions`, `applied_deliveries`, the held rows' tables
+but `issues` and `duty_holds`, `comment_deliveries` and `outbox_role_copy_expiries`) records every
+row written there, by any backend, with its virtualtransaction (`short_transactions_rows`): the
+protected writes no waiting backend's statement capture holds. Each table's trigger is made and
 removed in a transaction of its own under a 5 s `lock_timeout`; a table it cannot reach fails the
 drive, and `lock-waits --capture` fails the phase when a trigger the install made no longer stands.
 
@@ -6715,8 +6773,12 @@ after release.
 
 The display tree retention (`texttreefill.retain`) was audited and has no wait: its lease is a
 session lock taken outside its transactions (`duty/exclusive.go`), and each of its statements is
-its own transaction, locking only rows below the two newest versions, which no other session
-writes or locks. It is the census path `text-tree-retention`.
+its own transaction: the record of the fleet's builds of unknown version in `text_tree_builds`,
+the read of the build-aware bound (this build's version and the version of the build that served
+before it, from `text_tree_builds`, with the two newest versions of `text_trees` as its fallback),
+each batch delete of at most 4 MiB of stored tree, and the cursors' delete. Its deletes lock only
+rows below that bound, which no other session writes or locks. It is the census path
+`text-tree-retention`.
 
 The owner-lock audit at `5e03e96a` found nine more call sites that take an owner lock inside a
 transaction they began. Their fixes are not integrated. Four have drives now, which fail at a

@@ -84,13 +84,13 @@ func TestASearchByMeaningIsItsCensusPathAndAFixtureIsOther(t *testing.T) {
 }
 
 // The display tree retention opens each of its statements in texttreefill.retain, under the fill's
-// lease: its census path. The fill's own transactions, which open in the batch's reads and the
+// lease: its census path. The fill's own transactions, which open in the source's reads and the
 // trees' inserts, are no row's: the census's other.
 func TestTheDisplayTreeRetentionIsItsCensusPath(t *testing.T) {
 	t.Parallel()
 	const (
-		retention = "dispatch/texttreefill.retain texttreefill.go:804 < dispatch/texttreefill.pass < dispatch/texttreefill.Run.func1 < dispatch/duty.exclusiveOn.func2"
-		fill      = "dispatch/texttreefill.readCandidates texttreefill.go:516 < dispatch/texttreefill.nextBatch < dispatch/texttreefill.fillOneBatch < dispatch/texttreefill.fillVersion"
+		retention = "dispatch/texttreefill.retain texttreefill.go:921 < dispatch/texttreefill.pass < dispatch/texttreefill.Run.func1 < dispatch/duty.exclusiveOn.func2"
+		fill      = "dispatch/texttreefill.readSource texttreefill.go:705 < dispatch/texttreefill.nextBatch < dispatch/texttreefill.fillOneBatch < dispatch/texttreefill.fillVersion"
 	)
 	if got := Classify(retention); got.ID != "text-tree-retention" || got.Role != Census || got.Frame != "dispatch/texttreefill.retain" {
 		t.Errorf("a statement of the retention classifies as %+v, want the census path text-tree-retention by its frame retain", got)

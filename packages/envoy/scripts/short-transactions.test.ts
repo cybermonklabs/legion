@@ -26,6 +26,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
+import productionPathTable from "../internal/dispatch/causepaths/paths.json";
 import {
   admitMeasuredServer,
   admitsLaterPass,
@@ -81,6 +82,7 @@ import {
   type OwnerSource,
   observationHealth,
   type ParkedRead,
+  PUBLISHER_HOLD_SHARE_STATEMENT,
   parkedState,
   pickProtectedRead,
   postgresScramVerifier,
@@ -122,6 +124,7 @@ import {
   statementLogWitness,
   storageGate,
   transactionEvidence,
+  WATERMARK_MADE_HOLD,
   type WaitRecord,
   type WindowRow,
   type WindowState,
@@ -793,6 +796,7 @@ function contentionOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "s
         objid: cursor ? null : 2,
         objsubid: cursor ? null : 1,
         application_name: "",
+        query: tx.query,
         first_us: tx.from,
         last_us: tx.to,
         sightings: 10,
@@ -852,6 +856,9 @@ const ROW_TABLES: Record<string, string> = {
   "window-group-row": "merge_window_merge_groups",
   "merge-bot-judgement-row": "merge_bot_judgements",
   "watermark-row": "comment_watermarks",
+  "comment-attempt-row": "comment_deliveries",
+  "comment-watermark-unowned": "comment_watermarks",
+  "publisher-hold-row": "duty_holds",
 };
 
 /**
@@ -861,7 +868,8 @@ const ROW_TABLES: Record<string, string> = {
  */
 function rowLockOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shared") {
   const table = ROW_TABLES[site.lock];
-  if (table === undefined) return null;
+  // The publisher hold's row is not captured: duty renews it every second (CAPTURE_ROW_TABLES).
+  if (table === undefined || site.lock === "publisher-hold-row") return null;
   return {
     table,
     key: "LWHELD",
@@ -878,12 +886,12 @@ function rowLockOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shar
 }
 
 /**
- * A watermark row site's captured writes of its own delivery: each waiter's committed write of
+ * A comment-list row site's captured writes of its own delivery: each waiter's committed write of
  * its comment_deliveries row, in the transaction that waited ("shared", the base's) or the one its
- * backend began after the owner's hold ("separate", the head's).
+ * backend began after its wait ("separate", the head's).
  */
 function deliveryOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shared") {
-  if (site.lock !== "watermark-row") return null;
+  if (!COMMENT_LIST_LOCKS.includes(site.lock)) return null;
   return {
     comment_id: "c-1",
     target: "session:s",
@@ -895,6 +903,31 @@ function deliveryOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "sha
       relation: "comment_deliveries",
       operation: "UPDATE",
       row: { comment_id: "c-1", target: "session:s" },
+    })),
+  };
+}
+
+/** The locks whose sites pair by their own delivery (short-transactions.ts watermarkVerdict). */
+const COMMENT_LIST_LOCKS = ["watermark-row", "comment-attempt-row", "comment-watermark-unowned"];
+
+/**
+ * A publisher hold row site's captured writes of its expiry: each waiter's settle of it, before
+ * its wait in the transaction that waited ("shared", the base's, whose read of the row is its last
+ * statement) or after it in the one begun again ("separate", the head's).
+ */
+function expiryOf(site: PlannedSite, waiters: Tx[], pairing: "separate" | "shared") {
+  if (site.lock !== "publisher-hold-row") return null;
+  return {
+    event_id: "41",
+    role: "short-transactions-expiry",
+    rows: waiters.map((tx) => ({
+      at_us: pairing === "shared" ? tx.from - 0.05 * S : tx.to + 0.05 * S,
+      pid: tx.pid,
+      backend_start_us: BACKEND_START,
+      vxid: pairing === "shared" ? tx.vxid : `${tx.vxid}1`,
+      relation: "outbox_role_copy_expiries",
+      operation: "UPDATE",
+      row: { event_id: 41, role: "short-transactions-expiry", settled_at: "2026-12-15T00:00:00Z" },
     })),
   };
 }
@@ -1052,6 +1085,7 @@ function wait(
     claim: claimOf(site, waiters, pairing),
     row_lock: rowLockOf(site, waiters, pairing),
     delivery_rows: deliveryOf(site, waiters, pairing),
+    expiry_rows: expiryOf(site, waiters, pairing),
     ...(competitor === undefined
       ? {}
       : { owed_attempt: { created_us: LOAD_END, lapse_s: 60, lapse_from: "default" } }),
@@ -1131,6 +1165,11 @@ const HEAD_STATEMENTS: Record<string, string> = {
   "merge-bot-judgement-row": "select 1 from merge_bot_judgements where repo = $1 for update",
   "merge-bot-outcome-claim": "select pg_advisory_lock(hashtext('merge_bot_outcome_claims:' || $1))",
   "watermark-row": "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold",
+  "comment-attempt-row":
+    "select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for no key update",
+  "comment-watermark-unowned":
+    "select 1 from comment_watermarks where issue_key = $1 or artifact_id = $2 for update",
+  "publisher-hold-row": "select 1 from duty_holds where name = $1 for share",
 };
 
 /** sites is the plan's sites; the plan is read once the inputs are written. */
@@ -2898,6 +2937,11 @@ const BASE_STATEMENTS: Record<string, string> = {
     "select pg_advisory_xact_lock(hashtext('merge_bot_outcome_claims:' || $1))",
   "watermark-row":
     "update comment_deliveries d set claimed_at = now() from unnest($1::uuid[], $2::text[], $3::int[], $4::timestamptz[]) as queued(comment_id, target, attempt, claimed_at) where d.comment_id = queued.comment_id",
+  "comment-attempt-row":
+    "update comment_deliveries set claimed_at = now(), delivery = $5, session_id = coalesce(session_id, $6), resolve_error = $7 where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and claimed_at = $4 returning comment_id",
+  "comment-watermark-unowned": "commit",
+  "publisher-hold-row":
+    "select holder = $2 and expires_at > now() from duty_holds where name = $1 for share",
   cursor: "select event_id from suggestion_outcome_cursor for update",
 };
 
@@ -11726,8 +11770,9 @@ test("R3 distinguishes the search coverage route from the recount group", () => 
   expect(result.failures).not.toContainEqual(expect.stringContaining("(pid 760"));
 });
 
+// The retention's batch delete as its stack names it (texttreefill.retain's retainBatchQuery).
 const RETAIN_STACK =
-  "dispatch/texttreefill.retain texttreefill.go:746 < dispatch/texttreefill.pass < dispatch/texttreefill.Run.func1 < dispatch/duty.exclusiveOn.func2";
+  "dispatch/texttreefill.retain texttreefill.go:921 < dispatch/texttreefill.pass < dispatch/texttreefill.Run.func1 < dispatch/duty.exclusiveOn.func2";
 const REPARENT_STACK =
   "dispatch/api.(*server).writeIssue issue_patch.go:551 < dispatch/api.(*server).writeIssuePrepared.func1 < dispatch/docs.(*Service).withPreparedOnce";
 
@@ -11744,7 +11789,8 @@ test("A7: a re-parent and a display-tree retention open past 5 s in the measured
     ...reparent,
     pid: 812,
     vxid: "12/2",
-    query: "delete from text_trees t where t.version < $1",
+    query:
+      "with head as (select ctid, version, pg_column_size(tree) as stored from text_trees where version < $1 order by version limit $2) delete from text_trees where ctid = any(array(select ctid from head)) returning (select count(*) from head)",
   };
   const census = analyze(
     writeRun({
@@ -16453,3 +16499,237 @@ test("R11d-3: only a copy-rule boot confirms its name, by its outbox's LISTEN co
     }
   });
 }, 30_000);
+
+test("R11f-1: an attempt row, an ownerless watermark row and the publisher hold's row are each held alone, a watermark row is made uncommitted where the list has none, and the paths tell the round's waits apart", () => {
+  expect(rowHoldStatements("comment-attempt-row", ["c-1", "session:s", "2"])).toEqual([
+    {
+      sql: "select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for no key update",
+      args: ["c-1", "session:s", "2"],
+    },
+  ]);
+  expect(rowHoldStatements("comment-watermark-unowned", ["LW-7"])).toEqual([
+    { sql: "select 1 from comment_watermarks where issue_key = $1 for update", args: ["LW-7"] },
+  ]);
+  expect(rowHoldStatements("publisher-hold-row", ["dispatch-outbox"])).toEqual([
+    {
+      sql: "select 1 from duty_holds where name = $1 for no key update",
+      args: ["dispatch-outbox"],
+    },
+  ]);
+  expect(WATERMARK_MADE_HOLD).toBe(
+    "insert into comment_watermarks (issue_key, seq) values ($1, 1) returning 1"
+  );
+  expect(SITES.filter((one) => one.rowMade).map((one) => [one.id, one.lock])).toEqual([
+    ["delivery-watermark-made", "comment-watermark-unowned"],
+  ]);
+  expect(SITES.filter((one) => one.arm !== undefined).map((one) => [one.id, one.arm])).toEqual([
+    ["expiry-publisher-hold-row", ["owed-expiry"]],
+  ]);
+  // The head's waits (api/comment_delivery.go commentAttemptWait, commentWatermarkMade,
+  // commentWatermarkWait; outbox/role_expiry.go publisherHoldRowWait), the base's last statement
+  // of the expiry record (31c9b42d, lockPublisherHold), and duty's own statements on the hold's
+  // row (duty/hold.go renewHold, takeHold), as pg_stat_activity shows them.
+  const attemptWait =
+    "select 1 from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for no key update";
+  const made =
+    "insert into comment_watermarks (issue_key, artifact_id, seq) values ($1, $2, 0) on conflict do nothing";
+  const watermarkWait =
+    "select 1 from comment_watermarks where issue_key = $1 or artifact_id = $2 for update";
+  const headShare = "select 1 from duty_holds where name = $1 for share";
+  const headTake =
+    "\n\t\tselect holder = $2 and expires_at > now() from duty_holds where name = $1 for share nowait\n\t";
+  const baseShare =
+    "\n\t\tselect holder = $2 and expires_at > now() from duty_holds where name = $1 for share\n\t";
+  const renewal =
+    "update duty_holds set expires_at = now() + make_interval(secs => $3)\n\t\twhere name = $1 and holder = $2";
+  const take =
+    "insert into duty_holds (name, holder, token, expires_at)\n\t\tvalues ($1, $2, $3, now() + make_interval(secs => $4))\n\t\ton conflict (name) do update";
+  const matches = (id: string, text: string) =>
+    (productionPathTable.paths.find((path) => path.id === id)?.statements ?? []).some((pattern) =>
+      new RegExp(pattern, "i").test(text)
+    );
+  expect(matches("comment-attempt-row", attemptWait)).toBe(true);
+  expect(matches("comment-watermark-unowned", made)).toBe(true);
+  expect(matches("comment-watermark-unowned", watermarkWait)).toBe(true);
+  // The watermark row's own path is the deferred upsert of the schema's table, never the head's
+  // make of the row outside the transaction.
+  expect(matches("comment-watermark-row", made)).toBe(false);
+  expect(matches("comment-watermark-row", watermarkWait)).toBe(false);
+  expect(matches("comment-attempt-row", watermarkWait)).toBe(false);
+  const share = new RegExp(PUBLISHER_HOLD_SHARE_STATEMENT, "i");
+  for (const text of [headShare, headTake, baseShare]) expect(share.test(text)).toBe(true);
+  for (const text of [renewal, take]) expect(share.test(text)).toBe(false);
+  expect(site("expiry-publisher-hold-row")).toMatchObject({ lock: "publisher-hold-row" });
+  const declared = SITES.find((one) => one.id === "expiry-publisher-hold-row");
+  expect(declared?.writer).toEqual([PUBLISHER_HOLD_SHARE_STATEMENT]);
+});
+
+test("R11f-2: an attempt row's or an ownerless watermark row's wait pairs with its own backend's write of the row and of its delivery in one transaction; the head's make of the row in its wait is passed over for its next transaction", () => {
+  const waiter: Tx = {
+    pid: 901,
+    vxid: "9/1",
+    from: LOAD_END + 1.5 * S,
+    to: LOAD_END + 10.5 * S,
+    query: "select 1",
+  };
+  const record = (id: string, pairing: "separate" | "shared") =>
+    structuredClone(wait(site(id), [waiter], "blocked waiter", pairing)) as unknown as WaitRecord;
+  const judged = (one: WaitRecord) => {
+    const verdict = contentionVerdict(one);
+    return {
+      verdict: verdict.verdict,
+      pairs: verdict.pairs.map((pair) => `${pair.pid} ${pair.request_vxid} ${pair.write_vxid}`),
+      problems: verdict.problems,
+    };
+  };
+  for (const id of [
+    "delivery-attempt-row",
+    "delivery-watermark-unowned",
+    "delivery-watermark-made",
+  ]) {
+    expect(judged(record(id, "shared"))).toEqual({
+      verdict: "shared",
+      pairs: ["901 9/1 9/1"],
+      problems: [],
+    });
+    expect(judged(record(id, "separate"))).toEqual({
+      verdict: "separate",
+      pairs: ["901 9/1 9/11"],
+      problems: [],
+    });
+  }
+  // The head's make of the list's row: its wait's own statement inserts it once the holder has
+  // rolled back, with no delivery, before the transaction that writes the attempt raises it.
+  const made = record("delivery-watermark-made", "separate");
+  const raised = made.row_lock?.rows[0];
+  if (made.row_lock === undefined || made.row_lock === null || raised === undefined)
+    throw new Error("the made site records its row's writes");
+  const insert = { ...raised, at_us: waiter.to + 0.01 * S, vxid: "9/1", operation: "INSERT" };
+  made.row_lock.rows = [insert, raised];
+  expect(judged(made)).toEqual({ verdict: "separate", pairs: ["901 9/1 9/11"], problems: [] });
+  made.row_lock.rows = [insert];
+  expect(judged(made)).toEqual({
+    verdict: null,
+    pairs: [],
+    problems: [
+      "the transactionid request of pid 901 (9/1) has no write of the watermark row and of its delivery in one transaction of its own backend",
+    ],
+  });
+  const undelivered = record("delivery-attempt-row", "separate");
+  if (undelivered.delivery_rows) undelivered.delivery_rows.rows = [];
+  expect(judged(undelivered)).toEqual({
+    verdict: null,
+    pairs: [],
+    problems: [
+      "the transactionid request of pid 901 (9/1) has no write of the attempt row and of its delivery in one transaction of its own backend",
+    ],
+  });
+});
+
+test("R11f-3: the publisher hold row's verdict counts only the expiry record's read of the row, and pairs it with the expiry's one settle, before the wait in its transaction at the base and after it at the head", () => {
+  const planned = site("expiry-publisher-hold-row");
+  const waiter = (pid: number, vxid: string, query: string): Tx => ({
+    pid,
+    vxid,
+    from: LOAD_END + 1.5 * S,
+    to: LOAD_END + 3.5 * S,
+    query,
+  });
+  const baseShare =
+    "select holder = $2 and expires_at > now() from duty_holds where name = $1 for share";
+  const headShare = "select 1 from duty_holds where name = $1 for share";
+  const renewal =
+    "update duty_holds set expires_at = now() + make_interval(secs => $3) where name = $1 and holder = $2";
+  const record = (waiters: Tx[], pairing: "separate" | "shared") =>
+    structuredClone(wait(planned, waiters, "blocked waiter", pairing)) as unknown as WaitRecord;
+  const judged = (one: WaitRecord) => {
+    const verdict = contentionVerdict(one);
+    return {
+      verdict: verdict.verdict,
+      pairs: verdict.pairs.map((pair) => `${pair.pid} ${pair.request_vxid} ${pair.write_vxid}`),
+      problems: verdict.problems,
+    };
+  };
+  expect(judged(record([waiter(901, "9/1", baseShare)], "shared"))).toEqual({
+    verdict: "shared",
+    pairs: ["901 9/1 9/1"],
+    problems: [],
+  });
+  expect(judged(record([waiter(901, "9/1", headShare)], "separate"))).toEqual({
+    verdict: "separate",
+    pairs: ["901 9/1 9/11"],
+    problems: [],
+  });
+  // Duty's renewal, blocked beside the record, is not the site's and pairs with nothing.
+  const beside = record([waiter(901, "9/1", headShare)], "separate");
+  const renewing = beside.contention?.requests[0];
+  if (beside.contention === null || renewing === undefined)
+    throw new Error("the drive holds the record's request");
+  beside.contention.requests.push({ ...renewing, pid: 902, vxid: "9/2", query: renewal });
+  expect(judged(beside)).toEqual({ verdict: "separate", pairs: ["901 9/1 9/11"], problems: [] });
+  // The renewal alone: the record never read the row.
+  const renewalOnly = record([waiter(902, "9/2", renewal)], "separate");
+  expect(judged(renewalOnly)).toEqual({
+    verdict: null,
+    pairs: [],
+    problems: [
+      "no read of pg_locks saw the record's read of the publisher hold's row wait on the holder",
+    ],
+  });
+  // The pass's claim of the expiry writes no settle; a settle in a second transaction is not once.
+  const twice = record([waiter(901, "9/1", headShare)], "separate");
+  const settle = twice.expiry_rows?.rows[0];
+  if (twice.expiry_rows === undefined || twice.expiry_rows === null || settle === undefined)
+    throw new Error("the drive records its expiry's settle");
+  const claim = {
+    ...settle,
+    at_us: LOAD_END + S,
+    vxid: "8/1",
+    row: { ...settle.row, settled_at: null },
+  };
+  twice.expiry_rows.rows = [claim, settle];
+  expect(judged(twice).verdict).toBe("separate");
+  twice.expiry_rows.rows = [claim, settle, { ...settle, at_us: settle.at_us + S, vxid: "9/12" }];
+  expect(judged(twice)).toEqual({
+    verdict: null,
+    pairs: ["901 9/1 9/11"],
+    problems: ["its expiry was settled in 2 transactions, not once"],
+  });
+  twice.expiry_rows.rows = [claim];
+  expect(judged(twice)).toEqual({
+    verdict: null,
+    pairs: [],
+    problems: ["the transactionid request of pid 901 (9/1) has no settle of its expiry"],
+  });
+});
+
+test("R11f-4: no two drives that need the publisher hold's row share a wave, an arm's steps count as the site's, and each expiry drive bounds its base at the record's 5 s and lets go inside it", () => {
+  const holding = [
+    "expiry-publisher-hold-row",
+    "expiry-event-owner",
+    "mention-claim-refresh",
+    "mention-queued-claim",
+  ];
+  const schedule = lockWaitSchedule([...holding, "delivery-attempt-row"]);
+  for (const wave of schedule.waves)
+    expect(
+      wave.sites.filter((lane) => lane.resources.includes("outbox-publisher-hold")).length
+    ).toBeLessThanOrEqual(1);
+  expect(
+    schedule.waves
+      .flatMap((wave) => wave.sites)
+      .filter((lane) => lane.resources.includes("outbox-publisher-hold"))
+      .map((lane) => lane.id)
+      .sort()
+  ).toEqual([...holding].sort());
+  for (const id of ["expiry-event-owner", "expiry-publisher-hold-row"]) {
+    const planned = site(id);
+    expect(planned.base_bound?.bound_ms).toBe(5000);
+    const contention = planned.contention;
+    if (contention === undefined) throw new Error(`${id} has no contention drive`);
+    expect(contention.release_after_ms).toBeLessThan(contention.deadline_ms);
+    expect(contention.deadline_ms).toBeLessThanOrEqual(5000);
+  }
+  // The hold survives a stall of 2.75 s from any offset to its last renewal (INFRA-1568).
+  expect(site("expiry-publisher-hold-row").contention?.deadline_ms).toBe(2750);
+});
