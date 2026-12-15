@@ -436,4 +436,94 @@ else
   done <<< "$graph_problems"
   failed=1
 fi
+
+# The Go tests that list their own directory (the header says why): one problem a line on stdout
+# and a failing exit where there is any, else the line that counts what it read.
+read -r -d '' OWN_DIRECTORY <<'PY' || true
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "bazel")
+from bazel_patterns import QueryFailed, query  # noqa: E402
+
+# The directory a Go test runs in, as a call names it: ".", "./" or "".
+HERE = r'"(?:\.|\./)?"'
+# A call that lists that directory: os.ReadDir, ioutil.ReadDir, filepath.Walk or filepath.WalkDir
+# of it, or fs.WalkDir or fs.ReadDir of it in os.DirFS of it.
+LISTING = re.compile(
+    r"\b(?:os\.ReadDir|ioutil\.ReadDir|filepath\.Walk|filepath\.WalkDir)\(\s*" + HERE + r"\s*[,)]"
+    r"|\bfs\.(?:WalkDir|ReadDir)\(\s*os\.DirFS\(\s*" + HERE + r"\s*\)\s*,\s*" + HERE + r"\s*[,)]"
+)
+# A glob of a pattern of that directory's names: filepath.Glob, or fs.Glob in os.DirFS of it.
+GLOB = re.compile(r'\b(?:filepath\.Glob\(|fs\.Glob\(\s*os\.DirFS\(\s*' + HERE + r'\s*\)\s*,)\s*"([^"/]*)"\s*\)')
+# The files of a package that a Go test's data leaves out (bazel/go/defs.bzl, TEST_EXCLUDED), but
+# its top-level documents, any name ending in .md.
+LEFT_OUT = ("BUILD", "BUILD.bazel")
+
+
+def names_left_out(pattern):
+    """Whether filepath.Match's pattern can name a file a Go test's data leaves out: what follows
+    its last wildcard is the end of every name it matches."""
+    tail = re.split(r"[*?\]]", pattern)[-1]
+    if tail == pattern:
+        return pattern in LEFT_OUT or pattern.endswith(".md")
+    return any(name.endswith(tail) for name in LEFT_OUT) or ".md".endswith(tail) or tail.endswith(".md")
+
+
+def package_of(path):
+    """The Bazel package of a tracked file: the nearest directory with a BUILD file."""
+    parts = path.split("/")[:-1]
+    while parts and not any(Path("/".join(parts), name).is_file() for name in ("BUILD.bazel", "BUILD")):
+        parts.pop()
+    return "/".join(parts)
+
+# Each Go file the go command builds: none under a testdata directory or one whose name starts
+# with a dot or an underscore. A line that is a comment lists nothing.
+tracked = subprocess.run(["git", "ls-files", "*.go"], capture_output=True, text=True, check=True).stdout.splitlines()
+files = [p for p in tracked if not any(part == "testdata" or part[:1] in "._" for part in p.split("/")[:-1])]
+problems = []
+if not files:
+    problems.append("UNKNOWN: git tracks no Go file outside testdata, so no Go test's listing of its own directory was checked")
+listings = {}
+for path in files:
+    for number, line in enumerate(Path(path).read_text(errors="replace").splitlines(), 1):
+        if line.lstrip().startswith("//"):
+            continue
+        if LISTING.search(line) or any(names_left_out(m.group(1)) for m in GLOB.finditer(line)):
+            listings.setdefault(path, []).append(number)
+for path, lines in sorted(listings.items()):
+    package = package_of(path)
+    label = f"//{package}:{path[len(package) + 1:] if package else path}"
+    text = (f'let t = kind("^go_test rule$", rdeps(//{package}:*, "{label}", 2)) in '
+            f'$t except rdeps($t, "//{package}:all_files")')
+    try:
+        holders = query(text)
+    except QueryFailed as error:
+        problems.append(f"bazel query {text[:200]} fails: {error.reason}")
+        continue
+    for test in holders:
+        for number in lines:
+            problems.append(
+                f"{path}:{number}: it lists the directory its Go test runs in, and {test} holds no "
+                f"//{package}:all_files. A Go test's data leaves out its package's BUILD file and "
+                "top-level documents (bazel/go/defs.bzl, test_files), so the listing reads less than "
+                'the package holds: put ":all_files" in its data, or glob a pattern that names '
+                'neither, such as "*.go"')
+if problems:
+    print("\n".join(problems))
+    sys.exit(1)
+count = sum(len(lines) for lines in listings.values())
+print(f"each of the {count} listings of a Go test's own directory, in {len(files)} Go files read, is in "
+      "tests that hold their package's all_files")
+PY
+if listed=$(BAZEL="$bazel" PYTHONDONTWRITEBYTECODE=1 python3 -c "$OWN_DIRECTORY" 2>&1); then
+  echo "$listed"
+else
+  while IFS= read -r problem; do
+    echo "::error::$problem"
+  done <<< "$listed"
+  failed=1
+fi
 exit "$failed"

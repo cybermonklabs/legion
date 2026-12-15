@@ -20,12 +20,19 @@ the module's directory (written by bazel/tree-aggregates.sh), which lists the `g
 package under it outside a Go module of its own below it. A package whose rules are written by hand
 under such a directory calls all_files().
 
-go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion) in its data. rules_go
-puts no source of the package in a test's runfiles, and a test runs in its package's directory of
-them, so a test that reads a file beside it (its own sources, a fixture, an extract) finds it there
-only through data. Bazel reads the pin as no label, so this is how a change to it reaches every Go
-test, and its runfile is where a test that runs in the checkout finds the checkout
-(packages/envoy/testcheckout).
+Each also declares its package's `test_files`, once: every file of the package but its BUILD file
+and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
+document under testdata or another directory is a fixture and stays).
+
+go_test also holds its package's `test_files` and //:bazel_pins (.bazelversion) in its data.
+rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
+directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
+finds it there only through data. An edit to the package's BUILD file or to a top-level document
+re-keys no Go test of the package: a test that reads one names it in its data (the file, or
+:all_files), and bazel/test-inventory.sh refuses a test that lists its package's directory and
+holds no :all_files, since with fewer files there it could pass and read less. Bazel reads the pin
+as no label, so this is how a change to it reaches every Go test, and its runfile is where a test
+that runs in the checkout finds the checkout (packages/envoy/testcheckout).
 
 go_test with `services` starts its servers with rules_itest. `<name>_inner` is the manual,
 ci-inner Go test; `<name>_run` runs it after service health checks. The public label is a
@@ -205,9 +212,14 @@ def _services_of(test):
 # the context keeps, so a package whose kept file this leaves out fails that check.
 CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
+# The files of a package that no Go test holds unless it names them in its data: its BUILD file and
+# its top-level documents. A glob's * stops at a slash, so a document under testdata stays a
+# fixture of the package's tests.
+TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
+
 def all_files():
-    """The package's `all_files`, `context_files` and `go_files`, each unless an earlier rule of the
-    package declared it."""
+    """The package's `all_files`, `context_files`, `test_files` and `go_files`, each unless an
+    earlier rule of the package declared it."""
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -218,6 +230,13 @@ def all_files():
         native.filegroup(
             name = "context_files",
             srcs = native.glob(["**"], exclude = CONTEXT_EXCLUDED),
+            visibility = ["//visibility:public"],
+        )
+    if not native.existing_rule("test_files"):
+        # Empty where the package holds only its BUILD file and documents.
+        native.filegroup(
+            name = "test_files",
+            srcs = native.glob(["**"], exclude = TEST_EXCLUDED, allow_empty = True),
             visibility = ["//visibility:public"],
         )
     if not native.existing_rule("go_files"):
@@ -242,7 +261,7 @@ def go_binary(**kwargs):
 _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
 def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], job_services = [], **kwargs):
-    """A Go test with its package's all_files and //:bazel_pins in data.
+    """A Go test with its package's test_files and //:bazel_pins in data.
 
     A deadline, a check, a tag or tools gives it one public shell test and one ci-inner Go test.
     tools and cacheable belong to this target. The public test runs the inner with args, env and
@@ -252,7 +271,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
     _go_test_or_wrapper(
         name = name,
-        data = merge_data(data, [":all_files", "//:bazel_pins"]),
+        data = merge_data(data, [":test_files", "//:bazel_pins"]),
         tags = tags,
         deadline = deadline,
         check = check,
@@ -460,7 +479,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     Tools, check and daily-compare are per target. cacheable drops an inherited external tag,
     never an explicitly supplied one, nor one a service owner's public test gives, which keeps no
     sandbox exit to show what the external stands for (service_test_tags). Explicit data replaces
-    of's data plus all_files and pins."""
+    of's data plus test_files and pins."""
     public, build = _of(name, of)
     of_services, of_job_services = _service_inheritance(public)
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in kwargs]
@@ -482,7 +501,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         args = _PANIC_ON_EXIT0 + args,
         **kwargs
     )
-    part_data = build["data"] if data == None else merge_data(data, [":all_files", "//:bazel_pins"])
+    part_data = build["data"] if data == None else merge_data(data, [":test_files", "//:bazel_pins"])
     part_tags = common.pop("tags", [])
     if no_deadline:
         # The base's deadline tag came with its tags: a part with no deadline claims none.
@@ -534,9 +553,9 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
             attrs[attr] = build[attr]
     if "data" in attrs:
         all_files()
-        data = attrs.pop("data") + [":all_files", "//:bazel_pins"]
+        data = attrs.pop("data") + [":test_files", "//:bazel_pins"]
     else:
-        # `of`'s data (its inner's) already holds the package's all_files and //:bazel_pins.
+        # `of`'s data (its inner's) already holds the package's test_files and //:bazel_pins.
         data = build["data"]
     tags = attrs.pop("tags", [])
     attrs["args"] = _PANIC_ON_EXIT0 + attrs.get("args", [])

@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Harness for bazel/test-inventory.sh over a scratch checkout and a stand-in Bazel. The checkout
-# holds one shell harness and what the lock checks read: a root package.json with one workspace
-# whose manifest installs a file: tarball, bun.lock, a patch, and the two bazel-diff answers of
-# bazel/testdata/f1 for the lock files (each over a file the checkout tracks), beside a copy of
-# bazel/bazel_patterns.py. The stand-in Bazel answers the test-file queries (--output=label) from
-# the case's held labels, but the query of the Go test files from the srcs of every go_test of the
-# case's rules, an inner tagged manual too, as Bazel's query does; the query of the wrappers' inner
-# tests (--output=streamed_jsonproto) from the case's rules, each a line as Bazel prints it, cut to
-# the attributes the script asks for; and the lock checks' queries (--query_file) from the case's
-# Bun test targets and the targets its `missing` file says miss a label; it keeps each of those
-# queries in the case's `queries`, and each test-file query in its `label-queries`. The pins, the
-# ignored directories and the tree aggregates are .github/scripts/graph-inputs.test.sh's.
+# holds one shell harness, one Go file and what the lock checks read: a root package.json with one
+# workspace whose manifest installs a file: tarball, bun.lock, a patch, and the two bazel-diff
+# answers of bazel/testdata/f1 for the lock files (each over a file the checkout tracks), beside a
+# copy of bazel/bazel_patterns.py. The stand-in Bazel answers the test-file queries
+# (--output=label) from the case's held labels, but the query of the Go test files from the srcs of
+# every go_test of the case's rules, an inner tagged manual too, as Bazel's query does; the query
+# of the wrappers' inner tests (--output=streamed_jsonproto) from the case's rules, each a line as
+# Bazel prints it, cut to the attributes the script asks for; and the lock checks' and the
+# listings' queries (--query_file) from the case's Bun test targets, the targets its `missing`
+# file says miss a label and the tests its `walkers` file says compile a file and hold no
+# all_files; it keeps each of those queries in the case's `queries`, and each test-file query in
+# its `label-queries`. The pins, the ignored directories and the tree aggregates are
+# .github/scripts/graph-inputs.test.sh's.
 #
 # The rules are a wrapper, //pkg:x_test, and its inner test, //pkg:x_test_inner, each with every
 # attribute the script compares set, the wrapper's holding the inner's. Cases:
@@ -42,7 +44,13 @@
 #   graph query fails     a failed query of the lock checks fails the check, naming it;
 #   answer lost a test    a bazel-diff answer for a lock file that no longer names a test its
 #                         expect line lists fails, naming the fixture and the test, and one whose
-#                         changed file git tracks no more fails too.
+#                         changed file git tracks no more fails too;
+#   own directory         a Go file that lists its test's directory (os.ReadDir(".")) or globs a
+#                         pattern that can name the BUILD file ("*"), compiled into a test that
+#                         holds no all_files, fails, naming the file, the line and the test; a
+#                         glob of "*.go" and a comment are no listing; the same listings pass
+#                         where each test holds all_files, and the pass counts them;
+#   no Go file read       a checkout whose Go files the check cannot read fails as UNKNOWN.
 #
 # Run from anywhere: bash bazel/test-inventory.test.sh
 set -euo pipefail
@@ -61,6 +69,7 @@ make_tree() {
   mkdir -p "$tree/bazel/testdata/f1" "$tree/pkg" "$tree/web" "$tree/vendor" "$tree/patches"
   cp "$script_dir/test-inventory.sh" "$script_dir/bazel_patterns.py" "$tree/bazel/"
   touch "$tree/pkg/BUILD.bazel"
+  printf 'package pkg\n' > "$tree/pkg/plain.go"
   printf '#!/usr/bin/env bash\n' > "$tree/pkg/a.test.sh"
   echo '{"workspaces": ["web"]}' > "$tree/package.json"
   echo '{"devDependencies": {"sdk": "file:../vendor/sdk.tgz"}}' > "$tree/web/package.json"
@@ -89,7 +98,9 @@ make_tree "$tree"
 # $STUB_DIR/queries and fails where $STUB_DIR/graph-fails exists; else the query of the Bun test
 # targets prints $STUB_DIR/bun, and a query of the targets that miss labels prints, of the
 # `<label> <target>` lines of $STUB_DIR/missing, the target of each line whose label it names
-# (only the last label, for a query of one file).
+# (only the last label, for a query of one file); a query of the Go tests that compile a file and
+# hold no all_files prints, of the `<file label> <test>` lines of $STUB_DIR/walkers, the test of
+# each line whose file it names.
 cat > "$work/bazel" <<'SH'
 #!/usr/bin/env bash
 expression=""
@@ -105,6 +116,11 @@ if [ -n "$expression" ]; then
   touch "$STUB_DIR/missing"
   case $expression in
     'attr(srcs, '*) cat "$STUB_DIR/bun" ;;
+    'let t = kind('*)
+      touch "$STUB_DIR/walkers"
+      while read -r label target; do
+        [[ $expression != *"\"$label\""* ]] || echo "$target"
+      done < "$STUB_DIR/walkers" ;;
     'let u = '*)
       while read -r label target; do
         [[ $expression != *"\"$label\""* ]] || echo "$target"
@@ -499,4 +515,43 @@ check "it names the fixture and the test its answer lost" \
 check "it names a fixture whose changed file git tracks no more" \
   "$(contains "$(cat "$work/f1.out")" "::error::bazel/testdata/f1/module-bazel-lock.txt: its change edits gone/MODULE.bazel.lock, which git tracks no more")"
 check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/f1.out")" 2)"
-summary "test-inventory.sh holds every test file to a target, each ci-inner test to its wrapper, and the lock inputs and bazel-diff's lock answers to the tests that read them"
+
+echo "a Go test lists its own directory"
+# walk_test.go lists the directory its test runs in, and glob_test.go globs a pattern that names
+# the BUILD file; safe_test.go globs *.go, which names no file a test's data leaves out, and names
+# os.ReadDir(".") only in a comment. Every Go file is in the srcs of the inner go_test.
+make_tree "$work/tree-walk"
+printf 'package pkg\n\nfunc names() { entries, _ := os.ReadDir("."); _ = entries }\n' > "$work/tree-walk/pkg/walk_test.go"
+printf 'package pkg\n\nfunc names() { entries, _ := filepath.Glob("*"); _ = entries }\n' > "$work/tree-walk/pkg/glob_test.go"
+printf 'package pkg\n\n\t// os.ReadDir(".") lists the directory.\nfunc sources() { files, _ := filepath.Glob("*.go"); _ = files }\n' > "$work/tree-walk/pkg/safe_test.go"
+git -C "$work/tree-walk" add -A
+walk_srcs=$(set_attr srcs '"stringListValue":["//pkg:walk_test.go","//pkg:glob_test.go","//pkg:safe_test.go"]')
+{ wrapper; rule //pkg:x_test_inner go_test "${INNER[tags]}" "${INNER[data]}" "$walk_srcs"; } > "$(case_dir walk)/rules.jsonl"
+printf '//pkg:walk_test.go //pkg:x_test_inner\n//pkg:glob_test.go //pkg:x_test_inner\n' > "$work/walk/walkers"
+run walk "$work/tree-walk"
+check "a test that lists its directory and holds no all_files fails" "$(is "$(cat "$work/walk.status")" 1)"
+check "it names the file, the line and the test" \
+  "$(contains "$(cat "$work/walk.out")" "::error::pkg/walk_test.go:3: it lists the directory its Go test runs in, and //pkg:x_test_inner holds no //pkg:all_files")"
+check "it names a glob whose pattern names the BUILD file" \
+  "$(contains "$(cat "$work/walk.out")" "::error::pkg/glob_test.go:3: it lists the directory its Go test runs in, and //pkg:x_test_inner holds no //pkg:all_files")"
+check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/walk.out")" 2)"
+check "it asks which Go tests compile the file and hold no all_files" \
+  "$(is "$(grep -cF 'let t = kind("^go_test rule$", rdeps(//pkg:*, "//pkg:walk_test.go", 2)) in $t except rdeps($t, "//pkg:all_files")' "$work/walk/queries")" 1)"
+check "a glob of *.go and a comment are no listing" "$(is "$(grep -cF 'safe_test.go' "$work/walk/queries")" 0)"
+mkdir -p "$work/walk_held"
+cp "$work/walk/rules.jsonl" "$work/walk_held/rules.jsonl"
+run walk_held "$work/tree-walk"
+check "the same listings pass where every test that compiles them holds all_files" "$(is "$(cat "$work/walk_held.status")" 0)"
+check "it counts the listings and the Go files it read" \
+  "$(contains "$(cat "$work/walk_held.out")" "each of the 2 listings of a Go test's own directory, in 4 Go files read, is in tests that hold their package's all_files")"
+
+echo "no Go file read"
+make_tree "$work/tree-nogo"
+git -C "$work/tree-nogo" rm -q --cached pkg/plain.go
+rm "$work/tree-nogo/pkg/plain.go"
+pair > "$(case_dir nogo)/rules.jsonl"
+run nogo "$work/tree-nogo"
+check "a checkout whose Go files the check could not read fails" "$(is "$(cat "$work/nogo.status")" 1)"
+check "it says it read no Go file" \
+  "$(contains "$(cat "$work/nogo.out")" "::error::UNKNOWN: git tracks no Go file outside testdata, so no Go test's listing of its own directory was checked")"
+summary "test-inventory.sh holds every test file to a target, each ci-inner test to its wrapper, the lock inputs and bazel-diff's lock answers to the tests that read them, and each Go test that lists its own directory to its package's all_files"
