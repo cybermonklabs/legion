@@ -165,6 +165,8 @@ The driver's `cells` list is the order they run in.
 
   each exits 0 with a complete answer that the manifest's checks accept, but for the v2 checks route's, which is held to its completeness alone here and to cell 1's answer in cell 2; a failed oracle fails the run, since nothing can be judged against it
 
+  A read at one commit discovers no pull request, so before a `--at` read (here and in cell 4) the baseline reads the issue by default once, and so knows the unannounced #404 and the CI results at it, as the head's settle teaches the head
+
 - 2, the head with no delay (`c2-*`) — the same reads
 
   each equals its oracle, in its answer and its printed text, inside the client's bound, and no key is fetched twice
