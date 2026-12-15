@@ -876,7 +876,7 @@ func resultsReadsStates(c resultsReadsCapture) []resultsReadsState {
 			},
 			seed:   func(t *testing.T, rig *resultsReadsRig, _ string) { rig.defaultBranch(t, noPull) },
 			owed:   []resultsReadsOwed{{kind: string(delivery.OwedCommitPulls), repo: noPull, sha: c.head}},
-			before: unknown, beforeCompared: "nothing (" + model.ReasonNoPullRequestOrBranch + ")",
+			before: unknown, beforeCompared: "nothing (" + model.ReasonReadFailed + ")",
 			after: model.CommitAtBasis + " " + merged, afterCompared: "[" + merged + "]",
 		},
 		{
