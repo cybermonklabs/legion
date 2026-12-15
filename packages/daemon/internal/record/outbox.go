@@ -2422,8 +2422,9 @@ type StateBoot stateevent.Boot
 func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 
 // StepRecord is one write of an issue's record of one step onto Dispatch (PUT
-// /api/v1/issues/{key}/steps/{id}): the start of the step, its end, or the report alone of a
-// completion that landed after that end (workflow's reportEndedStep). ID is the record's id, a
+// /api/v1/issues/{key}/steps/{id}): the start of the step, its end, the report alone of a
+// completion that landed after that end (workflow's reportEndedStep), or the answers a late count
+// gave after that end (workflow's CountLateFinal). ID is the record's id, a
 // uuid every write of one run of the step computes, and the row's issue column is the issue. Each
 // other field is a field of the route's body under the same name, but the commits (StartCommit and
 // EndCommit), which Dispatch takes on a route of their own.
@@ -2437,12 +2438,13 @@ func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 // ReturnedTo it is what tells "not known" apart from a value: a zero time would be a moment
 // Dispatch keeps for good, and ReturnedTo 0 is a return to the retro, whose place is 0.
 //
-// SetModel and Answers are written by the end of a step alone. SetModel is the model the step's
-// role was set to. Answers is each model that answered the step's agent, with its calls. A nil
-// Answers says the end does not know them, and a pointer to an empty list is a step with no call.
-// A pointer to a nil list is refused where it is queued (validateOutboxPayload).
+// SetModel and Answers are written by the end of a step, or by its late count where the end did
+// not know them because the final totals of a launch were not kept yet (LateCount). SetModel is
+// the model the step's role was set to. Answers is each model that answered the step's agent, with
+// its calls. A nil Answers says the write does not know them, and a pointer to an empty list is a
+// step with no call. A pointer to a nil list is refused where it is queued (validateOutboxPayload).
 //
-// Profile is written by the end of a step alone too, as Model is: the role profile the launch of
+// Profile is written by the end of a step alone, as Model is: the role profile the launch of
 // the step's agent ran (`legacy` or `rebuilt`), which that launch's claim_launches row names
 // (workflow.StepAgent), so `dispatch steps` reads which roles a run's agent was started on. Nil
 // where the end reads none, a launch of the release before the profile among them: the record
@@ -2633,9 +2635,28 @@ type TaskBranch struct {
 	Generation uint64 `json:"generation"`
 	// Task is the id of the task, as the plan's rows name it.
 	Task string `json:"task"`
+	// Heads is the full commit id each need's branch stood at when the row first read it, by
+	// branch, kept on the row under its lease before its first merge (store.CheckpointTaskBranch):
+	// each merge of a need sends that commit as its head. GitHub's merge API takes no idempotency
+	// key, so a retry after an answer that was lost merges what the first attempt merged, never a
+	// commit pushed to the need since. Nil until the row's first run reads them, and again once a
+	// newer row of the task is queued (supersedeTaskBranchHeads), so the row then joins the needs
+	// as they stand. A release before this field refuses a row that carries it
+	// (DisallowUnknownFields), so a rollback past this field needs no such row queued; none is
+	// while plan.Supported refuses a plan with needs.
+	Heads map[string]string `json:"heads,omitempty"`
 }
 
 func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
+
+// IsCommitID says whether id is a full commit id as GitHub writes one: 40 lower-case hex digits
+// of a SHA-1 repository, or 64 of a SHA-256 one. It is the rule the decoder holds each of
+// TaskBranch.Heads to, so a writer of those heads refuses what it refuses. leakguard's isObjectID
+// is the same check, kept twice: an import either way would pull the other package's dependencies
+// into this one for one line.
+func IsCommitID(id string) bool {
+	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
+}
 
 // CloseRead reads Dispatch's states of the row's issue's checks (GET /api/v1/issues/{key}/results),
 // its children (dispatch.Client.IssueChildren) and the approval of its Verification document, and
@@ -4102,6 +4123,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
+		}
+		for branch, head := range value.Heads {
+			if branch == "" || !IsCommitID(head) {
+				return fmt.Errorf("a task's branch row keeps each need's branch with the full commit id it stood at, not %q at %q", branch, head)
+			}
 		}
 	case PendingBasisSeed:
 		if !value.Step.Valid() || value.ArtifactID == "" || value.BasisArtifactID == "" || value.BasisVersion <= 0 || value.Ask == "" || value.Generation == 0 || value.RegisteredAt.IsZero() {

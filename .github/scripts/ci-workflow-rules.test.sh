@@ -689,6 +689,45 @@ check "fails" "$(is "$status" 1)"
 check "names the exempt job and why the verdict cannot read it" \
   "$(contains "$out" "job ci-ok needs cancel, but CI_OK_EXEMPT holds it outside ci-ok's accounting, and ci-ok.sh fails a result for a job in none of ci-ok's classes; drop it from its needs:")"
 
+staging_fixture() {
+  local root
+  root=$(fixture "$1")
+  replace "$root/.github/workflows/ci.yaml" "on: [pull_request]" $'on:\n  pull_request:\n  workflow_dispatch:\n    inputs:\n      merge-bot-staging:\n        type: string\n        default: "false"'
+  replace "$root/.github/workflows/ci.yaml" \
+    "    name: \${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || 'private-names (not run)' }}" \
+    "    name: \${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true' && 'private-names (dispatch)' || 'private-names (not run)' }}"
+  replace "$root/.github/workflows/ci.yaml" \
+    "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'" \
+    "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true')"
+  replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" "    needs: [changes, app, image, lint, private-names]"
+  replace "$root/.github/workflows/ci.yaml" \
+    " && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group'" \
+    " && !(github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group'"
+  echo "$root"
+}
+
+echo "case: the staging verdict waits for the exempt private-names check"
+root=$(staging_fixture staging-names)
+run_check "$root"
+check "the staging shape passes" "$(is "$status" 0)"
+root=$(staging_fixture staging-names-not-needed)
+replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint, private-names]" "    needs: [changes, app, image, lint]"
+run_check "$root"
+check "missing the private-names dependency fails" "$(is "$status" 1)"
+root=$(staging_fixture staging-names-wrong-name)
+replace "$root/.github/workflows/ci.yaml" "'private-names (dispatch)'" "'private-names'"
+run_check "$root"
+check "a staging dispatch carrying the required check name fails" "$(is "$status" 1)"
+root=$(staging_fixture staging-names-ordinary-dispatch)
+replace "$root/.github/workflows/ci.yaml" " || (github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true')" " || github.event_name == 'workflow_dispatch'"
+run_check "$root"
+check "a normal dispatch starting the job fails" "$(is "$status" 1)"
+root=$(staging_fixture staging-reconcile)
+replace "$root/.github/workflows/ci.yaml" \
+  " && !(github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true')" ""
+run_check "$root"
+check "a staging run that can reconcile fails" "$(is "$status" 1)"
+
 echo "case: CI_OK_EXEMPT does not name the ci-ok job"
 root=$(fixture ci-ok-not-exempt)
 replace "$root/.github/workflows/ci.yaml" "  CI_OK_EXEMPT: '[\"ci-ok\", \"pr-title\", \"private-names\"]'" "  CI_OK_EXEMPT: '[\"pr-title\", \"private-names\"]'"

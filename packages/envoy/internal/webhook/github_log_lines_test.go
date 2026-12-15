@@ -84,13 +84,8 @@ func TestAResendWhoseFirstTryWasStoredLogsStored(t *testing.T) {
 		t.Fatalf("force reconnect: %v", err)
 	}
 	proxy.Restore()
-	select {
-	case code := <-answered:
-		if code != http.StatusOK {
-			t.Fatalf("the delivery answered %d, want 200", code)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("the delivery whose publish was sent again did not answer")
+	if code := testwait.Receive(t, "the delivery whose publish was sent again to answer", answered); code != http.StatusOK {
+		t.Fatalf("the delivery answered %d, want 200", code)
 	}
 	want := []string{fmt.Sprintf("github published delivery=%q event=push action= topic=%s key=%q target_id=%q result=stored resent=true",
 		sharedDelivery, topic, "github."+sharedDelivery, "5341240")}

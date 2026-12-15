@@ -18,13 +18,14 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the five items an initial fixed-mode apply must report, in table order.
+// madeLines are the six items an initial fixed-mode apply must report, in table order.
 var madeLines = []string{
 	"made stream ENVOY_CI_REVISIONS",
 	"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
 	"made stream KV_envoy_listener",
 	"made stream ENVOY_MEASURE",
 	"made stream KV_legion_tasks",
+	"made stream ENVOY_CI_EVENTS",
 }
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
@@ -79,10 +80,12 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			t.Fatal("seeded apply failed")
 		}
 		t.Run("step_09_refuse_other_stream_update", func(t *testing.T) {
+			// The hub's notification stream takes bus's subjects, which leave the CI lane to
+			// ENVOY_CI_EVENTS: nats-server refuses a stream whose subjects overlap another stream's.
 			admin := h.open(t, user("admin"))
 			var stream nats.StreamInfo
 			admin.api(t, jsAPI+"STREAM.CREATE."+bus.Stream, nats.StreamConfig{
-				Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, Replicas: 3,
+				Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3,
 			}, &stream)
 			stream.Config.MaxMsgs = 1
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+bus.Stream, stream.Config)
@@ -92,7 +95,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		h.topology(t, "apply", service("topology"), "fresh").want(t, 0,
-			madeLines[0], madeLines[2], madeLines[3], madeLines[4])
+			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5])
 		h.settle(t, false)
 		h.topology(t, "check", service("topology"), "fresh").want(t, 0, owedLine)
 		require.Empty(t, h.consumerNames(t))
@@ -124,11 +127,11 @@ func stepApplyCheck(t *testing.T, h *hub) {
 	h.topology(t, "apply", service("topology"), "").want(t, 0)
 }
 
-// stepDeclaredSettings reads, as the jsread service, the five streams and the one durable by their
+// stepDeclaredSettings reads, as the jsread service, the six streams and the one durable by their
 // names, and requires their settings. Those settings are literals here, not values read from
 // topology.Declared(), so a declaration that drifts from them fails this step. Only the revisions
 // stream's byte limit is the declared value, since it is sized from measured readings in
-// topology/testdata/revisions-measured.json. topology.Declared() must name exactly these five
+// topology/testdata/revisions-measured.json. topology.Declared() must name exactly these six
 // streams and this one durable, so a table that grows or shrinks fails here too.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string

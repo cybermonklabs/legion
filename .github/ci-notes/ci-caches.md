@@ -104,10 +104,10 @@ go-envoy-darwin-vet (envoy-go-build's darwin vet, whose build cache is a directo
 the GOCACHE of that step's env) and go-envoy-infra (envoy-infra-build and envoy-infra-go, and the
 build job of release-envoy-infra.yaml).
 
-A job restores a family only where its own host go reads one: a run step's go build, run, test or
-vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`),
-such as daemon_test's builds of the Envoy binaries or a go vet target. Bazel compiles a job's own
-Go tests with its own Go SDK and reads no family. Two jobs restore none. plugin-pack's tests run
+A job restores a family only where its own host go reads one: a run step's go build, run, test or vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), such as a daemon test's host-built `legion` command or a go vet target.
+Bazel compiles a job's own Go tests with its own Go SDK and reads no family.
+Two jobs restore none.
+plugin-pack's tests run
 Oh My Pi, `bun pm pack` and tar; its host go runs `go env` and bazel-test's
 `go tool test2json`, which reads no module and builds the standard library's cmd/test2json into
 an empty build cache in each run, so the job pays for that build rather than for a restore of
@@ -202,8 +202,9 @@ The fill's x86_64 leg builds the test binary of every package (`go test -c -o /d
 and the race build of five packages, whose objects are cache entries of their own. Those five are
 four packages of the `daemon-go/race` unit (internal/intake, internal/launcher,
 internal/sessionproxy and internal/shimwire) and the package of the
-`daemon-go/race-daemon` unit (internal/daemon); the units' other targets (admit's operation tests
-and internal/rolefile in the first, cmd/legion in the second) are not in it. Those units are Bazel runs under `--config=race`,
+`daemon-go/race-daemon` unit (internal/daemon).
+The first unit's other targets (admit's operation tests, internal/rolefile and internal/testbuild) and the second's (cmd/legion) are not in it.
+Those units are Bazel runs under `--config=race`,
 whose objects Bazel's own caches hold, so the race build's one host-go reader is daemon-go's
 forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its
 `legs` unit): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the
@@ -944,7 +945,8 @@ GitHub refuses the 6.3 URL often but not every time, so a fetch that GitHub serv
 ### Test-result inputs and execution evidence
 
 The ci configuration reuses a test result whose action inputs match.
-The Go, shell and Bun test macros add `external` to every `no-sandbox` or `requires-network` target, so those tests execute on every invocation.
+The Go, shell and Bun test macros add `external` to `requires-network` and, by default, `no-sandbox` or `local` targets.
+The Go and shell macros and `with_tools_test` can opt out for `no-sandbox` or `local`; the Bun macros cannot.
 This also covers the network-only image-package check, both moves-tool suites, the sessions Bun suite and envoy-client's long suite, whose remote dependencies are not represented by the sandbox.
 `.github/actions/bazel-test` supplies `LEGION_TEST_RUNTIME_ID`, and `.bazelrc` passes it through `--test_env`, so the job's runtime identity is an input of every test action the ci configuration runs.
 The identity is the hash of `.github/ci-images.yaml` and `.github/ci-tools.yaml`, which contain the service images' immutable digests and runtime-tool versions, and of `.bazelrc`'s option lines (`grep -Ev '^[[:space:]]*(#|$)'`), since no test holds that file and an option that changes only how Bazel runs a test (its spawn strategy, its sandbox) is in no other part of the key.
@@ -964,7 +966,7 @@ A part (`bazel/go/defs.bzl#go_test_part`) takes its target's tags unless it give
 So a part whose tests use the service and that gives its own tags still carries `external`, named among them or added by `test_tags` for a `no-sandbox` or `requires-network` tag among them.
 A part of such a target whose own tests use no service gives an empty list, `tags = []`, so that its result may still be reused.
 A test whose target starts its servers itself is eligible for reuse on the terms of every other test: its target names them in `services` (`bazel/go/services.bzl`), its action starts them from the pinned binaries in its runfiles and stops them, and it runs under linux-sandbox with `block-network` ([The sandbox](#the-sandbox)), so it reaches no server and no address outside its declared inputs.
-Such a target reads no job's server: one that names `job_services` keeps `external` (`bazel/go/defs.bzl#service_test_tags`), and so does one tagged `no-sandbox` or `requires-network`.
+Such a target reads no job's server: one that names `job_services` keeps `external` (`bazel/go/defs.bzl#service_test_tags`), and so does one tagged `requires-network`; one tagged `no-sandbox` or `local` keeps it unless it opts into caching with every input declared and any services target-owned.
 Neither a test's duration nor a comparison of its own results is a condition of its eligibility.
 A daily uncached comparison is being added in its own pull request; it will run every target and name each result that differs from the cached one.
 A server test drops `external` as soon as its target starts its own servers inside its action and reads nothing else, by naming its `services` and deleting its `no-sandbox` and `requires-network` tags.
@@ -1007,8 +1009,8 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
 Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surrogate escapes are refused before decoding can replace them.
 
 These keys invalidate inputs but confer no cache eligibility.
-The `cacheable` argument of the Go macros and shell `harness_test` and `step_test` macros is a per-target opt-out of the `external` that `no-sandbox` or `local` adds, for a target that runs outside the sandbox and still declares every file it reads, and no current target uses it.
-It never lifts the `external` of a target that reads the network (`requires-network`) or a job's server (`job_services`, which a part of such a target takes too): such a test is never served from the cache.
+The `cacheable` argument of the Go macros, shell `harness_test` and `step_test`, and `with_tools_test` opts a target out of the `external` that `no-sandbox` or `local` adds; the full-lane and pull-request browser shards use it.
+It never lifts the `external` of a target that reads the network (`requires-network`) or a job's server (`job_services`, which a part of such a target takes too).
 A test of a job's server keeps `external` until its target starts that server itself.
 The URLs of the job's servers reach a test only through its macro, which adds them to its `env_inherit`: every one to an `external` target, and to a Go service owner those of its `job_services` alone (`bazel/go/services.bzl#JOB_URLS`); a `harness_test` service owner, always `block-network`, takes none. `go_test`, `go_test_part`, `harness_test`, `step_test`, `job_steps_test`, `bun_test` and `bun_script_test` all do so, and neither `.bazelrc` nor a configuration's flags in `.github/ci/configurations.json` pass them to a test, so a target whose result may be reused reads none.
 
@@ -1025,8 +1027,8 @@ Each CI job that builds or tests runs Bazel's sandboxed actions under linux-sand
 Each Bazel command a later step of the job runs reads `~/.bazelrc`, since none passes `--nohome_rc` or `--ignore_all_rc_files`: a unit's tests and builds, `bazel run` steps, the planner's queries, and bazel-diff's `info`, `query` and `mod` in the planner's worktree of the base commit.
 The base commit's commands read the lines harmlessly: a Bazel over any tree accepts plain options, and those commands run no sandboxed action (`tools/bazelci/cmd/bazel-shards/base_hashes_test.go` hashes a base that defines none of the head's lines under the job's home rc).
 They are plain option lines, not a config of the checkout's `.bazelrc`, for two readers: a developer runs `--config=ci` too (`docs/testing/running-tests-with-bazel.md` gives the planner's plan and list that way), on machines with no linux-sandbox, where the pin would stop every command at its start; and a CI job runs Bazel over older trees too (the planner's hashing of its base, an older commit's build), whose `.bazelrc` defines no config of this change, and a `--config` that names an undefined config stops Bazel there.
-linux-sandbox gives each action namespaces of its own, and an action tagged `block-network` a network namespace whose one interface is its own loopback.
-Such an action reaches no address outside the runner, nor a server a job runs on the runner's loopback, such as the job's Postgres on 127.0.0.1:5432, and each port its own servers take is free whatever else runs on the runner.
+`.bazelrc` disables network access by default for sandboxed build and test actions. Under linux-sandbox, an untagged action and one tagged `block-network` each get a network namespace whose one interface is its own loopback.
+Such an action reaches no address outside the runner, nor a server a job runs on the runner's loopback, such as the job's Postgres on 127.0.0.1:5432, and each port its own servers take is free whatever else runs on the runner. An action that must read the network is tagged `requires-network`; a Go service owner that names `job_services` gets that tag automatically and remains `external`.
 An action tagged `no-sandbox` or `local` runs under `local`.
 linux-sandbox mounts all but an action's own directories read-only, so where `export-go-env` exports `GOCACHE` and `GOMODCACHE`, which `.bazelrc` passes to the tests, `setup-bazel` writes `--sandbox_writable_path` for each to `~/.bazelrc`: a test that runs `go` writes those caches, as it did under processwrapper-sandbox, and go keys each entry by its inputs, so no write reaches a result.
 A read-only mount stops no `connect()` on a socket, so `sandbox.bazelrc` also blocks each host socket that reaches past the network namespace, whether or not the runner has it yet (`--sandbox_block_path` accepts a path that does not exist): Docker's (`/run/docker.sock`, which `/var/run/docker.sock` names too), the system bus, systemd-resolved's and Postgres's directory.
@@ -1048,9 +1050,9 @@ Their container options in `.github/workflows/dispatch-browser.yaml` add three, 
 - `--security-opt apparmor=linux-sandbox`, the profile Ubuntu 24.04's `apparmor` package ships for Bazel's linux-sandbox: Docker's default profile denies `mount`, and without it the sandbox's first `mount` fails with `Permission denied`. On a host that restricts unprivileged user namespaces, as GitHub's Ubuntu 24.04 runners do, this profile is also what allows one.
 - `--security-opt systempaths=unconfined`: Docker masks parts of `/proc`, and the kernel refuses a new procfs over a masked one; without it the sandbox's `mount /proc` fails with `Operation not permitted`.
 
-`//tools/testservices/sandboxcanary:sandboxcanary_test` is tagged `block-network` and fails where its action shares a network namespace or reaches a socket of the host.
-It fails when an interface other than loopback is up, when it reaches an address or a resolver outside the runner, when one of those sockets accepts a connection, and when 127.0.0.1:5432 answers before it listens there itself; that last row can fail only in a job that runs a Postgres on the runner's loopback.
-It is also tagged `external`, since what it observes is the runner, which no key holds, and `manual`, since a machine whose Bazel runs no linux-sandbox fails it with nothing wrong; text-checks names it among its patterns (`.github/ci/configurations.json`).
+`//tools/testservices/sandboxcanary:sandboxcanary_test` is tagged `block-network` and fails where its action shares a network namespace or reaches a socket of the host. `//tools/testservices/sandboxcanary:default_network_canary_test` runs the same checks without `block-network`, so it checks the sandbox's default.
+Each fails when an interface other than loopback is up, when it reaches an address or a resolver outside the runner, when one of those sockets accepts a connection, and when 127.0.0.1:5432 answers before it listens there itself; that last row can fail only in a job that runs a Postgres on the runner's loopback.
+Both are tagged `external`, since what they observe is the runner, which no key holds, and `manual`, since a machine whose Bazel runs no linux-sandbox fails them with nothing wrong; text-checks names both among its patterns (`.github/ci/configurations.json`).
 
 ### Native evidence readers
 

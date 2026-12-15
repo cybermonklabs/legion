@@ -124,6 +124,7 @@ function recordingDaemon(options: {
     "withdrawDefect",
     "rootClose",
     "childRerun",
+    "reviewAssign",
     "planRegister",
     "taskStop",
     "issueStatus",
@@ -276,6 +277,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "withdraw_defect",
         "close_root",
         "rerun_child",
+        "assign_review",
         "read_record",
         "read_release_records",
         "handoff_complete",
@@ -352,6 +354,8 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
     pod_uid: { type: "string" },
     confirmed_by: { type: "string" },
     source: { type: "string" },
+    repo: { type: "string" },
+    pull_request: { type: "number" },
   },
   required: ["op"],
   additionalProperties: false,
@@ -396,6 +400,8 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   pod_uid: ["confirm_pod_release", "workspace-no-reader"],
   confirmed_by: ["confirm_pod_release", "Dispatch"],
   source: ["confirm_pod_release", "dispatch://<KEY>/ask/<id>"],
+  repo: [],
+  pull_request: [],
 };
 
 test("the legion tool's parameter schema serializes to the exact schema Oh My Pi agents are given, for every session", () => {
@@ -610,10 +616,40 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     details: {},
   });
   expect(calls.at(-1)).toEqual(["childRerun", { grantId: "grant-208", issue: "LEGION-209" }]);
+  // assign_review records the pull request and head the reviewer of an issue of the tree reviews:
+  // a pull request that is no whole number, and a head that is no full commit ID, are refused
+  // before any grant is minted.
+  const head = "51de000000000000000000000000000000000042";
+  const assignment = {
+    op: "assign_review",
+    issue: "LEGION-209",
+    repo: "acme/widgets",
+    pull_request: 42,
+    head,
+  } as const;
+  await expect(run(architect, assignment)).resolves.toMatchObject({ details: {} });
+  expect(calls.at(-1)).toEqual([
+    "reviewAssign",
+    { grantId: "grant-208", issue: "LEGION-209", repo: "acme/widgets", pullRequest: 42, head },
+  ]);
+  const beforeRefusedAssignments = calls.length;
+  for (const [refused, words] of [
+    [{ pull_request: 0 }, "assign_review's pull_request is the pull request's number"],
+    [{ pull_request: "42" }, "assign_review's pull_request is the pull request's number"],
+    [{ head: head.slice(0, 12) }, "assign_review's head is the pull request's full 40-character"],
+    [{ head: head.toUpperCase() }, "assign_review's head is the pull request's full 40-character"],
+    [{ repo: " " }, "assign_review requires repo"],
+  ] as const) {
+    await expect(run(architect, { ...assignment, ...refused })).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining(words) }],
+    });
+  }
+  expect(calls).toHaveLength(beforeRefusedAssignments);
   await expect(run(architect, { op: "read_record", issue: "LEGION-208" })).resolves.toMatchObject({
     details: { record: state.issues["LEGION-208"] },
   });
-  for (const op of ["sign_off", "close_root", "rerun_child"]) {
+  for (const op of ["sign_off", "close_root", "rerun_child", "assign_review"]) {
     await expect(run(worker, { op, issue: "LEGION-208" })).resolves.toMatchObject({
       isError: true,
     });
@@ -3654,6 +3690,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "withdraw_defect",
       "close_root",
       "rerun_child",
+      "assign_review",
       "read_record",
       "read_release_records",
       "handoff_complete",
