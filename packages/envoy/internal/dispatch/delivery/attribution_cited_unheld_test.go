@@ -18,7 +18,7 @@ import (
 // OTHR-2 links. The control cites #712, which ATTR-932 links, an issue of acme/widgets: that
 // citation holds, and it is credited to ATTR-932, since a held citation ranks above the branch.
 // Each is read three times, by the three statements that splice the citations' hold: as one pull
-// request (resolveStoredIssueKey, which the head rows take), as a stored row
+// request (resolveAttributionCandidates, which the head rows take), as a stored row
 // (AttributePullRequests) and as a stored row's ranked candidates (ResolvedCandidates). The three
 // must agree on every case, as well as with the issue each case wants: the URL a citation is
 // matched by comes from the hold's own term, so a reader that drifted from it would credit a

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -24,24 +25,28 @@ import (
 // The delivery row follows it. Each change of a pull request's issue this pass makes appends that
 // event on the issue the pull request left and on the issue it reached, in the transaction that
 // makes it, as a head write does (UpsertPullRequestHead), through broker; a nil broker writes the
-// rows and appends nothing, as it does there. A pass that changes no issue appends nothing. Of a
-// stored row whose inputs are read (attributionInputsUnread: no read owed after an edit, and the
-// trailer keys and the head repository stored):
+// rows and appends nothing, as it does there. A pass that changes no issue appends nothing, and a
+// move is appended once, on each issue it left and reached, however many rows of the pull request
+// it writes. Of a stored row
+// whose inputs are read (attributionInputsUnread: no read owed after an edit, and the trailer keys
+// and the head repository stored):
 //
-//   - with a merged head row, the pass moves the head row and the delivery row to the judgement
-//     where the head row holds another issue. An open pull request's head row is judged by its own
-//     events. The judgement holds a fork's head to nobody by the stored head repository
-//     (headInOwnRepository), as a read of GitHub does, so the two never move one pull request back
-//     and forth;
+//   - with a merged head row, its owner row moves the head row and itself to the verdict
+//     (attributedTo, the verdict a head write gives) where the head row holds another issue,
+//     whatever write left it, and the pull request's other rows take the head row's issue with no
+//     event. An open pull request's head row is judged by its own events. The verdict holds
+//     a fork's head to nobody by the stored head repository, as a read of GitHub does, so the two
+//     never move one pull request back and forth;
 //   - with any other head row a read of every source decided (attribution_complete), the delivery
 //     row takes the head row's issue: the delivery row is the copy that fell behind, and the
 //     pull request's issue does not change, so no event;
 //   - with no head row (one stored before pull_request_heads existed, or one of a pull request
-//     none of whose events reached Dispatch), the delivery row is the pull request's only record:
-//     the pass moves it to the judgement and appends the move. When a head row is written later,
-//     its move is from the delivery row's issue (deliveryIssueBefore);
-//   - with a head row an incomplete write left, nothing: the head row keeps an issue no read of
-//     every source chose, and its next complete read, or a move of this pass once it is merged,
+//     none of whose events reached Dispatch), the pull request's owner row (ownerRowJoin) is its
+//     only record: the pass moves it to the verdict and appends the move, and the pull request's
+//     other rows, which hold its repository in another spelling, take its issue with no event.
+//     When a head row is written later, its move is from that issue (attributionBefore);
+//   - with an open head row an incomplete write left, nothing: the head row keeps an issue no read
+//     of every source chose, and its next complete read, or a move of this pass once it is merged,
 //     decides it.
 //
 // Of a row whose inputs wait for a read, the pass writes nothing but its checked stamp. While an
@@ -54,16 +59,17 @@ import (
 // collected first, then one repository walk resolves all of their issues together
 // (refs.IssueRepoTerms over the batch's whole candidate list), then each row takes its own best
 // held candidate. Resolving inside the lateral instead would pay for a recursive walk per row —
-// AttributionResolveBatch of them a pass. Then, for each row the pass may write, it takes the
-// pull request's advisory lock (headLinkReadLockKeyOf, which a head write takes first), locks the
-// head rows in key order, and reads the delivery rows again; a delivery row written since the
-// judgement read it (its updated_at moved: an edit's stale mark, a head write's copy, a re-read of
-// its inputs) is judged at a later pass instead. Then it locks the owners of the moves' events
-// (events.Broker.LockOwners), then the delivery rows it writes, which it reads once more, appends
-// the events, moves the head rows, and writes the delivery rows in its last statement, whose change
-// trigger takes the change log's lock (lockChangesStatement). A head write takes the advisory lock,
-// its head row, the owners and then its delivery row in that order too, and RecordDeployedEvents
-// its owner and then its delivery row.
+// AttributionResolveBatch of them a pass. Then, for each row the pass may write and every row of
+// the same pull request, it takes the pull request's advisory lock (refs.PullRequestHeadLockKeyOf,
+// which a head write takes first), locks the head rows in key order, and reads the delivery rows again,
+// with whether each follows a head row now; a delivery row written since the judgement read it
+// (its updated_at moved: an edit's stale mark, a head write's copy, a re-read of its inputs), and
+// one judged with no head row that follows one now, is judged at a later pass instead. Then it
+// locks the owners of the moves' events (events.Broker.LockOwners), then the delivery rows it
+// writes, which it reads once more, appends the events, moves the head rows, and writes the
+// delivery rows in its last statement, whose change trigger takes the change log's lock
+// (lockChangesStatement). A head write takes the advisory lock, its head row, the owners and then
+// its delivery row in that order too, and RecordDeployedEvents its owner and then its delivery row.
 func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (int64, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -107,8 +113,9 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		}
 		for _, j := range judged {
 			if j.write == writeMoveHead {
+				issue, source := j.verdict()
 				batch.Queue("move the head row", `update pull_request_heads set issue_key = $3, attribution_source = $4 where repo = $1 and number = $2`,
-					j.head.repo, j.number, j.judgement(), string(j.source()))
+					j.head.repo, j.number, issue, string(source))
 			}
 		}
 		batch.Queue("write the stored rows", writeStoredRows,
@@ -132,16 +139,20 @@ type storedWrite int
 const (
 	// writeNothing stamps the row checked and writes nothing else.
 	writeNothing storedWrite = iota
-	// writeMoveHead moves the head row and the delivery row to the judgement, with the move.
+	// writeMoveHead moves the head row and the delivery row to the verdict, with the move.
 	writeMoveHead
-	// writeFollowHead writes the head row's issue to the delivery row, with no event.
-	writeFollowHead
-	// writeMoveUnheaded moves a delivery row with no head row to the judgement, with the move.
+	// writeFollow writes another row's issue to the delivery row, with no event: the head row's it
+	// follows, or its pull request's owner row's, or the issue the owner row moves either to this
+	// pass.
+	writeFollow
+	// writeMoveUnheaded moves the owner row of a pull request with no head row to the verdict,
+	// with the move.
 	writeMoveUnheaded
 )
 
 // storedJudgement is one stored row as attributionBatchQuery answers it, the head row it follows
-// as lockStoredPullRequests read it again under its lock, and what the pass writes of it.
+// and its owner row as lockStoredPullRequests read them again under its locks, and
+// what the pass writes of it.
 type storedJudgement struct {
 	repo   string
 	number int
@@ -162,12 +173,18 @@ type storedJudgement struct {
 	picked, passed *attributionCandidate
 	// head is the head row the delivery row follows (followedHeadJoin), nil where none is stored.
 	head *followedHead
+	// owner is the owner row of the head row this row follows, or of the pull request where it
+	// follows none (ownerRowJoin): this row itself where it is that row.
+	owner ownerRow
+	// locked is whether lockStoredPullRequests locked the row, the only rows the pass writes.
+	locked bool
 	// write is what the pass writes of the row, as decideStoredWrites decides it under the locks;
 	// before that it is what the judgement alone would write, which says which rows to lock.
 	write storedWrite
-	// followed is the issue writeFollowHead writes: the head row's, or the judgement another row
-	// of the same head row moves it to.
+	// followed is the issue writeFollow writes; mover is the index of the row whose move this pass
+	// that issue is, -1 where it is another row's stored issue.
 	followed *string
+	mover    int
 }
 
 // followedHead is the head row a delivery row follows: its key's repository, its issue, its state,
@@ -176,6 +193,34 @@ type followedHead struct {
 	repo, state, ref string
 	issue            *string
 	complete         bool
+}
+
+// ownerRow is the row whose stored inputs move a pull request (ownerRowJoin): its key's
+// repository and its issue.
+type ownerRow struct {
+	repo  string
+	issue *string
+}
+
+// verdict is the issue the stored inputs credit and its source (attributedTo).
+func (j storedJudgement) verdict() (*string, attributionSource) {
+	return attributedTo(j.repo, j.headRepository(), j.picked)
+}
+
+// headRepository is the repository the stored inputs were read with, "" for a deleted fork's head
+// and for inputs that hold none. A row that holds none is unread (attributionInputsUnread), which
+// the pass writes nothing of but its checked stamp, so no verdict of the second kind is written.
+func (j storedJudgement) headRepository() string {
+	if j.headRepo == nil {
+		return ""
+	}
+	return *j.headRepo
+}
+
+// isOwner is whether the row is the owner row of the head row it follows, or of its pull request
+// where it follows none: the one row whose stored inputs move it.
+func (j storedJudgement) isOwner() bool {
+	return j.owner.repo == j.repo
 }
 
 // judgeStoredPullRequests runs attributionBatchQuery over up to limit stored rows, and decides
@@ -188,14 +233,14 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 	defer rows.Close()
 	var judged []storedJudgement
 	for rows.Next() {
-		var j storedJudgement
+		j := storedJudgement{mover: -1}
 		var pickedKey, pickedSource, passedKey, headRepo, headState, headRef *string
 		var pickedRank, pickedN, passedRank, passedN *int
 		var headIssue *string
 		var headComplete *bool
 		if err := rows.Scan(&j.repo, &j.number, &j.url, &j.issue, &j.readAt, &j.unread, &j.headRepo, &j.cited,
 			&pickedKey, &pickedSource, &pickedRank, &pickedN, &passedKey, &passedRank, &passedN,
-			&headRepo, &headIssue, &headState, &headRef, &headComplete); err != nil {
+			&headRepo, &headIssue, &headState, &headRef, &headComplete, &j.owner.repo, &j.owner.issue); err != nil {
 			return nil, fmt.Errorf("judge stored pull requests: %w", err)
 		}
 		if pickedKey != nil {
@@ -216,19 +261,33 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 	return judged, nil
 }
 
-// lockStoredPullRequests takes, for each judged row that would write, the pull request's advisory
-// lock, in key order; then locks its head row for no key update, in key order, and reads its
-// issue, state and completeness again; then reads the delivery row's issue, inputs mark, head
-// repository and updated_at again, in a statement of its own, so it sees every write that
-// committed before the head locks were granted. A row whose head row is gone, or whose delivery
-// row was written since the judgement, writes nothing this pass.
+// lockStoredPullRequests locks the rows the pass may write: each judged row that would write, and
+// every judged row of the same pull request, which may have to follow its move. It takes their
+// pull requests' advisory locks, in key order (refs.PullRequestHeadLockKeyOf, which a head write
+// takes first); then locks their head rows for no key update, in key order, and reads their issue,
+// state and completeness again; then reads the delivery rows again, in a statement of its own, so
+// it sees every write that committed before those locks were granted: the issue, the inputs mark,
+// the head repository, updated_at, whether the row follows a head row now (followedHeadJoin) and
+// its pull request's owner row (ownerRowJoin). A row whose head row is gone, whose delivery row
+// was written since the judgement, or which was judged with no head row and follows one now (a
+// first head write that committed between the judgement and the advisory lock), is not locked and
+// writes nothing this pass but its checked stamp, which a row written since the judgement does not
+// take; a later pass judges it with what it holds then.
 func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudgement) error {
+	writing := map[pullRequestKey]bool{}
+	for _, j := range judged {
+		if j.write != writeNothing {
+			writing[pullRequestKey{strings.ToLower(j.repo), j.number}] = true
+		}
+	}
 	var repos, headRepos []string
 	var numbers, headNumbers []int
-	for _, j := range judged {
-		if j.write == writeNothing {
+	for i := range judged {
+		j := &judged[i]
+		if !writing[pullRequestKey{strings.ToLower(j.repo), j.number}] {
 			continue
 		}
+		j.locked = true
 		repos, numbers = append(repos, j.repo), append(numbers, j.number)
 		if j.head != nil {
 			headRepos, headNumbers = append(headRepos, j.head.repo), append(headNumbers, j.number)
@@ -239,16 +298,12 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	}
 	if _, err := tx.Exec(ctx, `
 		select pg_advisory_xact_lock(key)
-		from (select distinct `+headLinkReadLockKeyOf("pr.repo")+` as key
+		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
 			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
 		repos, numbers); err != nil {
 		return fmt.Errorf("lock the stored pull requests the pass writes: %w", err)
 	}
-	type key struct {
-		repo   string
-		number int
-	}
-	heads := map[key]followedHead{}
+	heads := map[pullRequestKey]followedHead{}
 	if len(headRepos) > 0 {
 		rows, err := tx.Query(ctx, `
 			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete from pull_request_heads h
@@ -259,7 +314,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 			return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
 		}
 		for rows.Next() {
-			var k key
+			var k pullRequestKey
 			var head followedHead
 			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete); err != nil {
 				rows.Close()
@@ -274,22 +329,26 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	}
 	type stored struct {
 		issue, headRepo *string
-		unread          bool
+		unread, headed  bool
 		readAt          time.Time
+		owner           ownerRow
 	}
-	again := map[key]stored{}
+	again := map[pullRequestKey]stored{}
 	rows, err := tx.Query(ctx, `
-		select pr.repo, pr.number, pr.issue_key, pr.attribution_head_repo, `+attributionInputsUnread+`, pr.updated_at
+		select pr.repo, pr.number, pr.issue_key, pr.attribution_head_repo, `+attributionInputsUnread+`, pr.updated_at,
+			h.repo is not null, r.repo, r.issue_key
 		from delivery_pull_requests pr
-		join unnest($1::text[], $2::int[]) as judged(repo, number) on pr.repo = judged.repo and pr.number = judged.number`,
-		repos, numbers)
+			join unnest($1::text[], $2::int[]) as judged(repo, number) on pr.repo = judged.repo and pr.number = judged.number
+			`+followedHeadJoin("pr")+`
+			`+ownerRowJoin("pr"), repos, numbers)
 	if err != nil {
 		return fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
 	}
 	for rows.Next() {
-		var k key
+		var k pullRequestKey
 		var row stored
-		if err := rows.Scan(&k.repo, &k.number, &row.issue, &row.headRepo, &row.unread, &row.readAt); err != nil {
+		if err := rows.Scan(&k.repo, &k.number, &row.issue, &row.headRepo, &row.unread, &row.readAt,
+			&row.headed, &row.owner.repo, &row.owner.issue); err != nil {
 			rows.Close()
 			return fmt.Errorf("read the stored pull requests the pass writes again: %w", err)
 		}
@@ -301,19 +360,19 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	}
 	for i := range judged {
 		j := &judged[i]
-		if j.write == writeNothing {
+		if !j.locked {
 			continue
 		}
-		row, found := again[key{j.repo, j.number}]
-		if !found || !row.readAt.Equal(j.readAt) {
-			j.write = writeNothing
+		row, found := again[pullRequestKey{j.repo, j.number}]
+		if !found || !row.readAt.Equal(j.readAt) || j.head == nil && row.headed {
+			j.locked = false
 			continue
 		}
-		j.issue, j.headRepo, j.unread = row.issue, row.headRepo, row.unread
+		j.issue, j.headRepo, j.unread, j.owner = row.issue, row.headRepo, row.unread, row.owner
 		if j.head != nil {
-			head, found := heads[key{j.head.repo, j.number}]
+			head, found := heads[pullRequestKey{j.head.repo, j.number}]
 			if !found {
-				j.write = writeNothing
+				j.locked = false
 				continue
 			}
 			j.head.issue, j.head.state, j.head.complete = head.issue, head.state, head.complete
@@ -323,50 +382,51 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 }
 
 // decideStoredWrites decides again, from what lockStoredPullRequests read under its locks, what
-// each locked row writes (wants), and holds each head row to one move: where two delivery rows
-// follow one head row (two spellings of its repository), the first in the batch's order moves it
-// and the other takes the issue it moves to. A row the judgement alone wrote nothing of was not
-// locked, and writes nothing whatever it would decide now; the next pass judges it again.
+// each locked row writes (wants), and gives each row that another row's move moves the issue that
+// move reaches. One row moves a head row, its owner row (ownerRowJoin), so each head row, or a
+// pull request with none, moves once a pass however many delivery rows follow it. A row that was
+// not locked writes nothing; a later pass judges it again.
 func decideStoredWrites(judged []storedJudgement) {
-	type key struct {
-		repo   string
-		number int
-	}
-	movedTo := map[key]*string{}
-	unheaded := map[key]bool{}
+	movers := map[pullRequestKey]int{}
 	for i := range judged {
 		j := &judged[i]
-		if j.write == writeNothing {
+		if !j.locked {
+			j.write = writeNothing
 			continue
 		}
 		j.write, j.followed = j.wants()
-		switch j.write {
-		case writeMoveHead:
-			k := key{j.head.repo, j.number}
-			if to, seen := movedTo[k]; seen {
-				j.write, j.followed = writeFollowHead, to
-				if sameText(j.issue, to) {
-					j.write = writeNothing
-				}
-				continue
-			}
-			movedTo[k] = j.judgement()
-		case writeMoveUnheaded:
-			k := key{strings.ToLower(j.repo), j.number}
-			if unheaded[k] {
-				j.write = writeNothing
-				continue
-			}
-			unheaded[k] = true
+		if j.write == writeMoveHead || j.write == writeMoveUnheaded {
+			movers[moverKey(*j)] = i
 		}
 	}
+	for i := range judged {
+		j := &judged[i]
+		m, moved := movers[moverKey(*j)]
+		if !j.locked || j.unread || !moved || m == i {
+			continue
+		}
+		to, _ := judged[m].verdict()
+		j.write, j.followed, j.mover = writeFollow, to, m
+		if sameText(j.issue, to) {
+			j.write = writeNothing
+		}
+	}
+}
+
+// moverKey names what one move moves: the head row the row follows, or the pull request where it
+// follows none. The rows of one pull request that follow one head row share its key.
+func moverKey(j storedJudgement) pullRequestKey {
+	if j.head != nil {
+		return pullRequestKey{j.head.repo, j.number}
+	}
+	return pullRequestKey{strings.ToLower(j.repo), j.number}
 }
 
 // lockWrittenDeliveryRows locks, for no key update and in key order, the delivery row of each
 // row the pass writes, after the owners of its events, and reads its updated_at once more: a row a
 // writer that takes neither the advisory lock nor the head row (a re-read of its inputs, an edit's
 // stale mark) wrote since writes nothing this pass, and its move, whose events are not appended
-// yet, is not made.
+// yet, is not made; nor is the follow of every row that would have taken that move's issue.
 func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudgement) error {
 	var repos []string
 	var numbers []int
@@ -378,11 +438,7 @@ func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudg
 	if len(repos) == 0 {
 		return nil
 	}
-	type key struct {
-		repo   string
-		number int
-	}
-	readAt := map[key]time.Time{}
+	readAt := map[pullRequestKey]time.Time{}
 	rows, err := tx.Query(ctx, `
 		select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr
 		join unnest($1::text[], $2::int[]) as written(repo, number) on pr.repo = written.repo and pr.number = written.number
@@ -392,7 +448,7 @@ func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudg
 		return fmt.Errorf("lock the delivery rows the pass writes: %w", err)
 	}
 	for rows.Next() {
-		var k key
+		var k pullRequestKey
 		var at time.Time
 		if err := rows.Scan(&k.repo, &k.number, &at); err != nil {
 			rows.Close()
@@ -409,7 +465,12 @@ func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudg
 		if j.write == writeNothing {
 			continue
 		}
-		if at, found := readAt[key{j.repo, j.number}]; !found || !at.Equal(j.readAt) {
+		if at, found := readAt[pullRequestKey{j.repo, j.number}]; !found || !at.Equal(j.readAt) {
+			j.write = writeNothing
+		}
+	}
+	for i := range judged {
+		if j := &judged[i]; j.mover >= 0 && judged[j.mover].write == writeNothing {
 			j.write = writeNothing
 		}
 	}
@@ -417,51 +478,35 @@ func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudg
 }
 
 // wants is what the row writes by the values it holds (AttributePullRequests), and the issue a
-// writeFollowHead writes. A row whose inputs wait for a read (attributionInputsUnread) writes
-// nothing: the read stores what the walk after it judges.
+// writeFollow writes. A row whose inputs wait for a read (attributionInputsUnread) writes
+// nothing: the read stores what the walk after it judges. Only the owner row's inputs move the
+// pull request; every other row takes the issue its head row holds, or its owner row's where it
+// follows no head row.
 func (j storedJudgement) wants() (storedWrite, *string) {
 	if j.unread {
 		return writeNothing, nil
 	}
+	to, _ := j.verdict()
 	switch {
+	case j.head == nil && !j.isOwner():
+		if !sameText(j.issue, j.owner.issue) {
+			return writeFollow, j.owner.issue
+		}
 	case j.head == nil:
-		if !sameText(j.issue, j.judgement()) {
+		if !sameText(j.issue, to) {
 			return writeMoveUnheaded, nil
 		}
-	case j.head.state == "merged" && !sameText(j.head.issue, j.judgement()):
+	case j.isOwner() && j.head.state == "merged" && !sameText(j.head.issue, to):
 		return writeMoveHead, nil
-	case j.head.complete && !sameText(j.issue, j.head.issue):
-		return writeFollowHead, j.head.issue
+	case (j.head.complete || j.head.state == "merged") && !sameText(j.issue, j.head.issue):
+		return writeFollow, j.head.issue
 	}
 	return writeNothing, nil
 }
 
-// fork is whether the stored inputs name a head repository that is not the pull request's own,
-// which a read of GitHub credits to nobody whatever the pull request names (headAttribution).
-func (j storedJudgement) fork() bool {
-	return j.headRepo != nil && !headInOwnRepository(j.repo, *j.headRepo)
-}
-
-// judgement is the issue the stored inputs credit, nil for nobody.
-func (j storedJudgement) judgement() *string {
-	if j.picked == nil || j.fork() {
-		return nil
-	}
-	return &j.picked.key
-}
-
-// source is the source of the judgement, sourceNone where it credits nobody.
-func (j storedJudgement) source() attributionSource {
-	if j.picked == nil || j.fork() {
-		return sourceNone
-	}
-	return j.picked.source
-}
-
-// moveEvents is the move the row's write makes, appended on the issue the pull request leaves and
-// on the issue it reaches, each carrying the same payload, as writeHeadAttributionAndLinkRead
-// appends a head write's; none where the row moves nothing. A head row's move names the head
-// row's repository, as a head write's does, and a move with no head row the delivery row's.
+// moveEvents is the move the row's write makes (attributionMoveEvents), none where the row moves
+// nothing. A head row's move names the head row's repository, as a head write's does, and a move
+// with no head row the owner row's, which is the row itself.
 func (j storedJudgement) moveEvents() []model.Event {
 	var repo string
 	var from *string
@@ -473,41 +518,15 @@ func (j storedJudgement) moveEvents() []model.Event {
 	default:
 		return nil
 	}
-	payload := IssuePullRequestAttributionEventPayload{
-		Repo: repo, Number: j.number, URL: j.url,
-		From: from, To: j.judgement(), Source: string(j.source()), Reason: j.reason(),
-	}
-	moves := make([]model.Event, 0, 2)
-	for _, issue := range []*string{from, j.judgement()} {
-		if issue != nil {
-			moves = append(moves, model.Event{IssueKey: issue, Type: AttributionEventType, Actor: AttributionEventActor, Payload: payload})
-		}
-	}
-	return moves
-}
-
-// reason is the deciding input of the judgement as the stored row names it, as headAttribution
-// writes a head write's: a fork's head repository, the deciding candidate's input, and where no
-// candidate is held, the first candidate's input and that its issue is not one of the pull
-// request's repository.
-func (j storedJudgement) reason() string {
-	if j.fork() {
-		if *j.headRepo == "" {
-			return "the head branch names no repository"
-		}
-		return "the head branch is in " + *j.headRepo + ", not " + j.repo
-	}
+	to, source := j.verdict()
 	ref := ""
 	if j.head != nil {
 		ref = j.head.ref
 	}
-	switch {
-	case j.picked != nil:
-		return j.picked.storedReason(j.url, ref, j.cited)
-	case j.passed != nil:
-		return j.passed.storedReason(j.url, ref, j.cited) + ", but " + j.passed.key + " is not an issue of " + j.repo
-	}
-	return noAttributionReason
+	reason := attributionReasonOf(j.repo, j.headRepository(), j.picked, j.passed, func(candidate attributionCandidate) string {
+		return candidate.decidingInput(j.url, ref, j.cited, nil)
+	})
+	return attributionMoveEvents(repo, j.number, j.url, from, to, string(source), reason)
 }
 
 // storedRowWrites is what writeStoredRows writes of each judged row, as five parallel arrays, and
@@ -531,8 +550,8 @@ func storedWrites(judged []storedJudgement) storedRowWrites {
 		var issue *string
 		switch j.write {
 		case writeMoveHead, writeMoveUnheaded:
-			issue = j.judgement()
-		case writeFollowHead:
+			issue, _ = j.verdict()
+		case writeFollow:
 			issue = j.followed
 		}
 		write := j.write != writeNothing
@@ -559,31 +578,48 @@ const writeStoredRows = `
 	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
 // storedPullIssue is the issue the merge's completion (completePullRequest) stores for pull
-// request repo#number, read at url, beside the inputs it read: the issue of the head row the
-// delivery row follows (followedHeadJoin), where a read of every source decided it, since a pull
-// request's issue is its head row's (AttributePullRequests); where a head row an incomplete write
-// left stands, the issue the inputs name (resolveStoredIssueKey), nobody for a fork's head, as
-// headAttribution judges it; and where no head row stands, the issue the delivery row already
-// holds, nobody for a row not stored yet, since only the walk of the stored rows moves such a row,
-// with the move's event. The backfill stores no issue at all (reconcileAttributionInputs).
-func (a *Attributor) storedPullIssue(ctx context.Context, pool *store.Pool, repo string, number int, url string, inputs AttributionInputs) (*string, error) {
-	var headed, decided bool
-	var headIssue, stored *string
+// request repo#number beside the inputs it read: the issue of the head row the delivery row follows
+// (followedHeadJoin), whatever write left it, since a pull request's issue is its head row's; and
+// where no head row stands, its owner row's (ownerRowJoin), nobody where it has none yet. It
+// decides no issue from the inputs: the walk of the stored rows judges them at its next pass and
+// makes any move they call for, with its events (AttributePullRequests). The backfill stores no
+// issue at all (reconcileAttributionInputs).
+func storedPullIssue(ctx context.Context, pool *store.Pool, repo string, number int) (*string, error) {
+	var headed bool
+	var headIssue, recordIssue *string
 	if err := pool.QueryRow(ctx, `
-		select h.repo is not null, coalesce(h.attribution_complete, false), h.issue_key,
-			(select d.issue_key from delivery_pull_requests d where d.repo = pr.repo and d.number = pr.number)
+		select h.repo is not null, h.issue_key, r.issue_key
 		from (select $1::text as repo, $2::int as number) pr
-		`+followedHeadJoin("pr"), repo, number).Scan(&headed, &decided, &headIssue, &stored); err != nil {
+		`+followedHeadJoin("pr")+`
+		`+ownerRowJoin("pr"), repo, number).Scan(&headed, &headIssue, &recordIssue); err != nil {
 		return nil, fmt.Errorf("read the head row of %s#%d: %w", repo, number, err)
 	}
-	switch {
-	case decided:
+	if headed {
 		return headIssue, nil
-	case !headed:
-		return stored, nil
-	case inputs.HeadRepo != nil && !headInOwnRepository(repo, *inputs.HeadRepo):
-		return nil, nil
 	}
-	issue, _, err := a.resolveStoredIssueKey(ctx, pool, repo, url, inputs)
-	return issue, err
+	return recordIssue, nil
+}
+
+// goneHeadRepository is the head repository the backfill stores for pull request repo#number
+// where GitHub answers it or its repository gone and no read stored one
+// (readAttributionInputs): no read can name its head again, so the head row decides it. A head
+// row that credits nobody, whatever write left it, may be a fork's, which a read
+// of GitHub credits to nobody whatever the text names (headAttribution), so the row stores no
+// repository (""), which holds the walk's verdict to nobody too. A head row that credits an issue
+// was credited by a read that found its head in the pull request's own repository, or holds an
+// issue an earlier writer gave it, so the row stores that repository and the walk judges it by
+// its stored inputs. So does a row with no head row, which no read of GitHub ever judged: the
+// walk credits it from its inputs, as it did before this column, and nothing moves it back.
+func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, number int) (string, error) {
+	var creditsNobody bool
+	if err := pool.QueryRow(ctx, `
+		select coalesce(h.repo is not null and h.issue_key is null, false)
+		from (select $1::text as repo, $2::int as number) pr
+		`+followedHeadJoin("pr"), repo, number).Scan(&creditsNobody); err != nil {
+		return "", fmt.Errorf("read the head row of %s#%d: %w", repo, number, err)
+	}
+	if creditsNobody {
+		return "", nil
+	}
+	return repo, nil
 }

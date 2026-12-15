@@ -1,19 +1,23 @@
 kind: Fixed
 body: |-
-    Every move of a merged pull request's issue appends `issue.pull_request_attribution_changed`.
-    The reconcile's database-only pass, which sees a link added or removed, a reparent and a
-    change of a project's default repository, moved only the Delivery timeline's copy of the issue
-    and appended no event, so the issue page, the results and every bus reader kept the old issue.
-    It now moves the pull request's head row with the copy and appends the move on the issue it
-    left and on the issue it reached, in one transaction. The head row's issue is the pull
-    request's issue: a head write writes it to the Delivery timeline's row in the same
-    transaction too, so the two no longer disagree. A pull request with no head row has its moves
-    appended from its Delivery timeline row, and its first head row moves it from that row's issue.
-    Migration `20261215043907_delivery_pull_requests_head_repo` stores the head branch's repository
-    beside the attribution inputs, so the pass credits a fork's head to nobody as a read of GitHub
-    does, and the two never move one pull request back and forth. The attribution backfill reads
-    every pull request stored before it again, about 58 a pass, newest merge first; until its read
-    the pass leaves that pull request as it is, and after it the pass moves it with its events.
+    Every move of a merged pull request's issue appends `issue.pull_request_attribution_changed`
+    once, on each issue it left and reached. The reconcile's database-only pass, which sees a link added or removed,
+    a reparent, a change of a project's default repository and the creation of an issue a pull
+    request names, moved only the Delivery timeline's copy of the issue and appended no event, so
+    the issue page, the results and every bus reader kept the old issue. It now moves the pull
+    request's head row with the copy and appends the move on the issue it left and on the issue it
+    reached, in one transaction, judging with the same verdict a head write gives. The head row's
+    issue is the pull request's issue: a head write that read every source, and the merge's
+    completion, write it to the Delivery timeline's row too. One pull request can hold a Delivery timeline row under each
+    spelling of its repository: each head row now has one owner row, whose stored inputs alone
+    move the pull request, and every other row copies its issue. A pull request with no head row
+    has its moves made on and appended from its owner row, and its first head row moves from that
+    row's issue. Migration `20261215043907_delivery_pull_requests_head_repo` stores the head
+    branch's repository beside the attribution inputs, read against the base of the same GitHub
+    answer, so the pass credits a fork's head to nobody as a read of GitHub does and a renamed or
+    transferred repository is not read as a fork. The attribution backfill reads every pull request
+    stored before it again, about 58 a pass, newest merge first; until its read the pass leaves
+    that pull request as it is, and after it the pass moves it with its events.
 time: 2026-12-15T04:09:42.000000000Z
 custom:
     Issue: attribution-events-every-move

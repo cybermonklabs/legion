@@ -394,7 +394,8 @@ func nonNil(list []string) []string {
 // The backfill also stores a row's own inputs back where GitHub answers its pull request or
 // repository gone (readAttributionInputs): the row keeps the inputs and sessions it has, a null
 // trailer column becomes empty, which the batch reads exactly as it read the null, a null head
-// repository becomes the row's own repository, and the stale mark ends. So the backfill does not
+// repository becomes the empty string where the row's head row credits nobody and the row's own repository
+// otherwise (goneHeadRepository), and the stale mark ends. So the backfill does not
 // ask again every pass, and the row is not marked unfetchable (MarkPullRequestUnfetchable): it is
 // complete, the timeline's metrics read it, and nothing would clear that mark.
 func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
@@ -569,11 +570,11 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 // the edit's forget ends (StoreAttributionInputs). The batch reads a null trailer column as no
 // trailer, so such a row read no further would be judged by its mentions alone for good, while
 // its head row is judged by its trailer; and it cannot tell a fork's head without the head
-// repository. So the walk of the stored rows writes nothing of a row while this holds
-// (AttributePullRequests), and judges it after the read. Every write of this build stores all six
-// inputs or none, so the body's trailer keys stand for both, and every read of this build stores
-// a head repository (readAttributionInputs stores the row's own for a pull request GitHub answers
-// gone). delivery_pull_requests_attribution_unread is partial on it. Only the first term may lead
+// repository. So the walk of the stored rows writes nothing but its checked stamp of a row while
+// this holds (AttributePullRequests), and judges it after the read. Every write of this build
+// stores all six inputs or none, so the body's trailer keys stand for both, and every read of this
+// build stores a head repository (readAttributionInputs stores one for a pull request GitHub
+// answers gone). delivery_pull_requests_attribution_unread is partial on it. Only the first term may lead
 // to MarkPullRequestUnfetchable: a row with stored inputs keeps them (readAttributionInputs).
 const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_inputs_stale)`
 

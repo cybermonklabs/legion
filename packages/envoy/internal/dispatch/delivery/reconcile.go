@@ -775,10 +775,10 @@ func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 // the pull request or its repository gone, a row whose inputs were never read is marked
 // unfetchable (MarkPullRequestUnfetchable), as completePartialPullRequest marks one, and a row
 // with stored inputs stores them back, which keeps them and ends its read (StoreAttributionInputs),
-// with the pull request's own repository as its head repository where none is stored: no read can
-// judge its head again, so the walk judges it by its stored inputs alone, as every release before
-// the fork rule did, and nothing moves it back. Without a stored value the row would stay unread,
-// and the backfill, newest merge first, would spend its calls on it at every pass for good.
+// with a head repository where none is stored (goneHeadRepository): no read can name the head
+// again, so the row takes no repository where its head row credits nobody and its own where that
+// row credits an issue, or where it has no head row. Without a stored value the row would stay
+// unread, and the backfill, newest merge first, would spend its calls on it at every pass for good.
 func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRequest, budget *callBudget) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
@@ -801,7 +801,12 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 			if pr.Attribution != nil {
 				inputs := *pr.Attribution
 				if inputs.HeadRepo == nil {
-					inputs.HeadRepo = &pr.Repo
+					headRepo, err := goneHeadRepository(ctx, r.pool, pr.Repo, pr.Number)
+					if err != nil {
+						slog.Warn("dispatch delivery: read the head row of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
+						return nil
+					}
+					inputs.HeadRepo = &headRepo
 				}
 				if storeErr := StoreAttributionInputs(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt, inputs, pr.Sessions); storeErr != nil {
 					slog.Warn("dispatch delivery: store back the attribution inputs of a gone pull request", "repo", pr.Repo, "number", pr.Number, "error", storeErr)

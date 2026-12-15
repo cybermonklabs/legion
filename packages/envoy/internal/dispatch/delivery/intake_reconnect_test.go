@@ -384,6 +384,14 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 		select 'acme/widgets', $1, $2, id from deploys where run_id = 9777`, handlerFinishedNumber, fmt.Sprintf("%040x", handlerFinishedNumber)); err != nil {
 		t.Fatalf("attribute acme/widgets#%d: %v", handlerFinishedNumber, err)
 	}
+	// The pull request was read whole when it was opened, which credited it to deployedIssue. The
+	// merge's envelope below names no head repository, so its head write is incomplete and keeps
+	// that issue, and the merge's completion stores the head row's issue (storedPullIssue): the
+	// issue the deploy's event is written on.
+	deployed := deployedIssue
+	if err := UpsertPullRequestHead(ctx, pool, nil, attributedHeadRow(handlerFinishedNumber, &deployed, sourceTitleBody)); err != nil {
+		t.Fatalf("store acme/widgets#%d as opened: %v", handlerFinishedNumber, err)
+	}
 
 	_, uri := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})

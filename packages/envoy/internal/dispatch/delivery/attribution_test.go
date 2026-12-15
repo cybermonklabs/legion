@@ -43,13 +43,21 @@ func seedAttributionIssues(t *testing.T, ctx context.Context, pool *store.Pool, 
 	}
 }
 
+// resolvedKey is the issue the one-pull-request read credits facts to, held to its own repository
+// (resolveAttributionCandidates, firstHeldCandidate, attributedTo with the head in the pull
+// request's own repository): the rule a head write applies before its fork test. "" for nobody.
 func resolvedKey(t *testing.T, ctx context.Context, pool *store.Pool, facts attributionFacts) (string, attributionSource) {
 	t.Helper()
 	attributor := NewAttributor()
-	key, source, err := attributor.resolveStoredIssueKey(ctx, pool, facts.Repo, facts.URL, attributor.attributionInputsFrom(facts))
+	candidates, err := attributor.resolveAttributionCandidates(ctx, pool, facts.Repo, facts.URL, attributor.attributionInputsFrom(facts))
 	if err != nil {
-		t.Fatalf("resolveStoredIssueKey(%+v): %v", facts, err)
+		t.Fatalf("resolve the candidates of %+v: %v", facts, err)
 	}
+	var picked *attributionCandidate
+	if i := firstHeldCandidate(candidates); i >= 0 {
+		picked = &candidates[i]
+	}
+	key, source := attributedTo(facts.Repo, facts.Repo, picked)
 	if key == nil {
 		return "", source
 	}
@@ -414,7 +422,7 @@ func TestAttributionTakesALinkOverTheTitle(t *testing.T) {
 // by key. A URL holds one link (issue_external_links_url), so the two links spell it two ways, as
 // GitHub spells the repository (`Acme/Widgets`) and lowercased, as Dispatch stores a GitHub link,
 // and the link source compares both lowercased. So every reader of the ranked list — one pull
-// request's pick (resolveStoredIssueKey), the stored rows' pick (AttributePullRequests) and the
+// request's pick (resolvedKey), the stored rows' pick (AttributePullRequests) and the
 // first naming source's list (ResolvedCandidates) — answers alike for two pull requests
 // whose links were stored in opposite orders, as two databases holding the same links may hold
 // them.

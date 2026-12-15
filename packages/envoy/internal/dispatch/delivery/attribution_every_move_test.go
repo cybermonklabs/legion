@@ -402,8 +402,9 @@ func TestAMoveOfAPullRequestWithNoHeadRowIsRecordedFromItsDeliveryRow(t *testing
 }
 
 // TestAForkPullRequestIsMovedByNeitherAPassNorARead: a merged pull request whose head branch is in
-// another repository is credited to nobody by a read of GitHub (headInOwnRepository), whatever its
-// title names. Its delivery row stores that head repository, so the stored pass judges it to nobody
+// another repository, or in a deleted fork, which GitHub names no repository for, is credited to
+// nobody by a read of GitHub (headInOwnRepository), whatever its title names. Its delivery row
+// stores that head repository (an empty string for the deleted fork), so the stored pass judges it to nobody
 // too, and passes and reads leave it there with no event. The control stores the pull request's
 // own repository as its head repository, which a pass that knew no head repository judged by: the
 // pass then credits the title's issue and the read takes it back, each with its event, the flap
@@ -415,15 +416,17 @@ func TestAForkPullRequestIsMovedByNeitherAPassNorARead(t *testing.T) {
 		name    string
 		number  int
 		stored  string
+		deleted bool
 		credits bool
 	}{
-		{"the fork's head repository stored", 2108, "someone/gadgets", false},
-		{"control: the pull request's own repository stored", 2109, "acme/gadgets", true},
+		{"the fork's head repository stored", 2108, "someone/gadgets", false, false},
+		{"a deleted fork's head stored", 2113, "", true, false},
+		{"control: the pull request's own repository stored", 2109, "acme/gadgets", false, true},
 	} {
 		// Not parallel: both rows count the events of the test's shared issues.
 		pull := &firstSourcePull{
 			title: m.issues.own + ": the work", body: "Works on it.", branch: "topic", commits: []string{"Do the work"},
-			headRepo: "someone/gadgets",
+			headRepo: "someone/gadgets", forkDeleted: tc.deleted,
 		}
 		before := m.moves()
 		m.merge(tc.number, pull)

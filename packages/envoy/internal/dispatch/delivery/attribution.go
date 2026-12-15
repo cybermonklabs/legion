@@ -73,8 +73,10 @@ import (
 // so a stored row's issue is judged again from the database alone (AttributePullRequests), a
 // batch of rows a pass, the rows checked longest ago first: an issue that links a pull request
 // tomorrow credits it within one walk of the table, with no GitHub call, and the walk moves the
-// pull request's head row with it and appends the move. Nothing in the schema says which rows a
-// change could affect (a link carries no time, and adding or removing one leaves its issue's
+// pull request's head row with it and appends the move. A row whose inputs wait for a read of
+// GitHub (attributionInputsUnread: a row stored before 20261215043907 among them) is judged only
+// after the backfill has read them (reconcileAttributionInputs). Nothing in the schema says which
+// rows a change could affect (a link carries no time, and adding or removing one leaves its issue's
 // updated_at alone), so the walk visits them all in turn.
 
 // AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
@@ -110,6 +112,13 @@ import (
 // judges only the delivery population's merged pull requests, from their stored inputs — so a
 // change made without raising it leaves every other pull request judged before it by the rule of
 // its day until its next event, and a merged one for good.
+//
+// A change that alters the keys a merged row stores (what attributionInputsFrom takes from the
+// title, body, branch and commits) must also mark those stored inputs unread, as migration
+// 20261128154633 did for the trailer keys and 20261215043907 for the head repository
+// (attributionInputsUnread). Without that, the head pass reads the head row under the new rule and
+// moves it, with its events, and the walk then judges the old stored keys and moves it back, with
+// its own; the head row now carries the new rule, so nothing reads it again.
 const AttributionRuleVersion = 14
 
 // attributionSource names the source a pull request's issue came from.
@@ -553,9 +562,11 @@ func attributionRowTerms() string {
 // parameters, with the batch's size the one parameter. It answers one row per stored row, with
 // what the pass decides from: the row's issue, whether its inputs are unread
 // (attributionInputsUnread) and the head repository they were read with, the first held candidate
-// (picked), the first candidate whether held or not (passed, which a move to nobody names), and
-// the head row the row follows (followedHeadJoin). It writes nothing: AttributePullRequests locks
-// what it moves, then writes.
+// (picked), the first candidate whether held or not (passed, which a move to nobody names), the
+// head row the row follows (followedHeadJoin), and the owner row of that head row, or of the pull
+// request where it has none (ownerRowJoin), the one row whose stored inputs move it. Its rows come
+// in pull request order, each pull request's rows in byte order of the repository
+// (spellingOrder). It writes nothing: AttributePullRequests locks what it moves, then writes.
 // NewAttributor builds it once, for that statement's reason: the concatenation never differs
 // between passes, and pgx caches a prepared plan per statement text.
 func attributionBatchQuery() string {
@@ -583,29 +594,62 @@ func attributionBatchQuery() string {
 		)
 		select src.repo, src.number, src.url, src.issue_key, src.updated_at, src.unread, src.attribution_head_repo, src.attribution_cited_issues,
 			p.key, p.source, p.rank, p.n, f.key, f.rank, f.n,
-			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete
+			h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete, r.repo, r.issue_key
 		from batch src
 			left join picked p on p.pr_repo = src.repo and p.pr_number = src.number
 			left join passed f on f.pr_repo = src.repo and f.pr_number = src.number
 			` + followedHeadJoin("src") + `
-		order by src.repo, src.number
+			` + ownerRowJoin("src") + `
+		order by lower(src.repo), src.number, ` + spellingOrder("src.repo", "") + `
 	`
+}
+
+// spellingOrder is the one order among the rows of one pull request that hold its repository in
+// different spellings: both tables store GitHub's spelling, which an owner may change between two
+// writes, so one pull request can, rarely, have two rows in either. The row under anchor's
+// spelling comes first where anchor is given, then byte order (collate "C"), which no locale moves.
+func spellingOrder(column, anchor string) string {
+	if anchor == "" {
+		return column + ` collate "C"`
+	}
+	return column + ` = ` + anchor + ` desc, ` + column + ` collate "C"`
 }
 
 // followedHeadJoin attaches, as h, the head row the delivery row aliased alias follows: of the
 // head rows of its number whose repository is the row's own compared without case, as
-// LeaveLinkedHeadsUnread compares them, the one under the row's own spelling first, else the
-// first in byte order. Both tables store GitHub's spelling of the repository, which an owner may
-// change between two writes, so one pull request can, rarely, have two head rows; the delivery row
-// follows one of them, the same one at every read (storedPullIssue, attributionBatchQuery,
-// followHeadIssue). It follows that row's issue only where a read of every source decided it
-// (attribution_complete): an incomplete write keeps an issue no full read chose, or none.
+// LeaveLinkedHeadsUnread compares them, the first by spellingOrder anchored on the row's own
+// spelling. The delivery row follows that one, the same one at every read (storedPullIssue,
+// attributionBatchQuery, followHeadIssue, lockStoredPullRequests). storedPullIssue follows that
+// row's issue whatever write left it, and the walk where the head row is merged or a read of every
+// source decided it (attribution_complete, wants): an open head row an incomplete write left holds
+// an issue no full read chose, or none.
 func followedHeadJoin(alias string) string {
 	return `left join lateral (
-				select h.repo, h.issue_key, h.state, h.head_ref, h.attribution_complete from pull_request_heads h
+				select h.repo, h.issue_key, h.attribution_source, h.state, h.head_ref, h.attribution_complete from pull_request_heads h
 				where lower(h.repo) = lower(` + alias + `.repo) and h.number = ` + alias + `.number
-				order by h.repo = ` + alias + `.repo desc, h.repo collate "C" limit 1
+				order by ` + spellingOrder("h.repo", alias+".repo") + ` limit 1
 			) h on true`
+}
+
+// ownerRowJoin attaches, as r, the owner row of the head row the delivery row aliased alias
+// follows, or of its pull request where it follows none: of the pull request's delivery rows, the
+// repository compared without case, the first by spellingOrder anchored on the head row's own
+// spelling, which is the mirror of followedHeadJoin's anchor, and on nothing where the pull
+// request has no head row. followedHeadJoin must be spliced before this join, since this one reads
+// its h.
+//
+// The owner row is the one row whose stored inputs move the pull request: it moves the head row
+// it follows (AttributePullRequests), or, where there is none, itself, and every other row of the
+// pull request takes the issue it holds. Two delivery rows of one pull request hold the repository
+// in two spellings and can hold different inputs, since an edit's stale mark and the backfill's
+// re-read name one spelling (StoreAttributionInputs); without one owner they would move the head
+// row to their own verdicts in turn, each move with its events, at every pass.
+func ownerRowJoin(alias string) string {
+	return `left join lateral (
+				select d.repo, d.issue_key from delivery_pull_requests d
+				where lower(d.repo) = lower(` + alias + `.repo) and d.number = ` + alias + `.number
+				order by coalesce(d.repo = h.repo, false) desc, d.repo collate "C" limit 1
+			) r on true`
 }
 
 // resolvedCandidatesQuery is the statement ResolvedCandidates reads named stored rows' candidates
@@ -742,29 +786,11 @@ func (a *Attributor) resolveAttributionCandidates(ctx context.Context, db store.
 	return candidates, nil
 }
 
-// resolveStoredIssueKey is the issue a pull request's stored inputs name: the first candidate of
-// the first source that names an issue held to repo, the repository the pull request is in, and
-// nobody with the source "none" when that source names none (firstHeldCandidate). Its callers
-// hand over the repository they already hold — completePullRequest its repoFull,
-// readAttributionInputs its row's own repo.
-func (a *Attributor) resolveStoredIssueKey(ctx context.Context, pool *store.Pool, repo, url string, inputs AttributionInputs) (*string, attributionSource, error) {
-	candidates, err := a.resolveAttributionCandidates(ctx, pool, repo, url, inputs)
-	if err != nil {
-		return nil, sourceNone, err
-	}
-	if i := firstHeldCandidate(candidates); i >= 0 {
-		key := candidates[i].key
-		return &key, candidates[i].source, nil
-	}
-	return nil, sourceNone, nil
-}
-
 // firstHeldCandidate is the index of the first candidate held to the pull request's own
-// repository, -1 when none is: the pick made over one pull request's ranked list, which both
-// readers of that list share — resolveStoredIssueKey and headAttribution
-// (pull_request_heads.go), the second of which also needs the index to name what it passed
-// over — so the two cannot come to answer one list differently. The list holds the first source
-// that names an issue alone (attributionCandidates), so a later source is never reached.
+// repository, -1 when none is: the pick made over one pull request's ranked list, which
+// headAttribution makes (pull_request_heads.go) and which also names what it passed over. The list
+// holds the first source that names an issue alone (attributionCandidates), so a later source is
+// never reached.
 //
 // The pick is made in two places, not one: a whole batch of stored rows is picked for in SQL
 // instead, by attributionBatchQuery's `distinct on (pr_repo, pr_number) … order by … n, key`

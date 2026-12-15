@@ -13,8 +13,8 @@ import (
 // it until then: it neither moves its head row, which it cannot judge without the head repository,
 // nor writes the head row's issue over the delivery row's. After the read, the walk moves it where
 // a link, a reparent, a project's default repository or a new issue changed what its inputs name,
-// with the move's event. Each test's control is the same row with its own repository stored, which
-// the walk moves at once.
+// with the move's event. The link test and the old-pass test each have a control: the same row
+// with its own repository stored, which the walk moves at once.
 
 // storeHeadRepo writes pull request number's stored head repository, nil for none.
 func (m *everyMove) storeHeadRepo(number int, headRepo *string) {
@@ -105,16 +105,18 @@ func TestALinkAddedAfterTheDeployMovesAPullRequestMergedBeforeIt(t *testing.T) {
 				m.stored()
 				m.rows(number, "a pass before the read", m.issues.bystander, m.issues.bystander)
 				m.moved("a pass before the read", number, "", m.issues.bystander, sourceTitleBody, map[string]int{m.issues.bystander: 1})
-				if !m.unread(number) {
-					t.Fatalf("the backfill does not list #%d, which stores no head repository", number)
-				}
 			}
+			// A whole pass: the head pass, the backfill, then the walk of the stored rows, in the
+			// order the reconcile runs them.
 			m.pass()
+			m.credited(number, "a link of the cited issue added after the deploy, and a whole pass", m.issues.own)
+			m.moved("a link of the cited issue added after the deploy, and a whole pass", number, m.issues.bystander, m.issues.own, sourceGitHubIssueLink, moved)
 			if got := m.storedHeadRepo(number); got != "acme/gadgets" {
 				t.Fatalf("after a whole pass #%d stores head repository %q, want acme/gadgets", number, got)
 			}
-			m.credited(number, "a link of the cited issue added after the deploy", m.issues.own)
-			m.moved("a link of the cited issue added after the deploy", number, m.issues.bystander, m.issues.own, sourceGitHubIssueLink, moved)
+			if m.unread(number) {
+				t.Fatalf("after a whole pass the backfill still lists #%d", number)
+			}
 
 			m.pass()
 			m.moved("a pass that changes nothing", number, m.issues.bystander, m.issues.own, sourceGitHubIssueLink, moved)
@@ -195,11 +197,16 @@ func TestTheFirstPassAfterTheDeployKeepsTheMoveTheOldPassMade(t *testing.T) {
 }
 
 // TestAGoneRowStoredBeforeTheMigrationIsReadOnce: a row with no head repository whose pull
-// request GitHub answers gone (no installation for its repository) stores its inputs back with
-// its own repository as the head repository, so the backfill does not list it again at every pass,
-// and the walk judges it by its stored inputs, as the release before did. Without a stored value
-// it would stay unread, and the backfill, newest merge first, would spend its calls on it at every
-// pass for good.
+// request GitHub answers gone (no installation for its repository) stores its inputs back with a
+// head repository, so the backfill does not list it again at every pass. Which one its head row
+// decides, since no read can name the head again: a head row that credits an issue was credited
+// by a read that found its head in its own repository, or holds an issue an earlier writer gave
+// it, so the row stores that repository and the walk judges it by its stored inputs; one that
+// credits nobody may be a fork's, whatever write left it, so the row stores none (an empty string)
+// and the walk keeps it with nobody, with no event. An envelope that names no head repository
+// leaves such a head row incomplete (recordPullRequestHead), and it is the case that lets a fork's
+// title credit it. Without a stored value the row would stay unread, and the backfill, newest
+// merge first, would spend its calls on it at every pass for good.
 func TestAGoneRowStoredBeforeTheMigrationIsReadOnce(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)
@@ -208,15 +215,51 @@ func TestAGoneRowStoredBeforeTheMigrationIsReadOnce(t *testing.T) {
 		title: "feat: the work", body: "Fixes " + cited + "\n\nDispatch: " + m.issues.bystander, branch: "topic",
 		commits: []string{"Do the work"},
 	})
+	forks := map[string]int{"a head row a full read credited to nobody": 2143, "a head row an incomplete write left": 2144}
+	for name, fork := range forks {
+		pull := &firstSourcePull{
+			title: m.issues.own + ": the work", body: "Works on it.", branch: "topic", commits: []string{"Do the work"},
+			headRepo: "someone/gadgets",
+		}
+		m.merge(fork, pull)
+		if fork == 2144 {
+			// As an envelope that names no head repository leaves it: credited to nobody, by no
+			// read of every source.
+			if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set attribution_complete = false where repo = 'acme/gadgets' and number = $1`,
+				fork); err != nil {
+				t.Fatalf("%s: leave #%d's head row incomplete: %v", name, fork, err)
+			}
+		}
+		m.credited(fork, name+": the merge", "")
+		m.storeHeadRepo(fork, nil)
+	}
 	m.storeHeadRepo(number, nil)
 	m.fake.answerInstallation("acme/gadgets", http.StatusNotFound)
+	before := m.moves()
 
 	m.backfill()
 	if got := m.storedHeadRepo(number); got != "acme/gadgets" {
-		t.Fatalf("after a read GitHub answered gone #%d stores head repository %q, want acme/gadgets", number, got)
+		t.Fatalf("after a read GitHub answered gone #%d, whose head row credits %s, stores head repository %q, want acme/gadgets",
+			number, m.issues.bystander, got)
+	}
+	for name, fork := range forks {
+		if got := m.storedHeadRepo(fork); got != "" {
+			t.Fatalf("after a read GitHub answered gone the fork's #%d, %s, stores head repository %q, want none", fork, name, got)
+		}
+		if m.unread(fork) {
+			t.Fatalf("after a read GitHub answered gone the backfill still lists #%d, %s", fork, name)
+		}
 	}
 	if m.unread(number) {
 		t.Fatalf("after a read GitHub answered gone the backfill still lists #%d", number)
+	}
+	m.pass()
+	m.pass()
+	for name, fork := range forks {
+		m.credited(fork, name+": two whole passes after the gone read", "")
+	}
+	if got := m.moves(); !sameCounts(got, before) {
+		t.Fatalf("two whole passes after the gone reads appended moves: the issues carry %v, carried %v", got, before)
 	}
 
 	m.link(m.issues.own, cited)

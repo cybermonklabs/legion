@@ -116,8 +116,10 @@ func listUnrecordedShipped(ctx context.Context, pool *store.Pool, deployRepo str
 // marking update's predicate is what reads it. No lock of this transaction holds that row still -
 // the intake's upsert writes it in a statement of its own, and the attribution pass and a head
 // write's copy of the head row's issue (AttributePullRequests, followHeadIssue) write its issue
-// after taking owner locks of their own, the order this transaction takes its owner and then the
-// row in - so a read before the update could only be read again by the update itself. The update
+// in a statement of their own, after any owner lock their own events take, which is the order this
+// transaction takes its owner and then the row in; a write of theirs that appends no event takes
+// no owner lock and still takes the row alone - so a read before the update could only be read
+// again by the update itself. The update
 // is the transaction's last statement, after the append, because its change trigger takes the change
 // log's lock (lockChangesStatement): after every row lock the transaction takes, the issue's
 // included, and held for that statement and the commit alone. Intake takes a pull request's row

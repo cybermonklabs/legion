@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -11,56 +13,62 @@ import (
 // branch lives in, beside its attribution inputs.
 const deliveryPullRequestsHeadRepoVersion = 20261215043907
 
-// TestEveryStoredPullRequestReadsNoHeadRepository: a row stored before the migration keeps every
-// fact it held and reads a null head repository after it, which no read of GitHub stored, and the
-// column is nullable text with no default, so a row the release before inserts afterwards, whose
-// insert names no such column, reads null too.
+// TestEveryStoredPullRequestReadsNoHeadRepository: a row stored before the migration reads, after
+// it, every column it held with the value it held, and a null head repository, which no read of
+// GitHub stored; and a row the release before inserts afterwards, whose insert names no such
+// column, reads null there too. It reads row 1 whole before and after the migration and row 2
+// after it, and checks that the backfill's index takes a row with no head repository.
 func TestEveryStoredPullRequestReadsNoHeadRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, deliveryPullRequestsHeadRepoVersion-1)
 	if _, err := store.Pool.Exec(ctx, `
-		insert into delivery_pull_requests (repo, number, title, url, author, merged_at, attribution_title_keys,
-			attribution_cited_issues, attribution_branch_keys, attribution_commit_keys)
-		values ('acme/widgets', 1, 'feat: one', 'https://github.com/acme/widgets/pull/1', 'octocat', now(),
-			'{}', '{}', '{}', '{}');
+		insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key, sessions,
+			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_checked_at)
+		values ('acme/widgets', 1, 'feat: one', 'https://github.com/acme/widgets/pull/1', 'octocat', now(), null,
+			'{ses-1}', '{ATTR-1}', '{https://github.com/acme/widgets/issues/9}', '{ATTR-2}', '{}', '{}', '{ATTR-3}', now());
 	`); err != nil {
 		t.Fatalf("store a pull request before the migration: %v", err)
 	}
+	row := func(number int) map[string]any {
+		t.Helper()
+		var raw []byte
+		if err := store.Pool.QueryRow(ctx, `
+			select to_jsonb(d) from delivery_pull_requests d where repo = 'acme/widgets' and number = $1
+		`, number).Scan(&raw); err != nil {
+			t.Fatalf("read #%d: %v", number, err)
+		}
+		var columns map[string]any
+		if err := json.Unmarshal(raw, &columns); err != nil {
+			t.Fatalf("decode #%d: %v", number, err)
+		}
+		return columns
+	}
+	before := row(1)
 	if err := store.migrate(ctx, migrationsThrough(t, deliveryPullRequestsHeadRepoVersion)); err != nil {
 		t.Fatalf("migrate to %d: %v", deliveryPullRequestsHeadRepoVersion, err)
 	}
+	after := row(1)
+	headRepo, added := after["attribution_head_repo"]
+	delete(after, "attribution_head_repo")
+	if !added || headRepo != nil || !maps.EqualFunc(before, after, func(a, b any) bool {
+		left, _ := json.Marshal(a)
+		right, _ := json.Marshal(b)
+		return string(left) == string(right)
+	}) {
+		t.Fatalf("#1 after the migration = %v with head repository %v (added %v), want every column it held before, %v, and a null head repository",
+			after, headRepo, added, before)
+	}
+
 	if _, err := store.Pool.Exec(ctx, `
 		insert into delivery_pull_requests (repo, number, title, url, author, merged_at)
 		values ('acme/widgets', 2, 'feat: two', 'https://github.com/acme/widgets/pull/2', 'octocat', now());
 	`); err != nil {
 		t.Fatalf("store a pull request as the release before stores one: %v", err)
 	}
-	for _, number := range []int{1, 2} {
-		var title string
-		var headRepo *string
-		if err := store.Pool.QueryRow(ctx, `
-			select title, attribution_head_repo from delivery_pull_requests where repo = 'acme/widgets' and number = $1
-		`, number).Scan(&title, &headRepo); err != nil {
-			t.Fatalf("read #%d: %v", number, err)
-		}
-		if headRepo != nil || title == "" {
-			t.Errorf("#%d after the migration: title %q, head repository set %v; want its title kept and no head repository", number, title, headRepo != nil)
-		}
-	}
-
-	// column_default is null for a column with no default, read here as the empty string.
-	var dataType, isNullable, columnDefault string
-	if err := store.Pool.QueryRow(ctx, `
-		select data_type, is_nullable, coalesce(column_default, '')
-		from information_schema.columns
-		where table_schema = 'public' and table_name = 'delivery_pull_requests' and column_name = 'attribution_head_repo'
-	`).Scan(&dataType, &isNullable, &columnDefault); err != nil {
-		t.Fatalf("read information_schema.columns for delivery_pull_requests.attribution_head_repo: %v", err)
-	}
-	if dataType != "text" || isNullable != "YES" || columnDefault != "" {
-		t.Fatalf("delivery_pull_requests.attribution_head_repo = (type %q, nullable %q, default %q), want (text, YES, no default)",
-			dataType, isNullable, columnDefault)
+	if headRepo, added := row(2)["attribution_head_repo"]; !added || headRepo != nil {
+		t.Fatalf("#2, stored as the release before stores one, holds head repository %v (column read %v), want null", headRepo, added)
 	}
 
 	// The backfill's index follows its condition, which now takes a row with no head repository,

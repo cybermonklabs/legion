@@ -4,12 +4,12 @@
 -- inputs (delivery/attribution.go, AttributionInputs):
 --
 --   attribution_head_repo  the repository GitHub names for the head branch at the read the
---                          inputs came from, '' where it names none (a deleted fork), the pull
---                          request's own repository where GitHub answered the pull request gone
---                          (no read can judge its head again), and null where no read of this
---                          build stored it: every row stored before this migration, and every row
---                          the release before stores while both builds run, or after an image
---                          rollback, since its writes name no such column.
+--                          inputs came from, '' where it names none (a deleted fork), what the
+--                          head row decides where GitHub answered gone for a row whose inputs were
+--                          stored (goneHeadRepository: no read can name its head again), and null
+--                          where no read of this build stored it: every row stored before this
+--                          migration, and every row the release before stores while both builds
+--                          run, or after an image rollback, since its writes name no such column.
 --
 -- A read of GitHub credits nobody for a pull request whose head is not in the pull request's own
 -- repository (headInOwnRepository), and the walk of the stored rows (AttributePullRequests) judges
@@ -20,8 +20,8 @@
 -- deployment holds when this migration runs. So the backfill reads such a row from GitHub again
 -- (delivery.ListUnreadAttributionPullRequests): it takes a complete row whose head repository is
 -- null, beside the rows whose title keys or body trailer keys are null or whose inputs an edit
--- made stale. Until that read the walk writes nothing of the row, neither a move of its head row
--- nor the head row's issue over its own, and after it the walk moves the pull request, with the
+-- made stale. Until that read the walk writes nothing of the row but its checked stamp, neither a
+-- move of its head row nor the head row's issue over its own, and after it the walk moves the pull request, with the
 -- move's events, where its head row disagrees with what its inputs now name. The backfill's call
 -- budget bounds the reads, newest merge first: about 58 rows a pass while nearly every pull request
 -- has under 100 commits, so 4,000 rows take about 70 passes, six hours (attributionBackfillCalls,
@@ -43,9 +43,15 @@
 -- thousands of rows, not millions. The release before this one neither reads nor writes the
 -- column, and its writes name their columns, so it serves beside this one unchanged. Rolling back
 -- past this migration is an image rollback alone, with no down step (cmd/dispatch/README.md,
--- "Database migrations"). The census answers 0: this migration refuses and rewrites no row.
+-- "Database migrations"). This migration refuses and rewrites no row.
 alter table delivery_pull_requests add column attribution_head_repo text;
+-- The ALTER above already holds ACCESS EXCLUSIVE on the table until the commit, so a concurrent
+-- drop or build would block nothing less, and neither can run inside this transaction, which the
+-- ALTER needs to precede the build (the predicate names its column). The table holds the delivery
+-- population's merged pull requests, thousands of rows.
+-- squawk-ignore require-concurrent-index-deletion
 drop index delivery_pull_requests_attribution_unread;
+-- squawk-ignore require-concurrent-index-creation
 create index delivery_pull_requests_attribution_unread on delivery_pull_requests (merged_at desc)
   where (attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null
     or attribution_inputs_stale)

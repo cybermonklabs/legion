@@ -97,6 +97,10 @@ type pullRequestPayload struct {
 		Repo struct {
 			// Archived reports whether GitHub made the base repository read-only.
 			Archived bool `json:"archived"`
+			// FullName is the pull request's own repository as GitHub names it now, which a
+			// rename or a transfer changes. The attribution reads the head against it, not
+			// against the name Dispatch stores (headRepositoryOf).
+			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"base"`
 }
@@ -167,7 +171,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		Deletions:      &deletions,
 		Body:           payload.Body,
 		HeadRef:        payload.Head.Ref,
-		HeadRepo:       headRepositoryOf(payload),
+		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
 		FirstCommitAt:  &firstCommitAt,
 	}, nil
 }
@@ -251,7 +255,7 @@ func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githuba
 	}
 	facts := payloadFacts(repoFull, payload)
 	facts.CommitMessages = messages
-	return facts, headRepositoryOf(payload), 1 + pages, nil
+	return facts, headRepositoryOf(payload, repoFull), 1 + pages, nil
 }
 
 // commitDate reads one commit's authored time: commit.author.date, or commit.committer.date when
