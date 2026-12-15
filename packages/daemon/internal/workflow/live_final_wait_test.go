@@ -1,12 +1,18 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -110,4 +116,55 @@ func TestLateCountCoversALiveLaunchAwaitingItsFinal(t *testing.T) {
 			t.Fatal("a late count kept for a launch with no start baseline, want none: no final totals could count it")
 		}
 	})
+}
+
+// pendingFinalEnd applies a fact by ending a step through the engine's real count writer. Embedding
+// Engine gives intake the same ReadFact implementation the daemon uses before the transaction.
+type pendingFinalEnd struct {
+	*Engine
+	agent claim.Token
+}
+
+func (h pendingFinalEnd) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	start := record.StepStart{Agent: string(h.agent), StartTotals: &record.StartTotals{
+		Generation: 2, Live: true, Read: &record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 1))}, FromZero: 3,
+	}}
+	write := record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 2,
+		Kind: "step", Role: "implementer", Agent: string(h.agent), Generation: 1}
+	err := h.writeCounts(ctx, tx, "LEGION-208", record.StepPlace{Task: "default", Kind: "step", Place: 2}, start, 0, &write)
+	return intake.Result{}, err
+}
+
+// An end fact carries the live launch marked by ReadTotals through ReadFact into writeCounts.
+func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main",
+		GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+	agent := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleImplementer, "")
+	if _, err := pool.Exec(t.Context(), `update claims set locator = '{}'::jsonb where token = $1`, string(agent)); err != nil {
+		t.Fatal(err)
+	}
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	key := record.LaunchKey{Claim: agent, Generation: 2}
+	called := false
+	engine.cfg.ReadTotals = func(_ context.Context, agents []claim.Token) (FactReads, FactPendingFinals) {
+		called = slices.Contains(agents, agent)
+		return nil, FactPendingFinals{key: true}
+	}
+	fact := intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: agent, Reason: "the harness exited"}
+	if _, err := intake.ApplyFact(t.Context(), pool, "test", "pending-final-end", fact, pendingFinalEnd{Engine: engine, agent: agent}); err != nil {
+		t.Fatalf("apply the end fact: %v", err)
+	}
+	if !called {
+		t.Fatal("ReadFact did not read the step agent")
+	}
+	var awaited []int64
+	if err := pool.QueryRow(t.Context(), `select awaits from step_late_counts where agent = $1`, string(agent)).Scan(&awaited); err != nil {
+		t.Fatalf("read the end's late count: %v", err)
+	}
+	if !slices.Equal(awaited, []int64{2}) {
+		t.Fatalf("the end awaits generations %v, want [2]", awaited)
+	}
 }
