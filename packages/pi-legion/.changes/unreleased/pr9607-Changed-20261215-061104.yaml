@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The `deep-worker` agent states the comment rule of the role prompts: a comment says why, only where the code cannot show it, and never restates the code, narrates the change, records history or an incident, quotes a Dispatch issue or leaves a TODO. The neutral-cleanup procedure of `legion-pr-state` takes a reviewer''s deletion of false, restating or history lines as a commit of its own that holds only those deletions; a reader or a role no longer reading a deleted line is no behaviour change, and a deletion the procedure finds not neutral goes to the implementer as a smaller finding.'
+time: 2026-12-15T06:11:04.344261388Z
+custom:
+    Issue: pr9607
