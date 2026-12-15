@@ -159,7 +159,7 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	if entry == (record.StepEntry{}) {
 		t.Fatal("the record of LEGION-208 holds no open run of a step; the sign-off names none and this proves nothing of it")
 	}
-	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token, Entry: entry}) {
+	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token, Generation: treeGeneration, Entry: entry}) {
 		t.Fatalf("facts = %#v, want the sign-off naming the run %+v", got, entry)
 	}
 
@@ -533,7 +533,7 @@ func TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced(t *testing.T) {
 	h, statuses := newWorkflowAcceptanceHarness(t, func(ctx context.Context, h *harness, _ *workflow.Engine) {
 		parent := "LEGION-208"
 		recordtest.Seed(t, h.store.Pool(), record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: "LEGION-208", Project: testProject, Title: "LEGION-209", Parent: &parent, Status: "in_progress"}, phase.Planning)
+			Tree: "LEGION-208", Project: testProject, Title: "LEGION-209", Parent: &parent, Generation: 1, Status: "in_progress"}, phase.Planning)
 	})
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),

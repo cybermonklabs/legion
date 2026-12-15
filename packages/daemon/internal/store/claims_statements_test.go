@@ -25,13 +25,14 @@ import (
 // release mark (the release decisions, the unowned pods); LEGION-46 and LEGION-47, the second
 // candidate of each probe; a pause holding the pods of LEGION-7 and LEGION-8; a confirmed
 // pending delivery of LEGION-7's implementer (the put back of a retaken confirmation); and the plan
-// of LEGION-41 at its generation 0, whose steps name the agents of the fixture's two claims of it,
-// the claims each read of plan steps probes by token (pods.AgentRoleSQL): task a runs at the step
-// of its keyed implementer, task b's step waits for that implementer, task c runs at the step of an
-// implementer of its own, implementer-2, the name NameAgents gives a second agent of the role, and
-// each task's acceptance is the key owner's. Each step whose start was delivered has its open run
-// and the key holds its name, as record's PutPlan and StartRun write them.
-const planSeed = `update issues set generation = 1 where key in ('LEGION-5', 'LEGION-9');
+// of LEGION-41 at its generation 1, the first an admission mints, whose steps name the agents of
+// the fixture's two claims of it, the claims each read of plan steps probes by token
+// (pods.AgentRoleSQL): task a runs at the step of its keyed implementer, task b's step waits for
+// that implementer, task c runs at the step of an implementer of its own, implementer-2, the name
+// NameAgents gives a second agent of the role, and each task's acceptance is the key owner's. Each
+// step whose start was delivered has its open run and the key holds its name, as record's PutPlan
+// and StartRun write them.
+const planSeed = `update issues set generation = 1 where key in ('LEGION-5', 'LEGION-9', 'LEGION-41');
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 	('LEGION-44', 'LEGION-5', 'legion', 'a child that left the workflow done', 'done', 1, 'done', '000044', 0),
 	('LEGION-45', 'LEGION-5', 'legion', 'a child whose pod is released', 'implementing', 1, 'in_progress', '000045', 0),
