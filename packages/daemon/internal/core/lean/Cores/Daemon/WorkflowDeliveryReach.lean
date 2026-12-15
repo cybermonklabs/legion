@@ -25,19 +25,6 @@ theorem routeInv_of (s : WorkflowDeliveryState) (hi : BindInv s) :
     RouteInvOf s.notices s.workflow.table.entries :=
   ⟨hi.2.1, hi.2.2.2.2.2, hi.2.2.2.1, hi.2.2.2.2.1⟩
 
-theorem eq_of_nodup_map {α β : Type} (g : α → β) {xs : List α} (hn : (xs.map g).Nodup) :
-    ∀ a ∈ xs, ∀ b ∈ xs, g a = g b → a = b := by
-  induction xs with
-  | nil => intro a ha; simp at ha
-  | cons x rest ih =>
-    rw [List.map_cons, List.nodup_cons] at hn
-    intro a ha b hb hab
-    rcases List.mem_cons.1 ha with rfl | ha' <;> rcases List.mem_cons.1 hb with rfl | hb'
-    · rfl
-    · exact absurd (hab ▸ List.mem_map_of_mem hb') hn.1
-    · exact absurd (hab.symm ▸ List.mem_map_of_mem ha') hn.1
-    · exact ih hn.2 a ha' b hb' hab
-
 /-- The table's carry of `ref` leaves every other entry as it was. -/
 theorem carried_event_other (l : Limits) (w : WorkflowState) (at_ : Core.Time)
     (ref id : ID) (h : id ≠ ref) :
@@ -428,14 +415,17 @@ def isStop (f : WorkflowEffect) : Bool := f.part == partWorkflow && f.workflow.k
 def stopRef (f : WorkflowEffect) : ID :=
   ⟨Workflow.ObligationNotice, Core.workflowNoticeSubject f.issue f.workflow.notice.task, f.workflow.id⟩
 
+/-- The binding id the route gives a stop's notice. -/
+def stopId (f : WorkflowEffect) : String := stopNoticeId f.issue f.workflow.id
+
 /-- Stop-notice freshness, the input hypothesis the README states with the runner contract behind it:
-each issue's workflow allocator never gives an identity it gave before, so the stops of `e` are
-distinct by issue and identity, and none of their notice obligations or binding ids was used. -/
+each issue's workflow allocator never gives an identity it gave before, so the stops of `e` have
+distinct binding ids and notice obligations, and none of them was used before. -/
 def StopsFresh (l : Limits) (s : WorkflowDeliveryState) (e : WorkflowDeliveryEvent) : Prop :=
-  (((stepWorkflow l s.workflow e.workflow).2.filter isStop).map (fun f => (f.issue, f.workflow.id))).Nodup ∧
+  (((stepWorkflow l s.workflow e.workflow).2.filter isStop).map stopId).Nodup ∧
+  (((stepWorkflow l s.workflow e.workflow).2.filter isStop).map stopRef).Nodup ∧
   ∀ f ∈ (stepWorkflow l s.workflow e.workflow).2, isStop f = true →
-    find? (stopRef f) s.workflow.table.entries = none ∧
-    ∀ b ∈ s.notices, b.notice ≠ stopNoticeId f.issue f.workflow.id
+    find? (stopRef f) s.workflow.table.entries = none ∧ ∀ b ∈ s.notices, b.notice ≠ stopId f
 
 /-- The workflow-event case of the stop-only invariant: a routed workflow or table event, other than
 an outside `notice_carried`, whose stops are fresh, keeps `BindInv`. -/
@@ -444,18 +434,19 @@ def WorkflowStepKeeps : Prop :=
     ¬ (e.workflow.part = partTable ∧ e.workflow.table.kind = "notice_carried") →
     StopsFresh l s e → BindInv (stepWorkflowDelivery l dl s e).1
 
-/-- The states the route reaches from the empty state, every step's stops fresh. -/
-inductive FreshReached (l : Limits) (dl : Delivery.Limits) : WorkflowDeliveryState → Prop
+/-- The states `route` reaches from the empty state, every step's stops fresh. -/
+inductive FreshReached (route : DeliveryRoute) (l : Limits) (dl : Delivery.Limits) :
+    WorkflowDeliveryState → Prop
   | init {s} : s.workflow.table = Table.empty → s.delivery.notices = [] → s.notices = [] →
-      (∀ issue ∈ s.workflow.issues, issue.owed = []) → FreshReached l dl s
-  | step {s} (e : WorkflowDeliveryEvent) : StopsFresh l s e → FreshReached l dl s →
-      FreshReached l dl (stepWorkflowDelivery l dl s e).1
+      (∀ issue ∈ s.workflow.issues, issue.owed = []) → FreshReached route l dl s
+  | step {s} (e : WorkflowDeliveryEvent) : StopsFresh l s e → FreshReached route l dl s →
+      FreshReached route l dl (route l dl s e).1
 
 /-- The stop-only invariant and the table's `Inv` hold in every state reached with fresh stops, given
 the workflow-event case. Every delivery event, every outside `notice_carried` and every event of
 no part is proved here; `WorkflowStepKeeps` is the one case this theorem takes. -/
 theorem stop_only_fresh (hw : WorkflowStepKeeps) :
-    ∀ l dl s, FreshReached l dl s → BindInv s ∧ Inv s.workflow.table := by
+    ∀ l dl s, FreshReached stepWorkflowDelivery l dl s → BindInv s ∧ Inv s.workflow.table := by
   intro l dl s hr
   induction hr with
   | init ht hd hb _ =>
@@ -473,8 +464,6 @@ theorem stop_only_fresh (hw : WorkflowStepKeeps) :
       · rw [unrouted_unchanged l dl _ e (Or.inl ⟨h1, h3⟩)]
         exact hb
 
-/-- info: 'Daemon.WorkflowDeliveryWitness.eq_of_nodup_map' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms eq_of_nodup_map
 /--
 info: 'Daemon.WorkflowDeliveryWitness.carried_event_other' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

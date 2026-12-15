@@ -57,32 +57,6 @@ def NoticeCarrySufficient (route : Route) : Prop :=
       f.kind = Delivery.EffectNoticeCarried ∧ f.noticeCarried.notice = b.notice) →
     (find? b.ref (route l dl s e).1.workflow.table.entries).isNone = true
 
-theorem slash_free_subject_issue (issue issue' task task' : String)
-    (hi : '/' ∉ issue.toList) (hi' : '/' ∉ issue'.toList)
-    (h : Core.workflowNoticeSubject issue task = Core.workflowNoticeSubject issue' task') :
-    issue = issue' := by
-  have heq : issue.toList ++ '/' :: task.toList = issue'.toList ++ '/' :: task'.toList := by
-    apply List.append_cancel_left (as := ("workflow:" : String).toList)
-    have hslash : ("/" : String).toList = ['/'] := by decide
-    simpa only [Core.workflowNoticeSubject, String.toList_append, List.append_assoc, hslash,
-      List.cons_append, List.nil_append] using congrArg String.toList h
-  have hp : ∀ c ∈ issue.toList, (c != '/') = true := by
-    intro c hc
-    simp only [bne_iff_ne]
-    intro he
-    apply hi
-    exact he ▸ hc
-  have hp' : ∀ c ∈ issue'.toList, (c != '/') = true := by
-    intro c hc
-    simp only [bne_iff_ne]
-    intro he
-    apply hi'
-    exact he ▸ hc
-  have htake := congrArg (List.takeWhile (fun c : Char => c != '/')) heq
-  rw [List.takeWhile_append_of_pos hp, List.takeWhile_append_of_pos hp'] at htake
-  simp only [List.takeWhile_cons, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, List.append_nil] at htake
-  exact String.toList_injective htake
-
 theorem find_binding {bindings : List WorkflowDeliveryNotice} {b : WorkflowDeliveryNotice}
     (hn : (bindings.map (·.notice)).Nodup) (hb : b ∈ bindings) :
     bindings.find? (fun n => n.notice == b.notice) = some b := by
@@ -104,24 +78,6 @@ theorem find_binding {bindings : List WorkflowDeliveryNotice} {b : WorkflowDeliv
       have hn' : (n.notice == b.notice) = false := by simpa using h
       rw [hn']
       exact ih hn.2 hb'
-
-theorem binding_refs_unique (s : WorkflowDeliveryState)
-    (hn : (s.notices.map (·.notice)).Nodup) (horigin : BindingOrigins s)
-    (a b : WorkflowDeliveryNotice) (ha : a ∈ s.notices) (hb : b ∈ s.notices)
-    (href : a.ref = b.ref) : a = b := by
-  obtain ⟨ia, ta, ea, hia, hara, hana⟩ := horigin a ha
-  obtain ⟨ib, tb, eb, hib, hbrb, hbnb⟩ := horigin b hb
-  have hsubject := congrArg ID.subject href
-  have hepisode := congrArg ID.episode href
-  rw [hara, hbrb] at hsubject hepisode
-  change Core.workflowNoticeSubject ia ta = Core.workflowNoticeSubject ib tb at hsubject
-  change ea = eb at hepisode
-  have hissue : ia = ib := slash_free_subject_issue ia ib ta tb hia hib hsubject
-  have hnotice : a.notice = b.notice := by rw [hana, hbnb, hissue, hepisode]
-  have hfinda := find_binding hn ha
-  have hfindb := find_binding hn hb
-  rw [hnotice, hfindb] at hfinda
-  exact (Option.some.inj hfinda).symm
 
 /-! ## The workflow route ends no notice but at its own carry -/
 
@@ -614,48 +570,18 @@ info: 'Daemon.WorkflowDeliveryWitness.notice_carry_sufficient' depends on axioms
 -/
 #guard_msgs in #print axioms notice_carry_sufficient
 
-/--
-info: 'Daemon.WorkflowDeliveryWitness.binding_refs_unique' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms binding_refs_unique
-
-theorem wellBound_of_origins (s : WorkflowDeliveryState) (b : WorkflowDeliveryNotice)
-    (hinv : BindInv s) (horigin : BindingOrigins s) (hb : b ∈ s.notices)
-    (hheld : (find? b.ref s.workflow.table.entries).isSome = true) : WellBound s b := by
-  obtain ⟨issue, task, ep, _, href, _⟩ := horigin b hb
-  refine ⟨?_, ?_, hheld⟩
-  · rw [href]
-  · intro n hn heq
-    exact binding_refs_unique s hinv.2.1 horigin n b hn hb heq
-
-theorem notice_carry_required_of_origins (l : Limits) (dl : Delivery.Limits)
-    (s : WorkflowDeliveryState) (e : WorkflowDeliveryEvent) (b : WorkflowDeliveryNotice)
-    (hinv : BindInv s) (horigin : BindingOrigins s) (hb : b ∈ s.notices)
-    (hheld : (find? b.ref s.workflow.table.entries).isSome = true)
-    (hgone : (find? b.ref (stepWorkflowDelivery l dl s e).1.workflow.table.entries).isNone = true) :
-    e.part = partDelivery ∧ e.delivery.kind = Delivery.EventNoticeShown ∧
-    e.delivery.noticeShown.notice = b.notice ∧
-    (∃ n ∈ s.delivery.notices, n.id = b.notice ∧ n.phase ≠ Delivery.NoticeWaiting ∧
-      n.attempt.n = e.delivery.noticeShown.attempt ∧
-      n.attempt.recipient = e.delivery.noticeShown.agent ∧
-      n.attempt.launch = e.delivery.noticeShown.launch) ∧
-    ((stepWorkflowDelivery l dl s e).2.any fun f => f.part == partDelivery &&
-      f.delivery.kind == Delivery.EffectNoticeCarried &&
-      f.delivery.noticeCarried.notice == b.notice) = true :=
-  notice_carry_required l dl s e b (wellBound_of_origins s b hinv horigin hb hheld) hgone
-
-theorem eq_of_nodup_ref {bindings : List WorkflowDeliveryNotice} (hn : (bindings.map (·.ref)).Nodup) :
-    ∀ a ∈ bindings, ∀ b ∈ bindings, a.ref = b.ref → a = b := by
-  induction bindings with
+theorem eq_of_nodup_map {α β : Type} (g : α → β) {xs : List α} (hn : (xs.map g).Nodup) :
+    ∀ a ∈ xs, ∀ b ∈ xs, g a = g b → a = b := by
+  induction xs with
   | nil => intro a ha; simp at ha
   | cons x rest ih =>
     rw [List.map_cons, List.nodup_cons] at hn
-    intro a ha b hb href
+    intro a ha b hb hab
     rcases List.mem_cons.1 ha with rfl | ha' <;> rcases List.mem_cons.1 hb with rfl | hb'
     · rfl
-    · exact absurd (href ▸ List.mem_map_of_mem hb') hn.1
-    · exact absurd (href.symm ▸ List.mem_map_of_mem ha') hn.1
-    · exact ih hn.2 a ha' b hb' href
+    · exact absurd (hab ▸ List.mem_map_of_mem hb') hn.1
+    · exact absurd (hab.symm ▸ List.mem_map_of_mem ha') hn.1
+    · exact ih hn.2 a ha' b hb' hab
 
 theorem wellBound_of_inv (s : WorkflowDeliveryState) (b : WorkflowDeliveryNotice)
     (hinv : BindInv s) (hb : b ∈ s.notices)
@@ -663,7 +589,7 @@ theorem wellBound_of_inv (s : WorkflowDeliveryState) (b : WorkflowDeliveryNotice
   obtain ⟨issue, task, ep, href, _⟩ := hinv.2.2.2.1 b hb
   refine ⟨by rw [href], ?_, hheld⟩
   intro n hn heq
-  exact eq_of_nodup_ref hinv.2.2.2.2.2 n hn b hb heq
+  exact eq_of_nodup_map (·.ref) hinv.2.2.2.2.2 n hn b hb heq
 
 /-- Necessity over the reachable invariant alone: a bound stop notice's obligation leaves the table
 only at the `notice_shown` of that notice's sent attempt, with delivery's `notice_carried` passed on. -/
@@ -687,13 +613,6 @@ theorem notice_carry_required_of_inv (l : Limits) (dl : Delivery.Limits)
 info: 'Daemon.WorkflowDeliveryWitness.notice_carry_required_of_inv' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms notice_carry_required_of_inv
-
-/--
-info: 'Daemon.WorkflowDeliveryWitness.notice_carry_required_of_origins' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms notice_carry_required_of_origins
 
 /-! ## Witnesses: one stop's publish, stale show and own carry; a second stop's carry -/
 

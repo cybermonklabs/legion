@@ -1,4 +1,4 @@
-import Cores.Daemon.WorkflowDeliveryInvariant
+import Cores.Daemon.WorkflowDeliveryReach
 
 namespace Daemon.Faults.WorkflowDeliveryBinding
 
@@ -92,10 +92,13 @@ info: 'Daemon.Faults.WorkflowDeliveryBinding.skip_binding_case' depends on axiom
 -/
 #guard_msgs in #print axioms skip_binding_case
 
-theorem skip_binding_refutes : ¬ StopOnly skipBinding := by
+theorem skip_binding_refutes :
+    ¬ ∀ l dl s, WorkflowDeliveryWitness.FreshReached skipBinding l dl s → BindInv s := by
   intro h
-  have hr : Reached skipBinding defaultLimits deliveryLimits skipped :=
-    Reached.step stopEvent (Reached.init rfl rfl rfl (by decide))
+  have hfresh : WorkflowDeliveryWitness.StopsFresh defaultLimits initial stopEvent := by
+    unfold WorkflowDeliveryWitness.StopsFresh; decide +kernel
+  have hr : WorkflowDeliveryWitness.FreshReached skipBinding defaultLimits deliveryLimits skipped :=
+    .step stopEvent hfresh (.init rfl rfl rfl (by decide))
   have hi := h defaultLimits deliveryLimits skipped hr
   obtain ⟨hn, hnone, _, _⟩ := skip_binding_case
   have hsome := hi.bound_any _ hn
@@ -123,10 +126,13 @@ info: 'Daemon.Faults.WorkflowDeliveryBinding.outside_ready_case' depends on axio
 -/
 #guard_msgs in #print axioms outside_ready_case
 
-theorem outside_ready_refutes : ¬ StopOnly acceptOutsideReady := by
+theorem outside_ready_refutes :
+    ¬ ∀ l dl s, WorkflowDeliveryWitness.FreshReached acceptOutsideReady l dl s → BindInv s := by
   intro h
-  have hr : Reached acceptOutsideReady defaultLimits deliveryLimits accepted :=
-    Reached.step outsideReady (Reached.init rfl rfl rfl (by decide))
+  have hfresh : WorkflowDeliveryWitness.StopsFresh defaultLimits initial outsideReady := by
+    unfold WorkflowDeliveryWitness.StopsFresh; decide +kernel
+  have hr : WorkflowDeliveryWitness.FreshReached acceptOutsideReady defaultLimits deliveryLimits accepted :=
+    .step outsideReady hfresh (.init rfl rfl rfl (by decide))
   have hi := h defaultLimits deliveryLimits accepted hr
   obtain ⟨hn, hnone, _, _⟩ := outside_ready_case
   have hsome := hi.bound_any _ hn

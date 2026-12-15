@@ -18,13 +18,6 @@ def BindingsShaped (s : WorkflowDeliveryState) : Prop :=
     b.ref = ⟨Workflow.ObligationNotice, Core.workflowNoticeSubject issue task, ep⟩ ∧
     b.notice = stopNoticeId issue ep
 
-def SlashFree (issue : String) : Prop := '/' ∉ issue.toList
-
-def BindingOrigins (s : WorkflowDeliveryState) : Prop :=
-  ∀ b ∈ s.notices, ∃ issue task ep, SlashFree issue ∧
-    b.ref = ⟨Workflow.ObligationNotice, Core.workflowNoticeSubject issue task, ep⟩ ∧
-    b.notice = stopNoticeId issue ep
-
 def BindingTableCorresponds (s : WorkflowDeliveryState) : Prop :=
   ∀ id : ID, id.kind = Workflow.ObligationNotice →
     ((∃ b ∈ s.notices, b.ref = id) ↔
@@ -38,29 +31,9 @@ def BindInv (s : WorkflowDeliveryState) : Prop :=
 abbrev DeliveryRoute := Limits → Delivery.Limits → WorkflowDeliveryState →
   WorkflowDeliveryEvent → WorkflowDeliveryState × List WorkflowDeliveryEffect
 
-inductive Reached (route : DeliveryRoute) (l : Limits) (dl : Delivery.Limits) : WorkflowDeliveryState → Prop
-  | init {s} : s.workflow.table = Table.empty → s.delivery.notices = [] → s.notices = [] →
-      (∀ issue ∈ s.workflow.issues, issue.owed = []) → Reached route l dl s
-  | step {s} (e : WorkflowDeliveryEvent) : Reached route l dl s → Reached route l dl (route l dl s e).1
-
-def StopOnly (route : DeliveryRoute) : Prop :=
-  ∀ l dl s, Reached route l dl s → BindInv s
-
-def ProducerKeys (e : WorkflowDeliveryEvent) : Prop :=
-  e.workflow.part = partWorkflow → SlashFree e.workflow.issue
-
-inductive KeyedReached (route : DeliveryRoute) (l : Limits) (dl : Delivery.Limits) : WorkflowDeliveryState → Prop
-  | init {s} : s.workflow.table = Table.empty → s.delivery.notices = [] → s.notices = [] →
-      (∀ issue ∈ s.workflow.issues, issue.owed = []) → KeyedReached route l dl s
-  | step {s} (e : WorkflowDeliveryEvent) : ProducerKeys e → KeyedReached route l dl s →
-      KeyedReached route l dl (route l dl s e).1
-
 theorem bindInv_init (s : WorkflowDeliveryState) (ht : s.workflow.table = Table.empty)
     (hd : s.delivery.notices = []) (hb : s.notices = []) : BindInv s := by
   simp [BindInv, NoticesBound, BindingsShaped, BindingTableCorresponds, ht, hd, hb, Table.empty, find?]
-
-theorem bindingOrigins_init (s : WorkflowDeliveryState) (hb : s.notices = []) : BindingOrigins s := by
-  simp [BindingOrigins, hb]
 
 theorem BindInv.bound_any {s : WorkflowDeliveryState} (h : BindInv s)
     (n : Delivery.Notice) (hn : n ∈ s.delivery.notices) :
@@ -1249,8 +1222,6 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 
 /-- info: 'Daemon.bindInv_init' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms bindInv_init
-/-- info: 'Daemon.bindingOrigins_init' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms bindingOrigins_init
 /-- info: 'Daemon.BindInv.bound_any' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms BindInv.bound_any
 /-- info: 'Daemon.noticeKey_modifyFirst' depends on axioms: [propext] -/
