@@ -381,7 +381,9 @@ While some project is private, a viewer that does not see every row is also read
   The history route asks again, under what the caller sees once the session's page arrives, before it sends the page.
   Each delivery view is shared only by subscribers who see alike and is read as its route answers them: the timeline, the measures and the pipeline answer a restricted member `RESTRICTED_MEMBER`, and a project's Legion board or an issue's Legion view of a project the caller does not see answers as one nobody holds.
   Once the caller sees otherwise, every subscription of the socket ends (`behind`), and the page subscribes each again under what it sees then.
-- `GET /ws/doc/{room}` answers a room whose document its person does not see (`access.DocumentClause`) as a room nobody holds, and closes an open socket whose person no longer reads its room with `4412` (`DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`), on which the provider reconnects and is judged again.
+
+- `GET /ws/doc/{room}` answers a room whose document its person does not see (`access.DocumentClause`) as a room nobody holds, status, headers and body alike, and judges that again before each answer it gives up to the upgrade.
+  It closes an open socket whose person no longer reads its room with `4412` (`DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`), on which the provider reconnects and is judged again, and sends no document frame while such a judgment is pending.
 
 While no project is private and no member is restricted, neither socket reads a caller's viewer at a heartbeat, a subscribe, a re-check or an access change, and none reads a row to judge what it sends.
 
