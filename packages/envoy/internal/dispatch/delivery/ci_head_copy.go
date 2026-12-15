@@ -95,15 +95,22 @@ const readCIHeadCopiesStatement = `
 	left join ci_head_checks c on c.repo = want.repo and c.head_sha = want.head_sha and c.name = any($3::text[])
 	order by c.name, c.app_id, c.check_run_id`
 
-// readCIHeadStatement answers the row of ci_heads of the head $1, $2, joined to every check the
-// copy holds of it, whatever its name, by name, App id and check-run id: a head with no row or no
-// check answers one row whose check columns are null.
+// readCIHeadStatement answers the row of ci_heads of the head $1, $2 with the time of its newest
+// revision, joined to every check and every status the copy holds of it: each part of the
+// two-row series part(n) joins one table alone, n 1 the checks by name, App id and check-run id
+// and n 2 the statuses by context, so a head of c checks and s statuses answers at most c+s rows,
+// never c×s, and a part with none answers one row whose columns of that table are null. A
+// status's description is not read.
 const readCIHeadStatement = `
-	select ` + ciHeadCopyColumns + `
+	select ` + ciHeadCopyColumns + `, h.revision_at, s.repo is not null,
+		coalesce(s.context, ''), coalesce(s.state, ''), coalesce(s.target_url, ''), s.created_at,
+		coalesce(s.creator_login, ''), coalesce(s.creator_id, 0), coalesce(s.revision, 0)
 	from (values ($1::text, $2::text)) as want(repo, head_sha)
 	left join ci_heads h on h.repo = want.repo and h.head_sha = want.head_sha
-	left join ci_head_checks c on c.repo = want.repo and c.head_sha = want.head_sha
-	order by c.name, c.app_id, c.check_run_id`
+	cross join (values (1), (2)) as part(n)
+	left join ci_head_checks c on part.n = 1 and c.repo = want.repo and c.head_sha = want.head_sha
+	left join ci_head_statuses s on part.n = 2 and s.repo = want.repo and s.head_sha = want.head_sha
+	order by part.n, c.name, c.app_id, c.check_run_id, s.context`
 
 // ciHeadCopyRow is one row a read of the copy answers in ciHeadCopyColumns: what the copy holds of
 // the head, and one check of it where hasCheck.
@@ -168,31 +175,49 @@ func ReadCIHeadCopies(ctx context.Context, q store.Queryer, heads []CIHead, name
 	return copies, nil
 }
 
-// ReadCIHead reads what the copy holds of head and of every check it holds of head, whatever its
-// name, in one statement: a revision commits the head's row and its checks in one transaction
-// (ApplyCIHeadRevision), and one statement reads one snapshot, so the checks are those the
-// revision the row names left. A head the copy has no row of is the zero CopiedHead.
-func ReadCIHead(ctx context.Context, q store.Queryer, head CIHead) (CopiedHead, error) {
+// WholeCopiedHead is what ReadCIHead reads of one head: what the copy holds of it with every check,
+// whatever its name; the time of its newest applied revision, the zero time where it holds none;
+// and every status, the newest of each context, by context, with no description.
+type WholeCopiedHead struct {
+	CopiedHead
+	RevisionAt time.Time
+	Statuses   []CopiedStatus
+}
+
+// ReadCIHead reads what the copy holds of head, every check and every status of it, in one
+// statement: a revision commits the head's row, its checks and its statuses in one transaction
+// (ApplyCIHeadRevision), and one statement reads one snapshot, so the checks and statuses are those
+// the revision the row names left. A head the copy has no row of is the zero WholeCopiedHead.
+func ReadCIHead(ctx context.Context, q store.Queryer, head CIHead) (WholeCopiedHead, error) {
 	rows, err := q.Query(ctx, readCIHeadStatement, head.Repo, head.HeadSHA)
 	if err != nil {
-		return CopiedHead{}, fmt.Errorf("read the copy of CI head %s@%s: %w", head.Repo, head.HeadSHA, err)
+		return WholeCopiedHead{}, fmt.Errorf("read the copy of CI head %s@%s: %w", head.Repo, head.HeadSHA, err)
 	}
 	defer rows.Close()
 	var (
-		copied CopiedHead
-		row    ciHeadCopyRow
+		whole      WholeCopiedHead
+		row        ciHeadCopyRow
+		revisionAt pgtype.Timestamptz
+		hasStatus  bool
+		status     CopiedStatus
+		createdAt  pgtype.Timestamptz
 	)
-	targets := row.targets()
+	targets := append(row.targets(), &revisionAt, &hasStatus, &status.Context, &status.State, &status.TargetURL,
+		&createdAt, &status.CreatorLogin, &status.CreatorID, &status.Revision)
 	for rows.Next() {
 		if err := rows.Scan(targets...); err != nil {
-			return CopiedHead{}, fmt.Errorf("read the copy of CI head %s@%s: %w", head.Repo, head.HeadSHA, err)
+			return WholeCopiedHead{}, fmt.Errorf("read the copy of CI head %s@%s: %w", head.Repo, head.HeadSHA, err)
 		}
-		copied = row.add(copied)
+		whole.CopiedHead, whole.RevisionAt = row.add(whole.CopiedHead), revisionAt.Time
+		if hasStatus {
+			status.CreatedAt = createdAt.Time
+			whole.Statuses = append(whole.Statuses, status)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return CopiedHead{}, fmt.Errorf("read the copy of CI head %s@%s: %w", head.Repo, head.HeadSHA, err)
+		return WholeCopiedHead{}, fmt.Errorf("read the copy of CI head %s@%s: %w", head.Repo, head.HeadSHA, err)
 	}
-	return copied, nil
+	return whole, nil
 }
 
 // CIParityRow is one difference a results read found between its CI answer from GitHub and the

@@ -720,9 +720,10 @@ export function deployBody() {
 }
 
 /** `GET /api/v2/ci/heads/{owner}/{repo}/{sha}`: a held head of `repo` at `sha` that is a partial
- *  view, with a queued run GitHub gave no App slug, conclusion, time or URL, and a completed run
- *  whose two observations differ (unresolved), so the record holds the words of each missing part
- *  and of a view that proves no pass. */
+ *  view, with a queued run GitHub gave no App slug, conclusion, time or URL, a completed run whose
+ *  two observations differ (unresolved), a failed status with its target URL and creator and a
+ *  pending one GitHub gave neither, so the record holds the words of each missing part and of a
+ *  view that proves no pass. */
 export function ciHeadBody(repo: string, sha: string) {
   const run = {
     check_suite_id: null,
@@ -737,6 +738,7 @@ export function ciHeadBody(repo: string, sha: string) {
     held: true,
     unread: null,
     revision: 3,
+    revision_at: AT,
     settled: false,
     complete: false,
     checks: [
@@ -765,6 +767,26 @@ export function ciHeadBody(repo: string, sha: string) {
         completed_at: AT,
         url: "https://github.com/acme/widgets/runs/101",
         unresolved: true,
+      },
+    ],
+    statuses: [
+      {
+        context: "ci/legacy",
+        state: "failure",
+        target_url: "https://ci.example/legacy/12",
+        created_at: AT,
+        creator_login: "ci-bot",
+        creator_id: 41,
+        revision: 3,
+      },
+      {
+        context: "deploy",
+        state: "pending",
+        target_url: null,
+        created_at: AT,
+        creator_login: null,
+        creator_id: null,
+        revision: 2,
       },
     ],
   };

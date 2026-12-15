@@ -12,10 +12,10 @@ import (
 
 func init() { addTourSteps("ci-head", ciHeadTourSteps) }
 
-// ciHeadTourSteps read one head the copy holds, with a concluded run and a run GitHub gave no App
-// slug, conclusion, time or URL, so the answer holds both the members and their nulls, and one head
-// the copy has no record of, which answers unread rather than a 404: the path names a commit of
-// GitHub's, not a row the caller made.
+// ciHeadTourSteps read one head the copy holds, with a concluded run, a run GitHub gave no App
+// slug, conclusion, time or URL, a status with its target URL and creator and one with neither, so
+// the answer holds both the members and their nulls, and one head the copy has no record of, which
+// answers unread rather than a 404: the path names a commit of GitHub's, not a row the caller made.
 func ciHeadTourSteps() []tourStep {
 	const held, absent = "tour/ci-heads", "tour/ci-heads-unknown"
 	sha := strings.Repeat("c", 40)
@@ -35,6 +35,11 @@ func ciHeadTourSteps() []tourStep {
 							WorkflowEvent: "pull_request", StartedAt: ciParityCompletedAt.Add(-time.Minute), CompletedAt: ciParityCompletedAt,
 							URL: ciRunURL(7)}},
 						{CheckRun: cievidence.CheckRun{AppID: 99, ID: 8, Name: "external", Status: cievidence.RunQueued}},
+					},
+					Statuses: []delivery.CopiedStatus{
+						{Status: cievidence.Status{ID: 21, Context: "ci/legacy", State: cievidence.StateFailure,
+							CreatedAt: ciParityCompletedAt, TargetURL: "https://ci.example/legacy/21", CreatorLogin: "ci-bot", CreatorID: 41}},
+						{Status: cievidence.Status{ID: 22, Context: "deploy", State: cievidence.StatePending, CreatedAt: ciParityCompletedAt}},
 					},
 				})
 				return tourRequest{Path: path(held), As: tourPerson("alice")}

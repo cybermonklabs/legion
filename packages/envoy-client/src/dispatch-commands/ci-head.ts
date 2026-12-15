@@ -1,4 +1,4 @@
-import type { CiHeadCheckV2, CiHeadV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CiHeadCheckV2, CiHeadStatusV2, CiHeadV2 } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchToolResult, SessionContext } from "./context";
 import { optionalBoolean, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
@@ -31,22 +31,40 @@ function checkLine(check: CiHeadCheckV2): string {
   return `- ${check.name}: ${parts.join(", ")}`;
 }
 
+/** One commit status as its line prints it, each part GitHub gave none of named as missing; its
+ *  description is not in the answer. */
+function statusLine(status: CiHeadStatusV2): string {
+  const creator =
+    status.creator_login === null ? "no creator login" : `creator ${status.creator_login}`;
+  const id = status.creator_id === null ? "no creator id" : `creator id ${status.creator_id}`;
+  return `- ${status.context}: ${status.state}, ${status.target_url ?? "no target URL"}, created ${status.created_at}, ${creator}, ${id}, revision ${status.revision}`;
+}
+
 function ciHeadText(head: CiHeadV2): string {
   const name = `${head.repo}@${head.sha}`;
   if (!head.held || head.revision === null || head.checks === null) {
     return `${name}: unread (${head.unread ?? "unknown"}): ${unreadReason(head.unread)}. Nothing here is a pass.`;
   }
+  // A Dispatch server older than these two members leaves them out of its answer.
+  const madeAt: string | null | undefined = head.revision_at;
+  const statuses: readonly CiHeadStatusV2[] | null | undefined = head.statuses;
   const lines = [
-    `${name}: revision ${head.revision}.`,
+    madeAt == null
+      ? `${name}: revision ${head.revision}; the answer names no time of it.`
+      : `${name}: revision ${head.revision}, which intake made at ${madeAt}.`,
+    "Not proven current: it is the newest revision the copy applied, and a later one may not have reached it.",
     head.settled === true
-      ? "Settled: every check had finished at that revision."
-      : "Not settled: a check had not finished at that revision, so this view proves no pass.",
+      ? "Settled: every check had finished and its settlement was ready at that revision."
+      : "Not settled: at that revision a check had not finished or its settlement was pending, so this view proves no pass.",
     head.complete === true
       ? "Complete: a whole read of GitHub made that revision."
-      : "Not complete: a partial view, which may lack a run GitHub has, so no run here proves a check passed.",
+      : "Not complete: a partial view, which may lack a run or a status GitHub has, so nothing here proves a check passed.",
   ];
-  if (head.checks.length === 0) lines.push("The copy holds no check run of this head.");
-  for (const check of head.checks) lines.push(checkLine(check));
+  if (head.checks.length === 0) lines.push("Check runs: none in the copy.");
+  else lines.push(`Check runs: ${head.checks.length}`, ...head.checks.map(checkLine));
+  if (statuses == null) lines.push("Commit statuses: not in this answer, so unknown.");
+  else if (statuses.length === 0) lines.push("Commit statuses: none in the copy.");
+  else lines.push(`Commit statuses: ${statuses.length}`, ...statuses.map(statusLine));
   return lines.join("\n");
 }
 
@@ -70,9 +88,11 @@ export async function ciHeadCommand(context: SessionContext): Promise<DispatchTo
       held: head.held,
       unread: head.unread,
       revision: head.revision,
+      revision_at: head.revision_at ?? null,
       settled: head.settled,
       complete: head.complete,
       checks: head.checks?.length ?? null,
+      statuses: head.statuses?.length ?? null,
     },
   };
 }

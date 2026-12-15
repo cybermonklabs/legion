@@ -28,6 +28,13 @@
         "integer"
       ]
     },
+    "revision_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "settled": {
       "type": [
         "null",
@@ -36,6 +43,15 @@
     },
     "sha": {
       "type": "string"
+    },
+    "statuses": {
+      "items": {
+        "$ref": "#/components/schemas/CiHeadStatusV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "unread": {
       "enum": [
@@ -55,9 +71,11 @@
     "held",
     "unread",
     "revision",
+    "revision_at",
     "settled",
     "complete",
-    "checks"
+    "checks",
+    "statuses"
   ],
   "type": "object"
 }

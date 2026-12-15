@@ -108,9 +108,9 @@ func init() {
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
 	// The read of one head of the copy of intake's CI evidence, which the drive's store holds no
-	// record of: one statement reads the head's row and its checks.
+	// record of: one statement reads the head's row, its checks and its statuses.
 	read("/ci/heads/{owner}/{repo}/{sha}", "/ci/heads/acme/widgets/0123456789abcdef0123456789abcdef01234567",
-		`\bleft\s+join\s+ci_heads\s+h\s+on\b.*\bleft\s+join\s+ci_head_checks\s+c\s+on\b`)
+		`\bleft\s+join\s+ci_heads\s+h\s+on\b.*\bleft\s+join\s+ci_head_checks\s+c\s+on\b.*\bleft\s+join\s+ci_head_statuses\s+s\s+on\b`)
 	copyRead("/repositories/{owner}/{repo}/app-installation", "/github/app-installation/{owner}/{repo}", "/repositories/acme/widgets/app-installation")
 	readRowDrives["GET /api/v2/repositories/{owner}/{repo}/forward-merge"] = rowDrive{
 		target:     "/api/v2/repositories/acme/widgets/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",
