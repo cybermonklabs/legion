@@ -251,46 +251,72 @@ func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 
 // pushSourcePrefix is the directory, from the top of the work tree, that a source naming a path
 // relative to where git push ran, such as HEAD:./f, is read from (Guard.pushSourceObject). git runs
-// the hook at the top and hands it that directory as GIT_PREFIX. Where the transport sends the
-// object git resolved for the hook (sendsWhatGitNamed) it is GIT_PREFIX; it is "" where a remote
-// helper is handed the source by name and resolves it again at the top, as git's HTTP(S) helper
-// does and as any helper a remote's remote.<name>.vcs names may. Measured with git 2.43.0:
-// HEAD:./f pushed from sub/ sent sub/f over a local path, file://, ssh and ext::, and the
-// top-level f over HTTP, the hook being named sub/f each time.
+// the hook at the top and hands it that directory as GIT_PREFIX. It is GIT_PREFIX where the push's
+// transport sends the object git resolved for the hook, and "" where a remote helper may be handed
+// the source by name and resolve it again at the top, as git's HTTP(S) helper does. The transport
+// is the one git's transport_get (transport.c) picks: the helper a <helper>::<address> URL names
+// (urlHelper), else the one remote.<name>.vcs names, else git's native transport or the helper a
+// <scheme>:// URL runs (nativeURL). Of the helpers, ext and fd connect git to the remote's own,
+// which sends what git named. Another helper that connects does too, and is read from the top all
+// the same: that can refuse such a push, never let one go unread. remote.<name>.vcs is read with
+// every scope the push reads, so without GIT_CONFIG, which only `git config` reads
+// (withoutConfigFile). Measured with git 2.43.0: HEAD:./f pushed from sub/ sent sub/f over a local
+// path, file://, ssh and ext::, and the top-level f over HTTP, the hook being named sub/f each time.
 func (g *Guard) pushSourcePrefix(ctx context.Context, req PushRequest) (string, error) {
 	prefix := value(g.base(), "GIT_PREFIX")
-	if prefix == "" || !sendsWhatGitNamed(req.URL) {
+	if prefix == "" {
 		return "", nil
 	}
-	vcs, err := g.gitPushSource(ctx, child{dir: req.Dir}, nil, "config", "--default", "", "--get", "remote."+req.Remote+".vcs")
-	if err != nil || strings.TrimSpace(vcs) != "" {
-		return "", err
+	helper, named := urlHelper(req.URL)
+	if !named {
+		vcs, err := g.gitPushSource(ctx, child{dir: req.Dir, inherit: withoutConfigFile}, nil, "config", "--default", "", "--get", "remote."+req.Remote+".vcs")
+		if err != nil {
+			return "", err
+		}
+		helper = strings.TrimSuffix(vcs, "\n")
+		named = helper != ""
+	}
+	if named && helper != "ext" && helper != "fd" || !named && !nativeURL(req.URL) {
+		return "", nil
 	}
 	return prefix, nil
 }
 
-// sendsWhatGitNamed is whether a push to url sends the objects git resolved for the hook, read as
-// git's transport_get reads url: git's native transport, for a local path, an scp-like host:path,
-// file://, ssh://, git+ssh://, ssh+git:// or git://, and the helpers that connect git to the
-// remote's own, ext:: and fd::. Any other <helper>::<address>, and any other <scheme>:// such as
-// http(s)://, runs a helper that may be handed each source by name.
-func sendsWhatGitNamed(url string) bool {
-	end := 0
-	for end < len(url) {
-		c := url[end]
-		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || end > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.')) {
+// urlHelper is the helper a <helper>::<address> URL names, and whether it names one, as git's
+// transport_get reads it: the scheme url starts with (urlSchemeLength) followed by "::". A helper
+// a URL names wins over remote.<name>.vcs.
+func urlHelper(url string) (string, bool) {
+	n := urlSchemeLength(url)
+	return url[:n], strings.HasPrefix(url[n:], "::")
+}
+
+// nativeURL is whether a push to url that names no helper takes git's native transport, as git's
+// transport_get decides: a url that is no <scheme>:// (git's is_url), as a path or an scp-like
+// host:path is, or one that starts with file://, git://, ssh://, git+ssh:// or ssh+git://, matched
+// with case, as git matches them. Any other <scheme>:// runs the helper git-remote-<scheme>, as
+// http(s):// runs git's HTTP helper.
+func nativeURL(url string) bool {
+	n := urlSchemeLength(url)
+	if n == 0 || !strings.HasPrefix(url[n:], "://") {
+		return true
+	}
+	return slices.ContainsFunc([]string{"file://", "git://", "ssh://", "git+ssh://", "ssh+git://"}, func(native string) bool {
+		return strings.HasPrefix(url, native)
+	})
+}
+
+// urlSchemeLength is the length of the scheme url starts with, by git's is_urlschemechar (url.c):
+// an ASCII letter or digit, then letters, digits, '+', '-' and '.'.
+func urlSchemeLength(url string) int {
+	n := 0
+	for n < len(url) {
+		c := url[n]
+		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || n > 0 && (c == '+' || c == '-' || c == '.')) {
 			break
 		}
-		end++
+		n++
 	}
-	scheme, rest := url[:end], url[end:]
-	switch {
-	case strings.HasPrefix(rest, "::"):
-		return scheme == "ext" || scheme == "fd"
-	case strings.HasPrefix(rest, "://"):
-		return slices.Contains([]string{"file", "ssh", "git+ssh", "ssh+git", "git"}, scheme)
-	}
-	return true
+	return n
 }
 
 // pushSourceMatches are the refs git's push matches source, the local ref of a pre-push hook's

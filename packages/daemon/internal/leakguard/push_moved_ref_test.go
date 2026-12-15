@@ -179,11 +179,16 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 
 // A source that names a path relative to the directory git push ran in, HEAD:./f, is read from
 // that directory, GIT_PREFIX, where the push's transport sends the object git resolved for the
-// hook, and from the top of the work tree where a helper is handed the name and resolves it again
-// there. The repository holds sub/f and a top-level f with other contents, and the hook was named
-// sub/f: a local path, an scp-like host:path, file://, ssh://, git:// and ext:: clear; http(s)://,
-// another helper's <helper>::<address> and a remote whose remote.<name>.vcs names a helper read
-// the top-level f and refuse the push as moved, as they do with no GIT_PREFIX at all.
+// hook, and from the top of the work tree where a helper may be handed the name and resolve it
+// again there. The repository holds sub/f and a top-level f with other contents, and the hook was
+// named sub/f. A local path, an scp-like host:path, file://, ssh://, git://, ext:: and fd:: clear,
+// and so does ext:: from a remote whose remote.<name>.vcs names hg, since the helper a URL names
+// wins. These read the top-level f and refuse the push as moved, as every push does with no
+// GIT_PREFIX: http(s)://; another helper's <helper>::<address>, a digit-led one included, as
+// git's is_urlschemechar allows; a <scheme>:// git does not take natively, a digit-led one and
+// SSH:// in capitals included; and a remote whose remote.<name>.vcs names a helper, also where
+// GIT_CONFIG names a file without it, which git's push does not read. A read of
+// remote.<name>.vcs that fails refuses the push as a setup failure.
 func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 	repo := t.TempDir()
 	git := fixturegit.Isolated(t, t.TempDir())
@@ -200,31 +205,43 @@ func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 	git.Run(repo, "git", "commit", "-qm", "files")
 	git.Run(repo, "git", "config", "remote.hg.vcs", "hg")
 	sub, top := git.Run(repo, "git", "rev-parse", "HEAD:sub/f"), git.Run(repo, "git", "rev-parse", "HEAD:f")
+	push := PushRequest{Dir: repo, Updates: []Update{{LocalRef: "HEAD:./f", LocalSHA: sub, RemoteRef: "refs/tags/blob", RemoteSHA: noSHA}}}
+	local := filepath.Join(t.TempDir(), "dst.git")
 	for _, tc := range []struct {
 		remote, url string
-		prefix      bool
+		// env is the hook's environment beyond the guard's own: GIT_PREFIX=sub/, as git gives
+		// the hook of a push run in sub/, unless a row says otherwise.
+		env []string
 		// sends is whether the transport sends sub/f, the object git resolved in sub/.
 		sends bool
 	}{
-		{"origin", filepath.Join(t.TempDir(), "dst.git"), true, true},
-		{"origin", "host.example.invalid:o/r.git", true, true},
-		{"origin", "file:///srv/r.git", true, true},
-		{"origin", "ssh://host.example.invalid/o/r.git", true, true},
-		{"origin", "git://host.example.invalid/o/r.git", true, true},
-		{"origin", "ext::git %s /srv/r.git", true, true},
-		{"origin", "https://host.example.invalid/o/r.git", true, false},
-		{"origin", "http://host.example.invalid/o/r.git", true, false},
-		{"origin", "hg::https://host.example.invalid/o/r", true, false},
-		{"hg", "/srv/r", true, false},
-		{"origin", filepath.Join(t.TempDir(), "dst.git"), false, false},
+		{remote: "origin", url: local, sends: true},
+		{remote: "origin", url: "host.example.invalid:o/r.git", sends: true},
+		{remote: "origin", url: "file:///srv/r.git", sends: true},
+		{remote: "origin", url: "ssh://host.example.invalid/o/r.git", sends: true},
+		{remote: "origin", url: "git://host.example.invalid/o/r.git", sends: true},
+		{remote: "origin", url: "ext::git %s /srv/r.git", sends: true},
+		{remote: "origin", url: "fd::3", sends: true},
+		{remote: "hg", url: "ext::git %s /srv/r.git", sends: true},
+		{remote: "origin", url: "https://host.example.invalid/o/r.git"},
+		{remote: "origin", url: "http://host.example.invalid/o/r.git"},
+		{remote: "origin", url: "hg::https://host.example.invalid/o/r"},
+		{remote: "origin", url: "0x::https://host.example.invalid/o/r.git"},
+		{remote: "origin", url: "1foo://host.example.invalid/o/r.git"},
+		{remote: "origin", url: "SSH://host.example.invalid/o/r.git"},
+		{remote: "hg", url: "/srv/r"},
+		{remote: "hg", url: "/srv/r", env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG=" + os.DevNull}},
+		{remote: "origin", url: local, env: []string{}},
 	} {
-		t.Run(fmt.Sprintf("%s %s prefix=%t", tc.remote, tc.url, tc.prefix), func(t *testing.T) {
-			env := fixtureenv.Isolated(t.TempDir())
-			if tc.prefix {
-				env = append(env, "GIT_PREFIX=sub/")
-			}
-			guard := New(Options{Env: env})
-			err := guard.RecheckPushRefs(bound(t), PushRequest{Dir: repo, Remote: tc.remote, URL: tc.url, Updates: []Update{{LocalRef: "HEAD:./f", LocalSHA: sub, RemoteRef: "refs/tags/blob", RemoteSHA: noSHA}}})
+		env := tc.env
+		if env == nil {
+			env = []string{"GIT_PREFIX=sub/"}
+		}
+		t.Run(fmt.Sprintf("%s %s %q", tc.remote, tc.url, env), func(t *testing.T) {
+			guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), env...)})
+			req := push
+			req.Remote, req.URL = tc.remote, tc.url
+			err := guard.RecheckPushRefs(bound(t), req)
 			if tc.sends {
 				if err != nil {
 					t.Errorf("a push whose transport sends sub/f: %v, want it cleared", err)
@@ -235,6 +252,19 @@ func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 				t.Errorf("a push that reads HEAD:./f at the top: got %v, want the moved-ref refusal naming the top-level f %s", refused, top)
 			}
 		})
+	}
+	failing := t.TempDir()
+	writeProgram(t, failing, "git", `case " $* " in *" config "*)
+	echo 'fatal: this read fails' >&2
+	exit 128
+esac
+exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
+`)
+	guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), pathWith(failing), "GIT_PREFIX=sub/")})
+	req := push
+	req.Remote, req.URL = "origin", local
+	if failed := setupFailure(t, guard.RecheckPushRefs(bound(t), req)); failed.Why != "the remote's helper could not be read" || failed.Err == nil {
+		t.Errorf("a reread whose read of remote.origin.vcs fails: got %v, want the setup failure that says so, with git's error", failed)
 	}
 }
 
