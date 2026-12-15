@@ -2856,6 +2856,47 @@ test("a clipped paint answered with nothing usable is answered again once the re
   }
 });
 
+test("a paint whose entry has an empty intersection is clipped though its target is in view at delivery, and the target is renewed", async () => {
+  const restore = layOutByTop();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { renewals, target } = markdownBody(result, content, [["Opening paragraph", 0]]);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      await batchesRun();
+      const painted = target() as HTMLElement;
+      expect(renewals()).toBe(1);
+      frame(216);
+      frame(232);
+      to(250);
+      // Painted while scrolled out of view; scrolled back into view before Chromium delivered it.
+      screen.emit([
+        Object.assign(elementPaint(painted, 240), { intersectionRect: new DOMRect(0, 0, 0, 0) }),
+      ]);
+      await batchesRun();
+      expect(screen.mark).not.toHaveBeenCalled();
+      expect(renewals()).toBe(2);
+      const fresh = target() as HTMLElement;
+      expect(fresh === painted).toBe(false);
+      to(270);
+      screen.emit([elementPaint(fresh, 260)]);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 160,
+            element_timing: "supported",
+            estimate_ms: 132,
+            press_to_mark_ms: 170,
+            render_source: "element",
+          },
+        ],
+      ]);
+    });
+  } finally {
+    restore();
+  }
+});
+
 test("a target renewed after its clipped paint waits for that renewal's own paint", async () => {
   const restore = layOutByTop();
   const selection = document.getSelection();
@@ -3341,6 +3382,46 @@ test("an image that loads where it lies in a body permits a rescan", async () =>
   } finally {
     intersection.restore();
     restore();
+  }
+});
+
+test("an Inbox open whose picture is still loading takes no frame bound, and completes on the loaded picture's paint", async () => {
+  const intersection = installIntersectionObserver(onScreen);
+  try {
+    await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
+      // Chromium makes no entry for an image until it has fully loaded, however long its box
+      // has been on the page.
+      let loaded = false;
+      const picture = document.createElement("img");
+      Object.defineProperty(picture, "complete", { get: () => loaded });
+      picture.setAttribute("elementtiming", "inbox-open:row-1:picture");
+      picture.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
+      content.removeAttribute("elementtiming");
+      content.replaceChildren(picture);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      frame(216);
+      frame(232);
+      to(1_400);
+      expect(screen.mark).not.toHaveBeenCalled();
+      loaded = true;
+      picture.dispatchEvent(new Event("load"));
+      expect(screen.pendingFrame).toBeDefined();
+      to(1_420);
+      screen.emit([elementPaint(picture, 1_410)]);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 1_310,
+            element_timing: "supported",
+            press_to_mark_ms: 1_320,
+            render_source: "element",
+          },
+        ],
+      ]);
+    });
+  } finally {
+    intersection.restore();
   }
 });
 

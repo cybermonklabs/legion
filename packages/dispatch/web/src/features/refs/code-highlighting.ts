@@ -142,8 +142,12 @@ function keepSelection(source: HTMLElement): ((colored: HTMLElement) => void) | 
   };
 }
 
-/** Never use this on editable DOM. ProseMirror receives the same tokens as decorations. */
-export function drawCodeHighlights(root: HTMLElement): () => void {
+/** Never use this on editable DOM. ProseMirror receives the same tokens as decorations. A caller
+ *  that holds a block by identity follows it to its coloured clone through `replaced`. */
+export function drawCodeHighlights(
+  root: HTMLElement,
+  replaced?: (source: HTMLElement, colored: HTMLElement) => void
+): () => void {
   const cancels: (() => void)[] = [];
   for (const code of root.querySelectorAll<HTMLElement>(
     "pre[data-language] > code, code[data-language]"
@@ -174,6 +178,7 @@ export function drawCodeHighlights(root: HTMLElement): () => void {
         if (heldFocus) colored.focus({ preventScroll: true });
         putSelectionOn?.(colored);
         if (scrollLeft !== 0) colored.scrollLeft = scrollLeft;
+        replaced?.(source, colored);
       })
     );
   }

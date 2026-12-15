@@ -17,7 +17,11 @@ import {
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
-import { inboxOpenWaits, renewInboxOpenContent } from "../../lib/inbox-open-paint";
+import {
+  continueInboxOpenTarget,
+  inboxOpenWaits,
+  renewInboxOpenContent,
+} from "../../lib/inbox-open-paint";
 import { keepTheReadersPlace } from "../doc/readers-place";
 import {
   type AskBlockHost,
@@ -866,7 +870,11 @@ export function useRenderedMarkdown(
         setAskHosts(drawn.asks);
         setAnchors(drawn);
         const bindDrawing = (): void => {
-          const stopHighlighting = drawCodeHighlights(element);
+          const stopHighlighting = drawCodeHighlights(element, (source, colored) => {
+            continueInboxOpenTarget(source, colored);
+            // The clone is now what leaving the scope, or a newer target, untags.
+            if (completedTarget.current === source) completedTarget.current = colored;
+          });
           const stopDiagrams = drawMermaidDiagrams(
             element,
             parsed,

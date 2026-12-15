@@ -25,6 +25,9 @@ export interface ElementPaint extends PerformanceEntry {
    *  MDN's browser-compat-data gives it), where `renderTime` is when that frame was presented,
    *  which can come after later tasks. */
   readonly paintTime?: number;
+  /** The element's painted area in the viewport, taken when it was painted: empty for a paint
+   *  made out of view, however the element stands when the entry arrives. */
+  readonly intersectionRect?: DOMRectReadOnly;
 }
 
 export interface InboxPaint {
@@ -176,6 +179,13 @@ function boxInView(element: Element): boolean {
   return rect.bottom > clip.top && rect.top < clip.bottom;
 }
 
+/** Whether Chromium painted the entry's element out of view. Chromium makes no later entry for
+ *  the same box, so such a paint never stands for the element coming into view. */
+function paintedOutOfView(entry: ElementPaint): boolean {
+  const rect = entry.intersectionRect;
+  return rect !== undefined && (rect.width <= 0 || rect.height <= 0);
+}
+
 export function elementDraw(entry: ElementPaint): Draw {
   return { at: entry.renderTime, context: { render_source: RENDER_SOURCE.element } };
 }
@@ -253,7 +263,11 @@ export class BrowserDraws {
       for (const hold of this.#inboxHolds) {
         // Once the result watch is armed it makes this same check, and saves its rejections in
         // the hold's map. Before then the collector must not keep a clipped paint as visible.
-        if (hold.watchers === 0 && entry.element !== null && !visible(entry.element)) {
+        if (
+          hold.watchers === 0 &&
+          entry.element !== null &&
+          (paintedOutOfView(entry) || !visible(entry.element))
+        ) {
           hold.clipped.set(entry.element, entry.renderTime);
         }
         hold.entries.push(entry);
@@ -327,7 +341,12 @@ export class BrowserDraws {
     };
   }
 
-  /** Chromium can deliver the Inbox's body paints after the frames that estimated its draw. */
+  /** Chromium can deliver the Inbox's body paints after the frames that estimated its draw.
+   *  An Inbox open ends at a native paint only while the Inbox's styles keep three premises this
+   *  code cannot check: no box stands between a text block and its words, no result fades in from
+   *  opacity 0, and the Inbox loads no web font. Break one and Chromium makes no Element Timing
+   *  entry for the target in time (it credits text to the box that paints it, and records nothing
+   *  painted at opacity 0 or before its font), so the open ends at a frame estimate. */
   waitForDraw(
     isCurrent: () => boolean,
     since: number,
@@ -457,7 +476,8 @@ export class BrowserDraws {
       (target.closest(INBOX_OPEN_BODIES) !== null ||
         target.querySelector(INBOX_OPEN_BODIES) !== null);
     // The observer reports a box crossing the edge of the view; an image growing from nothing where
-    // it lies, or an opacity or visibility that a transition or an animation ends, crosses none.
+    // it lies, a picture ending its load either way, or an opacity or visibility that a transition
+    // or an animation ends, crosses none.
     const loaded = (event: Event) => {
       if (event.target instanceof HTMLImageElement && inBody(event.target)) pageChanged();
     };
@@ -501,6 +521,7 @@ export class BrowserDraws {
         sight = observer;
         answers = known;
         root.addEventListener("load", loaded, true);
+        root.addEventListener("error", loaded, true);
         root.addEventListener("transitionend", restyled, true);
         root.addEventListener("animationend", restyled, true);
       }
@@ -524,6 +545,7 @@ export class BrowserDraws {
       if (sight !== undefined) {
         sight.disconnect();
         root.removeEventListener("load", loaded, true);
+        root.removeEventListener("error", loaded, true);
         root.removeEventListener("transitionend", restyled, true);
         root.removeEventListener("animationend", restyled, true);
       }
@@ -535,13 +557,15 @@ export class BrowserDraws {
       if (finish()) done(draw, frameBound?.at, missed);
     };
     // Whether the last completion pass found the result still drawing: a visible body's Markdown
-    // pending, or a stand-in for replies still to draw in view. No frame bound is taken then, so
-    // the one-second wait for a native paint starts only once the result is drawn.
+    // pending, a visible picture still loading, or a stand-in for replies still to draw in view. No
+    // frame bound is taken then, so the one-second wait for a native paint starts only once the
+    // result is drawn.
     let drawing = false;
     const stopAt = (check: InboxOpenIncomplete): false => {
       if (journal !== undefined) journal.last = { at: performance.now(), check };
       drawing =
         check === INBOX_OPEN_INCOMPLETE.pendingMarkdown ||
+        check === INBOX_OPEN_INCOMPLETE.pictureLoading ||
         check === INBOX_OPEN_INCOMPLETE.laterShown;
       return false;
     };
@@ -576,6 +600,12 @@ export class BrowserDraws {
         if ((body !== null && !bodyShown(body)) || !visible(element, true)) continue;
         if (element.closest("[data-markdown-pending]") !== null) {
           return stopAt(INBOX_OPEN_INCOMPLETE.pendingMarkdown);
+        }
+        // Chromium makes no entry for an image until it has fully loaded, though its box can
+        // stand on the page from its first byte; a failed load ends the wait as a loaded one does.
+        if (element instanceof HTMLImageElement && !element.complete) {
+          if (body !== null) observeCandidates(body);
+          return stopAt(INBOX_OPEN_INCOMPLETE.pictureLoading);
         }
         visibleTargets.set(element, identifier);
       }
@@ -679,9 +709,13 @@ export class BrowserDraws {
         return;
       }
       reported = Math.max(reported, entry.paintTime ?? Number.NEGATIVE_INFINITY);
-      if (!visible(element)) {
+      const outOfView = inboxOpen !== undefined && paintedOutOfView(entry);
+      if (outOfView || !visible(element)) {
         clipped?.set(element, renderTime);
         journal?.checks.set(entry, INBOX_ENTRY_CHECK.notVisible);
+        // A target in view now is answered once the batch has passed, while it is still in view;
+        // one out of view waits for the page change that brings it back.
+        if (outOfView && visible(element)) painted = true;
         return;
       }
       journal?.checks.set(entry, INBOX_ENTRY_CHECK.accepted);

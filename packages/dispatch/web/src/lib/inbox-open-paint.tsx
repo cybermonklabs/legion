@@ -298,6 +298,17 @@ const clipAnswered = new WeakMap<
  *  watch keeps turning away costs one extra paint, not one per frame. */
 const unreportedAnswered = new WeakSet<InboxOpenRenewal>();
 
+/** A clone that takes a tagged element's place, as a code block's coloured copy does, copies its
+ *  tag, so it is tracked as the element was: the last release removes that tag too, and a later
+ *  open of the same result never counts a target that already painted under an earlier open. */
+export function continueInboxOpenTarget(element: HTMLElement, clone: HTMLElement): void {
+  if (!tagged.delete(element)) return;
+  tagged.add(clone);
+  holders.set(clone, holders.get(element) ?? element);
+  // A frame painted before the clone took its place says nothing of the clone's paint.
+  renewedAt.set(clone, performance.now());
+}
+
 function recoveryOf(renewal: InboxOpenRenewal): Recovery {
   let recovery = recoveries.get(renewal);
   if (recovery === undefined) {

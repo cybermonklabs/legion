@@ -88,6 +88,7 @@ export type InboxEntryCheck = (typeof INBOX_ENTRY_CHECK)[keyof typeof INBOX_ENTR
 /** The completion checks of an Inbox open's result watch, each one a pass can stop at. */
 export const INBOX_OPEN_INCOMPLETE = {
   pendingMarkdown: "pending_markdown",
+  pictureLoading: "picture_loading",
   bodyWithoutTarget: "body_without_target",
   noBody: "no_body",
   laterShown: "later_shown",
