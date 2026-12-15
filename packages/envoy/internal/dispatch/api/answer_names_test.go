@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestEveryWriteThatMovesAnAnswerNameAnnouncesIt drives the triggers of migration
@@ -33,7 +34,7 @@ func TestEveryWriteThatMovesAnAnswerNameAnnouncesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the LISTEN connection: %v", err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	if _, err := conn.Exec(ctx, `listen `+answerNamesChannel); err != nil {
 		t.Fatalf("listen on %s: %v", answerNamesChannel, err)
 	}
@@ -112,10 +113,12 @@ func TestTheAnswerHoldKeepsWhatItDecidedUntilAWriteMovesIt(t *testing.T) {
 	tour := newRouteTour(t)
 	f := sightFixtureOn(t, sightTourRig(tour), nil)
 	database := f.rig.database
+	// The fixture marks the pairs filled already (sight_test.go), so the session needs only its
+	// own rows: a pair in SEEN, which every viewer sees, and an owner, which makes it a session
+	// the store knows and so a candidate of the scan.
 	for what, statement := range map[string]string{
-		"record that the pairs are filled": `insert into session_projects_filled default values`,
-		"place the session in SEEN":        `insert into session_projects (session_id, project_key) values ($1, '` + sightSeen + `')`,
-		"record the session's owner":       `insert into session_owners (session_id, login) values ($1, '` + brokerTestPerson + `')`,
+		"place the session in SEEN":  `insert into session_projects (session_id, project_key) values ($1, '` + sightSeen + `')`,
+		"record the session's owner": `insert into session_owners (session_id, login) values ($1, '` + brokerTestPerson + `')`,
 	} {
 		if _, err := database.Pool.Exec(t.Context(), statement, session); err != nil {
 			t.Fatalf("%s: %v", what, err)
