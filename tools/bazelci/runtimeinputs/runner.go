@@ -10,6 +10,7 @@ package runtimeinputs
 import (
 	"bytes"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,29 +24,20 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 )
 
-// runnerTools are the programs whose bytes the runner's value holds, by the name each is run by:
-// the host programs that a census of the call sites found a test whose result may be reused
-// running, where no declared tool (bazel/tools/defs.bzl) supplies them, and the ldd this code
-// runs. A test that starts running another host program adds it here, or declares it as a tool.
-// A program that is not on PATH is null, so a runner with it and one without it differ: a test that
-// skips where the program is missing (workspace_test without codegraph) reuses no result across the
-// two.
-var runnerTools = [...]string{
-	"ar", "as", "awk", "base64", "basename", "bash", "bazel", "blkid", "bun", "bunx", "busybox",
-	"bwrap", "cat", "cc", "changie", "chmod", "cksum", "cmp", "codegraph", "comm", "cp", "curl", "cut",
-	"dash", "date", "dd", "diff", "dirname", "docker", "du", "echo", "env", "false", "find", "flock",
-	"gcc", "getconf", "getent", "gh", "git", "go", "gofmt", "grep", "gzip", "head", "iconv", "id",
-	"initdb", "install", "jj", "jq", "kill", "ld", "ldd", "ln", "ls", "lscpu", "mkdir", "mkfifo",
-	"mkfs.ext4", "mktemp", "mv", "nice", "nm", "node", "nohup", "npm", "nproc", "od", "openssl",
-	"paste", "patch", "perl", "pg_config", "pg_dump", "pg_restore", "pgrep", "pkg-config", "pkill",
-	"printenv", "ps", "psql", "python3", "quint", "readelf", "readlink", "realpath", "rm", "rmdir",
-	"sed", "seq", "setpriv", "setsid", "sh", "sha256sum", "shasum", "sleep", "sort", "split",
-	"ssh-keygen", "stat", "strace", "sudo", "tac", "tail", "tar", "taskset", "tee", "timeout", "tmux",
-	"touch", "tr", "true", "uname", "uniq", "unshare", "unzip", "wc", "xargs", "yq", "zsh",
-}
+// runnerTools are the programs whose bytes the runner's value holds, by the name each is run by,
+// one to a line of runner_tools.txt: the host programs that a census of the call sites found a
+// test whose result may be reused running, where no declared tool (bazel/tools/defs.bzl) supplies
+// them, and the ldd this code runs. A test that starts running another host program adds it
+// there, or declares it as a tool. A program that is not on PATH is null, so a runner with it and
+// one without it differ: a test that skips where the program is missing (workspace_test without
+// codegraph) reuses no result across the two. setup-bazel's warm-up reads the same file
+// (.github/actions/setup-bazel/warm-runner-inputs.sh).
+var runnerTools = strings.Fields(runnerToolsList)
+
+//go:embed runner_tools.txt
+var runnerToolsList string
 
 // python3ImportsScript is the script the runner's python3 runs, isolated (-I: no user site and no
 // PYTHON* variable, as a test's environment holds neither), to name the files the tests' imports
@@ -120,17 +112,11 @@ type Host struct {
 	// PATH: lib/postgresql/<major>/{bin,lib} and share/postgresql/<major>/extension; empty for
 	// none.
 	PostgreSQLPrefix string
-	// Image names the runner's machine image, as GitHub's ImageOS and ImageVersion do; empty
-	// where the image is not known.
-	Image string
-	// Boot is when the kernel booted, to the second; zero where it is not known.
-	Boot time.Time
 }
 
 // CurrentHost reads Host from this process: PATH, or /bin:/usr/bin when it is unset;
 // GIT_TEMPLATE_DIR, or /usr/share/git-core/templates when it is unset; the machine name from
-// uname; /usr as the PostgreSQL prefix; the image from ImageOS and ImageVersion, which GitHub sets
-// on its hosted runners, when both are set; and the kernel's boot time.
+// uname; and /usr as the PostgreSQL prefix.
 func CurrentHost() (Host, error) {
 	path, ok := os.LookupEnv("PATH")
 	if !ok {
@@ -144,23 +130,13 @@ func CurrentHost() (Host, error) {
 	if err != nil {
 		return Host{}, err
 	}
-	boot, err := bootTime()
-	if err != nil {
-		return Host{}, err
-	}
-	var image string
-	if os, version := os.Getenv("ImageOS"), os.Getenv("ImageVersion"); os != "" && version != "" {
-		image = os + " " + version
-	}
-	return Host{Path: path, GitTemplateDir: templates, Machine: name, PostgreSQLPrefix: "/usr", Image: image, Boot: boot}, nil
+	return Host{Path: path, GitTemplateDir: templates, Machine: name, PostgreSQLPrefix: "/usr"}, nil
 }
 
 // Runner returns the runner's value, whose identity is LEGION_RUNNER_TOOLS. A tool, a Git
 // directory, a GCC file or a python3 import that is not there is null, and so is the host's
 // PostgreSQL where the host names no prefix. A tool's bytes and its libraries come from its real
-// path, every symlink resolved; a library ldd cannot resolve is an error. On a runner of a known
-// image, a file no one has changed since boot is the image's path to it rather than its digest
-// (fromImage), and the value names the image.
+// path, every symlink resolved; a library ldd cannot resolve is an error.
 func Runner(host Host) (map[string]any, error) {
 	r := newRunner(host)
 	var tools, helpers, templates, compiler, imports, postgresql any
@@ -175,14 +151,9 @@ func Runner(host Host) (map[string]any, error) {
 	if err := each(len(sections), func(i int) error { return sections[i]() }); err != nil {
 		return nil, err
 	}
-	var image any
-	if host.Image != "" {
-		image = host.Image
-	}
 	return map[string]any{
 		"schema":          1,
 		"machine":         host.Machine,
-		"image":           image,
 		"tools":           tools,
 		"git_helpers":     helpers,
 		"git_templates":   templates,
@@ -232,11 +203,9 @@ type fileKey struct {
 	size, mtime int64
 }
 
-// fileDigest is a file's sum and whether it is ELF; for a file of the image, image is set, sum is
-// its path, and elf is not known.
 type fileDigest struct {
-	sum        string
-	elf, image bool
+	sum string
+	elf bool
 }
 
 // once is a value the first goroutine to ask for it computes while the others wait.
@@ -330,13 +299,7 @@ func (r *runner) executableInputs(path string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	elf := digest.elf
-	if digest.image {
-		if elf, err = r.isELF(real); err != nil {
-			return nil, err
-		}
-	}
-	libraries, err := r.resolvedLibraries(real, elf)
+	libraries, err := r.resolvedLibraries(real, digest.elf)
 	if err != nil {
 		return nil, err
 	}
@@ -574,8 +537,7 @@ func walk(dir, prefix string, found *[]treeFile) {
 	}
 }
 
-// digest returns the SHA-256 of a file's bytes, and whether it is ELF; or, for a file of the
-// image (fromImage), "image:" and the file's real path, without reading it. info is the file's
+// digest returns the SHA-256 of a file's bytes, and whether it is ELF. info is the file's
 // os.Stat, or nil to stat it here.
 func (r *runner) digest(path string, info fs.FileInfo) (fileDigest, error) {
 	if info == nil {
@@ -584,43 +546,9 @@ func (r *runner) digest(path string, info fs.FileInfo) (fileDigest, error) {
 			return fileDigest{}, err
 		}
 	}
-	if r.fromImage(info) {
-		real, err := resolve(path)
-		if err != nil {
-			return fileDigest{}, err
-		}
-		return fileDigest{sum: "image:" + real, image: true}, nil
-	}
 	stat := info.Sys().(*syscall.Stat_t)
 	key := fileKey{dev: uint64(stat.Dev), ino: stat.Ino, size: info.Size(), mtime: info.ModTime().UnixNano()}
 	return memo(&r.mu, r.digests, key, func() (fileDigest, error) { return r.read(path) })
-}
-
-// fromImage reports whether a file holds the bytes the runner's machine image shipped: the image
-// is known, and the file's inode has not changed since the kernel booted. Nothing on the machine
-// can change a file before it boots, and every runner of one image version boots from the same
-// disk, so the image's name and the file's real path determine its bytes. A file changed since
-// boot, by a setup step or anything else, is read; reading a file of the image is the cost a
-// fresh runner's first read of each file adds.
-func (r *runner) fromImage(info fs.FileInfo) bool {
-	return r.host.Image != "" && !r.host.Boot.IsZero() && changeTime(info).Before(r.host.Boot)
-}
-
-// isELF reads a file's first four bytes, holding one of the runner's slots while it reads.
-func (r *runner) isELF(path string) (bool, error) {
-	r.slots <- struct{}{}
-	defer func() { <-r.slots }()
-	file, err := os.Open(path)
-	if err != nil {
-		return false, err
-	}
-	defer file.Close()
-	var head [4]byte
-	n, err := io.ReadFull(file, head[:])
-	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-		return false, err
-	}
-	return n == len(head) && head == elfMagic, nil
 }
 
 // read hashes a file's bytes, holding one of the runner's slots while it reads.
