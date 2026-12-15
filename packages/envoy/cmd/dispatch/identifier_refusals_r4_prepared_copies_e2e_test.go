@@ -264,7 +264,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 	}
 	head := run(roles.Head)
 
-	// Tested main's copies of these values (8a83649a): delivery_settings.last_error and
+	// Tested main's copies of these values (b8d58194): delivery_settings.last_error and
 	// github_read_attempts.cause persist; delivery_settings_changed (migration 0156) logs a
 	// delivery_changes 'settings' row only for non-freshness columns, and its delivery_freshness
 	// notification and the hub frame derived from it (api/delivery_live_hub_freshness.go) are
@@ -734,10 +734,10 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 	// These variants put the lone CR in a title. A delivery diagnostic's session-id slot has no
 	// producer: every message and mention target is read by model.ParseRoute, whose session pattern
 	// is ^session:([A-Za-z0-9_-]+)$ at the pre-stage build 02efb736 (model.go:4839), at W 6cece6d2
-	// (model.go:4846) and at B 8a83649a (model.go:4966). The message route refuses any other target
+	// (model.go:4846) and at B b8d58194 (model.go:5099). The message route refuses any other target
 	// 400 MESSAGE_INPUT (validateMessageDelivery, messages.go:834, 825 and 828), a comment refuses it
 	// 400 MENTION_INPUT (checkMentionRoute, comment_create.go:138), and a mention's own resolve error
-	// is ParseRoute's "invalid route %q", which writes the CR escaped (model.go:4850, 4857, 4977). So
+	// is ParseRoute's "invalid route %q", which writes the CR escaped (model.go:4850, 4857, 5110). So
 	// historical/broadcast-id-slot covers the identifier slot through broadcast exclusions, which W
 	// and B do store.
 	for _, v := range []struct{ name, title string }{
@@ -1085,7 +1085,7 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 					r4PreparedHistoryBroadcastSources(t, obs, s, name, entry.prefix, entry.keys[obs], entry.broadcasts[obs], entry.requests[obs], entry.settled[obs])
 				}
 				// Every answer to a keyed request carries its key back in its Idempotency-Key header
-				// (api/request_keys.go:562 at B, :569 at H), each side's replays were held to the key the case sent
+				// (api/request_keys.go:564 at B, :571 at H), each side's replays were held to the key the case sent
 				// on that side (r4PreparedEchoedKey), and only that pair stands for one another.
 				if err := bToH.IDBinder.BindPair(entry.keys[bObs], entry.keys[hObs], name+" request_keys.idempotency_key"); err != nil {
 					t.Fatal(err)
@@ -1225,7 +1225,7 @@ func r4PreparedHistoryBroadcastSources(t *testing.T, obs *r4Observation, s *r4Pr
 
 // r4PreparedEchoedKey answers why answer does not name back, byte for byte, the key its keyed
 // request sent: every answer the keyed layer judges carries the request's key in its
-// Idempotency-Key header (api/request_keys.go:546 at W, :562 at B, :569 at H), a replay included.
+// Idempotency-Key header (api/request_keys.go:546 at W, :564 at B, :571 at H), a replay included.
 func r4PreparedEchoedKey(answer httpAnswer, key string) error {
 	if echoed := answer.header.Values(contracts.IdempotencyKeyHeader); len(echoed) != 1 || echoed[0] != key {
 		return fmt.Errorf("the answer names Idempotency-Key %q, not the %q its request sent", echoed, key)
@@ -1519,7 +1519,7 @@ const (
 	// r4PreparedCommentListLinesOld is commentListETag's lines at W 6cece6d2
 	// (api/comment_queries.go:203) and at the historical base seed b5d25026 (:205).
 	r4PreparedCommentListLinesOld = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n"
-	// r4PreparedCommentListLinesRaised is commentListETag's lines at B 8a83649a and H
+	// r4PreparedCommentListLinesRaised is commentListETag's lines at B b8d58194 and H
 	// (api/comment_queries.go:242), which name the transaction that last raised the list and its
 	// storage.
 	r4PreparedCommentListLinesRaised = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n"
