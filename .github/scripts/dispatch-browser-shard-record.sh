@@ -3,7 +3,7 @@
 # stack's Postgres log, in the job's own log where a reader of a failed row looks first, and copied
 # into the one record directory the upload after it takes. A stack's Postgres log
 # (`worker-<n>/postgres.log` of the run directory, e2e/harness-postgres.ts) holds every reset's own
-# lines, `reset: <phase> …` with each phase's time and the rows each table held (e2e/seed.ts), and
+# lines, `reset: <phase> …` with each phase's time and the rows each table held (e2e/reset.ts), and
 # the plan auto_explain wrote of any statement of a reset that ran slow; the shard leg keeps its
 # run's logs whether it passed or not (DISPATCH_E2E_KEEP_LOGS, dispatch-browser-shard-suite.sh), so
 # the record holds them for a green leg too.
@@ -33,7 +33,7 @@ for log in "$RUNNER_TEMP"/dispatch-e2e-run-*/worker-*/log/*.log; do
 done
 echo "=== each stack's Postgres log: the five slowest resets ==="
 # A reset's last line is the server's own `LOG:  reset: people and sessions …; the block <ms> ms`
-# (e2e/seed.ts, at the RAISE of that line). The pattern is the server's line and not the words
+# (e2e/reset.ts, at the RAISE of that line). The pattern is the server's line and not the words
 # alone: a login that may not stop them has the server write the whole reset block after each
 # LOG line as its `STATEMENT:`, and that copy holds the RAISE's source, `RAISE LOG 'reset: people
 # and sessions % ms; …`, which is no reset.
