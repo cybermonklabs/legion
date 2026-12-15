@@ -254,7 +254,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		}
 		return model.Actor{}, false, refusal
 	}
-	_ = s.recordSessionToken
+	if err := s.recordSessionToken(r.Context(), caller); err != nil {
+		return model.Actor{}, false, err
+	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
 	// own agent acting for them, so it reads, writes and answers their questions as they do.
 	// On a broker that serves no approve capability, a box sign-in approves only after its
@@ -541,7 +543,7 @@ func (records *sessionRecords) remember(session string) *sessionRecord {
 	}
 	record := &sessionRecord{session: session}
 	records.items[session] = records.order.PushFront(record)
-	if records.order.Len() > sessionRecordsLimit+1 {
+	if records.order.Len() > sessionRecordsLimit {
 		oldest := records.order.Back()
 		records.order.Remove(oldest)
 		delete(records.items, oldest.Value.(*sessionRecord).session)
