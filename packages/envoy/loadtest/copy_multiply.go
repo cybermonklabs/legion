@@ -351,6 +351,13 @@ $f$;
 create function loadtest_copy.ev(bigint, integer) returns bigint language sql stable as $f$
 	select coalesce((select m.new_id from loadtest_copy.event_map m where m.old_id = $1 and m.r = $2), $1)
 $f$;
+create function loadtest_copy.vec(vector, integer) returns vector language sql immutable as $f$
+	select case when $1 is null then null else (
+		with n as (
+			select o, x + 0.002 * (hashtext($2::text || ':' || o::text)::float8 / 2147483648.0) as y
+			from unnest($1::real[]) with ordinality u(x, o))
+		select array_agg((y / (select sqrt(sum(y * y)) from n))::real order by o)::vector from n) end
+$f$;
 create function loadtest_copy.ses(text, integer) returns text language sql immutable as $f$
 	select case when $1 is null or $1 = '' then $1 else $1 || '-r' || $2 end
 $f$;
@@ -790,30 +797,40 @@ func (mp *copyMultiplier) shiftTimes(ctx context.Context) error {
 }
 
 // shiftTableTimes runs the shift's update of table, sets, inside tx with each of table's triggers
-// that fires in an ordinary session disabled, and enables them again before tx commits, so that a
-// failure rolls the triggers' state back with the update. It takes only the user triggers that are
-// enabled as ordinary triggers (pg_trigger.tgenabled 'O'): one already disabled, or set to fire on
-// a replica or always, stays as it is, and so does every constraint's internal trigger.
+// that fires in an ordinary session disabled, and enables each again in its own mode before tx
+// commits, so that a failure rolls the triggers' state back with the update. It takes the user
+// triggers enabled as ordinary triggers (pg_trigger.tgenabled 'O') and those enabled always ('A'),
+// such as the comment lists' deferred watermark triggers: a deferred trigger the update fired
+// would leave events pending, which the alter table that enables it again refuses. One already
+// disabled, or set to fire on a replica alone, stays as it is, and so does every constraint's
+// internal trigger.
 func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string, shift float64) error {
-	rows, err := tx.Query(ctx, `select tgname from pg_trigger where tgrelid = $1::regclass and not tgisinternal and tgenabled = 'O' order by tgname`, quoteIdent(table))
+	type userTrigger struct {
+		Name, Enabled string
+	}
+	rows, err := tx.Query(ctx, `select tgname, tgenabled::text from pg_trigger where tgrelid = $1::regclass and not tgisinternal and tgenabled in ('O', 'A') order by tgname`, quoteIdent(table))
 	if err != nil {
 		return fmt.Errorf("read the triggers of %s: %w", table, err)
 	}
-	triggers, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	triggers, err := pgx.CollectRows(rows, pgx.RowToStructByPos[userTrigger])
 	if err != nil {
 		return fmt.Errorf("read the triggers of %s: %w", table, err)
 	}
 	for _, trigger := range triggers {
-		if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s disable trigger %s", quoteIdent(table), quoteIdent(trigger))); err != nil {
-			return fmt.Errorf("disable trigger %s of %s for the shift: %w", trigger, table, err)
+		if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s disable trigger %s", quoteIdent(table), quoteIdent(trigger.Name))); err != nil {
+			return fmt.Errorf("disable trigger %s of %s for the shift: %w", trigger.Name, table, err)
 		}
 	}
 	if _, err := tx.Exec(ctx, fmt.Sprintf("update %s set %s", quoteIdent(table), strings.Join(sets, ", ")), shift); err != nil {
 		return fmt.Errorf("shift times of %s: %w", table, err)
 	}
 	for _, trigger := range triggers {
-		if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s enable trigger %s", quoteIdent(table), quoteIdent(trigger))); err != nil {
-			return fmt.Errorf("enable trigger %s of %s after the shift: %w", trigger, table, err)
+		mode := "enable"
+		if trigger.Enabled == "A" {
+			mode = "enable always"
+		}
+		if _, err := tx.Exec(ctx, fmt.Sprintf("alter table %s %s trigger %s", quoteIdent(table), mode, quoteIdent(trigger.Name))); err != nil {
+			return fmt.Errorf("enable trigger %s of %s after the shift: %w", trigger.Name, table, err)
 		}
 	}
 	return nil
@@ -850,6 +867,9 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return "case when t.issue_key is null and t.artifact_id is null and t.project_key is not null then t.seq + $1 * lp.s_p else t.seq end", true
 	}
 	in := func(list []string) bool { return slices.Contains(list, c.Name) }
+	if in(rule.VectorCols) {
+		return fmt.Sprintf("loadtest_copy.vec(%s, $1)", col), true
+	}
 	textual := c.UDT == "text" || c.UDT == "varchar"
 	switch {
 	case in(rule.EventIDCols) && c.UDT == "int8":
@@ -955,7 +975,11 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 	if len(remapped) > 0 {
 		from += " left join loadtest_copy_remap rm on rm.k = " + meta.sourceKey() + "::text"
 	}
-	stmt := fmt.Sprintf("insert into %s (%s) select %s %s where $1::integer > 0", quoteIdent(meta.Name), strings.Join(cols, ", "), strings.Join(exprs, ", "), from)
+	where := "$1::integer > 0"
+	if rule.ReplicaWhere != "" {
+		where += " and (" + rule.ReplicaWhere + ")"
+	}
+	stmt := fmt.Sprintf("insert into %s (%s) select %s %s where %s", quoteIdent(meta.Name), strings.Join(cols, ", "), strings.Join(exprs, ", "), from, where)
 	if !pkWritten {
 		return stmt
 	}

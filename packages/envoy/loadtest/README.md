@@ -5340,6 +5340,91 @@ four series and writes `report.json` and `REPORT.md`, `loadgen effects` judges t
 effects, and `loadgen prod-latency` reads a route family's p95 from production beside the same
 hour's request lines.
 
+**The GitHub fake.** `loadgen github-fake` is the load stack's GitHub (package `githubfake`): it
+answers each call the server makes, at the delay of a sample of real GitHub reads (`-latency
+sample`) or at once (`-latency 0`), with one installation for each owner of `-repos`, the
+`X-RateLimit-*` headers of production's installation, and `501` for a path it has no route for. It
+counts every request by route and token class and each installation's two budgets, and serves
+the counts at `/_githubfake/counts`. `cluster.sh up --github-fake sample|0 --github-fake-image REF`
+runs it as the Deployment and Service `github-fake` of the loadtest image, and gives the copy's
+Dispatch a throwaway App (a key `openssl genpkey` makes for the run) with
+`DISPATCH_GITHUB_API_BASE` at the fake's Service and no `DISPATCH_DEV_SIGNIN`.
+
+**The heads and the copy of intake's record.** The copy keeps each pull request head once, so
+before the copy's Dispatch starts `loadgen pr-heads` writes each replica issue's heads as its clone
+issue holds them, at the shas the fake answers (`githubfake.HeadSHA`), every other column as its
+source holds it, and lists every head with its check runs in `seeded-heads.json`; a second run
+writes nothing. With `--ci-revisions-seed`, once Dispatch serves, `loadgen ci-revisions-seed`
+declares `ENVOY_CI_REVISIONS` and Dispatch's durable from production's row of `topology.Declared`
+(the row `envoy-infra topology apply` makes them from in production) with the copy's replicas and
+byte limit, publishes each head's revision with the check runs the fake answers for it, waits until
+Dispatch's durable has taken every one, and reads the results of a sample of the heads' issues,
+refusing an answer of `read_failed` at a seeded head. It writes no table of the server's own.
+
+**The results and GitHub measures.** A run whose mix holds `GET /api/v1/issues/{key}/results` or
+`GET /api/v2/issues/{key}/checks` is judged on the two routes together: `results.p95` at most
+0.3 s, `results.p99` at most 1 s and `results.5xx_rate` at most 1 in 1,000, each gated and
+`unmeasured` under 1,000 requests, and each route's p95 and p99 reported. A run that names the
+fake (`loadgen run -github-fake`, which reads the fake's counts at the window's start and end into
+`github-fake.json`) adds `results.github_requests_per_read`, the server's
+`envoy_dispatch_github_requests_total` under the caller kind `results` over the family's reads, at
+most 0 (a window that holds that series' family and no `results` caller counted none; one with no
+family is `unmeasured`), and for each installation and budget (`core`, `graphql`) its calls in the
+window scaled to an hour: `github.<installation>.<budget>.calls_per_hour` at most 50% of the limit,
+`.busiest_hour` at most 80% (gated for a window of one hour), `.f349` at most 40% (reported),
+`github.app.calls_per_hour` (the App's own calls, reported with no limit) and
+`github.fake.unhandled`, the paths the fake had no route for, at most 0.
+
+**The run of the results check.** At multiple 10 for the 2026-11-30 mix's peak hour, half of the
+results route's requests moved to the checks route, against the Dispatch image of the commit under
+test, with the fake at its sampled delay and the copy of intake's record seeded, as one Job in
+`dispatch-scratch` (`cluster.sh run-job` prints its manifest; the values in angle brackets are the
+run's own):
+
+```sh
+cluster.sh run-job --name results-load --namespace dispatch-scratch \
+  --image <loadtest image>@sha256:<digest> --active-deadline-seconds 21600 -- \
+  tenfold --namespace dispatch-scratch --storage-class premium-rwo --pg-major 18 \
+  --dispatch-image <dispatch image of the commit>@sha256:<digest> --listener-image <listener image>@sha256:<digest> \
+  --database cloudsql --dsn-secret <copy Secret> --prod-address <production address> --instance-prefix <clone prefix> \
+  --multiple 10 --private-projects <keys|none> --rank-dsn-secret <ranking Secret> --recovery-point <RFC3339 UTC> \
+  --mix mix-2026-11-30.json --rate-multiple 10 --session-multiple 10 --mix-hour peak --duration 60m \
+  --mix-change 'move 0.5 GET /api/v1/issues/{key}/results -> GET /api/v2/issues/{key}/checks' \
+  --github-fake sample --github-fake-image <loadtest image>@sha256:<digest> --ci-revisions-seed \
+  --name results-load
+```
+
+and then, in the issue pod, `loadgen judge -step <dir> -job results-load -namespace dispatch-scratch
+-project <project> -run <run id> -instance <clone> -from <start> -to <end>`, which ends 0 when every
+gated measure passes, 1 naming each fail and 2 naming each unmeasured.
+
+**The results check on one machine.** `loadgen copy` writes to a scratch copy alone, so a run on
+the one-machine stack reads a hand-written `copy.json` at multiple 1, which names the multiple and
+each project's clone issues, all the replay and `loadgen pr-heads` read of it:
+
+```json
+{"schema": 1, "multiple": 1, "project_spans": [{"project": "E2E", "issues": 10}]}
+```
+
+`results-load.sh` writes that record and the project it names: 10 issues, each with a Verification
+document holding a check CI proves, and pull request heads on 9 of them. It runs the stack's
+binaries against the stack's Postgres, with its own NATS, listener, token issuer, GitHub fake and
+the Dispatch binary named, the results route alone at 10 requests a second for 10 minutes, half
+moved to the checks route, and the judge, and prints each `results.*` and `github.*` line of
+`report.json`:
+
+```sh
+LOADTEST_ROOT=<root> packages/envoy/loadtest/stack.sh setup
+LOADTEST_ROOT=<root> packages/envoy/loadtest/stack.sh start
+packages/envoy/loadtest/results-load.sh \
+  --pg "postgres://postgres@127.0.0.1:$(jq .ports.postgres <root>/stack.json)/postgres?sslmode=disable" \
+  --bin <root>/bin --dispatch <the Dispatch binary of the commit> --label head --out <dir> --seed-intake
+```
+
+`--seed-intake` is for a build that reads intake's revisions; without it the copy of intake's
+record stays empty. `--multiple`, `--duration`, `--rate-multiple` and `--latency` change the run's
+size, length, rate and the fake's delay.
+
 ## What this harness does not do
 
 - A run of `loadgen run -allow-foreign` against another stack, with every endpoint and token flag

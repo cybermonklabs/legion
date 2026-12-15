@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubfake",
+    srcs = [
+        "command.go",
+        "githubfake.go",
+        "routes.go",
+        "sample.go",
+    ],
+    embedsrcs = ["testdata/github-latency.json"],
+    importpath = "github.com/sjawhar/envoy/loadtest/githubfake",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "githubfake_test",
+    srcs = [
+        "githubfake_test.go",
+        "sample_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":githubfake",
+        "//packages/envoy/githubrate",
+    ],
+)

@@ -221,7 +221,7 @@
 # the phase open-docs and its curves leave the drive's steps out.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing open-docs checker-quota identity units daemons stops waits rollout runner-job cloudsql-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes replay-mix replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse)
+readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing open-docs checker-quota identity units daemons stops waits rollout runner-job cloudsql-up github-fake-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes replay-mix replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse tenfold-github-fake)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -966,6 +966,15 @@ case $verb in
         ;;
       "cat /work/logs/"*) echo 'fake runner log' ;;
       "cat /work/seed.json") echo '{"projects": ["LGA"]}' ;;
+      # loadgen pr-heads' list of the copy's heads, which github_fake_start reads for the fake's
+      # -repos. FAKE_SEEDED_HEADS_EMPTY: a copy that holds no head.
+      "cat /work/copy/seeded-heads.json")
+        if [ -n "${FAKE_SEEDED_HEADS_EMPTY:-}" ]; then
+          echo '{"multiple": 10, "written": 0, "heads": []}'
+        else
+          echo '{"multiple": 10, "written": 2, "heads": [{"repo": "acme/widgets", "number": 7, "sha": "1111111111111111111111111111111111111111", "state": "open", "check_runs": 3, "seeded": false}, {"repo": "acme/gears", "number": 9, "sha": "2222222222222222222222222222222222222222", "state": "merged", "check_runs": 2, "seeded": true}]}'
+        fi
+        ;;
       "tar -C /work/steps/"*)
         # Each step's meta.json starts now, so the steps' start order is the order they ran.
         jq --arg start "$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)" '.start = $start' "$FAKE_DIR/stepdir/meta.json" >"$FAKE_DIR/meta.tmp"
@@ -6764,6 +6773,50 @@ run_cluster down --namespace "$ns"
 pass "up --database cloudsql with a passing guard applies no Postgres StatefulSet, runs the target guard in the runner, applies Dispatch at 0 replicas with the four keys' secretKeyRefs and a command that composes DATABASE_URL, and holds no part of the Secret's password on any command line"
 }
 
+part_github_fake_up() {
+# ---- up --github-fake: the copy's Dispatch names the fake with a throwaway App --------------------
+
+fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-github-fake-refused
+export "${dsn_sentinel_env[@]}"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --github-fake 5 --github-fake-image "$fake_image"
+((RC != 0)) && grep -q -- "--github-fake '5' is not sample or 0" "$tmp/out" || fail "up took --github-fake 5: exit $RC"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --github-fake sample
+((RC != 0)) && grep -q -- "--github-fake-image <ref@sha256> is required" "$tmp/out" || fail "up took --github-fake with no --github-fake-image: exit $RC"
+[ ! -f "$fake/applied.yaml" ] || ! grep -q '^kind:' "$fake/applied.yaml" || fail "a refused up applied a manifest"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-github-fake-up
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --github-fake sample --github-fake-image "$fake_image" --ci-revisions-seed
+((RC == 0)) || fail "up --github-fake sample exited $RC: $(cat "$tmp/out")"
+run=$(jq -r .data.run "$fake/lock.json")
+run_dir=$LOADTEST_CLUSTER_ROOT/$run
+dispatch=$(awk '/^# dispatch.yaml:/ { d = 1 } /^# [a-z-]+\.yaml(\.tmpl)?:/ && !/^# dispatch.yaml:/ { d = 0 } d' "$fake/applied.yaml")
+grep -A1 -- '- name: DISPATCH_GITHUB_API_BASE' <<<"$dispatch" | grep -q "value: http://github-fake.$ns.svc:9022" ||
+  fail "the copy's Dispatch names no DISPATCH_GITHUB_API_BASE of the fake's Service"
+for key in DISPATCH_APP_CLIENT_ID DISPATCH_APP_PEM_B64; do
+  grep -q "key: $key$" <<<"$dispatch" || fail "the copy's Dispatch reads no $key from the run's Secret"
+done
+! grep -qE 'name: DISPATCH_DEV_SIGNIN$' "$fake/applied.yaml" || fail "the copy's Dispatch sets DISPATCH_DEV_SIGNIN"
+pem=$(awk '$1 == "DISPATCH_APP_PEM_B64:" { print $2; exit }' "$fake/applied.yaml")
+base64 -d <<<"$pem" | openssl pkey -noout -text 2>/dev/null | grep -q 'Private-Key: (2048 bit' ||
+  fail "the run's Secret holds no 2048-bit RSA key as DISPATCH_APP_PEM_B64"
+[ "$(jq -r '.github_fake.latency + " " + .github_fake.image + " " + (.github_fake.ci_revisions_seed | tostring)' "$run_dir/state.json")" = "sample $fake_image true" ] ||
+  fail "state.json does not record the fake: $(jq -c .github_fake "$run_dir/state.json")"
+! grep -qF -- "$pem" "$fake/kubectl.log" "$fake/kubectl-calls.log" 2>/dev/null || fail "a recorded kubectl command line holds the App key"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the github-fake run exited $RC: $(cat "$tmp/out")"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-github-fake-none
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
+((RC == 0)) || fail "up with no fake exited $RC: $(cat "$tmp/out")"
+! grep -qE 'DISPATCH_GITHUB_API_BASE|DISPATCH_APP_' "$fake/applied.yaml" || fail "a run that names no fake applied a GitHub App or base"
+run_cluster down --namespace "$ns"
+pass "up --github-fake sample names the fake's Service as the copy's DISPATCH_GITHUB_API_BASE with a throwaway 2048-bit App key from the run's Secret and no DISPATCH_DEV_SIGNIN, records the fake in state.json, keeps the key off every command line, refuses a bad delay and a missing image, and a run with no fake gets neither"
+}
+
 part_cloudsql_broker() {
 # ---- the guard refuses a clone that still holds broker --------------------------------------------
 
@@ -7419,6 +7472,70 @@ down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 grep -q 'loadgen judge-input' "$fake/kubectl.log" || fail "tenfold did not leave the judge's input in the Job's log (judge-input)"
 grep -q 'job-files' "$fake/kubectl.log" || fail "tenfold did not run job-files to write the run's files to the Job's log"
 pass "tenfold runs up, copy, replay-mix and down in one process, in that order, leaving the judge's input (judge-input.json, which carries the final metrics and request lines) in the Job's log and running no judge"
+}
+
+part_tenfold_github_fake() {
+# ---- tenfold --github-fake: the heads seed, the fake, the intake-record seed and the replay's fake -
+
+local fake_image change pr_at fake_at scale_at seed_at run_at
+fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
+change='move 0.5 GET /api/v1/issues/{key}/results -> GET /api/v2/issues/{key}/checks'
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-github-fake
+export FAKE_FAST_SLEEP='70 30'
+export FAKE_RANK_SECRET_PW=$rank_secret_pw
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" \
+  --multiple 10 --private-projects ACME,BETA --rank-dsn-secret "$rank_secret" --recovery-point "$copy_recovery" \
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf \
+  --mix-change 'move 0.5 GET /api/v1/issues/{key}/results' --github-fake sample --github-fake-image "$fake_image" --ci-revisions-seed
+((RC != 0)) && grep -q -- "--mix-change 'move 0.5 GET /api/v1/issues/{key}/results' is not" "$tmp/out" ||
+  fail "tenfold took a --mix-change with no target: exit $RC"
+
+reset_fake
+run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" \
+  --multiple 10 --private-projects ACME,BETA --rank-dsn-secret "$rank_secret" --recovery-point "$copy_recovery" \
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf \
+  --mix-change "$change" --github-fake sample --github-fake-image "$fake_image" --ci-revisions-seed
+((RC == 0)) || fail "tenfold --github-fake exited $RC: $(cat "$tmp/out")"
+# The heads seed ran in the runner on the copy's DSN, writing the list the fake's -repos is read from.
+grep -q '^pr-heads sh -c' "$fake/runner-starts" &&
+  grep -qF '/work/loadgen pr-heads -pg-file "$f" -copy /work/copy/copy.json -out /work/copy/seeded-heads.json' "$fake/runner-starts" ||
+  fail "tenfold ran no loadgen pr-heads on the copy: $(grep -- /work/loadgen "$fake/runner-starts")"
+# The fake is the loadtest image's loadgen github-fake, at the sampled delay, serving the heads'
+# repositories.
+awk '/^# github-fake.yaml:/ { d = 1 } /^# [a-z-]+\.yaml(\.tmpl)?:/ && !/^# github-fake.yaml:/ { d = 0 } d' "$fake/applied.yaml" >"$tmp/github-fake.yaml"
+grep -q "image: $fake_image" "$tmp/github-fake.yaml" || fail "the fake's Deployment does not run $fake_image"
+grep -qF 'args: [github-fake, -listen, ":9022", -latency, "sample", -repos, "acme/gears,acme/widgets"]' "$tmp/github-fake.yaml" ||
+  fail "the fake does not serve the copy's repositories at the sampled delay: $(grep 'args:' "$tmp/github-fake.yaml")"
+# The order: the heads seed and the fake's rollout before the copy's Dispatch starts, the
+# intake-record seed after it serves, and the replay after both, naming the fake and the change.
+pr_at=$(grep -n -m1 'pr-heads' "$fake/kubectl.log" | cut -d: -f1)
+fake_at=$(grep -n -m1 'rollout status deployment/github-fake' "$fake/kubectl.log" | cut -d: -f1)
+scale_at=$(grep -n -m1 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
+seed_at=$(grep -n -m1 'ci-revisions-seed' "$fake/kubectl.log" | cut -d: -f1)
+run_at=$(grep -n -m1 'run -source mix' "$fake/kubectl.log" | cut -d: -f1)
+# shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
+[ -n "$pr_at" ] && [ -n "$fake_at" ] && [ -n "$scale_at" ] && [ -n "$seed_at" ] && [ -n "$run_at" ] &&
+  ((pr_at < fake_at && fake_at < scale_at && scale_at < seed_at && seed_at < run_at)) ||
+  fail "tenfold's order is not pr-heads, the fake's rollout, Dispatch up, ci-revisions-seed, the replay (kubectl.log lines $pr_at, $fake_at, $scale_at, $seed_at, $run_at)"
+grep -q '^ci-revisions-seed sh -c' "$fake/runner-starts" &&
+  grep -qF '/work/loadgen ci-revisions-seed -nats nats://nats.loadtest-test.svc:4222 -heads /work/copy/seeded-heads.json -dispatch http://dispatch.loadtest-test.svc:8766 -replicas 3 ' "$fake/runner-starts" ||
+  fail "the intake-record seed is not loadgen ci-revisions-seed on the copy's NATS and Dispatch at 3 replicas: $(grep -- ci-revisions-seed "$fake/runner-starts")"
+grep -qF -- '-github-fake http://github-fake.loadtest-test.svc:9022' "$fake/runner-starts" ||
+  fail "the replay does not read the fake's counts (-github-fake)"
+grep -qF -- "-mix-change $change" "$fake/runner-starts" || fail "the replay does not carry the mix change"
+
+# A copy that holds no head gives the fake no repository to serve, and tenfold stops before the
+# copy's Dispatch starts.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-github-fake-none
+FAKE_SEEDED_HEADS_EMPTY=1 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" \
+  --multiple 10 --private-projects ACME,BETA --rank-dsn-secret "$rank_secret" --recovery-point "$copy_recovery" \
+  --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf \
+  --github-fake sample --github-fake-image "$fake_image"
+((RC != 0)) && grep -q 'name no repository the fake can serve' "$tmp/out" || fail "tenfold went on with a copy that holds no head: exit $RC"
+! grep -q 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "tenfold started the copy's Dispatch with no fake to answer it"
+pass "tenfold --github-fake writes the copy's heads (loadgen pr-heads) and rolls out the fake on their repositories before the copy's Dispatch starts, seeds the copy of intake's record once it serves, and replays with the fake's counts and the mix change; a malformed change and a copy with no head stop it"
 }
 
 part_incluster_replay_mix_fleet() {

@@ -135,6 +135,9 @@ type runConfig struct {
 	// probeModeOne (probe-a@probe.invalid) or probeModeBoth (probe-ab@probe.invalid). It needs
 	// -source mix, whose copy.json holds the probe projects and the expected counts.
 	probe string
+	// githubFake is -github-fake: the GitHub fake's base URL, whose counts the run reads at the
+	// window's start and end into github-fake.json; "" for a run that names no fake.
+	githubFake string
 	// args are the run's flags as meta.json records them: the normalized flag list, the token
 	// values redacted and the URL passwords removed (recordedArgs).
 	args []string
@@ -236,6 +239,7 @@ func runLoad(args []string) error {
 	copyMetaPath := fs.String("copy-meta", "", "JSON object file that describes the copy a foreign run measures, recorded verbatim in meta.json under copy")
 	source := fs.String("source", sourceRequests, "request source: "+sourceRequests+" (the route mix), "+sourceReplay+" (a replay bundle's logged writes, replay_plan.go) or "+sourceMix+" (a saved mix of loadgen mix-fetch on the copy of loadgen copy, mix_replay.go)")
 	probe := fs.String("probe", "", "access probe of the measured window (Part E, needs -source mix): "+string(probeModeOne)+" reads as "+probeReaderA+" (a member of "+probeProjectA+" alone), "+string(probeModeBoth)+" as "+probeReaderAB+" (of both); each foreign item, count, rank or event it sees is a leak in the step's probe.json")
+	githubFake := fs.String("github-fake", "", "the GitHub fake's base URL (loadgen github-fake, which the server's DISPATCH_GITHUB_API_BASE names): its counts at the window's start and end go into the step's "+githubFakeFile+", from which the judge reads the GitHub budgets and judges the requests of each results read")
 	rf := registerReplayFlags(fs)
 	mf := registerMixFlags(fs)
 	if err := parseArgs(fs, args); err != nil {
@@ -543,12 +547,13 @@ func runLoad(args []string) error {
 		serverCPUs: serverCPUs, serverCPUCount: serverCPUCount, generatorCPUs: os.Getenv("LOADTEST_GENERATOR_CPUS"),
 		cgroupRoot: cgroupCPURoot, xactInterval: *xactInterval,
 		// Fewer editors than documents edit only as many documents as there are editors.
-		editors:   editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
-		args:      recordedArgs(fs),
-		copyMeta:  copyMeta,
-		replay:    rs,
-		mixReplay: ms,
-		probe:     *probe,
+		editors:    editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
+		args:       recordedArgs(fs),
+		copyMeta:   copyMeta,
+		replay:     rs,
+		mixReplay:  ms,
+		probe:      *probe,
+		githubFake: *githubFake,
 	}, sf)
 }
 
@@ -1000,6 +1005,13 @@ func execute(cfg runConfig, sf seedFile) error {
 	// Part E's access probe starts here, inside the measured window's run, and stops below once the
 	// generators and the grace are done. Part D's samplers are separate processes cluster.sh runs.
 	accessProbe := st.startAccessProbe(ctx)
+	var githubFake chan githubFakeWindow
+	if cfg.githubFake != "" {
+		githubFake = make(chan githubFakeWindow, 1)
+		go func() {
+			githubFake <- readGitHubFakeWindow(ctx, shortClient, cfg.githubFake, st.winStart, st.winEnd, sleepUntil)
+		}()
+	}
 	// Each population's writes and reads are sent by generators of its own, from its own seed
 	// with its own mixes (newStep): one population under one seed, two under both. A replay
 	// sends the bundle's own writes in place of the route mix, and its step has the one
@@ -1051,6 +1063,13 @@ func execute(cfg runConfig, sf seedFile) error {
 	time.Sleep(cfg.grace)
 	if accessProbe != nil {
 		accessProbe.stop()
+	}
+	if githubFake != nil {
+		window := <-githubFake
+		if window.Error != "" {
+			lg.Printf("the GitHub fake's counts: %s; the GitHub budgets are unmeasured", window.Error)
+		}
+		writeJSONFile(filepath.Join(cfg.out, githubFakeFile), window, 0o644, lg)
 	}
 	pr.wait()
 	// The sockets close on cancel, so their open counts are read now, while they are still open at

@@ -35,6 +35,15 @@ type copyTableRule struct {
 	// delete and reseed via docs.CopySeedUpdate). Every text-bearing column on a replicate table
 	// must appear in TextCols, KeyCols, IDCols, or MetaTextCols so no column escapes classification.
 	MetaTextCols []string
+	// VectorCols are pgvector columns whose replica holds the source vector plus a small noise
+	// the replica's number seeds, normalised again (loadtest_copy.vec): each meaning index of the
+	// copy holds the multiple of the clone's distinct vectors, where pgvector stores equal vectors
+	// in one index element, and a replica's neighbours stay near its source's.
+	VectorCols []string
+	// ReplicaWhere, when non-empty, is a SQL predicate over the source row `t` and the replica `$1`:
+	// each replica writes only the rows it holds, and every other row stays once, as the clone
+	// holds it.
+	ReplicaWhere string
 	// PrivateScrubWhere, when non-empty, is a SQL predicate (with table alias `t` and `$1::text[]`
 	// as the private project keys) selecting rows of `t` that belong to a private project or have
 	// an author-visibility graph node.
@@ -737,7 +746,7 @@ var copyRules = map[string]copyTableRule{
 		IssueKeyCol:   "issue_key",
 		KeyCols:       []string{"issue_key", "project_key"},
 		IDCols:        []string{"priority_id"},
-		MetaTextCols:  []string{"status"},
+		MetaTextCols:  []string{"status", "rank"},
 		PKCols:        []string{"priority_id", "issue_key"},
 		KeptBy:        "issues_priority_members_insert, issues_priority_members_parent, priority_tuples_priority_members",
 	},
@@ -1242,12 +1251,8 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols: []string{"node_kind"},
 		PKCols:       []string{"ask_id", "session_id"},
 	},
-	// send_request_key (migration 20261204090404) is the Idempotency-Key a browser's direct Send
-	// carried, a client token of contracts.IdempotencyKeyPattern rather than text a person wrote,
-	// which the server stores with the message and returns to its author alone (api/messages.go,
-	// ownsSendRequestKey) and by which it looks no message up. A replica keeps its source's, as
-	// MetaTextCols. What a retry of that key reads back is request_keys' row, which the copy empties
-	// (its omit rule), so no replica's or clone's key answers a retry on the copy.
+	// A browser's direct Send keeps its Idempotency-Key in message_send_request_keys, beside the
+	// message (its rule, below), no longer in a column of messages.
 	"messages": {
 		Table:        copyRuleReplicate,
 		IssueKeyCol:  "issue_key",
@@ -1255,7 +1260,7 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"id", "in_reply_to", "broadcast_id"},
 		IDCols:       []string{"target", "replies_to_block"},
 		TextCols:     []string{"body", "replies_to_quote"},
-		MetaTextCols: []string{"author", "search", "deleted_by", "send_request_key"},
+		MetaTextCols: []string{"author", "search", "deleted_by"},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
@@ -1291,7 +1296,7 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"message_id", "reply_id"},
 		IDCols:       []string{"session_id", "envelope_id"},
 		TextCols:     []string{"error"},
-		MetaTextCols: []string{"delivery", "state", "requested_by", "accepted_as", "urgency", "connected_only"},
+		MetaTextCols: []string{"delivery", "state", "requested_by", "accepted_as", "urgency", "connected_only", "command_outcome"},
 		PKCols:       []string{"message_id", "attempt"},
 		PrivateScrubWhere: `exists (
 			select 1 from messages m left join issues i on i.key = m.issue_key
@@ -1457,6 +1462,7 @@ var copyRules = map[string]copyTableRule{
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},
 		IDCols:        []string{"id"},
+		VectorCols:    []string{"embedding"},
 		TextCols:      []string{"text_snapshot"},
 		MetaTextCols:  []string{"kind", "content_hash", "embedded_hash", "model", "dead_model", "covers"},
 		PKCols:        []string{"kind", "id"},
@@ -1641,6 +1647,10 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"filer_role", "filer_phase", "class", "written_build"},
 		PKCols:        []string{"issue_key"},
 	},
+	// The project's admission block is observed under legion.AdmissionKey, which names no issue:
+	// the copy keeps the project once, so it keeps that block once too, where a replica of it
+	// would repeat each (project, issue_key, field, observed_at) that legion_observations_point
+	// holds unique.
 	"legion_observations": {
 		Table:         copyRuleReplicate,
 		ProjectKeyCol: "project",
@@ -1649,5 +1659,167 @@ var copyRules = map[string]copyTableRule{
 		TextCols:      []string{"value"},
 		MetaTextCols:  []string{"field"},
 		PKCols:        []string{"id"},
+		ReplicaWhere:  `loadtest_copy.key(t."issue_key", $1) <> t."issue_key"`,
+	},
+
+	// -------------------------------------------------------------------------
+	// Tables a later merge of main added
+	// -------------------------------------------------------------------------
+	// send_request_key is the Idempotency-Key a browser's direct Send carried, a client token of
+	// contracts.IdempotencyKeyPattern rather than text a person wrote, which the server returns to
+	// the message's author alone and by which it looks no message up. A replica keeps its source's,
+	// as the column of messages it replaced kept it; a retry of the key reads request_keys' row,
+	// which the copy empties (its omit rule).
+	"message_send_request_keys": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"message_id"},
+		MetaTextCols: []string{"send_request_key"},
+		PKCols:       []string{"message_id"},
+	},
+	"artifact_deletions": {
+		Table:        copyRuleReplicate,
+		UUIDCols:     []string{"artifact_id"},
+		MetaTextCols: []string{"deleted_by"},
+		PKCols:       []string{"artifact_id"},
+		Why:          "a document's deletion, keyed by the document, which each replica of the document holds as its source does",
+	},
+	// The comment lists' deferred watermark triggers write a mark of each comment they raise a list
+	// for, at its write's commit, as they write comment_watermarks (above); its guard refuses every
+	// other write. The copy writes each replica's comments with triggers on, so the triggers mark the
+	// replica's comments, and the copy writes none of these rows itself.
+	"comment_list_marks": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"artifact_id", "comment_id"},
+		KeptBy:      "comments_watermark, comment_mentions_watermark, comment_deliveries_watermark",
+	},
+	// session names the clone's session, as issue_sessions keeps it (its comment, above): the
+	// replica's events name the clone's sessions.
+	"issue_role_session_holders": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		MetaTextCols: []string{"role", "session", "claim"},
+	},
+	"merge_bot_groups": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's groups by repo, read by the merge bot; a replica holds no pull request of its own",
+	},
+	"merge_bot_judgements": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's judgement counter by repo",
+	},
+	"merge_bot_outcome_claims": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's outcome claims by repo",
+	},
+	"merge_bot_outcomes": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's outcomes by repo, number and head",
+	},
+	"merge_bot_queue_reads": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's reads of each repo's merge queue",
+	},
+	"merge_bot_run_causes": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's record of why each workflow run of a repo ran",
+	},
+	"merge_window_queues": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window's read of each repo's merge queue, read by the merge window",
+	},
+	"pull_request_deploys": {
+		Table: copyRuleGlobal,
+		Why:   "the deploys of each pull request by repo and number, which a replica cannot hold twice",
+	},
+	"project_rank_orders": {
+		Table: copyRuleGlobal,
+		Why:   "each project's rank order setting, kept once per project as projects is",
+	},
+	"priority_members_order_fill": {
+		Table: copyRuleGlobal,
+		Why:   "the priority members' order fill's one cursor row, kept so the copy's server finds the fill as the clone left it",
+	},
+	"word_records_cursor": {
+		Table: copyRuleGlobal,
+		Why:   "the word records' one event cursor, kept so the copy's server resumes where the clone's stopped",
+	},
+	"applied_deliveries": {
+		Table: copyRuleOmit,
+		Why:   "request keys: the webhook deliveries whose effects Dispatch applied; the copy receives no production delivery",
+	},
+	"event_write_ids": {
+		Table: copyRuleOmit,
+		Why:   "request keys: the write id of each committed write; the copy's writes make their own",
+	},
+	"artifact_retirements": {
+		Table: copyRuleOmit,
+		Why:   "the retirement worker's record of the room updates and versions it retired of each document; the copy reseeds the rooms it remaps (docs.CopySeedUpdate), so a clone row would name updates those rooms do not hold, and the worker records the copy's own",
+	},
+	"ask_rewrites": {
+		Table: copyRuleOmit,
+		Why:   "a model's rewrite runs of asks, with the asks' original text; the copy calls no model, and its asks keep the text the runs left",
+	},
+	"definitions": {
+		Table: copyRuleOmit,
+		Why:   "the word definitions a model wrote for a person, with the words and the model's calls; the copy calls no model and carries no person's model text",
+	},
+	"word_questions": {
+		Table: copyRuleOmit,
+		Why:   "a queue of model calls about the words of written text; the copy calls no model",
+	},
+	"writing_check_events": {
+		Table: copyRuleOmit,
+		Why:   "the writing check's audit log of the writes it judged; no read of the replay reads it",
+	},
+	"kept_delivery_expiries": {
+		Table: copyRuleOmit,
+		Why:   "process records of the deliveries production's bus kept past their expiry",
+	},
+	"merge_group_cancel_calls": {
+		Table: copyRuleOmit,
+		Why:   "the merge-group cancel's queue of GitHub cancels to make, with their leases; the copy makes no cancel of production's runs",
+	},
+	"merge_group_cancel_events": {
+		Table: copyRuleOmit,
+		Why:   "the merge-group cancel's queue of merge-group events to act on, with their claims; the copy acts on none of production's",
+	},
+	"refs_decisions_forms_owed": {
+		Table: copyRuleOmit,
+		Why:   "backfill queue of the decisions' reference forms; the copy carries every refs row, and its own writes fill it again",
+	},
+	"refs_decisions_forms_seed_owed": {
+		Table: copyRuleOmit,
+		Why:   "backfill queue of the decisions' reference forms to seed; the copy carries every refs row, and its own writes fill it again",
+	},
+	"refs_result_forms_owed": {
+		Table: copyRuleOmit,
+		Why:   "backfill queue of the results' reference forms; the copy carries every refs row, and its own writes fill it again",
+	},
+	"refs_store_forms_owed": {
+		Table: copyRuleOmit,
+		Why:   "backfill queue of the stored texts' reference forms; the copy carries every refs row, and its own writes fill it again",
+	},
+	"search_text_versions_spec": {
+		Table: copyRuleOmit,
+		Why:   "the keyword fill's record of the spec vector each indexed spec holds; the copy resets the keyword fill (search_text_versions_fill), which writes it again",
+	},
+	"server_process_excerpts_owed_by_document": {
+		Table: copyRuleOmit,
+		Why:   "process rows: which live server processes owe excerpts by document",
+	},
+	"server_process_keyword_spec_vectors": {
+		Table: copyRuleOmit,
+		Why:   "process rows: the keyword spec vectors of each live server process",
+	},
+	"server_process_mergeable_barriers": {
+		Table: copyRuleOmit,
+		Why:   "process rows: each live server process's mergeable-read barrier",
+	},
+	"text_tree_builds": {
+		Table: copyRuleOmit,
+		Why:   "process rows: each server build's text tree rebuild; the copy empties text_trees (its cache rule), which its own builds rebuild",
 	},
 }

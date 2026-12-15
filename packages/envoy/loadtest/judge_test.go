@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
 // leStr is a bucket bound as its le label, +Inf for the top bucket.
@@ -541,5 +542,274 @@ func TestSeriesAgreementReadsTheCopysRequestLines(t *testing.T) {
 	}
 	if !strings.Contains(m.Reason, "request-line p95") {
 		t.Errorf("series.agreement names the request lines' p95 beside the series': %q", m.Reason)
+	}
+}
+
+// The two results routes and a write beside them that the family leaves out.
+const (
+	resultsV1 = "/api/v1/issues/{key}/results"
+	resultsV2 = "/api/v2/issues/{key}/checks"
+)
+
+// resultsWindow is 1,000 results reads, 500 on each route: 950 at 0.3 s (the p95 limit), 40 at
+// 1 s (the p99 limit) and 10 at 2.5 s, of which one is a 5xx answer (1 in 1,000, the limit); and
+// 100 slow 5xx answers of POST /api/v1/issues/{key}/results, a write the family does not hold.
+func resultsWindow() map[string]float64 {
+	delta := map[string]float64{}
+	for _, route := range []string{resultsV1, resultsV2} {
+		httpObs(delta, "GET", route, "2xx", slices.Repeat([]float64{0.3}, 475)...)
+		httpObs(delta, "GET", route, "2xx", slices.Repeat([]float64{1}, 20)...)
+	}
+	httpObs(delta, "GET", resultsV1, "2xx", slices.Repeat([]float64{2.5}, 5)...)
+	httpObs(delta, "GET", resultsV2, "2xx", slices.Repeat([]float64{2.5}, 4)...)
+	httpObs(delta, "GET", resultsV2, "5xx", 2.5)
+	httpObs(delta, "POST", resultsV1, "5xx", slices.Repeat([]float64{5}, 100)...)
+	return delta
+}
+
+// moveObs moves one observation of (method, route) from code at latency from to toCode at to.
+func moveObs(delta map[string]float64, method, route, code string, from float64, toCode string, to float64) {
+	gone := map[string]float64{}
+	httpObs(gone, method, route, code, from)
+	for k, v := range gone {
+		delta[k] -= v
+	}
+	httpObs(delta, method, route, toCode, to)
+}
+
+// The results family's three gated measures hold both routes together: each passes at its limit
+// and fails one observation over it, and a 5xx answer of the write beside them counts for none.
+// Each route has its p95 and p99 reported beside them, ungated.
+func TestTheResultsFamilyMeasuresJudgeTheirLimits(t *testing.T) {
+	at := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: resultsWindow()}, ResultsMix: true})
+	for _, id := range []string{"results.p95", "results.p99", "results.5xx_rate"} {
+		m := measureByID(t, at, id)
+		if m.State != measurePass || !m.Gated {
+			t.Errorf("%s at its limit is %s (gated %t), want a gated pass", id, m.State, m.Gated)
+		}
+	}
+	if m := measureByID(t, at, "results.5xx_rate"); m.Basis == nil || m.Basis.AtOrBelow != 1 || m.Basis.Total != 1000 {
+		t.Errorf("results.5xx_rate counts %+v, want 1 of the 1,000 reads", m.Basis)
+	}
+	for _, route := range []string{resultsV1, resultsV2} {
+		for _, stat := range []string{"p95", "p99"} {
+			id := "results.route.GET " + route + "." + stat
+			if m := measureByID(t, at, id); m.Gated || m.Value == nil {
+				t.Errorf("%s is %+v, want an ungated line with a value", id, m)
+			}
+		}
+	}
+
+	for _, c := range []struct {
+		over   string
+		change func(map[string]float64)
+	}{
+		{"results.p95", func(d map[string]float64) { moveObs(d, "GET", resultsV2, "2xx", 0.3, "2xx", 0.5) }},
+		{"results.p99", func(d map[string]float64) { moveObs(d, "GET", resultsV1, "2xx", 1, "2xx", 2.5) }},
+		{"results.5xx_rate", func(d map[string]float64) { moveObs(d, "GET", resultsV1, "2xx", 2.5, "5xx", 2.5) }},
+	} {
+		delta := resultsWindow()
+		c.change(delta)
+		ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, ResultsMix: true})
+		for _, id := range []string{"results.p95", "results.p99", "results.5xx_rate"} {
+			want := measurePass
+			if id == c.over {
+				want = measureFail
+			}
+			if s := measureStateOf(t, ms, id); s != want {
+				t.Errorf("one observation over %s's limit: %s is %s, want %s", c.over, id, s, want)
+			}
+		}
+	}
+}
+
+// Under 1,000 results reads in the window one 5xx answer already passes 1 in 1,000, so each of
+// the three is unmeasured, naming the count; 1,000 reads are judged.
+func TestTheResultsFamilyUnderOneThousandRequestsIsUnmeasured(t *testing.T) {
+	delta := map[string]float64{}
+	httpObs(delta, "GET", resultsV1, "2xx", slices.Repeat([]float64{0.1}, 600)...)
+	httpObs(delta, "GET", resultsV2, "2xx", slices.Repeat([]float64{0.1}, 399)...)
+	under := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, ResultsMix: true})
+	for _, id := range []string{"results.p95", "results.p99", "results.5xx_rate"} {
+		m := measureByID(t, under, id)
+		if m.State != measureUnmeasured || !m.Gated || !strings.Contains(m.Reason, "999") {
+			t.Errorf("999 reads: %s is %s (gated %t, reason %q), want gated unmeasured naming 999", id, m.State, m.Gated, m.Reason)
+		}
+	}
+	httpObs(delta, "GET", resultsV2, "2xx", 0.1)
+	judged := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, ResultsMix: true})
+	for _, id := range []string{"results.p95", "results.p99", "results.5xx_rate"} {
+		if s := measureStateOf(t, judged, id); s != measurePass {
+			t.Errorf("1,000 fast reads: %s is %s, want a pass", id, s)
+		}
+	}
+}
+
+// The run's mix decides whether the results family is judged, not the requests it served: a run
+// whose mix holds a results route and that served none ends with status 2, the three measures
+// gated and unmeasured; a run whose mix holds neither route has none of them, whatever it served.
+func TestTheResultsFamilyFollowsTheRunsMix(t *testing.T) {
+	none := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: map[string]float64{}}, ResultsMix: true})
+	for _, id := range []string{"results.p95", "results.p99", "results.5xx_rate"} {
+		if m := measureByID(t, none, id); m.State != measureUnmeasured || !m.Gated {
+			t.Errorf("a mix with the results routes and no request served: %s is %s (gated %t), want gated unmeasured", id, m.State, m.Gated)
+		}
+	}
+	if code, named := reportExit(none); code != exitUnmeasured || !slices.Contains(named, "results.p95") {
+		t.Errorf("a run that meant to drive the results routes and served none exits %d naming %v, want 2 naming results.p95", code, named)
+	}
+	notInMix := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: resultsWindow()}})
+	for _, id := range []string{"results.p95", "results.p99", "results.5xx_rate"} {
+		if hasMeasure(notInMix, id) {
+			t.Errorf("a mix that holds neither results route has a %s line", id)
+		}
+	}
+}
+
+// githubRequests adds n calls the server counted under caller, for installation 101's core
+// budget, answered 2xx.
+func githubRequests(delta map[string]float64, caller string, n float64) {
+	delta[metricKey(githubRequestsMetric, map[string]string{
+		"installation": "101", "resource": "core", "caller": caller, "status_class": "2xx",
+	})] += n
+}
+
+// The GitHub requests of each results read are the server's count under the caller kind results
+// over the family's reads. The counter's family and the caller kind results came in one change, so
+// a window whose metrics hold the family with no results series counts 0, a pass at the limit 0;
+// 3 a read fails; and a server with no call counter at all is unmeasured, never a 0. A run that
+// names no GitHub fake has a server with no App and holds no such line.
+func TestTheGitHubRequestsForEachReadAreUnmeasuredWithoutTheResultsCallerKind(t *testing.T) {
+	named := &githubFakeWindow{URL: "http://github-fake:9022"}
+	reads := func() map[string]float64 {
+		delta := map[string]float64{}
+		httpObs(delta, "GET", resultsV1, "2xx", slices.Repeat([]float64{0.1}, 500)...)
+		httpObs(delta, "GET", resultsV2, "2xx", slices.Repeat([]float64{0.1}, 500)...)
+		return delta
+	}
+	kindAPIAlone := reads()
+	githubRequests(kindAPIAlone, "api", 400)
+	m := measureByID(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: kindAPIAlone}, GitHubFake: named}), "results.github_requests_per_read")
+	if m.State != measurePass || !m.Gated || m.Value == nil || *m.Value != 0 || m.Limit == nil || *m.Limit != 0 {
+		t.Errorf("a counter with no results series over 1,000 reads: %+v, want a gated pass of 0 at the limit 0", m)
+	}
+	three := reads()
+	githubRequests(three, "api", 400)
+	githubRequests(three, "results", 3000)
+	m = measureByID(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: three}, GitHubFake: named}), "results.github_requests_per_read")
+	if m.State != measureFail || m.Value == nil || *m.Value != 3 {
+		t.Errorf("3,000 requests over 1,000 reads: %+v, want a fail of 3", m)
+	}
+	m = measureByID(t, runJudgeMeasures(judgeInput{Window: windowSeries{Delta: reads()}, GitHubFake: named}), "results.github_requests_per_read")
+	if m.State != measureUnmeasured || !m.Gated || m.Reason != "the server serves no GitHub call counter" || m.Value != nil {
+		t.Errorf("a window with no call counter: %+v, want gated unmeasured with the reason \"the server serves no GitHub call counter\"", m)
+	}
+	if hasMeasure(runJudgeMeasures(judgeInput{Window: windowSeries{Delta: three}}), "results.github_requests_per_read") {
+		t.Error("a run that names no GitHub fake holds a per-read line")
+	}
+}
+
+// budgetCounts is the fake's counts with inst-1 and inst-2 charged as given, and appJWT calls of
+// the token mint.
+func budgetCounts(core1, graphql1, core2, graphql2, appJWT, unhandled int) *githubfake.Counts {
+	budget := func(limit, charged int) githubfake.Budget { return githubfake.Budget{Limit: limit, Charged: charged} }
+	return &githubfake.Counts{
+		Requests:  map[string]map[string]int{"POST /app/installations/{installation}/access_tokens": {"app_jwt": appJWT}},
+		Unhandled: unhandled,
+		Installations: map[string]githubfake.InstallationCounts{
+			"inst-1": {Core: budget(15000, core1), GraphQL: budget(12500, graphql1)},
+			"inst-2": {Core: budget(15000, core2), GraphQL: budget(12500, graphql2)},
+		},
+	}
+}
+
+// Each installation's two budgets are their calls in the window scaled to an hour, from the
+// fake's counts at From and To: half the limit passes, one call more fails; 80% in the busiest
+// hour is gated for a window of one hour alone; 40% is reported ungated; the App's own calls are
+// reported with no limit; and a path the fake has no route for fails the run.
+func TestTheGitHubBudgetMeasuresJudgeHalfOfEachLimitAndEightyInTheBusiestHour(t *testing.T) {
+	hour := reportWindow{From: winStart, To: winStart.Add(time.Hour)}
+	in := judgeInput{Window: windowSeries{Delta: map[string]float64{}}, Measured: hour, GitHubFake: &githubFakeWindow{
+		From: budgetCounts(1000, 100, 0, 0, 10, 0),
+		To:   budgetCounts(1000+7500, 100+6251, 12001, 0, 70, 0),
+	}}
+	ms := runJudgeMeasures(in)
+	for _, c := range []struct {
+		id    string
+		value float64
+		state measureState
+		gated bool
+	}{
+		{"github.inst-1.core.calls_per_hour", 7500, measurePass, true},
+		{"github.inst-1.core.busiest_hour", 7500, measurePass, true},
+		{"github.inst-1.core.f349", 7500, measureFail, false},
+		{"github.inst-1.graphql.calls_per_hour", 6251, measureFail, true},
+		{"github.inst-1.graphql.f349", 6251, measureFail, false},
+		{"github.inst-2.core.calls_per_hour", 12001, measureFail, true},
+		{"github.inst-2.core.busiest_hour", 12001, measureFail, true},
+		{"github.inst-2.graphql.calls_per_hour", 0, measurePass, true},
+		{"github.inst-2.graphql.f349", 0, measurePass, false},
+		{"github.fake.unhandled", 0, measurePass, true},
+	} {
+		m := measureByID(t, ms, c.id)
+		if m.Value == nil || *m.Value != c.value || m.State != c.state || m.Gated != c.gated {
+			t.Errorf("%s = %v %s (gated %t), want %g %s (gated %t)", c.id, m.Value, m.State, m.Gated, c.value, c.state, c.gated)
+		}
+	}
+	for id, limit := range map[string]float64{
+		"github.inst-1.core.calls_per_hour": 7500, "github.inst-1.core.busiest_hour": 12000, "github.inst-1.core.f349": 6000,
+		"github.inst-1.graphql.calls_per_hour": 6250, "github.inst-1.graphql.busiest_hour": 10000, "github.inst-1.graphql.f349": 5000,
+	} {
+		if m := measureByID(t, ms, id); m.Limit == nil || *m.Limit != limit {
+			t.Errorf("%s's limit is %v, want %g", id, m.Limit, limit)
+		}
+	}
+	if m := measureByID(t, ms, "github.app.calls_per_hour"); m.Gated || m.Limit != nil || m.Value == nil || *m.Value != 60 {
+		t.Errorf("github.app.calls_per_hour = %+v, want 60 an hour, reported with no limit", m)
+	}
+
+	half := in
+	half.Measured = reportWindow{From: winStart, To: winStart.Add(30 * time.Minute)}
+	half.GitHubFake = &githubFakeWindow{From: budgetCounts(0, 0, 0, 0, 0, 0), To: budgetCounts(3750, 0, 0, 0, 0, 1)}
+	hs := runJudgeMeasures(half)
+	if m := measureByID(t, hs, "github.inst-1.core.calls_per_hour"); m.Value == nil || *m.Value != 7500 || m.State != measurePass {
+		t.Errorf("3,750 calls in 30 minutes: %+v, want 7,500 an hour, a pass", m)
+	}
+	if m := measureByID(t, hs, "github.inst-1.core.busiest_hour"); m.Gated || m.Reason == "" {
+		t.Errorf("the busiest hour of a 30-minute window: %+v, want ungated with its reason", m)
+	}
+	if s := measureStateOf(t, hs, "github.fake.unhandled"); s != measureFail {
+		t.Errorf("one path the fake has no route for: github.fake.unhandled is %s, want a fail", s)
+	}
+
+	unread := in
+	unread.GitHubFake = &githubFakeWindow{Error: "GET http://github-fake:9022/_githubfake/counts: connection refused"}
+	if m := measureByID(t, runJudgeMeasures(unread), "github.fake.unhandled"); m.State != measureUnmeasured || !m.Gated || m.Reason == "" {
+		t.Errorf("counts the run could not read: %+v, want gated unmeasured with the reason", m)
+	}
+}
+
+// A process that ends with its final metrics log keeps, beside the four series the log holds,
+// every other series at its last scrape after the drain, so the server's GitHub call counter
+// still counts in the window.
+func TestAProcessWithAFinalLogKeepsTheSeriesItsLogLeavesOut(t *testing.T) {
+	first := map[string]float64{}
+	httpObs(first, "GET", resultsV1, "2xx", slices.Repeat([]float64{0.1}, 100)...)
+	githubRequests(first, "results", 2)
+	last := map[string]float64{}
+	httpObs(last, "GET", resultsV1, "2xx", slices.Repeat([]float64{0.1}, 150)...)
+	githubRequests(last, "results", 5)
+	final := map[string]float64{}
+	httpObs(final, "GET", resultsV1, "2xx", slices.Repeat([]float64{0.1}, 160)...)
+	got := sampleWindow(winStart, []dispatchProcess{{
+		Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: final, Complete: true},
+		Scrapes: []processScrape{{At: winStart, Series: first}, {At: winStart.Add(judgeScrapeInterval), Series: last}},
+	}}, judgeScrapeInterval)
+	key := metricKey(githubRequestsMetric, map[string]string{"installation": "101", "resource": "core", "caller": "results", "status_class": "2xx"})
+	if v, ok := got.Delta[key]; !ok || v != 3 {
+		t.Errorf("the GitHub counter's delta is %g (held %t), want 3, from the last scrape", v, ok)
+	}
+	if h := aggregateHistogram(got.Delta, httpDurationMetric, keepRoute("GET", resultsV1)); h.Count != 60 {
+		t.Errorf("the request count is %g, want 60, from the final log", h.Count)
 	}
 }

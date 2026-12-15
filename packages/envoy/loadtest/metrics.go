@@ -530,19 +530,24 @@ func sampleWindow(windowStart time.Time, procs []dispatchProcess, interval time.
 		}
 
 		var last map[string]float64
+		if len(good) > 0 {
+			last = good[len(good)-1].Series
+		}
 		switch {
 		case p.Final != nil:
 			if !p.Final.Complete {
 				out.Unmeasured, out.Reason = true, "the process at "+p.Address+" ended with no complete final metrics line"
 			}
-			last = p.Final.Series
+			// The final log holds the four load-test series alone; every other series, the server's
+			// GitHub call counter among them, keeps its last scrape after the drain.
+			merged := maps.Clone(last)
+			if merged == nil {
+				merged = map[string]float64{}
+			}
+			maps.Copy(merged, p.Final.Series)
+			last = merged
 		case p.Ended:
 			out.Unmeasured, out.Reason = true, "the process at "+p.Address+" ended with no complete final metrics line"
-			if len(good) > 0 {
-				last = good[len(good)-1].Series
-			}
-		case len(good) > 0:
-			last = good[len(good)-1].Series
 		}
 
 		for key, v := range last {

@@ -1,0 +1,181 @@
+package main
+
+import (
+	"context"
+	"strconv"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/loadtest/githubfake"
+)
+
+// prHeadsSourceIssues is the clone's issue count of the fixture project; its replicas follow
+// them, replica r of PRH-n being PRH-(n + r*10).
+const prHeadsSourceIssues = 10
+
+// writePRHeadsFixture writes project PRH as a copy at multiple holds it: the clone's ten issues
+// and each replica's ten, and the heads the copy keeps once (its global rule), each attributed to
+// a clone issue: PRH-1 an open head, PRH-2 a merged and a closed one, PRH-3 a closed one, PRH-4 an
+// open and a merged one, PRH-5 to PRH-10 none, and one merged head attributed to no issue. One
+// head carries attribution_complete false, a column only some builds hold.
+func writePRHeadsFixture(t *testing.T, tx pgx.Tx, multiple int) {
+	t.Helper()
+	ctx := context.Background()
+	for _, stmt := range []string{
+		`insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`,
+		`insert into projects (key, name, next_number, default_assignee) values ('PRH', 'Heads fixture', ` + strconv.Itoa(prHeadsSourceIssues*multiple+1) + `, 'alice')`,
+	} {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	rk := ""
+	for n := 1; n <= prHeadsSourceIssues*multiple; n++ {
+		rk = rank.Between(rk, "")
+		if _, err := tx.Exec(ctx, `
+			insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ($1, 'PRH', $2, $3, 'triage', '{"kind":"user","id":"alice"}'::jsonb, $4)`,
+			"PRH-"+strconv.Itoa(n), n, "Heads issue "+strconv.Itoa(n), rk); err != nil {
+			t.Fatalf("insert PRH-%d: %v", n, err)
+		}
+	}
+	for _, h := range []struct {
+		repo   string
+		number int
+		state  string
+		issue  any
+	}{
+		{"acme/widgets", 101, "open", "PRH-1"},
+		{"acme/widgets", 102, "merged", "PRH-2"},
+		{"acme/gears", 7, "closed", "PRH-2"},
+		{"acme/gears", 9, "closed", "PRH-3"},
+		{"acme/widgets", 140, "open", "PRH-4"},
+		{"acme/gears", 12, "merged", "PRH-4"},
+		{"acme/widgets", 90, "merged", nil},
+	} {
+		if _, err := tx.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url)
+			values ($1::text, $2::int, md5($1::text || $2::int::text) || 'abcdef01', 'branch-' || $2::int::text, 'main', $3, $4, 'body', 'Pull ' || $2::int::text,
+				'https://github.com/' || $1::text || '/pull/' || $2::int::text)`,
+			h.repo, h.number, h.state, h.issue); err != nil {
+			t.Fatalf("insert head %s#%d: %v", h.repo, h.number, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `update pull_request_heads set attribution_complete = false where repo = 'acme/gears' and number = 12`); err != nil {
+		t.Fatalf("mark a head's attribution incomplete: %v", err)
+	}
+}
+
+// prHeadShares are the shares R10 keeps: of the project's issues, those with an open or merged
+// head; and of every head, the open, closed and merged ones.
+type prHeadShares struct {
+	issuesWithOpenOrMerged, issues int
+	byState                        map[string]int
+	heads                          int
+}
+
+func readPRHeadShares(t *testing.T, tx pgx.Tx) prHeadShares {
+	t.Helper()
+	ctx := context.Background()
+	s := prHeadShares{byState: map[string]int{}}
+	if err := tx.QueryRow(ctx, `
+		select (select count(*) from issues where project_key = 'PRH'),
+		       (select count(distinct issue_key) from pull_request_heads where state in ('open', 'merged') and issue_key is not null)`,
+	).Scan(&s.issues, &s.issuesWithOpenOrMerged); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query(ctx, `select state, count(*) from pull_request_heads group by state`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var state string
+		var n int
+		if err := rows.Scan(&state, &n); err != nil {
+			t.Fatal(err)
+		}
+		s.byState[state] = n
+		s.heads += n
+	}
+	return s
+}
+
+// The seed of heads writes, for each replica issue of the copy, the heads its clone issue holds,
+// in the same states, so the copy keeps the clone's share of issues with an open or merged head and
+// of open, closed and merged heads, at multiple 1 and at multiple 10. Each new head is a number past
+// its repository's largest at the sha githubfake.HeadSHA gives, with the check runs the fake answers
+// for it, every other column as its source holds it; no head is written twice, and a second seed
+// writes nothing.
+func TestTheHeadSeedKeepsProductionsSharesAtTheMultiple(t *testing.T) {
+	sample, err := githubfake.DefaultSample()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, multiple := range []int{1, 10} {
+		t.Run("multiple "+strconv.Itoa(multiple), func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := context.Background()
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			writePRHeadsFixture(t, tx, multiple)
+
+			seeded, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, multiple, sample)
+			if err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			got := readPRHeadShares(t, tx)
+			// The clone: 3 of 10 issues with an open or merged head; 2 open, 2 closed and 3 merged
+			// heads of 7. The copy holds each of them times the multiple.
+			if got.issues != 10*multiple || got.issuesWithOpenOrMerged != 3*multiple {
+				t.Errorf("%d of %d issues hold an open or merged head, want %d of %d", got.issuesWithOpenOrMerged, got.issues, 3*multiple, 10*multiple)
+			}
+			if got.heads != 7*multiple || got.byState["open"] != 2*multiple || got.byState["closed"] != 2*multiple || got.byState["merged"] != 3*multiple {
+				t.Errorf("heads by state %v of %d, want open %d, closed %d, merged %d of %d", got.byState, got.heads, 2*multiple, 2*multiple, 3*multiple, 7*multiple)
+			}
+			wrote := 0
+			for _, h := range seeded.Heads {
+				if want := sample.CheckRunCount(h.SHA); h.CheckRuns != want {
+					t.Errorf("head %s#%d holds %d check runs, want the %d the fake answers", h.Repo, h.Number, h.CheckRuns, want)
+				}
+				if !h.Seeded {
+					continue
+				}
+				wrote++
+				if h.SHA != githubfake.HeadSHA(h.Repo, h.Number) {
+					t.Errorf("seeded head %s#%d is at %s, want githubfake.HeadSHA's %s", h.Repo, h.Number, h.SHA, githubfake.HeadSHA(h.Repo, h.Number))
+				}
+				if (h.Repo == "acme/widgets" && h.Number <= 140) || (h.Repo == "acme/gears" && h.Number <= 12) {
+					t.Errorf("seeded head %s#%d is not past its repository's largest number", h.Repo, h.Number)
+				}
+			}
+			if wrote != 7*(multiple-1) || seeded.Written != wrote || len(seeded.Heads) != 7*multiple {
+				t.Errorf("the seed wrote %d heads (it says %d) of %d listed, want %d of %d", wrote, seeded.Written, len(seeded.Heads), 7*(multiple-1), 7*multiple)
+			}
+			var incomplete, doubled int
+			if err := tx.QueryRow(ctx, `
+				select (select count(*) from pull_request_heads where not attribution_complete),
+				       (select count(*) from (select lower(repo), head_sha from pull_request_heads group by 1, 2 having count(*) > 1) d)`,
+			).Scan(&incomplete, &doubled); err != nil {
+				t.Fatal(err)
+			}
+			if incomplete != multiple || doubled != 0 {
+				t.Errorf("%d heads carry attribution_complete false (want %d, the source's in each replica) and %d heads are written twice", incomplete, multiple, doubled)
+			}
+
+			again, err := seedPullRequestHeads(ctx, tx, map[string]int{"PRH": prHeadsSourceIssues}, multiple, sample)
+			if err != nil {
+				t.Fatalf("second seed: %v", err)
+			}
+			if again.Written != 0 || len(again.Heads) != 7*multiple || readPRHeadShares(t, tx).heads != 7*multiple {
+				t.Errorf("a second seed wrote %d and lists %d heads, want 0 written and the same %d", again.Written, len(again.Heads), 7*multiple)
+			}
+		})
+	}
+}

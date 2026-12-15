@@ -1,0 +1,71 @@
+# github-fake.yaml: the copy's GitHub, loadgen github-fake of the loadtest image, which the copy's
+# Dispatch names in DISPATCH_GITHUB_API_BASE (dispatch.yaml's # @githubfake block). It answers each
+# call after the latency sample's time (-latency sample) or at once (-latency 0), serves one
+# installation for each owner of the copy's repositories (-repos, read from the copy's heads), and
+# serves its counts at /_githubfake/counts, which loadgen run -github-fake reads at the window's
+# start and end. cluster.sh fills every placeholder from validated values.
+apiVersion: v1
+kind: Service
+metadata:
+  name: github-fake
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+spec:
+  type: ClusterIP
+  selector:
+    dispatch-loadtest/run: __RUN_ID__
+    dispatch-loadtest/role: github-fake
+  ports:
+    - name: http
+      port: 9022
+      targetPort: 9022
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: github-fake
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      dispatch-loadtest/run: __RUN_ID__
+      dispatch-loadtest/role: github-fake
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: dispatch-loadtest
+        dispatch-loadtest/run: __RUN_ID__
+        dispatch-loadtest/role: github-fake
+        theorem.dev/omp-session: __OMP_SESSION__
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: github-fake
+          image: __GITHUB_FAKE_IMAGE__
+          command: [/usr/local/bin/loadgen]
+          args: [github-fake, -listen, ":9022", -latency, "__GITHUB_FAKE_LATENCY__", -repos, "__GITHUB_FAKE_REPOS__"]
+          ports:
+            - name: http
+              containerPort: 9022
+          readinessProbe:
+            tcpSocket:
+              port: 9022
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: "2"
+              memory: 2Gi
+              ephemeral-storage: 256Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+              ephemeral-storage: 256Mi

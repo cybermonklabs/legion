@@ -53,6 +53,19 @@
 #       Dispatch. --dsn-secret, --prod-address and --instance-prefix are required with --database
 #       cloudsql and no private name is a default; --database incluster (the default) is the Postgres
 #       pod path above. No value of the Secret ever reaches a command line of cluster.sh.
+#   cluster.sh up ... --database cloudsql --github-fake sample|0 --github-fake-image REF@sha256
+#                 [--ci-revisions-seed]
+#       The copy's GitHub is the fake (loadgen github-fake of the loadtest image REF, a Deployment
+#       and Service github-fake), answering at the latency sample's delay or at once. up makes the
+#       run's throwaway App key (openssl genpkey) and client id into state.json and the run's
+#       Secret, and the copy's Dispatch names the fake's Service as DISPATCH_GITHUB_API_BASE with
+#       that App and no DISPATCH_DEV_SIGNIN. Before the copy's Dispatch starts, copy (and start
+#       --reuse-copy) write the copy's pull request heads at its multiple (loadgen pr-heads, into
+#       /work/copy/seeded-heads.json) and start the fake on their repositories; with
+#       --ci-revisions-seed, once Dispatch serves, loadgen ci-revisions-seed fills the copy of
+#       intake's CI record for every head through Dispatch's own reader. replay-mix then reads the
+#       fake's counts at the window's start and end (loadgen run -github-fake). A run without
+#       --github-fake has no App, no fake and no heads seed.
 #   cluster.sh seed --namespace NS            loadgen seed, seed-refs and seed-finish, then the template
 #                                             database dispatch_seed.
 #   cluster.sh step --namespace NS NAME FACTOR [--duration 10m | --schedule 0.5x:60s,10x:60s,...]
@@ -118,6 +131,7 @@
 #                 [--rollout-at OFFSET --to-commit SHA [--to-image REF@sha256]]
 #                 [--fleet SHAa:N,SHAb:N [--fleet-image SHAa=REF,SHAb=REF] [--drain-at OFFSET --drain SHA]]
 #                 [--rollback-after-ddl SHA [--to-image REF@sha256]]
+#                 [--mix-change 'move F <METHOD> <route> -> <METHOD> <route>' | 'add ...']
 #       Only for a --database cloudsql run whose copy is up (its Dispatch scaled above 0). Replays
 #       the saved day's mix FILE (loadgen mix-fetch) against the copy inside the run's Job, into
 #       steps/NAME. It applies the headless Service dispatch-pods so the sampler reaches each
@@ -141,6 +155,7 @@
 #       Dispatch to --to-commit's image in place (cluster.sh rollout); --fleet runs two builds, each
 #       a dispatch-<short sha> Deployment of SHA's image at N replicas behind the one dispatch
 #       Service, and --drain-at scales the build of --drain's SHA to 0 at its offset;
+#       --mix-change is loadgen run's -mix-change, the run's own change of the saved mix.
 #       --rollback-after-ddl starts SHA's server on the head-migrated copy after the run and reports
 #       whether it serves (its /healthz answer, or the refusal it logged and its exit). images.json
 #       and loadgen fleet-peers run for every run, a --fleet run's two builds or the one build. Each
@@ -231,7 +246,7 @@
 #   cluster.sh tenfold --namespace NS <up's flags> (--multiple M --private-projects KEYS|none
 #                  --rank-dsn-secret NAME --recovery-point RFC3339 | --reuse-copy copy.json)
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
-#                  --duration D [--probe both|one] [--name tenfold]
+#                  --duration D [--probe both|one] [--mix-change C] [--name tenfold]
 #       The ten-times run as one Job (dispatch://INFRA-7159): up (--database cloudsql), then copy
 #       (or start --reuse-copy), replay-mix and down, in one process. The copy census uses the mix's
 #       source.from / source.to for write targets, independently of the clone's recovery point.
@@ -832,6 +847,12 @@ valid() {
     multiple) re='^([1-9][0-9]?|100)$' ;;
     project) re='^[A-Z][A-Z0-9]{0,15}$' ;;
     gcp_project) re='^[a-z][-a-z0-9]{4,28}[a-z0-9]$' ;;
+    # The GitHub fake's delay (loadgen github-fake -latency), the copy's repositories it serves
+    # (-repos), and the run's throwaway App: its client id and its private key's PEM in base64.
+    latency) re='^(sample|0)$' ;;
+    repos) re='^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(,[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)*$' ;;
+    app_client_id) re='^Iv1\.[0-9a-f]{16}$' ;;
+    pem_b64) re='^[A-Za-z0-9+/]{100,}={0,2}$' ;;
     *) die "valid: no kind $1" ;;
   esac
   [[ $2 =~ $re ]]
@@ -1045,6 +1066,8 @@ declare -A PLACEHOLDER_KIND=(
   [DSN_USER_KEY]=secret_key [DSN_PASSWORD_KEY]=secret_key [DSN_INSTANCE_KEY]=secret_key
   [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value [DISPATCH_COMMAND]=command
   [DISPATCH_MEMORY]=dispatch_memory [DRIVE_DEADLINE]=drive_deadline
+  [GITHUB_FAKE_IMAGE]=image [GITHUB_FAKE_LATENCY]=latency [GITHUB_FAKE_REPOS]=repos
+  [GITHUB_APP_CLIENT_ID]=app_client_id [GITHUB_APP_PEM_B64]=pem_b64
 )
 
 # The placeholders that are a label's whole value, on that label's own line
@@ -1054,12 +1077,13 @@ declare -A PLACEHOLDER_KIND=(
 # read as a number and a boolean).
 LABEL_PLACEHOLDERS=" OMP_SESSION DISPATCH_BUILD "
 
-# manifest_markers_ok FILE: FILE's # @incluster / # @cloudsql blocks are each closed by a # @end,
-# none nested and none left open. Returns non-zero when a marker is unclosed, nested or an # @end
-# stands with no open block, so render_manifest can refuse it rather than delete to end of file.
+# manifest_markers_ok FILE: FILE's # @incluster / # @cloudsql / # @githubfake blocks are each closed
+# by a # @end, none nested and none left open. Returns non-zero when a marker is unclosed, nested or
+# an # @end stands with no open block, so render_manifest can refuse it rather than delete to end of
+# file.
 manifest_markers_ok() {
   awk '
-    /^[[:space:]]*# @(incluster|cloudsql)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @(incluster|cloudsql|githubfake)$/ { if (open) exit 1; open = 1; next }
     /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
     END { if (open) exit 1 }' "$1"
 }
@@ -1071,18 +1095,21 @@ manifest_markers_ok() {
 # a file holding both shapes renders as one. The sed script goes through stdin, so no credential is
 # on a command line.
 render_manifest() {
-  local file=$1 kv key value kind script="" out left mode=incluster
+  local file=$1 kv key value kind script="" out left mode=incluster fake=""
   shift
   [ ! -f "${STATE:-}" ] || mode=$(jq -r '.database // "incluster"' "$STATE")
-  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql marker left unclosed or an # @end with no open block"
-  # Delete the inactive mode's blocks, then every marker line; a manifest with no marker is
-  # unchanged. These lead the sed script so the substitutions below run on the kept lines alone.
+  [ ! -f "${STATE:-}" ] || fake=$(jq -r '.github_fake // empty | .latency' "$STATE")
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake marker left unclosed or an # @end with no open block"
+  # Delete the inactive mode's blocks, the GitHub fake's for a run that names none, then every
+  # marker line; a manifest with no marker is unchanged. These lead the sed script so the
+  # substitutions below run on the kept lines alone.
   if [ "$mode" = cloudsql ]; then
     script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
   else
     script+='/^[[:space:]]*# @cloudsql$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
-  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|end\)$/d'$'\n'
+  [ -n "$fake" ] || script+='/^[[:space:]]*# @githubfake$/,/^[[:space:]]*# @end$/d'$'\n'
+  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     kind=${PLACEHOLDER_KIND[$key]:-}
@@ -1133,6 +1160,11 @@ manifest_values() {
        "DSN_HOST_KEY=\(.cloudsql.keys.host)", "DSN_PORT_KEY=\(.cloudsql.keys.port)",
        "DSN_USER_KEY=\(.cloudsql.keys.user)", "DSN_PASSWORD_KEY=\(.cloudsql.keys.password)",
        "DSN_INSTANCE_KEY=\(.cloudsql.keys.instance)"
+     else empty end),
+    (if .github_fake != null then
+       "GITHUB_FAKE_IMAGE=\(.github_fake.image)", "GITHUB_FAKE_LATENCY=\(.github_fake.latency)",
+       "GITHUB_APP_CLIENT_ID=\(.github_fake.client_id)", "GITHUB_APP_PEM_B64=\(.secrets.github_app_pem_b64)",
+       (if .github_fake.repos != null then "GITHUB_FAKE_REPOS=\(.github_fake.repos)" else empty end)
      else empty end)' "$STATE"
 }
 
@@ -2553,8 +2585,10 @@ copy_run() {
 
   # Step 4: scale the copy's Dispatch up (its replica count from up: one, as start_copy raises),
   # wait until it serves, then write the probe projects and run seed-finish.
+  github_fake_start
   scale_to dispatch 1
   wait_dispatch_healthy
+  ci_revisions_seed_run
   note "copy: writing the probe projects through the copy's Dispatch (loadgen copy -probe-projects)"
   script=$(copy_script copy-probe "$COPY_DSN_ENV_PREFIX" -probe-projects "-recovery-point $COPY_RECOVERY_POINT -server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
   copy_detached copy-probe 5400 "loadgen copy -probe-projects" "$script"
@@ -5141,7 +5175,7 @@ down_run() {
 # ---- subcommands ----------------------------------------------------------------------------------
 
 cmd_up() {
-  parse "namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key" "" "$@"
+  parse "namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key github-fake github-fake-image" "ci-revisions-seed" "$@"
   positional 0 "no positional arguments"
   trap up_exit EXIT
   up_run
@@ -5238,6 +5272,62 @@ cloudsql_opts() {
   done
 }
 
+# github_fake_opts: --github-fake sample|0 names the GitHub fake of the run, with its delay, and
+# --github-fake-image the loadtest image by digest whose loadgen serves it; --ci-revisions-seed
+# seeds the copy of intake's CI record through the copy's Dispatch, for a build that reads it. It
+# sets GITHUB_FAKE_LATENCY and GITHUB_FAKE_IMAGE ("" for a run with no fake). A run with no fake
+# keeps today's Dispatch, with no GitHub App.
+GITHUB_FAKE_LATENCY="" GITHUB_FAKE_IMAGE=""
+github_fake_opts() {
+  GITHUB_FAKE_LATENCY=${OPT[github-fake]:-} GITHUB_FAKE_IMAGE=${OPT[github-fake-image]:-}
+  if [ -z "$GITHUB_FAKE_LATENCY" ]; then
+    [ -z "$GITHUB_FAKE_IMAGE${OPT[ci-revisions-seed]:-}" ] ||
+      die "up: --github-fake-image and --ci-revisions-seed are only for a run that names the GitHub fake (--github-fake sample|0)"
+    return 0
+  fi
+  valid latency "$GITHUB_FAKE_LATENCY" || die "up: --github-fake '$GITHUB_FAKE_LATENCY' is not sample or 0: the fake's delay"
+  [ -n "$GITHUB_FAKE_IMAGE" ] || die "up: --github-fake-image <ref@sha256> is required with --github-fake: the loadtest image whose loadgen github-fake serves the copy's GitHub"
+  valid image "$GITHUB_FAKE_IMAGE" || die "up: --github-fake-image '$GITHUB_FAKE_IMAGE' is not registry/repository@sha256:<digest>"
+  [ "$DATABASE" = cloudsql ] || die "up: --github-fake is only for --database cloudsql, whose copy and start seed the heads the fake serves"
+  command -v openssl >/dev/null || die "up needs openssl on PATH to make the run's throwaway App key for the GitHub fake"
+}
+
+# github_fake_start: for a run that names the GitHub fake, before the copy's Dispatch starts, so its
+# first call to GitHub reaches the fake: the copy's pull request heads at its multiple (loadgen
+# pr-heads in the runner, which lists every head in seeded-heads.json and writes none twice), then
+# the fake's Deployment and Service, serving an installation for each owner of those heads'
+# repositories.
+github_fake_start() {
+  [ -n "$(state '.github_fake // empty | .latency')" ] || return 0
+  local script repos
+  note "github fake: writing the copy's pull request heads at its multiple (loadgen pr-heads)"
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
+  script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json")
+  copy_detached pr-heads 7200 "loadgen pr-heads" "$script"
+  repos=$(runner_exec cat "$COPY_DIR/seeded-heads.json" | jq -r '[.heads[].repo] | unique | join(",")') ||
+    die "github fake: the runner's $COPY_DIR/seeded-heads.json is not loadgen pr-heads' list"
+  valid repos "$repos" || die "github fake: the copy's heads name no repository the fake can serve ('$repos')"
+  # shellcheck disable=SC2016 # $r is jq's variable
+  state_set '.github_fake.repos = $r' --arg r "$repos"
+  apply_manifest github-fake.yaml
+  kube_for 600 rollout status deployment/github-fake --timeout=540s >/dev/null || die "the GitHub fake (deployment github-fake) was not ready within 9 min"
+  note "github fake: serving the copy's $(tr ',' '\n' <<<"$repos" | wc -l | tr -d ' ') repositories at -latency $(state .github_fake.latency)"
+}
+
+# ci_revisions_seed_run: for a run of --ci-revisions-seed, once the copy's Dispatch serves, the copy
+# of intake's CI record for every head of seeded-heads.json, through Dispatch's own reader (loadgen
+# ci-revisions-seed, which declares ENVOY_CI_REVISIONS from production's row at the copy's three
+# replicas and fails when Dispatch's durable takes no revision or a results read answers a head
+# from no copy).
+ci_revisions_seed_run() {
+  [ "$(state '.github_fake.ci_revisions_seed // false')" = true ] || return 0
+  local script
+  note "intake's record: seeding the copy of intake's CI record for every head (loadgen ci-revisions-seed)"
+  script=$(printf '# ci-revisions-seed\n/work/loadgen ci-revisions-seed -nats nats://nats.%s.svc:4222 -heads %s -dispatch http://dispatch.%s.svc:8766 -replicas 3 -out %s\n' \
+    "$NS" "$COPY_DIR/seeded-heads.json" "$NS" "$COPY_DIR/ci-revisions-seed.json")
+  copy_detached ci-revisions-seed 7200 "loadgen ci-revisions-seed" "$script"
+}
+
 # up_run: up from OPT (also all's first phase).
 up_run() {
   local sc=${OPT[storage-class]:-} commit=${OPT[dispatch-commit]:-} major=${OPT[pg-major]:-}
@@ -5278,6 +5368,7 @@ up_run() {
   valid issue "${LEGION_ISSUE:-}" || die "up: LEGION_ISSUE ('${LEGION_ISSUE:-}') is not an issue key; the lock names it (a Legion pod sets LEGION_ISSUE)"
   cloudsql_opts
   up_session
+  github_fake_opts
   # The head's image: by digest as --dispatch-image in in-cluster mode (no gh walk), refused outside
   # it, where image_for_commit walks to it. --dispatch-image answers image_for_commit for this run's
   # build commit.
@@ -5399,6 +5490,15 @@ up_run() {
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk}}' >"$STATE")
   chmod 600 "$STATE"
+  # The run's throwaway App for the GitHub fake: a client id and a key generated here, kept in
+  # state.json (mode 600) and the run's Secret alone, read by jq from a pipe, never an argument.
+  if [ -n "$GITHUB_FAKE_LATENCY" ]; then
+    # shellcheck disable=SC2016 # $l, $i, $c, $s and $k are jq's variables
+    state_set '.github_fake = {latency: $l, image: $i, client_id: $c, ci_revisions_seed: ($s == "1"), repos: null} | .secrets.github_app_pem_b64 = $k' \
+      --arg l "$GITHUB_FAKE_LATENCY" --arg i "$GITHUB_FAKE_IMAGE" --arg c "Iv1.$(random_hex 8)" --arg s "${OPT[ci-revisions-seed]:-}" \
+      --rawfile k <(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 -w0)
+    [ "$(state '.secrets.github_app_pem_b64 | length')" -gt 100 ] || die "up: openssl genpkey made no App key for the GitHub fake"
+  fi
   start_daemon heartbeat
 
   # In-cluster mode has no go: it uses the image's baked static fixturebuckets
@@ -5663,6 +5763,12 @@ replay_mix_check_opts() {
     [ "$probe" = both ] || [ "$probe" = one ] ||
       die "$cmd: --probe must be both or one (the access probe)"
   fi
+  # loadgen run -mix-change's two forms, on the routes and queries a mix names: a value of any other
+  # shape is refused before anything is applied.
+  if [ -n "${OPT[mix-change]:-}" ]; then
+    [[ ${OPT[mix-change]} =~ ^(move\ (0|1)(\.[0-9]+)?\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+\ -\>\ |add\ )[A-Z]+\ /[A-Za-z0-9_{}/.=\&?-]+(\ like\ [A-Z]+\ /[A-Za-z0-9_{}/.-]+)?(\ callers=[a-z-]+)?(\ share=[0-9.]+)?$ ]] ||
+      die "$cmd: --mix-change '${OPT[mix-change]}' is not 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]' or 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>'"
+  fi
 }
 
 # copy_check_opts CMD: validate the copy's own flags (--multiple, --private-projects,
@@ -5708,7 +5814,7 @@ cmd_copy() {
 # the runner so the judge's input and the final metrics lines reach the Job's log; the judge itself
 # is no cluster.sh command (loadgen judge, in the issue pod, reads that log).
 cmd_replay_mix() {
-  parse "namespace run mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image" "" "$@"
+  parse "namespace run mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change" "" "$@"
   positional 1 "NAME"
   local name=${POS[0]} mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
@@ -6120,6 +6226,10 @@ replay_mix_run() {
   endpoints "replay-mix-$name"
   local probe_args=() run_seconds
   [ -z "$probe" ] || probe_args=(-probe "$probe")
+  # A run that names the GitHub fake reads its counts at the window's start and end, and a mix
+  # change (--mix-change) is the run's own change of the saved mix.
+  [ -z "$(state '.github_fake // empty | .latency')" ] || probe_args+=(-github-fake "http://github-fake.$NS.svc:9022")
+  [ -z "${OPT[mix-change]:-}" ] || probe_args+=(-mix-change "${OPT[mix-change]}")
   run_seconds=$((30 + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS))
   note "replay-mix $name: starting the replay (loadgen run -source mix)"
   runner_start -C "$JOB_SECRETS" "replay-mix-$name" \
@@ -6571,8 +6681,10 @@ reuse_copy_run() {
   runner_exec mkdir -p "$COPY_DIR" || die "start --reuse-copy: mkdir $COPY_DIR in the runner failed"
   runner_put "$file" "$COPY_DIR/copy.json"
   note "start --reuse-copy: copy $file_copy_id is complete on the clone; scaling the copy's Dispatch up (one replica)"
+  github_fake_start
   scale_to dispatch 1
   wait_dispatch_healthy
+  ci_revisions_seed_run
   note "start --reuse-copy: the copy's Dispatch is up on copy $file_copy_id; cluster.sh replay-mix (or tenfold) can run now"
 }
 
@@ -6594,7 +6706,7 @@ reuse_check_complete() {
 # Any exit after up runs down. up's, copy's and replay-mix's flags all reach it; --reuse-copy takes
 # the place of copy's flags, and --name names the replay-mix step (default tenfold).
 cmd_tenfold() {
-  parse "namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume listener-image database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key multiple private-projects rank-dsn-secret recovery-point reuse-copy name mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image" "" "$@"
+  parse "namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume listener-image database dsn-secret prod-address instance-prefix dsn-secret-host-key dsn-secret-port-key dsn-secret-user-key dsn-secret-password-key dsn-secret-instance-key multiple private-projects rank-dsn-secret recovery-point reuse-copy name mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change github-fake github-fake-image" "ci-revisions-seed" "$@"
   positional 0 "no positional arguments"
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} key
   local multiple=${OPT[multiple]:-} private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-}

@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -54,6 +55,9 @@ import (
 //                            the copy's public.server_processes with the image digest of its build
 //                            (loadgen fleet-peers); absent for a run with no fleet.json, when the
 //                            report carries no fleet section.
+//   - github-fake.json       the GitHub fake's counts at the window's start and end
+//                            (githubFakeWindow, loadgen run -github-fake); absent for a run that
+//                            named no fake, which has no per-read or budget measure.
 //
 // The CPU (cloudsql-cpu.json) is not assembled here: loadgen judge -job reads it from Cloud
 // Monitoring in the issue pod, over this file's window.
@@ -178,6 +182,10 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	githubFake, found, err := readStepFile[githubFakeWindow](filepath.Join(step, githubFakeFile), "GitHub fake's counts", "a GitHub fake counts file", true)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
 
 	j := judgeInputJSON{
 		Run:                   runIdentity(meta, sum, ws, we),
@@ -195,6 +203,10 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		Entries:               replayEntries(sum),
 		RequestLineP95:        requestLineP95,
 		Fleet:                 fleet,
+	}
+	j.ResultsMix = mixHoldsResults(mixDoc, sum)
+	if found {
+		j.GitHubFake = &githubFake
 	}
 	return j, nil
 }
@@ -333,6 +345,27 @@ func mixFamiliesAndRouteDaily(doc mixDocument) ([]routeClass, map[string]int64) 
 		}
 	}
 	return families, daily
+}
+
+// mixHoldsResults is whether the mix the run replayed holds a results route: the saved mix's own,
+// or an entry the run sent it as, which a -mix-change adds.
+func mixHoldsResults(doc mixDocument, sum summary) bool {
+	for _, r := range doc.Routes {
+		if keepResults(map[string]string{"method": r.Method, "route": r.Route}) {
+			return true
+		}
+	}
+	if sum.Mix == nil {
+		return false
+	}
+	for _, e := range sum.Mix.Entries {
+		method, route, _ := strings.Cut(e.Name, " ")
+		route, _, _ = strings.Cut(route, "?")
+		if keepResults(map[string]string{"method": method, "route": route}) {
+			return true
+		}
+	}
+	return false
 }
 
 // readStepSummary reads summary.json, refused by name when it cannot be read or does not decode.

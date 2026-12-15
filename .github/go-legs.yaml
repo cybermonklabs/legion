@@ -288,6 +288,7 @@ packages/envoy:
       - internal/testnats/cmd/loopbackhost
       - internal/weborigin
       - loadtest/listenerclient
+      - loadtest/githubfake
       - internal/envconf
       - tlsalert
       - listenfd

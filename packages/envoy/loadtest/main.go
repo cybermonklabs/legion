@@ -10,8 +10,12 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
+	"syscall"
+
+	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
 const usage = `usage: loadgen <command> [flags]
@@ -62,6 +66,16 @@ commands:
                    a cgroup.jsonl, the file cgroup-merge reads
   cloudsql-cpu     a Cloud SQL instance's CPU over a step's window, from Cloud Monitoring; writes
                    the step's cloudsql-cpu.json, with the p95 and highest of its 1-minute means
+  github-fake      the load stack's GitHub: answer each call the server makes after the latency sample's
+                   time (-latency sample) or at once (-latency 0), with one installation for each owner
+                   of -repos, and serve its counts at /_githubfake/counts; runs until SIGTERM (-listen)
+  pr-heads         write the copy's pull request heads at its multiple, each replica issue's as its clone
+                   issue holds them at the shas the GitHub fake answers, and list every head with its check
+                   runs in seeded-heads.json (-pg-file, -copy, -out)
+  ci-revisions-seed
+                   fill the copy's copy of intake's CI record for every head of seeded-heads.json through
+                   Dispatch's own reader, and read back a sample of the heads' results from the copy
+                   (-nats, -heads, -dispatch, -token-file, -replicas, -max-bytes, -wait, -out)
   scrape-processes resolve the Dispatch pods' headless Service each interval and scrape each one's
                    /metrics; on SIGTERM write the step's envoy-processes.jsonl; runs in the Job
   fleet-peers      read the copy's public.server_processes and write one fleet.json entry per Dispatch
@@ -170,6 +184,14 @@ func main() {
 		err = runPlanDocs(os.Args[2:])
 	case "tables":
 		err = runTables(os.Args[2:])
+	case "github-fake":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err = githubfake.Run(ctx, os.Args[2:], os.Stderr)
+		stop()
+	case "pr-heads":
+		err = runPRHeads(os.Args[2:])
+	case "ci-revisions-seed":
+		err = runCIRevisionsSeed(os.Args[2:])
 	case "seed-finish":
 		err = runSeedFinish(os.Args[2:])
 	case "stub-embed":
