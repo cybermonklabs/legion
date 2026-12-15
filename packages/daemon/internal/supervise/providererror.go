@@ -36,11 +36,12 @@ const (
 const (
 	// codeCyberPolicy is OpenAI refusing the session's content for cybersecurity risk. Oh My Pi
 	// sends it with retryable false and with whatever status a gateway relayed the refusal under, a
-	// 503 or a 400 among them. It clears, as every model failure Oh My Pi falls back from does
-	// (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): the turn goes on in the
-	// same session on the next model of its chain that is not cooling and cannot be OpenAI's, where
-	// the chain holds one. Oh My Pi cools no route for the refusal and keeps nothing of it past
-	// that turn (session/refusal-scope.ts of cybermonklabs/oh-my-pi at the pinned tag).
+	// 503 or a 400 among them. It clears, as every model failure Oh My Pi falls back from does: the
+	// turn goes on in the same session on a model of another family in its chain, where one is
+	// left, passing over every OpenAI model and every chat model whose family the catalog cannot
+	// tell; where none is left, the turn ends refused. Oh My Pi cools no route for the refusal and
+	// keeps nothing of it past that turn (session/refusal-scope.ts of cybermonklabs/oh-my-pi at the
+	// pinned tag).
 	// So it goes on the ladder whatever its status (classifyProviderError), on the result of a
 	// prompt's turn and on the report of a turn that ran none alike, and the cause names it, so the
 	// notice at providerErrorRunTold says which refusal the run is made of.
