@@ -58,6 +58,7 @@ func TestTheReleaseOfAWaitingParentsPodArmsNoBackstop(t *testing.T) {
 			// backstop with no arm time (store.armPodBackstop), so the seed carries one.
 			armed := time.Now().UTC()
 			if err := st.ArmPodBackstop(ctx, store.PodWakeBackstop{Project: "legion", Issue: issue.Key, Role: claim.RoleImplementer,
+				Claim:   mustClaimToken(t, issue.Key, claim.RoleImplementer),
 				ArmedAt: armed, DueAt: armed.Add(30 * time.Minute)}); err != nil {
 				t.Fatalf("arm the earlier release's backstop: %v", err)
 			}
