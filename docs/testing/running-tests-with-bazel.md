@@ -21,6 +21,8 @@ The envoy-go legs and the document service's race legs still run natively, in th
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
 the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.
+Every package calls `all_files()` of `bazel/go/defs.bzl`, which declares its `all_files` and the tree aggregates over it (`tree`, `context_tree`, `go_tree`): Gazelle's Go rules call it, and a `BUILD.bazel` written by hand does so itself, with `load("//bazel/go:defs.bzl", "all_files")  # keep` and `all_files()` in place of an `all_files` filegroup.
+A package that does not fails the load of the aggregate above it with `no such target '//<package>:tree'`.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
