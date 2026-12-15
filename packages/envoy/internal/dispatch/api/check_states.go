@@ -551,7 +551,9 @@ func (c *checkStatesSettler) beforeMergeChecks(ctx context.Context, artifact mod
 		return nil, fmt.Errorf("read the indexed checks of %s: %w", artifact.ID, err)
 	}
 	addressChecks(all, artifact)
-	recorded, err := loadCheckResults(ctx, c.pool, artifact.ID)
+	// The settler stores one state for every reader, so it reads every result, whoever recorded it
+	// (model.ServerViewer), as the merge gate's read of the same checks does (gate_results.go).
+	recorded, err := loadCheckResults(ctx, c.pool, *model.ServerViewer, artifact.ID)
 	if err != nil {
 		return nil, err
 	}
