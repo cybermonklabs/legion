@@ -1677,6 +1677,52 @@ func TestAStopWithNoResultByItsBoundLeavesACardToTheFirstGoodRead(t *testing.T) 
 	}
 }
 
+// A stop's intent for a claude-envoy 7.3.0 card, recorded before any read of the transcript had
+// succeeded (cardIntents), decides nothing while the stop waits: the first good read lands before
+// the stop's bound, while its turn still runs, and the card is neither answered, withdrawn nor
+// handed over. The stop then has no result by its bound and drops its intent, so the card runs
+// once, as any card, with no withdrawal recorded or posted. A head that decides a targeted card at
+// that read withdraws it while the stop may still give it back.
+func TestAStopsCardIntentDecidesNothingDuringItsWait(t *testing.T) {
+	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
+	files, clock := &journalFiles{}, &stopClock{}
+	var unreadable string
+	r := heldRig(t, held, files, clock, nil, func(config string) {
+		// A directory where the transcript file goes fails every read of it.
+		unreadable = filepath.Join(config, "projects", "unreadable")
+		if err := os.MkdirAll(filepath.Join(unreadable, sessionID+".jsonl"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "no-result"), nil, 0o600) })
+	w := r.idleWatch()
+	r.prompt("prompt", "cancelscript queued,started,init,echo,line:P-started,waitinterrupt,gate:no-result,aborted:self")
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("P-started"))
+	cards := r.dialInbox()
+	cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card ran")))
+	r.logged("Envoy delivery " + releasedCardEvent + " is a card of Dispatch message " + releasedCardMessage + ", which Dispatch records no stop withdrew")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.waitFor("the stop's intent for the card", func() bool { return r.journalHolds(JournalStopTarget, heldTag(releasedCardEvent)) != nil })
+	if err := os.RemoveAll(unreadable); err != nil {
+		t.Fatal(err)
+	}
+	clock.raise(stopBound - time.Nanosecond)
+	r.logged("bytes of the native transcript in")
+	cards.noAnswer()
+	if r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)) != nil || r.writes(heldTag(releasedCardEvent)) != 0 {
+		t.Fatalf("a read during the stop's wait decided the card it meant to withdraw:\n%+v", r.journal())
+	}
+	clock.raise(stopBound)
+	stop.stopAnswer("stop", "not_taken")
+	r.release("no-result")
+	r.waitFor("Claude Code to read the card once", func() bool { return r.writes(heldTag(releasedCardEvent)) == 1 })
+	if slices.ContainsFunc(held.taken(), func(c heldCall) bool { return c.method == "WithdrawalReply" }) || r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)) != nil {
+		t.Fatalf("a stop that did not take withdrew the card: %+v\n%+v", held.taken(), r.journal())
+	}
+}
+
 // A person's Send F the bridge handed over, which Claude Code holds queued behind a turn of its
 // own: the stop cancels F and Claude Code drops it unrun, but the turn has no result by the stop's
 // bound. Claude Code may drop F before the bound, answering the cancel true; after it, answering a
