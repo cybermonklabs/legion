@@ -2271,7 +2271,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 		start := time.Now().UTC()
 		keepFalse := false
 		// Record the empirical native-capture finding: source:"dispatch" with keep:false
-		// (and no dispatch_post / keep_for) is refused 400 first at cmd/listener/api.go:1769.
+		// (and no dispatch_post / keep_for) is refused 400 first at cmd/listener/api.go:1769 at B, :1770 at H.
 		var dispObs, envObs identifierObservedAnswer
 		keepFalseDispatch, dispObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/publish"), dispatchBearer, map[string]any{
 			"source":  "dispatch",
@@ -2330,7 +2330,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 	hDisp, hEnvoy, hObs, hLogs := probe(head)
 	r4NativeLogCompare(t, "r4/native/slot-d/publish/"+form.name, wLogs, bLogs, hLogs, nil)
 	if hDisp.status != http.StatusBadRequest {
-		t.Errorf("H slot-d/publish: expected source:dispatch keep:false to refuse 400 first (cmd/listener/api.go:1769), got %d", hDisp.status)
+		t.Errorf("H slot-d/publish: expected source:dispatch keep:false to refuse 400 first (cmd/listener/api.go:1770), got %d", hDisp.status)
 	}
 	if hEnvoy.status != http.StatusNotFound {
 		t.Fatalf("H slot-d/publish source:envoy status=%d, want 404", hEnvoy.status)
@@ -2695,7 +2695,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			})
 			createEffects := createWindow.end(t)
 			// The sweep is held off (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) because the aging below makes the attempt owed, and a sweep send claiming it first would move the compared Retry onto a second attempt.
-			// Age created_at past roleHolderWait = roleholder.KeptRoleWindow (message_delivery.go:1126, by Postgres's clock, no test hook) identically on B and H before the compared retry.
+			// Age created_at past roleHolderWait = roleholder.KeptRoleWindow (message_delivery.go:1126 at B, :1127 at H, by Postgres's clock, no test hook) identically on B and H before the compared retry.
 			var agedCreatedAt time.Time
 			if err := eph.Stack.Pool.QueryRow(context.Background(),
 				`UPDATE message_deliveries SET created_at = now() - interval '2 hours' WHERE message_id = $1 AND attempt = 1 RETURNING created_at`, mOut.ID).Scan(&agedCreatedAt); err != nil {
@@ -3404,7 +3404,7 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 		if code != "ENVOY_UNAVAILABLE" {
 			t.Errorf("H %s: code=%q, want ENVOY_UNAVAILABLE", name, code)
 		}
-		// Non-leader readInterest formats "read <id>'s interest record:" without "from the stream's leader" (internal/store/interest_reads.go:224).
+		// Non-leader readInterest formats "read <id>'s interest record:" without "from the stream's leader" (internal/store/interest_reads.go:224 at B, :225 at H).
 		if strings.Contains(hErr, "from the stream's leader") {
 			t.Errorf("H %s: error came from leader read, not non-leader readInterest", name)
 		}

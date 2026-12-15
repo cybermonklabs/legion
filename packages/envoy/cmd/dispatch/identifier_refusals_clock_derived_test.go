@@ -1773,8 +1773,8 @@ func r4PreparedStoredEntryError(stored string, failures []r4PreparedStepFailure,
 //     pass's one run failure (reconcile.go:921, :931, :952).
 //
 // The repository token's view (github_runs.go:346-350) is githubapp.PreparedError too, but the
-// failures RepositoryToken returns, an installation lookup's (githubapp/client.go:709) and a
-// mint's (:1227), are text that holds no answer, which PreparedError leaves as it is
+// failures RepositoryToken returns, an installation lookup's (githubapp/client.go:718) and a
+// mint's (:1236), are text that holds no answer, which PreparedError leaves as it is
 // (githubapp/diagnostic_view.go:29-37), so a line that carries one keeps B's bytes.
 var r4PreparedContributionError = regexp.MustCompile(`^(` +
 	`list (deploy|pr_checks) workflow runs: .* in \[[^\]]*\]: page \d+ \(after \d+ attempts\): |` +
@@ -2437,7 +2437,8 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 	}
 	const jobs = "list jobs: list jobs of acme/r4widgets run 7001 (page 1): status 422: "
 	// tokenFailure is a listing's failure to mint its repository token, whose text holds no answer
-	// for the view to prepare: an installation lookup's or a mint's (githubapp/client.go:709, :1227).
+	// for the view to prepare: an installation lookup's or a mint's (githubapp/client.go:709 and
+	// :1227 at W, :718 and :1236 at B and H).
 	tokenFailure := func(failure string) string {
 		return "list deploy workflow runs: " + runsScope + " in [" + bound(leftSample.Add(-28*24*time.Hour)) + ", " + bound(leftSample) +
 			"]: page 1: mint installation token: POST http://github-stand-in/app/installations/1/access_tokens: status 500: " + failure

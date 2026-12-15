@@ -39,16 +39,16 @@ import (
 // An unkeyed request skips the claim (request_keys.go:476-481 at W, :492-497 at B) and reaches the
 // same 403 with no key row.
 //
-// The guard-removal mutant is H with loneCRActorIDRefusal (line_feeds.go:61-69) refusing nothing.
-// A keyed request then passes the pre-claim rule (request_keys.go:552-557; lone_cr_keyed.go:683 for
-// v1, :663 and :116 for v2), has its key named back and claimed (request_keys.go:569-570), passes
-// bearerSessionActor (server.go:1882), and acceptDeliveryAs answers it 403 ACCEPT_FORBIDDEN at
+// The guard-removal mutant is H with loneCRActorIDRefusal (line_feeds.go:68-76) refusing nothing.
+// A keyed request then passes the pre-claim rule (request_keys.go:552-557; lone_cr_keyed.go:684 for
+// v1, :670 and :116 for v2), has its key named back and claimed (request_keys.go:569-570), passes
+// bearerSessionActor (server.go:1956), and acceptDeliveryAs answers it 403 ACCEPT_FORBIDDEN at
 // message_delivery.go:286-287, which settleRequestKey (request_keys.go:606) stores; an unkeyed one
 // reaches the same 403 through request_keys.go:493-497. That is B's answer on this path, so
 // actorAcceptMutant states it, W's and B's answers must equal it, and H's must differ from it in
 // status and code and, keyed, in the key named back and the row stored. Removing only the
 // pre-claim call leaves a keyed 400 stored under a named-back key, and removing only the
-// server.go:1882 call leaves an unkeyed 403: the keyed and the unkeyed fresh H cases fail them.
+// server.go:1956 call leaves an unkeyed 403: the keyed and the unkeyed fresh H cases fail them.
 
 const (
 	actorAcceptRoleW = "W-accept"
@@ -401,7 +401,7 @@ func actorAcceptLoneCR(t *testing.T, kind string, stack *identifierRoleStack, id
 
 // actorAcceptCompat sends a compat form. The only form is blank after the trim, so it is no
 // nonblank lone-CR form: every build answers it at bearerSessionActor's blank check (server.go:
-// 1864-1865 at W, :1879-1880 at B and H) with the inventory's compat answer, which a key stores.
+// 1864-1865 at W, :1953-1954 at B and H) with the inventory's compat answer, which a key stores.
 func actorAcceptCompat(
 	t *testing.T,
 	kind string,

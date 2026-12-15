@@ -143,7 +143,7 @@ func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4
 // beginR4WindowOnAPIHost is beginR4Window for a window on the API host's database, which waits
 // for no cursor worker (r4CursorWorkers). The module's only callers of textversions.Run and
 // legionfacts.Run are cmd/dispatch's startup_http.go:87 and startup_late_background.go:32, at W
-// 6cece6d2, B d4ead431 and H, and the API host is a main of its own over routes.New
+// 6cece6d2, B d6f876b1 and H, and the API host is a main of its own over routes.New
 // (testdata/identifier-refusals/apihost/main.go.txt), so the cursors a cmd/dispatch build seeded
 // its database with never move under it. No output its cases compare depends on either worker:
 // they compare the claim routes' answers, whose nil-Envoy 503 comes from api/issue_claim.go
@@ -278,7 +278,7 @@ func beginR4WindowAfterListenerReady(t *testing.T, pool *pgxpool.Pool, label str
 // the stand-in answers, so the lease comes back to the stack as that pass gives it up and every
 // later tick is skipped. A tick takes the lease with pg_try_advisory_lock and skips its pass while
 // another session holds it (duty/exclusive.go:55 and :336 at W 6cece6d2, :54 and :335 at B
-// d4ead431 and H), and a waiting pg_advisory_lock is granted as the holder gives the lock up, ahead
+// d6f876b1 and H), and a waiting pg_advisory_lock is granted as the holder gives the lock up, ahead
 // of any later try.
 type r4OnePass struct {
 	stack *identifierRoleStack
@@ -893,7 +893,7 @@ type r4CursorWorker struct {
 }
 
 // The keyword fill (textversions.Run, started at cmd/dispatch/startup_http.go:87 at W 6cece6d2, B
-// d4ead431 and H) is woken by each event's commit (its Config.Events) and moves the one row of
+// d6f876b1 and H) is woken by each event's commit (its Config.Events) and moves the one row of
 // search_text_versions_fill over every event up to the safe horizon (textversions/fill.go:362
 // advanceCursorQuery, written at :544; the row is made at :658 and :700, at all three). The Legion
 // facts loop (legionfacts.Run, started at cmd/dispatch/startup_late_background.go:32 at all three)
@@ -1856,7 +1856,7 @@ func identifierPrimaryKeyValues(row identifierChangedRow) ([]identifierKeyPart, 
 
 // identifierEmbeddingWindowKinds is each kind refs.writeWindows writes into
 // embedding_window_states.kind, with the item kind whose id that build forms its owner_key from, or
-// "" for a document's, whose owner_key is its artifact id. At W 6cece6d2, B d4ead431 and H the
+// "" for a document's, whose owner_key is its artifact id. At W 6cece6d2, B d6f876b1 and H the
 // insert writes $1 (refs/blocks.go:1351): DocumentWindowKind (:1118, written with the artifact id at
 // :1201), or ItemKind.WindowKind (refs/item_blocks.go:114-119, written at :332, and at :1352 at W,
 // :1493 at B and H) with ItemKind.WindowOwnerKey's `<kind>/<uuid>` (:135-137).
@@ -1911,9 +1911,9 @@ func identifierOwnOwnerRepair(row identifierChangedRow, named []map[string]bool)
 // identifierOwnTextTree reports whether row is a text_trees row the request added for a text an own
 // row holds (texts): its key is the text's address as that build computes it, the sum
 // pmdoc.TextSum, the mode, and pmdoc.DisplayTreeVersion, and its tree is pmdoc.DisplayTreeToStore of
-// the text in that mode (texttrees/texttrees.go:149-153 and the insert at :201-206 at B d4ead431
+// the text in that mode (texttrees/texttrees.go:149-153 and the insert at :201-206 at B d6f876b1
 // and H, :158-162 and :210-215 at W 6cece6d2). B's and H's pmdoc differ only in a move of the
-// lone-CR helpers and both stand at DisplayTreeVersion 9 (pmdoc/display_tree_version.go:30), so
+// lone-CR helpers and both stand at DisplayTreeVersion 10 (pmdoc/display_tree_version.go:30), so
 // this package's reading is theirs; W's version 8 is not, and no row of it is own here.
 func identifierOwnTextTree(row identifierChangedRow, texts map[string]bool) bool {
 	if row.table != "text_trees" || row.before != nil || row.after == nil {
@@ -1940,7 +1940,7 @@ const identifierDeliveryChangesTable = "delivery_changes"
 
 // identifierDeliveryChangesOwn marks the delivery_changes rows the request's own rows logged. The
 // table holds no id of the row a change names (0100_delivery_changes.up.sql:19-28, the same at W
-// 6cece6d2, B d4ead431 and H), so its rows are judged on their own table: an insert of the one row
+// 6cece6d2, B d6f876b1 and H), so its rows are judged on their own table: an insert of the one row
 // delivery_change_log writes for delivery_session_groups_changed, kind session_group and every
 // other column null (0100:31-37, :88-95), for each own change of a delivery_session_groups row (its
 // trigger, 0104:3-4) or of a delivery_session_group_members row (0105:4-5; a group's delete deletes

@@ -1597,7 +1597,7 @@ func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInp
 // identifierProcessHeartbeatSource is where each build reads the setting.
 const (
 	identifierProcessHeartbeat       = 5 * time.Minute
-	identifierProcessHeartbeatSource = "DISPATCH_TEST_PROCESS_HEARTBEAT read at cmd/dispatch/boot_config_testing.go:36 at W 6cece6d2, :37 at B d4ead431 and at H, applied at startup_preflight.go:42-44 in each"
+	identifierProcessHeartbeatSource = "DISPATCH_TEST_PROCESS_HEARTBEAT read at cmd/dispatch/boot_config_testing.go:36 at W 6cece6d2, :40 at B d6f876b1 and at H, applied at startup_preflight.go:42-44 in each"
 )
 
 func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, opts identifierStackOptions) *identifierRoleStack {
@@ -2264,7 +2264,7 @@ func (s *identifierRoleStack) awaitGitHubStartReading(t *testing.T) {
 
 // cmd/listener unconditionally publishes a listener_ready wake report on
 // notifications.legion.wake at boot and every listenerReadyInterval (5m;
-// cmd/listener/wake.go:51 on W, :58 on HEAD; main.go:2381 on W, :2528 on HEAD).
+// cmd/listener/wake.go:51 on W, :58 on HEAD; main.go:2381 on W, :2537 on HEAD).
 const idRefListenerReadyInterval = 5 * time.Minute
 
 func latestListenerReadyLog(log string) (count int, lastAt time.Time) {
@@ -3175,7 +3175,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		if hasAskRewrites {
 			// POST /api/v{1,2}/asks/{id}/rewrites returns 202 and finishes asynchronously,
 			// waiting up to sideQuestionWait (60s, api/rewrite_define.go:23) before writing
-			// ask.edited or ask.rewrite_failed (api/ask_rewrite.go:26-48, 666-685).
+			// ask.edited or ask.rewrite_failed (api/ask_rewrite.go:26-48; :666-685 at W, :695-714 at B and H).
 			var rewriting int
 			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM ask_rewrites WHERE state = 'rewriting'`).Scan(&rewriting); err != nil {
 				return fmt.Errorf("%s quiesce (%s) check ask_rewrites: %w", s.Role, label, err)
@@ -3190,7 +3190,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		if hasSettlements {
 			// Live edits and restores arm a 2s settle timer (DefaultSettle, docs/service.go:73)
 			// that clears doc_settlements_pending. RebuildDocument writes doc_settlements_pending
-			// via recordLatestEditSource (docs/rebuild.go:299) without arming a timer; because
+			// via recordLatestEditSource (docs/rebuild.go:299 at W, :303 at B and H) without arming a timer; because
 			// holdIdleDuties holds settlement-resumption, rows older than 5s cannot wake mid-case.
 			var pending int
 			var oldest *time.Time

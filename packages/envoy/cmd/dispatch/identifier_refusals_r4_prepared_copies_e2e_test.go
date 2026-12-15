@@ -1081,7 +1081,7 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 					r4PreparedHistoryBroadcastSources(t, obs, s, name, entry.prefix, entry.keys[obs], entry.broadcasts[obs], entry.requests[obs], entry.settled[obs])
 				}
 				// Every answer to a keyed request carries its key back in its Idempotency-Key header
-				// (api/request_keys.go:569), each side's replays were held to the key the case sent
+				// (api/request_keys.go:562 at B, :569 at H), each side's replays were held to the key the case sent
 				// on that side (r4PreparedEchoedKey), and only that pair stands for one another.
 				if err := bToH.IDBinder.BindPair(entry.keys[bObs], entry.keys[hObs], name+" request_keys.idempotency_key"); err != nil {
 					t.Fatal(err)
@@ -1221,7 +1221,7 @@ func r4PreparedHistoryBroadcastSources(t *testing.T, obs *r4Observation, s *r4Pr
 
 // r4PreparedEchoedKey answers why answer does not name back, byte for byte, the key its keyed
 // request sent: every answer the keyed layer judges carries the request's key in its
-// Idempotency-Key header (api/request_keys.go:569), a replay included.
+// Idempotency-Key header (api/request_keys.go:546 at W, :562 at B, :569 at H), a replay included.
 func r4PreparedEchoedKey(answer httpAnswer, key string) error {
 	if echoed := answer.header.Values(contracts.IdempotencyKeyHeader); len(echoed) != 1 || echoed[0] != key {
 		return fmt.Errorf("the answer names Idempotency-Key %q, not the %q its request sent", echoed, key)
@@ -1515,7 +1515,7 @@ const (
 	// r4PreparedCommentListLinesOld is commentListETag's lines at W 6cece6d2
 	// (api/comment_queries.go:203) and at the historical base seed b5d25026 (:205).
 	r4PreparedCommentListLinesOld = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n"
-	// r4PreparedCommentListLinesRaised is commentListETag's lines at B d4ead431 and H
+	// r4PreparedCommentListLinesRaised is commentListETag's lines at B d6f876b1 and H
 	// (api/comment_queries.go:242), which name the transaction that last raised the list and its
 	// storage.
 	r4PreparedCommentListLinesRaised = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n"
@@ -1949,15 +1949,17 @@ type r4PreparedStoredSequences struct {
 
 // r4PreparedOwedSeqRule binds an event's owed_seq to each program's own stored record of it. The
 // outbox writes there its owner's last_seq as the batch that recorded the event read it
-// (outbox/batch_read.go:44, pendingEvent.ownerSeq; written by recordBatch, outbox/publisher.go:1061),
+// (outbox/batch_read.go:43 at W, :44 at B and H, pendingEvent.ownerSeq; written by recordBatch,
+// outbox/publisher.go:1064 at W, :1081 at B, :1082 at H),
 // so it lies between the event's own seq and the owner's last_seq, and two fixtures whose batches
 // record in other orders hold other values.
 const r4PreparedOwedSeqRule = "generated-value-binding/D37 events.owed_seq = each reader's own stored outbox record of its owner's last_seq (no H transform)"
 
 // r4PreparedOwedOrder holds one program's published events to the order its outbox records them
 // in. The statement that publishes an event writes its published_at as now() and its owed_seq as
-// the owner's last_seq its batch read (outbox/publisher.go:1045 and :1061); an owner is recorded
-// before its next events are read (outbox/publisher.go:291); and an owner's last_seq only grows,
+// the owner's last_seq its batch read (outbox/publisher.go:1048 and :1064 at W, :1065 and :1081 at
+// B, :1066 and :1082 at H); an owner is recorded before its next events are read
+// (outbox/publisher.go:294 at W, :309 at B, :310 at H); and an owner's last_seq only grows,
 // each append taking one past it (events/broker.go:122). So over one owner's published events in
 // published_at order, owed_seq never falls, and two events published at one instant, by one
 // statement, hold one owed_seq.

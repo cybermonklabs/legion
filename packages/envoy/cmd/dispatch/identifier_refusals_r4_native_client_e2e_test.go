@@ -905,7 +905,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 						`SELECT state, claimed_at IS NULL FROM message_deliveries WHERE message_id = $1 AND attempt = 1`, outID.ID).Scan(&st, &claimedNil) == nil && st == "pending" && claimedNil
 				})
 				firstCalls = int(counter.Load())
-				// Age created_at past roleHolderWait = roleholder.KeptRoleWindow (message_delivery.go:1126, by Postgres's clock, no test hook) identically on B and H before the compared retry.
+				// Age created_at past roleHolderWait = roleholder.KeptRoleWindow (message_delivery.go:1126 at B, :1127 at H, by Postgres's clock, no test hook) identically on B and H before the compared retry.
 				var agedCreatedAt time.Time
 				if err := eph.Stack.Pool.QueryRow(context.Background(),
 					`UPDATE message_deliveries SET created_at = now() - interval '2 hours' WHERE message_id = $1 AND attempt = 1 RETURNING created_at`, outID.ID).Scan(&agedCreatedAt); err != nil {
@@ -1037,7 +1037,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 
 		// The stack holds the delivery-reconcile lease as it holds every idle duty's, so each tick of
 		// the reconcile, which ticks every second here (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
-		// boot_config_testing.go:34 at W 6cece6d2, :35 at B d4ead431 and H, set by
+		// boot_config_testing.go:34 at W 6cece6d2, :37 at B d6f876b1 and H, set by
 		// startup_delivery.go:45-46 into reconcile.go:166 RunJittered, whose ticks run leasedPass,
 		// reconcile.go:177-178, at all three), is skipped until the prclose window gives the lease
 		// back for exactly one pass of the product's own loop (r4OnePass).
@@ -1243,7 +1243,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	if hOut.msErr != contracts.StoreUnconfirmedCause {
 		t.Errorf("H CodeMaybeStored stored error=%q, want exact contracts.StoreUnconfirmedCause %q", hOut.msErr, contracts.StoreUnconfirmedCause)
 	}
-	// retryableDeliveryFailure retries a failure that starts with listenerUnreachablePrefix ("envoy listener: ", internal/dispatch/api/envoy_resolve.go:293) until the take-over window closes, so the prefixed role_not_kept reason is sent more than once and the bare one settles on its first send.
+	// retryableDeliveryFailure retries a failure that starts with listenerUnreachablePrefix ("envoy listener: ", internal/dispatch/api/envoy_resolve.go:293 at B, :294 at H) until the take-over window closes, so the prefixed role_not_kept reason is sent more than once and the bare one settles on its first send.
 	if hOut.rnkPrefCalls < 2 || hOut.rnkBareCalls != 1 {
 		t.Errorf("H CodeRoleNotKept send counts prefCalls=%d bareCalls=%d, want >=2 (take-over retry of the prefixed reason) and 1", hOut.rnkPrefCalls, hOut.rnkBareCalls)
 	}
@@ -1619,7 +1619,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		}
 		allLogs = append(allLogs, repUnavailLogs...)
 		absent := map[string]bool{}
-		// W predates three of these reads, so its answer there is an absence, not a baseline: the successor read of a direct conversation (internal/dispatch/api/messages.go readableThreadAs at 6cece6d2 answers THREAD_FORBIDDEN without threadReplacedSession), the comment-handover predecessor read (no commentDeliveryPredecessor at 6cece6d2), and read_pending (listenerwire.SessionSuccessors.ReadPending and its lookUpRoleHolderReply branch arrive in #7574).
+		// W predates three of these reads, so its answer there is an absence, not a baseline: the successor read of a direct conversation (internal/dispatch/api/messages.go readableThreadAs at 6cece6d2 answers THREAD_FORBIDDEN without threadReplacedSession), the comment-handover predecessor read (no commentDeliveryPredecessor at 6cece6d2), and read_pending (listenerwire.SessionSuccessors.ReadPending and its lookUpRoleHolderReply branch arrive after W).
 		expectUnavailable := func(name string, ans httpAnswer) {
 			if ans.status == http.StatusServiceUnavailable {
 				return
