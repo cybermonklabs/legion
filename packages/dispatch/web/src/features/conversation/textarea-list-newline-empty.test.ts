@@ -304,11 +304,13 @@ for (const [name, before, carets, after, caret, items, typed] of [
       expect(edited).toEqual({ caret, text: after });
       expect(boxItems(edited.text)).toEqual(items);
       expect(gfmItems(edited.text).map(([words, parent, depth]) => [words, parent, depth])).toEqual(
-        items
+        items.map((item) => [...item])
       );
       const more = typeMore(edited.text, edited.caret);
       expect(boxItems(more)).toEqual(typed);
-      expect(gfmItems(more).map(([words, parent, depth]) => [words, parent, depth])).toEqual(typed);
+      expect(gfmItems(more).map(([words, parent, depth]) => [words, parent, depth])).toEqual(
+        typed.map((item) => [...item])
+      );
     });
   }
 }
