@@ -474,7 +474,10 @@ go_test_part(
     env_inherit = [],
     # Its two tests read the contract entries and fixture files and open no database, so it takes
     # no external tag, and a pass of it may be reused.
-    tags = ["slow", "x86_64"],
+    tags = [
+        "slow",
+        "x86_64",
+    ],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 

@@ -655,7 +655,11 @@ go_test_part(
         "-test.v",
     ],
     deadline = 480,
-    tags = ["no-sandbox", "requires-network", "slow"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "slow",
+    ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

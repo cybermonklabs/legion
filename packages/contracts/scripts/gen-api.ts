@@ -118,17 +118,25 @@ ${owned}`;
 
 // A module that already holds its render is left alone, so an install that changed nothing
 // leaves the file's time where it was and a type checker watching it has nothing to redo.
-if (import.meta.main) {
+// The image input checker builds into scratch and receives the actual schema entries read.
+export async function buildApi(outputDir: string): Promise<string[]> {
+  const reads: string[] = [];
   for (const module of MODULES) {
-    const document = (await assembleOpenAPI(
-      resolve(import.meta.dir, "..", module.document)
-    )) as OpenAPI3;
+    const input = resolve(import.meta.dir, "..", module.document);
+    const aggregate = resolve(outputDir, module.document);
+    mkdirSync(dirname(aggregate), { recursive: true });
+    const document = (await assembleOpenAPI(input, (file) => reads.push(file), aggregate)) as OpenAPI3;
     const source = await renderModuleSource(document, module);
-    const output = resolve(import.meta.dir, "..", module.output);
+    const output = resolve(outputDir, module.output);
     const outputFile = Bun.file(output);
     if (!(await outputFile.exists()) || (await outputFile.text()) !== source) {
       mkdirSync(dirname(output), { recursive: true });
       await Bun.write(output, source);
     }
   }
+  return reads;
+}
+
+if (import.meta.main) {
+  await buildApi(resolve(import.meta.dir, ".."));
 }

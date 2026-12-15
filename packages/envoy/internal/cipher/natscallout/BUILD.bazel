@@ -83,7 +83,10 @@ go_test(
         "storm_test.go",
         "tokens_test.go",
     ],
-    args = ["-test.skip", anchored(_STORM)],  # keep
+    args = [
+        "-test.skip",
+        anchored(_STORM),
+    ],  # keep
     data = [
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
     ],
@@ -586,10 +589,17 @@ go_tagged_test(
 go_test_part(
     name = "natscallout_storm_race_test",
     of = "natscallout_test",
-    args = ["-test.run", anchored(_STORM)],
+    args = [
+        "-test.run",
+        anchored(_STORM),
+    ],
     deadline = 1800,
     race = "on",
-    tags = ["no-sandbox", "requires-network", "slow"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "slow",
+    ],
 )
 
 # The auth service's storm at its full 500 connections, alone on a runner (envoy-go's alone unit).

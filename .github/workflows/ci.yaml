@@ -656,15 +656,20 @@ jobs:
     services:
       postgres: *postgres
       nats:
-        # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
+        # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml). Its
+        # default nats-server.conf opens the client port 4222 and the HTTP monitor port 8222, so
+        # the job publishes both and names them as the pair JOB_URLS expects (bazel/go/services.bzl):
+        # a test that inherits one inherits the other, and the daemon's Go NATS fixtures, which
+        # refuse a half-named server, meet a complete one or none (testnats.external).
         image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
-        ports: ["4222:4222"]
+        ports: ["4222:4222", "8222:8222"]
     env:
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
+      LEGION_TEST_NATS_MONITOR_URL: http://127.0.0.1:8222
       TESTCONTAINERS_RYUK_DISABLED: "true"
       GOPROXY: https://proxy.golang.org|direct
       # ci-leg.sh validate recomputes the change base as targets does (edited-migrations-base.sh).

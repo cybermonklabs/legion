@@ -474,6 +474,12 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":workflow"],
+    # testnats's private containers, not the job's NATS: that is core-only nats 2.15.1, shared by
+    # every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
+    env = {
+        "LEGION_TEST_NATS_MONITOR_URL": "",
+        "LEGION_TEST_NATS_URL": "",
+    },
     env_inherit = [
         "LEGION_E2E_PG_DSN",
         "LEGION_RUN_FUZZ_ITERS",
@@ -543,8 +549,8 @@ harness_test(
     src = "workflow-required-cases.test.sh",
     args = ["$(rootpath :held_merge_close_check)"],
     data = [
-        ":held_merge_close_check",
         "held-merge-close.json",
+        ":held_merge_close_check",
     ],
 )
 

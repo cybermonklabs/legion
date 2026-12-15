@@ -45,10 +45,19 @@ func TestNoTools(t *testing.T) {
 
 func TestNoServices(t *testing.T) {
 	TestNoTools(t)
-	for _, key := range []string{"LEGION_TEST_PG_DSN", "DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL", "LEGION_TEST_NATS_URL"} {
+	for _, key := range []string{"LEGION_TEST_PG_DSN", "DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL", "LEGION_TEST_NATS_URL", "LEGION_TEST_NATS_MONITOR_URL"} {
 		if value := os.Getenv(key); value != "" {
 			t.Errorf("no-service part inherited %s", key)
 		}
+	}
+}
+
+func TestFixedServiceVariables(t *testing.T) {
+	if got := os.Getenv("LEGION_TEST_NATS_URL"); got != "private-fixture" {
+		t.Fatalf("NATS URL = %q, want the target's fixed value", got)
+	}
+	if got := os.Getenv("LEGION_TEST_NATS_MONITOR_URL"); got != "" {
+		t.Fatalf("NATS monitor URL = %q, want the target's empty value", got)
 	}
 }
 

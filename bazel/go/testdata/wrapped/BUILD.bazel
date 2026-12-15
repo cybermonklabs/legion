@@ -9,18 +9,21 @@ wrapper_contract_tests()
 
 go_srcs(
     name = "service_test_sources",
-    deps = [":service_pipeline_test"],
     testonly = True,
+    deps = [":service_pipeline_test"],
 )
 
 harness_test(
     name = "service_deadline_test",
     src = "service.test.sh",
-    services = ["postgres"],
-    deadline = 65,
     args = ["forwarded"],
+    deadline = 65,
     env = {"SERVICE_TEST_USER_ENV": "kept"},
-    tags = ["no-sandbox", "requires-network"],
+    services = ["postgres"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 shell_service_contract()

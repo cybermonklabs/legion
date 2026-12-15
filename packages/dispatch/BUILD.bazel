@@ -236,11 +236,25 @@ bun_script_test(
     script = "census:structure",
 )
 
+# The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
+bun_script_test(
+    name = "check_clones_test",
+    command = [
+        "bash",
+        "packages/dispatch/scripts/check-clones-ci.test.sh",
+    ],
+    data = [
+        "scripts/check-clones-ci.sh",
+        "scripts/check-clones-ci.test.sh",
+    ],
+    directory = ".",
+    install = False,
+)
+
 # The scan uses the copied sources and install; the ratchet reads the exact base supplied by CI.
 # The wrapper borrows the checkout's git objects without writing its index or history.
 bun_script_test(
     name = "check_clones",
-    before = "bash packages/dispatch/scripts/check-clones-ci.test.sh",
     command = [
         "bash",
         "scripts/check-clones-ci.sh",

@@ -30,7 +30,10 @@ go_test(
         "LEGION_E2E_PG_DSN",
         "LEGION_RUN_FUZZ_ITERS",
     ],  # keep
-    tags = ["slow", "x86_64"],
+    tags = [
+        "slow",
+        "x86_64",
+    ],
     deps = [
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ompsessions",

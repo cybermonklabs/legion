@@ -6,7 +6,7 @@ source "$script_dir/test-lib.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 root=$work/root
-mkdir -p "$root/.github/scripts" "$root/packages/contracts" "$root/packages/dispatch" "$work/bin" "$root/node_modules"
+mkdir -p "$root/.github/scripts" "$root/packages/contracts" "$root/packages/dispatch" "$root/docs/site" "$work/bin" "$root/node_modules"
 cp "$script_dir/dispatch-e2e-prepare.sh" "$root/.github/scripts/"
 for name in bun bunx docker go weed; do
   cat > "$work/bin/$name" <<'STUB'
@@ -38,4 +38,13 @@ check "a shard does not install host Chromium or pull Postgres" "$(is "$(grep -E
 printf '%s\n' '//packages/dispatch:bun_test' > "$work/part"
 bash "$root/.github/scripts/dispatch-e2e-prepare.sh" "$work/part"
 check "a part without browser targets runs nothing" "$(is "$(cat "$CALLS")" '')"
+: > "$CALLS"
+: > "$GITHUB_ENV"
+printf '%s\n' '//docs/site:build' > "$work/part"
+bash "$root/.github/scripts/dispatch-e2e-prepare.sh" "$work/part"
+calls=$(cat "$CALLS")
+check "the docs site build installs host Chromium" "$(contains "$calls" 'bunx playwright install chromium')"
+check "the docs site build generates no contracts bundle" "$(is "$(grep -c '^bun ' "$CALLS" || true)" 0)"
+check "the docs site build pulls no Postgres image" "$(is "$(grep -Ec '^docker ' "$CALLS" || true)" 0)"
+check "the docs site build exports no Postgres image" "$(is "$(grep -Ec '^DISPATCH_E2E_PG_IMAGE=' "$GITHUB_ENV" || true)" 0)"
 summary "dispatch-e2e-prepare prepares only checkout and host inputs"

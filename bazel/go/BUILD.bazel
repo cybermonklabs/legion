@@ -53,6 +53,7 @@ harness_test(
     src = "required-cases-check.test.sh",
     data = ["required-cases-check.sh"],
 )
+
 # The test each go_test with services runs inside its service_test (defs.bzl): a src of the
 # `<name>_run` target of every package that has one.
 exports_files(

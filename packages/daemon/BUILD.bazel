@@ -218,8 +218,8 @@ exports_files(
         "docker/worker.Dockerfile",
     ],
     visibility = [
-        "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
+        "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/workspace:__pkg__",

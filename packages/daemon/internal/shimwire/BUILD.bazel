@@ -41,6 +41,9 @@ go_test(
     embed = [":shimwire"],
     env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],  # keep
     race = "on",  # keep
-    tags = ["slow", "x86_64"],
+    tags = [
+        "slow",
+        "x86_64",
+    ],
     deps = ["//packages/daemon/internal/testtmp"],
 )

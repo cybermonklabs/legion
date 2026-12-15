@@ -77,6 +77,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":mergebot"],
+    services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/cistore",

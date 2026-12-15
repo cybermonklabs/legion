@@ -313,7 +313,7 @@ class Routes(unittest.TestCase):
              "merge group", [arm], []),
             ("the leg gate is removed",
              [("${{ !cancelled() && matrix.leg == 3 }}", "${{ !cancelled() }}")],
-             "pull request", [arm], [("test-arm64", leg, GRAPH_COMMAND) for leg in (1, 2, 3)]),
+             "pull request", [arm], [("test-arm64", leg, GRAPH_COMMAND) for leg in range(1, 13)]),
             ("the targets gate is removed",
              [("        if: ${{ !cancelled() && (steps.route.outputs.route == 'release' || "
                "(steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}\n", "")],
@@ -340,9 +340,6 @@ class Routes(unittest.TestCase):
             ("test-x86_64 forgets the release",
              [("|| inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '') }}",
                "|| inputs.job == 'test-x86_64' }}")], "release at a tag"),
-            ("test-browser widened to every dispatch",
-             [("|| inputs.job == 'test-browser' }}", "|| github.event_name == 'workflow_dispatch' }}")],
-             "named test-arm64 on a branch"),
             ("ci-ok without the train",
              [("|| (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}",
                ") }}")], "train by sjawhar"),
@@ -363,6 +360,20 @@ class Routes(unittest.TestCase):
                 except Exception as error:  # an unresolved context is caught too
                     faults = [str(error)]
                 self.assertNotEqual(faults, [], label)
+
+    def test_browser_widened_to_every_dispatch_is_caught(self):
+        # An x86 dispatch starts smoke-image, so the browser job's own condition decides
+        # whether the browser starts. An arm dispatch would mask the bug behind that need.
+        case = next(case for case in CASES if case.name == "named test-x86_64 on a branch")
+        document = load(CI_TEXT)
+        self.assertEqual(mismatches(document, case), [])
+        self.assertEqual(started(document, case, False)[0]["test-browser"], "skipped")
+        browser = document["jobs"]["test-browser"]
+        old = "inputs.job == 'test-browser'"
+        self.assertEqual(browser["if"].count(old), 1)
+        browser["if"] = browser["if"].replace(old, "github.event_name == 'workflow_dispatch'")
+        self.assertEqual(started(document, case, False)[0]["test-browser"], "success")
+        self.assertNotEqual(mismatches(document, case), [])
 
     def test_draft_targets_gate_is_required_without_excluding_other_routes(self):
         document = load(CI_TEXT)
@@ -399,7 +410,7 @@ class NativeStormRoute(unittest.TestCase):
             enumerator.write_text("#!/bin/sh\nprintf '%s\\n' example/package\n")
             enumerator.chmod(0o755)
             xargs = directory / "xargs"
-            xargs.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n")
+            xargs.write_text("#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' \"$@\" > \"$CAPTURE\"\n")
             xargs.chmod(0o755)
             capture = directory / "arguments"
             env = {**case.environment(), "PATH": str(directory) + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),

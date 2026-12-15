@@ -272,6 +272,47 @@ test.skipIf(withoutGit)(
   rowLimit("short", "short", "short")
 );
 
+// A self-test that was a target's `before` hook is placed by no step: the group reads a target's
+// command alone, never its `before`, so a script run only from a `before` string is reported
+// unplaced. The fix for that is a target of its own whose command runs the self-test, from the
+// root (directory = ".") where the self-test, like packages/dispatch/scripts/check-clones-ci.test.sh,
+// finds the wrapper it exercises by a path from the root. This checks both halves: a self-test run
+// by such a command is placed, and the same self-test behind a `before` instead is not.
+test.skipIf(withoutGit)(
+  "a self-test run by a root-directory command is placed, and one run only by a before hook is not",
+  async () => {
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/scripts/wrapper.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/scripts/wrapper.test.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/scripts/before-only.test.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/BUILD.bazel": [
+          'load("//bazel/bun:defs.bzl", "bun_script_test")',
+          "",
+          'bun_script_test(\n    name = "wrapper_test",\n    command = ["bash", "packages/dispatch/scripts/wrapper.test.sh"],\n    directory = ".",\n)',
+          'bun_script_test(\n    name = "wrapper",\n    before = "bash packages/dispatch/scripts/before-only.test.sh",\n    command = ["bash", "scripts/wrapper.sh"],\n)',
+          "",
+        ].join("\n"),
+      },
+      env
+    );
+
+    const result = await groupRun(repo, env);
+    expect(result.hits).toEqual([
+      {
+        path: "packages/dispatch/scripts/before-only.test.sh",
+        detail:
+          "has no place: no CI step or test target runs it, no item with a place runs it, no test names it, and no guide of its package names its command",
+      },
+    ]);
+    expect(result.counts).toEqual({ items: 3, placed: 2, unplaced: 1 });
+  },
+  rowLimit("short", "short", "short")
+);
+
 // A shell script's own directory, `$(dirname "${BASH_SOURCE[0]}")` at the start of a word, is the
 // one value the group evaluates: before the script's first `cd` it is the script's directory from
 // the repository root, whatever directory the script was started in. After a `cd` it names nothing,

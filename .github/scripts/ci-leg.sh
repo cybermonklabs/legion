@@ -665,19 +665,34 @@ cmd_service() {
 # test's host go runs are told apart.
 machine_line() {
   local memory swap disk load largest="" pid rss comm target package where
-  memory=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
-  swap=$(awk '/^SwapTotal:/ { total = $2 } /^SwapFree:/ { free = $2 } END { print total - free }' /proc/meminfo)
-  disk=$(df -Pk / | awk 'NR == 2 { print $4 }')
-  load=$(cut -d ' ' -f 1 /proc/loadavg)
-  while read -r pid rss comm; do
-    target=$(test_target_of "$pid")
-    package=""
-    if [ "$comm" = compile ]; then
-      package=$(awk -v RS='\0' 'next_is_package { print; exit } $0 == "-p" { next_is_package = 1 }' "/proc/$pid/cmdline" 2> /dev/null) || package=""
-    fi
-    where="${package:+$package}${package:+${target:+ in }}${target}"
-    largest+="${largest:+, }$comm $((rss / 1024)) MB${where:+ ($where)}"
-  done < <(ps -eo pid=,rss=,comm= --sort=-rss | head -n 3)
+  if [ -n "${CI_LEG_MACHINE_SNAPSHOT:-}" ]; then
+    # A deterministic reading for the unit test, so this diagnostic's format is a control that does
+    # not depend on whatever processes share the host: the file's first line is
+    # "available-memory-kB swap-used-kB free-disk-kB load" and each further line is the
+    # tab-separated resident kB, name and where-annotation of one of the largest processes.
+    { read -r memory swap disk load
+      while IFS=$'\t' read -r rss comm where || [ -n "$rss" ]; do
+        where=${where//$'\n'/ }
+        largest+="${largest:+, }$comm $((rss / 1024)) MB${where:+ ($where)}"
+      done
+    } < "$CI_LEG_MACHINE_SNAPSHOT"
+  else
+    memory=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
+    swap=$(awk '/^SwapTotal:/ { total = $2 } /^SwapFree:/ { free = $2 } END { print total - free }' /proc/meminfo)
+    disk=$(df -Pk / | awk 'NR == 2 { print $4 }')
+    load=$(cut -d ' ' -f 1 /proc/loadavg)
+    while read -r pid rss comm; do
+      target=$(test_target_of "$pid")
+      package=""
+      if [ "$comm" = compile ]; then
+        package=$(awk -v RS='\0' 'next_is_package { print; exit } $0 == "-p" { next_is_package = 1 }' "/proc/$pid/cmdline" 2> /dev/null) || package=""
+      fi
+      where="${package:+$package}${package:+${target:+ in }}${target}"
+      # A process that shares the host can carry any TEST_TARGET, so keep this diagnostic one line.
+      where=${where//$'\n'/ }
+      largest+="${largest:+, }$comm $((rss / 1024)) MB${where:+ ($where)}"
+    done < <(ps -eo pid=,rss=,comm= --sort=-rss | head -n 3)
+  fi
   echo "ci-leg: machine $(date -u +%H:%M:%SZ): available memory ${memory:-unknown} kB, swap used ${swap:-unknown} kB, free disk ${disk:-unknown} kB, load ${load:-unknown}; largest: ${largest:-unknown}"
 }
 

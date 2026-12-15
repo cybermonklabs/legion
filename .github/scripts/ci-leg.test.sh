@@ -309,7 +309,8 @@ new_case() {
   mkdir -p "$temp/ci-targets/parts"
   unset STUB_ORDINARY_BEP STUB_FRESH_BEP STUB_ORDINARY_EXIT STUB_FRESH_EXIT STUB_DAILY_EXIT \
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
-    STUB_TEST_WORK_JSON STUB_LOAD_FAIL STUB_IMAGE_ID CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS
+    STUB_TEST_WORK_JSON STUB_LOAD_FAIL STUB_IMAGE_ID CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
+    CI_LEG_MACHINE_SNAPSHOT
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
@@ -686,6 +687,12 @@ select_leg test-arm64 1 '["//:pass_test"]'
 leg validate test-arm64 1
 leg service test-arm64 1
 export STUB_ORDINARY_BEP="$shapes/cold/bep.json" LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8
+# A fixed reading of the machine, so the diagnostic's format is checked without depending on the
+# host's live processes: two of the largest, one with a where-annotation and one without.
+printf '%s\n' '1048576 2048 500000 1.50' > "$temp/machine"
+printf '%s\t%s\t%s\n' 2097152 compile 'internal/foo in //x:y_test' >> "$temp/machine"
+printf '%s\t%s\t%s\n' 1048576 omp '' >> "$temp/machine"
+export CI_LEG_MACHINE_SNAPSHOT="$temp/machine"
 leg ordinary test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "records Bazel's exit status" "$(is "$(cat "$temp/leg/ordinary/status")" 0)"
@@ -693,8 +700,8 @@ check "runs bazel test over the part with the frozen file and its BEP in the leg
   "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --target_pattern_file=$temp/ci-targets/parts/test-arm64-1.txt")"
 check "Bazel's client environment holds the step's fuzz and property values, the change base and the event" \
   "$(has "$calls" "env LEGION_RUN_FUZZ_ITERS=2000 LEGION_KEPT_PROPERTY_RUNS=8 LEGION_BASE_SHA=$base_sha GITHUB_EVENT_NAME=pull_request CI_COMPARISON_KIND=unset")"
-check "logs the machine as Bazel starts: memory, swap, disk, load and the largest processes" \
-  "$(contains "$out" "^ci-leg: machine [0-9:]*Z: available memory [0-9]* kB, swap used [0-9]* kB, free disk [0-9]* kB, load [0-9.]*; largest: .* [0-9]* MB\( ([^)]*)\)\?$")"
+check "logs the machine as Bazel starts: memory, swap, disk, load and each of the largest processes with its work" \
+  "$(contains "$out" '^ci-leg: machine [0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z: available memory 1048576 kB, swap used 2048 kB, free disk 500000 kB, load 1.50; largest: compile 2048 MB (internal/foo in //x:y_test), omp 1024 MB$')"
 check "stops logging it once Bazel has exited" "$(is "$(count "$out" "ci-leg: machine ")" 1)"
 leg evidence test-arm64 1 ordinary
 check "evidence exits 0" "$(is "$status" 0)"
@@ -733,7 +740,7 @@ jq -c 'select(.id.buildFinished == null and .lastMessage != true)' "$shapes/cold
 export STUB_ORDINARY_BEP="$temp/partial-bep.json" STUB_TEST_WORK_JSON='{"seconds":1,"complete":false}'
 leg ordinary test-arm64 1
 leg verdict test-arm64 1
-check "partial evidence is labelled" "$(contains "$out" 'actual executed test work [0-9.]* \(partial BEP\) s; ordinary wall')"
+check "partial evidence is labelled" "$(contains "$out" 'actual executed test work [0-9.]* (partial BEP) s; ordinary wall')"
 rm -f "$temp/leg/ordinary/bep.json"
 leg verdict test-arm64 1
 check "missing evidence is unknown" "$(contains "$out" 'actual executed test work unknown s; ordinary wall')"

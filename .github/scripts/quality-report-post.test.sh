@@ -78,6 +78,14 @@ check "with the external id quality-report:<run id>" "$(is "$(field .external_id
 check "with the report's conclusion" "$(is "$(field .conclusion)" neutral)"
 check "with the report's summary" "$(contains "$(field .output.summary)" '## Quality report')"
 check "linking the triggering run" "$(is "$(field .details_url)" https://github.com/o/r/actions/runs/41)"
+check "with the neutral title" "$(is "$(field .output.title)" 'A tool did not read some changed files')"
+
+echo "case: numeric provenance also posts a neutral report"
+artifact "{\"run_id\": 41, \"run_attempt\": 2, \"head_sha\": \"$head_sha\"}" neutral
+post
+check "exits 0" "$(is "$status" 0)"
+check "posts one check run" "$(is "$(posted)" 1)"
+check "with the neutral conclusion" "$(is "$(field .conclusion)" neutral)"
 
 echo "case: a run id and an attempt written as numbers are the same run"
 artifact "{\"run_id\": 41, \"run_attempt\": 2, \"head_sha\": \"$head_sha\"}" success

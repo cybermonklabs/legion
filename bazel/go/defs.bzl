@@ -296,7 +296,12 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             fail(given.error)
         env, env_inherit = given.env, given.env_inherit
     elif not services and "external" in test_tags(tags, cacheable = cacheable):
-        env_inherit = with_job_urls(env_inherit, JOB_URLS)
+        # A target's fixed value wins over a job URL, including an empty value that selects a
+        # private fixture instead of a partially configured job service.
+        env_inherit = with_job_urls(
+            [key for key in env_inherit if key not in env],
+            [key for key in JOB_URLS if key not in env],
+        )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
     if deadline == None and check == None and tagged == None and not tools and not services:

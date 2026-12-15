@@ -237,7 +237,10 @@ filegroup(
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
-    srcs = glob(["**"], exclude = _GENERATED),
+    srcs = glob(
+        ["**"],
+        exclude = _GENERATED,
+    ),
     visibility = ["//visibility:public"],
 )
 
@@ -517,7 +520,10 @@ exports_files(
 # keep
 filegroup(
     name = "files_all",
-    srcs = glob(["**"], exclude = _GENERATED),
+    srcs = glob(
+        ["**"],
+        exclude = _GENERATED,
+    ),
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
     ],
@@ -673,7 +679,10 @@ filegroup(
 # keep
 filegroup(
     name = "files_src_dispatch_apiany_ts",
-    srcs = glob(["src/dispatch-api*.ts"], exclude = _GENERATED),
+    srcs = glob(
+        ["src/dispatch-api*.ts"],
+        exclude = _GENERATED,
+    ),
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/outbox:__pkg__",

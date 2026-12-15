@@ -362,7 +362,11 @@ go_test_part(
         anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
     ],
     deadline = 480,
-    tags = ["no-sandbox", "requires-network", "slow"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "slow",
+    ],
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.

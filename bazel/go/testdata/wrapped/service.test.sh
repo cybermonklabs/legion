@@ -5,6 +5,8 @@ set -euo pipefail
 [ -n "${LEGION_DEADLINE_END:-}" ]
 [ "${1:-}" = forwarded ]
 dsn=${LEGION_TEST_PG_DSN:?service URL missing}
+[ "${DISPATCH_TEST_DATABASE_URL:?Dispatch service URL missing}" = "$dsn" ]
+[ "${BROKER_TEST_DATABASE_URL:?broker service URL missing}" = "$dsn" ]
 port=${dsn#*127.0.0.1:}
 port=${port%%/*}
 [[ $port =~ ^[0-9]+$ ]]

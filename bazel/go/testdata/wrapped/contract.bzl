@@ -82,6 +82,31 @@ def wrapper_contract_tests():
         check = ":check",
         cacheable = True,
     )
+    for name, deadline in [("fixed_plain_test", None), ("fixed_wrapped_test", 65)]:
+        go_test(
+            name = name,
+            srcs = ["pipeline_test.go"],
+            args = ["-test.run", "^TestFixedServiceVariables$$"],
+            env = {
+                "LEGION_TEST_NATS_URL": "private-fixture",
+                "LEGION_TEST_NATS_MONITOR_URL": "",
+            },
+            deadline = deadline,
+            tags = ["requires-network"],
+        )
+        public = native.existing_rule(name)
+        _require("LEGION_TEST_NATS_URL" not in public["env_inherit"], name + " inherited a fixed NATS URL")
+        _require("LEGION_TEST_NATS_MONITOR_URL" not in public["env_inherit"], name + " inherited a fixed NATS monitor URL")
+        _require("LEGION_TEST_PG_DSN" in public["env_inherit"], name + " lost unrelated job service inputs")
+    go_test_part(
+        name = "fixed_part_test",
+        of = "fixed_wrapped_test",
+        args = ["-test.run", "^TestFixedServiceVariables$$"],
+    )
+    fixed_part = native.existing_rule("fixed_part_test")
+    _require("LEGION_TEST_NATS_URL" not in fixed_part["env_inherit"], "part inherited a fixed NATS URL")
+    _require("LEGION_TEST_NATS_MONITOR_URL" not in fixed_part["env_inherit"], "part inherited a fixed NATS monitor URL")
+    _require("LEGION_TEST_PG_DSN" in fixed_part["env_inherit"], "part lost unrelated job service inputs")
     go_test(
         name = "service_pipeline_test",
         srcs = ["pipeline_test.go"],
