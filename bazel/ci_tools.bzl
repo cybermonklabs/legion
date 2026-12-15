@@ -9,7 +9,8 @@ ci_tools_archive: a row's asset, from each source the row names, in the row's or
   the row's one digest, as .github/scripts/ci-tools.sh holds every install a CI job makes: an hour
   of 504s on GitHub's release assets otherwise holds every merge. An archive is extracted (tar.gz,
   tgz, tar.xz, tar.zst or zip); a single-file asset, or the member of an archive a row's digest is
-  of (jj), is written as one executable.
+  of (jj), is written as one executable. An archive a member is taken out of is first held to the
+  row's `primary_digest`, so no unverified archive is extracted.
 pinned_release_archive: an asset that a pin file of its own names and a Dockerfile ARG holds the
   digest of (Oh My Pi: .omp-pin and ARG OMP_SHA256), whose one source is the release.
 npm_pinned_tarball: an npm package at the version a pin file names (Claude Code's .claude-code-pin,
@@ -123,8 +124,11 @@ def _row_sides(row, name, registry):
     elif second == "ghcr-mirror" and mirror_member:
         # A third party fetches this row's primary bytes (mise, for jj), so the row writes no
         # primary. The release asset its copy is filled from is that same release, and its member
-        # is what the digest is of.
-        sides.append(struct(word = row.get("primary_source", "github-release"), url = mirror_from, member = mirror_member, served_digest = "", file = _base_name(mirror_from), token = ""))
+        # is what the digest is of. The asset is held to the row's `primary_digest`, the digest of
+        # the bytes that primary serves, before anything is taken out of it.
+        if not row.get("primary_digest"):
+            fail("ci_tools_archive: the row %s of .github/ci-tools.yaml takes %s out of %s and pins no primary_digest for that archive, which would be extracted unverified" % (name, mirror_member, mirror_from))
+        sides.append(struct(word = row.get("primary_source", "github-release"), url = mirror_from, member = mirror_member, served_digest = row.get("primary_digest", ""), file = _base_name(mirror_from), token = ""))
     if second == "ghcr-mirror":
         if not registry or "/" not in registry:
             fail("ci_tools_archive: .github/ci-tools.yaml names no registry: package <host>/<path>, where the ghcr-mirror copy of the row %s lives" % name)

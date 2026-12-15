@@ -15,11 +15,15 @@ The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a
 their workspace paths and runs, with the SDK rules_go selects for go.work, `go mod download` in
 workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod: the modules a
 build of the workspace reads, and those a build of one module alone reads. go verifies every
-module zip and go.mod it downloads against the go.sum entries of those files, and the action fails
-where go added or changed any entry of them, so the tree holds no module the checked-in sums do
-not pin. It keeps the .mod and .zip files of the download cache, the form a GOPROXY serves, and
-writes each .info as {"Version":"<version>"} alone: the proxy's .info also carries a time and the
-module's VCS origin, which no checksum covers and no build reads.
+module zip and go.mod it downloads against the go.sum entries of those files, or against
+sum.golang.org where they hold none; the action then fails where go added or changed any entry of
+them, and where a module zip it kept has no `h1:` line of its module and version in the checked-in
+go.sum and go.work.sum files (go in module mode verifies such a zip against sum.golang.org and
+writes no sum), so the tree holds no module source the checked-in sums do not pin. A .mod file is
+held to its sum line, or to sum.golang.org where the sums hold none, by go alone. It keeps the .mod
+and .zip files of the download cache, the form a GOPROXY serves, and writes each .info as
+{"Version":"<version>"} alone: the proxy's .info also carries a time and the module's VCS origin,
+which no checksum covers and no build reads.
 The action reads proxy.golang.org (requires-network), with the host's shell, coreutils and
 certificate roots, which its key does not hold; the bytes it keeps are those the sums pin, so its
 key is a sound key for them.
@@ -58,6 +62,32 @@ if ! diff -r "$work/declared" "$work/src" >&2; then
   exit 1
 fi
 download=$GOMODCACHE/cache/download
+# Every zip kept is pinned by an h1: line of the checked-in sums. A path of the download cache
+# writes each upper-case letter of a module path or version as ! and the letter in lower case.
+find "$work/declared" \\( -name go.sum -o -name go.work.sum \\) -exec cat {} + > "$work/sums"
+(cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
+if ! awk '
+  function decode(s,   out, i, c) {
+    out = ""
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (c == "!") { i++; out = out toupper(substr(s, i, 1)) } else out = out c
+    }
+    return out
+  }
+  FNR == NR { if (substr($3, 1, 3) == "h1:" && substr($2, length($2) - 6) != "/go.mod") pinned[$1 " " $2] = 1; next }
+  {
+    path = substr($0, 1, 2) == "./" ? substr($0, 3) : $0
+    at = index(path, "/@v/")
+    module = decode(substr(path, 1, at - 1))
+    version = decode(substr(path, at + 4, length(path) - at - 7))
+    if (!((module " " version) in pinned)) { print "go_module_proxy: " module " " version " was downloaded, and no checked-in go.sum or go.work.sum holds its h1: line" > "/dev/stderr"; bad = 1 }
+  }
+  END { exit bad }
+' "$work/sums" "$work/zips"; then
+  echo "go_module_proxy: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
+  exit 1
+fi
 mkdir -p "$out"
 cd "$download"
 find . -path ./sumdb -prune -o -type f \\( -name '*.mod' -o -name '*.zip' \\) -print0 \\

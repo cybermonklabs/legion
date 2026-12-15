@@ -10,13 +10,15 @@ go_library(
 
 # The replay runs the declared Quint (bazel/tools/defs.bzl's quint tool): with-tools.sh puts the
 # Quint the .github/ci-tools.yaml row pins first on PATH and sets QUINT_HOME to the directory
-# holding its pinned evaluator, both runfiles, so their bytes key the result.
+# holding its pinned evaluator, both runfiles, so their bytes key the result. block-network: Quint
+# fetches an evaluator it cannot find, and that read must fail here rather than pass.
 go_test(
     name = "fixturelock_test",
     srcs = ["lock_test.go"],
     data = [
         "//tests/models:fixture/fixture.qnt",  # keep
     ],
+    tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
     deps = [
         ":fixturelock",
