@@ -33,6 +33,7 @@ import type {
   PaintedApplication,
   PaintImage,
   PairedPressSetup,
+  PairRumState,
   ParityRecord,
   ParitySnapshot,
   RegistryDeliveryRead,
@@ -143,6 +144,29 @@ export async function enableOpenMarks(page: Page): Promise<void> {
       site: "us3.datadoghq.com",
     }
   );
+}
+
+/**
+ * Before a paired page's first navigation, takes out the RUM configuration its server wrote, at
+ * the point `enableOpenMarks` puts one in, so the app loads no RUM SDK. In a two-process run only
+ * this tree's Dispatch A writes one (`harness-listeners.ts`), and the SDK works on every read a
+ * page makes: a candidate page served by A would carry that work while a base page served by B
+ * does not. No row that measures a pair reads a RUM mark.
+ */
+async function withoutRum(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    document.addEventListener("readystatechange", () => {
+      if (document.readyState === "interactive")
+        document.getElementById("dispatch-rum-config")?.remove();
+    });
+  });
+}
+
+function readRumState(page: Page): Promise<PairRumState> {
+  return page.evaluate(() => ({
+    config: document.getElementById("dispatch-rum-config") !== null,
+    sdk: (window as SnapshotWindow).DD_RUM !== undefined,
+  }));
 }
 
 /**
@@ -2000,6 +2024,7 @@ export async function controlledPaintPair(
     const cdp = await stages.run(`${side}/controlled-session`, () => context.newCDPSession(page));
     await send(side, "HeadlessExperimental.enable", () => cdp.send("HeadlessExperimental.enable"));
     await send(side, "Performance.enable", () => cdp.send("Performance.enable"));
+    await stages.run(`${side}/without-rum`, () => withoutRum(page));
     return { page, cdp, side };
   };
   let targets: [
@@ -2561,7 +2586,8 @@ async function settleConversationReads(pair: ControlledPaintPair, key: string): 
  *  refetch interval and refuses a pair whose reads restart before the release: their sequential
  *  opens are harness order, not product scheduling. `scheduled`, the candidate/base rows, releases
  *  on the row's own schedule, so a refetch interval that the product leaves running stays in the
- *  comparison; both record each side's reads at the release. */
+ *  comparison; both record each side's reads at the release, and each page's RUM as the frame
+ *  pump pauses for it. */
 export type ReadStart = ConversationReadSetup["readStart"];
 
 export async function measureNativePaint(
@@ -2583,6 +2609,9 @@ export async function measureNativePaint(
   states: [NativePaintResult["state"], NativePaintResult["state"]];
 }> {
   if (readStart === "quiescent") await settleConversationReads(pair, key);
+  const rum = await pair.stages.run(`${key}/rum-state`, () =>
+    Promise.all(pair.pages.map((page) => readRumState(page)))
+  );
   await pair.pause();
   try {
     const baseline = await pair.frame();
@@ -2596,6 +2625,7 @@ export async function measureNativePaint(
       selected: activity[0],
       control: activity[1],
       press: pair.pressSetup,
+      rum: { selected: rum[0], control: rum[1] },
     };
     pair.stages.observe("conversation-read-setup", readSetup);
     if (
