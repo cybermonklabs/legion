@@ -7,10 +7,13 @@ import type { Subprocess } from "bun";
 import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
-// LEGION_ENVOY_STACK_BIN names an absolute directory holding natsd, fixturebuckets and listener
-// built from this checkout. The stall job links them once before its Bazel step, which passes the
-// directory to each target it runs (--test_env=LEGION_ENVOY_STACK_BIN). Each stack uses those
-// binaries without running Go, so none links them beside rows that read real clocks.
+// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding natsd,
+// fixturebuckets and listener built from this checkout (`go build -o <dir>/
+// ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener` in
+// packages/envoy): each stack uses those three binaries without running Go. In CI the test-arm64
+// leg's prepare step (.github/scripts/ci-leg.sh prepare) builds the three once, before any test
+// runs, and passes LEGION_ENVOY_STACK_BIN, their directory, to the targets that inherit it, so no
+// suite links them beside rows that read real clocks.
 const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**

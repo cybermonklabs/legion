@@ -33,9 +33,9 @@ It runs on any Linux host with `go`, `awk`, `tar`, `jj`, `git`, `bun` (after `bu
 `--claude` also needs `LEGION_TEST_CLAUDE`, an executable Claude Code, and takes `LEGION_TEST_OMP` as `LEGION_OMP_PATH` only when `LEGION_OMP_PATH` is unset.
 `LEGION_TEST_PG_DSN` is required, its host must be loopback, and, as for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh), the driver also creates Dispatch's own database on that server, so the DSN's role must be allowed to create databases and the server must offer `pgvector`.
 The broker is the run's own.
-CI's `step-models-chain` job runs the test of the Claude Code mode through Bazel (`//packages/daemon/internal/daemon:daemon_step_models_chain_test`) and not through this script.
+In CI, `ci.yaml`'s `test-x86_64` job runs the test of the Claude Code mode through Bazel (`//packages/daemon/internal/daemon:daemon_step_models_chain_test`) and not through this script.
 There the job's PostgreSQL service is the store, the job's installs name `LEGION_TEST_OMP` and `LEGION_TEST_CLAUDE`, and, with `LEGION_E2E_NATS_URL` unset, the test takes the package's own broker (`workflowNATS`).
-The job's `LEGION_E2E_DAEMON_LOG` names a file in the evidence directory of `TestStepModelsLive`, which runs after this test, so this test makes `late-completion/` inside that directory first and writes its daemon, Dispatch and pane logs there, apart from that test's own.
+The target's runner, `packages/daemon/internal/daemon/step-models-chain-run.sh`, sets `LEGION_E2E_DAEMON_LOG` to a file in the evidence directory it makes for `TestStepModelsLive`, which runs after this test, so this test makes `late-completion/` inside that directory first and writes its daemon, Dispatch and pane logs there, apart from that test's own.
 A whole run of the default mode took 134 s measured in a Legion worker pod (omp/18.16.0) with a warm Go build cache: 50 s building the driver and 78 s of proof, of which building Dispatch was 12 s and the six steps 23 s, the first of them waiting for the implementer's pane to start; the 9f1d4789 negative control's run below took 141 s the same way.
 The proof waits on no clock of its own beyond the 3 s it watches after each completion for a second request.
 The four checks are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s;
