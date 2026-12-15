@@ -316,7 +316,7 @@ func (c *apiClient) awaitRequiredChecks(ctx context.Context, repo string, rules 
 						continue
 					}
 					seen = true
-					allPassed = allPassed && run.Status == "completed" && run.Conclusion == "success"
+					allPassed = allPassed && run.Status == "completed" && cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassPass
 				}
 				if !seen || !allPassed {
 					missing = want.context
