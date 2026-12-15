@@ -760,7 +760,7 @@ def workspace_inputs():
             for spec in (data.get(field) or {}).values():
                 if isinstance(spec, str) and spec.startswith("file:"):
                     inputs.append(os.path.normpath(f"{workspace}/{spec[len('file:'):]}"))
-    inputs += sorted(path for path in tracked() if path.startswith("patches/"))
+    inputs += sorted(path for path in tracked() if path.startswith("patches/") and Path(path).name != "BUILD.bazel")
     return inputs
 
 

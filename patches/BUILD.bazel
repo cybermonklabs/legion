@@ -16,3 +16,14 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
+
+# The patches, without this BUILD file, for the install every Bun target holds
+# (//:bun_install_inputs): a change to this file alone changes no install.
+filegroup(
+    name = "non_build_files",
+    srcs = glob(
+        ["**"],
+        exclude = ["BUILD.bazel"],
+    ),
+    visibility = ["//visibility:public"],
+)

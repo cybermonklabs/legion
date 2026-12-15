@@ -60,3 +60,19 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
+
+# all_files but this BUILD file, for targets that key on what the action runs
+# (//:dispatch_browser_runtime_inputs): a change to this file alone changes no such key.
+filegroup(
+    name = "non_build_files",
+    srcs = glob(
+        ["**"],
+        exclude = ["BUILD.bazel"],
+    ),
+    data = [
+        "//tools/bazelci/cmd/runtime-inputs:all_files",
+        "//tools/bazelci/inputidentity:all_files",
+        "//tools/bazelci/runtimeinputs:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
