@@ -14,9 +14,11 @@
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
 # leg-prepare tag, and on pull_request an empty answer: an impacted file naming no target of this
 # repository, and a change whose impacted targets hold no test, where an empty change passes), the
-# legs each class needs (one per LEG_SECONDS of estimated work or per its longest test, at least one,
+# legs each class needs (as few as keep each leg's modeled wall within the class's target, its
+# longest test's own wall and at least LEG_SECONDS, and each leg at 50 tests or fewer; at least one,
 # never more than the job's maximum, so a tiny selection starts one leg a class and an empty class
-# one empty leg), the bootstrap's dealt partition and the table's packed one, each leg's flags and
+# one empty leg), the wall model (Bazel's admission of each test by its CPU and memory reservation,
+# its build lead, and exclusive tests last), the bootstrap's 60 s estimates, each leg's flags and
 # daily list, the time limits, the `legs` output every test job builds its matrix from, and the
 # manifest and part files every leg validates. Every selected test that inherits ENVOY_SMOKE_IMAGE or
 # ENVOY_SMOKE_HELD_PORT_IMAGE runs in test-x86_64's image leg, its last, which holds nothing else and
@@ -674,7 +676,7 @@ class Partition(unittest.TestCase):
                 self.assertIn("no table", graph.stderr)
                 for leg in legs.values():
                     self.assertEqual(leg["predicted_test_seconds"], 60 * len(leg["labels"]))
-                    self.assertEqual(leg["predicted_wall_seconds"], 15 * len(leg["labels"]))
+                    self.assertEqual(leg["predicted_wall_seconds"], 60 * math.ceil(len(leg["labels"]) / 4))
                     self.assertLessEqual(leg["predicted_wall_seconds"], 600)
 
     def table(self, **overrides):
@@ -1254,8 +1256,27 @@ class WallModel(unittest.TestCase):
     def test_exclusive_tests_run_alone_after_the_rest(self):
         self.assertEqual(self.wall([self.make(300, tags=["exclusive"]), self.make(300, tags=["exclusive"]),
                                     self.make(100)]), 700)
-        # The tag in a longer tag's name holds nothing.
-        self.assertEqual(self.wall([self.make(300, tags=["exclusive-if-local"])] * 2), 300)
+        # exclusive-if-local runs alone too: CI's legs run tests locally. A tag that only holds the
+        # word in a longer name holds nothing.
+        self.assertEqual(self.wall([self.make(300, tags=["exclusive-if-local"])] * 2), 600)
+        self.assertEqual(self.wall([self.make(300, tags=["not-exclusive"])] * 2), 300)
+
+    def test_tests_start_in_waves_as_their_reservations_fit(self):
+        # Four plain tests start at once (each asks 0.6 of a CPU beside the ones in use); the fifth
+        # waits for one to end.
+        self.assertEqual(self.wall([self.make(400)] * 4), 400)
+        self.assertEqual(self.wall([self.make(400)] * 5), 800)
+        # Two tests of 3,000 MB fit 8,000 beside each other; the third waits.
+        self.assertEqual(self.wall([self.make(400, tags=["resources:memory:3000"])] * 2), 400)
+        self.assertEqual(self.wall([self.make(400, tags=["resources:memory:3000"])] * 3), 800)
+        # Two tests of 2.5 CPUs start together: 2.5 + 0.6 * 2.5 is 4.
+        self.assertEqual(self.wall([self.make(600, tags=["resources:cpu:2.5"])] * 2), 600)
+        # A test's size sets its memory where no tag does: an enormous test (800 MB) does not fit
+        # beside a 7,500 MB one in 8,000 MB, so it waits; a medium one (100 MB) does.
+        heavy = self.make(100, tags=["resources:memory:7500"])
+        enormous = self.targets.Test.of(100, 0, [], "enormous")
+        self.assertEqual(self.wall([heavy, enormous]), 200)
+        self.assertEqual(self.wall([heavy, self.make(100)]), 100)
 
     def test_a_tag_with_no_amount_refuses(self):
         with self.assertRaises(self.targets.Refusal):
@@ -1364,7 +1385,23 @@ class LegWalls(unittest.TestCase):
                                   {label: {"uncached_seconds": 600} for label in labels})
         self.assertEqual(len(legs), 12)
         self.assertIn("::warning::test-arm64: its 13 tests need more than its 12 legs to stay within its "
-                      "target of 600 s; its longest leg is modeled at 1200 s", graph.stderr)
+                      "target of 600 s and 50 tests a leg; its longest leg is modeled at 1200 s and its largest "
+                      "holds 2 tests", graph.stderr)
+
+    def test_a_class_at_its_maximum_keeps_each_leg_at_fifty_tests(self):
+        # Eleven exclusive tests of 600 s and a hundred of 1 s, at most twelve legs: the hundred do not
+        # all go to the one leg the exclusive tests leave, since a leg holds at most 50 tests. Where
+        # the legs that stay within 50 cannot hold the target either, the targets job says so.
+        long = [f"//many:x{n:02d}_test" for n in range(11)]
+        short = [f"//many:s{n:03d}_test" for n in range(100)]
+        fixture = {label: {"kind": "sh_test", "tags": ["exclusive"]} for label in long}
+        fixture.update({label: {"kind": "go_test"} for label in short})
+        rows = {label: {"uncached_seconds": 600} for label in long}
+        rows.update({label: {"uncached_seconds": 1} for label in short})
+        graph, legs = self.select(fixture, rows)
+        self.assertEqual(len(legs), 12)
+        self.assertTrue(all(len(leg["labels"]) <= 50 for leg in legs.values()), {n: len(leg["labels"]) for n, leg in legs.items()})
+        self.assertIn("::warning::test-arm64: its 111 tests need more than its 12 legs", graph.stderr)
 
 
 class Slow(unittest.TestCase):

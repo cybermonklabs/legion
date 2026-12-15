@@ -112,6 +112,7 @@ environment, as Actions sets them. A refusal prints an ::error:: line and exits 
 """
 
 import argparse
+import heapq
 import json
 import math
 import os
@@ -141,6 +142,8 @@ LEG_SECONDS = 600
 # reservation fits beside the ones already running.
 LEG_CPUS = 4
 LEG_RAM_MB = 16384
+# The memory a test reserves by its size where no tag names one (TestTargetProperties, Bazel 8.9.0).
+SIZE_MEMORY_MB = {"small": 20, "medium": 100, "large": 300, "enormous": 800}
 BAZELRC = Path(".bazelrc")
 # The most tests a leg holds. A test's build lead was measured in legs of at most 50 tests (groups
 # 245 to 247, runs 49590683601, 49594336063 and 49606881298); a leg of more compiles more of the
@@ -210,7 +213,8 @@ def quoted_set(labels):
 
 
 def query_xml(expression):
-    """The rules `bazel query` answers for expression, by label: kind, tags, data and env_inherit.
+    """The rules `bazel query` answers for expression, by label: kind, tags, data, env_inherit and
+    size (medium where the rule sets none, as --noxml:default_values leaves it out).
     The expression goes through --query_file, since an impacted set can hold thousands of labels."""
     with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
         handle.write(expression + "\n")
@@ -232,8 +236,9 @@ def query_xml(expression):
         data = [value.get("value") for value in lists["data"].findall("label")] if "data" in lists else []
         env_inherit = ([value.get("value") for value in lists["env_inherit"].findall("string")]
                        if "env_inherit" in lists else [])
+        strings = {item.get("name"): item.get("value") for item in element.findall("string")}
         rules[element.get("name")] = {"kind": element.get("class"), "tags": tags, "data": data,
-                                      "env_inherit": env_inherit}
+                                      "env_inherit": env_inherit, "size": strings.get("size", "medium")}
     return rules
 
 
@@ -462,12 +467,13 @@ class Test(typing.NamedTuple):
     memory_mb: float
 
     @classmethod
-    def of(cls, seconds, lead, tags):
-        """The test of an estimate, a lead and the tags Bazel schedules it by: `exclusive`, and the
-        reservations cpu:<n>, resources:cpu:<n> and resources:memory:<MB>
-        (TestTargetProperties.parseTags, Bazel 8.9.0). A test that names none reserves one CPU and
-        its size's memory, at most 800 MB, which holds no leg."""
-        cpus, memory = 1.0, 0.0
+    def of(cls, seconds, lead, tags, size="medium"):
+        """The test of an estimate, a lead, the tags Bazel schedules it by and its size. A test
+        reserves one CPU and its size's memory (TestTargetProperties, Bazel 8.9.0: 20, 100, 300 or
+        800 MB), and the tags cpu:<n>, resources:cpu:<n> and resources:memory:<MB> replace either
+        (parseTags). `exclusive` and `exclusive-if-local` both run it alone after every other test,
+        since CI's legs run tests locally (.bazelrc's --spawn_strategy ends in local)."""
+        cpus, memory = 1.0, float(SIZE_MEMORY_MB.get(size, SIZE_MEMORY_MB["medium"]))
         for tag in tags:
             for prefix in ("cpu:", "resources:cpu:", "resources:memory:"):
                 if tag.startswith(prefix):
@@ -479,38 +485,69 @@ class Test(typing.NamedTuple):
                         memory = amount
                     else:
                         cpus = amount
-        return cls(seconds, lead, "exclusive" in tags, cpus, memory)
+        return cls(seconds, lead, bool({"exclusive", "exclusive-if-local"} & set(tags)), cpus, memory)
 
     def holds_leg(self, memory_mb):
-        """Whether it runs beside no other such test: it reserves more than half the leg's memory,
-        or every CPU, beside which Bazel starts nothing."""
+        """Whether it holds the whole runner while it runs: it reserves more than half the leg's
+        memory, beside which no compile of a large package (8,500 MB) starts, or every CPU, beside
+        which nothing starts."""
         return self.memory_mb > memory_mb / 2 or self.cpus >= LEG_CPUS
+
+
+def fits(test, used_cpus, used_memory, memory_mb):
+    """Whether Bazel 8.9.0's ResourceManager starts the test beside the reservations in use: each
+    resource is free where nothing holds it, the test asks none of it, or what is used plus what it
+    asks fits, the CPU asked counted at 0.6 of its reservation (MIN_NECESSARY_RATIO)."""
+    return ((test.cpus == 0 or used_cpus <= 0 or used_cpus + 0.6 * test.cpus <= LEG_CPUS)
+            and (test.memory_mb == 0 or used_memory <= 0 or used_memory + test.memory_mb <= memory_mb))
 
 
 def wall(tests, memory_mb):
     """A leg's modeled wall time: the seconds from the start of its bazel test command until its last
     test ends, as Bazel's scheduler runs them on the leg's runner of LEG_CPUS and memory_mb.
 
-    No test starts before its lead. The tests that hold the leg run one after another, the earliest
-    lead first, and each such run holds the whole runner, so it also delays the build of every such
-    test queued after it: one starts no sooner than its lead plus the runs before it. Every test but
-    the exclusive ones shares the CPUs, so together they end no sooner than their CPU-seconds over
-    LEG_CPUS after the earliest lead, and none ends sooner than its own lead and run. The exclusive
-    tests then run one at a time, as Bazel runs an exclusive test alone after every other.
+    Each test is queued at its lead, when its inputs are built, except that a test that holds the
+    leg waits also for the runs of every such test queued before it, which held the runner while its
+    compile waited. Whenever a test is queued or one ends, the queued tests start in queue order
+    wherever each fits beside the running ones (fits), as Bazel grants waiting requests; a test runs
+    its seconds and releases its reservation. The exclusive tests then run one at a time, as Bazel
+    runs an exclusive test alone after every other.
 
     Group 246's test-arm64 leg 6: api_pg_stat_test (288 s) and api_group2_test (891 s), 7,500 MB
     each, queued at 536 and 538 s once their compiles ended, one after the other, then a 23 s
     exclusive tail: 1,740 s modeled, 1,743 s measured."""
-    shared = [test for test in tests if not test.exclusive]
-    end = 0.0
-    if shared:
-        chain = held = 0.0
-        for test in sorted((test for test in shared if test.holds_leg(memory_mb)), key=lambda test: test.lead):
-            chain = max(chain, test.lead + held) + test.seconds
+    queue, held = [], 0.0
+    for test in sorted((test for test in tests if not test.exclusive), key=lambda test: test.lead):
+        ready = test.lead
+        if test.holds_leg(memory_mb):
+            ready += held
             held += test.seconds
-        cpu_seconds = sum(test.seconds * min(test.cpus, LEG_CPUS) for test in shared)
-        end = max(chain, max(test.lead + test.seconds for test in shared),
-                  min(test.lead for test in shared) + cpu_seconds / LEG_CPUS)
+        queue.append((ready, test))
+    queue.sort(key=lambda item: item[0])
+    now = end = used_cpus = used_memory = 0.0
+    running, waiting, queued = [], [], 0
+    while queued < len(queue) or waiting:
+        while queued < len(queue) and queue[queued][0] <= now:
+            waiting.append(queue[queued][1])
+            queued += 1
+        still = []
+        for test in waiting:
+            if fits(test, used_cpus, used_memory, memory_mb):
+                used_cpus += test.cpus
+                used_memory += test.memory_mb
+                heapq.heappush(running, (now + test.seconds, test.cpus, test.memory_mb))
+                end = max(end, now + test.seconds)
+            else:
+                still.append(test)
+        waiting = still
+        events = ([running[0][0]] if running else []) + ([queue[queued][0]] if queued < len(queue) else [])
+        if not events:
+            break
+        now = min(events)
+        while running and running[0][0] <= now:
+            _, cpus, memory = heapq.heappop(running)
+            used_cpus = 0.0 if not running else used_cpus - cpus
+            used_memory = 0.0 if not running else used_memory - memory
     for test in sorted((test for test in tests if test.exclusive), key=lambda test: test.lead):
         end = max(end, test.lead) + test.seconds
     return end
@@ -523,15 +560,16 @@ def target(tests, memory_mb):
 
 
 def pack(tests, most, memory_mb):
-    """A class's parts: each leg's modeled wall time at or under the class's target, in as few legs
-    as that takes, never more than most. The tests go the longest own wall first (the lower label on
-    a tie), each onto the leg whose wall stays within the target and is least after it (the lower leg
-    on a tie) among the legs holding fewer than LEG_TESTS, and onto a new leg where none stays
-    within it. A second packing then deals the same
-    tests over that many legs from the start, each onto the least such leg, which spreads tests that
-    opened legs late; the packing whose longest leg is shorter stands, the first on a tie. Where
-    most legs cannot hold the target, a test goes onto the leg whose wall is least after it, and the
-    caller names the overrun. Returns the parts, each sorted, none empty, and their walls."""
+    """A class's parts: each leg's modeled wall time at or under the class's target and its tests at
+    most LEG_TESTS, in as few legs as that takes, never more than most. The tests go the longest own
+    wall first (the lower label on a tie), each onto the leg whose wall stays within the target and
+    is least after it (the lower leg on a tie) among the legs holding fewer than LEG_TESTS, and onto
+    a new leg where none does. A second packing then deals the same tests over that many legs from
+    the start, each onto the least such leg, which spreads tests that opened legs late; the packing
+    whose longest leg is shorter stands, the first on a tie. Where most legs cannot hold the target,
+    a test goes onto the leg whose wall is least after it among those holding fewer than LEG_TESTS
+    (among all of them where none does), and the caller names the overrun. Returns the parts, each
+    sorted, none empty, and their walls."""
     if not tests:
         return [], []
     limit = target(tests, memory_mb)
@@ -541,13 +579,14 @@ def pack(tests, most, memory_mb):
         parts = [[] for _ in range(legs)]
         for label in order:
             after = [wall([tests[item] for item in part] + [tests[label]], memory_mb) for part in parts]
-            fitting = [leg for leg in range(len(parts)) if after[leg] <= limit and len(parts[leg]) < LEG_TESTS]
+            room = [leg for leg in range(len(parts)) if len(parts[leg]) < LEG_TESTS]
+            fitting = [leg for leg in room if after[leg] <= limit]
             if fitting:
                 parts[min(fitting, key=lambda leg: (after[leg], leg))].append(label)
             elif grow and len(parts) < most:
                 parts.append([label])
             else:
-                parts[min(range(len(parts)), key=lambda leg: (after[leg], leg))].append(label)
+                parts[min(room or range(len(parts)), key=lambda leg: (after[leg], leg))].append(label)
         parts = [sorted(part) for part in parts if part]
         return parts, [wall([tests[label] for label in part], memory_mb) for part in parts]
 
@@ -691,15 +730,17 @@ def select(args):
         limit, setup = limit_minutes(table, job, pair)
         times = estimates(chosen[job], table, job)
         lead = leads(times, table)
-        modeled = {label: Test.of(seconds, lead[label], tests[label]["tags"]) for label, seconds in times.items()}
+        modeled = {label: Test.of(seconds, lead[label], tests[label]["tags"], tests[label].get("size", "medium"))
+                   for label, seconds in times.items()}
         image = sorted(label for label in readers if label in times)
         others = {label: test for label, test in modeled.items() if label not in image}
         room = most - 1 if image else most
         parts, walls = pack(others, room, memory_mb)
         bound = target(others, memory_mb)
-        if others and max(walls) > bound:
+        if others and (max(walls) > bound or max(map(len, parts)) > LEG_TESTS):
             print(f"::warning::{job}: its {len(others)} tests need more than its {room} legs to stay within its target "
-                  f"of {bound:g} s; its longest leg is modeled at {max(walls):g} s", file=sys.stderr)
+                  f"of {bound:g} s and {LEG_TESTS} tests a leg; its longest leg is modeled at {max(walls):g} s and its "
+                  f"largest holds {max(map(len, parts))} tests", file=sys.stderr)
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)
