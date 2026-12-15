@@ -70,7 +70,10 @@ type r4PreparedSent struct {
 	err    error
 }
 
+// r4PreparedSend sends request, recording what it presents (identifierRecordPresentation) as the
+// stack's own sender does, so the window it is sent in judges its token's use.
 func r4PreparedSend(client *http.Client, request *http.Request) r4PreparedSent {
+	identifierRecordPresentation(request.URL.String(), request.Header)
 	win := identifierTimeWindow{Start: time.Now()}
 	response, err := client.Do(request)
 	if err != nil {

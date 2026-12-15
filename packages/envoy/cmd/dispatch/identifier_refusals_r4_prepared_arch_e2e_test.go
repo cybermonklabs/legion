@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -262,17 +263,28 @@ type r4PreparedArchTitleComponent struct {
 }
 
 // r4PreparedArchTitleComponents are the case's notes: engine's title decodes a lone CR and
-// carries exact file, directory and glob selectors that decode one too; the others are the title
-// controls, of which mixed alone holds a lone CR.
+// carries exact file, directory and glob selectors that decode one too, each between two upper-case
+// tokens of its own (r4PreparedArchTitlePathTokens); the others are the title controls, of which
+// mixed alone holds a lone CR.
 func r4PreparedArchTitleComponents() []r4PreparedArchTitleComponent {
 	return []r4PreparedArchTitleComponent{
-		{"engine", `"R4ATTITLEA\rR4ATTITLEB"`, "R4ATTITLEA\rR4ATTITLEB", []string{"pkg/exact\rfile.go", "pkg/dir\rowner", "pkg/glob\r*.go"}},
+		{"engine", `"R4ATTITLEA\rR4ATTITLEB"`, "R4ATTITLEA\rR4ATTITLEB", []string{"pkg/R4ATEXACTA\rR4ATEXACTB.go", "pkg/R4ATDIRA\rR4ATDIRB", "pkg/R4ATGLOBA\rR4ATGLOBB*.go"}},
 		{"ctl-plain", `"R4ATPLAIN"`, "R4ATPLAIN", nil},
 		{"ctl-lf", `"R4ATLF\nTAIL"`, "R4ATLF\nTAIL", nil},
 		{"ctl-crlf", `"R4ATCRLF\r\nTAIL"`, "R4ATCRLF\r\nTAIL", nil},
 		{"ctl-mixed", `"R4ATMIX\r\r\nTAIL"`, "R4ATMIX\r\r\nTAIL", nil},
 		{"ctl-literal", `"R4ATLIT\\rTAIL"`, `R4ATLIT\rTAIL`, nil},
 	}
+}
+
+// r4PreparedArchTitlePathTokens are the side tokens of each of engine's path selectors, the tokens
+// before and after its lone CR, by which a scan of H's output finds any spelling of the selector.
+func r4PreparedArchTitlePathTokens() []identifierSideTokenPair {
+	var tokens []identifierSideTokenPair
+	for _, path := range r4PreparedArchTitleComponents()[0].paths {
+		tokens = append(tokens, r4NativeLoneCRTokens("components.paths[]", path)...)
+	}
+	return tokens
 }
 
 func r4PreparedArchTitleFiles(engineYAML string) map[string][]byte {
@@ -1100,6 +1112,11 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		r4PreparedObserveArchLog(obs, s)
 		r4PreparedObserveArchModel(t, obs, s, lastEvent, firstSync, secondStep)
 		r4PreparedEvidence(t, []string{"D22", "D38"}, fmt.Sprintf("role=%s case=%s events=%d", role.Name, name, len(obs.Tables["events"])), "head="+r4PreparedShape(head))
+		if name == "exact-paths" && role.Name == roles.Head.Name {
+			// The scan reads H's whole output, its shutdown included.
+			s.stop(t)
+			r4NativeAssertNoLeakOnH(t, "architecture-title/exact-paths/logs", nil, nil, strings.Split(s.Process.Output.String(), "\n"), r4PreparedArchTitlePathTokens(), nil)
+		}
 		return obs, head, answerEvents, factsFound
 	}
 
@@ -1269,9 +1286,9 @@ func r4PreparedCheckPathConsumers(t *testing.T, paths []string) {
 	repo := fstest.MapFS{
 		".dispatch/architecture/dispatch-server.md":   {Data: []byte("---\ntitle: Server\n---\nServer.\n")},
 		".dispatch/architecture/dispatch-selector.md": {Data: []byte(note.String())},
-		"pkg/exact\rfile.go":                          {Data: []byte("package selected\n")},
-		"pkg/dir\rowner/owned.go":                     {Data: []byte("package selected\n")},
-		"pkg/glob\rselected.go":                       {Data: []byte("package selected\n")},
+		"pkg/R4ATEXACTA\rR4ATEXACTB.go":               {Data: []byte("package selected\n")},
+		"pkg/R4ATDIRA\rR4ATDIRB/owned.go":             {Data: []byte("package selected\n")},
+		"pkg/R4ATGLOBA\rR4ATGLOBBselected.go":         {Data: []byte("package selected\n")},
 	}
 	model, err := tables.ReadModules(repo)
 	if err != nil {
@@ -1281,13 +1298,13 @@ func r4PreparedCheckPathConsumers(t *testing.T, paths []string) {
 		path string
 		want string
 	}{
-		{"pkg/exact\rfile.go", "selector"},
-		{"pkg/dir\rowner/owned.go", "selector"},
-		{"pkg/glob\rselected.go", "selector"},
-		{"pkg/exact\nfile.go", ""},
-		{"pkg/dir\nowner/owned.go", ""},
-		{"pkg/glob\nselected.go", ""},
-		{"pkg/dir\rowner-near/owned.go", ""},
+		{"pkg/R4ATEXACTA\rR4ATEXACTB.go", "selector"},
+		{"pkg/R4ATDIRA\rR4ATDIRB/owned.go", "selector"},
+		{"pkg/R4ATGLOBA\rR4ATGLOBBselected.go", "selector"},
+		{"pkg/R4ATEXACTA\nR4ATEXACTB.go", ""},
+		{"pkg/R4ATDIRA\nR4ATDIRB/owned.go", ""},
+		{"pkg/R4ATGLOBA\nR4ATGLOBBselected.go", ""},
+		{"pkg/R4ATDIRA\rR4ATDIRB-near/owned.go", ""},
 	} {
 		got, err := model.ModuleOf(example.path)
 		if err != nil || got != example.want {
@@ -1296,5 +1313,59 @@ func r4PreparedCheckPathConsumers(t *testing.T, paths []string) {
 	}
 	if _, err := model.ModuleOf("../outside.go"); err == nil {
 		t.Error("path consumer accepted a non-repository-relative path")
+	}
+}
+
+// TestIdentifierR4ArchitectureTitleComparesEachFetch holds architecture-title's windows to every
+// GitHub call each program's process made in them: each stack's GitHub front logs the calls the
+// case's stand-in answers (r4StartGitHubFront), so B's and H's windows compare their fetches call
+// by call, and one tree fetch more on one side fails.
+func TestIdentifierR4ArchitectureTitleComparesEachFetch(t *testing.T) {
+	capturing := idRefEffectCapture.Load()
+	idRefEffectCapture.Store(true)
+	t.Cleanup(func() { idRefEffectCapture.Store(capturing) })
+	const treeSHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	gh := r4PreparedNewArchGitHub(t)
+	gh.setRepo(r4PreparedArchTitleRepo, &r4PreparedArchRepo{commit: idRefGitHubCommit, treeSHA: treeSHA, files: r4PreparedArchTitleFiles("")})
+	client := &http.Client{Timeout: 10 * time.Second}
+	window := func(fetches int) r4Observation {
+		probes := &identifierExternalProbes{}
+		front := r4StartGitHubFront(t, probes, gh.server.URL)
+		before := identifierEffectSnapshot{Probes: map[string]int64{}, Calls: captureIdentifierProbeCalls(probes), At: time.Now()}
+		for range fetches {
+			resp, err := client.Get(front + "/repos/" + r4PreparedArchTitleRepo + "/git/trees/" + treeSHA + "?recursive=1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("tree fetch through the front: status=%d err=%v", resp.StatusCode, err)
+			}
+		}
+		r4PreparedPoll(t, "the GitHub front logging each fetch", 10*time.Second, func() (string, bool) {
+			logged := len(probes.GitHubCalls())
+			return fmt.Sprintf("logged=%d", logged), logged == fetches
+		})
+		after := identifierEffectSnapshot{Probes: map[string]int64{}, Calls: captureIdentifierProbeCalls(probes), At: time.Now()}
+		endpoint, err := url.Parse(front)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{}, Window: identifierTimeWindow{Start: before.At}}
+		if err := r4WindowFronts(delta, before, after, map[string]string{"github": endpoint.Host}, &identifierEffectConfig{}); err != nil {
+			t.Fatal(err)
+		}
+		var obs r4Observation
+		r4ObserveWindow(&obs, "sync-1", delta)
+		return obs
+	}
+	b := window(1)
+	if res := compareR4BToH(b, window(1), r4ComparisonConfig{}); !res.Equal {
+		t.Fatalf("one tree fetch on each side: %s", strings.Join(res.Differences, "; "))
+	}
+	res := compareR4BToH(b, window(2), r4ComparisonConfig{})
+	if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "effect:github-calls-right[1]") }) {
+		t.Fatalf("one tree fetch more on H: equal=%t differences=%s", res.Equal, strings.Join(res.Differences, "; "))
 	}
 }
