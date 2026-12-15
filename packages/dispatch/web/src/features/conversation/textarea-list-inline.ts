@@ -117,8 +117,7 @@ export function splitMarks(text: string, nodes: readonly Inline[], offset: numbe
 
 /** The run of literal emphasis or strikethrough delimiters that `offset` splits inside the words
  *  `nodes`, or none. Text, not a mark, holds the run: cutting its length can change CommonMark's
- *  delimiter pairing, so the two parts can need escaping to stay the same literal characters.
- *  An escaped first delimiter is no part of the run that follows it. */
+ *  delimiter pairing, so the two parts can need escaping to stay the same literal characters. */
 export function literalDelimiterRun(
   text: string,
   nodes: readonly Inline[],
@@ -131,16 +130,31 @@ export function literalDelimiterRun(
   }
   const char = text[offset];
   if (char !== text[offset - 1] || !/[*_~]/.test(char)) return undefined;
-  const from = node.position?.start.offset ?? offset;
-  const to = node.position?.end.offset ?? offset;
-  let start = offset;
-  let end = offset;
+  const [start, end] = delimiterRun(
+    text,
+    char,
+    [offset, offset],
+    [node.position?.start.offset ?? offset, node.position?.end.offset ?? offset]
+  );
+  return start < offset ? [start, end] : undefined;
+}
+
+/** The run of the delimiter `char` in `text` that holds `held`, as far as it goes inside `within`,
+ *  the text node that holds it. An escaped first delimiter is no part of the run that follows it. */
+export function delimiterRun(
+  text: string,
+  char: string,
+  held: readonly [number, number],
+  within: readonly [number, number]
+): readonly [number, number] {
+  let [start, end] = held;
+  const [from, to] = within;
   while (start > from && text[start - 1] === char) start--;
   while (end < to && text[end] === char) end++;
   let escapes = 0;
   while (start - escapes > from && text[start - escapes - 1] === "\\") escapes++;
   if (escapes % 2 === 1) start++;
-  return start < offset ? [start, end] : undefined;
+  return [start, end];
 }
 
 /** Whether `words`, a part of the words of the code span `mark`, read as its code with the span's

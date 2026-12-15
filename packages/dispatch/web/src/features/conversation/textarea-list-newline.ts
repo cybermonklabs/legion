@@ -2,6 +2,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 
 import {
   afterOpeners,
+  delimiterRun,
   literalDelimiterRun,
   splitMarks,
   stripsSpace,
@@ -283,13 +284,7 @@ function literalSplitRun(
   const from = node?.position?.start.offset;
   const to = node?.position?.end.offset;
   if (from === undefined || to === undefined || !/[*_~]/.test(char ?? "")) return undefined;
-  let start = charAt;
-  let end = charAt + 1;
-  while (start > from && text[start - 1] === char) start--;
-  while (end < to && text[end] === char) end++;
-  let escapes = 0;
-  while (start - escapes > from && text[start - escapes - 1] === "\\") escapes++;
-  if (escapes % 2 === 1) start++;
+  const [start, end] = delimiterRun(text, char, [charAt, charAt + 1], [from, to]);
   if (start >= end || (start !== at && end !== at)) return undefined;
   const before = text[start - 1] ?? "";
   const after = text[end] ?? "";
