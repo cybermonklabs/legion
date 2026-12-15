@@ -142,6 +142,8 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	}
 	seedHiddenRefsReads(t, tour, f)
 	seedHiddenOrgReads(t, tour, f)
+	seedHiddenOrgChain(t, f)
+	seedSeenTreeAndBoard(t, f)
 	fillCoverageCounts(t, tour.database)
 	for path, body := range map[string]string{
 		"/api/v1/comments/" + f.hidden.comment: "A remark on HIDDEN, corrected.",
