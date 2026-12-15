@@ -461,3 +461,70 @@ func TestAWriterOfASeenNodeThatIsAHiddenSessionAnswersBlank(t *testing.T) {
 		}
 	}
 }
+
+// TestThePersonPageAnswersADeleterThatIsAHiddenSessionBlank drives the deleted_by of the rows of a
+// person's page. Alice writes two comments on SEEN's issue and deletes both, and each mark is then
+// stored as a delete through HIDDEN's session stores it: the first by the session itself, the
+// second by alice acting through the session (an act naming it), a shape a route writes for an
+// agent's credential acting as its person. sightOutsider reads both rows on alice's page, in both
+// versions: the first's deleter blank, and the second's alice with no act. sightControl reads the
+// session in each.
+func TestThePersonPageAnswersADeleterThatIsAHiddenSessionBlank(t *testing.T) {
+	t.Parallel()
+	var bySession, byAct string
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
+		for _, id := range []*string{&bySession, &byAct} {
+			*id = createReferenceAPIComment(t, f.rig.handler, f.seen.issue, "A remark alice takes back.").ID
+			if deleted := dispatchRequest(t, f.rig.handler, http.MethodDelete, "/api/v1/comments/"+*id, nil, brokerTestPerson); deleted.Code != http.StatusOK {
+				t.Fatalf("delete alice's comment %s: %d %s", *id, deleted.Code, deleted.Body.String())
+			}
+		}
+	})
+	seedExec(t, f.rig.database, "mark the first delete as HIDDEN's session's",
+		`update comments set deleted_by = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1::uuid`, bySession, f.hiddenSession)
+	seedExec(t, f.rig.database, "mark the second delete as alice's through HIDDEN's session",
+		`update comments set deleted_by = jsonb_build_object('kind', 'user', 'id', $2::text, 'act', jsonb_build_object('session', $3::text))
+		where id = $1::uuid`, byAct, brokerTestPerson, f.hiddenSession)
+	type row struct {
+		ID        string       `json:"id"`
+		DeletedBy *model.Actor `json:"deleted_by"`
+	}
+	deleters := func(path, login string) map[string]*model.Actor {
+		t.Helper()
+		response := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: GET %s: %d %s, want 200", login, path, response.Code, response.Body.String())
+		}
+		read := decodeBody[struct {
+			Rows  []row `json:"rows"`
+			Items []row `json:"items"`
+		}](t, response)
+		found := map[string]*model.Actor{}
+		for _, listed := range slices.Concat(read.Rows, read.Items) {
+			found[listed.ID] = listed.DeletedBy
+		}
+		return found
+	}
+	paths := []string{"/api/v1/people/" + brokerTestPerson + "/nodes", "/api/v2/nodes?" + url.Values{"person": {brokerTestPerson}}.Encode()}
+	for _, login := range []string{sightControl, sightOutsider} {
+		sees := login == sightControl
+		for _, path := range paths {
+			found := deleters(path, login)
+			session, act := found[bySession], found[byAct]
+			if session == nil || act == nil {
+				t.Errorf("%s: GET %s lists the deleted comments %s and %s with the deleters %v and %v, want both rows with a deleter",
+					login, path, bySession, byAct, session, act)
+				continue
+			}
+			if names := session.Kind == "session" && session.ID == f.hiddenSession; names != sees || !sees && (session.Kind != "" || session.ID != "") {
+				t.Errorf("%s: GET %s answers the session's delete deleted by %+v, want HIDDEN's session: %t, else blank", login, path, *session, sees)
+			}
+			if act.Kind != "user" || act.ID != brokerTestPerson {
+				t.Errorf("%s: GET %s answers alice's delete deleted by %+v, want alice", login, path, *act)
+			}
+			if names := act.Act != nil && act.Act.Session == f.hiddenSession; names != sees || !sees && act.Act != nil {
+				t.Errorf("%s: GET %s answers alice's delete with the act %+v, want HIDDEN's session as its agent: %t, else none", login, path, act.Act, sees)
+			}
+		}
+	}
+}
