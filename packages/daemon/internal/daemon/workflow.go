@@ -252,6 +252,10 @@ type workflowRuntime struct {
 	// wakeAtCorePoints); openWorkflow makes it, and nil, in a runtime a test builds by hand, is no
 	// timer.
 	coreRearm chan struct{}
+	// coreBooted is closed once this boot's fact is applied (openCoreTimer), which lets the core's
+	// timer arm; nil, in a runtime a test builds by hand, holds the timer back for nothing.
+	coreBooted     chan struct{}
+	coreBootedOnce sync.Once
 	// lingerWake carries the deadline each admission pass that judges the block reports (admit's
 	// block rule, Admission.Apply), the next moment that block can change with no write, to the
 	// daemon's one timer for it (wakeAtLingerDeadlines); openWorkflow registers it with the
@@ -1004,7 +1008,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.IssueLocks = w.issueLocks
 	w.engine = workflow.New(w.records, engineCfg, log)
 	adapter := workflowcore.New(w.records, w.engine)
-	w.coreRearm = make(chan struct{}, 1)
+	w.coreRearm, w.coreBooted = make(chan struct{}, 1), make(chan struct{})
 	w.runner = w.coreRunner(adapter)
 	w.engine.UseCoreEvents(workflowcore.NewEvents(w.runner, adapter))
 	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
@@ -3280,7 +3284,17 @@ func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 			}
 		}
 	}
+	w.openCoreTimer()
 	return nil
+}
+
+// openCoreTimer lets the core's timer arm (wakeAtCorePoints) once this boot's fact is applied, after
+// the boot sweep delivered what fell due while the daemon was down. A runtime with no timer, a test's,
+// has nothing to open.
+func (w *workflowRuntime) openCoreTimer() {
+	if w.coreBooted != nil {
+		w.coreBootedOnce.Do(func() { close(w.coreBooted) })
+	}
 }
 
 // bootFact is the source and the event id the fact of boot bootID is applied under (booted), the
@@ -3381,12 +3395,21 @@ type coreTimerRunner interface {
 // assumes a point is delivered within the runner's allowance r, ten seconds, and the outage point
 // falls r before the deadline. It reads the next due time again at each re-arm (rearmCore): after
 // each apply commits, which can keep an earlier one, and after each sweep, the boot's included. At
-// the due time it sweeps. The entry sweep's tick still sweeps every period, as the fallback.
+// the due time it sweeps. The entry sweep's tick still sweeps every period, as the fallback. It arms
+// first once this boot's fact is applied (openCoreTimer): what fell due while the daemon was down is
+// the boot sweep's to deliver, before that fact (booted).
 func (w *workflowRuntime) wakeAtCorePoints(ctx context.Context) {
 	w.wakeAtCorePointsOf(ctx, w.runner)
 }
 
 func (w *workflowRuntime) wakeAtCorePointsOf(ctx context.Context, runner coreTimerRunner) {
+	if w.coreBooted != nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.coreBooted:
+		}
+	}
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
