@@ -149,10 +149,11 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 // names are read under. The viewer the sight gate carried on ctx holds them too (readsHeldTo): a
 // target of a project or a conversation that viewer does not see is answered gone, as one nothing
 // addresses is, and an item it does not see is no candidate for a short id, so it makes none
-// ambiguous. A ctx that carries no viewer is held to one that sees nothing, so a caller that
-// reaches this read with no viewer is answered every target gone rather than every target. trees
-// is the request's own reader, nil for a caller that asked for no tree, which then reads no
-// block's text at all.
+// ambiguous, and a target's author or deleter that is a session that viewer does not see answers
+// blank (targetWritersSeenBy). A ctx that carries no viewer is held to one that sees nothing, so a
+// caller that reaches this read with no viewer is answered every target gone rather than every
+// target. trees is the request's own reader, nil for a caller that asked for no tree, which then
+// reads no block's text at all.
 //
 // Each reference names its target itself, so a recorded result one names is resolved as one
 // (refs.WithResultNodes): a reference to a result the reader may see answers it, not gone.
@@ -216,11 +217,33 @@ func (s *server) referenceTargets(ctx context.Context, who model.Actor, raw []st
 		answer := &answers[unresolvedAnswers[index]]
 		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
 	}
+	if sees := refs.HeldViewer(ctx); sees != nil {
+		if err := targetWritersSeenBy(ctx, s.deps.Store.Pool, *sees, answers); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
 	}
 	referenceTargetNameTrees(answers, trees != nil)
 	return answers, nil
+}
+
+// targetWritersSeenBy blanks the author and the deleter of each of answers that names a session
+// viewer does not see (actorsSeenBy), in one read for all of them: the target stays named. Each is
+// copied first, since answers naming one target share the actors the read of its name holds.
+func targetWritersSeenBy(ctx context.Context, q queryer, viewer model.Viewer, answers []displaymodel.ReferenceTarget) error {
+	var writers []*model.Actor
+	for index := range answers {
+		for _, field := range []**model.Actor{&answers[index].Author, &answers[index].DeletedBy} {
+			if *field != nil {
+				writer := **field
+				*field = &writer
+				writers = append(writers, &writer)
+			}
+		}
+	}
+	return actorsSeenBy(ctx, q, viewer, writers)
 }
 
 // nameTreeKinds are the kinds of node a reference names by the node's own id in the store (text's

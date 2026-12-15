@@ -179,7 +179,8 @@ type lensRead struct {
 	On *string `json:"on"`
 	// Author is the person or the session its authored_by tuple names, the writer
 	// graphstore.AuthorOf names of its made_by: the session its body named for a lens written on
-	// the shared bearer, and null only where the write named only a workload (spec v46 R12).
+	// the shared bearer, and null where the write named only a workload (spec v46 R12) or where
+	// it names a session the reader does not see (nodeLenses.authorsSeenBy).
 	Author      *reasoningAuthor         `json:"author"`
 	CreatedAt   time.Time                `json:"created_at"`
 	Verdict     *string                  `json:"verdict"`
@@ -262,6 +263,41 @@ func (lens *lensRead) shape(reader *displayTreeReader) {
 	for index := range lens.Risks {
 		lens.Risks[index].shape(reader)
 	}
+}
+
+// authorsSeenBy answers null the author of each lens of answer - the node itself, each lens on it
+// and each lens of each chain - that is a session viewer does not see (actorsSeenBy), as a lens
+// whose write named no author answers it, in one read for all of them: the lens stays.
+func (answer *nodeLenses) authorsSeenBy(ctx context.Context, q queryer, viewer model.Viewer) error {
+	var lenses []*lensRead
+	if answer.Lens != nil {
+		lenses = append(lenses, answer.Lens)
+	}
+	for index := range answer.Lenses {
+		lenses = append(lenses, &answer.Lenses[index])
+	}
+	for chain := range answer.Chains {
+		for index := range answer.Chains[chain].Lenses {
+			lenses = append(lenses, &answer.Chains[chain].Lenses[index])
+		}
+	}
+	authors := make([]model.Actor, len(lenses))
+	var writers []*model.Actor
+	for index, lens := range lenses {
+		if lens.Author != nil {
+			authors[index] = model.Actor{Kind: lens.Author.Kind, ID: lens.Author.ID}
+			writers = append(writers, &authors[index])
+		}
+	}
+	if err := actorsSeenBy(ctx, q, viewer, writers); err != nil {
+		return err
+	}
+	for index, lens := range lenses {
+		if lens.Author != nil && authors[index].Kind == "" {
+			lens.Author = nil
+		}
+	}
+	return nil
 }
 
 // lensRowsStatement is the statement that reads lenses for the lens read: each lens's
@@ -1068,10 +1104,10 @@ func (s *server) listLensesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // answerLenses is either version's lens read of address for the caller (readLenses), of the whole
-// chain where wholeChain says so, held to what the caller sees (readsHeldToCaller). The caller is
-// read first, so a credential that does not read is refused before the query is; then an empty
-// address, which each route passes where its query names no one read, is 400 INVALID_QUERY in the
-// route's own words, missing.
+// chain where wholeChain says so, held to what the caller sees (readsHeldToCaller), a lens's author
+// included (authorsSeenBy). The caller is read first, so a credential that does not read is refused
+// before the query is; then an empty address, which each route passes where its query names no one
+// read, is 400 INVALID_QUERY in the route's own words, missing.
 func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address string, wholeChain bool, missing string) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -1082,11 +1118,14 @@ func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address st
 		writeError(w, r, apicode.InvalidQuery, missing)
 		return
 	}
-	r, _, held := s.readsHeldToCaller(w, r)
+	r, sees, held := s.readsHeldToCaller(w, r)
 	if !held {
 		return
 	}
 	answer, err := readLenses(r.Context(), s.deps.Store.Pool, actor.Recorded(), address, wholeChain)
+	if err == nil && sees != nil {
+		err = answer.authorsSeenBy(r.Context(), s.deps.Store.Pool, *sees)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
