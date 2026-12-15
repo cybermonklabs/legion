@@ -184,8 +184,7 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
       · rw [hs] at ho; exact List.mem_singleton.mp ho
       · exact absurd (hid.trans hoe) (hown g hg hk)
     subst ho'
-    rcases hc with ⟨h1, -⟩ | ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩⟩ | ⟨h1, -⟩
-    · rw [hby] at h1; exact absurd h1 (by decide)
+    rcases hc with ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩⟩ | ⟨h1, -⟩
     · exact hnone g hg (hr.imp (fun h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩) id)
     · exact not_entered st ha hb (hen hd)
     · exact not_entered st ha hb (hen hd)
