@@ -24,36 +24,40 @@
 #                 tagged merge-group-excluded; Bazel's test cache answers the tests the change did
 #                 not touch (root R6). Every job starts. A merge group's or the bot's re-run attempt
 #                 starts them too, and ci-ok fails it: such a run is tested once.
-#   full          a schedule event, or a workflow_dispatch of refs/heads/main or of a
-#                 refs/heads/scratch/ ref naming neither a job nor two-builds-previous (the dispatch
-#                 main-bypass-check.yaml makes, and a worker's proof run on a scratch branch):
-#                 every test. Every job starts.
+#   full          a schedule event, or a workflow_dispatch of refs/heads/main naming neither a job
+#                 nor two-builds-previous (the dispatch main-bypass-check.yaml makes): every test.
+#                 Every job starts.
 #   release       a workflow_dispatch off main naming two-builds-previous and no job (the dispatch
 #                 release-envoy-listener.yaml makes): the targets tagged release-comparison, all
 #                 of them x86_64, so `targets` and test-x86_64 start.
 #   named         a workflow_dispatch naming one work job of ci.yaml: that job's whole class, slow
 #                 included. `targets` and that job start.
+#   labels        a workflow_dispatch of any ref but the train naming `targets`, a space-separated
+#                 list of test labels, and no job, two-builds-previous or merge-bot input (a proof
+#                 run of a few tests): exactly those tests, each in its class's legs. `targets` and
+#                 the three test jobs start; a class the list names nothing of takes one empty leg.
 # Refused, with an ::error:: naming why, and exit 1:
 #   * an event ci.yaml does not run on;
 #   * a job no route starts (only the work jobs below can be named);
 #   * two-builds-previous beside a job, on main, or on a train dispatch;
 #   * a job on a train dispatch, which starts every job, so the job would select nothing;
+#   * targets beside a job, two-builds-previous or a merge-bot input, or on the train, and a word
+#     of it that is not one label of this repository (//package or //package:name, no wildcard);
 #   * merge-bot-staging or merge-bot-intent beside a job or two-builds-previous, or on any ref but
 #     the bot's two prefixes, and merge-bot-staging neither true, false nor empty;
 #     merge-bot-intent without merge-bot-staging true, beside a round-trips other than default,
 #     or not a UUID (of either case); and merge-bot-staging true with no migration-base;
 #   * a refs/heads/force-march/ dispatch by any other actor that names no job;
-#   * any other dispatch off main and off a scratch branch that names neither a job nor
-#     two-builds-previous.
+#   * any other dispatch off main that names neither a job nor two-builds-previous.
 #
 # The ref and the actor are compared exactly, where GitHub's expressions ignore case: a dispatch of
-# refs/heads/Main, of refs/heads/Force-March/x or of refs/heads/Scratch/x is refused here although a
-# job's `if:` reads it as main, the train or a scratch branch. Such a run starts nothing, since
-# every work job needs `targets`.
+# refs/heads/Main, or of refs/heads/Force-March/x, is refused here although a job's `if:` reads it
+# as main or as the train. Such a run starts nothing, since every work job needs `targets`.
 #
 # Inputs, from the runner and from the step's env:
 #   GITHUB_EVENT_NAME, GITHUB_REF, GITHUB_TRIGGERING_ACTOR   as Actions sets them;
 #   CI_JOB                 the dispatch's `job` input, empty or unset elsewhere;
+#   TARGETS                the dispatch's `targets` input, empty or unset elsewhere;
 #   TWO_BUILDS_PREVIOUS    the dispatch's `two-builds-previous` input, empty or unset elsewhere;
 #   MERGE_BOT_STAGING      the dispatch's `merge-bot-staging` input, true or false, empty or unset
 #                          elsewhere;
@@ -71,8 +75,6 @@ WORK_JOBS=(test-arm64 test-x86_64 test-browser envoy-go-legs envoy-go-race-docs)
 # The actors whose dispatch of a refs/heads/force-march/ ref is the train (the group route).
 TRAIN_ACTORS=(sjawhar 'sjawhar-agent[bot]')
 TRAIN_PREFIX=refs/heads/force-march/
-# The branches a worker dispatches ci.yaml on for a proof run, which runs as a dispatch of main.
-SCRATCH_PREFIX=refs/heads/scratch/
 # The refs the merge bot dispatches ci.yaml on: a staging's numbered push, and a merge group's
 # branch, whose final tree no staging tested.
 MERGE_BOT_PREFIXES=(refs/heads/automation/merge-bot/ refs/heads/gh-readonly-queue/main/)
@@ -81,12 +83,16 @@ event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
 ref=${GITHUB_REF:?GITHUB_REF must name the ref the run is of}
 actor=${GITHUB_TRIGGERING_ACTOR:-}
 job=${CI_JOB:-}
+labels=${TARGETS:-}
 previous=${TWO_BUILDS_PREVIOUS:-}
 staging=${MERGE_BOT_STAGING:-}
 intent=${MERGE_BOT_INTENT:-}
 migration_base=${MIGRATION_BASE:-}
 round_trips=${ROUND_TRIPS:-}
 UUID='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+# One label of this repository: //package, or //package:name. No quote, space or `$` can reach the
+# query targets.py writes, and the wildcards (`...`, :all, :all-targets) are refused below.
+LABEL='^//[A-Za-z0-9_./+-]*(:[A-Za-z0-9_.+=,@~/-]+)?$'
 
 refuse() {
   echo "::error::ci-route refuses this run, so no job of it starts: $*" >&2
@@ -128,6 +134,7 @@ if [ "$staging" = true ] || [ -n "$intent" ]; then
   [ "$staging" != true ] || given=merge-bot-staging
   [ -z "$job" ] || refuse "$given is the merge bot's group route, which starts every job; dispatch it without job '$job'"
   [ -z "$previous" ] || refuse "$given is the merge bot's group route; dispatch it without two-builds-previous"
+  [ -z "$labels" ] || refuse "$given is the merge bot's group route, which requests every test; dispatch it without targets"
   on_bot_ref=
   for prefix in "${MERGE_BOT_PREFIXES[@]}"; do
     if [[ $ref == "$prefix"* ]]; then on_bot_ref=true; fi
@@ -142,6 +149,22 @@ if [ "$staging" = true ] || [ -n "$intent" ]; then
   [ "$staging" != true ] || [ -n "$migration_base" ] ||
     refuse "merge-bot-staging needs migration-base, the main commit the staged tree was built on"
   route group "the merge bot's dispatch of $ref ($given)"
+fi
+
+# A proof run of the tests targets names, through the test jobs' legs.
+if [ -n "$labels" ]; then
+  [ -z "$job" ] || refuse "targets runs the tests it names in their own classes; dispatch it without job '$job'"
+  [ -z "$previous" ] || refuse "targets cannot ride the release comparison; dispatch it without two-builds-previous"
+  [ -z "$train" ] || refuse "a dispatch of $ref by $actor is the train, which requests every test; dispatch it without targets"
+  read -r -a words <<< "$labels"
+  [ "${#words[@]}" -gt 0 ] || refuse "targets holds no label"
+  for label in "${words[@]}"; do
+    [[ $label =~ $LABEL ]] || refuse "targets word '$label' is not one label of this repository (//package:name)"
+    case $label in
+      *...* | *:all | *:all-targets) refuse "targets word '$label' is a wildcard; name each test" ;;
+    esac
+  done
+  route labels "${#words[@]} label(s) in targets, dispatched on $ref"
 fi
 
 if [ -n "$job" ]; then
@@ -163,7 +186,6 @@ if [ -n "$previous" ]; then
 fi
 
 [ "$ref" != refs/heads/main ] || route full "a dispatch of refs/heads/main"
-[[ $ref != "$SCRATCH_PREFIX"* ]] || route full "a dispatch of $ref, a scratch branch, which runs as a dispatch of main"
 [ -z "$train" ] || route group "the train, $ref, dispatched by $actor"
 [ -z "$forced" ] || refuse "a dispatch of $ref by '$actor', who does not drive the train, must name a job (one of ${WORK_JOBS[*]})"
 refuse "a dispatch of $ref, which is not refs/heads/main, must name a job (one of ${WORK_JOBS[*]}) or two-builds-previous"

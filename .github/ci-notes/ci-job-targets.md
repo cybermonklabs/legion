@@ -26,9 +26,10 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declara
 | --- | --- | --- |
 | `pull_request` | Ready pull request | Impacted tests, except `slow` and `merge-group-placement` |
 | `group` | Merge group, authorized train dispatch, or the merge bot's dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
-| `full` | Schedule, or unnamed dispatch of main or of a `scratch/` branch | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
+| `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
 | `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`; a native caller selects no Bazel tests |
+| `labels` | Dispatch naming `targets`, on any ref but the train | Exactly the tests `targets` names, each in its class's legs; a label that is no test a leg runs is refused by name |
 
 Every route excludes `native-envoy-go` targets because a retained native caller runs every test they contain.
 No route selects `ci-inner` tests directly: their wrappers run them.
@@ -44,7 +45,7 @@ The bypass checker dispatches main with `migration-base` when a push has no pass
 The daily schedule tests main's tip, including tests no recent change reached, and runs the daily cache comparison.
 A schedule uses `ci-schedule-<run id>` as its concurrency group so it cannot replace a pending bypass dispatch at the same commit.
 
-An off-main dispatch must name a work job or `two-builds-previous`, unless it is an authorized train, the merge bot's dispatch, or a dispatch of a `refs/heads/scratch/` branch, which runs as a dispatch of main does (a worker's proof run).
+An off-main dispatch must name a work job, `targets` or `two-builds-previous`, unless it is an authorized train or the merge bot's dispatch.
 In its dispatch CI mode the merge bot dispatches ci.yaml with `merge-bot-staging: true`, `migration-base` and `merge-bot-intent` (a UUID), naming no job, on `refs/heads/automation/merge-bot/<UUIDv7>/<n>` (a staging) or on a merge group's `refs/heads/gh-readonly-queue/main/` branch (a final tree no staging tested).
 ci-route.sh routes that dispatch as `group` on those refs alone, and refuses `merge-bot-staging` or `merge-bot-intent` beside a job or `two-builds-previous`, or on any other ref, and the intent beside a `round-trips` other than `default`.
 A merge-bot dispatch that carries `merge-bot-intent` must also carry `merge-bot-staging: true`; ci-route.sh refuses one that does not.
@@ -53,7 +54,9 @@ The run is a merge group of the bot's: `private-names (dispatch)` runs on its fi
 The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
-A dispatch that names a job or release comparison has no aggregate `ci-ok` verdict.
+`gh workflow run ci.yaml --ref <branch> -f targets='//packages/envoy/internal/bus:bus_test //.github/scripts:ci_route_test'` is a proof run of those tests alone: `targets` and the three test jobs start, each class's labels in its legs packed by the table, and a class the list names nothing of in one empty leg that skips its setup.
+ci-route.sh refuses `targets` beside a job, `two-builds-previous` or a merge-bot input, on the train, and any word that is not one label (`//package` or `//package:name`, no `...`, `:all` or `:all-targets`); targets.py refuses a label that is no test target, an inner test, a rig executable, or a test tagged `native-envoy-go`, `graph-audit` or `ci-shared-image`.
+A dispatch that names a job, `targets` or a release comparison has no aggregate `ci-ok` verdict.
 Release and named runs are evidence for that workload, not full CI passes; running the graph checks changes neither population.
 
 ## Graph selection and partitioning

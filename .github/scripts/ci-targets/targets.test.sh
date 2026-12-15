@@ -268,10 +268,12 @@ class Graph:
                 "GITHUB_OUTPUT": str(self.output), "GITHUB_RUN_ID": "46000000001", "GITHUB_RUN_ATTEMPT": "2",
                 "GITHUB_SHA": SHA, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref}
 
-    def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge"):
+    def select(self, route, *, job="", labels=None, impacted=None, event="pull_request", ref="refs/pull/1/merge"):
         args = ["select", "--route", route, "--out", str(self.out)]
         if job:
             args += ["--job", job]
+        if labels is not None:
+            args += ["--labels", labels]
         if impacted is not None:
             path = self.tmp / "impacted.txt"
             path.write_text("".join(f"{line}\n" for line in impacted))
@@ -619,6 +621,44 @@ class Routes(unittest.TestCase):
         refused = Graph(wrong)
         self.assertEqual(refused.select("release", event="workflow_dispatch").returncode, 1)
         self.assertIn("//a:arm_test is tagged release-comparison and runs in the arm64 class", refused.stderr)
+
+    def test_the_labels_route_runs_exactly_the_tests_it_names(self):
+        # A proof run of a few tests: each in its class's legs, slow and merge-group-excluded ones
+        # too, a package's shorthand label read as its same-named target, and a class it names
+        # nothing of takes one empty leg.
+        both = dict(GRAPH)
+        both["//x:x"] = {"kind": "go_test", "tags": ["x86_64"]}
+        graph = Graph(both)
+        named = "//a:arm_test //a:slow_test  //packages/dispatch:e2e_ask_card //x"
+        self.assertEqual(graph.select("labels", labels=named, event="workflow_dispatch",
+                                      ref="refs/heads/feature").returncode, 0, graph.stderr)
+        self.assertSelected(graph, ["//a:arm_test", "//a:slow_test"], ["//packages/dispatch:e2e_ask_card", "//x:x"], [])
+        self.assertEqual(graph.leg_numbers()["test-browser"], [1])
+        self.assertEqual(graph.selection()["route"], "labels")
+        self.assertIn('tests(set("//a:arm_test" "//a:slow_test" "//packages/dispatch:e2e_ask_card" "//x:x"))',
+                      graph.queries()[0])
+
+    def test_the_labels_route_refuses_a_label_no_leg_runs(self):
+        # A planted label that is no test, an inner test, a rig-free native test and an audit:
+        # each refused by name, and nothing written.
+        for label, says in (("//a:lib", "//a:lib: not a test a leg runs"),
+                            ("//a:api_inner", "//a:api_inner: not a test a leg runs"),
+                            ("//packages/envoy/internal/cistore:cistore_test", "is tagged native-envoy-go"),
+                            ("//a:graph_audit_test", "is tagged graph-audit")):
+            with self.subTest(label=label):
+                graph = Graph()
+                ran = graph.select("labels", labels=f"//a:arm_test {label}", event="workflow_dispatch")
+                self.assertEqual(ran.returncode, 1, graph.stderr)
+                self.assertIn(says, graph.stderr)
+                self.assertFalse((graph.out / "selection.json").exists())
+        # No label at all, and labels on another route, are refused too.
+        empty = Graph()
+        self.assertEqual(empty.select("labels", labels="  ", event="workflow_dispatch").returncode, 1)
+        self.assertIn("pass at least one", empty.stderr)
+        other = Graph()
+        self.assertEqual(other.select("full", labels="//a:arm_test", event="workflow_dispatch",
+                                      ref="refs/heads/main").returncode, 1)
+        self.assertIn("--labels names tests for the labels route alone", other.stderr)
 
     def test_refusals_and_missing_impacted(self):
         graph = Graph()

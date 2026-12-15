@@ -4,7 +4,8 @@
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
 and .github/scripts/edited-migrations-base.sh its base. Two commands:
 
-select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
+select --route <route> [--job <job>] [--labels <labels>] --execution <file> [--impacted <file> --base <sha>]
+       --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
      wrappers, which only their wrapper runs, without the test executables a rig_binaries
      collector (packages/daemon/rig_binaries.bzl) holds, which the skill-scenario rig runs with
@@ -17,6 +18,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      where it wrote that pattern), and //... on every other route: group (a merge group, the
      train or the merge bot's dispatch) requests every required test, and Bazel's test cache
      answers the ones the change did not touch (root R6), so bazel-diff serves pull requests alone.
+     On the labels route (a dispatch naming `targets`, a proof run of a few tests) the universe is
+     the labels --labels names, a package's shorthand read as its same-named target, and each runs
+     whatever its tags: a label that is no such test (no test target, an inner test or a rig
+     executable) or that carries a tag no leg runs (native-envoy-go, graph-audit, ci-shared-image)
+     refuses by name.
      On the pull_request route an empty answer is a fault, not a pass: every tracked file is data
      of a //:tree check, so a change always reaches a test. The route refuses, as UNKNOWN, an
      impacted file whose lines name no target of this repository, and a change between --base and
@@ -139,7 +145,7 @@ IMAGE_JOB = "test-x86_64"
 # A test tagged slow leaves pull requests; the table must measure it above this many uncached
 # seconds, the developing-ci bar above which a suite runs in the merge group only.
 SLOW_SECONDS = 600
-ROUTES = ("pull_request", "group", "full", "release", "named")
+ROUTES = ("pull_request", "group", "full", "release", "named", "labels")
 # The retained native leg jobs a dispatch may name: they select no test of the graph.
 NATIVE_JOBS = ("envoy-go-legs", "envoy-go-race-docs")
 # The tag of the tests a retained native leg job runs: no route selects them.
@@ -483,6 +489,13 @@ def select(args):
         raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
     if args.route == "named" and args.job not in (*JOBS, *NATIVE_JOBS):
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
+    # A package's shorthand label (//pkg) is its same-named target (//pkg:pkg), as Bazel reads it.
+    labels = sorted({label if ":" in label else f"{label}:{label.rsplit('/', 1)[-1]}"
+                     for label in args.labels.split()})
+    if args.route == "labels" and not labels:
+        raise Refusal("the labels route runs the tests --labels names: pass at least one")
+    if labels and args.route != "labels":
+        raise Refusal(f"--labels names tests for the labels route alone, not the {args.route} route")
     changed = set()
     if args.route == "pull_request":
         if not args.impacted or not args.base:
@@ -501,11 +514,18 @@ def select(args):
             universe = None
     elif args.route == "named" and args.job in NATIVE_JOBS:
         universe = []
+    elif args.route == "labels":
+        universe = labels
     else:
         # group (a merge group, the train or the merge bot's dispatch) requests every required
         # test, as full does, and Bazel's test cache answers the ones the change did not touch: root R6.
         universe = None
     tests = population(universe)
+    if args.route == "labels":
+        missing = [label for label in labels if label not in tests]
+        if missing:
+            raise Refusal(f"{', '.join(missing)}: not a test a leg runs (no test target, or an inner test or a rig "
+                          f"executable, which only its wrapper or the rig runs)")
     if args.route == "pull_request" and not tests and changed:
         # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
@@ -530,6 +550,10 @@ def select(args):
                           f"(dispatch-e2e-prepare.sh), so its leg would run it unprepared: tag it x86_64 or "
                           f"browser, or take the tag off")
         if NATIVE_TAG in tags or AUDIT_TAG in tags or SHARED_IMAGE_TAG in tags:
+            if args.route == "labels":
+                left = next(tag for tag in (NATIVE_TAG, AUDIT_TAG, SHARED_IMAGE_TAG) if tag in tags)
+                raise Refusal(f"{label} is tagged {left}, which no leg of the graph runs (its own job or step "
+                              f"runs it), so the labels route cannot run it")
             continue
         if args.route == "pull_request" and ("slow" in tags or "merge-group-placement" in tags):
             continue
@@ -665,6 +689,7 @@ def main(argv):
     chooser = commands.add_parser("select")
     chooser.add_argument("--route", required=True)
     chooser.add_argument("--job", default="")
+    chooser.add_argument("--labels", default="", help="the labels route's tests, space-separated")
     chooser.add_argument("--impacted")
     chooser.add_argument("--base", help="the change's base, on the pull_request route")
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")

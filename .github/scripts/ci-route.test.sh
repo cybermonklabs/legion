@@ -50,7 +50,8 @@ ROUTE = SCRIPTS / "ci-route.sh"
 WORK_JOBS = {"test-arm64", "test-x86_64", "test-browser", "envoy-go-legs", "envoy-go-race-docs"}
 EVERY_JOB = WORK_JOBS | {"targets", "pr-title", "ci-ok"}
 ROUTE_JOBS = {"pull_request": EVERY_JOB, "group": EVERY_JOB, "full": EVERY_JOB,
-              "release": {"targets", "test-x86_64"}}
+              "release": {"targets", "test-x86_64"},
+              "labels": {"targets", "test-arm64", "test-x86_64", "test-browser"}}
 STATUS = re.compile(r"\b(success|failure|always|cancelled)\s*\(", re.I)
 TEST_JOBS = ("test-arm64", "test-x86_64", "test-browser")
 
@@ -298,21 +299,35 @@ CASES = [
          route="group"),
     Case("merge bot staging with no intent", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
          actor="merge-bot[bot]", inputs={"merge-bot-staging": True, "migration-base": "3" * 40}, route="group"),
+    # A proof run of a few tests: targets names their labels, on any ref but the train.
+    Case("labels on a branch", "workflow_dispatch", "refs/heads/feature",
+         inputs={"targets": "//packages/envoy/internal/bus:bus_test //.github/scripts:ci_route_test"}, route="labels"),
+    Case("labels on main", "workflow_dispatch", "refs/heads/main", inputs={"targets": "//pkg"}, route="labels"),
+    Case("labels on a force-march ref by another actor", "workflow_dispatch", "refs/heads/force-march/x",
+         inputs={"targets": "//pkg:a_test"}, route="labels"),
+    Case("labels beside a job", "workflow_dispatch", "refs/heads/feature",
+         inputs={"targets": "//pkg:a_test", "job": "test-arm64"}, refusal="dispatch it without job 'test-arm64'"),
+    Case("labels beside a release", "workflow_dispatch", "refs/heads/feature",
+         inputs={"targets": "//pkg:a_test", "two-builds-previous": "2" * 40},
+         refusal="targets cannot ride the release comparison"),
+    Case("labels on the train", "workflow_dispatch", "refs/heads/force-march/train-1", actor="sjawhar",
+         inputs={"targets": "//pkg:a_test"}, refusal="the train, which requests every test; dispatch it without targets"),
+    Case("labels on the merge bot's dispatch", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
+         actor="merge-bot[bot]",
+         inputs={"merge-bot-staging": True, "migration-base": "3" * 40, "targets": "//pkg:a_test"},
+         refusal="merge-bot-staging is the merge bot's group route, which requests every test; dispatch it without targets"),
+    Case("labels of blanks", "workflow_dispatch", "refs/heads/feature", inputs={"targets": "   "},
+         refusal="targets holds no label"),
+    *[Case(f"labels word {word}", "workflow_dispatch", "refs/heads/feature",
+           inputs={"targets": f"//pkg:a_test {word}"}, refusal=f"targets word '{word}' is {says}")
+      for word, says in (("//pkg/...", "a wildcard"), ("//pkg:all", "a wildcard"), ("//pkg:all-targets", "a wildcard"),
+                         ("pkg:a_test", "not one label"), ('//pkg:a"b', "not one label"), ("//pkg:$x", "not one label"),
+                         ("@repo//pkg:a_test", "not one label"))],
     *[Case(f"merge bot staging spelled {value}", "workflow_dispatch", f"refs/heads/automation/merge-bot/{INTENT}/1",
            actor="merge-bot[bot]",
            inputs={"merge-bot-staging": value, "migration-base": "3" * 40, "merge-bot-intent": INTENT},
            refusal=f"merge-bot-staging is '{value}', not true or false")
       for value in ("True", "TRUE", "yes", "1", "foo")],
-    # A worker's proof run on a scratch branch runs as a dispatch of main does, and names a job as
-    # any branch may.
-    Case("dispatch of a scratch branch", "workflow_dispatch", "refs/heads/scratch/proof-1", route="full"),
-    Case("named job on a scratch branch", "workflow_dispatch", "refs/heads/scratch/proof-1",
-         inputs={"job": "test-x86_64"}, route="named", job="test-x86_64"),
-    Case("scratch prefix in another case", "workflow_dispatch", "refs/heads/Scratch/proof-1",
-         refusal="which is not refs/heads/main"),
-    Case("merge bot staging on a scratch branch", "workflow_dispatch", "refs/heads/scratch/proof-1",
-         inputs={"merge-bot-staging": True, "migration-base": "3" * 40},
-         refusal="merge-bot-staging is the merge bot's, which dispatches only refs under"),
 ]
 
 
@@ -368,7 +383,7 @@ class Routes(unittest.TestCase):
                 self.assertEqual(mismatches(document, case), [])
 
     def test_every_route_and_refusal_has_a_case(self):
-        self.assertEqual({case.route for case in CASES if case.route}, {"pull_request", "group", "full", "release", "named"})
+        self.assertEqual({case.route for case in CASES if case.route}, {"pull_request", "group", "full", "release", "named", "labels"})
         self.assertEqual({case.job for case in CASES if case.route == "named"}, WORK_JOBS)
         self.assertGreaterEqual(sum(1 for case in CASES if case.refusal), 8)
 
@@ -484,7 +499,7 @@ class Routes(unittest.TestCase):
         targets = ("targets", None, GRAPH_COMMAND)
         for label, replacements, case_name, expected, broken in (
             ("test-arm64 forgets its named dispatch",
-             [("|| inputs.job == 'test-arm64' }}", "}}")],
+             [("|| inputs.job == 'test-arm64' || inputs.targets != '' }}", "|| inputs.targets != '' }}")],
              "named test-arm64 on a branch", [arm], []),
             ("the leg gate omits only merge groups",
              [("${{ !cancelled() && matrix.leg == 1 }}",
@@ -515,17 +530,29 @@ class Routes(unittest.TestCase):
     def test_broken_copies_are_caught(self):
         for label, replacements, case_name in (
             ("test-arm64 forgets its named dispatch",
-             [("|| inputs.job == 'test-arm64' }}", "}}")], "named test-arm64 on a branch"),
+             [("|| inputs.job == 'test-arm64' || inputs.targets != '' }}", "|| inputs.targets != '' }}")],
+             "named test-arm64 on a branch"),
             ("test-x86_64 forgets the release",
-             [("|| inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '') }}",
-               "|| inputs.job == 'test-x86_64' }}")], "release at a tag"),
+             [("|| inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '') || inputs.targets != '' }}",
+               "|| inputs.job == 'test-x86_64' || inputs.targets != '' }}")], "release at a tag"),
+            ("test-browser forgets the labels route",
+             [("|| inputs.job == 'test-browser' || inputs.targets != '' }}", "|| inputs.job == 'test-browser' }}")],
+             "labels on a branch"),
+            ("a native job starts on a dispatch of main with targets",
+             [("|| inputs.job == 'envoy-go-legs' }}",
+               "|| inputs.job == 'envoy-go-legs' || (github.ref == 'refs/heads/main' && inputs.targets != '') }}")],
+             "labels on main"),
+            ("the route step drops targets",
+             [("          TARGETS: ${{ inputs.targets }}\n          TWO_BUILDS_PREVIOUS", "          TWO_BUILDS_PREVIOUS")],
+             "labels on a branch"),
             ("ci-ok without the train",
              [(f"|| {TRAIN_CLAUSE} || {BOT_CLAUSE}) }}", f"|| {BOT_CLAUSE}) }}")], "train by sjawhar"),
             ("ci-ok without the merge bot's dispatch",
              [(f"|| {TRAIN_CLAUSE} || {BOT_CLAUSE}) }}", f"|| {TRAIN_CLAUSE}) }}")],
              "merge bot staging on its staging ref"),
             ("test-browser without the merge bot's dispatch",
-             [(f"|| {BOT_CLAUSE} || inputs.job == 'test-browser' }}", "|| inputs.job == 'test-browser' }}")],
+             [(f"|| {BOT_CLAUSE} || inputs.job == 'test-browser' || inputs.targets != '' }}",
+               "|| inputs.job == 'test-browser' || inputs.targets != '' }}")],
              "merge bot staging on a merge group's ref"),
             ("private-names on every merge-group attempt",
              [("    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'",
@@ -545,7 +572,8 @@ class Routes(unittest.TestCase):
              [("          MERGE_BOT_INTENT: ${{ inputs.merge-bot-intent }}\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n",
                "          MERGE_BOT_INTENT: ${{ inputs.merge-bot-intent }}\n")], "merge bot staging on its staging ref"),
             ("a test job that reads a job's output",
-             [("|| inputs.job == 'test-arm64' }}", "|| inputs.job == 'test-arm64' || needs.targets.outputs.timeouts != '' }}")],
+             [("|| inputs.job == 'test-arm64' || inputs.targets != '' }}",
+               "|| inputs.job == 'test-arm64' || inputs.targets != '' || needs.targets.outputs.timeouts != '' }}")],
              "pull request"),
         ):
             with self.subTest(label=label):
@@ -962,8 +990,8 @@ class Shape(unittest.TestCase):
         "named job on a force-march ref by another actor": 16,
         "merge bot staging on its staging ref": 45, "merge bot staging on a merge group's ref": 45,
         "merge bot staging re-run": 44, "merge bot intent in upper case": 45,
-        "merge bot staging with no intent": 45, "dispatch of a scratch branch": 44,
-        "named job on a scratch branch": 16,
+        "merge bot staging with no intent": 45,
+        "labels on a branch": 35, "labels on main": 35, "labels on a force-march ref by another actor": 35,
     }
 
     def test_each_route_starts_the_jobs_it_did(self):
@@ -983,6 +1011,9 @@ class Shape(unittest.TestCase):
                          self.STARTED["pull request"] + 1)
         # A tiny pull request: one leg a class, two of them empty.
         self.assertEqual(started_jobs(document, case, {job: 1 for job in TEST_JOBS}), 12)
+        # A proof run of one test: targets and a leg a class, two of them empty.
+        labels = next(case for case in CASES if case.name == "labels on a branch")
+        self.assertEqual(started_jobs(document, labels, {job: 1 for job in TEST_JOBS}), 4)
 
     def test_browser_container_allows_sandbox_namespaces(self):
         options = load(CI_TEXT)["jobs"]["test-browser"]["container"]["options"]
