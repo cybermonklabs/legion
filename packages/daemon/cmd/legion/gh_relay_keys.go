@@ -309,6 +309,7 @@ func (w *ghKeyedWrites) prepare(r *ghRelay, request *http.Request) *ghKeyedWrite
 		write.path = request.URL.Path
 		mark = write.readREST(body)
 	case dispatch != nil:
+		write.dispatch = &ghDispatch{repo: dispatch[1], workflow: dispatch[2]}
 		mark = write.readDispatch(r, request, body)
 	case bytes.Contains(body, []byte("addComment")):
 		mark = write.readAddComment(body)
@@ -582,7 +583,8 @@ func (k *ghKeyedWrite) observe(answer []byte) {
 func (k *ghKeyedWrite) settled(status int) bool {
 	switch {
 	case k.dispatch != nil:
-		// GitHub starts no run of a dispatch it answers below 500, so such an answer settles it.
+		// An answer below 500 says what GitHub did with the dispatch: it started the run, or it
+		// refused the dispatch and started none.
 		return status < 500
 	case status/100 == 4:
 		return true
@@ -818,14 +820,13 @@ func ghKeyedAnswer(w http.ResponseWriter, status int, body []byte) {
 	}
 }
 
-// readDispatch reads body as a dispatch of the workflow request's path names, a JSON object with
-// the ref and the inputs, and keys the write by the repository, the workflow, the ref and the
-// inputs, where the workflow declares the input request_id at the ref (declares) and the inputs
-// name none themselves. It answers what makes the body to send, with request_id the attempt's id,
-// or nil: a dispatch it does not key is sent as it is, since GitHub refuses one that carries an
-// input its workflow does not declare.
+// readDispatch reads body as a dispatch of the workflow k.dispatch names, which prepare read from
+// the request's path, a JSON object with the ref and the inputs, and keys the write by the
+// repository, the workflow, the ref and the inputs, where the workflow declares the input
+// request_id at the ref (declares) and the inputs name none themselves. It answers what makes the
+// body to send, with request_id the attempt's id, or nil: a dispatch it does not key is sent as it
+// is, since GitHub refuses one that carries an input its workflow does not declare.
 func (k *ghKeyedWrite) readDispatch(r *ghRelay, request *http.Request, body []byte) func() []byte {
-	match := ghWorkflowDispatches.FindStringSubmatch(request.URL.Path)
 	var document map[string]json.RawMessage
 	var ref string
 	if json.Unmarshal(body, &document) != nil || json.Unmarshal(document["ref"], &ref) != nil || ref == "" {
@@ -838,7 +839,8 @@ func (k *ghKeyedWrite) readDispatch(r *ghRelay, request *http.Request, body []by
 	if _, named := inputs["request_id"]; named {
 		return nil
 	}
-	dispatch := &ghDispatch{repo: match[1], workflow: match[2], ref: ref}
+	dispatch := k.dispatch
+	dispatch.ref = ref
 	_ = json.Unmarshal(document["return_run_details"], &dispatch.details)
 	declared, err := k.writes.declares(r, request, dispatch)
 	if err != nil {
@@ -853,7 +855,7 @@ func (k *ghKeyedWrite) readDispatch(r *ghRelay, request *http.Request, body []by
 		return nil
 	}
 	sum := sha256.Sum256([]byte(k.writes.session + "\x00" + strings.ToLower(dispatch.repo) + "\x00" + dispatch.workflow + "\x00" + ref + "\x00" + string(canonical)))
-	k.key, k.dispatch, k.original = hex.EncodeToString(sum[:]), dispatch, body
+	k.key, k.original = hex.EncodeToString(sum[:]), body
 	return func() []byte {
 		var err error
 		if inputs["request_id"], err = json.Marshal(k.attempt.ID); err != nil {
@@ -879,8 +881,8 @@ func ghWorkflowKey(dispatch *ghDispatch) string {
 // the last ghKeyedWindow, kept in the journal, answers it; otherwise it reads the workflow's file
 // at the ref (`GET /repos/{owner}/{repo}/contents/{path}?ref=`), and keeps what it read. A workflow
 // the dispatch names by its id is first read for its file's path (`GET
-// /repos/{owner}/{repo}/actions/workflows/{id}`) once, which the journal keeps as well. A kept read
-// that has gone stale is dropped by refused, which GitHub's 422 shows.
+// /repos/{owner}/{repo}/actions/workflows/{id}`) once, which the journal keeps as well. A 422 to a
+// keyed dispatch drops the kept read (refused).
 func (w *ghKeyedWrites) declares(r *ghRelay, upstream *http.Request, dispatch *ghDispatch) (bool, error) {
 	key, workflow := ghWorkflowKey(dispatch), strings.ToLower(dispatch.repo)+"/"+dispatch.workflow
 	var kept *bool
@@ -924,7 +926,7 @@ func (w *ghKeyedWrites) declares(r *ghRelay, upstream *http.Request, dispatch *g
 	if json.Unmarshal(body, &file) != nil || file.Encoding != "base64" {
 		return false, errGhKeyedRead
 	}
-	text, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
+	text, err := base64.StdEncoding.DecodeString(file.Content)
 	if err != nil {
 		return false, errGhKeyedRead
 	}
@@ -936,19 +938,21 @@ func (w *ghKeyedWrites) declares(r *ghRelay, upstream *http.Request, dispatch *g
 	return declared, err
 }
 
-// refusedForKey says whether status is GitHub's refusal of a keyed dispatch for its key: a 422,
-// which GitHub answers a dispatch carrying an input its workflow does not declare, so the kept
-// read of that workflow has gone stale.
+// refusedForKey says whether status is a 422 to a keyed dispatch. GitHub answers 422 to a dispatch
+// carrying an input its workflow does not declare, which the relay's request_id is where its kept
+// read of the workflow has gone stale, and to other faults of the dispatch the relay cannot tell
+// from that one, so it treats every such 422 as possibly its key's (refused).
 func (k *ghKeyedWrite) refusedForKey(status int) bool {
 	return k != nil && k.dispatch != nil && status == http.StatusUnprocessableEntity
 }
 
-// refused answers GitHub's refusal of a keyed dispatch for its key (refusedForKey). It drops the
-// stale read, marks the attempt answered, since GitHub made no run of the refused send, and sends
-// the agent's own body once, unkeyed, answering with GitHub's answer to it, which the relay gives
-// gh in place of the refusal. A send of its own that fails before GitHub answers ends the
-// handler, as the relay ends it for a transport failure of its own: that send may have reached
-// GitHub, and gh must see the call fail rather than a refusal of an input the agent never wrote.
+// refused answers a 422 to a keyed dispatch (refusedForKey), whose send started no run. It drops
+// the kept read of the workflow, marks the attempt answered, and sends the agent's own body once,
+// unkeyed, answering with GitHub's answer to it, which the relay gives gh in place of the 422:
+// where the key caused the 422 the dispatch goes through, and where the agent's own dispatch did,
+// GitHub answers it again. A send of its own that fails before GitHub answers ends the handler,
+// as the relay ends it for a transport failure of its own: that send may have reached GitHub, and
+// gh must see the call fail rather than a 422 that may name an input the agent never wrote.
 func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request) *http.Response {
 	if err := k.writes.update(upstream.Context(), false, func(journal *ghKeyedJournal, _ time.Time) {
 		delete(journal.Workflows, ghWorkflowKey(k.dispatch))
