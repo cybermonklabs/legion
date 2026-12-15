@@ -4,7 +4,10 @@ body: |-
   pull request commit pages. The merge bot uses a recorded merge at the exact head.
   A cancellation worker keeps the run it found when another worker resumes its work.
   After a push imports an architecture source at the commit it named, the periodic pass
-  skips that source for up to an hour. A later push ends the skip as soon as Dispatch
+  skips that source for up to an hour while Dispatch keeps receiving GitHub pull request
+  or workflow run events; a push does not count as one. When no such event has arrived for
+  five minutes, or no delivery settings are saved, the pass reads the source again. Both
+  ages are measured on the database's clock. A later push ends the skip as soon as Dispatch
   receives it, even if its import never runs, and a push Dispatch could not record is
   delivered again. Manual refresh still runs immediately. The Architecture page keeps such
   a source trusted while the periodic pass runs, and marks it stale ten minutes after the

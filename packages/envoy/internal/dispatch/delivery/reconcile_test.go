@@ -702,6 +702,52 @@ func TestAReconcilePassReadsTheJobsOfAShippedDeployRunOnce(t *testing.T) {
 	}
 }
 
+// TestAFinalListingProvesOnlyTheJobsItsWriteLeftAsListed: attempt 1 of deploy run 900 concluded
+// with its production job finished, and a pass stored it. Attempt 2 concluded with that job
+// skipped and given no times, as GitHub lists a job its condition held back, and a pass read that
+// listing, which is whole and every job of which ran in attempt 2. A jobs write never replaces a
+// stored job that has a completion time with one that has none (upsertRunJobs), so the stored row
+// can still be attempt 1's. The listing then proves the run's jobs only where its write left them
+// as it named them: a proof of attempt 2 never stands over attempt 1's row, and while that row
+// stays the pass after reads the jobs again. It fails where the proof certifies the row the write
+// kept and the passes stop reading.
+func TestAFinalListingProvesOnlyTheJobsItsWriteLeftAsListed(t *testing.T) {
+	t.Parallel()
+	run := newShippingRun(t)
+	production := productionJob(1, "2024-01-01T02:00:00Z", "2024-01-01T02:09:00Z", "success")
+	run.list(1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z", production)
+	if got := run.pass("pass over attempt 1"); got != 1 {
+		t.Fatalf("the pass that lists attempt 1 concluded read run 900's jobs %d times, want once", got)
+	}
+
+	skipped := productionJob(2, "", "", "skipped")
+	skipped["started_at"], skipped["completed_at"] = nil, nil
+	run.list(2, "2024-01-01T02:20:00Z", "2024-01-01T02:30:00Z", skipped)
+	if got := run.pass("first pass over attempt 2"); got == 0 {
+		t.Fatal("the first pass that lists attempt 2 concluded never read run 900's jobs; want them read: the stored jobs are attempt 1's")
+	}
+	var proved *int
+	var conclusion *string
+	var completed *time.Time
+	if err := run.pool.QueryRow(run.ctx, `
+		select r.jobs_final_attempt, j.conclusion, j.completed_at
+		from delivery_runs r join delivery_run_jobs j on j.repo = r.repo and j.run_id = r.run_id
+		where r.repo = 'acme/widgets' and r.run_id = 900 and j.name = $1
+	`, production["name"]).Scan(&proved, &conclusion, &completed); err != nil {
+		t.Fatalf("read run 900's proof and its production job: %v", err)
+	}
+	asListed := conclusion != nil && *conclusion == string(DeliveryJobConclusionSkipped) && completed == nil
+	if proved != nil && *proved == 2 && !asListed {
+		t.Fatalf("run 900 records attempt 2's listing as final over its production job stored as %v completed at %v, which that listing names skipped with no times", conclusion, completed)
+	}
+	switch got := run.pass("second pass over attempt 2"); {
+	case asListed && got != 0:
+		t.Fatalf("the second pass that lists attempt 2 concluded read run 900's jobs %d times, want none: the stored production job is attempt 2's as listed", got)
+	case !asListed && got == 0:
+		t.Fatal("the second pass that lists attempt 2 concluded read none of run 900's jobs; want them read again: the stored production job is attempt 1's, which attempt 2's listing does not name")
+	}
+}
+
 // TestAReconcilePassReadsARerunItStoredRunningOnceItEnds: attempt 1 of deploy run 900 ends with its
 // production job failed, and a pass reads its jobs. Attempt 2 re-runs it, and a pass stores the run
 // as attempt 2 while it runs, so the stored run names attempt 2 while its stored jobs are attempt

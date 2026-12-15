@@ -1,7 +1,7 @@
 -- 20261215064040_architecture_sources_pushed_commit.up.sql — the head the newest push of an
 -- architecture source's configured branch named.
 --
--- INFRA-3663: a push the delivery intake hands the importer is recorded on each enabled source of
+-- A push the delivery intake hands the importer is recorded on each enabled source of
 -- its repository and branch before any import starts (architecture.Importer.Pushed). That write
 -- clears push_synced_at (migration 20261215032557), so a push this process then drops leaves the
 -- source to the next five-minute pass, and sets this column to the push's `after` commit when it

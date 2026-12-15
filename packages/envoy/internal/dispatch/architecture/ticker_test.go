@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -80,7 +79,7 @@ var touchStatement = regexp.MustCompile(`(?is)^\s*update\s+architecture_sources\
 
 // listStatement is the pass's work list, which stamps each source a push's import covers with the
 // moment it found the cover standing (Importer.ListEnabled).
-var listStatement = regexp.MustCompile(`(?is)^\s*with\s+covered\s+as\s*\(.*\bupdate\s+architecture_sources\s+s\s+set\s+cover_checked_at\s*=\s*\$1\b`)
+var listStatement = regexp.MustCompile(`(?is)^\s*with\s+covered\s+as\s*\(.*\bupdate\s+architecture_sources\s+s\s+set\s+cover_checked_at\s*=\s*now\(\)`)
 
 // The import timer stays, because it repairs a push that never arrived, and most of its passes
 // find heads that have not moved, so such a pass must stay cheap: it fetches no tree and no blob,
@@ -377,16 +376,58 @@ func sourceHeads(t *testing.T, database *store.Store) []string {
 	return heads
 }
 
-// A push's successful import covers its source in the import pass: a pass within pushCover of that
-// import asks GitHub nothing of the source, in either process that serves the database, since the
-// cover is the source row's and not one process's memory. The same pass still imports every source
-// the push did not import: acme/infra, on another repository, and DEV's source on legion/arch's
-// release branch, which a push of main does not name. The branch's head moves after the push's
-// import with no push of its own, as when GitHub's delivery of a later push is lost: the covered
-// source keeps the push's commit through that pass while DEV's source on the same repository
-// records the new head, and the first pass once the importer's clock has moved pushCover past the
-// push's import records the new head for the covered source too. It fails where a pass right after
-// a push looks the pushed source up again, and where a push covers its source past pushCover.
+// delivered records that the delivery intake handled a pull request or workflow run event at at, as
+// delivery.RecordEventAt stamps delivery_settings.last_event_at after each, saving the delivery
+// settings that row needs where none are saved.
+func delivered(t *testing.T, database *store.Store, at time.Time) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into delivery_settings (deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, updated_by, last_event_at)
+		values ('acme/widgets', '.github/workflows/deploy.yml', array['production / production-apply'], '.github/workflows/pr-checks.yml', '{"kind":"system","id":"test"}', $1)
+		on conflict (singleton) do update set last_event_at = excluded.last_event_at
+	`, at); err != nil {
+		t.Fatalf("record the delivery intake's newest event at %s: %v", at, err)
+	}
+}
+
+// deliveredAgo is delivered at ago before the database's now, the clock the import pass reads the
+// stamp against (ListEnabled), whatever this process's clock reads.
+func deliveredAgo(t *testing.T, database *store.Store, ago time.Duration) {
+	t.Helper()
+	var now time.Time
+	if err := database.Pool.QueryRow(context.Background(), `select now()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	delivered(t, database, now.Add(-ago))
+}
+
+// ageSources makes by pass on the database's clock for every source's import stamps, the clock the
+// import pass judges a push's cover on (ListEnabled). It moves push_synced_at and last_sync_at by
+// the same amount, since a cover stands only while the two are equal.
+func ageSources(t *testing.T, database *store.Store, by time.Duration) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		update architecture_sources
+		set last_sync_at = last_sync_at - make_interval(secs => $1),
+		    push_synced_at = push_synced_at - make_interval(secs => $1),
+		    cover_checked_at = cover_checked_at - make_interval(secs => $1)
+	`, by.Seconds()); err != nil {
+		t.Fatalf("age the sources' import stamps by %s: %v", by, err)
+	}
+}
+
+// A push's successful import covers its source in the import pass while the delivery intake keeps
+// handling GitHub pull request and workflow run events (deliveredAgo, just before each pass): a
+// pass within pushCover of that import asks GitHub nothing of the source, in either process that
+// serves the database, since the cover is the source row's and not one process's memory. The same
+// pass still imports every source the push did not import: acme/infra, on another repository, and
+// DEV's source on legion/arch's release branch, which a push of main does not name. The branch's
+// head moves after the push's import with no push of its own, as when GitHub's delivery of a later
+// push is lost: the covered source keeps the push's commit through that pass while DEV's source on
+// the same repository records the new head, and the first pass once pushCover has passed on the
+// database's clock since the push's import (ageSources) records the new head for the covered source
+// too. It fails where a pass right after a push looks the pushed source up again, and where a push
+// covers its source past pushCover.
 func TestAnImportPassRightAfterAPushAsksGitHubNothingOfThePushedSource(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -398,12 +439,10 @@ func TestAnImportPassRightAfterAPushAsksGitHubNothingOfThePushedSource(t *testin
 			ctx := context.Background()
 			fake := &fakeSource{t: t, files: validFiles()}
 			importer, database := newImporterFixture(t, fake)
-			clock := clocktest.Held()
-			importer.Clock = clock
+			due := time.Now()
 			timer := importer
 			if row.otherProcess {
 				timer = NewImporter(database, importer.github, events.NewBroker())
-				timer.Clock = clock
 				t.Cleanup(timer.Close)
 			}
 			addSource(t, database, fake, infraRepo, commitInfraOne, infraFiles())
@@ -415,14 +454,15 @@ func TestAnImportPassRightAfterAPushAsksGitHubNothingOfThePushedSource(t *testin
 				t.Fatalf("seed DEV's source: %v", err)
 			}
 			leases := architectureLeases(t, database)
-			syncAllLeased(ctx, timer, leases, clock.Now().Add(-SyncInterval))
+			syncAllLeased(ctx, timer, leases, due.Add(-SyncInterval))
 			pushMain(t, importer, commitOne)
 			// Once the push's import has returned, no request to the fake is in flight, so its
 			// fields change under no reader.
 			fake.commit = commitTwo
 			installations, heads := fake.lookups()
 
-			syncAllLeased(ctx, timer, leases, clock.Now())
+			deliveredAgo(t, database, 0)
+			syncAllLeased(ctx, timer, leases, due)
 			if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 2 || moreHeads-heads != 2 {
 				t.Fatalf("the pass right after the push made %d installation and %d head lookups; want 2 and 2, acme/infra's and DEV's, and none of the pushed source",
 					moreInstallations-installations, moreHeads-heads)
@@ -436,8 +476,9 @@ func TestAnImportPassRightAfterAPushAsksGitHubNothingOfThePushedSource(t *testin
 				t.Fatalf("after the pass right after the push the sources record\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
 
-			clock.Advance(pushCover)
-			syncAllLeased(ctx, timer, leases, clock.Now())
+			ageSources(t, database, pushCover)
+			deliveredAgo(t, database, 0)
+			syncAllLeased(ctx, timer, leases, due.Add(pushCover))
 			want[0] = "CORE legion/arch@main " + commitTwo
 			if got := sourceHeads(t, database); !reflect.DeepEqual(got, want) {
 				t.Fatalf("after the pass pushCover after the push's import the sources record\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -458,16 +499,23 @@ func saveOnRelease(database *store.Store) error {
 }
 
 // A push covers its source only while its own successful import of the branch and head it named is
-// the source's newest write, so the import pass right after a push still imports a source that push
-// leaves uncovered: one whose push import failed, here on a branch GitHub did not have as the
-// import ran; one whose push import read another head than the push named, as GitHub can answer a
-// head lookup made just after a push with the head before it; one a refresh found failing after its
-// push import; one saved again on another branch after its push import (saveOnRelease); and one
-// saved on another branch as its push's import began, before the import read the source, so that
-// import read the configured branch, which the push did not name. Each pass looks the source's head
-// up once, and the source then records that head with no error. It fails where a push keeps the
-// pass off a source whose newest write is not that push's successful import of the source's
-// configured branch at the head the push named.
+// the source's newest write and the delivery intake has handled a pull request or workflow run
+// event within one pass (SyncInterval) of the pass, so the import pass right after a push still
+// imports a source that push leaves uncovered: one whose push import failed, here on a branch
+// GitHub did not have as the import ran; one whose push import read another head than the push
+// named, as GitHub can answer a head lookup made just after a push with the head before it; one a
+// refresh found failing after its push import; one saved again on another branch after its push
+// import (saveOnRelease); one saved on another branch as its push's import began, before the import
+// read the source, so that import read the configured branch, which the push did not name; one
+// whose push import stands where no delivery settings hold the intake's newest event, as where the
+// listener or the intake has never handed Dispatch one; and one whose push import stands while the
+// intake's newest event is older than one pass, as while GitHub cannot reach the listener or no
+// intake delivers. Every other row has the intake handle an event just before it arranges the
+// source (deliveredAgo), so the row's own reason alone uncovers the source. Each pass looks the
+// source's head up once, and the source then records that head with no error. It fails where a
+// push keeps the pass off a source whose newest write is not that push's successful import of the
+// source's configured branch at the head the push named, or while nothing shows that GitHub's
+// deliveries still reach Dispatch.
 func TestAnImportPassRightAfterAPushStillImportsWhatThePushNoLongerCovers(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -519,10 +567,25 @@ func TestAnImportPassRightAfterAPushStillImportsWhatThePushNoLongerCovers(t *tes
 			pushMain(t, importer, commitOne)
 			importer.afterCalledAt = nil
 		},
+	}, {
+		name: "a source a push covers where no delivery settings hold the intake's newest event",
+		arrange: func(t *testing.T, importer *Importer, database *store.Store, _ *fakeSource) {
+			pushMain(t, importer, commitOne)
+			if _, err := database.Pool.Exec(context.Background(), `delete from delivery_settings`); err != nil {
+				t.Fatalf("delete the delivery settings: %v", err)
+			}
+		},
+	}, {
+		name: "a source a push covers while the intake's newest event is older than one pass",
+		arrange: func(t *testing.T, importer *Importer, database *store.Store, _ *fakeSource) {
+			pushMain(t, importer, commitOne)
+			deliveredAgo(t, database, SyncInterval+time.Minute)
+		},
 	}} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := &fakeSource{t: t, files: validFiles()}
 			importer, database := newImporterFixture(t, fake)
+			deliveredAgo(t, database, 0)
 			row.arrange(t, importer, database, fake)
 			_, heads := fake.lookups()
 

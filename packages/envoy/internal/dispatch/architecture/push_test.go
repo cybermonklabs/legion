@@ -185,7 +185,8 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 	// capturePushLogs).
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
-	importer, _ := newImporterFixture(t, fake)
+	importer, database := newImporterFixture(t, fake)
+	deliveredAgo(t, database, 0)
 	pushMain(t, importer, commitOne)
 	if sources, err := importer.ListEnabled(ctx); err != nil || len(sources) != 0 {
 		t.Fatalf("the pass's work list after a push's import of the head it named = %v (err %v); want none, the source covered", sources, err)
