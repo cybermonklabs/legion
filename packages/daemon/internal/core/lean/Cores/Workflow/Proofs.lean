@@ -1168,7 +1168,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
         (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = true := by
-      simpa only [AttestationRefused, Case.late, fc, Bool.true_and, bne_iff_ne] using hAt
+      simpa only [attestationRefused_copy, Case.late, fc, Bool.true_and, bne_iff_ne] using hAt
     have hrep : report s t r = refuse { s, effects := [], «at» := t } 409
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true
           (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1
@@ -1187,7 +1187,7 @@ theorem clause_attestRefused {s : State} {t : Core.Time} {r : Report} (h : Attes
     have hF' : (mergedForwardRefusal s (Case.task s r) r (Case.reported s r) false).2 = false := by
       simpa only [ForwardFenced, fc, Bool.not_eq_true] using hF
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = true := by
-      simpa only [AttestationRefused, Case.late, fc, Bool.false_and, bne_iff_ne] using hAt
+      simpa only [attestationRefused_copy, Case.late, fc, Bool.false_and, bne_iff_ne] using hAt
     have hrep : report s t r = refuse { s, effects := [], «at» := t } 409
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1
         (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.2 := by
@@ -7048,8 +7048,8 @@ def ValidReportAdvancesAt (stepFn : State → Event → State × List Effect)
     (StaleEntryBehind s r → BehindOutcome s r out) ∧
     (Invalid s r → RefusedAny s r out) ∧
     (Fenced s r → RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
-    (AttestRefused s r → Refused s 409 (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r
-      (Case.current s r) (Case.late s r)).2.1 out) ∧
+    (AttestRefused s r → Refused s 409 (AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r
+      (Case.current s r) (Case.late s r)) out) ∧
     (Valid s r → Passing s t r →
       PlanCases s (TakenBase s t r s' ∧ Advances s t r s' effs)
         (LateReviewOutcome s t r out ∨ AttestAdvances s t r out ∨
@@ -8119,7 +8119,9 @@ theorem valid_report_advances (s : State) (t : Core.Time) (r : Report) : ValidRe
   unfold ValidReportAdvancesAt
   simp only [step_report]
   exact ⟨clause0, report_appliedSame, clause2, clause3_repeats, clause3_noRun, clause3_stale, clause4, clause5a,
-    clause5b, clause6, clause_fenced, clause_attestRefused, clause7_any, clause8_any, clauseHeld_any, clauseStill_any,
+    clause5b, clause6, clause_fenced,
+    fun h => AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused h, clause7_any, clause8_any,
+    clauseHeld_any, clauseStill_any,
     clauseMerger_any, clauseLeft_any, clauseStuck_any, clause_late, clauseDefer_any, clause_gate,
     report_numbered s t r, clause7_attest,
     fun hT hnc => (clause_left_any hT hnc).1, fun hT hnc => (clause_left_any hT hnc).2, clause_held_attest,
