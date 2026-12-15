@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -24,6 +25,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Synthetic sessions for row 1 seeds. A seed names actorRowSeedSession so that nothing
@@ -374,6 +377,7 @@ func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
 		}
 	}
 	sources := append(slices.Clone(r.sources), actorRowEventSources...)
+	req.ExchangeHook = actorRowSharedTimesHook(c.env.Seq, sources)
 	var seededAt time.Time
 	if err := c.stack.Pool.QueryRow(context.Background(), `SELECT clock_timestamp()`).Scan(&seededAt); err != nil {
 		c.t.Fatalf("read %s clock after seeding %s/%s: %v", c.stack.Role, c.entry.ID, c.form, err)
@@ -477,10 +481,11 @@ func actorRowRecordOf(t testing.TB, stack *identifierRoleStack, id, form string,
 // of the case's own seeds created binds to its counterpart from the other program's seeds, in seed
 // order, and so does a time one of their rows holds, as preexisting, wherever a request effect
 // holds exactly the two. Any other value binds only where a row this case owns in each program's
-// own database holds it, from the sources the builder declared: an id as a generated id, a time as
-// written by the request when both sides wrote it after their seeds (the comparator holds it to
-// the operation window) and as preexisting when both sides wrote it before. A value no source
-// holds for this case stays unbound, and the comparator reports it.
+// own database holds it, from the sources the builder declared, or where a row every case of the
+// stack rewrites held it right after that program's own request (actorRowSharedRows): an id as a
+// generated id, a time as written by the request when both sides wrote it after their seeds (the
+// comparator holds it to the operation window) and as preexisting when both sides wrote it before.
+// A value no source holds for this case stays unbound, and the comparator reports it.
 func actorRowBindDifferences(
 	t testing.TB,
 	built *identifierBuiltRequest,
@@ -491,6 +496,8 @@ func actorRowBindDifferences(
 	sources []actorRowSource,
 ) {
 	t.Helper()
+	leftShared := identifierBoundExchangeRead[actorRowSharedTimes](leftStack, built)
+	rightShared := identifierBoundExchangeRead[actorRowSharedTimes](rightStack, built)
 	if len(left.seeds) != len(right.seeds) {
 		t.Fatalf("%s seeded %d values and %s %d", leftStack.Role, len(left.seeds), rightStack.Role, len(right.seeds))
 	}
@@ -568,7 +575,7 @@ func actorRowBindDifferences(
 			}
 			owner := ""
 			for _, src := range sources {
-				if !src.time && actorRowOwnsValue(t, leftStack, left, src, pair[0], true) && actorRowOwnsValue(t, rightStack, right, src, pair[1], true) {
+				if !src.time && actorRowOwnsValue(t, leftStack, left, leftShared, src, pair[0], true) && actorRowOwnsValue(t, rightStack, right, rightShared, src, pair[1], true) {
 					owner = src.label()
 					break
 				}
@@ -602,7 +609,7 @@ func actorRowBindDifferences(
 		rt, rtErr := time.Parse(time.RFC3339Nano, rs)
 		if ltErr == nil && rtErr == nil {
 			for _, src := range sources {
-				if !src.time || !actorRowOwnsValue(t, leftStack, left, src, ls, false) || !actorRowOwnsValue(t, rightStack, right, src, rs, false) {
+				if !src.time || !actorRowOwnsValue(t, leftStack, left, leftShared, src, ls, false) || !actorRowOwnsValue(t, rightStack, right, rightShared, src, rs, false) {
 					continue
 				}
 				leftWritten, rightWritten := !lt.Before(left.seededAt), !rt.Before(right.seededAt)
@@ -620,7 +627,7 @@ func actorRowBindDifferences(
 			return
 		}
 		for _, src := range sources {
-			if src.time || !actorRowOwnsValue(t, leftStack, left, src, ls, false) || !actorRowOwnsValue(t, rightStack, right, src, rs, false) {
+			if src.time || !actorRowOwnsValue(t, leftStack, left, leftShared, src, ls, false) || !actorRowOwnsValue(t, rightStack, right, rightShared, src, rs, false) {
 				continue
 			}
 			if err := binder.BindPair(ls, rs, src.label()); err != nil {
@@ -777,7 +784,6 @@ var actorRowOwnedBy = map[string]string{
 	"architecture_sources":       `project_key = $2`,
 	"spec_sources":               `project_key = $2`,
 	"legion_settings":            `project = $2`,
-	"delivery_settings":          `singleton`,
 	"delivery_session_groups":    `name ILIKE '%' || $3 || '%'`,
 	"priority_nodes":             `id ILIKE '%' || $3 || '%'`,
 	"priority_tuples":            `from_id ILIKE '%' || $3 || '%'`,
@@ -785,13 +791,65 @@ var actorRowOwnedBy = map[string]string{
 	"workflow_tuples":            `from_id IN ` + actorRowCaseWorkflow,
 }
 
+// actorRowSharedRows is, for each table a source reads that holds one row every case of a stack
+// rewrites, the condition that selects that row. No case owns it, so a time of it binds only as the
+// row stood right after each side's own request, which the case's exchange hook reads
+// (actorRowSharedTimesHook), never as a later case of the stack left it.
+var actorRowSharedRows = map[string]string{
+	"delivery_settings": `singleton`,
+}
+
+// actorRowSharedTimes is each time source of a shared row one exchange hook read, by label; a row
+// not yet written holds none.
+type actorRowSharedTimes map[string]time.Time
+
+// actorRowSharedTimesHook is the exchange hook of the case keyed seq: it reads each time source of
+// sources whose row actorRowSharedRows names, and is no hook where sources hold none.
+func actorRowSharedTimesHook(seq int64, sources []actorRowSource) identifierExchangeHook {
+	var shared []actorRowSource
+	for _, src := range sources {
+		if _, ok := actorRowSharedRows[src.table]; ok && src.time {
+			shared = append(shared, src)
+		}
+	}
+	if len(shared) == 0 {
+		return identifierExchangeHook{}
+	}
+	return identifierExchangeHook{Key: strconv.FormatInt(seq, 10), Read: func(ctx context.Context, at identifierExchangePoint) (any, error) {
+		times := actorRowSharedTimes{}
+		for _, src := range shared {
+			expr := src.column
+			if src.expr != "" {
+				expr = src.expr
+			}
+			var held *time.Time
+			err := at.Stack.Pool.QueryRow(ctx, fmt.Sprintf(`SELECT %s FROM %s WHERE %s`, expr, src.table, actorRowSharedRows[src.table])).Scan(&held)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+			case err != nil:
+				return nil, err
+			case held != nil:
+				times[src.label()] = *held
+			}
+		}
+		return times, nil
+	}}
+}
+
 // actorRowOwnsValue reports whether a row this case owns holds val in src: the column equal to it,
 // or, where contains is true, the column's text carrying it, as a lens finding's node id carries
 // the lens and the block it names. A time matches within one microsecond: an answer can carry the
 // nanoseconds of the Go value the row was written from, which the database stores truncated, or
-// the text of a JSON member, which a cast rounds.
-func actorRowOwnsValue(t testing.TB, stack *identifierRoleStack, rec *actorRowRecord, src actorRowSource, val string, contains bool) bool {
+// the text of a JSON member, which a cast rounds. A shared row (actorRowSharedRows) holds val where
+// shared, the times the side's own request left it holding, does.
+func actorRowOwnsValue(t testing.TB, stack *identifierRoleStack, rec *actorRowRecord, shared actorRowSharedTimes, src actorRowSource, val string, contains bool) bool {
 	t.Helper()
+	if _, ok := actorRowSharedRows[src.table]; ok {
+		held, read := shared[src.label()]
+		at, err := time.Parse(time.RFC3339Nano, val)
+		off := at.Sub(held)
+		return read && err == nil && off >= -time.Microsecond && off <= time.Microsecond
+	}
 	owned, ok := actorRowOwnedBy[src.table]
 	if !ok || !isSafeSQLIdent(src.table) || !isSafeSQLIdent(src.column) {
 		t.Fatalf("source %s has no ownership rule", src.label())
@@ -808,8 +866,8 @@ func actorRowOwnsValue(t testing.TB, stack *identifierRoleStack, rec *actorRowRe
 		cmp = `strpos((` + expr + `)::text, $1::text) > 0`
 	}
 	var found bool
-	// $2-$4 are typed before the rule reads them: a rule that names none of them (the delivery
-	// settings' singleton) leaves Postgres no other place to infer their types from.
+	// $2-$4 are typed before the rule reads them: a rule that leaves one of them out (the
+	// definitions' names $4 alone) leaves Postgres no other place to infer its type from.
 	query := fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE $2::text IS NOT NULL AND $3::text IS NOT NULL AND $4::text[] IS NOT NULL AND %s AND (%s))`, src.table, cmp, owned)
 	seeded := make([]string, 0, len(rec.seeds))
 	for _, seed := range rec.seeds {
@@ -1677,6 +1735,91 @@ func TestActorRowSeedBindingsRejectOtherRows(t *testing.T) {
 			}
 			if (failed > 0) != c.binderFails {
 				t.Fatalf("failed binder checks=%d, want failures: %t", failed, c.binderFails)
+			}
+		})
+	}
+}
+
+// TestActorRowSingletonTimesBindTheirOwnRequestsRead holds a time of the one delivery_settings row,
+// which every form of a stack rewrites, to the row as the case's exchange hook read it on each
+// side's own stack right after that side's own request. The time a later form wrote, the other
+// side's time, and a time no read or only a failed read holds each leave it unbound, a difference.
+func TestActorRowSingletonTimesBindTheirOwnRequestsRead(t *testing.T) {
+	t.Parallel()
+	const seq = 3242039
+	key := strconv.Itoa(seq)
+	start := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	lAt, rAt := lWin.Start.Add(time.Second), rWin.Start.Add(time.Second)
+	lLater, rLater := lAt.Add(30*time.Minute), rAt.Add(30*time.Minute)
+	sources := actorRowTimes("delivery_settings", "updated_at")
+	own := func(at time.Time) []identifierExchangeRead {
+		return []identifierExchangeRead{{Method: http.MethodPut, Moment: identifierAfterExchange, Value: actorRowSharedTimes{"delivery_settings.updated_at": at}}}
+	}
+	failed := own(rAt)
+	failed[0].Err = errors.New("read failed")
+	// compare binds the two answers from the reads each stack holds for the case. Each stack also
+	// holds what a later form left in the row, under that form's own key, which a read when the
+	// comparison runs would find.
+	compare := func(t *testing.T, lReads, rReads []identifierExchangeRead) identifierComparisonResult {
+		t.Helper()
+		lStack, rStack := &identifierRoleStack{Role: "W"}, &identifierRoleStack{Role: "B"}
+		for _, side := range []struct {
+			stack *identifierRoleStack
+			reads []identifierExchangeRead
+			later time.Time
+		}{{lStack, lReads, lLater}, {rStack, rReads, rLater}} {
+			side.stack.keepExchangeRead(strconv.Itoa(seq+1), own(side.later)[0])
+			for _, read := range side.reads {
+				side.stack.keepExchangeRead(key, read)
+			}
+		}
+		body := func(at time.Time) []byte {
+			return []byte(`{"deploy_repo":"acme/widgets","updated_at":"` + at.Format(time.RFC3339Nano) + `"}` + "\n")
+		}
+		lBody, rBody := body(lAt), body(rAt)
+		built := identifierBuiltRequest{
+			Method: http.MethodPut, ExchangeHook: identifierExchangeHook{Key: key},
+			IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{},
+		}
+		binder := newIdentifierIDBinder()
+		left := &actorRowRecord{project: "ARSINGLE", seededAt: lWin.Start.Add(-time.Second)}
+		right := &actorRowRecord{project: "ARSINGLE", seededAt: rWin.Start.Add(-time.Second)}
+		actorRowBindDifferences(t, &built, lStack, rStack, left, right,
+			httpAnswer{status: http.StatusOK, body: lBody}, httpAnswer{status: http.StatusOK, body: rBody}, binder, sources)
+		return actRowCompareEffects(actRowEffectAnswer(lBody, nil, lWin, nil, nil), actRowEffectAnswer(rBody, nil, rWin, nil, nil), built, binder)
+	}
+
+	t.Run("only-a-case-whose-sources-read-a-shared-row-reads-it", func(t *testing.T) {
+		if hook := actorRowSharedTimesHook(seq, actorRowProjectSources); hook.Read == nil || hook.Key != key {
+			t.Errorf("project sources: hook key %q reads=%t, want key %s and a read", hook.Key, hook.Read != nil, key)
+		}
+		if hook := actorRowSharedTimesHook(seq, actorRowSessionGroupSources); hook.Read != nil || hook.Key != "" {
+			t.Errorf("session group sources read no shared row, yet their hook reads under key %q", hook.Key)
+		}
+	})
+	t.Run("each-side's-own-read-binds", func(t *testing.T) {
+		res := compare(t, own(lAt), own(rAt))
+		if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+			return b.Path == "$.updated_at" && b.Source == "delivery_settings.updated_at"
+		}) {
+			t.Fatalf("the time each side's own request left in the row must bind $.updated_at: %v", res.Differences)
+		}
+	})
+	for _, c := range []struct {
+		name        string
+		left, right []identifierExchangeRead
+	}{
+		{"a-later-form's-time-fails", own(lLater), own(rAt)},
+		{"the-other-side's-time-fails", own(lAt), own(lAt)},
+		{"no-read-fails", own(lAt), nil},
+		{"a-failed-read-fails", own(lAt), failed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res := compare(t, c.left, c.right)
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "$.updated_at ") }) {
+				t.Fatalf("$.updated_at must stay a difference: %v", res.Differences)
 			}
 		})
 	}

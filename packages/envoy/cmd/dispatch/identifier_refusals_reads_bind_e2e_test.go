@@ -207,7 +207,16 @@ func actRowBindReadExplicit(
 		actRowBindMarkList(ctx, lPool, rPool, lRec, rRec, lSeeds, rSeeds, listPrefix, lRoot, rRoot, built, binder)
 
 	case pattern == "/api/v1/me/agents/state":
-		actRowBindAgentPinRow(ctx, lPool, rPool, idRefBrokerSession, lRoot, rRoot, built)
+		// The answer holds each session's state under the session's id, which every build's fixtures
+		// share, and a read writes no pin: each pin it shows was there before its window.
+		states, _ := lRoot.(map[string]any)
+		for session := range states {
+			lt, lok := lRec.AgentPins[session]
+			rt, rok := rRec.AgentPins[session]
+			if lok && rok {
+				actRowBindExactTS(built, lRoot, rRoot, "$."+session+".pinned_at", "user_agent_pin.pinned_at", &lt, &rt, true)
+			}
+		}
 	}
 }
 
@@ -834,10 +843,9 @@ func actRowBindMarkList(
 			lSess, _ := lm["id"].(string)
 			rSess, _ := rm["id"].(string)
 			if lSess != "" && lSess == rSess {
-				var lt, rt time.Time
-				lErr := lPool.QueryRow(ctx, `SELECT pinned_at FROM user_agent_pin WHERE login = $1 AND session_id = $2`, idRefPersonEmail, lSess).Scan(&lt)
-				rErr := rPool.QueryRow(ctx, `SELECT pinned_at FROM user_agent_pin WHERE login = $1 AND session_id = $2`, idRefPersonEmail, rSess).Scan(&rt)
-				if lErr == nil && rErr == nil {
+				lt, lok := lRec.AgentPins[lSess]
+				rt, rok := rRec.AgentPins[rSess]
+				if lok && rok {
 					actRowBindExactTS(built, lRoot, rRoot, elem+".pinned_at", "user_agent_pin.pinned_at", &lt, &rt, true)
 				}
 			}

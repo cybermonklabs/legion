@@ -261,6 +261,12 @@ func actRowReadCRForms(entry identifierInventoryEntry) []string {
 	return []string{"leading", "interior", "trailing", "only"}
 }
 
+// actRowReadKey names one of a read form's two requests, label "clean" or "cr", alike on every
+// build: its User-Agent, and the key its exchange hook keeps the person's pins under.
+func actRowReadKey(label string, entry identifierInventoryEntry, form string) string {
+	return "actrow-read-" + label + "-" + entry.ID + "-" + form
+}
+
 func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifierInventoryEntry, form string) actRowReadCapture {
 	t.Helper()
 	cred := actRowCredKindFromBranch(entry.Branch)
@@ -281,8 +287,12 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	if cred != actRowCredPersonal {
 		clean.Credential, dirty.Credential = credBrokerPerson, credBrokerPerson
 	}
-	clean.UserAgent = "actrow-read-clean-" + entry.ID + "-" + form
-	dirty.UserAgent = "actrow-read-cr-" + entry.ID + "-" + form
+	clean.UserAgent = actRowReadKey("clean", entry, form)
+	dirty.UserAgent = actRowReadKey("cr", entry, form)
+	if hook := actRowAgentPinHook(entry, env.Seq); hook.Read != nil {
+		clean.ExchangeHook = identifierExchangeHook{Key: clean.UserAgent, Read: hook.Read}
+		dirty.ExchangeHook = identifierExchangeHook{Key: dirty.UserAgent, Read: hook.Read}
+	}
 	stack.quiesce(t, stack.Role+" before read "+entry.ID)
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, nil)
 	cleanAnswer, _, cleanWindow, _, cleanClocks := stack.sendBuiltWitnessed(t, clean)
@@ -392,6 +402,9 @@ func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 							binder := newIdentifierIDBinder()
 							lRec := actRowGetCase(900002, base)
 							rRec := actRowGetCase(900002, head)
+							pinReq := identifierBuiltRequest{Method: entry.Method, ExchangeHook: identifierExchangeHook{Key: actRowReadKey(label, entry, form)}}
+							lRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](base, &pinReq)
+							rRec.AgentPins = identifierBoundExchangeRead[actRowAgentPins](head, &pinReq)
 							actRowBindCasePathIDs(lRec, rRec, binder)
 							if len(leftBody) > 0 && len(rightBody) > 0 {
 								if lRoot, lErr := decodeStrictJSON(leftBody); lErr == nil {
