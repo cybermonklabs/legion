@@ -12,4 +12,5 @@ go_test(
     name = "specgraphtest_test",
     srcs = ["specgraphtest_test.go"],
     embed = [":specgraphtest"],
+    tags = ["native-envoy-go"],
 )

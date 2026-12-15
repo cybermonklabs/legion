@@ -1,17 +1,17 @@
 """Explicit tools for a test: with_tools_test(name, test, tools).
 
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
-runfiles of the named tools (tool_attributes), then execs `test`, the wrapped test's executable,
-with this target's args. The Go test macros take tools = names and make the wrapper for the
-caller. Tool packages and the complete SDK are runfiles. Host runtime bytes are keyed by
-LEGION_RUNNER_TOOLS and the PostgreSQL repository's resolved-library manifest.
+runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this
+target's args. The Go test macros use it around their inner Go binary or their checked/tagged
+runner; deadline_test adds the outer deadline without another test target. Tool packages and the
+complete SDK are runfiles. Host runtime bytes are keyed by LEGION_RUNNER_TOOLS and the PostgreSQL
+repository's resolved-library manifest.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
 from a workflow step. The go tool also holds //:go_work, the workspace and module files its go reads.
 """
 
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/sh:defs.bzl", "test_tags")
+load("//bazel/sh:defs.bzl", "deadline_test")
 
 TOOLS = {
     "bun": struct(path = ["@bun//:bun"]),
@@ -65,28 +65,28 @@ def merge_data(data, extra):
             merged.append(label)
     return merged
 
-def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, data = [], **kwargs):
-    """The test name: an sh_test that runs with-tools.sh, which resolves the tools' runfiles and
-    execs test, the label of the wrapped test, with this target's args (Bazel passes a target's
-    args to its own executable only, so the wrapped test gets them once, from here).
-
-    The wrapped test is this target's data, so its runfiles, its data among them, are this
-    target's; its own env and args are not read. data adds the labels this target's own args or
-    env name with $(rlocationpath), which Bazel expands only for a label of the target's own data.
-    env, tags and kwargs (size, timeout, flaky, shard_count, args, env_inherit, visibility) are
-    this target's, with tags through test_tags."""
+def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], **kwargs):
+    """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label
+    of the wrapped executable, with this target's args. test can be an inner test or the script
+    that runs it and checks its output. The wrapped test's own env and args are not read; this
+    public test carries them and its data. data also holds labels named by this target's args or
+    env through $(rlocationpath), which Bazel expands only for labels in its own data. With a
+    deadline, deadline_test puts the complete run, tool setup and checks included, under
+    deadline.sh without creating another selectable test."""
     if not tools:
         fail("with_tools_test %s: no tools; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)
     test_env = dict(env)
     test_env.update(declared.env)
     test_env["LEGION_WRAPPED_TEST"] = "$(rlocationpath %s)" % test
-    sh_test(
+    deadline_test(
         name = name,
-        srcs = [Label("//bazel/tools:with-tools.sh")],
-        data = merge_data([test] + data, declared.data),
+        src = "//bazel/tools:with-tools.sh",
+        deadline = deadline,
+        data = merge_data(merge_data([test], data), declared.data),
         env = test_env,
-        tags = test_tags(tags, cacheable = cacheable),
+        tags = tags,
+        cacheable = cacheable,
         **kwargs
     )
 

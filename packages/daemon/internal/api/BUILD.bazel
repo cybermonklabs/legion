@@ -80,6 +80,7 @@ go_library(
         "contract_20261211144214_retired-owed-bridge.go",
         "contract_20261212165454_stamped-plan-and-gate-reads.go",
         "contract_20261213110235_review-assignment.go",
+        "contract_20261214022113_gone-review-give-ups.go",
         "contract_20261214231304_repository-visibility.go",
         "contract_20261215031312_gh-session-rest-budget-removed.go",
         "contracts.go",
@@ -228,6 +229,7 @@ go_test(
         "contract_20261207043452_workspace-release-confirmation_test.go",
         "contract_20261207105549_completion-phase_test.go",
         "contract_20261213110235_review-assignment_test.go",
+        "contract_20261214022113_gone-review-give-ups_test.go",
         "contract_20261214231304_repository-visibility_test.go",
         "contract_comparisons_test.go",
         "contract_shapes_test.go",
@@ -254,6 +256,7 @@ go_test(
         "handoff_deployment_role_test.go",
         "handoff_entry_test.go",
         "handoff_head_repository_test.go",
+        "handoff_kept_review_test.go",
         "handoff_merger_legacy_test.go",
         "handoff_merger_merging_test.go",
         "handoff_merger_retry_test.go",
@@ -395,7 +398,9 @@ go_test(
         "//packages/daemon/internal/supervise:files_any_go_but_all_any_test_go",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":api"],
+    env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
     # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
     # the test's action holds that server's state, so no pass of it is reused.
     tags = [
@@ -466,14 +471,16 @@ go_test_part(
     of = "api_test",
     args = [],
     data = [],
+    # The rig calls the executable with test flags: the Go test binary, not the deadline wrapper.
+    deadline = 0,
     gotags = ["e2e"],
     services = [],
     tags = ["manual"],
     visibility = ["//packages/daemon:__pkg__"],
 )
 
-# The shape gate in main's merge order (daemon-go's merge-order unit): the two shape tests linked
-# with the contract entries' order, which that unit stamps (--stamp, bazel/go/contract-order-status.sh).
+# The shape gate of the merge order: the two shape tests linked with the contract entries' order,
+# which a stamped build sets (--stamp, bazel/go/contract-order-status.sh).
 # Unstamped, rules_go links no value and the tests read the entries by id, as api_test does.
 # keep
 go_test_part(
@@ -486,14 +493,18 @@ go_test_part(
             "TestTheRecordSetIsOneRecordPerAnswerPerContract",
         ]),
     ],
+    deadline = 60,
+    # Its two tests do not read LEGION_E2E_PG_DSN, the variable api_test inherits (no Go file of the
+    # repository reads it), so its cache key does not change when that variable does.
+    env_inherit = [],
     # Its two tests read the contract entries and fixture files and open no database, so it takes
-    # none of api_test's tags, and a pass of it may be reused.
+    # no external tag, and a pass of it may be reused.
     tags = ["x86_64"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
 # The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
-# data; text-checks runs it, keeping a change outside packages/daemon from starting daemon-go.
+# data.
 # keep
 go_test_part(
     name = "api_census_test",
@@ -503,6 +514,10 @@ go_test_part(
         anchored(PLAN_ROUTE_CENSUS),
     ],
     data = ["//:tree"],
+    deadline = 900,
+    # Its test does not read LEGION_E2E_PG_DSN, the variable api_test inherits (no Go file of the
+    # repository reads it), so its cache key does not change when that variable does.
+    env_inherit = [],
     # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -529,18 +544,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/workflow:__pkg__",
-    ],
-)
-
-# worker-image's contract_order step reads version.go to detect pre-cutover heads
-# (//.github/ci/jobs:worker-image_steps).
-# keep
-exports_files(
-    [
-        "version.go",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
     ],
 )
 

@@ -663,9 +663,10 @@ const (
 	stepModelsCaptureServed  = "claude-served-model"
 )
 
-// stepModelsEvidenceEnv names the directory the run writes its evidence to, which the CI job
-// uploads whatever the result. Unset, the run writes under its own temporary directory, so a
-// developer's run leaves nothing behind.
+// stepModelsEvidenceEnv names the directory the run writes its evidence to. In CI the runner of
+// daemon_step_models_chain_test, step-models-chain-run.sh, sets it to a new directory of the
+// test's undeclared outputs, which the leg keeps whatever the result. Unset, as in a plain go
+// test, the run writes under its own temporary directory, so it leaves nothing behind.
 const stepModelsEvidenceEnv = "LEGION_E2E_STEP_MODELS_EVIDENCE"
 
 // The endedBy of a step's end line: its own agent's completion, and the owner's stop of its task.
