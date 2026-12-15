@@ -55,13 +55,68 @@
     "archive": "Cores.Daemon.WorkflowDeliveryLink"
   },
   "go": {
-    "packages": ["./internal/core/daemon/..."],
+    "packages": ["./internal/core/daemon/...", "./internal/core/leancodec/...", "./internal/core/leancopy/..."],
     "fuzz": {
       "package": "./internal/core/daemon",
       "target": "FuzzWorkflowDeliveryStepAgreesWithLean"
     }
   },
   "theorems": [
+    {
+      "name": "Codec.decode_encode",
+      "module": "Cores.Codec",
+      "test": "TestLean_decode_encode"
+    },
+    {
+      "name": "Codec.getCount_putCount",
+      "module": "Cores.Codec",
+      "test": "TestLean_getCount_putCount"
+    },
+    {
+      "name": "Codec.getU64_putU64",
+      "module": "Cores.Codec",
+      "test": "TestLean_getU64_putU64"
+    },
+    {
+      "name": "Codec.getList_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_getList_put"
+    },
+    {
+      "name": "Codec.int64_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_int64_get_put"
+    },
+    {
+      "name": "Codec.bool_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_bool_get_put"
+    },
+    {
+      "name": "Codec.string_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_string_get_put"
+    },
+    {
+      "name": "Codec.list_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_list_get_put"
+    },
+    {
+      "name": "Codec.open_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_open_get_put"
+    },
+    {
+      "name": "Codec.close_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_close_get_put"
+    },
+    {
+      "name": "Codec.moot_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_moot_get_put"
+    },
     {
       "name": "Core.workflowNoticeSubject_slash_collision",
       "module": "Cores.Core",
@@ -224,6 +279,30 @@
     }
   ],
   "faults": [
+    {
+      "id": "go-codec-swapped-fields",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault/swapped_fields",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
+      "id": "go-codec-reversed-list",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault/reversed_list",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
+      "id": "go-codec-big-endian-int64",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault/big_endian_int64",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
+      "id": "go-route-codec-swapped-id-fields",
+      "kind": "go",
+      "test": "TestWorkflowDeliveryCodecRoundTrip/swapped_ID_fields",
+      "refutes": "TestWorkflowDeliveryCodecRoundTrip"
+    },
     {
       "id": "go-dropped-external-carry-refusal",
       "kind": "go",
