@@ -2,7 +2,7 @@ import Cores.Daemon.WorkflowProofs
 
 /-!
 Planted fault: a route that opens a notice obligation beside each Open the workflow core answers, of
-the Open's subject and episode with the notice bound. Before 2026-12-15 the route this fault planted
+the Open's subject, episode and bound. Before 2026-12-15 the route this fault planted
 gave the table the core's Open of a stop's notice; with no stopped task the core answers no notice
 Open (C5's `Workflow.expects`), so that route is the copy, and this one plants a notice entry of the
 same class where the copy's `coreEffect` opens only the core's own (`workflow.go:103-114`).
@@ -19,7 +19,7 @@ def coreEffect (l : Limits) (issue : String) (at_ : Core.Time) (st : WorkflowRou
     WorkflowRouting :=
   if f.kind = Workflow.EffectOpen then
     give l (give l st (openEvent at_ f.open))
-      (openEvent at_ { f.open with kind := "notice", workLimit := Core.NoticeBound })
+      (openEvent at_ { f.open with kind := "notice" })
   else if f.kind = Workflow.EffectClose then give l st (closeEvent at_ f.close)
   else if f.kind = Workflow.EffectMoot then give l st (mootEvent at_ f.moot)
   else { st with effects := st.effects ++ [{ part := partWorkflow, issue, workflow := f, table := default }] }

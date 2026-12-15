@@ -17,18 +17,15 @@ structure Limits where
   start : Time
   workStart : Time
   workDeliver : Time
-  workNotice : Time
 deriving DecidableEq, Repr, Inhabited
 
 def defaultLimits : Limits :=
-  { runner := 10000, turn := 60000, start := 3600000,
-    workStart := 900000, workDeliver := 120000, workNotice := 900000 }
+  { runner := 10000, turn := 60000, start := 3600000, workStart := 900000, workDeliver := 120000 }
 
 /-- `Limits.Work`: the work limit of `b`, and whether a core names `b`. -/
 def Limits.work (l : Limits) (b : Bound) : Time × Bool :=
   if b = StartBound then (l.workStart, true)
   else if b = DeliverBound then (l.workDeliver, true)
-  else if b = NoticeBound then (l.workNotice, true)
   else (0, false)
 
 def Limits.budget (l : Limits) : Time := l.start + 2 * l.turn + 5 * l.runner

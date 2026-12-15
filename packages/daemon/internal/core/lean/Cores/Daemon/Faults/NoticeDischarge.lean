@@ -5,7 +5,7 @@ namespace Daemon.Faults
 open Daemon.Witness
 
 def noticeID : ID := ⟨"notice", "issue", 1⟩
-def noticeOpen : TableEvent := openEvent 1000 ⟨"notice", "issue", 1, architect, Core.NoticeBound, 0⟩
+def noticeOpen : TableEvent := openEvent 1000 ⟨"notice", "issue", 1, architect, Core.DeliverBound, 0⟩
 def noticeClose : TableEvent := closeEvent 2000 ⟨"notice", "issue", 1, "carried"⟩
 def publishResult : TableEvent := { kind := "publish_result", at_ := 2000, ref := noticeID }
 
@@ -18,14 +18,14 @@ def publishFault (l : Limits) (t : Table) (e : TableEvent) : Table × List Table
 theorem close_breaks_notice_discharge : ¬ NoticeDischarge closeFault := by
   intro h
   have result := h defaultLimits (stateAt closeFault defaultLimits [noticeOpen] 1) noticeClose noticeID
-    (newEntry defaultLimits 1000 901000 noticeOpen.open_) (by decide) (by decide) (by decide)
+    (newEntry defaultLimits 1000 121000 noticeOpen.open_) (by decide) (by decide) (by decide)
   revert result
   decide
 
 theorem publish_breaks_notice_discharge : ¬ NoticeDischarge publishFault := by
   intro h
   have result := h defaultLimits (stateAt publishFault defaultLimits [noticeOpen] 1) publishResult noticeID
-    (newEntry defaultLimits 1000 901000 noticeOpen.open_) (by decide) (by decide) (by decide)
+    (newEntry defaultLimits 1000 121000 noticeOpen.open_) (by decide) (by decide) (by decide)
   revert result
   decide
 
@@ -42,7 +42,7 @@ theorem close_breaks_obligation_kept : ¬ Kept closeFault := by
 theorem publish_breaks_obligation_kept : ¬ Kept publishFault := by
   rintro ⟨hkept, -⟩
   have hx : find? noticeID (stateAt publishFault defaultLimits [noticeOpen] 1).entries =
-      some (newEntry defaultLimits 1000 901000 noticeOpen.open_) := by decide
+      some (newEntry defaultLimits 1000 121000 noticeOpen.open_) := by decide
   rcases (hkept defaultLimits _ publishResult noticeID _ hx).1 with ⟨x', hx', -⟩ | ⟨-, hend⟩
   · have hgone : find? noticeID (publishFault defaultLimits
         (stateAt publishFault defaultLimits [noticeOpen] 1) publishResult).1.entries = none := by
