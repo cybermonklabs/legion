@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 func TestATaskQueuedBeforeReadyIsDeliveredOnceAtReady(t *testing.T) {
@@ -2098,7 +2099,7 @@ func TestAResultThatConfirmsTheTaskWhileItsResendAdoptsLeavesThatPromptUnsent(t 
 	}
 	var laneSends []string
 	for _, event := range facts() {
-		if event.Kind == WorkerEventPrompt {
+		if event.Kind == workerevent.Prompt {
 			laneSends = append(laneSends, event.Send)
 		}
 	}
@@ -2136,19 +2137,19 @@ func TestAnEarlierPromptsResultWhileTheResendAdoptsLeavesThatPromptUnsent(t *tes
 // heldLaneWrite has the worker lane's write of the claim's second prompt, the resend's, wait until
 // the test lets it go, and then answer failed (nil for a write that lands). It answers every event
 // the lane got, the resend's send id once its write is held, and the release of that write.
-func heldLaneWrite(h *harness, failed error) (events func() []WorkerEvent, held <-chan string, release func()) {
+func heldLaneWrite(h *harness, failed error) (events func() []workerevent.Event, held <-chan string, release func()) {
 	var mu sync.Mutex
-	var got []WorkerEvent
+	var got []workerevent.Event
 	var prompts int
 	resend, released := make(chan string, 1), make(chan struct{})
 	h.m.Wait()
-	h.m.deps.WorkerEvent = func(_ context.Context, event WorkerEvent) error {
+	h.m.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
 		mu.Lock()
 		got = append(got, event)
-		if event.Kind == WorkerEventPrompt {
+		if event.Kind == workerevent.Prompt {
 			prompts++
 		}
-		holds := event.Kind == WorkerEventPrompt && prompts == 2
+		holds := event.Kind == workerevent.Prompt && prompts == 2
 		mu.Unlock()
 		if !holds {
 			return nil
@@ -2157,7 +2158,7 @@ func heldLaneWrite(h *harness, failed error) (events func() []WorkerEvent, held 
 		<-released
 		return failed
 	}
-	return func() []WorkerEvent {
+	return func() []workerevent.Event {
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.Clone(got)
@@ -2265,7 +2266,7 @@ func wantLaneWriteLogged(t *testing.T, h *harness) {
 	for _, r := range h.records.of(workerEventWriteLine) {
 		kind, _ := r.attr("kind")
 		failure, _ := r.attr("error")
-		if kind.String() == string(WorkerEventPrompt) && strings.Contains(failure.String(), laneWriteRefused.Error()) {
+		if kind.String() == string(workerevent.Prompt) && strings.Contains(failure.String(), laneWriteRefused.Error()) {
 			refused = append(refused, r)
 		}
 	}

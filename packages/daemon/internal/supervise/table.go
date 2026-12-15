@@ -1419,6 +1419,10 @@ func IsGone(state ClaimState) bool { return slices.Contains(gone, state) }
 // agent has not said it is ready.
 func IsStarting(state ClaimState) bool { return slices.Contains(unready, state) }
 
+// IsBooting is whether state is one of a launched process whose agent has not registered yet:
+// launching or shim_connected (booting).
+func IsBooting(state ClaimState) bool { return slices.Contains(booting, state) }
+
 // FailedOrRetired is whether state is failed or retired: gone, and started again by a retry alone.
 func FailedOrRetired(state ClaimState) bool { return state == StateFailed || state == StateRetired }
 
@@ -3755,7 +3759,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.holdRecorded(ctx, r.Session, r.SessionFile); err != nil {
 		return err
 	}
-	if reader, ok := m.deps.Runtime.(runtime.WorkerImageReader); ok && m.deps.WorkerEvent != nil && m.claim.Issue != "" {
+	if reader, ok := m.deps.Runtime.(runtime.WorkerImageReader); ok && m.recordsWorkerEvents() {
 		image, found := reader.WorkerImageReference(m.claim.Issue)
 		if !found {
 			// The agent's plugin sends its registration once: a refusal stops the agent, and an

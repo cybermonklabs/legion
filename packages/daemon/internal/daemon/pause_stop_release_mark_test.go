@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 // Two stops of one pod's roles that meet while the issue's release mark stands each lock the mark
@@ -35,8 +36,8 @@ func TestTwoStopsOfOnePodWhileItsReleaseMarkStandsBothLand(t *testing.T) {
 		t.Fatalf("mark the release of %s: %v", pauseIssue, err)
 	}
 	var mu sync.Mutex
-	var events []supervise.WorkerEvent
-	r.st.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event supervise.WorkerEvent) error {
+	var events []workerevent.Event
+	r.st.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
 		mu.Lock()
 		defer mu.Unlock()
 		events = append(events, event)
@@ -90,9 +91,9 @@ func TestTwoStopsOfOnePodWhileItsReleaseMarkStandsBothLand(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	want := []supervise.WorkerEvent{
-		{Kind: supervise.WorkerEventRelease, Issue: pauseIssue, Role: "implementer", Session: "ses-implementer", Pod: "pod-1"},
-		{Kind: supervise.WorkerEventRelease, Issue: pauseIssue, Role: "tester", Session: "ses-tester", Pod: "pod-1"},
+	want := []workerevent.Event{
+		{Kind: workerevent.Release, Issue: pauseIssue, Role: "implementer", Session: "ses-implementer", Pod: "pod-1"},
+		{Kind: workerevent.Release, Issue: pauseIssue, Role: "tester", Session: "ses-tester", Pod: "pod-1"},
 	}
 	if !slices.Equal(events, want) {
 		t.Fatalf("worker events = %+v, want the release of each stopped session %+v", events, want)

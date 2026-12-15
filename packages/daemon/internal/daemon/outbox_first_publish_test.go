@@ -150,17 +150,7 @@ func TestAnOwnerStepRunAgainAfterItsFinishWasLostSendsItsFirstBytesAgain(t *test
 	t.Parallel()
 	const was, given = "Accept the widget as the spec says.", "Accept the widget once its benchmark passes."
 	c := newEndCase(t, endAtOwn, supervise.StateIdle, 1)
-	givePlan := func(version int, text string) {
-		t.Helper()
-		if err := store.Transact(c.ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return c.records.PutPlan(ctx, tx, record.PlanVersion{Issue: c.key, Generation: 1, Version: version, ArtifactID: "plan-artifact",
-				Source: record.PlanSourceOwner, GivenBy: c.architect, GivenAt: c.at},
-				[]record.PlanTask{{Issue: c.key, Generation: 1, Task: "default", PlanVersion: version, BlockText: text, State: record.TaskRunning,
-					Place: record.TaskPlace{Kind: record.PlaceStep, Position: 5}}}, nil)
-		}); err != nil {
-			t.Fatalf("give version %d of %s's plan: %v", version, c.key, err)
-		}
-	}
+	givePlan := func(version int, text string) { giveOwnerStepPlan(t, c, version, text) }
 	givePlan(1, was)
 	notice := ownerStepOf("default", 1, 0)
 	notice.Reason = "Accept " + c.key + ". Task text: the text of the task's block, which the owner of the issue wrote in its plan, " +
@@ -202,6 +192,52 @@ func TestAnOwnerStepRunAgainAfterItsFinishWasLostSendsItsFirstBytesAgain(t *test
 		t.Fatalf("UNKNOWN: the first publish %+v holds no text of version 1, so a Reason read again could hold the same", sent)
 	}
 	sameEnvelopeAgain(t, "the owner-step", sent)
+}
+
+// giveOwnerStepPlan gives version of c's plan, whose running task "default" has text.
+func giveOwnerStepPlan(t *testing.T, c *endCase, version int, text string) {
+	t.Helper()
+	if err := store.Transact(c.ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return c.records.PutPlan(ctx, tx, record.PlanVersion{Issue: c.key, Generation: 1, Version: version, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: c.architect, GivenAt: c.at},
+			[]record.PlanTask{{Issue: c.key, Generation: 1, Task: "default", PlanVersion: version, BlockText: text, State: record.TaskRunning,
+				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 5}}}, nil)
+	}); err != nil {
+		t.Fatalf("give version %d of %s's plan: %v", version, c.key, err)
+	}
+}
+
+// An owner-step queued with the text of version 1 and first published after the owner gave version
+// 2 sends the text of version 2: its first publish reads the text the plan in force gives then
+// (withTextInForce), not the text the Reason was composed with.
+func TestAnOwnerStepFirstPublishedAfterALaterVersionSendsTheTextInForce(t *testing.T) {
+	t.Parallel()
+	const was, given = "Accept the widget as the spec says.", "Accept the widget once its benchmark passes."
+	c := newEndCase(t, endAtOwn, supervise.StateIdle, 1)
+	giveOwnerStepPlan(t, c, 1, was)
+	notice := ownerStepOf("default", 1, 0)
+	notice.Reason = "Accept " + c.key + ". Task text: the text of the task's block, which the owner of the issue wrote in its plan, " +
+		"between the two fence lines below.\n```\n" + was + "\n```\n"
+	if !workflow.HoldsTaskText(notice.Reason) {
+		t.Fatalf("UNKNOWN: the owner-step's Reason %q holds no task text the plan in force rewrites", notice.Reason)
+	}
+	listener := &wireListener{}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	runner := ownerRunner(c.pool, c.records, notify.New(server.URL, ""), c.sup, c.clock.Now)
+	enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, notice, c.at.Add(-time.Minute)))
+	giveOwnerStepPlan(t, c, 2, given)
+
+	if err := runner.RunOnce(c.ctx); err != nil {
+		t.Fatalf("run the owner-step: %v", err)
+	}
+	sent := listener.envelopes()
+	if len(sent) != 1 {
+		t.Fatalf("the listener was sent %d publishes of the owner-step, want one", len(sent))
+	}
+	if !strings.Contains(sent[0].payload, given) || strings.Contains(sent[0].payload, was) {
+		t.Fatalf("the first publish %s holds the text of version 1 or not that of version 2 (%q)", sent[0].payload, given)
+	}
 }
 
 // A catch-up whose retry the listener answers receipt_timeout is queued again as a copy, and the
@@ -373,8 +409,8 @@ func TestTheFirstPublishKeepLetsGoWithinItsBound(t *testing.T) {
 	bound := firstPublishWrite + store.CommitSettleBound + 5*time.Second
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Fatal("the publish answered nil while its first publish could not be kept")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("the publish answered %v while its first publish could not be kept, want its write bound's deadline", err)
 		}
 		if waited := time.Since(began); waited > bound {
 			t.Fatalf("the publish let go after %s, want within %s", waited, bound)

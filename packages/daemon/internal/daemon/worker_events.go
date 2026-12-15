@@ -8,12 +8,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-func (w *workflowRuntime) queueWorkerEvent(ctx context.Context, tx pgx.Tx, event supervise.WorkerEvent) error {
+func (w *workflowRuntime) queueWorkerEvent(ctx context.Context, tx pgx.Tx, event workerevent.Event) error {
 	at := time.Now().UTC()
-	payload := record.WorkerEvent{Project: w.dispatchProject, Run: w.stateRun, At: at, Events: []record.WorkerEventItem{record.WorkerEventItem(event)}}
+	payload := record.WorkerEvent{Project: w.dispatchProject, Run: w.stateRun, At: at, Events: []workerevent.Event{workerevent.Event(event)}}
 	row, err := record.NewOutboxRow(w.dispatchProject, payload, at)
 	if err != nil {
 		return err
@@ -21,7 +21,7 @@ func (w *workflowRuntime) queueWorkerEvent(ctx context.Context, tx pgx.Tx, event
 	return w.records.Enqueue(ctx, tx, row)
 }
 
-func (w *workflowRuntime) enqueueWorkerEvent(ctx context.Context, event supervise.WorkerEvent) error {
+func (w *workflowRuntime) enqueueWorkerEvent(ctx context.Context, event workerevent.Event) error {
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return w.queueWorkerEvent(ctx, tx, event)
 	})

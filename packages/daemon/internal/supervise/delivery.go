@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -2540,10 +2541,11 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		holder = m.current()
 	}
 	prompt, carried := d.message(m.claim)
-	recordsPrompt := m.deps.WorkerEvent != nil && m.claim.Issue != "" && m.claim.Session != ""
+	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
 	prompted := runtime.NewSend(d.ID)
-	var workerEvent WorkerEvent
+	var workerEvent workerevent.Event
 	if recordsPrompt {
+		m.rememberSend(recordedSend{id: prompted.ID, session: m.claim.Session})
 		workerEvent = m.promptEvent(d, prompted)
 	}
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
@@ -2601,7 +2603,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 			cancel()
 			if recordsPrompt {
 				m.mu.Lock()
-				m.sendAnswered(prompted.ID, err == nil, promptUnansweredWritten(err))
+				m.sendAnswered(prompted.ID, err)
 				m.mu.Unlock()
 				m.recordPromptResult(working, workerEvent, err)
 			}

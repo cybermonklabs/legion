@@ -9,61 +9,38 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
-// The kinds of a worker event (legionWorkerMessage in packages/contracts).
-const (
-	WorkerEventLaunch          = "launch"
-	WorkerEventPrompt          = "prompt"
-	WorkerEventPromptResult    = "prompt_result"
-	WorkerEventPromptConfirmed = "prompt_confirmed"
-	WorkerEventPromptRefused   = "prompt_refused"
-	WorkerEventRelease         = "release"
-	WorkerEventEnd             = "end"
-)
-
-// The outcomes of a prompt_result whose send was written and left unanswered: timeout from
-// runtime.ErrPromptUnanswered, closed from runtime.ErrPromptWritten. Both read unknown until a
-// prompt_confirmed or a refusal names the send: a prompt_refused, or the prompt_result refused that
-// a daemon records for a send it holds no record of (recordPromptRefused).
-const (
-	WorkerEventTimeout = "timeout"
-	WorkerEventClosed  = "closed"
-)
-
-// WorkerEvent is one event of the worker lane: the fields its kind carries, the rest empty.
-// A prompt's four kinds name its delivery and its send (runtime.Send), and a reader pairs them by
-// the send: one delivery can be sent more than once.
-type WorkerEvent struct {
-	Kind     string `json:"kind"`
-	Issue    string `json:"issue"`
-	Role     string `json:"role"`
-	Session  string `json:"session"`
-	Delivery string `json:"delivery,omitempty"`
-	Send     string `json:"send,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Release  string `json:"release,omitempty"`
-	Image    string `json:"image,omitempty"`
-	Start    string `json:"start,omitempty"`
-	Resumes  string `json:"resumes,omitempty"`
-	Reason   string `json:"reason,omitempty"`
-	Outcome  string `json:"outcome,omitempty"`
-	Pod      string `json:"pod,omitempty"`
+// recordsWorkerEvents is whether this machine records worker events for its claim: worker events
+// are on (Deps.WorkerEvent) and the claim has an issue, which the project controller's has not.
+// A prompt's record needs a session too (startSend's recordsPrompt).
+func (m *Machine) recordsWorkerEvents() bool {
+	return m.deps.WorkerEvent != nil && m.claim.Issue != ""
 }
 
 // recordedSend is what this machine knows of one send, one it made or an earlier daemon's that a
-// refusal or a confirmation named: its id and the session it went to, whether Conn.Prompt answered
-// it at all and whether that answer accepted it, whether it was left written and unanswered, and
-// whether the lane already holds a confirmation or a refusal of it.
+// refusal or a confirmation named: its id and the session it went to, what Conn.Prompt answered
+// it (answer), and whether the lane already holds a confirmation or a refusal of it.
 type recordedSend struct {
-	id                string
-	session           string
-	answered          bool
-	accepted          bool
-	unansweredWritten bool
-	confirmed         bool
-	refused           bool
+	id        string
+	session   string
+	answer    sendAnswer
+	confirmed bool
+	refused   bool
 }
+
+// sendAnswer is what Conn.Prompt answered a send: nothing yet (an earlier daemon's send, or one
+// still in flight), an acknowledgement, a wait that left the frame written and unanswered
+// (promptUnansweredWritten), or any other error.
+type sendAnswer uint8
+
+const (
+	sendUnanswered sendAnswer = iota
+	sendAccepted
+	sendUnansweredWritten
+	sendFailed
+)
 
 // maxRecordedSends bounds Machine.sends. A late refusal names a send still outstanding, one of the
 // last few the claim made; a refusal of an older one names the claim's session.
@@ -105,12 +82,11 @@ func (d Delivery) promptReason(role claim.Role) string {
 }
 
 // promptEvent is the worker lane's prompt of send, for a send that records its prompt on the lane
-// (startSend's recordsPrompt). It remembers the send with the session it goes to (Machine.sends)
-// before the lane is asked to record the prompt, for a later confirmation or refusal of it
-// (recordPromptConfirmed, recordPromptRefused).
-func (m *Machine) promptEvent(d Delivery, send runtime.Send) WorkerEvent {
-	m.rememberSend(recordedSend{id: send.ID, session: m.claim.Session})
-	return WorkerEvent{Kind: WorkerEventPrompt, Issue: m.claim.Issue, Role: string(m.claim.Role),
+// (startSend's recordsPrompt). startSend remembers the send with the session it goes to
+// (rememberSend, Machine.sends) before the lane is asked to record the prompt, for a later
+// confirmation or refusal of it (recordPromptConfirmed, recordPromptRefused).
+func (m *Machine) promptEvent(d Delivery, send runtime.Send) workerevent.Event {
+	return workerevent.Event{Kind: workerevent.Prompt, Issue: m.claim.Issue, Role: string(m.claim.Role),
 		Session: m.claim.Session, Delivery: d.ID, Send: send.ID, Reason: d.promptReason(m.claim.Role)}
 }
 
@@ -129,11 +105,20 @@ func (m *Machine) sendAt(id string) int {
 	return slices.IndexFunc(m.sends, func(s recordedSend) bool { return s.id == id })
 }
 
-// sendAnswered records what Conn.Prompt answered send id: an acknowledgement, which accepted it,
-// or anything else. The machine's lock must be held.
-func (m *Machine) sendAnswered(id string, accepted bool, unansweredWritten bool) {
-	if at := m.sendAt(id); at >= 0 {
-		m.sends[at].answered, m.sends[at].accepted, m.sends[at].unansweredWritten = true, accepted, unansweredWritten
+// sendAnswered records what Conn.Prompt answered send id (err, nil for an acknowledgement). The
+// machine's lock must be held.
+func (m *Machine) sendAnswered(id string, err error) {
+	at := m.sendAt(id)
+	if at < 0 {
+		return
+	}
+	switch {
+	case err == nil:
+		m.sends[at].answer = sendAccepted
+	case promptUnansweredWritten(err):
+		m.sends[at].answer = sendUnansweredWritten
+	default:
+		m.sends[at].answer = sendFailed
 	}
 }
 
@@ -143,16 +128,16 @@ func promptUnansweredWritten(err error) bool {
 }
 
 // recordPromptResult records what the send answered.
-func (m *Machine) recordPromptResult(ctx context.Context, prompt WorkerEvent, err error) {
+func (m *Machine) recordPromptResult(ctx context.Context, prompt workerevent.Event, err error) {
 	result := prompt
-	result.Kind, result.Reason, result.Outcome = WorkerEventPromptResult, "", "sent"
+	result.Kind, result.Reason, result.Outcome = workerevent.PromptResult, "", "sent"
 	switch {
 	case errors.Is(err, runtime.ErrPromptRefused):
 		result.Outcome = "refused"
 	case errors.Is(err, runtime.ErrPromptUnanswered):
-		result.Outcome = WorkerEventTimeout
+		result.Outcome = workerevent.Timeout
 	case errors.Is(err, runtime.ErrPromptWritten):
-		result.Outcome = WorkerEventClosed
+		result.Outcome = workerevent.Closed
 	case err != nil:
 		result.Outcome = err.Error()
 	}
@@ -171,20 +156,20 @@ func (m *Machine) recordPromptResult(ctx context.Context, prompt WorkerEvent, er
 // or one older than maxRecordedSends) is confirmed as it is named: this machine cannot tell what
 // result the lane holds for it, and a confirmation of a send whose result was sent changes no reading.
 func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID, sendID string) {
-	if m.deps.WorkerEvent == nil || m.claim.Issue == "" || sendID == "" {
+	if !m.recordsWorkerEvents() || sendID == "" {
 		return
 	}
 	send := recordedSend{id: sendID, session: m.claim.Session}
 	if at := m.sendAt(sendID); at >= 0 {
 		send = m.sends[at]
-		if !send.unansweredWritten || send.confirmed || send.refused {
+		if send.answer != sendUnansweredWritten || send.confirmed || send.refused {
 			return
 		}
 	}
 	if send.session == "" {
 		return
 	}
-	event := WorkerEvent{Kind: WorkerEventPromptConfirmed, Issue: m.claim.Issue, Role: string(m.claim.Role),
+	event := workerevent.Event{Kind: workerevent.PromptConfirmed, Issue: m.claim.Issue, Role: string(m.claim.Role),
 		Session: send.session, Delivery: cmp.Or(deliveryID, runtime.SendDelivery(sendID)), Send: sendID}
 	// A confirmation the lane could not record leaves it short of that fact and changes nothing the
 	// machine does; writeWorkerEvent logs the failure, and the send is marked confirmed only once
@@ -211,21 +196,21 @@ func (m *Machine) recordPromptConfirmed(ctx context.Context, deliveryID, sendID 
 // nothing, and the send is marked refused only once its write lands, so a write the store refused
 // is made again by the next refusal of it.
 func (m *Machine) recordPromptRefused(ctx context.Context, r StreamLateRefusal) {
-	if m.deps.WorkerEvent == nil || m.claim.Issue == "" || r.SendID == "" {
+	if !m.recordsWorkerEvents() || r.SendID == "" {
 		return
 	}
 	send, known := recordedSend{id: r.SendID, session: m.claim.Session}, false
 	if at := m.sendAt(r.SendID); at >= 0 {
 		send, known = m.sends[at], true
 	}
-	if send.refused || (r.Unawaited && send.answered && !send.accepted && !send.unansweredWritten) || send.session == "" {
+	if send.refused || (r.Unawaited && send.answer == sendFailed) || send.session == "" {
 		return
 	}
-	event := WorkerEvent{Kind: WorkerEventPromptRefused, Issue: m.claim.Issue, Role: string(m.claim.Role),
+	event := workerevent.Event{Kind: workerevent.PromptRefused, Issue: m.claim.Issue, Role: string(m.claim.Role),
 		Session: send.session, Delivery: cmp.Or(r.DeliveryID, runtime.SendDelivery(r.SendID)), Send: r.SendID,
 		Reason: cmp.Or(string(r.Outcome), "unrecognised")}
 	if !known {
-		event.Kind, event.Reason, event.Outcome = WorkerEventPromptResult, "", "refused"
+		event.Kind, event.Reason, event.Outcome = workerevent.PromptResult, "", "refused"
 	}
 	// A refusal the lane could not record leaves it short of that fact and changes nothing the
 	// machine does; writeWorkerEvent logs the failure.
@@ -248,7 +233,7 @@ const workerEventWriteLine = "supervise: recording a worker event"
 //
 // The line is at Error, but at Info for a write the daemon's own stop cut short (cutByStop,
 // logStoreFailure).
-func (m *Machine) writeWorkerEvent(ctx context.Context, event WorkerEvent) error {
+func (m *Machine) writeWorkerEvent(ctx context.Context, event workerevent.Event) error {
 	bounded, cancel := m.bounded(ctx)
 	defer cancel()
 	err := m.deps.WorkerEvent(bounded, event)

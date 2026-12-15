@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -192,12 +192,12 @@ func (r *idleRig) publishWorkerEvents() {
 
 // releaseEvents is the release events of the worker lane that the rig's outbox published, and
 // those it still holds queued.
-func (r *idleRig) releaseEvents(t *testing.T) (published, queued []record.WorkerEventItem) {
+func (r *idleRig) releaseEvents(t *testing.T) (published, queued []workerevent.Event) {
 	t.Helper()
-	releases := func(payload any) []record.WorkerEventItem {
+	releases := func(payload any) []workerevent.Event {
 		event, _ := payload.(record.WorkerEvent)
-		return slices.DeleteFunc(slices.Clone(event.Events), func(item record.WorkerEventItem) bool {
-			return item.Kind != supervise.WorkerEventRelease
+		return slices.DeleteFunc(slices.Clone(event.Events), func(item workerevent.Event) bool {
+			return item.Kind != workerevent.Release
 		})
 	}
 	for _, publish := range r.runner.notices.(*outboxPublisher).publishes() {
@@ -228,7 +228,7 @@ func (r *idleRig) releaseEvents(t *testing.T) (published, queued []record.Worker
 
 // wantOneReleaseEvent fails t unless releases is one release event: the rig's implementer session,
 // released from the pod named releasedPodUID.
-func (r *idleRig) wantOneReleaseEvent(t *testing.T, releases []record.WorkerEventItem) {
+func (r *idleRig) wantOneReleaseEvent(t *testing.T, releases []workerevent.Event) {
 	t.Helper()
 	if len(releases) != 1 || releases[0].Issue != r.issue.Key || releases[0].Role != "implementer" ||
 		releases[0].Session != "ses-implementer" || releases[0].Pod != releasedPodUID {

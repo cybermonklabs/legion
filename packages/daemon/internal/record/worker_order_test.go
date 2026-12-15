@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 func TestWorkerEventWaitsForAnEarlierFailedEvent(t *testing.T) {
@@ -16,8 +17,8 @@ func TestWorkerEventWaitsForAnEarlierFailedEvent(t *testing.T) {
 	var first int64
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, kind := range []string{"launch", "end"} {
-			item := WorkerEventItem{Kind: kind, Issue: "LEGION-1", Role: "implementer", Session: "s1", Model: "@default", Release: "v1", Start: "fresh"}
-			row, err := NewOutboxRow("LEGION", WorkerEvent{Project: "LEGION", Run: "run-1", At: now, Events: []WorkerEventItem{item}}, now)
+			item := workerevent.Event{Kind: kind, Issue: "LEGION-1", Role: "implementer", Session: "s1", Model: "@default", Release: "v1", Start: "fresh"}
+			row, err := NewOutboxRow("LEGION", WorkerEvent{Project: "LEGION", Run: "run-1", At: now, Events: []workerevent.Event{item}}, now)
 			must(t, err)
 			id, err := records.EnqueueID(ctx, tx, row)
 			must(t, err)
@@ -54,8 +55,8 @@ func TestWorkerEventWaitsForAnEarlierFailedEvent(t *testing.T) {
 
 func queueWorkerOrderEvent(t *testing.T, ctx context.Context, records *Postgres, tx pgx.Tx, project, kind string, now time.Time) int64 {
 	t.Helper()
-	item := WorkerEventItem{Kind: kind, Issue: project + "-1", Role: "implementer", Session: "s1", Model: "@default", Release: "v1", Start: "fresh"}
-	row, err := NewOutboxRow(project, WorkerEvent{Project: project, Run: "run-1", At: now, Events: []WorkerEventItem{item}}, now)
+	item := workerevent.Event{Kind: kind, Issue: project + "-1", Role: "implementer", Session: "s1", Model: "@default", Release: "v1", Start: "fresh"}
+	row, err := NewOutboxRow(project, WorkerEvent{Project: project, Run: "run-1", At: now, Events: []workerevent.Event{item}}, now)
 	must(t, err)
 	id, err := records.EnqueueID(ctx, tx, row)
 	must(t, err)

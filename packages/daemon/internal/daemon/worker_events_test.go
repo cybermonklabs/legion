@@ -18,15 +18,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 func TestWorkerEventOutboxPublishesOnWorkerSubject(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{}
 	runner := &outbox{project: "legion", notices: publisher}
-	payload := record.WorkerEvent{Project: "LEGION", Run: stateTestRun, At: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Events: []record.WorkerEventItem{{Kind: "end", Issue: "LEGION-1", Role: "implementer", Session: "session-1"}}}
+	payload := record.WorkerEvent{Project: "LEGION", Run: stateTestRun, At: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Events: []workerevent.Event{{Kind: "end", Issue: "LEGION-1", Role: "implementer", Session: "session-1"}}}
 	row, err := record.NewOutboxRow("LEGION", payload, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ func TestWorkerEventOutboxPublishesOnWorkerSubject(t *testing.T) {
 func TestWorkerEventsGolden(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	identity := record.WorkerEventItem{Issue: "LEGION-1", Role: "implementer", Session: "session-1"}
+	identity := workerevent.Event{Issue: "LEGION-1", Role: "implementer", Session: "session-1"}
 	launch := identity
 	launch.Kind, launch.Model, launch.Release, launch.Start = "launch", "@default", "v1", "fresh"
 	resume := launch
@@ -64,7 +64,7 @@ func TestWorkerEventsGolden(t *testing.T) {
 	end := identity
 	end.Kind = "end"
 	payload := record.WorkerEvent{Project: "LEGION", Run: stateTestRun, At: at,
-		Events: []record.WorkerEventItem{launch, prompt, result, refused, timedOut, confirmed, release, end, resume}}
+		Events: []workerevent.Event{launch, prompt, result, refused, timedOut, confirmed, release, end, resume}}
 	row, err := record.NewOutboxRow("LEGION", payload, at)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestWorkerEventQueuesOnTheProjectsOutbox(t *testing.T) {
 	w := &workflowRuntime{records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
 	ctx := context.Background()
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.queueWorkerEvent(ctx, tx, supervise.WorkerEvent{Kind: "end", Issue: "LEGION-1", Role: "implementer", Session: "session-1"})
+		return w.queueWorkerEvent(ctx, tx, workerevent.Event{Kind: "end", Issue: "LEGION-1", Role: "implementer", Session: "session-1"})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestAWorkerEventTheListenerRefusesDoesNotHoldTheLane(t *testing.T) {
 	queue := func(session string) {
 		t.Helper()
 		if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return w.queueWorkerEvent(ctx, tx, supervise.WorkerEvent{Kind: supervise.WorkerEventEnd, Issue: "LEGION-1", Role: "implementer", Session: session})
+			return w.queueWorkerEvent(ctx, tx, workerevent.Event{Kind: workerevent.End, Issue: "LEGION-1", Role: "implementer", Session: session})
 		}); err != nil {
 			t.Fatal(err)
 		}

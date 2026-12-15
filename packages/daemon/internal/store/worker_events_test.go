@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 func TestEndingAProcessQueuesItsEventWithTheClaimWrite(t *testing.T) {
@@ -28,11 +29,11 @@ func TestEndingAProcessQueuesItsEventWithTheClaimWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	fail := true
-	s.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
+	s.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, item workerevent.Event) error {
 		if fail {
 			return errors.New("outbox unavailable")
 		}
-		payload := record.WorkerEvent{Project: stateProject, Run: stateRun, At: time.Now(), Events: []record.WorkerEventItem{{Kind: item.Kind, Issue: item.Issue, Role: item.Role, Session: item.Session}}}
+		payload := record.WorkerEvent{Project: stateProject, Run: stateRun, At: time.Now(), Events: []workerevent.Event{{Kind: item.Kind, Issue: item.Issue, Role: item.Role, Session: item.Session}}}
 		row, err := record.NewOutboxRow(stateProject, payload, time.Now())
 		if err != nil {
 			return err
@@ -74,8 +75,8 @@ func TestRegisteringAProcessQueuesOneLaunchEvent(t *testing.T) {
 	if err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	var events []supervise.WorkerEvent
-	s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, item supervise.WorkerEvent) error {
+	var events []workerevent.Event
+	s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, item workerevent.Event) error {
 		events = append(events, item)
 		return nil
 	})
@@ -116,7 +117,7 @@ func TestAProcessStartedBeforeTheUpgradeCanRegisterWithoutInventingALaunch(t *te
 		t.Fatal(err)
 	}
 	events := 0
-	s.PublishWorkerEvents(func(context.Context, pgx.Tx, supervise.WorkerEvent) error {
+	s.PublishWorkerEvents(func(context.Context, pgx.Tx, workerevent.Event) error {
 		events++
 		return errors.New("a prior release has no launch metadata")
 	})
@@ -139,8 +140,8 @@ func TestRegistrationBeforeHelloStillQueuesItsLaunch(t *testing.T) {
 	if err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	var events []supervise.WorkerEvent
-	s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, item supervise.WorkerEvent) error {
+	var events []workerevent.Event
+	s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, item workerevent.Event) error {
 		events = append(events, item)
 		return nil
 	})
@@ -172,7 +173,7 @@ func TestAClaimOfAnotherProjectsIssueQueuesItsLaunchAndEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 			var events []string
-			s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event supervise.WorkerEvent) error {
+			s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
 				events = append(events, event.Kind+":"+event.Issue)
 				return nil
 			})
@@ -207,7 +208,7 @@ func TestAResumeThatDiesBeforeItRegistersQueuesNoSecondEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	var events []string
-	s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event supervise.WorkerEvent) error {
+	s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
 		events = append(events, event.Kind+":"+event.Session)
 		return nil
 	})
@@ -240,8 +241,8 @@ func TestRecordedReleaseKeepsSessionForgottenAfterSuspension(t *testing.T) {
 	if err := s.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	var events []supervise.WorkerEvent
-	s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event supervise.WorkerEvent) error {
+	var events []workerevent.Event
+	s.PublishWorkerEvents(func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
 		events = append(events, event)
 		return nil
 	})
@@ -291,8 +292,8 @@ func releaseEventFixture(t *testing.T) (*Store, supervise.Claim, int64, PodRelea
 		Claims: []string{string(c.Token)}, Roles: []string{"implementer"}, PodUID: "pod-1", At: time.Now().UTC()}
 }
 
-func enqueueReleaseEvent(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
-	payload := record.WorkerEvent{Project: "LEGION", Run: stateRun, At: time.Now(), Events: []record.WorkerEventItem{{
+func enqueueReleaseEvent(ctx context.Context, tx pgx.Tx, item workerevent.Event) error {
+	payload := record.WorkerEvent{Project: "LEGION", Run: stateRun, At: time.Now(), Events: []workerevent.Event{{
 		Kind: item.Kind, Issue: item.Issue, Role: item.Role, Session: item.Session, Pod: item.Pod,
 	}}}
 	row, err := record.NewOutboxRow("LEGION", payload, time.Now())
@@ -336,7 +337,7 @@ func TestReleaseEventQueueFailureRollsBackAndRetryQueuesOnce(t *testing.T) {
 	ctx := context.Background()
 	s, c, boundary, rel := releaseEventFixture(t)
 	fail := true
-	s.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
+	s.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, item workerevent.Event) error {
 		if err := enqueueReleaseEvent(ctx, tx, item); err != nil {
 			return err
 		}
@@ -423,7 +424,7 @@ func TestAnUnrecordedReleaseQueuesItsReleaseEvents(t *testing.T) {
 				}
 			}
 			if tc.queueFails {
-				s.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
+				s.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, item workerevent.Event) error {
 					if err := enqueueReleaseEvent(ctx, tx, item); err != nil {
 						return err
 					}
@@ -466,7 +467,7 @@ func TestAGiveUpWhoseSecondReleaseEventFailsLeavesNoWakeForTheFirst(t *testing.T
 	s := migratedStore(t)
 	openRunningTree(t, s)
 	var queued, woken atomic.Int32
-	s.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, item supervise.WorkerEvent) error {
+	s.PublishWorkerEvents(func(ctx context.Context, tx pgx.Tx, item workerevent.Event) error {
 		if err := enqueueReleaseEvent(ctx, tx, item); err != nil {
 			return err
 		}

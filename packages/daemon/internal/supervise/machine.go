@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 // ClaimState is where a claim is in its life.
@@ -1481,7 +1482,7 @@ type Deps struct {
 	Log           *slog.Logger
 	Limits        Limits
 	Timeouts      Timeouts
-	WorkerEvent   func(context.Context, WorkerEvent) error
+	WorkerEvent   func(context.Context, workerevent.Event) error
 	WorkerRelease string
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the

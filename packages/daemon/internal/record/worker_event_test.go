@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 func TestWorkerOutboxRowDecodesAsItsOwnLane(t *testing.T) {
@@ -17,7 +19,7 @@ func TestWorkerOutboxRowDecodesAsItsOwnLane(t *testing.T) {
 }
 
 func TestWorkerLaunchRequiresRelease(t *testing.T) {
-	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: time.Now(), Events: []WorkerEventItem{{
+	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: time.Now(), Events: []workerevent.Event{{
 		Kind: "launch", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Start: "fresh",
 	}}}
 	if _, err := NewOutboxRow("LEGION", event, time.Now()); err == nil {
@@ -26,7 +28,7 @@ func TestWorkerLaunchRequiresRelease(t *testing.T) {
 }
 
 func TestWorkerLaunchNamesAnUnsetModelWithoutInventingOne(t *testing.T) {
-	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: time.Now(), Events: []WorkerEventItem{{
+	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: time.Now(), Events: []workerevent.Event{{
 		Kind: "launch", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Release: "v1", Start: "fresh",
 	}}}
 	row, err := NewOutboxRow("LEGION", event, time.Now())
@@ -45,7 +47,7 @@ func TestWorkerLaunchNamesAnUnsetModelWithoutInventingOne(t *testing.T) {
 }
 
 func TestAReleaseWithAnUnreadPodSaysSoWithoutRefusingTheRelease(t *testing.T) {
-	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: time.Now(), Events: []WorkerEventItem{{
+	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: time.Now(), Events: []workerevent.Event{{
 		Kind: "release", Issue: "LEGION-1", Role: "implementer", Session: "session-1",
 	}}}
 	row, err := NewOutboxRow("LEGION", event, time.Now())
@@ -65,7 +67,7 @@ func TestAReleaseWithAnUnreadPodSaysSoWithoutRefusingTheRelease(t *testing.T) {
 
 func TestPromptResultRetainsOutcomeInOutbox(t *testing.T) {
 	now := time.Now()
-	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: now, Events: []WorkerEventItem{{
+	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: now, Events: []workerevent.Event{{
 		Kind: "prompt_result", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Delivery: "delivery-1", Send: "delivery-1.a", Outcome: "refused",
 	}}}
 	row, err := NewOutboxRow("LEGION", event, now)
@@ -98,7 +100,7 @@ func TestPromptResultRetainsOutcomeInOutbox(t *testing.T) {
 
 func TestPromptRefusedRetainsItsReasonInOutbox(t *testing.T) {
 	now := time.Now()
-	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: now, Events: []WorkerEventItem{{
+	event := WorkerEvent{Project: "LEGION", Run: "run-1", At: now, Events: []workerevent.Event{{
 		Kind: "prompt_refused", Issue: "LEGION-1", Role: "implementer", Session: "session-1", Delivery: "delivery-1", Send: "delivery-1.a", Reason: "agent_busy",
 	}}}
 	row, err := NewOutboxRow("LEGION", event, now)
