@@ -55,8 +55,10 @@ func heartbeatDay(t *testing.T, purge bool) (int, int) {
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	conn := bustest.Fixture(bustest.HeldClient(t, uri).Connection())
 	clock := &knownClock{at: time.Now()}
-	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTimers(clocktest.New(clock.Now())))
-	requireKnownBucket(t, known)
+	logs := &logtest.Buffer{}
+	known := openKnownOn(t, conn, clock.Now, WithKnownSessionTimers(clocktest.New(clock.Now())),
+		WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+	requireKnownBucket(t, known, logs)
 	topics := []string{"notifications.dispatch.issue.K-0.>"}
 	for i := range 300 {
 		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 3900)))
@@ -208,7 +210,7 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	requireKnownBucket(t, known)
+	requireKnownBucket(t, known, logs)
 	if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("the known-session cache did not become ready: %v", err)
 	}
@@ -446,14 +448,21 @@ func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...K
 	return known
 }
 
-// requireKnownBucket fails the test unless known's bucket lookups opened the bucket: a lookup that
-// ran to its wait leaves the store with no watcher (known.watch() is nil), whose writes would then
-// fail a later step under that step's own text.
-func requireKnownBucket(t *testing.T, known *KnownSessions) {
+// requireKnownBucket fails the test unless known's open opened the bucket: a lookup that ran to its
+// wait leaves the store with no watcher (known.watch() is nil), whose writes would then fail a
+// later step under that step's own text. The failure quotes the error the store's open logged
+// (OpenKnownSessions' WARN, in logs, the store's logger), which names the request that failed.
+func requireKnownBucket(t *testing.T, known *KnownSessions, logs *logtest.Buffer) {
 	t.Helper()
-	if known.watch() == nil {
-		t.Fatal("the store's bucket lookups did not open the bucket")
+	if known.watch() != nil {
+		return
 	}
+	warned := strings.TrimSpace(logs.Lines("the known-session bucket is not open"))
+	if warned == "" {
+		t.Fatal("the store's open did not open its bucket, and logged no error for it")
+	}
+	_, cause, _ := strings.Cut(warned, " error=")
+	t.Fatalf("the store's open did not open its bucket: %s", cause)
 }
 
 // rawKnown is the known-session bucket on conn as a raw handle, which reads what is stored with no
