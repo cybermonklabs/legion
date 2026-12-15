@@ -1894,6 +1894,8 @@ const TRACE_CATEGORIES = [
   "renderer.scheduler",
   // Sampled JavaScript stacks, which the build's source maps name by function and file.
   "disabled-by-default-v8.cpu_profiler",
+  "disabled-by-default-v8.cpu_profiler.hires",
+  "disabled-by-default-devtools.timeline.stack",
 ];
 // Chromium stops recording when its buffer fills, so a stalled renderer cannot grow a trace past
 // what an artifact set and the Job reading it hold; the read limit only guards a larger stream.
