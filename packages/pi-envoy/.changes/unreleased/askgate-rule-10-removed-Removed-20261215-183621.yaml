@@ -7,6 +7,10 @@ body: |-
   the rules check on the asks its document opens, and an upload that opens no ask makes no model
   call. Its `advisor-gate` entry carries no `model` and no `charterLatencyMs`. Only a rules match
   refuses an upload, so the breaker counts the asks that match refused and never the upload itself.
+  Content failure 7 no longer says that the inbox does not show the thread, since Dispatch's
+  Inbox draws a comment thread with its replies. A reply in a comment thread (`reply_to`) that
+  points at the comment it answers, or at that comment's author's words, now passes failure 7
+  with no link to that comment and no restatement of it.
 time: 2026-12-15T18:36:21Z
 custom:
   Issue: askgate-rule-10-removed

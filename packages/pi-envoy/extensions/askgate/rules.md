@@ -219,21 +219,24 @@ An ask is short and self-contained: the person answers it with no other reading.
    says. If it does not, a key or a link stood in place of words.
 
    The person must also reach the thing from where the text is shown. The
-   ask view does not show the issue's comments. The inbox does not show the
-   thread. So a pointer that the person cannot follow from there gets a
-   link, beside its words. Without that link, the person cannot find the
-   thing, and cannot decide.
+   ask view does not show the issue's comments. So a pointer that the person
+   cannot follow from there gets a link, beside its words. Without that link,
+   the person cannot find the thing, and cannot decide.
 
    Fix: say in plain words what the thing delivers or says. Keep or add its
    link beside those words, such as "the move of the export code to the new
    repository (dispatch://ACME-7)". Or put the content in the text. (Not
    this: a pointer named in plain words with its link beside them. Not this:
    a quoted passage. Not this: "the spec" of the same issue with no link
-   beside it. The person reaches it from the ask. Not this: the name of a
-   thing the person uses, such as a run id, a report name or an artifact
-   name. That name is the thing itself, not a pointer to somewhere else. An
-   issue key or a pull-request number is not such a name. It says nothing
-   of what the thing delivers.)
+   beside it. The person reaches it from the ask. Not this: a reply in a
+   comment thread (a `dispatch comment` with `reply_to`) that points at the
+   comment of that thread it answers, or at that comment's author's words,
+   such as "as you asked" or "your second point". The person sees that
+   comment with the reply, so the pointer needs no link and no words that
+   restate the comment. Not this: the name of a thing the person uses, such
+   as a run id, a report name or an artifact name. That name is the thing
+   itself, not a pointer to somewhere else. An issue key or a pull-request
+   number is not such a name. It says nothing of what the thing delivers.)
 
 8. **A progress or status entry written into a document** (`dispatch doc-edit`, or a `--spec`/`--spec-file` given to `dispatch issue`): inserted text that records what happened or what the agent is doing — a dated line, "Status:", "Update:", "Done:", a checklist of completed steps, a rollout log — rather than what is agreed or proposed. A spec is not a progress log. Fix: drop the op; the issue's status field and the PR carry progress. (Not this: a decision recorded as decided — "the person ruled X on date" — a revised requirement, an acceptance criterion marked as met with its evidence, a "Rejected" entry. Those are the spec doing its job.)
 
