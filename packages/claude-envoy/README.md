@@ -921,21 +921,25 @@ mode, so Dispatch refuses a message to it rather than reporting it delivered. Th
 a session started with `--bare` or `--safe-mode`, and one whose settings turn hooks or mods off
 (`disableAllHooks`, or `allowManagedModsOnly` or `allowManagedHooksOnly` in managed settings).
 
-That socket is `claude-envoy/ce-<hash of the session id>.sock` under `XDG_RUNTIME_DIR`, and
-under Claude Code's own configuration directory — `CLAUDE_CONFIG_DIR`, else `$HOME/.claude` —
-where that variable is unset. Both are directories only their own user can create anything in,
-which is where ssh's `ControlPath` and gpg-agent put theirs; `TMPDIR` and `/tmp` are no bases,
+That socket is `claude-envoy/ce-<hash of the session id>.sock` under the first of
+`XDG_RUNTIME_DIR`, Claude Code's own configuration directory `CLAUDE_CONFIG_DIR`, and
+`$HOME/.claude` whose whole path fits. Each is a directory only its own user can create anything
+in, which is where ssh's `ControlPath` and gpg-agent put theirs; `TMPDIR` and `/tmp` are no bases,
 since whoever else can write a directory can bind the path first and then read the conversation
 and submit prompts as the person. The server also refuses a directory that is anyone else's or
 open to anyone else, rather than binding in it, and a session whose environment names no base of
 its own gets no link at all, with the reason on stderr. The name is the session id's hash
 because the whole path has 100 bytes to fit in (Claude Code's bound on `HttpInit.socketPath`):
-a macOS `/Users/<name>/.claude` comes to 62 bytes and a Legion pane's `CLAUDE_CONFIG_DIR` to 78,
-where the id spelled out passed 100 on a macOS temp directory. A resolved path past that bound
-is refused with the reason too, never moved to a base other users share. One link serves one
-mod: the first mod instance to name itself holds it, and a second Claude Code process booted on
-the same session id is refused and stops, so one conversation is in the live view and a person's
-Send has one place to go.
+a macOS `/Users/<name>/.claude` comes to 62 bytes and a Legion pod's `CLAUDE_CONFIG_DIR` to 78,
+where the id spelled out passed 100 on a macOS temp directory. A base whose path passes that bound
+is passed over for the next, and the server says on stderr which path it passed over and where
+the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
+`<state_dir>/claude/<claim token>`, passes the bound once the state directory and the claim token
+together are longer than 54 bytes, and its socket goes under its home's `.claude`. A session
+whose every base passes the bound gets no link, with the reason on stderr, never a base other
+users share. One link serves one mod: the first mod instance to name itself holds it, and a
+second Claude Code process booted on the same session id is refused and stops, so one
+conversation is in the live view and a person's Send has one place to go.
 
 The mod starts separate event and request workers from `session.start`.
 Hooks queue events and wake the event worker, so HTTP calls do not inherit a cancelled turn's context.
