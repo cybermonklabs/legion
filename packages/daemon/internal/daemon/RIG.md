@@ -61,7 +61,7 @@ Every other input it cannot use fails the test with the reason.
 | `LEGION_E2E_RUN` (`rigRunEnv`) | the run's mark | tells every pane it |
 | `TMPDIR` | the run's work directory | keeps its temporary directories there |
 
-An entry script whose proof starts a scratch Dispatch also exports `LEGION_E2E_REPO_ROOT`, the checkout testbuild builds that Dispatch from, since the driver runs from a directory where testbuild finds no checkout of its own.
+An entry script whose proof starts a scratch Dispatch also exports `LEGION_E2E_REPO_ROOT`, the checkout testbuild builds that Dispatch from, since the driver runs from a directory where testbuild finds no checkout of its own. These live proofs run outside Bazel. Configured Bazel tests use binaries built from their own tree and refuse `LEGION_E2E_REPO_ROOT` and `LEGION_E2E_PREBUILT_ENVOY` overrides.
 
 In an issue pod a run starts from a clone of the head under `$TMPDIR`, never from the shared workspace, whose files the issue's other roles change:
 
@@ -168,6 +168,11 @@ A proof sets what else its daemon boots with on `r.cfg` before `boot`, as the sm
 A step that fails prints `FAIL name at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL name at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it (`step` in `rig_live_test.go` prints that text).
 While a step runs, the rig's reads fail that step rather than the whole run.
 `fails(assertion, format, args...)` ends the running step at the assertion it names, which a negative control reads back.
+
+A server a proof puts between the panes and a part they call, such as a proxy in front of the daemon (`r.rt.daemonURL`), closes in a cleanup the proof gives `r.cleanupAfterPanes`, never in its own `t.Cleanup`.
+`startRig` registers the runtime's cleanup, which stops every pane, before the proof registers any of its own, so a cleanup of the proof's runs while the panes still run, and `httptest.Server.Close` waits for every request it serves.
+A pane's request that nothing answers, one the proxy holds or one it forwards to the daemon's API socket after the daemon stopped (the rig holds that socket for the whole run), then holds the teardown until Oh My Pi gives up on it.
+`cleanupAfterPanes`'s cleanups run once the runtime's cleanup has stopped every pane, last added first.
 
 The reads a step makes:
 

@@ -82,6 +82,23 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# The helpers of tests/ that pmdoc's fixture generator runs (gen/gen.ts and gen/capture-main-live.ts
+# in packages/envoy/internal/dispatch/pmdoc): tests/live-paste.ts, the live editor's own parse and
+# its plain-text paste, step by step, and the helpers it builds that editor and pastes with,
+# tests/block-schema-fixture.ts among them, which tests/marks-editor.ts imports
+# (//packages/envoy/internal/dispatch/pmdoc/gen:check and :typecheck).
+filegroup(
+    name = "reads_pmdoc_gen",
+    srcs = [
+        "tests/block-schema-fixture.ts",
+        "tests/dom-window.ts",
+        "tests/live-paste.ts",
+        "tests/marks-editor.ts",
+        "tests/paste.ts",
+    ],
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
+)
+
 # The modules the e2e drivers' typecheck compiles (scripts/e2e/typed-block-parity.ts imports the
 # strict reader from src/ and the server's block schema and the reading digest from
 # tests/block-schema-fixture.ts), for //scripts/e2e/lib:typecheck.
@@ -101,6 +118,13 @@ exports_files(
         "package.json",
     ],
     visibility = ["//:__pkg__"],
+)
+
+# The license the Dispatch web app's build copies into its dist/THIRD_PARTY_NOTICES.txt, since the
+# app bundles the editor (scripts/third-party-notices.ts reads each bundled package's license).
+exports_files(
+    ["LICENSE"],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The file: tarball the manifest installs, which //:bun_install_inputs holds.

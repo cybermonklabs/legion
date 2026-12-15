@@ -17,7 +17,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
 # --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
 # .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,twobuild
+# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,taskprogressroll,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
@@ -41,14 +41,19 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:exclude .github/scripts
 gazelle(name = "gazelle")
 
-# The pins no rule reads as a label: every test target holds them through its macro.
+# The Bazel version no rule reads as a label: every test target holds it through its macro, and a
+# test that runs in the checkout finds the checkout where its runfile links to
+# (bazel/sh/checkout.sh). .bazelrc is not a pin: .github/actions/bazel-test hashes its option lines
+# into every test's key. The planner's base-worktree test also reads it directly.
 filegroup(
     name = "bazel_pins",
-    srcs = [
-        ".bazelrc",
-        ".bazelversion",
-    ],
+    srcs = [".bazelversion"],
     visibility = ["//visibility:public"],
+)
+
+exports_files(
+    [".bazelrc"],
+    visibility = ["//tools/bazelci/cmd/bazel-shards:__pkg__"],
 )
 
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
@@ -514,6 +519,26 @@ filegroup(
     ],
 )
 
+# Browser shards read these setup declarations as well as their package data. These pins
+# describe the runtime the shard job sets up around the target: the container image's recipe and
+# the image and tool pins it is built from, and the Bun the job's steps build the contracts with.
+# The browser workflow itself is no input: an edit to a job of it changes nothing a shard runs.
+# keep
+filegroup(
+    name = "dispatch_browser_runtime_inputs",
+    srcs = [
+        ".github/ci-images.yaml",
+        ".github/ci-tools.yaml",
+        ".github/docker/browser.Dockerfile",
+        "//.github/actions/bazel-test:all_files",
+        "//.github/actions/setup-bazel:all_files",
+        "//.github/actions/setup-bun:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//.github/scripts:dispatch-browser-shard-by-name.sh",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 # The other built image's complete context, hashed by ci_images.recipe_sha256.
 # keep
 filegroup(
@@ -700,6 +725,9 @@ filegroup(
         "//bazel/bun:all_files",
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
+        "//bazel/patches:all_files",
+        "//bazel/postgres:all_files",
+        "//bazel/seaweedfs:all_files",
         "//bazel/sh:all_files",
         "//bazel/tools:all_files",
         "//docs/site:all_files",
@@ -824,7 +852,6 @@ filegroup(
         "//packages/daemon/internal/testtypes:all_files",
         "//packages/daemon/internal/testwait:all_files",
         "//packages/daemon/internal/textcheck:all_files",
-        "//packages/daemon/internal/textcheck/claimwalk:all_files",
         "//packages/daemon/internal/timewords:all_files",
         "//packages/daemon/internal/treelifecycle:all_files",
         "//packages/daemon/internal/volumestat:all_files",
@@ -1056,6 +1083,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/legionfacts:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
         "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
+        "//packages/envoy/internal/dispatch/memorybudget:all_files",
         "//packages/envoy/internal/dispatch/mergebot:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",
@@ -1233,6 +1261,7 @@ filegroup(
         "//packages/envoy/testnatsstream:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
+        "//packages/envoy/testservicetiming:all_files",
         "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlsalert:all_files",
         "//packages/envoy/tlsalert/tlsalerttest:all_files",
@@ -1305,13 +1334,14 @@ filegroup(
         "//tools/quality/internal/testgit:all_files",
         "//tools/quality/internal/textout:all_files",
         "//tools/quality/internal/tools:all_files",
+        "//tools/testservices/sandboxcanary:all_files",
+        "//tools/testservices/seaweedready:all_files",
     ],
     visibility = ["//visibility:public"],
 )
 
-# The workspace files go list reads, for the tests that run it (textcheck_go_list_test,
-# textcheck_claims_walk_test and claimwalk_go_list_test), and the worker image's build, which
-# copies them.
+# The workspace files go list reads for textcheck_go_list_test and the worker
+# image's build, which copies them.
 # keep
 exports_files(
     [
@@ -1322,7 +1352,6 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
-        "//packages/daemon/internal/textcheck/claimwalk:__pkg__",
     ],
 )
 

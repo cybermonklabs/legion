@@ -242,7 +242,12 @@ func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Rep
 // runGh's ghVisibilityCall mode and ghGuardRead's read, which the guard runs in this process, both
 // record the read here, so their lines never part.
 func (c *ghCallRecord) guardReads(repo ghrepo.Repository, childEnv []string) {
-	c.kind, c.command = ghKindGuardRead, "api"
+	// runGh records its read here after the read's relay serves, and the relay reads kind for every
+	// request it observes (countRequest), so kind is written under mu.
+	c.mu.Lock()
+	c.kind = ghKindGuardRead
+	c.mu.Unlock()
+	c.command = "api"
 	c.guardRepository(repo, childEnv)
 }
 

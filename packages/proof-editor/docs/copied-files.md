@@ -314,7 +314,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped, as the Go renderer writes it.
     Upstream's handler writes every link and decides which are autolinks; each writer's own `text` handler writes the text of every other link.
 
-84. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
+85. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
+
+86. `src/lib.ts` installs `taskFormCommentPlugin` from `./task-form-comment-plugin` right after `taskCheckboxesPlugin`, with a comment saying what it draws, and `src/lib.css` holds the rule that hides the comment it marks (`.dispatch-task-form-comment`) and the rule that draws the mark of a hidden comment the selection covers (`.dispatch-task-form-comment-selected`).
+    The plugin marks the comment through a view decoration; the class keeps its element in the line as a box of zero width with its text clipped away, so the browser keeps a caret target on each side as it does beside a comment it draws.
+    While a node selection of a hidden comment or a text selection over it covers it whole, the plugin gives its element the second class too, read from the selection alone; that rule's outline, inside an editable view alone (`.ProseMirror[contenteditable="true"]`), draws a mark as wide as a caret in `Highlight`, changes no layout and shows no glyph of the comment, so a person sees what the next key replaces.
+    The plugin writes no transaction and handles no input; the document, its Yjs fragment and Markdown keep the comment, and the editor's ordinary input paths handle typing, composition, Enter and Backspace.
+
+87. `src/lib.ts` installs `copySelectionPlugin` from `./copy-selection`, the plugin that reads the browser selection before a read-only copy, right after `codeHighlightingPlugin`.
 
 ## The two micromark copies
 
@@ -336,7 +343,7 @@ The source of `src/directive-factories.ts` is its three files joined in the mani
 It fails, naming the copy, where the copy or one of its snapshots is missing, a snapshot is not the bytes whose sha256 the manifest pins, the record's header names another copy, source or revision than the manifest, or the diff of the copy is not the one its record holds, and then it says where the two part.
 It fails too where the manifest names no copy (`UNKNOWN: checked 0 copies`), or one copy twice.
 It formats both sides with the repository's own Biome (`node_modules/.bin/biome`) and the root `biome.json`, each as the copy's path, and diffs them with `git diff --no-index`: it fetches nothing and reads no installed package's source, so a patch of a dependency changes no source.
-CI's `dispatch-ui` job runs it on each change to `packages/proof-editor` or `biome.json`, in its step `Check proof editor copies`.
+CI's `dispatch-ui` job runs the same command through Bazel target `//packages/proof-editor:check_copies`.
 
 After an edit of a copy, of a kind above, run `bun run check:copies --update` in `packages/proof-editor`: it rewrites the diff of each record whose copy changed, keeps the record's header lines, and refuses a record whose header does not match the manifest.
 The rewritten hunks are part of the change, for its review to read against the kinds above; a hunk of no kind above is a new kind, added to this page in the same change.

@@ -860,9 +860,14 @@ type Claim struct {
 	// ProviderErrorRun is how many turns of this claim ended in a provider error in a row, and 0
 	// for a claim whose last turn ended with none. A refused turn a prompt ran is counted from that
 	// prompt's result (promptResulted), and a refused turn that ran no prompt of the daemon's from
-	// its report (unpromptedTurnEnded), in the one run, unless the clean report of a later turn
-	// arrived before that report (cleanTurnAfter); a clean prompt result and a clean report,
-	// prompted or not, each end it (turnOutcome). At providerErrorRunTold the run is handed once
+	// its report (unpromptedTurnEnded), in the one run, unless a clean report of a later turn is
+	// already in the window (cleanTurnAfter): for a report, one that arrived before it; for a
+	// result the Claude Code bridge numbered (StreamPromptResult.TurnSequence), one numbered after
+	// its turn (providerErrored). A clean report ends the run when it is the newest report the
+	// window holds and is new to the window and of the generation the claim runs now
+	// (turnOutcome). A result of a prompt whose turn ran, with no error object, ends it unless the
+	// window's newest report is a refused report numbered after its turn (promptResulted,
+	// refusedTurnAfter). At providerErrorRunTold the run is handed once
 	// to Deps.ProviderErrorRunReached, and not again until the run is back at zero: a turn with no
 	// error, a compaction that compacted the session (compactEnded) or a forgotten session
 	// (forgetStored) puts it there. It bounds nothing: R2 of dispatch://INFRA-956 forbids an
@@ -4883,6 +4888,15 @@ type launchTry struct {
 // next try would meet again is an error of its own, which the launch budget charges.
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
 
+// AssignedHeadMoved is the refusal of a reviewer's launch whose assigned pull request GitHub
+// answers at another head than its architect assigned, past the bound of the launch's wait for a
+// new assignment (the daemon's readReviewBase); Refusal is its sentence. A launch whose budget it
+// spends fails under CauseAssignedHeadMoved (failLaunch): the cause is read off this type, which
+// only that read builds, so no other refusal reads as it, whatever its text quotes.
+type AssignedHeadMoved struct{ Refusal string }
+
+func (e *AssignedHeadMoved) Error() string { return e.Refusal }
+
 // launchWaitsLine is the line a launch that waits for its spec's reads logs at each try
 // (ErrLaunchWaits).
 const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again at the probe interval, charging nothing"
@@ -5213,9 +5227,17 @@ func (m *Machine) promptRefused(ctx, starting context.Context, refusal error) er
 // is this claim's own cause only where nothing else is already being relaunched after: a claim
 // that died and whose relaunch the runtime then refused reads died (Claim.PendingCause). Its own
 // cause is the one a refused launch's outcome derives (failureCause of runtime.OutcomeLaunchFailed).
+// A refusal of a reviewer's launch for its assigned pull request's moved head (AssignedHeadMoved)
+// is its cause whatever is pending, CauseAssignedHeadMoved: the sentence names its architect's
+// assignment as the fix, and that assignment retries a claim that failed under this cause alone
+// (internal/api's retryFailedReviewer), so the cause says the refusal that ended the claim.
 func (m *Machine) failLaunch(ctx context.Context, err error, detail string) error {
 	cause := m.claim.PendingCause
-	if cause == "" {
+	var moved *AssignedHeadMoved
+	switch {
+	case errors.As(err, &moved):
+		cause = CauseAssignedHeadMoved
+	case cause == "":
 		cause = failureCause(runtime.OutcomeLaunchFailed)
 	}
 	return errors.Join(err, m.fail(ctx, cause, detail))
