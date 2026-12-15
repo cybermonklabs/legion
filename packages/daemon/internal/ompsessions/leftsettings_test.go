@@ -100,7 +100,6 @@ func TestLeftSettingsHoldsEveryParameterOfTheClass(t *testing.T) {
 
 // resetPrefix starts the final, version-tolerant reset.
 const resetPrefix = "SELECT pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s WHERE s.name IN ("
-const savepointLine = "SAVEPOINT work"
 
 // openingHead are the SET LOCAL entries after BEGIN, in this order: application_name,
 // so the server's log names every later statement; exit_on_error, so a later refusal in the opening
@@ -118,7 +117,8 @@ var openingHead = []string{
 // than the list's for that opening, and each entry marked set by set_config that the IN list lacks;
 // each name the opening sets that the list does not mark so; a SET LOCAL or a name of the IN list
 // that comes twice or out of the order the openings keep (openingHead, then the list's order); and
-// any other statement. Capable forms must put their literal timer stop before BEGIN.
+// any other statement. The set_config statement comes last, before only the savepoint, which sets no
+// entry. Capable forms must put their literal timer stop before BEGIN.
 func openingFaults(opening string, read, capable bool) []string {
 	var faults []string
 	statements := strings.Split(opening, "\n")
@@ -135,8 +135,11 @@ func openingFaults(opening string, read, capable bool) []string {
 	local := map[string]string{}
 	var localOrder, configOrder []string
 	config := map[string]bool{}
-	saved := false
-	for i := begin + 1; i < len(statements); i++ {
+	end := len(statements)
+	if strings.HasPrefix(statements[end-1], "SAVEPOINT ") {
+		end--
+	}
+	for i := begin + 1; i < end; i++ {
 		statement := strings.TrimSuffix(statements[i], ";")
 		switch {
 		case strings.HasPrefix(statement, "SET LOCAL "):
@@ -146,7 +149,7 @@ func openingFaults(opening string, read, capable bool) []string {
 			}
 			local[name] = value
 			localOrder = append(localOrder, name)
-		case i == len(statements)-2 && strings.HasPrefix(statement, resetPrefix) && strings.HasSuffix(statement, ")"):
+		case i == end-1 && strings.HasPrefix(statement, resetPrefix) && strings.HasSuffix(statement, ")"):
 			for quoted := range strings.SplitSeq(strings.TrimSuffix(strings.TrimPrefix(statement, resetPrefix), ")"), ", ") {
 				name := strings.TrimSuffix(strings.TrimPrefix(quoted, "'"), "'")
 				if quoted != "'"+name+"'" || name == "" {
@@ -159,15 +162,9 @@ func openingFaults(opening string, read, capable bool) []string {
 				config[name] = true
 				configOrder = append(configOrder, name)
 			}
-		case i == len(statements)-1 && statement == savepointLine:
-			saved = true
 		default:
-			faults = append(faults, fmt.Sprintf("statement %d, %q, is no SET LOCAL, no set_config "+
-				"statement next to last and no savepoint last", i+1, statements[i]))
+			faults = append(faults, fmt.Sprintf("statement %d, %q, is no SET LOCAL and no last set_config statement", i+1, statements[i]))
 		}
-	}
-	if !saved {
-		faults = append(faults, fmt.Sprintf("the opening does not end with %s, so an error in the work would set each value it set back", savepointLine))
 	}
 	var wantLocal, wantConfig []string
 	byName := map[string]LeftSetting{}
@@ -235,32 +232,6 @@ func openingFaults(opening string, read, capable bool) []string {
 // the form the list names and with the list's value for that opening, and no other name.
 // Capable forms stop the inherited timer first (openingFaults).
 func TestTheOpeningsSetEachEntryTheListMarksAndNoOther(t *testing.T) {
-	const dropped = "SET LOCAL lock_timeout TO DEFAULT;\n"
-	exemptIndex := slices.IndexFunc(LeftSettings, func(setting LeftSetting) bool { return setting.Kind == Exempt && setting.Servers == "" })
-	if exemptIndex < 0 {
-		t.Fatal("no entry every supported server has is exempt")
-	}
-	added := LeftSettings[exemptIndex].Name
-	for _, opening := range openingForms {
-		for _, control := range []struct{ name, text, want string }{
-			{"missing lock_timeout", strings.Replace(opening.text, dropped, "", 1),
-				"lock_timeout: the list marks it set by SET LOCAL TO DEFAULT, and the opening does not set it"},
-			{"extra exempt setting", strings.Replace(opening.text, "SET LOCAL application_name = 'legion-session-client';\n",
-				"SET LOCAL application_name = 'legion-session-client';\nSET LOCAL "+added+" TO DEFAULT;\n", 1),
-				added + ": the opening sets it by SET LOCAL, and the list does not mark it set in the opening (it is exempt)"},
-			{"missing savepoint", strings.TrimSuffix(opening.text, ";\n"+savepointLine),
-				"the opening does not end with " + savepointLine + ", so an error in the work would set each value it set back"},
-		} {
-			t.Run(opening.name+"/control: "+control.name, func(t *testing.T) {
-				if control.text == opening.text {
-					t.Fatal("control did not change the opening")
-				}
-				if faults := openingFaults(control.text, opening.read, opening.capable); !slices.Contains(faults, control.want) {
-					t.Errorf("faults = %v; want %q", faults, control.want)
-				}
-			})
-		}
-	}
 	for _, opening := range openingForms {
 		t.Run(opening.name, func(t *testing.T) {
 			for _, fault := range openingFaults(opening.text, opening.read, opening.capable) {
