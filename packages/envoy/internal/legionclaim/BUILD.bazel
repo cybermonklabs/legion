@@ -10,5 +10,6 @@ go_library(
 go_test(
     name = "legionclaim_test",
     srcs = ["legionclaim_test.go"],
+    tags = ["native-envoy-go"],
     deps = [":legionclaim"],
 )

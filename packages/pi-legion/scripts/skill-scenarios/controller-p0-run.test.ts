@@ -14,7 +14,10 @@ import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { hasJetStream } from "../../test/nats-jetstream";
+import { controllerP0Services } from "./controller-p0-services";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
+import { withNamedLogs } from "./named-logs";
 import { runEvidenceDir } from "./scored-runs";
 import {
   ControllerP0Captured,
@@ -30,11 +33,17 @@ const rig = path.join(here, "rig.sh");
 const omp = process.env.LEGION_TEST_OMP;
 const postgres = process.env.LEGION_TEST_PG_DSN;
 const nats = process.env.LEGION_TEST_NATS_URL;
-const podServices = Boolean(postgres && nats);
+const docker = Bun.which("docker");
+const services = controllerP0Services(
+  postgres,
+  nats,
+  postgres && nats ? await hasJetStream(nats) : false
+);
+const podServices = services.SKILL_SCENARIOS_POSTGRES_URL !== undefined;
 const missing = [
   !omp && "the pinned Oh My Pi (LEGION_TEST_OMP)",
   !podServices &&
-    Bun.which("docker") === null &&
+    docker === null &&
     "scratch Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URL, or Docker)",
 ].filter(Boolean);
 const skip = missing.length > 0 && process.env.GITHUB_ACTIONS !== "true";
@@ -45,8 +54,45 @@ if (skip)
 
 const workRoot = temporaryDirectory("rig-controller-p0");
 
+// Bazel passes rlocationpaths, but the rig runs from a copy of the workspace rather than the
+// runfiles root. Outside Bazel, callers may continue to give absolute paths or leave them unset.
+const prebuilt = Object.fromEntries(
+  [
+    "SKILL_SCENARIOS_PREBUILT_TEXTS",
+    "SKILL_SCENARIOS_PREBUILT_LISTENER",
+    "SKILL_SCENARIOS_PREBUILT_DISPATCH",
+    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
+    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
+    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
+  ].map((name) => {
+    const value = process.env[name];
+    return [
+      name,
+      value && !path.isAbsolute(value) && process.env.TEST_SRCDIR
+        ? path.join(process.env.TEST_SRCDIR, value)
+        : value,
+    ];
+  })
+);
+
+// Bind the prebuilt Go programs to the tree as this test process starts. A later control that
+// changes the same checkout must compile its own tree instead of using these executables.
+const prebuiltTree = (() => {
+  if (!process.env.TEST_SRCDIR && !Object.values(prebuilt).some(Boolean)) return undefined;
+  const result = Bun.spawnSync(["bash", path.join(here, "label-texts.sh"), "key", root], {
+    cwd: root,
+    env: process.env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0)
+    throw new Error(`cannot key the prebuilt rig programs: ${result.stderr.toString()}`);
+  return result.stdout.toString().trim();
+})();
+
 /** Runs `bash ARGS` from the repository root on WORK, with `input` as its stdin and `env` added to
- *  the variables every run gets, and returns its output; a run that fails fails the row. */
+ *  the variables every run gets, and returns its output; a run that fails fails the row, with each
+ *  service log its output names (`withNamedLogs`), since the row's directory goes with the file. */
 function runShell(
   work: string,
   args: string[],
@@ -91,12 +137,14 @@ exit "$status"
     stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     env: {
       ...process.env,
+      ...prebuilt,
+      SKILL_SCENARIOS_PREBUILT_KEY: prebuiltTree,
+      SKILL_SCENARIOS_REQUIRE_PREBUILT: process.env.TEST_SRCDIR ? "1" : undefined,
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
       CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
       CONTROLLER_P0_DOCKER_ERRORS: errors,
       SKILL_SCENARIOS_WORK: work,
-      SKILL_SCENARIOS_POSTGRES_URL: podServices ? postgres : undefined,
-      SKILL_SCENARIOS_NATS_URL: podServices ? nats : undefined,
+      ...services,
       SKILL_SCENARIOS_OMP: omp,
       SKILL_SCENARIOS_FAMILY: "claude",
       SKILL_SCENARIOS_MODEL: "standin",
@@ -110,7 +158,10 @@ exit "$status"
   const output = `${result.stdout}${result.stderr}${
     result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
   }`;
-  expect({ code: result.exitCode, output: result.exitCode === 0 ? "" : output }).toEqual({
+  expect({
+    code: result.exitCode,
+    output: result.exitCode === 0 ? "" : withNamedLogs(output),
+  }).toEqual({
     code: 0,
     output: "",
   });
@@ -174,6 +225,16 @@ const T36_STARTUP_TURN_CAP_MS = "3000";
 test.skipIf(skip)(
   "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
   () => {
+    if (process.env.TEST_SRCDIR) {
+      for (const [name, value] of Object.entries(prebuilt)) {
+        expect(value).toBeTruthy();
+        expect(existsSync(value as string)).toBe(true);
+        const relative = process.env[name];
+        if (relative?.startsWith("_main/")) {
+          expect(existsSync(path.join(root, relative.slice("_main/".length)))).toBe(false);
+        }
+      }
+    }
     const work = path.join(workRoot, "kept-tick");
     try {
       runShell(work, [rig, "profile", "tick", root]);
@@ -553,6 +614,9 @@ done`,
           "stop_run",
           "memory_cap_remove",
           "on_exit",
+          "current_prebuilt",
+          "rig_program",
+          "claim_rig_nats_host",
           "start_listener",
           "listener_up",
           "listener_answers",
@@ -563,6 +627,7 @@ done`,
           "pg_sql",
           "nats_endpoint",
           "nats_ready",
+          "nats_endpoint",
           "connections_needed",
           "services_up",
           "services_down",

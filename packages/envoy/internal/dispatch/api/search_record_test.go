@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -807,11 +808,28 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		author: author, since: &from, until: &to, kinds: kinds, limit: searchMaxLimit, viewer: everyProjectViewer}
 	// 50 results of the longest kind, each under a uuid id, with a long title and a long snippet.
 	answered := displaymodel.SearchResponse{Results: make([]displaymodel.SearchResult, searchMaxLimit), Total: searchMaxLimit, Limit: searchMaxLimit}
+	taskLine, taskTail, held := strings.Cut(string(searchTaskOriginRead(t, "short-unchecked-heading.md")), "\n")
+	if !held {
+		t.Fatal("the named task source has no marker line")
+	}
+	denseSource := strings.Repeat(taskLine+"\n", 200) + strings.Replace(taskTail, "zqorigin", "quokkaledger", 1)
+	// The headline as ts_headline writes it, each tag one space (search_snippet_tags_test.go), over
+	// the whole source, whose task lines hold no word it counts. A headline holding the comments'
+	// own bytes is read alone, with no provenance, and its comments are none of them eligible.
+	denseHeadline := strings.ReplaceAll(strings.Replace(denseSource, "quokkaledger", markStart+"quokkaledger"+markEnd, 1),
+		pmdoc.TaskFormComment, " ")
+	denseCut := pmdoc.SearchSnippet(denseHeadline, denseSource, markStart, markEnd, pmdoc.DisplayLatest)
+	denseTree, denseOrdinals, err := pmdoc.DisplaySearchSnippetJSON(denseCut, denseSource, markStart, markEnd,
+		pmdoc.DisplayLatest, pmdoc.SearchSource{Text: denseSource, WindowStart: 1})
+	if err != nil || len(denseOrdinals) != 200 {
+		t.Fatalf("dense snippet has %d eligible comments, want 200: %v", len(denseOrdinals), err)
+	}
 	for index := range answered.Results {
 		answered.Results[index] = displaymodel.SearchResult{Kind: "document", ID: uuid.NewString(),
 			Owner: model.SearchOwner{Kind: "document",
 				Title: fmt.Sprintf("The harbour lighthouse logbook %02d%s", index, strings.Repeat(" kept by the night keeper through every storm of the long winter", 12))},
-			Snippet: fmt.Sprintf("quokkaledger%d %s", index, strings.Repeat("the tide turned at the harbour wall ", 20))}
+			Snippet:     markSnippet(denseCut.Markdown, markStart, markEnd),
+			SnippetTree: displaymodel.DisplayTree(denseTree), SnippetTreeTaskComments: denseOrdinals}
 	}
 	trace := newSearchTrace()
 	trace.take(origin, parameters)
@@ -819,7 +837,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// once, so the measure bounds every row: each step a search records, the embedding's with the
 	// longest fallback reason and its time, the longest shape, a vector set beside it, a route's
 	// status and the whole time.
-	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepStatement, searchStepKeywordFallback,
+	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepStatement, searchStepKeywordFallback,
 		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
 		if step == searchStepIndexes {
 			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
@@ -859,6 +877,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	if err := database.Pool.QueryRow(context.Background(),
 		`select pg_column_size(t.*), t::text from search_records t where t.id = $1::uuid`, exactRecord.ID).Scan(&size, &row); err != nil {
 		t.Fatalf("measure the exact worst row: %v", err)
+	}
+	if strings.Contains(row, "snippet_tree_task_comments") || strings.Contains(row, "<!--") {
+		t.Errorf("the exact worst row retained snippet origin metadata or comments: %s", row)
 	}
 	for _, result := range answered.Results {
 		for what, text := range map[string]string{"title": result.Owner.Title, "snippet": result.Snippet} {
@@ -1358,53 +1379,81 @@ func TestSearchFallbackReasonReadsTheContexts(t *testing.T) {
 	}
 }
 
-// A search whose meaning statement its bound ended falls back to one keyword read
+// A search whose meaning statement Postgres ended falls back to one keyword read
 // (runMeaningSearchWithFallback), and its record says so whatever that read finds: the fifth
 // fallback reason, meaning_timeout, the word its answer's degraded uses; no vector set, since no
 // vector answered it; and the steps statement, the meaning statement, timed_out, then
 // keyword_fallback, the keyword read, with that read's own outcome. A read that finds hits answers
 // them, 200 and degraded meaning_timeout, and the record's status is ok; one that finds none
 // answers 503 SEARCH_TIMEOUT, and the record's status is timed_out. Each search runs while
-// embeddings is held (holdMeaningStatements) under a shortened bound (endSearchStatementsAt), so
-// its meaning statement is ended rather than answered, and the keyword read, which reads no
-// embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read beside the
-// meaning statement (runHedgedMeaningSearch), and its record lists the same steps.
+// embeddings is held (holdMeaningStatements), so its meaning statement waits rather than answers,
+// and once Postgres shows it waiting the test ends it with pg_cancel_backend, which Postgres answers
+// with SQLSTATE 57014, the error of a statement_timeout (searchStatementEnded); the keyword read,
+// which reads no embedding, answers. A server that hedges (Deps.SearchHedgeAfter) starts that read
+// beside the meaning statement (runHedgedMeaningSearch): there the test ends the meaning statement
+// only once that read has answered, and the record lists the same steps.
+//
+// The bound (endSearchStatementsAt) is an hour, so it ends no statement of these searches. A bound
+// short enough to end the held meaning statement also bounds the bm25 read that runs before it in
+// its transaction (readBM25), which a loaded machine can make outlast it, and the record then lists
+// a timed-out bm25_read and no meaning statement. A meaning statement its bound ends is
+// TestASearchWithNoHedgeFallsBackAfterTheBound's.
 func TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback(t *testing.T) {
-	// Not parallel: its hedged row's keyword read must answer inside the 75 ms the 100 ms bound
-	// leaves it after the hedge, a bound of the wall clock that the tests beside it can make it miss.
-	const bound = 100 * time.Millisecond
+	t.Parallel()
 	for _, server := range []struct {
 		name       string
 		hedgeAfter time.Duration
 	}{
 		{name: "on a server with no hedge"},
-		// The hedge starts the keyword read a quarter of the way into the held meaning statement.
-		{name: "on a server that hedges", hedgeAfter: bound / 4},
+		{name: "on a server that hedges", hedgeAfter: 25 * time.Millisecond},
 	} {
 		t.Run(server.name, func(t *testing.T) {
-			requireTheKeywordFallbackRecorded(t, bound, server.hedgeAfter)
+			requireTheKeywordFallbackRecorded(t, server.hedgeAfter)
 		})
 	}
 }
 
 // requireTheKeywordFallbackRecorded is TestASearchWhoseMeaningStatementTimedOutRecordsItsKeywordFallback
-// on a server whose Deps.SearchHedgeAfter is hedgeAfter, zero for none, under bound
-// (endSearchStatementsAt).
-func requireTheKeywordFallbackRecorded(t *testing.T, bound, hedgeAfter time.Duration) {
+// on a server whose Deps.SearchHedgeAfter is hedgeAfter, zero for none.
+func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, searchHedgeAfter: hedgeAfter})
+	const bound = time.Hour
+	trace := &statementTrace{}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, tracer: trace, searchHedgeAfter: hedgeAfter})
 	endSearchStatementsAt(t, served, bound)
 	// This test reads the fallback's record, not whether the keyword read meets a deadline.
-	// Keep its allowance past the run while the held meaning statement still runs out at bound.
 	served.searchFallbackBudget = pastTheRun
+	meaning, keyword := hedgeStatements()
 	issue := createInteractionIssue(t, handler, "TIMED", "Celestial navigation device maintenance", "Routine upkeep notes.")
 	search := func(t *testing.T, words, agent string) (*httptest.ResponseRecorder, storedSearchRecord) {
 		t.Helper()
 		release := holdMeaningStatements(t, database)
 		request := aliceSearch(t.Context(), "/api/v1/search", url.Values{"q": {words}}.Encode())
 		request.Header.Set("User-Agent", agent)
+		mark := len(trace.recorded())
 		before := time.Now()
-		answer := searchBeforeTheBinaryDeadline(t, handler, request)
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			answered <- recorder
+		}()
+		pid, early := statementWaitsOrSearchAnswers(t, database, trace, mark, meaning, answered)
+		if early != nil {
+			t.Fatalf("the search of %q answered %d %s before its meaning statement waited on embeddings", words, early.Code, early.Body.String())
+		}
+		if hedgeAfter > 0 {
+			testwait.Until(t, "the keyword statement the hedge started to answer beside the held meaning statement", func() (string, bool) {
+				return "it has not answered", statementTraceAt(trace.recorded()[mark:], keyword, true) >= 0
+			})
+		}
+		var cancelled bool
+		if err := database.Pool.QueryRow(t.Context(), `select pg_cancel_backend($1)`, int64(pid)).Scan(&cancelled); err != nil || !cancelled {
+			t.Fatalf("cancel the meaning statement on backend %d: cancelled %t, %v", pid, cancelled, err)
+		}
+		// The lock stays held until the search answers, so the meaning statement cannot take it
+		// and answer before Postgres has read the cancel.
+		answer := testwait.Receive(t, "the search to answer", answered)
 		after := time.Now()
 		release()
 		served.detached.Wait()
@@ -1443,6 +1492,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, bound, hedgeAfter time.Dura
 		{Name: searchStepKeys, Outcome: searchOutcomeOK},
 		{Name: searchStepNumnode, Outcome: searchOutcomeOK},
 		{Name: searchStepEmbed, Outcome: searchOutcomeOK},
+		{Name: "bm25_read", Outcome: searchOutcomeOK},
 		{Name: searchStepStatement, Outcome: searchOutcomeTimedOut},
 		{Name: searchStepKeywordFallback, Outcome: searchOutcomeOK},
 	}
@@ -1558,6 +1608,62 @@ func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 	}
 }
 
+// A failed candidate read is recorded as such; the page statement did not run.
+func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
+	t.Parallel()
+	trace := newSearchTrace()
+	trace.startStatement(searchStepStatement)
+	step := trace.startBM25()
+	err := errors.New("candidate read failed")
+	step.finishBM25(context.Background(), err)
+	trace.endStatement(context.Background(), err)
+	if len(trace.steps) != 1 || trace.steps[0].Name != "bm25_read" || trace.steps[0].Outcome != searchOutcomeFailed {
+		t.Fatalf("steps after the failed candidate read: %+v; want only a failed bm25_read", trace.steps)
+	}
+	t.Logf("control: failed BM25 read recorded no page statement")
+}
+
+// The statement step keeps the work before and after the candidate read and loses only the read's
+// own time: finishBM25 moves the statement's start later by exactly the read's recorded time. The
+// times are set on the clocks rather than slept. Negative control: a statement clock restarted at
+// the read's end, as finishBM25 first did, holds none of the work before the read, and the bound
+// below refuses it.
+func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const before, read = 40 * time.Millisecond, 10 * time.Millisecond
+	trace := newSearchTrace()
+	trace.startStatement(searchStepStatement)
+	trace.statement.started = trace.statement.started.Add(-before)
+	step := trace.startBM25()
+	step.started = step.started.Add(-read)
+	opened := trace.statement.started
+	step.finishBM25(ctx, nil)
+	if len(trace.steps) != 1 || trace.steps[0].Name != searchStepBM25Read || trace.steps[0].Outcome != searchOutcomeOK {
+		t.Fatalf("steps after the candidate read: %+v; want one bm25_read that answered", trace.steps)
+	}
+	took := time.Duration(trace.steps[0].US) * time.Microsecond
+	if took < read {
+		t.Fatalf("the candidate read recorded %v, want at least %v", took, read)
+	}
+	if want := opened.Add(took); !trace.statement.started.Equal(want) {
+		t.Fatalf("after the read the statement's start is %v, want its start %v moved by the read's %v", trace.statement.started, opened, took)
+	}
+	trace.endStatement(ctx, nil)
+	if len(trace.steps) != 2 || trace.steps[1].Name != searchStepStatement || trace.steps[1].Outcome != searchOutcomeOK {
+		t.Fatalf("steps after the statement: %+v; want bm25_read then statement", trace.steps)
+	}
+	least := before - took
+	if statement := time.Duration(trace.steps[1].US) * time.Microsecond; statement < least {
+		t.Fatalf("the statement step took %v, less than the %v of work before the read", statement, least)
+	}
+	restarted := searchStepClock{name: searchStepStatement, started: time.Now()}
+	if us := restarted.end(searchOutcomeOK); time.Duration(us)*time.Microsecond >= least {
+		t.Fatalf("control: a statement clock restarted at the read's end took %dus, not less than %v, so the bound above cannot fail", us, least)
+	}
+	t.Logf("control: a statement clock restarted at the read's end held less than the %v of work before the read", least)
+}
+
 // A search's record lists each step that ran, in order, each with its time and outcome: a full
 // search's embedding is a step, and its time is the record's embed_us; a keyword-only search has
 // no embedding; a search at a cut reads what it leaves out of its asks; and a query of no lexeme
@@ -1577,9 +1683,9 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		steps       []string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, asOfParameter: {cut.String()}},
 			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
 		{"a query of no lexeme", "Bun/1.3.0", url.Values{"q": {"the of"}},
@@ -1696,7 +1802,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 			t.Fatalf("the search whose ask states failed answered %d %s, want 500", failed.Code, failed.Body.String())
 		}
 		record := requireRecord(t, "keeper", searchOutcomeFailed, http.StatusInternalServerError)
-		want := []string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepDisplay}
+		want := []string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}
 		if names := searchStepNames(record.Steps); !slices.Equal(names, want) {
 			t.Fatalf("the steps are %v, want %v", names, want)
 		}

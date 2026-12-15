@@ -18,6 +18,7 @@ go_test(
     name = "dispatch-grant_test",
     srcs = ["main_test.go"],
     embed = [":dispatch-grant_lib"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/natsgrant",
         "@com_github_stretchr_testify//require",

@@ -28,12 +28,14 @@
 // later, as Image is, and the reset fails a test that takes an older server or one whose version
 // it cannot read (refuseOlderServer). On either kind of server each test also empties it again
 // when it ends (leaveEmpty), so an external server, which outlives the test binary, holds no
-// stream of it for what runs there next. The reset holds that server for one test of one test
-// binary at a time, waits for every client connection to it to end, and deletes each stream's
-// consumers and empties the stream before it deletes it, so the server is the tests' alone and the
-// packages using it run one after another (go test -p 1). The leak check at the end of each test
-// depends on that rule too: with one binary on a server and one test holding it, every connection
-// it holds is this binary's, so one that appeared while a test held the server is that test's own.
+// stream of it for what runs there next. A test holds that server, from its take until it is freed
+// after leaveEmpty, under a lock named for its URL (lockExternal), so test binaries in one network
+// namespace (every role of an issue pod shares the pod's) that name the server by the same URL hold
+// it one test at a time, under any -p; on darwin, those that share /tmp. A binary outside them does
+// not take that lock and must not share the server. The reset waits for every client connection to
+// it to end, and deletes each stream's consumers and empties the stream before it deletes it. The
+// leak check at the end of each test depends on the lock: with one test holding the server, every
+// connection on it is that test's.
 //
 // InProcessURL and InProcessJetStream opt into a separate pool that never reads those variables
 // or starts a container. Its servers run the linked nats-server through testnatsinprocess, listen
@@ -421,7 +423,12 @@ func take(t testing.TB, pool *serverPool) *server {
 	}
 	holders[t.Name()] = s
 	poolMu.Unlock()
+	// Registered before the lock is taken, so a lock that fails t still frees the server.
+	var unlock func()
 	t.Cleanup(func() {
+		if unlock != nil {
+			unlock()
+		}
 		poolMu.Lock()
 		delete(holders, t.Name())
 		pool.free = append(pool.free, s)
@@ -429,6 +436,9 @@ func take(t testing.TB, pool *serverPool) *server {
 		poolFreed.Broadcast()
 		poolMu.Unlock()
 	})
+	if s.container == nil && s.inProcess == nil {
+		unlock = lockExternal(t, s.url)
+	}
 	return s
 }
 
@@ -512,6 +522,9 @@ func drained(t testing.TB, s *server) {
 			if leaker, _ := leftByTheLastTest(s, connections); leaker != "" {
 				t.Fatalf("the NATS server still has %d client connections %v from a previous test after %s, and %s left connections of its own it could not close",
 					len(connections), connections, readinessTimeout, leaker)
+			}
+			if s.container == nil && s.inProcess == nil {
+				t.Fatalf("the NATS server still has %d client connections %v from a previous test after %s; that test may be of another binary sharing the external server, whose own leak check names it", len(connections), connections, readinessTimeout)
 			}
 			t.Fatalf("the NATS server still has %d client connections %v from a previous test after %s", len(connections), connections, readinessTimeout)
 		}
@@ -648,11 +661,7 @@ func readVersionRefusal(ctx context.Context, monitor string) (refused, err error
 }
 
 // versionRefusal answers nil for varz, a server's /varz body, when it reports nats-server
-// oldestServer or later, and an error naming the version it reports for any other: an older
-// release, a prerelease of oldestServer (2.15.3-RC.1), which comes before that release, and a body
-// with no version that can be read, since a server whose version is unknown is not known to leave
-// no removal of the account's directories for a create to race (CreateStream). It reads the
-// version with envoy's natsversion.Parse, as the daemon reads a connection's server version.
+// oldestServer or later, and an error naming the version it reports for any other (releaseRefusal).
 func versionRefusal(varz []byte) error {
 	var reported struct {
 		Version string `json:"version"`
@@ -660,15 +669,25 @@ func versionRefusal(varz []byte) error {
 	if err := json.Unmarshal(varz, &reported); err != nil {
 		return fmt.Errorf("decode the NATS server's version from its /varz: %w; the package's tests need nats-server %s or later", err, oldestServer)
 	}
-	major, minor, patch, prerelease, ok := natsversion.Parse(reported.Version)
+	return releaseRefusal(reported.Version)
+}
+
+// releaseRefusal answers nil for version, the release a nats-server reports, when it is
+// oldestServer or later, and an error naming it for any other: an older release, a prerelease of
+// oldestServer (2.15.3-RC.1), which comes before that release, and a version that cannot be read,
+// since a server whose version is unknown is not known to leave no removal of the account's
+// directories for a create to race (CreateStream). It reads the version with envoy's
+// natsversion.Parse, as the daemon reads a connection's server version.
+func releaseRefusal(version string) error {
+	major, minor, patch, prerelease, ok := natsversion.Parse(version)
 	if !ok {
-		return fmt.Errorf("the NATS server reports version %q, which cannot be read; the package's tests need nats-server %s or later, whose stream delete starts no cleanup of the account's directories after it answers", reported.Version, oldestServer)
+		return fmt.Errorf("the NATS server reports version %q, which cannot be read; the package's tests need nats-server %s or later, whose stream delete starts no cleanup of the account's directories after it answers", version, oldestServer)
 	}
 	release := [3]int{major, minor, patch}
 	if order := slices.Compare(release[:], oldestRelease[:]); order > 0 || (order == 0 && !prerelease) {
 		return nil
 	}
-	return fmt.Errorf("the NATS server is nats-server %s, older than %s: its stream delete can start a cleanup of the account's directories after it answers, and a create that comes before that cleanup has run can lose its stream's directory (CreateStream says how); run the package's tests on nats-server %s or later", reported.Version, oldestServer, oldestServer)
+	return fmt.Errorf("the NATS server is nats-server %s, older than %s: its stream delete can start a cleanup of the account's directories after it answers, and a create that comes before that cleanup has run can lose its stream's directory (CreateStream says how); run the package's tests on nats-server %s or later", version, oldestServer, oldestServer)
 }
 
 // JetStream returns a JetStream client of a server of the package's pool, as URL gives it to t.
@@ -698,6 +717,28 @@ func Connect(t testing.TB, url string, options ...nats.Option) *nats.Conn {
 		fixtureOpened(s, conn)
 	}
 	return conn
+}
+
+// Empty empties the server at url as URL empties a pool server before each test (empty): every
+// stream's consumers, then its messages, then the stream. It is for a broker a live proof starts
+// for itself, which no pool hands out, when the proof runs several cases on it: each case after
+// the first calls it once the case before has stopped every client of its own. Like URL, it
+// refuses a server older than oldestServer, on whose stream delete the next create can race.
+func Empty(t testing.TB, url string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), readinessTimeout)
+	defer cancel()
+	conn, js, err := dialReady(ctx, url, t.Name())
+	if err != nil {
+		t.Fatalf("connect to the NATS server at %s to empty it: %v", url, err)
+	}
+	defer conn.Close()
+	if err := releaseRefusal(conn.ConnectedServerVersion()); err != nil {
+		t.Fatalf("testnats: %v", err)
+	}
+	if err := empty(ctx, js); err != nil {
+		t.Fatalf("%v", err)
+	}
 }
 
 // CreateStream creates the stream config describes on js, a client of the pooled server emptied

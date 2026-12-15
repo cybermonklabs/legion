@@ -208,9 +208,10 @@ func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim
 // its last step, the run's start or the end of the run's last owner-step, whichever is latest),
 // and the run, its place and its count of starts, so a run that starts, or a notice that ends,
 // while the owner stays silent is a silence of its own.
-func ownerSilentEventID(token claim.Token, generation uint64, since time.Time, run record.IssueStepRun) string {
+func ownerSilentEventID(token claim.Token, generation uint64, since time.Time, run record.Run) string {
+	place := run.Ref.Place()
 	return fmt.Sprintf("owner-silent:%s:%d:%s:%s/%s/%d/%d", token, generation, since.UTC().Format(time.RFC3339Nano),
-		run.Place.Task, run.Place.Kind, run.Place.Place, run.Starts)
+		place.Task, place.Kind, place.Place, run.Ref.Starts())
 }
 
 // silenceFact is the fact for a claim past bound whose session's report explains none of its
