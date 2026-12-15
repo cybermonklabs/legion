@@ -92,21 +92,22 @@ type Admission struct {
 	// the count the last committed pass that ran past the pause saw (promoteHolds).
 	catchUpReleases, catchUpPassed uint64
 
-	// owed counts the passes the pass rule owes (Apply's endFact, ReleaseCatchUp), and paid is
-	// the largest owed count a committed pass read when it began (passed): a pass is owed while
-	// owed is above paid, and intake.OwedPass runs it (applyOwedPass). owedByWrite is the owed
-	// count the last owe of a fact that wrote a record admission reads raised (owe): while it is
-	// above paid, that owe stands unpaid, and the pass that pays it judges the block even where
-	// the project's pause stops it (beginPass, Apply's block rule). lastPass is the committed pass
-	// that began last, or the bound of one whose commit's outcome the store could not say
-	// (bounded): the owed pass's rest runs from its end, and its start is what the owed pass
-	// compares with the start of the pass the timer rested from (applyOwedPass, intake.OwedPass's
-	// Since). unsettled is the last pass whose commit's outcome the store could not say
-	// (unsettle), the zero report for none: its report waits for the store, and the
-	// owed pass rests from it until its report, a pass that began after it, or the owed pass that
-	// bounds its end settles it (passed, bounded). owedTimer is the daemon's timer for the owed
-	// pass (UseOwedPassTimer), told of each change; nil, which a test that registers none leaves,
-	// is told nothing.
+	// owed counts the passes the pass rule owes (Apply's endFact, ReleaseCatchUp,
+	// TreeCleanupConfirmed), and paid is the largest owed count a committed pass read when it
+	// began (passed): a pass is owed while owed is above paid, and intake.OwedPass runs it
+	// (applyOwedPass). owedByWrite is the owed count the last owe of a fact that wrote a record
+	// admission reads, or of a tree cleanup's confirmation, which writes the tree's lifecycle,
+	// raised (owe): while it is above paid, that owe stands unpaid, and the pass that pays it
+	// judges the block even where the project's pause stops it (beginPass, Apply's block rule).
+	// lastPass is the committed pass that began last, or the bound of one whose commit's outcome
+	// the store could not say (bounded): the owed pass's rest runs from its end, and its start is
+	// what the owed pass compares with the start of the pass the timer rested from (applyOwedPass,
+	// intake.OwedPass's Since). unsettled is the last pass whose commit's outcome the store could
+	// not say (unsettle), the zero report for none: its report waits for the store, and the owed
+	// pass rests from it until its report, a pass that began after it, or the owed pass that bounds
+	// its end settles it (passed, bounded). owedTimer is the daemon's timer for the owed pass
+	// (UseOwedPassTimer), told of each change; nil, which a test that registers none leaves, is
+	// told nothing.
 	owed, paid  uint64
 	owedByWrite uint64
 	lastPass    PassReport
@@ -376,8 +377,10 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // that pass and runs none (oweWritten): its commit raises the owed count (endFact), and
 // intake.OwedPass, which the daemon's timer applies once a pass is owed and the rest since the
 // last pass has passed, runs the pass, the block judged with it as the block rule below has it
-// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp). A task confirmation
-// owes a pass because the supervisor wrote its confirmation outside the fact (applyFact).
+// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp), and so does a tree
+// cleanup's confirmation, which commits outside any fact (TreeCleanupConfirmed). A task
+// confirmation owes a pass because the supervisor wrote its confirmation outside the fact
+// (applyFact).
 // These facts run the pass in their own transaction whatever they wrote: the Dispatch consumer's position, whether
 // or not it releases a hold (release), the controller tick, a signal's deadline, a change of the
 // P0 bound and the facts passFact names. These run it in their own transaction where they wrote a

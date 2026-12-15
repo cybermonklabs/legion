@@ -547,9 +547,8 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 //
 // A caller that checks the state at each turn passes read, which is handed each state the turn is
 // read from. A caller that checks nothing of it passes nil, and each turn is read from the wakes
-// the daemon's machines hold (pacedLaunches), the list the state route names its launches from:
-// a read of the whole state through the API is a snapshot of every claim and issue, 0.2 to 0.35 s
-// under the race detector, and 85 such reads were half the time of the round's-bound test's case.
+// the daemon's machines hold (pacedLaunches), the list the state route names its launches from,
+// without a read of the whole state through the API, a snapshot of every claim and issue.
 // The first turn of such a run is still read from the state too, and the two must name the same
 // wakes at the same moments, so the run fails if the memory it reads is not the state's.
 func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read func(api.State)) {
@@ -599,13 +598,7 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 // from memory alone. It leaves out the paced catch-ups the state reads from the outbox's rows,
 // which wait in no machine.
 func (r *pauseDaemonRig) pacedLaunches() []api.WakeWaiting {
-	var held []supervise.WaitingWake
-	for _, m := range r.supervisor().supervised() {
-		if wake := m.WaitingWake(); wake != nil {
-			held = append(held, *wake)
-		}
-	}
-	return api.PacedWakes(api.WakesWaitingOf(held, nil))
+	return api.PacedWakes(api.WakesWaitingOf((&supervision{supervisor: r.supervisor()}).waitingWakes(), nil))
 }
 
 // sameWakesAsTheState fails the test unless the state's `wakesWaiting`, read now, names the wakes

@@ -966,18 +966,45 @@ func TestSessionConsumerRoleClaimKeepsConsumerDelivery(t *testing.T) {
 // never receives it after the heartbeat.
 func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T) {
 	t.Parallel()
+	roleClaimOverMissingRecord(t, false)
+}
+
+// A handover returns an earlier frame whose done reply has not yet been processed. Force that
+// state and check its redelivery precedes the message held during the missing record.
+func TestARoleClaimOverAMissingRecordReturnsAnUnacknowledgedEarlierFrame(t *testing.T) {
+	t.Parallel()
+	roleClaimOverMissingRecord(t, true)
+}
+
+func roleClaimOverMissingRecord(t *testing.T, holdFirst bool) {
 	rig := newRelayRig(t)
 	const sessionID = "ses_claim_over_missing"
 	agent := contracts.LegacyAgentSubject(sessionID)
-	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	answer := answerDone
+	if holdFirst {
+		first := true
+		answer = func(frame relayedFrame) []string {
+			if first {
+				first = false
+				return []string{relayReplyReceived}
+			}
+			return answerDone(frame)
+		}
+	}
+	standIn := startSessionStandIn(t, rig.url, sessionID, answer)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	// The relay is pulling: a message stored now reaches the session, which answers it.
 	first, firstSeq := rig.storeEvent(t, agent)
 	requireFrames(t, standIn.collect(t, 1, 5*time.Second), first)
-	// Receipt of the frame precedes the relay's acknowledgement reaching JetStream. Wait for
-	// that acknowledgement before removing the record, or the relay can return the first frame
-	// on handover and deliver it again after the heartbeat.
-	awaitAcked(t, rig.consumers, sessionID, firstSeq)
+	if holdFirst {
+		// Receipt alone does not acknowledge the first frame. Keep it outstanding across the
+		// role-claim handover to force the at-least-once redelivery seen in CI.
+		awaitAckState(t, rig.consumers, sessionID, 1, 0)
+	} else {
+		// The stand-in's flush only puts done on the bus; it does not wait for the relay and
+		// consumer to process it. Settle it before the handover so only the later event is held.
+		awaitAcked(t, rig.consumers, sessionID, firstSeq)
+	}
 
 	// The record leaves the bucket with no delete marker, as the bucket's maximum age removes one
 	// (a purge of the key's subject on the bucket's stream, which a KV bucket's DenyDelete leaves
@@ -1008,7 +1035,11 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 
 	sent, _ := rig.storeEvent(t, agent)
 	standIn.none(t, time.Second)
-	rig.awaitPending(t, sessionID, 1)
+	if holdFirst {
+		rig.awaitHeld(t, sessionID, 2)
+	} else {
+		rig.awaitPending(t, sessionID, 1)
+	}
 
 	// The heartbeat, carrying the resume point of the last frame the session received.
 	rig.subscribe(t, `{"session_id":"`+sessionID+`","self_subscribed":true,"topics":[],
@@ -1016,7 +1047,11 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 	if entry := rig.entry(t, sessionID); entry.Delivery != session.DeliveryConsumer {
 		t.Fatalf("the heartbeat left the record %+v, want consumer delivery", entry)
 	}
-	requireFrames(t, standIn.collect(t, 1, 5*time.Second), sent)
+	if holdFirst {
+		requireFrames(t, standIn.collect(t, 2, 5*time.Second), first, sent)
+	} else {
+		requireFrames(t, standIn.collect(t, 1, 5*time.Second), sent)
+	}
 	standIn.none(t, time.Second)
 }
 

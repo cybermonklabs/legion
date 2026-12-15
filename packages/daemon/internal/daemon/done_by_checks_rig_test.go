@@ -1197,11 +1197,12 @@ func (r *doneByChecksRig) reportLook(c *stepClaimant, opened time.Time, look int
 // wakeComesDue brings the wake of the walk's issue's production check due now, once a pending
 // report on look named the wake named. The workflow moves a wake nearer than workflow.CheckWakeFloor
 // out to that floor, so the check's wake (record.ProductionCheck.WakeAt) stands at least the floor,
-// less the second the report may have taken to apply, after named, and the issue's one check_wake
-// row is queued for it. The row is then made due by SQL, as the look-id fixture makes its wakes due
-// (lookIDFixture.wakeComesDue), and runs at the run's next outbox sweep (doneByChecksOutboxSweep)
-// rather than a minute of the wall clock later. The look it starts is the caller's to wait for
-// (lookOf).
+// less the second the report may have taken to apply, after named, and no later than the floor and
+// stepRecordsWait after it, the bound the wait on the wall clock held, and the issue's one
+// check_wake row is queued for it. The row is then made due by SQL, as the look-id fixture makes
+// its wakes due (lookIDFixture.wakeComesDue), and runs at the run's next outbox sweep
+// (doneByChecksOutboxSweep) rather than a minute of the wall clock later. The look it starts is the
+// caller's to wait for (lookOf).
 func (r *doneByChecksRig) wakeComesDue(look int, named time.Time) {
 	t := r.t
 	t.Helper()
@@ -1220,9 +1221,11 @@ func (r *doneByChecksRig) wakeComesDue(look int, named time.Time) {
 	}) {
 		t.Fatalf("%s's production check after the pending of look %d is %+v with the check_wake rows due at %v, want one row due at the check's wake", r.key, look, check, queued)
 	}
-	if floor := named.Add(workflow.CheckWakeFloor - time.Second).Truncate(time.Microsecond); check.Looks != look || check.LookOpen || check.WakeAt.Before(floor) {
-		t.Fatalf("%s's production check after the pending of look %d is %+v, want look %d ended and its wake at %s or later, the floor after the wake %s the report named",
-			r.key, look, check, look, floor.UTC().Format(time.RFC3339Nano), named.UTC().Format(time.RFC3339Nano))
+	floor := named.Add(workflow.CheckWakeFloor - time.Second).Truncate(time.Microsecond)
+	ceiling := named.Add(workflow.CheckWakeFloor + stepRecordsWait)
+	if check.Looks != look || check.LookOpen || check.WakeAt.Before(floor) || check.WakeAt.After(ceiling) {
+		t.Fatalf("%s's production check after the pending of look %d is %+v, want look %d ended and its wake between %s and %s, the floor after the wake %s the report named",
+			r.key, look, check, look, floor.UTC().Format(time.RFC3339Nano), ceiling.UTC().Format(time.RFC3339Nano), named.UTC().Format(time.RFC3339Nano))
 	}
 	tag, err := r.st.Pool().Exec(t.Context(), `update outbox set next_at = now() where issue = $1 and kind = $2 and next_at = $3`,
 		r.key, string(record.OutboxKindCheckWake), *check.WakeAt)

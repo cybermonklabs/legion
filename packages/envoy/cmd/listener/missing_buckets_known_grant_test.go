@@ -273,8 +273,6 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 		return "trace: true\n" + nkeyAuthorization(admin, entry)
 	}
 	cluster := testnats.StartClusterConfig(t, 3, config(before))
-	// A new metadata leader must hold every peer's statistics before placing three copies.
-	cluster.AwaitStatistics(t)
 	bustest.ProvisionURL(t, cluster.URL(), 3)
 	server := cluster.Servers[0]
 	start := time.Now()
