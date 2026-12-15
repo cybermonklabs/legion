@@ -152,6 +152,19 @@ func TestNestedTaskMigrationUpDownUpKeepsExistingTasks(t *testing.T) {
 	}
 	checkUp()
 	back := wayBackOf(t, version, "nested-task metadata")
+	execAll(t, st,
+		`update plan_tasks set owner_role = 'architect', attests = array['part'] where issue = 'LEGION-208' and task = 'top'`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, part_of)
+		 values ('LEGION-208', 3, 'part', 7, 'part text', 'waiting', 'top')`)
+	if err := runWayBack(t, st, back); err == nil {
+		t.Fatal("rollback accepted a persisted nested plan the earlier release cannot execute")
+	}
+	if got := rowsAsText(t, st, `select task || ':' || part_of || ':' || owner_role || ':' || coalesce(array_to_string(attests, ','), '<absent>')
+		from plan_tasks order by task`); !reflect.DeepEqual(got, []string{"part:top::<absent>", "top::architect:part"}) {
+		t.Fatalf("refused rollback changed the nested plan: %v", got)
+	}
+	execAll(t, st, `delete from plan_tasks where issue = 'LEGION-208' and task = 'part'`,
+		`update plan_tasks set owner_role = '', attests = null where issue = 'LEGION-208' and task = 'top'`)
 	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
 		values ('supervise', 'LEGION-208', '{"op":"start","ownerRunId":"attempt-one"}', 0, now(), '', '')`)
 	if err := runWayBack(t, st, back); err == nil {
@@ -173,6 +186,25 @@ func TestNestedTaskMigrationUpDownUpKeepsExistingTasks(t *testing.T) {
 		t.Fatalf("refused rollback changed the pending delivery: %v", got)
 	}
 	execAll(t, st, `delete from pending_task_deliveries where claim_token = 'legion-legion-legion-208-architect'`)
+	execAll(t, st, `update claims set start_owner_run_id = 'attempt-three' where token = 'legion-legion-legion-208-architect'`)
+	if err := runWayBack(t, st, back); err == nil {
+		t.Fatal("rollback accepted an owner launch whose attempt fence would be lost")
+	}
+	if got := rowsAsText(t, st, `select start_owner_run_id from claims`); !reflect.DeepEqual(got, []string{"attempt-three"}) {
+		t.Fatalf("refused rollback changed the owner launch: %v", got)
+	}
+	execAll(t, st, `update claims set start_owner_run_id = '' where token = 'legion-legion-legion-208-architect'`)
+	execAll(t, st, `update claims set role = 'sub-owner' where token = 'legion-legion-legion-208-architect'`)
+	if err := runWayBack(t, st, back); err == nil {
+		t.Fatal("rollback accepted a sub-owner claim the earlier release cannot decode")
+	}
+	execAll(t, st, `update claims set role = 'architect' where token = 'legion-legion-legion-208-architect'`,
+		`insert into issue_releases (project, issue, generation, first_row, boundary_row, last_row, started_row, role, kind)
+		 values ('legion', 'LEGION-208', 1, 18, 20, 22, 0, 'sub-owner', 'idle')`)
+	if err := runWayBack(t, st, back); err == nil {
+		t.Fatal("rollback accepted a sub-owner release the earlier release cannot decode")
+	}
+	execAll(t, st, `delete from issue_releases where issue = 'LEGION-208'`)
 	if err := runWayBack(t, st, back); err != nil {
 		t.Fatalf("nested-task way back: %v", err)
 	}

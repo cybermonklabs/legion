@@ -237,3 +237,37 @@ func TestTheMergeOfAnIssueOfTwoMergesIsTheLastTasks(t *testing.T) {
 		}
 	})
 }
+
+func TestOnlyTopLevelSinksImplicitlyMerge(t *testing.T) {
+	stored := &StoredPlan{Tasks: []PlanTask{
+		{Task: "f", Owner: "architect"},
+		{Task: "f1", PartOf: "f"},
+		{Task: "f2", PartOf: "f", Owner: "architect"},
+		{Task: "f21", PartOf: "f2"},
+		{Task: "f4", PartOf: "f", Merges: true},
+	}}
+	if got := stored.Merging(); !reflect.DeepEqual(got, map[string]bool{"f": true, "f4": true}) {
+		t.Fatalf("merging tasks = %v, want the top-level sink and the explicit part", got)
+	}
+}
+
+func TestReportedOwnerWaitsForItsOwnMerge(t *testing.T) {
+	place := TaskPlace{Kind: PlaceOwner}
+	if got := PhaseAt(Line(nil, true), place, TaskPassed); got != phase.Step {
+		t.Fatalf("a reported merging owner stands at %s, want step until its merge", got)
+	}
+	if got := PhaseAt(Line(nil, false), place, TaskPassed); got != phase.Done {
+		t.Fatalf("a reported nonmerging owner stands at %s, want done", got)
+	}
+	p := &StoredPlan{Tasks: []PlanTask{
+		{Task: "owner", Owner: "architect", Place: place, State: TaskPassed},
+		{Task: "part", PartOf: "owner", State: TaskDone},
+	}}
+	if p.MergeState().Tasks[0].Finished {
+		t.Fatal("the owner's pending merge disappeared after its report")
+	}
+	p.Tasks[0].State = TaskDone
+	if !p.MergeState().Tasks[0].Finished {
+		t.Fatal("the owner's completed merge still appears unfinished")
+	}
+}

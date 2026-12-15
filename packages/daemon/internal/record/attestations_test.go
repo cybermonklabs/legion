@@ -300,17 +300,20 @@ func TestExplicitAttestsSelectsOnlyTheNamedInputs(t *testing.T) {
 		{Task: "all", Needs: []string{"a", "b"}},
 		{Task: "some", Needs: []string{"a", "b"}, Attests: []string{"a"}},
 		{Task: "none", Needs: []string{"a", "b"}, Attests: []string{}},
+		{Task: "group", Owner: "architect"},
+		{Task: "group-review", Needs: []string{"group"}, Attests: []string{"group"}},
 	}, Steps: map[string][]PlanStep{
 		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
 		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
 		"all": {{Position: 1, Role: "tester", Type: "testing"}},
 		"some": {{Position: 1, Role: "tester", Type: "testing"}},
 		"none": {{Position: 1, Role: "tester", Type: "testing"}},
+		"group-review": {{Position: 1, Role: "tester", Type: "testing"}},
 	}}
 	for _, tc := range []struct {
 		task string
 		want []string
-	}{{"all", []string{"a", "b"}}, {"some", []string{"a"}}, {"none", nil}} {
+	}{{"all", []string{"a", "b"}}, {"some", []string{"a"}}, {"none", nil}, {"group-review", []string{"group"}}} {
 		if got := p.AttestedInputs(tc.task, 1); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("AttestedInputs(%s) = %v, want %v", tc.task, got, tc.want)
 		}

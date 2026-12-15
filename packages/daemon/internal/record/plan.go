@@ -520,15 +520,19 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
-// MergeState is p as the merge rule reads it (plan.MergeStep): each task's id, needs and `merges`,
-// and whether it finished, which PhaseAt reads as done: passed or done at its end, or left.
+// MergeState marks a passed owner that still has its own merge unfinished.
 func (p *StoredPlan) MergeState() plan.MergeState {
 	tasks := make([]plan.MergeTask, len(p.Tasks))
 	for i, row := range p.Tasks {
-		tasks[i] = plan.MergeTask{ID: row.Task, Needs: row.Needs, Merges: row.Merges,
-			Finished: row.State.StepsPassed() || row.State == TaskLeft}
+		tasks[i] = plan.MergeTask{ID: row.Task, PartOf: row.PartOf, Needs: row.Needs, Merges: row.Merges}
 	}
-	return plan.MergeState{Tasks: tasks}
+	state := plan.MergeState{Tasks: tasks}
+	merging := state.Merging()
+	for i, row := range p.Tasks {
+		pendingOwnerMerge := row.State == TaskPassed && row.Place.Kind == PlaceOwner && slices.Contains(merging, row.Task)
+		tasks[i].Finished = row.State == TaskDone || row.State == TaskLeft || row.State == TaskPassed && !pendingOwnerMerge
+	}
+	return state
 }
 
 // Merging is the set of p's tasks whose work merges by itself (plan.MergeState.Merging): each
@@ -564,6 +568,30 @@ func (p *StoredPlan) SoleMerge() (string, bool) {
 	}
 	return "", false
 }
+// EffectiveNeeds includes the needs of each containing owner without changing the declared plan.
+func (p *StoredPlan) EffectiveNeeds(id string) ([]string, error) {
+	seenTasks, seenNeeds := map[string]bool{}, map[string]bool{}
+	var needs []string
+	for id != "" {
+		if seenTasks[id] {
+			return nil, fmt.Errorf("task %s has a cycle in its containing owners", id)
+		}
+		seenTasks[id] = true
+		task, ok := p.TaskOf(id)
+		if !ok {
+			return nil, fmt.Errorf("the plan holds no containing task %s", id)
+		}
+		for _, need := range task.Needs {
+			if !seenNeeds[need] {
+				seenNeeds[need] = true
+				needs = append(needs, need)
+			}
+		}
+		id = task.PartOf
+	}
+	return needs, nil
+}
+
 
 // BaseOf returns the base of a task's pull request: the default branch for a task with no needs,
 // a task whose work merges by itself (Merges) and a task with no step of the type
@@ -575,8 +603,12 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("the base of task %s of %s: its plan holds no such task", id, issue.Key)
 	}
+	needs, err := p.EffectiveNeeds(id)
+	if err != nil {
+		return "", fmt.Errorf("the base of task %s of %s: %w", id, issue.Key, err)
+	}
 	var first PlanTask
-	for i, name := range task.Needs {
+	for i, name := range needs {
 		need, ok := p.TaskOf(name)
 		if !ok {
 			return "", fmt.Errorf("the base of task %s of %s: it needs %s, which its plan holds no task of", id, issue.Key, name)
@@ -586,9 +618,9 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 		}
 	}
 	switch {
-	case len(task.Needs) == 0 || p.Merges(id) || !p.Implements(id):
+	case len(needs) == 0 || p.Merges(id) || !p.Implements(id):
 		return issue.DefaultBranch, nil
-	case len(task.Needs) == 1:
+	case len(needs) == 1:
 		return first.BranchOf(issue.Key), nil
 	default:
 		return task.JoinBranchOf(issue.Key), nil
@@ -773,6 +805,9 @@ func LineSteps(line []phase.Phase) []phase.Phase {
 // derives no phase. StandingOfTask and the workflow's moveTask and putScope derive a task's
 // standing from it; the workflow's one writer copies that standing to the issue.
 func PhaseAt(line []phase.Phase, place TaskPlace, state TaskState) phase.Phase {
+	if state == TaskPassed && place.Kind == PlaceOwner && slices.Contains(line, phase.Merging) {
+		return phase.Step
+	}
 	if state == TaskPassed || state == TaskDone || state == TaskLeft {
 		return phase.Done
 	}
@@ -1605,13 +1640,33 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		_, err := tx.Exec(ctx, `with old as (
 			update plan_owner_runs set ended_at = now()
 			where issue = $1 and generation = $2 and ended_at is null
-			returning issue, task, attempt, claim, role, started_at, joined_head
+			returning issue, task, attempt, claim, role, started_at, joined_head,
+				join_plan_version, join_attempt, join_branch, join_prefix, join_inputs, join_part_heads, join_basis, join_done, join_conflicts
 		)
-		insert into plan_owner_runs (id, issue, generation, task, attempt, claim, role, started_at, joined_head)
-		select gen_random_uuid(), issue, $3, task, attempt, claim, role, started_at, joined_head from old`,
+		insert into plan_owner_runs (id, issue, generation, task, attempt, claim, role, started_at, joined_head,
+			join_plan_version, join_attempt, join_branch, join_prefix, join_inputs, join_part_heads, join_basis, join_done, join_conflicts)
+		select gen_random_uuid(), issue, $3, task, attempt, claim, role, started_at,
+			case when join_done then joined_head else '' end,
+			case when join_done then join_plan_version else 0 end, join_attempt, join_branch, join_prefix,
+			join_inputs, join_part_heads, join_basis, join_done, join_conflicts from old`,
 			issue, int64(from), int64(to))
 		if err != nil {
 			return fmt.Errorf("%s: carry owner runs: %w", describe, err)
+		}
+		_, err = tx.Exec(ctx, `insert into plan_owner_runs
+			(id, issue, generation, task, attempt, claim, role, started_at, ended_at, joined_head,
+			 join_plan_version, join_attempt, join_branch, join_prefix, join_inputs, join_part_heads, join_basis,
+			 join_done, join_conflicts, reported, report_join_attempt, report_verdict, report_summary)
+			select gen_random_uuid(), r.issue, $3, r.task, r.attempt, r.claim, r.role, r.started_at, r.ended_at, r.joined_head,
+				r.join_plan_version, r.join_attempt, r.join_branch, r.join_prefix, r.join_inputs, r.join_part_heads, r.join_basis,
+				r.join_done, r.join_conflicts, r.reported, r.report_join_attempt, r.report_verdict, r.report_summary
+			from (select distinct on (task) * from plan_owner_runs where issue = $1 and generation = $2
+				order by task, attempt desc) r
+			where r.ended_at is not null and not exists (select 1 from plan_owner_runs next
+				where next.issue = r.issue and next.generation = $3 and next.task = r.task)`,
+			issue, int64(from), int64(to))
+		if err != nil {
+			return fmt.Errorf("%s: carry ended owner runs: %w", describe, err)
 		}
 	}
 	noteRecordWrite(ctx)

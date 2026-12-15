@@ -41,6 +41,7 @@ go_library(
         "outbox_task_pull_requests_close.go",
         "outbox_wait_due.go",
         "owner_join.go",
+        "owner_join_basis.go",
         "owner_runs.go",
         "owning_architect.go",
         "p0_start.go",

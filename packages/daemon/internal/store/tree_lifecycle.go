@@ -383,8 +383,8 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 // before a claim exists, the first current planned step supplies the role. A retained name
 // reserved for another configured role gets no named slot: its steps use canonical role slots.
 // A plan-defined role's cross-role or unnamed step also needs its canonical slot, because the
-// runtime's configured roles do not provide one. Owner steps, absent plans and other projects
-// contribute none. Resolve each distinct named agent once before checking reserved identities.
+// runtime's configured roles do not provide one. Owner attempts contribute their durable claim
+// slots without creating a plan step. Absent plans and other projects contribute none.
 func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
 	what := fmt.Sprintf("read the agents of the plan of %s", issue)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
@@ -398,7 +398,14 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			select s.role, s.role from role_steps s
 			join plan_roles r on r.issue = s.issue and r.generation = s.generation and r.role = s.role `+
 				pods.AgentRoleJoinSQL("s")+
-				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)`),
+				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)
+			union
+			select 'sub-owner', latest.claim from plan_tasks t
+			join issues i on i.key = t.issue and i.generation = t.generation
+			join lateral (select claim, role from plan_owner_runs r
+				where r.issue = t.issue and r.generation = t.generation and r.task = t.task
+				order by r.attempt desc limit 1) latest on true
+			where i.key = $2 and lower(i.project) = $1 and t.owner_role <> '' and latest.role = t.owner_role`),
 			project, issue)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
@@ -409,6 +416,16 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			var role, stored string
 			if err := rows.Scan(&role, &stored); err != nil {
 				return nil, fmt.Errorf("%s: %w", what, err)
+			}
+			if role == string(claim.RoleSubOwner) {
+				token := claim.Token(stored)
+				key, valid := token.IssueKey()
+				name, named := token.Slot()
+				if !valid || !named || key != issue {
+					return nil, fmt.Errorf("%s: owner claim %q does not name this issue's agent", what, stored)
+				}
+				agents[name] = claim.RoleSubOwner
+				continue
 			}
 			name := claim.Agent(stored)
 			// Reserved names use their step's canonical slot instead (record.PlaceAgents).

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"reflect"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,6 +64,22 @@ func ParseOwnerRunID(value string) (OwnerRunID, error) {
 	return id, nil
 }
 
+// OwnerReport is the exact completion submitted by the authenticated owner.
+type OwnerReport struct {
+	Head string
+	JoinAttempt int64
+	Verdict string
+	Summary string
+}
+
+type OwnerReportResult string
+
+const (
+	OwnerReportRefused OwnerReportResult = "refused"
+	OwnerReportApplied OwnerReportResult = "applied"
+	OwnerReportReplayed OwnerReportResult = "replayed"
+)
+
 // OwnerRun is one sub-owner attempt, separate from the steps in the plan.
 type OwnerRun struct {
 	ID OwnerRunID
@@ -70,15 +88,19 @@ type OwnerRun struct {
 	StartedAt time.Time
 	EndedAt *time.Time
 	JoinedHead string
+	Reported bool
+	Report OwnerReport
 }
 
-const ownerRunColumns = `id::text, issue, generation, task, attempt, claim, role, started_at, ended_at, joined_head`
+const ownerRunColumns = `id::text, issue, generation, task, attempt, claim, role, started_at, ended_at, joined_head, reported,
+	report_join_attempt, report_verdict, report_summary`
 
 func scanOwnerRun(row pgx.Row) (OwnerRun, error) {
 	var run OwnerRun
 	var nonce, issue, task string
 	var generation int64
-	if err := row.Scan(&nonce, &issue, &generation, &task, &run.ID.attempt, &run.Claim, &run.Role, &run.StartedAt, &run.EndedAt, &run.JoinedHead); err != nil {
+	if err := row.Scan(&nonce, &issue, &generation, &task, &run.ID.attempt, &run.Claim, &run.Role, &run.StartedAt, &run.EndedAt, &run.JoinedHead, &run.Reported,
+		&run.Report.JoinAttempt, &run.Report.Verdict, &run.Report.Summary); err != nil {
 		return OwnerRun{}, err
 	}
 	id, err := uuid.Parse(nonce)
@@ -87,6 +109,9 @@ func scanOwnerRun(row pgx.Row) (OwnerRun, error) {
 	}
 	run.ID.task = TaskID{issue: issue, generation: uint64(generation), id: task}
 	run.ID.claim, run.ID.nonce = run.Claim, id
+	if run.Reported {
+		run.Report.Head = run.JoinedHead
+	}
 	return run, nil
 }
 
@@ -146,21 +171,84 @@ func (s *Postgres) LatestOwnerRunOfTask(ctx context.Context, tx pgx.Tx, task Tas
 		where issue = $1 and generation = $2 and task = $3 order by attempt desc limit 1`, task.issue, int64(task.generation), task.id))
 }
 
-// FinishOwnerRun records the authenticated owner's joined report if this exact attempt is open.
-func (s *Postgres) FinishOwnerRun(ctx context.Context, tx pgx.Tx, id OwnerRunID, caller claim.Token, joinedHead string) (bool, error) {
-	if id.String() == "" || caller == "" || joinedHead == "" {
-		return false, nil
+// OwnerRunsOf reads the latest owner attempt of each selected task at each issue's generation.
+func (s *Postgres) OwnerRunsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]OwnerRun, error) {
+	result := make(map[string][]OwnerRun, len(issues))
+	if len(issues) == 0 {
+		return result, nil
 	}
-	tag, err := tx.Exec(ctx, `update plan_owner_runs set ended_at = now(), joined_head = $6
-		where id = $1 and issue = $2 and generation = $3 and task = $4 and attempt = $5
-		and claim = $7 and claim = $8 and ended_at is null
-		and not exists (select 1 from issues where key = $2 and generation <> $3)`,
-		id.nonce.String(), id.task.issue, int64(id.task.generation), id.task.id, id.attempt, joinedHead, string(id.claim), string(caller))
+	rows, err := tx.Query(ctx, `with latest as (
+		select distinct on (r.issue, r.task) r.* from plan_owner_runs r
+		join issues i on i.key = r.issue and i.generation = r.generation
+		join plan_tasks t on t.issue = r.issue and t.generation = r.generation and t.task = r.task
+		where r.issue = any($1) and t.owner_role <> '' order by r.issue, r.task, r.attempt desc
+	) select `+ownerRunColumns+` from latest order by issue, task`, issues)
 	if err != nil {
-		return false, fmt.Errorf("finish owner run: %w", err)
+		return nil, fmt.Errorf("read current owner runs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		run, err := scanOwnerRun(rows)
+		if err != nil {
+			return nil, fmt.Errorf("read current owner run: %w", err)
+		}
+		result[run.ID.Task().Issue()] = append(result[run.ID.Task().Issue()], run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read current owner runs: %w", err)
+	}
+	return result, nil
+}
+
+// FinishOwnerRun records one authenticated report or recognizes an identical earlier receipt.
+func (s *Postgres) FinishOwnerRun(ctx context.Context, tx pgx.Tx, id OwnerRunID, caller claim.Token, report OwnerReport, cfg OwnerJoinConfig) (OwnerReportResult, error) {
+	if id.String() == "" || caller == "" || caller != id.claim || report.Head == "" ||
+		report.JoinAttempt <= 0 || report.Verdict != "pass" {
+		return OwnerReportRefused, nil
+	}
+	run, found, err := readOwnerRun(tx.QueryRow(ctx, `select `+ownerRunColumns+` from plan_owner_runs
+		where id = $1 and issue = $2 and generation = $3 and task = $4 and attempt = $5 and claim = $6 for update`,
+		id.nonce.String(), id.task.issue, int64(id.task.generation), id.task.id, id.attempt, string(caller)))
+	if err != nil || !found {
+		return OwnerReportRefused, err
+	}
+	if run.EndedAt != nil {
+		if run.Reported && run.Report == report {
+			return OwnerReportReplayed, nil
+		}
+		return OwnerReportRefused, nil
+	}
+	_, sources, parts, ready, err := s.ownerJoinInputs(ctx, tx, id, caller)
+	if err != nil || !ready {
+		return OwnerReportRefused, err
+	}
+	basis, err := s.currentOwnerBasis(ctx, tx, id, cfg)
+	if err != nil {
+		return OwnerReportRefused, err
+	}
+	join, found, err := s.OwnerJoinOfRun(ctx, tx, id)
+	if err != nil || !found {
+		return OwnerReportRefused, err
+	}
+	if !join.Done || join.Attempt != report.JoinAttempt || len(join.Conflicts) != 0 || join.Head != report.Head ||
+		!reflect.DeepEqual(join.Basis, basis) || !maps.Equal(join.SourceHeads, sources) || !maps.Equal(join.PartHeads, parts) {
+		return OwnerReportRefused, nil
+	}
+	tag, err := tx.Exec(ctx, `update plan_owner_runs set ended_at = now(), reported = true,
+		report_join_attempt = $7, report_verdict = $8, report_summary = $9
+		where id = $1 and issue = $2 and generation = $3 and task = $4 and attempt = $5
+		and claim = $6 and ended_at is null and join_attempt = $7 and join_done and joined_head = $10
+		and not exists (select 1 from issues where key = $2 and generation <> $3)`,
+		id.nonce.String(), id.task.issue, int64(id.task.generation), id.task.id, id.attempt, string(caller),
+		report.JoinAttempt, report.Verdict, report.Summary, report.Head)
+	if err != nil {
+		return OwnerReportRefused, fmt.Errorf("finish owner run: %w", err)
 	}
 	noteRowsWritten(ctx, tag)
-	return tag.RowsAffected() == 1, nil
+	if tag.RowsAffected() == 1 {
+		return OwnerReportApplied, nil
+	}
+	return OwnerReportRefused, nil
 }
 
 // StopOwnerRun ends the named attempt without recording an owner report.

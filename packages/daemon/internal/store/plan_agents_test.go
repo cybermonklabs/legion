@@ -478,3 +478,54 @@ func TestThePlanInventoryIncludesEveryEffectiveSlotOfASharedKey(t *testing.T) {
 		t.Fatalf("PlanAgents = %v, %v, want %v", got, err, want)
 	}
 }
+
+func TestPlanAgentsKeepsTaskBoundOwnersAcrossRestartAndCarry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, records := migratedStore(t), record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "owner",
+		Generation: 1, Status: "in_progress", Rank: "A", LastDispatchSeq: 1,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+	at := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
+	err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil { return err }
+		version := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan",
+			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-208-architect", GivenAt: at}
+		tasks := []record.PlanTask{
+			{Issue: issue.Key, Generation: 1, Task: "f", PlanVersion: 1, Owner: "architect", State: record.TaskWaiting},
+			{Issue: issue.Key, Generation: 1, Task: "g", PlanVersion: 1, Owner: "architect", State: record.TaskWaiting},
+		}
+		if err := records.PutPlan(ctx, tx, version, tasks, nil); err != nil { return err }
+		stored, err := records.Plan(ctx, tx, issue.Key, 1)
+		if err != nil { return err }
+		for _, id := range []string{"f", "g"} {
+			task, found := stored.TaskOf(id)
+			if !found { t.Fatalf("missing task %s", id) }
+			token, err := claim.AgentToken("legion", issue.Key, claim.Agent("sub-owner-"+id))
+			if err != nil { return err }
+			run, err := records.StartOwnerRun(ctx, tx, task.ID, token, "architect", at)
+			if err != nil { return err }
+			if id == "f" {
+				if _, err := records.StopOwnerRun(ctx, tx, run.ID); err != nil { return err }
+			}
+		}
+		return nil
+	})
+	if err != nil { t.Fatal(err) }
+	want := map[claim.Agent]claim.Role{"sub-owner-f": claim.RoleSubOwner, "sub-owner-g": claim.RoleSubOwner}
+	check := func() {
+		t.Helper()
+		got, err := st.PlanAgents(ctx, "legion", issue.Key)
+		if err != nil || !maps.Equal(got, want) {
+			t.Fatalf("owner inventory = %v, %v; want %v", got, err, want)
+		}
+	}
+	check()
+	err = Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.CarryPlan(ctx, tx, issue.Key, 1, 2, true); err != nil { return err }
+		_, err := tx.Exec(ctx, `update issues set generation = 2 where key = $1`, issue.Key)
+		return err
+	})
+	if err != nil { t.Fatal(err) }
+	check()
+}
