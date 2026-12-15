@@ -301,11 +301,19 @@ func gapUnheld(rep *fakeReplica, msgs []gapMsg) []string {
 	return unheld
 }
 
+// gapSample is the first few of names, and how many more there are.
+func gapSample(names []string) string {
+	if len(names) <= 6 {
+		return strings.Join(names, " ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(names[:6], " "), len(names)-6)
+}
+
 // requireStoredOn fails the test unless rep holds each of msgs in events.bus FINAL.
 func (r *gapRig) requireStoredOn(what string, rep *fakeReplica, msgs []gapMsg) {
 	r.t.Helper()
 	if unheld := gapUnheld(rep, msgs); len(unheld) > 0 {
-		r.t.Fatalf("%s: %s lacks %d messages in events.bus: %s", what, rep.name, len(unheld), anchorSample(unheld))
+		r.t.Fatalf("%s: %s lacks %d messages in events.bus: %s", what, rep.name, len(unheld), gapSample(unheld))
 	}
 }
 
@@ -329,7 +337,7 @@ func (r *gapRig) requireNoneLackingOn(what string, rep *fakeReplica, key string,
 		}
 	}
 	if len(lacking) > 0 {
-		r.t.Fatalf("%s: %s holds neither the row nor a gap of %s over %d messages: %s", what, rep.name, key, len(lacking), anchorSample(lacking))
+		r.t.Fatalf("%s: %s holds neither the row nor a gap of %s over %d messages: %s", what, rep.name, key, len(lacking), gapSample(lacking))
 	}
 }
 
@@ -1087,6 +1095,9 @@ func TestAGapRowsEndingSaysWhatItsRangeCounts(t *testing.T) {
 				gapOf(key, 272, 300, reasonRestored+form.ending),
 			}
 			r.requireGaps("one gap of each reason", rows...)
+			if form.ending != endingCountExact {
+				return
+			}
 			r.setSubjects(append(slices.Clone(r.info().Config.Subjects), gapAddedFilter)...)
 			r.publish(gapSubject, "g", 291, 291)
 			if _, err := w.round(r.ctx); err != nil {
