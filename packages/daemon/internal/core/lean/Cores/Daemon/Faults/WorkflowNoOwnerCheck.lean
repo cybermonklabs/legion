@@ -22,12 +22,16 @@ theorem no_owner_check_breaks_workflow_owner_told_at_check :
     rw [hx] at hm
     simp only [Option.map_some, Option.some.injEq, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at hm
     exact ⟨hm.1.1, hm.1.2, hm.2⟩
-  obtain ⟨f, hf, -, hk, -⟩ := (h defaultLimits delivering workDue).1 x rfl rfl rfl hx hdue.1 hdue.2.1 hdue.2.2
-  have hnone : (WorkflowCompare.stepNoOwnerCheck defaultLimits delivering workDue).2.all
-      (fun f => f.table.kind != "owner_notice") = true := by decide
-  have := List.all_eq_true.mp hnone f hf
-  rw [hk] at this
-  exact absurd this (by decide)
+  rcases (h defaultLimits delivering workDue).1 x rfl rfl rfl hx hdue.1 hdue.2.1 hdue.2.2 with
+    ⟨f, hf, -, hk, -⟩ | hend
+  · have hnone : (WorkflowCompare.stepNoOwnerCheck defaultLimits delivering workDue).2.all
+        (fun f => f.table.kind != "owner_notice") = true := by decide
+    have := List.all_eq_true.mp hnone f hf
+    rw [hk] at this
+    exact absurd this (by decide)
+  · revert hend
+    unfold CoreEnds
+    decide
 
 /--
 info: 'Daemon.Faults.no_owner_check_breaks_workflow_owner_told_at_check' depends on axioms: [propext,

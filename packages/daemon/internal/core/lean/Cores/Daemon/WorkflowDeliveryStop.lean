@@ -22,10 +22,9 @@ theorem notice_kept (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv :
   rcases workflow_notice_kept l s e id x hinv hid hx with ⟨x', hx', _⟩ | hc | ⟨f, hf, hk, hmid, _⟩
   · simp [hx']
   · exact absurd ⟨hc.1, hc.2.1⟩ hnc
-  · have hkind := Workflow.workflow_moot_kind _ _ f (mem_coreAnswer hf).2 hk
+  · have hstep := (mem_answer hf).2
     have : f.moot.kind = id.kind := by rw [← hmid]; rfl
-    rw [hkind, hid] at this
-    exact absurd this (by decide)
+    exact absurd (this.trans hid) ((Workflow.step_good _ _).2.2 f hstep hk).not_notice
 
 theorem ready_apply (st : Delivery.St) (e : Delivery.Event) (hk : e.kind = Delivery.EventNoticeReady) :
     st.apply e = st.addNotice e.noticeReady.notice e.noticeReady.to e.noticeReady.issue

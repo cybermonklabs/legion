@@ -4,8 +4,9 @@ import Cores.Daemon.WorkflowDeliveryReach
 # The stops a routed workflow step makes
 
 A notice obligation the routed workflow step makes is the obligation of a Stop the step routes,
-named with the event's issue (`new_notice_stop`), by workflow C5's pairing of each Open with the
-effect that expects it.
+named with the issue whose core answers (`new_notice_stop`), by workflow C5's pairing of each Open
+with the effect that expects it. The core answers an event of its own or, at a runner's point event,
+the work point it reaches.
 -/
 namespace Daemon.WorkflowDeliveryWitness
 
@@ -47,11 +48,15 @@ theorem expects_notice {si : Workflow.State} {f : Workflow.Effect} {o : Core.Ope
     subst h
     exact absurd hk (show ¬ (Workflow.ObligationStep = Workflow.ObligationNotice) by decide)
   · split at h
-    · rename_i hs
-      simp only [Option.some.injEq] at h
+    · simp only [Option.some.injEq] at h
       subst h
-      exact ⟨hs.1, rfl⟩
-    · simp at h
+      exact absurd hk (show ¬ ("start" = Workflow.ObligationNotice) by decide)
+    · split at h
+      · rename_i hs
+        simp only [Option.some.injEq] at h
+        subst h
+        exact ⟨hs.1, rfl⟩
+      · simp at h
 
 theorem coreEffect_effects (l : Limits) (issue : String) (at_ : Time) (st : WorkflowRouting)
     (f : Workflow.Effect) : ∃ tail, (coreEffect l issue at_ st f).effects = st.effects ++ tail ∧
@@ -84,24 +89,51 @@ theorem coreFold_has (l : Limits) (issue : String) (at_ : Time) :
       exact List.mem_append_left _ (List.mem_append_right _ (hin h1 h2 h3))
     · exact hall g hg' h1 h2 h3
 
-/-- The core's Stop reaches the routed step's effects, named with the event's issue. -/
+/-- The core's Stop reaches the routed step's effects, named with the issue whose core answers. -/
 theorem stop_routed (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (f : Workflow.Effect)
-    (hf : f ∈ coreAnswer s e) (hk : f.kind = Workflow.EffectStop) :
-    ⟨partWorkflow, e.issue, f, default⟩ ∈ (stepWorkflow l s e).2 := by
-  unfold coreAnswer at hf
-  split at hf
-  · rename_i h
-    obtain ⟨hp, hfound⟩ := h
-    simp only [stepWorkflow, hp, ↓reduceIte]
-    unfold core
-    simp only [hfound, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    exact (coreFold_has l e.issue e.workflow.«at» _ _).2 f hf
-      (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
-  · simp at hf
+    (hf : f ∈ answer s e) (hk : f.kind = Workflow.EffectStop) :
+    ⟨partWorkflow, answeredIssue e, f, default⟩ ∈ (stepWorkflow l s e).2 := by
+  by_cases hp : e.part = partWorkflow
+  · rw [(answer_workflow hp).1] at hf
+    unfold coreAnswer at hf
+    split at hf
+    · rename_i h
+      obtain ⟨-, hfound⟩ := h
+      simp only [stepWorkflow, hp, ↓reduceIte, answeredIssue]
+      unfold core
+      simp only [hfound, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      exact (coreFold_has l e.issue e.workflow.«at» _ _).2 f hf
+        (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
+    · simp at hf
+  · by_cases hr : e.part = partTable ∧ reachesWork s.table e.table = true
+    · rw [(answer_point hr.1 hr.2).1] at hf
+      rw [route_table l s e hr.1]
+      rcases table_cases l ⟨s, []⟩ e.table with ⟨hn, _⟩ | ⟨-, hw, _⟩ | ⟨x, -, -, -, -, -, -, he⟩
+      · exact absurd (Or.inl ((reachesWork_iff _ _).1 hr.2).1) hn
+      · obtain ⟨a, ha, hka⟩ := reaches_work_point l s.table e.table hr.2
+        exact absurd hka (hw a ha)
+      · rw [he]
+        simp only [give]
+        apply List.mem_append_left
+        unfold pointAnswer at hf
+        unfold pointRoute
+        cases hpi : pointIssue e.table.ref with
+        | none => rw [hpi] at hf; simp at hf
+        | some issue =>
+          rw [hpi] at hf
+          have hai : answeredIssue e = issue := by simp [answeredIssue, hp, hpi]
+          rw [hai]
+          by_cases hfound : (issueIndex s.issues issue).2 = true
+          · simp only [hfound, ↓reduceIte] at hf
+            unfold core
+            simp only [hfound, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+            exact (coreFold_has l issue _ _ _).2 f hf
+              (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
+          · simp [hfound] at hf
+    · rw [answer_none hp hr] at hf; simp at hf
 
-theorem issue_found (s : WorkflowState) (e : WorkflowEvent)
-    (h : (issueIndex s.issues e.issue).2 = true) :
-    (s.issues.getD (issueIndex s.issues e.issue).1 default).issue = e.issue := by
+theorem issue_found (s : WorkflowState) (issue : String) (h : (issueIndex s.issues issue).2 = true) :
+    (s.issues.getD (issueIndex s.issues issue).1 default).issue = issue := by
   have := (Workflow.binarySearchFunc_found h).2
   exact Std.LawfulEqOrd.eq_of_compare this
 
@@ -115,27 +147,20 @@ theorem new_notice_stop (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hi
   simp only at ht
   rw [ht] at hx
   obtain ⟨ev, hmem, hk, hoid, -⟩ := run_made l id evs _ x hinv hx hn
-  rcases hev ev hmem with ⟨hp, g, hg, hcg⟩ | ⟨-, rfl, hs⟩ | ⟨-, hoc⟩
+  rcases hev ev hmem with ⟨-, g, hg, hcg⟩ | ⟨-, rfl, hs⟩ | ⟨-, hoc⟩
   · rcases c5Event_some hcg with ⟨hgk, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩
     · have hgo : openID g.open = id := by simpa [openEvent] using hoid
-      have hstep := (mem_coreAnswer hg).2
-      have hfound : (issueIndex s.issues e.issue).2 = true := by
-        unfold coreAnswer at hg
-        split at hg
-        · rename_i h; exact h.2
-        · simp at hg
+      obtain ⟨-, hfound, heqa⟩ := answer_eq hg
+      have hstep := (mem_answer hg).2
       obtain ⟨f, hf, hexp⟩ := paired_open_prev _ (Workflow.step_good _ _).1 g hstep hgk
       have hokind : g.open.kind = Workflow.ObligationNotice := by
         have := congrArg ID.kind hgo
         simpa [openID] using this.trans hid
       obtain ⟨hfk, hfo⟩ := expects_notice hexp hokind
-      have hfa : f ∈ coreAnswer s e := by
-        unfold coreAnswer
-        simp only [hp, hfound, and_self, ↓reduceIte]
-        exact hf
-      refine ⟨⟨partWorkflow, e.issue, f, default⟩, stop_routed l s e f hfa hfk, ?_, ?_⟩
+      have hfa : f ∈ answer s e := by rw [heqa]; exact hf
+      refine ⟨⟨partWorkflow, answeredIssue e, f, default⟩, stop_routed l s e f hfa hfk, ?_, ?_⟩
       · simp [isStop, hfk]
-      · rw [← hgo, hfo, issue_found s e hfound]
+      · rw [← hgo, hfo, issue_found s (answeredIssue e) hfound]
         rfl
     · simp [closeEvent] at hk
     · simp [mootEvent] at hk
