@@ -2787,6 +2787,11 @@ def compare_harness_cases(base_runs: list[int], head_runs: list[int], cache: Kep
             verdicts.fail(f"base run {base}: {TEST_JOB} is {cache.jobs[base].get(TEST_JOB, {}).get('conclusion', 'absent')}")
         reports, unread = kept_shell_reports(base, cache, verdicts, scratch)
         base_unread = base_unread or unread
+        if INVENTORY_HARNESS in reports and not any(
+            path == INVENTORY_HARNESS and case not in ("", "ignored-directories-untracked")
+            for report in reports[INVENTORY_HARNESS] for path, case, _, _ in report.cases
+        ):
+            verdicts.fail(f"base run {base}: harness {INVENTORY_HARNESS} has no full inventory report")
         for harness, logs in reports.items():
             base_shells[harness].extend((base, report) for report in logs)
     for head in head_runs:

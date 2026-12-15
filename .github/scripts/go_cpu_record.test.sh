@@ -2575,8 +2575,8 @@ first = log([("first", "PASS")])
 second = log([("second", "PASS")])
 cache = SimpleNamespace(harnesses={harness}, metadata={1: {"event": "merge_group"}}, jobs={1: {}, 2: {}})
 
-def compare(head):
-    reader.kept_shell_reports = lambda run, *_: ({harness: [base] if run == 1 else head}, False)
+def compare(head, baselines=None):
+    reader.kept_shell_reports = lambda run, *_: ({harness: (baselines if baselines is not None else [base]) if run == 1 else head}, False)
     verdicts = reader.KeptVerdicts("module", {})
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
         reader.compare_harness_cases([1], [2], cache, verdicts, None)
@@ -2586,7 +2586,24 @@ assert compare([first, second]) == 0, "a case moved into a second job is reporte
 assert compare([first]) > 0, "a missing case must still fail"
 assert compare([first, log([("second", "FAIL")])]) > 0, "a failed case must still fail"
 assert compare([first, second, log([("second", "FAIL")])]) > 0, "a duplicate failure must not be masked"
+assert compare([first, log([("second", "FAIL")]), second]) > 0, "a later pass must not mask a duplicate failure"
 assert compare([first, log([("second", "PASS")], 1)]) > 0, "a failing harness must still fail"
+partial = log([("ignored-directories-untracked", "PASS")])
+assert compare([partial], [partial]) > 0, "a partial baseline must not count as the full inventory"
+other = ".github/scripts/other.test.sh"
+def other_log(cases):
+    lines = [f"##[group]{other}: exit 0, 1 s"]
+    for case in cases:
+        lines.extend((f"case: {case}", f"PASS: {case}"))
+    return reader.kept_log(lines + ["##[endgroup]"], {other}, [])
+other_base = other_log(["first", "second"])
+other_head = [other_log(["first"]), other_log(["second"])]
+other_cache = SimpleNamespace(harnesses={other}, metadata={1: {"event": "merge_group"}}, jobs={1: {}, 2: {}})
+reader.kept_shell_reports = lambda run, *_: ({other: [other_base] if run == 1 else other_head}, False)
+other_verdicts = reader.KeptVerdicts("module", {})
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    reader.compare_harness_cases([1], [2], other_cache, other_verdicts, None)
+assert other_verdicts.failed > 0, "other harnesses must still compare each report separately"
 print("PASS: split inventory reports retain cases and reject missing or failed cases")
 PY
 

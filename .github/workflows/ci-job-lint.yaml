@@ -30,9 +30,9 @@ name: CI job lint
 # pooled command takes the PATH the steps before it left, and no go command may write the module
 # cache while the restore extracts into it. After every pooled command is queued, and running
 # while they do: the boundary step (golangci-lint over Dispatch's server).
-# The Gazelle diff and the inventory cases ask Bazel about the tree in one pooled command, queued
-# with the commands that run go, since the Go name lists run go; the image trigger check and the
-# test inventory run in lint-fast
+# The Gazelle diff and the remaining inventory cases ask Bazel about the tree in one pooled
+# command, queued with the commands that run go, since the Go name lists run go; the image trigger
+# check, test inventory and ignored-directories case run in lint-fast
 # (.github/ci-notes/ci-job-lint.md#which-steps-run-in-the-pool-and-in-which-group).
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run its own result decides,

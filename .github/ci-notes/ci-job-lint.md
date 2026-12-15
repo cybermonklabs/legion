@@ -36,8 +36,8 @@ restore extracts into.
 Each check's bound (4 minutes for the Gazelle diff, 10 for the inventory cases) is a `timeout` from
 that check's own start.
 The command fails when either check failed, and runs the inventory cases after a failed Gazelle diff.
-It is named by the inventory harness's path, as the pool's harness commands are, so its record
-reads as that harness's verdict (`.github/scripts/go_cpu_record.py#POOL_GROUP`).
+Both jobs name their inventory commands by the harness's path. The retained-case reader combines
+their cases per run and refuses a failed report (`.github/scripts/go_cpu_record.py#compare_harness_cases`).
 Before the pool, the four Bazel checks ran as plain steps after the boundary step, after every
 other step: on 40 pull-request runs they took 3.4 minutes at the median, the image trigger check
 198 seconds of it.
