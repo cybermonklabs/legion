@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -279,5 +281,64 @@ func TestAnAgentBusyAgainBeforeTheCoresStartWaitsOnceAndStartsOnce(t *testing.T)
 	}
 	if kinds := obligationsOf(t, pool, root.Key, "y"); !slices.Equal(kinds, []string{"step"}) {
 		t.Fatalf("y's open obligations once its step started = %v, want its step's one", kinds)
+	}
+}
+
+// stepRecordsOf is each step record row of key's outbox, in queue order: "end <step>" for the end
+// of a run (its payload names a result), else "start <step>".
+func stepRecordsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
+	t.Helper()
+	var records []string
+	for _, row := range issueOutboxOf(t, pool, key, "step_record") {
+		var payload struct {
+			Step   int    `json:"step"`
+			Result string `json:"result"`
+		}
+		if err := json.Unmarshal(row.payload, &payload); err != nil {
+			t.Fatalf("decode step record %d of %s: %v", row.id, key, err)
+		}
+		what := "start"
+		if payload.Result != "" {
+			what = "end"
+		}
+		records = append(records, fmt.Sprintf("%s %d", what, payload.Step))
+	}
+	return records
+}
+
+// The engine's start of a step ends the issue's own runs that are over first, through the workflow
+// core (settleStart, CoreEvents.SettleStart, the core's settle_start), the run of the place starting
+// again among them, so that end is queued before the start: LEGION-208's run of implementing (step
+// 2), which the boot opened, is open when the implementer's step starts again at step 2, and the
+// outbox holds that run's end, then the new run's start. The run end is applied in the fact's own
+// transaction before the start writes, so the end comes first in queue order.
+//
+// The fault it catches is a start that writes before the core ends the run of its place (its
+// control: settleStart moved after the start's queued write), which the fact fails on: the store
+// holds one open run of a place (step_starts_open_run), so no start overtakes that run's end.
+func TestTheCoresEndOfTheRunOfAPlaceStartingAgainComesBeforeTheStart(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	root := stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, root, phase.Implementing)
+	bootBefore(t, pool, engine)
+	if open := openRunsOf(t, pool, root.Key); !slices.Contains(open, "step:2") {
+		t.Fatalf("the open runs of %s = %v, want its run of implementing (step 2)", root.Key, open)
+	}
+	before := len(stepRecordsOf(t, pool, root.Key))
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		s, err := engine.scopeOf(ctx, tx, *issue, "default")
+		if err != nil {
+			return err
+		}
+		return engine.start(ctx, tx, s, claim.RoleImplementer, record.WaitedStart{}, taskPull{})
+	})
+	if got, want := stepRecordsOf(t, pool, root.Key)[before:], []string{"end 2", "start 2"}; !slices.Equal(got, want) {
+		t.Fatalf("the step records the restart of step 2 queued = %v, want %v: the end of the run of the place before its start", got, want)
 	}
 }

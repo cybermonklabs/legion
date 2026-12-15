@@ -6,16 +6,20 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The legacy hand-on starts no step whose wait the workflow core owns, and that step still holds a
-// later legacy step of its agent behind it: the same freed agent and FIFO as
-// TestAFreedAgentTakesTheStepThatWaitedLongest, but p's wait (the oldest) is core-owned. Neither p
-// nor q starts; q stays behind p rather than overtaking it. The control is that test itself, where
-// p is legacy and starts.
-func TestTheLegacyHandOnSkipsACoreOwnedWaiterButKeepsItsPlace(t *testing.T) {
+// A step whose row keeps the mark of a core wait for its agent that the project's table no longer
+// holds open (a stale mark: the wait's obligation is gone) is taken onto the core's one wait for
+// that agent at the fact's settle, in its place in the queue: the same freed agent and FIFO as
+// TestAFreedAgentTakesTheStepThatWaitedLongest, but p's wait (the oldest) carries mark 5 with no
+// obligation behind it. When s frees k, p starts, once, and q keeps waiting behind it.
+//
+// The fault it catches is a settle that leaves a marked wait to a core wait that no longer exists
+// (the deleted legacy hand-on's fence did): p and q then both wait for k forever.
+func TestAWaitWhoseMarkNamesNoOpenObligationIsTakenInItsPlace(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine, _ := waitEngine()
@@ -43,8 +47,10 @@ func TestTheLegacyHandOnSkipsACoreOwnedWaiterButKeepsItsPlace(t *testing.T) {
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "s", record.TaskDone, stepPlace(1))
-	assertWaits(t, tasks, "p", stepPlace(1), record.StepWaitAgent)
+	assertWaits(t, tasks, "p", stepPlace(1), record.StepWaitNone)
 	assertWaits(t, tasks, "q", stepPlace(1), record.StepWaitAgent)
-	assertNothingStarted(t, pool, root.Key, "p", stepPlace(1))
+	if starts := startsOfTaskStep(t, pool, root.Key, claim.RoleImplementer, "p"); len(starts) != 1 {
+		t.Fatalf("p's starts once s freed k = %+v, want one", starts)
+	}
 	assertNothingStarted(t, pool, root.Key, "q", stepPlace(1))
 }

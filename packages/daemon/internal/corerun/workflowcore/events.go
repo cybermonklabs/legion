@@ -3,6 +3,7 @@ package workflowcore
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -103,26 +104,37 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 }
 
 // adoptWaits hands the core each step of issue that waits for its agent at the issue's generation
-// on no wait the core opened (record.RunningStep.AgentWaitEffect 0), with the start its row keeps
-// (record.PlanTask.WaitedStart) as its begun start: the core takes it onto its one wait for that
-// agent, keeping the moment that step began to wait.
+// on no wait the core holds open (ownsWait: its row's mark names no start obligation the project's
+// table holds open for that step, the mark 0 of a wait the core never opened among them), with the
+// start its row keeps (record.PlanTask.WaitedStart) as its begun start: the core takes it onto its
+// one wait for that agent, keeping the moment that step began to wait. A mark whose obligation is
+// gone would otherwise leave the step waiting on a wait nobody holds.
 func (e Events) adoptWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, key string) error {
 	waiters, err := e.core.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || len(waiters) == 0 {
+		return err
+	}
+	stored, err := e.core.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
 	}
-	var stored *record.StoredPlan
+	obligations, err := startObligations(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	lines := linesOf(stored)
 	for _, w := range waiters {
-		if w.AgentWaitEffect > 0 {
+		row, ok := stored.TaskOf(w.Task)
+		l, onLine := lineOf(lines, w.Task)
+		at := l.place(w.Place)
+		if !ok || !onLine || at < 1 || at > int64(len(l.phases)) {
 			continue
 		}
-		if stored == nil {
-			if stored, err = e.core.store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-				return err
-			}
+		start, err := e.core.agentStart(issue, l, at)
+		if err != nil {
+			return err
 		}
-		row, ok := stored.TaskOf(w.Task)
-		if !ok {
+		if ownsWait(obligations, issue, start, w.AgentWaitEffect) {
 			continue
 		}
 		if err := e.AwaitAgent(ctx, tx, issue.Key, key+":adopt:"+w.Task, w.Task, w.Place, row.StartMovedBack, row.StartReason, row.WaitedStart); err != nil {
@@ -132,8 +144,18 @@ func (e Events) adoptWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, k
 	return nil
 }
 
+// ownsWait says whether mark, the mark a step's row keeps of the core's wait for its agent, names a
+// start obligation the project's table holds open for that step of issue at its generation, as the
+// loader reads a wait the core owns (agentWaiters).
+func ownsWait(obligations []startObligation, issue record.Issue, start workflow.Owe, mark int64) bool {
+	subject := fmt.Sprintf("%s/%s/%d/%s/agent-wait", issue.Key, start.Task, start.Place, start.Role)
+	return mark > 0 && slices.ContainsFunc(obligations, func(o startObligation) bool {
+		return o.episode == mark && o.subject == subject && o.generation == issue.Generation
+	})
+}
+
 // AwaitAgent hands the core the start of task's step at place of issue that the engine's start
-// found the step's agent busy for (the engine's waitForAgent), in the transaction of the engine's
+// found the step's agent busy for (the engine's agentBusyFor), in the transaction of the engine's
 // fact: the core takes it onto its one wait for that agent (workflow.NewAwaitAgent), opening that
 // wait's start obligation where it holds none for it yet, and the wait's carrier keeps begun, the
 // start whole as the engine would have made it, on the task's row with the wait's mark and moment
