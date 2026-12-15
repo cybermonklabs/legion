@@ -69,7 +69,9 @@ var famWholeSetState = &famWholeSetSeedState{}
 var famWholeSetStateMu sync.Mutex
 
 func init() {
-	registerIdentifierWarningSeeder("famWholeSetSeed", famWholeSetSeedOnWarning)
+	// Its delivery settings write checks the deploy repository through the App before it writes
+	// (PUT /api/v1/settings/delivery).
+	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "famWholeSetSeed", App: true, Seed: famWholeSetSeedOnWarning})
 	registerIdentifierFamily(identifierFamilyHook{
 		Name:            "whole-set",
 		Modes:           []string{idRefModeComplete, idRefModeProduction},

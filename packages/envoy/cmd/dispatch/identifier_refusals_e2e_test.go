@@ -299,6 +299,11 @@ type identifierFamilyHook struct {
 
 type identifierWarningSeedHook struct {
 	Name string
+	// App is whether a request of the seeder reaches a route that reads GitHub through the GitHub
+	// App: the legacy seeding runs it on a W process with the App, inside that process's
+	// rate-reading window, and every other seeder on a W process without it, as B and H read the
+	// migrated database (seedWarningOnce).
+	App  bool
 	Seed func(t *testing.T, w *identifierRoleStack)
 }
 
@@ -388,13 +393,13 @@ func registerIdentifierFamily(hook identifierFamilyHook) {
 		func(h identifierFamilyHook) bool { return h.Implemented })
 }
 
-func registerIdentifierWarningSeeder(name string, seed func(t *testing.T, w *identifierRoleStack)) {
+func registerIdentifierWarningSeeder(hook identifierWarningSeedHook) {
 	idRefRegistryMu.Lock()
 	defer idRefRegistryMu.Unlock()
-	if seed == nil {
+	if hook.Seed == nil {
 		panic("registerIdentifierWarningSeeder requires a non-nil seed")
 	}
-	idRefWarningSeedHooks = append(idRefWarningSeedHooks, identifierWarningSeedHook{Name: name, Seed: seed})
+	idRefWarningSeedHooks = append(idRefWarningSeedHooks, hook)
 }
 
 func registerIdentifierStackEnv(fn identifierStackEnvContributor) {
@@ -1560,8 +1565,13 @@ type identifierRoleStack struct {
 	exchangeMu sync.Mutex
 	exchanges  map[string]identifierExchangeReads
 	// relaunched are the stack's earlier Dispatch processes that a relaunch replaced (an R4 stack's
-	// restart), whose stderr its stop scans beside the current process's.
+	// restart, the legacy W seeding's change of App), whose stderr its stop scans beside the
+	// current process's.
 	relaunched []*dispatchProcess
+	// dispatchEnv and dispatchNATS are the settings each Dispatch process of the stack starts with
+	// (launch), the GitHub App's apart.
+	dispatchEnv  map[string]string
+	dispatchNATS string
 }
 
 func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
@@ -1654,10 +1664,6 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 		"AWS_EC2_METADATA_DISABLED":                 "true",
 	}
 	maps.Copy(env, identifierQuietBackground())
-	if opts.GitHub {
-		env["DISPATCH_APP_CLIENT_ID"] = idRefGitHubAppClientID
-		env["DISPATCH_APP_PEM_B64"] = rig.githubPEM
-	}
 	idRefRegistryMu.Lock()
 	envHooks := slices.Clone(idRefStackEnvHooks)
 	idRefRegistryMu.Unlock()
@@ -1670,60 +1676,36 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 		dispatchNATSURL = ""
 		env["DISPATCH_TEST_HOOKS"] = "1"
 	}
-	proc := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary:        input.DispatchBin,
-		NATSURL:       dispatchNATSURL,
-		SkipProvision: true,
-		SigningKey:    rig.signingKey,
-		Env:           env,
-		Without:       []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
-	})
-	proc.waitHealthy(t)
-	identifierServesDatabase(proc.url(""), databaseURL)
-	binarySHA := verifyRunningProcessExecutable(t, "envoy-dispatch-"+role, proc.Cmd.Process.Pid, input.DispatchBin)
-	health := verifyDispatchProcessHealth(t, role, proc, input.DispatchCommit)
-	alignment := identifierRecordProcessAlignment(t, role, input.DispatchCommit, proc)
+	stack := &identifierRoleStack{
+		Role:             role,
+		Input:            input,
+		Rig:              rig,
+		DatabaseURL:      databaseURL,
+		NATSServer:       natsSrv,
+		NATSURL:          natsURL,
+		Listener:         listener,
+		Probes:           probes,
+		natsDisabled:     opts.DisableNATS,
+		listenerSessions: identifierListenerRegistrations{},
+		dispatchEnv:      env,
+		dispatchNATS:     dispatchNATSURL,
+	}
+	stack.launch(t, opts.GitHub)
 
 	pool, err := pgxpool.New(context.Background(), databaseURL)
 	if err != nil {
 		t.Fatalf("%s open pgxpool: %v", role, err)
 	}
 	t.Cleanup(pool.Close)
-
-	backendURL, err := url.Parse(proc.url(""))
-	if err != nil {
-		t.Fatal(err)
-	}
-	frontDoor := startTLSFrontDoor(t, rig.serving, backendURL)
-	httpClient := newFrontDoorClient(t, rig.pool, frontDoor, nil)
+	stack.Pool = pool
 	directClient := &http.Client{
 		Transport:     &http.Transport{DisableCompression: true},
 		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	t.Cleanup(func() { directClient.Transport.(*http.Transport).CloseIdleConnections() })
-
-	stack := &identifierRoleStack{
-		Role:             role,
-		Input:            input,
-		Rig:              rig,
-		DatabaseURL:      databaseURL,
-		Pool:             pool,
-		NATSServer:       natsSrv,
-		NATSURL:          natsURL,
-		Listener:         listener,
-		Probes:           probes,
-		Process:          proc,
-		BinarySHA:        binarySHA,
-		Health:           health,
-		ClockAlignment:   alignment,
-		FrontDoor:        frontDoor,
-		HTTPClient:       httpClient,
-		DirectHTTP:       directClient,
-		natsDisabled:     opts.DisableNATS,
-		listenerSessions: identifierListenerRegistrations{},
-		startupDur:       time.Since(t0),
-	}
+	stack.DirectHTTP = directClient
+	stack.startupDur = time.Since(t0)
 	registerR4WindowStack(t, stack)
 
 	stack.holdIdleDuties(t)
@@ -1750,11 +1732,76 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("[%s] dispatch log tail:\n%s", role, tailLines(proc.Output.String(), 40))
+			for _, process := range append(slices.Clone(stack.relaunched), stack.Process) {
+				t.Logf("[%s] dispatch log tail:\n%s", role, tailLines(process.Output.String(), 40))
+			}
 		}
 	})
 	identifierInventoryPhase(t, "ready")
 	return stack
+}
+
+// launch starts the stack's Dispatch process on its database, NATS and listener, with the GitHub
+// App or without it, and binds the stack to that process: its executable, health, clock alignment
+// and front door. A process it replaces stays among the stack's processes (relaunched).
+func (s *identifierRoleStack) launch(t *testing.T, app bool) {
+	t.Helper()
+	env := s.dispatchEnv
+	if app {
+		env = maps.Clone(env)
+		env["DISPATCH_APP_CLIENT_ID"] = idRefGitHubAppClientID
+		env["DISPATCH_APP_PEM_B64"] = s.Rig.githubPEM
+	}
+	proc := startDispatchProcessWith(t, s.DatabaseURL, dispatchOptions{
+		Binary:        s.Input.DispatchBin,
+		NATSURL:       s.dispatchNATS,
+		SkipProvision: true,
+		SigningKey:    s.Rig.signingKey,
+		Env:           env,
+		Without:       []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+	})
+	proc.waitHealthy(t)
+	identifierServesDatabase(proc.url(""), s.DatabaseURL)
+	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
+	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
+	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
+	backendURL, err := url.Parse(proc.url(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Process != nil {
+		s.relaunched = append(s.relaunched, s.Process)
+	}
+	s.Process = proc
+	s.FrontDoor = startTLSFrontDoor(t, s.Rig.serving, backendURL)
+	s.HTTPClient = newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, nil)
+}
+
+// relaunch stops the stack's Dispatch process by its own shutdown, calls beforeLaunch with it once
+// it has exited, while no process serves the database, and starts the same build again on the same
+// database, NATS and listener, with the GitHub App or without it. The stack keeps its sign-in, its
+// fixture sessions, its fronts and its idle-duty leases, so a step after the relaunch meets the
+// stack the steps before it left. A process with the App opens a rate-reading window of its own
+// (githubWindowStart) and waits for its first reading, as a stack's start does; one without the
+// App has no window.
+func (s *identifierRoleStack) relaunch(t *testing.T, app bool, beforeLaunch func(stopped *dispatchProcess)) {
+	t.Helper()
+	stopped := s.Process
+	select {
+	case <-stopped.Exited:
+	default:
+		stopped.Terminate(t)
+		stopped.WaitExit(t, "relaunch role "+s.Role)
+	}
+	beforeLaunch(stopped)
+	s.githubWindowStart = time.Time{}
+	if app {
+		s.githubWindowStart = time.Now()
+	}
+	s.launch(t, app)
+	if app {
+		s.awaitGitHubStartReading(t)
+	}
 }
 
 func (s *identifierRoleStack) stop(t testing.TB) {
@@ -4206,7 +4253,177 @@ func bindFixtureTokenRows(t *testing.T, left, right *identifierRoleStack, binder
 	identifierBindFixtureTokens(lRows, rRows, binder)
 }
 
-func (h *identifierRefusalsHarness) seedWarningOnce(t *testing.T, w *identifierRoleStack) {
+// identifierWarningSeedGroup is a run of consecutive registered W seeders that share their need of
+// the GitHub App (identifierWarningSeedHook.App), which one W process runs.
+type identifierWarningSeedGroup struct {
+	App     bool
+	Seeders []identifierWarningSeedHook
+}
+
+// identifierWarningSeedGroups splits seeders, in registration order, into its runs of consecutive
+// seeders of one need. The seeders run in registration order across the groups too, so each meets
+// the rows the seeders before it wrote and none of those the seeders after it write, as on one
+// process: the read baselines list person-scoped rows the seeders before them wrote, and must not
+// list those the seeders after them write.
+func identifierWarningSeedGroups(seeders []identifierWarningSeedHook) []identifierWarningSeedGroup {
+	var groups []identifierWarningSeedGroup
+	for _, seeder := range seeders {
+		if n := len(groups); n > 0 && groups[n-1].App == seeder.App {
+			groups[n-1].Seeders = append(groups[n-1].Seeders, seeder)
+			continue
+		}
+		groups = append(groups, identifierWarningSeedGroup{App: seeder.App, Seeders: []identifierWarningSeedHook{seeder}})
+	}
+	return groups
+}
+
+// identifierAppRoutes is the route of each inventory entry whose builder needs the GitHub App
+// (registerIdentifierGitHubEntries), as Dispatch's access line names it ("METHOD pattern"): a route
+// that reads GitHub through the App, or whose fixture does.
+func identifierAppRoutes(inv identifierInventoryFile) map[string]bool {
+	idRefRegistryMu.Lock()
+	defer idRefRegistryMu.Unlock()
+	routes := map[string]bool{}
+	for _, entry := range inv.Entries {
+		if idRefGitHubEntries[entry.ID] {
+			routes[entry.Method+" "+entry.Pattern] = true
+		}
+	}
+	return routes
+}
+
+// identifierSeederRoutes is each route the requests of each seeder reached on one W process, by
+// seeder, from the process's own access lines ("dispatch: request", with its method and route): a
+// line belongs to the last of names whose start (started, in the same order) its time has reached.
+// A line before the first start is the process's own start's.
+func identifierSeederRoutes(output string, names []string, started []time.Time) map[string][]string {
+	routes := map[string][]string{}
+	for line := range strings.Lines(output) {
+		parts := identifierProcessLogLine.FindStringSubmatch(strings.TrimRight(line, "\n"))
+		if parts == nil || parts[2] != "dispatch: request" {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, parts[1])
+		if err != nil {
+			continue
+		}
+		owner := -1
+		for i, start := range started {
+			if !at.Before(start.Truncate(time.Millisecond)) {
+				owner = i
+			}
+		}
+		if owner < 0 {
+			continue
+		}
+		attrs := map[string]string{}
+		for _, attr := range identifierProcessLogAttr.FindAllStringSubmatch(parts[3], -1) {
+			attrs[attr[1]] = strings.Trim(attr[2], `"`)
+		}
+		routes[names[owner]] = append(routes[names[owner]], attrs["method"]+" "+attrs["route"])
+	}
+	return routes
+}
+
+// identifierAppRoutesReached is each route of appRoutes among routes, once, in the order first
+// reached.
+func identifierAppRoutesReached(routes []string, appRoutes map[string]bool) []string {
+	var reached []string
+	for _, route := range routes {
+		if appRoutes[route] && !slices.Contains(reached, route) {
+			reached = append(reached, route)
+		}
+	}
+	return reached
+}
+
+// identifierSeedNeedFaults names each seeder of a group without the GitHub App whose requests
+// reached a route of appRoutes: W answered it without the App, so what the seeder wrote or observed
+// is not what W writes or answers with it.
+func identifierSeedNeedFaults(group identifierWarningSeedGroup, routes map[string][]string, appRoutes map[string]bool) []string {
+	if group.App {
+		return nil
+	}
+	var faults []string
+	for _, seeder := range group.Seeders {
+		if reached := identifierAppRoutesReached(routes[seeder.Name], appRoutes); len(reached) > 0 {
+			faults = append(faults, fmt.Sprintf("W seeder %s is registered without the GitHub App (identifierWarningSeedHook.App), but its requests reached %s, which read GitHub through it, on a W process without it", seeder.Name, strings.Join(reached, ", ")))
+		}
+	}
+	return faults
+}
+
+// identifierWarningHandover reads, from each process's own log, that the W process that stopped
+// deregistered ("deregistered this server process", cmd/dispatch/registry.go:119 at W 6cece6d2)
+// before the W process started on the same database registered (:82), so no two W processes
+// served the database at once, and answers the record of it.
+func identifierWarningHandover(stopped, started string) (string, error) {
+	before, after := identifierStackProcessOf(stopped), identifierStackProcessOf(started)
+	switch {
+	case before.Deregistered.IsZero():
+		return "", fmt.Errorf("the W process %q that stopped logged no deregistration of itself", before.Instance)
+	case after.Registered.IsZero():
+		return "", fmt.Errorf("the W process started after %q logged no registration of itself", before.Instance)
+	case !after.Registered.After(before.Deregistered):
+		return "", fmt.Errorf("W process %q registered at %s, not after W process %q deregistered at %s: two W processes served the database at once",
+			after.Instance, after.Registered.Format(time.RFC3339Nano), before.Instance, before.Deregistered.Format(time.RFC3339Nano))
+	}
+	return fmt.Sprintf("W process %q deregistered at %s before W process %q registered at %s",
+		before.Instance, before.Deregistered.Format(time.RFC3339Nano), after.Instance, after.Registered.Format(time.RFC3339Nano)), nil
+}
+
+// identifierWarningSeedRun is one W process of the legacy seeding: the group it runs, its place
+// among the processes, when it launched, and when each seeder of the group it ran started and
+// ended.
+type identifierWarningSeedRun struct {
+	group          identifierWarningSeedGroup
+	label          string
+	launched       time.Time
+	started, ended []time.Time
+}
+
+// finish records run from the log of its process once the process has exited: each seeder it ran,
+// how long the seeder took and each route of appRoutes its requests reached, then the group's
+// line, which for a process with the GitHub App holds its time against its rate-reading window. A
+// seeder that ran without the App and reached a route of appRoutes fails the seeding, named.
+func (run *identifierWarningSeedRun) finish(t *testing.T, role string, process *dispatchProcess, appRoutes map[string]bool) {
+	t.Helper()
+	elapsed := time.Since(run.launched)
+	names := make([]string, len(run.group.Seeders))
+	for i, seeder := range run.group.Seeders {
+		names[i] = seeder.Name
+	}
+	routes := identifierSeederRoutes(process.Output.String(), names[:len(run.started)], run.started)
+	for i, name := range names[:len(run.started)] {
+		took := "stopped the seeding"
+		if i < len(run.ended) {
+			took = run.ended[i].Sub(run.started[i]).Round(time.Millisecond).String()
+		}
+		t.Logf("legacy-warning-seed role=%s process=%s app=%t seeder=%s took=%s app_routes=%q", role, run.label, run.group.App, name, took, identifierAppRoutesReached(routes[name], appRoutes))
+	}
+	for _, fault := range identifierSeedNeedFaults(run.group, routes, appRoutes) {
+		t.Errorf("legacy W seeding: %s", fault)
+	}
+	if !run.group.App {
+		t.Logf("legacy-warning-seed role=%s without the GitHub App elapsed=%s process=%s seeders=%s", role, elapsed.Round(time.Millisecond), run.label, strings.Join(names, ","))
+		return
+	}
+	t.Logf("App entry group legacy-warning-seed role=%s elapsed=%s window=10m process=%s seeders=%s", role, elapsed.Round(time.Millisecond), run.label, strings.Join(names, ","))
+	if elapsed >= 10*time.Minute {
+		t.Errorf("App entry group legacy-warning-seed role=%s outlasted its rate-reading window: %s (process=%s)", role, elapsed, run.label)
+	}
+}
+
+// seedWarningOnce seeds db with every registered W seeder, in registration order, on one W stack
+// whose Dispatch process serves the GitHub App only while a group of seeders that need it runs
+// (identifierWarningSeedGroups). Between two groups the process stops by its own shutdown and W
+// starts again, with the App or without it, on the same database, NATS and listener, once the
+// stopped process's log shows it deregistered (identifierWarningHandover). A process with the App
+// gets the 10 minutes before its App's second rate reading: the reading runs as the process starts
+// and then every githubrate.Interval, 10 minutes at W 6cece6d2 (githubrate/githubrate.go:42, by
+// NextWithin, :612-613, from cmd/dispatch/ratereading.go:181-189), since the GitHub stand-in lists
+// no installation whose counter reset could bring it sooner.
+func (h *identifierRefusalsHarness) seedWarningOnce(t, owner *testing.T, db string) {
 	t.Helper()
 	if h.warningSeeded {
 		return
@@ -4214,10 +4431,196 @@ func (h *identifierRefusalsHarness) seedWarningOnce(t *testing.T, w *identifierR
 	idRefRegistryMu.Lock()
 	seeders := slices.Clone(idRefWarningSeedHooks)
 	idRefRegistryMu.Unlock()
-	for _, s := range seeders {
-		s.Seed(t, w)
+	groups := identifierWarningSeedGroups(seeders)
+	appRoutes := identifierAppRoutes(h.Inventory)
+	var (
+		w       *identifierRoleStack
+		run     *identifierWarningSeedRun
+		running string
+	)
+	defer func() {
+		if running != "" {
+			t.Errorf("legacy W seeding: W seeder %s stopped the seeding on W process %s", running, run.label)
+		}
+		if w != nil {
+			w.stop(t)
+			run.finish(t, w.Role, w.Process, appRoutes)
+		}
+	}()
+	for i, group := range groups {
+		next := &identifierWarningSeedRun{group: group, label: fmt.Sprintf("%d/%d", i+1, len(groups))}
+		if w == nil {
+			next.launched, run = time.Now(), next
+			w = startIdentifierRoleStackWith(owner, h.Inputs.Warning.Role, h.Inputs.Warning, h.Rig, identifierStackOptions{DatabaseURL: db, GitHub: group.App})
+			if group.App {
+				w.githubWindowStart = next.launched
+			}
+		} else {
+			w.quiesce(t, "legacy W seeds of W process "+run.label)
+			var stopped *dispatchProcess
+			w.relaunch(owner, group.App, func(p *dispatchProcess) {
+				stopped = p
+				run.finish(t, w.Role, p, appRoutes)
+				next.launched, run = time.Now(), next
+			})
+			for deadline := time.Now().Add(5 * time.Second); identifierStackProcessOf(w.Process.Output.String()).Registered.IsZero() && time.Now().Before(deadline); {
+				time.Sleep(25 * time.Millisecond)
+			}
+			record, err := identifierWarningHandover(stopped.Output.String(), w.Process.Output.String())
+			if err != nil {
+				t.Fatalf("legacy W seeding, W process %s: %v", run.label, err)
+			}
+			t.Logf("legacy-warning-seed role=%s process=%s: %s", w.Role, run.label, record)
+		}
+		for _, seeder := range group.Seeders {
+			running = seeder.Name
+			run.started = append(run.started, time.Now())
+			seeder.Seed(t, w)
+			run.ended = append(run.ended, time.Now())
+			running = ""
+		}
+	}
+	if w != nil {
+		w.quiesce(t, "legacy W seeds of W process "+run.label)
 	}
 	h.warningSeeded = true
+}
+
+// TestIdentifierWarningSeedingRunsEachSeederWhereItsNeedSays holds the legacy W seeding's split
+// (seedWarningOnce) without a stack: the seeders run in registration order, each run of seeders of
+// one need on one W process, with the GitHub App only for the seeders that need it; the record of
+// a process reads each seeder's requests to routes that read GitHub through the App from the
+// process's access lines, so a seeder registered without the App that needs it is named; and each
+// process deregistered, by its own log, before the next one registered. Its wrong inputs are a
+// registry that declares an App seeder without the App, and logs of two W processes that served
+// the database at once.
+func TestIdentifierWarningSeedingRunsEachSeederWhereItsNeedSays(t *testing.T) {
+	const (
+		sourcePut   = "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}"
+		deployPost  = "POST /api/v1/deploys"
+		deliveryPut = "PUT /api/v1/settings/delivery"
+	)
+	appRoutes := map[string]bool{sourcePut: true, deployPost: true, deliveryPut: true}
+	// The constructed seeders stand for the registered ones, in their order, each reaching the
+	// kinds of route its namesake's requests reach.
+	order := []string{"keyed", "legacy", "misc", "baselines", "legacy-readers", "replay", "wholeset"}
+	reaches := map[string][]string{
+		"keyed":          {"POST /api/v1/issues", sourcePut, deployPost},
+		"legacy":         {"POST /api/v1/issues", deployPost},
+		"misc":           {"POST /api/v1/issues", "PUT /api/v1/me/issues/{key}/state"},
+		"baselines":      {"GET /api/v1/inbox", "HEAD /api/v1/inbox"},
+		"legacy-readers": {"POST /api/v1/issues", deliveryPut},
+		"replay":         {"POST /api/v1/me/agent-tokens"},
+		"wholeset":       {"PATCH /api/v2/me/marks/{kind}/{id}", deliveryPut},
+	}
+	registry := func(app ...string) []identifierWarningSeedHook {
+		hooks := make([]identifierWarningSeedHook, 0, len(order))
+		for _, name := range order {
+			hooks = append(hooks, identifierWarningSeedHook{Name: name, App: slices.Contains(app, name), Seed: func(*testing.T, *identifierRoleStack) {}})
+		}
+		return hooks
+	}
+	stamp := func(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000Z07:00") }
+	access := func(at time.Time, route string) string {
+		method, pattern, _ := strings.Cut(route, " ")
+		return fmt.Sprintf("time=%s level=INFO msg=\"dispatch: request\" method=%s route=%s path=%s status=200\n", stamp(at), method, pattern, pattern)
+	}
+	// seed runs groups as seedWarningOnce runs them, one W process each, whose log holds an access
+	// line of its own start before its first seeder and one of each route each seeder reaches,
+	// each seeder a second after the one before it. It answers whether the process each seeder ran
+	// on had the App, the routes the record reads for each seeder, and the faults it names.
+	seed := func(groups []identifierWarningSeedGroup) (map[string]bool, map[string][]string, []string) {
+		ranWithApp, routes := map[string]bool{}, map[string][]string{}
+		var faults []string
+		at := time.Date(2026, 12, 15, 3, 48, 22, 0, time.UTC)
+		for _, group := range groups {
+			output := access(at, "POST /api/v1/me/agent-tokens")
+			var names []string
+			var started []time.Time
+			for _, seeder := range group.Seeders {
+				at = at.Add(time.Second)
+				names, started = append(names, seeder.Name), append(started, at)
+				for i, route := range reaches[seeder.Name] {
+					output += access(at.Add(time.Duration(i+1)*time.Millisecond), route)
+				}
+				ranWithApp[seeder.Name] = group.App
+			}
+			read := identifierSeederRoutes(output, names, started)
+			maps.Copy(routes, read)
+			faults = append(faults, identifierSeedNeedFaults(group, read, appRoutes)...)
+			at = at.Add(time.Second)
+		}
+		return ranWithApp, routes, faults
+	}
+	describe := func(groups []identifierWarningSeedGroup) string {
+		var parts []string
+		for _, group := range groups {
+			var names []string
+			for _, seeder := range group.Seeders {
+				names = append(names, seeder.Name)
+			}
+			parts = append(parts, fmt.Sprintf("app=%t:%s", group.App, strings.Join(names, ",")))
+		}
+		return strings.Join(parts, " | ")
+	}
+
+	t.Run("each-seeder-runs-on-a-process-that-meets-its-need", func(t *testing.T) {
+		groups := identifierWarningSeedGroups(registry("keyed", "legacy", "legacy-readers", "wholeset"))
+		const want = "app=true:keyed,legacy | app=false:misc,baselines | app=true:legacy-readers | app=false:replay | app=true:wholeset"
+		if got := describe(groups); got != want {
+			t.Errorf("groups %s, want %s: registration order, each run of one need on one process", got, want)
+		}
+		ranWithApp, routes, faults := seed(groups)
+		if len(faults) != 0 {
+			t.Errorf("a registry that declares each seeder's need named faults: %q", faults)
+		}
+		for _, name := range order {
+			reached := identifierAppRoutesReached(routes[name], appRoutes)
+			if ranWithApp[name] != (len(reached) > 0) {
+				t.Errorf("seeder %s reached %q and ran on a process with app=%t", name, reached, ranWithApp[name])
+			}
+		}
+	})
+
+	t.Run("an-app-seeder-registered-without-the-app-is-named", func(t *testing.T) {
+		ranWithApp, routes, faults := seed(identifierWarningSeedGroups(registry("keyed", "legacy", "legacy-readers")))
+		if ranWithApp["wholeset"] || !slices.Contains(routes["wholeset"], deliveryPut) {
+			t.Errorf("the record of the process without the App does not hold wholeset's %s: app=%t routes=%q", deliveryPut, ranWithApp["wholeset"], routes["wholeset"])
+		}
+		if len(faults) != 1 || !strings.Contains(faults[0], "W seeder wholeset ") {
+			t.Errorf("a registry that declares the App seeder wholeset without the App passed or named another seeder: faults %q", faults)
+		}
+	})
+
+	t.Run("each-process-deregisters-before-the-next-registers", func(t *testing.T) {
+		at := time.Date(2026, 12, 15, 3, 48, 22, 0, time.UTC)
+		line := func(offset time.Duration, msg, instance string) string {
+			return fmt.Sprintf("time=%s level=INFO msg=%q instance=%s\n", stamp(at.Add(offset)), msg, instance)
+		}
+		const registered, deregistered = "dispatch: registered this server process", "dispatch: deregistered this server process"
+		stopped := line(0, registered, "w-app") + line(3*time.Minute, deregistered, "w-app")
+		if _, err := identifierWarningHandover(stopped, line(3*time.Minute+2*time.Second, registered, "w-plain")); err != nil {
+			t.Errorf("a process that registered after the stopped one deregistered: %v", err)
+		}
+		for _, c := range []struct{ name, stopped, started, names string }{
+			{"registered-while-the-stopped-one-served", stopped, line(time.Minute, registered, "w-plain"), `"w-plain" registered`},
+			{"the-stopped-one-never-deregistered", line(0, registered, "w-app"), line(4*time.Minute, registered, "w-plain"), `"w-app" that stopped`},
+			{"the-started-one-never-registered", stopped, "", `after "w-app"`},
+		} {
+			if _, err := identifierWarningHandover(c.stopped, c.started); err == nil || !strings.Contains(err.Error(), c.names) {
+				t.Errorf("%s: handover answered %v, want a failure naming %s", c.name, err, c.names)
+			}
+		}
+	})
+
+	t.Run("the-app-routes-hold-each-app-seeders-route", func(t *testing.T) {
+		routes := identifierAppRoutes(loadIdentifierInventory(t))
+		for _, route := range []string{sourcePut, deployPost, deliveryPut} {
+			if !routes[route] {
+				t.Errorf("no registered GitHub entry names %s, which an App seeder sends, so a seeder without the App that sent it would pass", route)
+			}
+		}
+	})
 }
 
 func (h *identifierRefusalsHarness) ensureWarningStack(t *testing.T) *identifierRoleStack {
@@ -4248,23 +4651,8 @@ func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *ide
 	owner := h.ownerT(t)
 	// Run W seeding inline rather than inside a subtest so focused -run selectors
 	// that omit a synthetic subtest name still seed before migrating to H-upgraded.
-	func() {
-		db := storetest.Empty(owner)
-		started := time.Now()
-		w := startIdentifierRoleStackWith(owner, h.Inputs.Warning.Role, h.Inputs.Warning, h.Rig, identifierStackOptions{DatabaseURL: db, GitHub: true})
-		w.githubWindowStart = started
-		defer func() {
-			elapsed := time.Since(started)
-			w.stop(t)
-			t.Logf("App entry group legacy-warning-seed role=%s elapsed=%s window=10m", w.Role, elapsed.Round(time.Millisecond))
-			if elapsed >= 10*time.Minute {
-				t.Errorf("App entry group legacy-warning-seed role=%s outlasted its rate-reading window: %s", w.Role, elapsed)
-			}
-		}()
-		h.UpgradedDB = db
-		h.seedWarningOnce(t, w)
-		w.quiesce(t, "legacy W seeds")
-	}()
+	h.UpgradedDB = storetest.Empty(owner)
+	h.seedWarningOnce(t, owner, h.UpgradedDB)
 	h.Upgraded = startIdentifierRoleStackWith(owner, h.Inputs.Head.Role+"-upgraded", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: h.UpgradedDB, inventoryPhase: "migration"})
 	return h.Upgraded
 }

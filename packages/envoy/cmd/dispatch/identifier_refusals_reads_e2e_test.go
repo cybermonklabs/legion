@@ -91,7 +91,12 @@ func init() {
 			}
 		}
 	}
-	registerIdentifierWarningSeeder("actRow-reader-baselines", actRowSeedReadBaselines)
+	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "actRow-reader-baselines", Seed: actRowSeedReadBaselines})
+	// The legacy reader rows, which label-filter and unchanged-readers read on the migrated
+	// database, are seeded on the top-level test after the read baselines by a seeder of their
+	// own: their delivery settings write checks the deploy repository through the GitHub App
+	// (PUT /api/v1/settings/delivery), and no read baseline needs the App.
+	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "actRow-legacy-readers", App: true, Seed: actRowSeedLegacyReaders})
 	registerIdentifierFamily(identifierFamilyHook{
 		Name: "reads", Modes: []string{idRefModeComplete, idRefModeProduction}, Implemented: true, NeedsUpgradedDB: true,
 		Run: actRowRunReads,
@@ -230,8 +235,7 @@ var (
 
 // The W seeding runs on the harness's top-level test, so a subtest named outside the reads
 // family is one a -run selector of that family leaves out. Each W baseline is named under the
-// reads case it serves, and the legacy reader rows, which label-filter and unchanged-readers read
-// on the migrated database, are seeded on t itself.
+// reads case it serves.
 func actRowSeedReadBaselines(t *testing.T, w *identifierRoleStack) {
 	t.Helper()
 	inv := loadIdentifierInventory(t)
@@ -248,7 +252,6 @@ func actRowSeedReadBaselines(t *testing.T, w *identifierRoleStack) {
 			})
 		}
 	}
-	actRowSeedLegacyReaders(t, w)
 }
 
 // The only form names no session, so on every route it reaches the token's own-session answer,

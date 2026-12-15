@@ -10,6 +10,11 @@
   Shared row stacks have no GitHub App key.
   Builders that need the GitHub stand-in call `registerIdentifierGitHubEntries(ids ...string)` from `init()`.
   Each declared entry gets fresh App-enabled stacks; the harness waits for the rate reading at startup, then fails any group that reaches its next 10-minute reading.
+  The legacy `W` seeding (`seedWarningOnce`), whose database `H` (or `P`) then migrates, runs every registered `W` seeder in registration order on one `W` stack whose Dispatch process serves the GitHub App only while a run of seeders registered as needing it (`identifierWarningSeedHook.App`) runs.
+  At each change of need the process stops by its own shutdown, its log must show it deregistered before the next process's log shows that one registered, and `W` starts again, with the App or without it, on the same database, NATS and listener.
+  Each process with the App has a window of its own and logs its elapsed time against it, and each process logs the seeders it ran (`legacy-warning-seed ... process=<n>/<m> seeders=<names>`).
+  A seeder registered without the App whose requests reached the route of a registered GitHub entry, as its process's access lines show, fails the seeding, named.
+  The read baselines need no App, so they run on a `W` process without it, as `B` and `H` read without one.
   Before the first case, the harness holds each stack's real `architecture-import`, `delivery-reconcile`, `ci-reconcile`, and `webhook-redelivery` lease.
   Quiesce waits for unsettled live documents, outbox work, in-flight GitHub stand-in calls, and the native listener durable to drain.
   Probe diffs retain each new stored notification's subject, headers and exact data, each observed HTTP request's query, headers and exact payload beside its method, path and status, each stop frame a stack's interrupt responders took (subject, headers and exact data), and each frame a hook stack's agent view received (session, event and exact data).
