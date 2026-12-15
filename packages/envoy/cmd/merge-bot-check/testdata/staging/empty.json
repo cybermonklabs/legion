@@ -13,18 +13,17 @@
     "status": "completed",
     "conclusion": "success"
   },
+  "latest_attempt": 1,
   "jobs": [],
   "caches": {
-    "bazel-bep-envoy-go-skips-1": {
+    "bazel-bep-test-arm64-1": {
       "identity": {
-        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "run_id": "101",
-        "run_attempt": "1",
-        "entry": "envoy-go-skips-1"
+        "run_id": 101,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },
       "invocations": [
         {
-          "id": "skips-invocation",
+          "id": "arm64-invocation",
           "command": "test",
           "options": {
             "remote_cache": "grpc://127.0.0.1:19092",
@@ -33,16 +32,22 @@
         }
       ]
     },
-    "bazel-bep-test-test-1": {
+    "bazel-bep-test-arm64-2": {
       "identity": {
-        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "run_id": "101",
-        "run_attempt": "1",
-        "entry": "test-1"
+        "run_id": 101,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "empty_part": true,
+      "invocations": []
+    },
+    "bazel-bep-test-x86_64-1": {
+      "identity": {
+        "run_id": 101,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },
       "invocations": [
         {
-          "id": "test-invocation",
+          "id": "x86-invocation",
           "command": "test",
           "options": {
             "remote_cache": "grpc://127.0.0.1:19092",

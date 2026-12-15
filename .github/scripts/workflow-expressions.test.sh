@@ -7,7 +7,10 @@
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import copy
+import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -398,6 +401,71 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
             mg = run_base_script(CI_DOC, "mg", "merge_group", "refs/heads/gh-readonly-queue/main/pr-1", mg_head)
             self.assertEqual((mg.returncode, mg.stdout.strip()), (0, c3), mg.stderr)
+
+
+class StagingVerdictNames(unittest.TestCase):
+    """The verdict jobs ci.yaml runs on the merge bot's staging dispatch, by the names GitHub gives
+    them there: the merge bot's staging gates, merge-bot-check's staging verdicts and the merge bot
+    runtime stand-in's verdict jobs are exactly those, so none can require or serve a job ci.yaml
+    does not run on that dispatch (pr-title skips every dispatch)."""
+
+    BOT = REPO / "packages/envoy/internal/dispatch/mergebot/staging_judge.go"
+    CHECKER = REPO / "packages/envoy/cmd/merge-bot-check/staging.go"
+    STAND_IN = REPO / "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"
+    INTENT = "019b0234-1234-7000-8000-000000000001"
+    # The bot dispatches a staging on its staging ref, and a final tree on the merge group's ref.
+    REFS = (f"refs/heads/automation/merge-bot/{INTENT}/1", f"refs/heads/gh-readonly-queue/main/pr-7-{NEW_SHA}")
+    VERDICTS = ("ci-ok", "pr-title", "private-names")
+
+    @classmethod
+    def named(cls, document, ref):
+        """Each verdict job ci.yaml runs on the bot's attempt-1 dispatch on ref, by its name there."""
+        context = make_context(document, "workflow_dispatch", ref=ref,
+                               inputs={"merge-bot-staging": True, "merge-bot-intent": cls.INTENT,
+                                       "migration-base": NAMED_BASE})
+        context["github"]["triggering_actor"] = "merge-bot[bot]"
+        evaluator = Evaluator(context)
+        return {job: interpolate(document["jobs"][job].get("name", job), evaluator)
+                for job in cls.VERDICTS if job in document["jobs"] and runs(document["jobs"][job], evaluator, job)}
+
+    def checker(self):
+        found = re.search(r"var stagingVerdicts = \[\]string\{([^}]*)\}", self.CHECKER.read_text())
+        self.assertIsNotNone(found, f"{self.CHECKER} declares no stagingVerdicts")
+        return set(re.findall(r'"([^"]+)"', found.group(1)))
+
+    def bot(self):
+        """The bot's gates by the job they name: StagingCIOKCheck and StagingPrivateNamesCheck."""
+        text = self.BOT.read_text()
+        gates = {}
+        for job, constant in (("ci-ok", "StagingCIOKCheck"), ("private-names", "StagingPrivateNamesCheck")):
+            found = re.search(rf'^\s*{constant}\s*=\s*"([^"]+)"', text, re.M)
+            if found:
+                gates[job] = found.group(1)
+        return gates
+
+    def stand_in(self):
+        """The stand-in's jobs that carry a verdict job's name: a (dispatch) name, or a bare one."""
+        return {name for name in json.loads(self.STAND_IN.read_text())
+                if name.endswith(" (dispatch)") or name in self.VERDICTS}
+
+    def test_the_bot_the_checker_and_the_stand_in_name_ci_yamls_verdict_jobs(self):
+        for ref in self.REFS:
+            with self.subTest(ref=ref):
+                named = self.named(CI_DOC, ref)
+                self.assertIn("ci-ok", named)
+                self.assertEqual(self.bot(), named, "the bot's gates")
+                self.assertEqual(self.checker(), set(named.values()), "merge-bot-check's staging verdicts")
+                self.assertEqual(self.stand_in(), set(named.values()), "the runtime stand-in's verdict jobs")
+
+    def test_a_verdict_job_ci_yaml_changes_is_caught(self):
+        ref = self.REFS[0]
+        # A verdict renamed on the dispatch.
+        renamed = mutate_ci(("'private-names (dispatch)'", "'private-names (staging)'"))
+        self.assertNotEqual(self.checker(), set(self.named(renamed, ref).values()))
+        # pr-title run on the dispatch, as before #9174: the checker would then have to require it.
+        on_dispatch = mutate_ci(("    if: github.event_name != 'workflow_dispatch'\n", ""))
+        self.assertIn("pr-title", self.named(on_dispatch, ref))
+        self.assertNotEqual(self.checker(), set(self.named(on_dispatch, ref).values()))
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

@@ -23,8 +23,9 @@ func TestRuntimeRepositoryHasPrivateNamesPolicy(t *testing.T) {
 }
 
 // The stand-in's jobs carry ci.yaml's own verdict names on a merge-bot staging dispatch: jobs.json
-// holds them as ci.yaml names them there, which workflow-expressions.test.sh holds equal to ci.yaml
-// and to merge-bot-check's staging verdicts.
+// holds the verdict jobs ci.yaml runs there, by its names there (pr-title skips every dispatch),
+// which workflow-expressions.test.sh holds equal to ci.yaml and to merge-bot-check's staging
+// verdicts.
 func TestRuntimeStagingJobsCarryEachRunsVerdictNames(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "merge-bot-runtime", "jobs.json"))
 	if err != nil {
@@ -43,19 +44,19 @@ func TestRuntimeStagingJobsCarryEachRunsVerdictNames(t *testing.T) {
 		return seen
 	}
 	staging := named(runtimeRun{ID: 101, Event: "workflow_dispatch", Staging: true})
-	for _, name := range []string{"ci-ok (dispatch)", "pr-title (dispatch)", "private-names (dispatch)", "envoy-go / envoy-go (leg 7)"} {
+	for _, name := range []string{"ci-ok (dispatch)", "private-names (dispatch)", "envoy-go / envoy-go (leg 5)"} {
 		if !staging[name] {
 			t.Errorf("a staging dispatch's jobs lack %q", name)
 		}
 	}
-	for _, name := range []string{"ci-ok", "private-names", "pr-title"} {
+	for _, name := range []string{"ci-ok", "private-names", "pr-title", "pr-title (dispatch)"} {
 		if staging[name] {
-			t.Errorf("a staging dispatch's jobs expose required name %q", name)
+			t.Errorf("a staging dispatch's jobs list %q, which ci.yaml does not run there", name)
 		}
 	}
 	other := named(runtimeRun{ID: 102, Event: "workflow_dispatch"})
-	if !other["ci-ok (dispatch)"] || !other["pr-title (dispatch)"] || other["private-names (dispatch)"] {
-		t.Errorf("another dispatch's job names = %v, want the dispatch verdict and title without private-names", other)
+	if !other["ci-ok (dispatch)"] || other["private-names (dispatch)"] {
+		t.Errorf("another dispatch's job names = %v, want the dispatch verdict without private-names", other)
 	}
 }
 

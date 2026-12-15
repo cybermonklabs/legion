@@ -121,25 +121,26 @@ func decodeCacheInvocation(reader io.Reader) (cacheInvocation, error) {
 	return result, nil
 }
 
-// cacheIdentity is a bazel-bep artifact's invocation.json: the run, attempt and head the
-// configured group ran for (.github/actions/bazel-test), and its entry.
+// cacheIdentity binds a bazel-bep artifact to the run and head that uploaded it, as GitHub's
+// artifact listing names them (workflow_run).
 type cacheIdentity struct {
-	Head       string `json:"head"`
-	RunID      string `json:"run_id"`
-	RunAttempt string `json:"run_attempt"`
-	Entry      string `json:"entry"`
+	RunID   int64  `json:"run_id"`
+	HeadSHA string `json:"head_sha"`
 }
 
-// stagingCache is the native-cache evidence of one bazel-bep-<job>-<unit>-<leg> artifact.
+// stagingCache is the native-cache evidence of one bazel-bep-<job>-<leg> artifact. EmptyPart marks
+// a leg whose selection held no test, which ran no Bazel command and so left no BEP.
 type stagingCache struct {
 	Identity    cacheIdentity     `json:"identity"`
+	EmptyPart   bool              `json:"empty_part,omitempty"`
 	Invocations []cacheInvocation `json:"invocations"`
 }
 
-// cacheEvidence reads one bazel-bep artifact as .github/actions/bazel-test uploads it: its
-// invocation.json and the bep.json beside it, at the archive's root.
+// cacheEvidence reads one bazel-bep artifact as ci.yaml's test legs upload it (the leg directory
+// .github/scripts/ci-leg.sh writes): the ordinary run's BEP at ordinary/bep.json, or empty-part
+// for a leg whose selection held no test.
 func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) (stagingCache, error) {
-	var evidence stagingCache
+	evidence := stagingCache{Identity: cacheIdentity{RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA}}
 	if a.Expired {
 		return evidence, fmt.Errorf("artifact %s expired", a.Name)
 	}
@@ -151,18 +152,17 @@ func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) 
 	if err != nil {
 		return evidence, fmt.Errorf("artifact %s is unreadable", a.Name)
 	}
-	var identityData, bepData []byte
+	var bepData []byte
 	for _, file := range archive.File {
-		var dest *[]byte
 		switch file.Name {
-		case "invocation.json":
-			dest = &identityData
-		case "bep.json":
-			dest = &bepData
+		case "empty-part":
+			evidence.EmptyPart = true
+			continue
+		case "ordinary/bep.json":
 		default:
 			continue
 		}
-		if *dest != nil {
+		if bepData != nil {
 			return evidence, fmt.Errorf("artifact %s has duplicate %s", a.Name, file.Name)
 		}
 		reader, err := file.Open()
@@ -174,13 +174,16 @@ func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) 
 		if readErr != nil || closeErr != nil || len(data) > inputLimit {
 			return evidence, fmt.Errorf("artifact %s %s is unreadable or too large", a.Name, file.Name)
 		}
-		*dest = data
-	}
-	if identityData == nil || json.Unmarshal(identityData, &evidence.Identity) != nil {
-		return evidence, fmt.Errorf("artifact %s invocation.json is missing or unreadable", a.Name)
+		bepData = data
 	}
 	if bepData == nil {
-		return evidence, fmt.Errorf("artifact %s bep.json is missing", a.Name)
+		if evidence.EmptyPart {
+			return evidence, nil
+		}
+		return evidence, fmt.Errorf("artifact %s holds neither ordinary/bep.json nor empty-part", a.Name)
+	}
+	if evidence.EmptyPart {
+		return evidence, fmt.Errorf("artifact %s holds both ordinary/bep.json and empty-part", a.Name)
 	}
 	invocation, err := decodeCacheInvocation(bytes.NewReader(bepData))
 	if err != nil {

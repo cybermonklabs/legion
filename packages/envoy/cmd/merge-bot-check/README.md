@@ -21,13 +21,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
 
 - `staging` checks a merge-bot staging dispatch of `.github/workflows/ci.yaml`: a
   `workflow_dispatch` run titled `merge-bot check <intent>` on a two-level staging ref, at the
-  staging's SHA. It reads attempt 1 only. The run and the jobs `ci-ok (dispatch)`,
-  `pr-title (dispatch)` and `private-names (dispatch)` must pass, the names ci.yaml gives them on
-  such a dispatch; `ci-ok (dispatch)` is ci.yaml's own verdict over every job its `changes` job
-  selected. A plain `ci-ok`, `pr-title` or `private-names` job fails the check. Each
-  `bazel-bep-<job>-<unit>-<leg>` artifact the run uploaded supplies its `invocation.json`, which
-  must name the same run, attempt 1 and head, and its `bep.json`, from which the checker reads
-  invocation options only. Each invocation must name a remote cache and enable
+  staging's SHA. It reads attempt 1 only. The run and the jobs `ci-ok (dispatch)` and
+  `private-names (dispatch)` must pass, the verdict jobs ci.yaml runs on such a dispatch, by the
+  names it gives them there (pr-title skips every dispatch); `ci-ok (dispatch)` is ci.yaml's own
+  verdict over every job the graph route started. A plain `ci-ok`, `pr-title` or `private-names`
+  job fails the check. Each `bazel-bep-<job>-<leg>` artifact the run's test legs uploaded must be
+  this run's at this head, as GitHub's artifact listing names them, and the run must have no
+  later attempt, whose legs would replace the artifacts. Each holds the leg's ordinary Bazel run's
+  BEP at `ordinary/bep.json`, from which the checker reads invocation options only, or
+  `empty-part` for a leg that ran no test. Each invocation must name a remote cache and enable
   `--remote_upload_local_results`. Disabled cache reads or test-result reuse fail the check. A run
   with no such artifact, or unreadable or replaced evidence, gives UNKNOWN. Recorded cache
   endpoints retain only scheme and host, not credentials or URL suffixes.

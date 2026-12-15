@@ -1,835 +1,316 @@
 {
   "repo": "cybermonklabs/legion",
-  "expected_sha": "ad9de4df294133b07d4bf0e3294548785f308bac",
+  "expected_sha": "8bbdcf727b0b58fff7087a3f688b5c1210808665",
   "run": {
-    "id": 49531819764,
+    "id": 49565288052,
     "event": "workflow_dispatch",
     "path": ".github/workflows/ci.yaml",
     "display_title": "merge-bot check 019b0234-1234-7000-8000-000000000001",
     "head_branch": "automation/merge-bot/019b0234-1234-7000-8000-000000000001/1",
-    "head_sha": "ad9de4df294133b07d4bf0e3294548785f308bac",
+    "head_sha": "8bbdcf727b0b58fff7087a3f688b5c1210808665",
     "run_attempt": 1,
     "status": "completed",
     "conclusion": "success"
   },
+  "latest_attempt": 1,
   "jobs": [
     {
-      "id": 152498140111,
-      "name": "pr-title (dispatch)",
+      "id": 152615698941,
+      "name": "targets",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152498140111"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152615698941"
     },
     {
-      "id": 152498140302,
-      "name": "changes",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152498140302"
-    },
-    {
-      "id": 152498142188,
-      "name": "cancel-started",
+      "id": 152615699562,
+      "name": "github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title'",
       "status": "completed",
       "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152498142188"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152615699562"
     },
     {
-      "id": 152498142711,
+      "id": 152615701472,
       "name": "private-names (dispatch)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152498142711"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152615701472"
     },
     {
-      "id": 152499723224,
-      "name": "priority-conflicts",
+      "id": 152617332305,
+      "name": "test-browser (3)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499723224"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332305"
     },
     {
-      "id": 152499725401,
-      "name": "plugin-pack / plugin-pack",
+      "id": 152617332375,
+      "name": "test-browser (2)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499725401"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332375"
     },
     {
-      "id": 152499725414,
-      "name": "lint / lint",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499725414"
-    },
-    {
-      "id": 152499726208,
-      "name": "envoy-go-claim-model",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499726208"
-    },
-    {
-      "id": 152499726425,
-      "name": "docs / build-share",
+      "id": 152617332533,
+      "name": "test-browser (1)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499726425"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332533"
     },
     {
-      "id": 152499726426,
-      "name": "lint / lint-fast",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499726426"
-    },
-    {
-      "id": 152499726508,
-      "name": "step-models-chain",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499726508"
-    },
-    {
-      "id": 152499726587,
-      "name": "lint / private-names",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499726587"
-    },
-    {
-      "id": 152499726599,
-      "name": "tooling-checks / tooling-checks-share",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499726599"
-    },
-    {
-      "id": 152499726709,
-      "name": "daemon-go / daemon-go (share 2)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499726709"
-    },
-    {
-      "id": 152499726754,
-      "name": "ci-images / ci-images",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499726754"
-    },
-    {
-      "id": 152499726789,
-      "name": "typecheck / typecheck-share",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499726789"
-    },
-    {
-      "id": 152499726986,
-      "name": "pi-legion",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499726986"
-    },
-    {
-      "id": 152499727570,
-      "name": "plugin-pack / step-models-chain",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499727570"
-    },
-    {
-      "id": 152499727629,
-      "name": "changelog-fragments",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499727629"
-    },
-    {
-      "id": 152499727747,
-      "name": "sessions-script",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499727747"
-    },
-    {
-      "id": 152499728019,
-      "name": "tooling-checks / test",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728019"
-    },
-    {
-      "id": 152499728053,
-      "name": "daemon-go / daemon-go-race (daemon share ${{ matrix.leg }})",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728053"
-    },
-    {
-      "id": 152499728318,
-      "name": "conflicts-script",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728318"
-    },
-    {
-      "id": 152499728329,
-      "name": "envoy-go-race / envoy-go-race (store share 1)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728329"
-    },
-    {
-      "id": 152499728342,
-      "name": "private-names-port / private-names-port",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728342"
-    },
-    {
-      "id": 152499728373,
-      "name": "envoy-go-race / envoy-go-race (listener share 1)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728373"
-    },
-    {
-      "id": 152499728400,
-      "name": "envoy-infra-go",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728400"
-    },
-    {
-      "id": 152499728406,
-      "name": "envoy-go-race / envoy-go-race (listener share 2)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728406"
-    },
-    {
-      "id": 152499728475,
-      "name": "pi-shared / pi-shared-share",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728475"
-    },
-    {
-      "id": 152499728568,
-      "name": "envoy-go-race / envoy-go-race (packages share 2)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728568"
-    },
-    {
-      "id": 152499728582,
-      "name": "worker-image",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728582"
-    },
-    {
-      "id": 152499728608,
-      "name": "envoy-go-race-api",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728608"
-    },
-    {
-      "id": 152499728621,
-      "name": "envoy-go-build / envoy-go-build-share",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728621"
-    },
-    {
-      "id": 152499728624,
-      "name": "envoy-go-build / readme-guard-share",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728624"
-    },
-    {
-      "id": 152499728632,
-      "name": "envoy-session-stall",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728632"
-    },
-    {
-      "id": 152499728636,
-      "name": "envoy-go-race / envoy-go-race (packages share 1)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728636"
-    },
-    {
-      "id": 152499728661,
-      "name": "daemon-go / daemon-go-race (rest and merge-order share)",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728661"
-    },
-    {
-      "id": 152499728702,
-      "name": "pi-envoy / pi-envoy-share",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728702"
-    },
-    {
-      "id": 152499728753,
-      "name": "envoy-client / envoy-client-share",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728753"
-    },
-    {
-      "id": 152499728771,
-      "name": "test / test",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728771"
-    },
-    {
-      "id": 152499728780,
-      "name": "envoy-infra-build / envoy-infra-build-share",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728780"
-    },
-    {
-      "id": 152499728781,
-      "name": "claude-envoy / claude-envoy-share",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728781"
-    },
-    {
-      "id": 152499728872,
-      "name": "envoy-go-checks / envoy-go-checks-share",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728872"
-    },
-    {
-      "id": 152499728896,
-      "name": "pi-legion-build / pi-legion-build-share",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728896"
-    },
-    {
-      "id": 152499728915,
-      "name": "envoy-go / envoy-go (natslive share)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728915"
-    },
-    {
-      "id": 152499728923,
-      "name": "dispatch-browser / alone-share (firefox-alone)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728923"
-    },
-    {
-      "id": 152499728933,
-      "name": "test-fixtures",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728933"
-    },
-    {
-      "id": 152499728942,
-      "name": "dispatch-browser / multiprocess",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728942"
-    },
-    {
-      "id": 152499728944,
-      "name": "merge-window-image",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728944"
-    },
-    {
-      "id": 152499728947,
-      "name": "formal-models",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728947"
-    },
-    {
-      "id": 152499728958,
-      "name": "dispatch-browser / alone-share (webkit-alone)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499728958"
-    },
-    {
-      "id": 152499729026,
-      "name": "dispatch-browser / visual",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729026"
-    },
-    {
-      "id": 152499729064,
-      "name": "dispatch-browser / alone-share (chromium-alone)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729064"
-    },
-    {
-      "id": 152499729133,
-      "name": "envoy-go / envoy-go (skip counter share)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729133"
-    },
-    {
-      "id": 152499729154,
-      "name": "dispatch-browser / alone-share (chromium-bus)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729154"
-    },
-    {
-      "id": 152499729205,
-      "name": "envoy-go / envoy-go (leg 3)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729205"
-    },
-    {
-      "id": 152499729222,
-      "name": "envoy-go-race / envoy-go-race (store share 2)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729222"
-    },
-    {
-      "id": 152499729232,
-      "name": "dispatch-browser-pr / embedder",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729232"
-    },
-    {
-      "id": 152499729270,
-      "name": "dispatch-browser-pr / ask-card",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729270"
-    },
-    {
-      "id": 152499729273,
-      "name": "envoy-go / envoy-go (leg 1)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729273"
-    },
-    {
-      "id": 152499729297,
-      "name": "envoy-go / envoy-go (leg 5)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729297"
-    },
-    {
-      "id": 152499729317,
-      "name": "envoy-go / envoy-go (leg 6)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729317"
-    },
-    {
-      "id": 152499729318,
-      "name": "dispatch-browser-pr / shard-share (4)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729318"
-    },
-    {
-      "id": 152499729332,
-      "name": "envoy-go / envoy-go (leg 4)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729332"
-    },
-    {
-      "id": 152499729353,
-      "name": "dispatch-browser-pr / shard-share (2)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729353"
-    },
-    {
-      "id": 152499729364,
+      "id": 152617332609,
       "name": "envoy-go-race-docs / envoy-go-race-docs (leg 3)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729364"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332609"
     },
     {
-      "id": 152499729373,
-      "name": "envoy-go / envoy-go (leg 7)",
+      "id": 152617332792,
+      "name": "envoy-go / envoy-go (leg 3)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729373"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332792"
     },
     {
-      "id": 152499729389,
-      "name": "dispatch-ui / dispatch-ui-harness-share",
+      "id": 152617332798,
+      "name": "envoy-go / envoy-go (leg 4)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729389"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332798"
     },
     {
-      "id": 152499729391,
-      "name": "dispatch-browser-pr / shard-share (6)",
+      "id": 152617332831,
+      "name": "test-arm64 (1)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729391"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332831"
     },
     {
-      "id": 152499729395,
+      "id": 152617332835,
+      "name": "test-arm64 (2)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332835"
+    },
+    {
+      "id": 152617332839,
+      "name": "envoy-go / envoy-go (leg 5)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332839"
+    },
+    {
+      "id": 152617332865,
+      "name": "test-arm64 (6)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332865"
+    },
+    {
+      "id": 152617332876,
+      "name": "test-arm64 (3)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332876"
+    },
+    {
+      "id": 152617332878,
+      "name": "test-arm64 (7)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332878"
+    },
+    {
+      "id": 152617332922,
+      "name": "test-arm64 (10)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332922"
+    },
+    {
+      "id": 152617332925,
+      "name": "test-arm64 (4)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332925"
+    },
+    {
+      "id": 152617332961,
+      "name": "test-arm64 (5)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332961"
+    },
+    {
+      "id": 152617332978,
+      "name": "test-arm64 (11)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332978"
+    },
+    {
+      "id": 152617332991,
+      "name": "test-x86_64 (9)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332991"
+    },
+    {
+      "id": 152617332994,
+      "name": "test-arm64 (12)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332994"
+    },
+    {
+      "id": 152617332999,
+      "name": "test-arm64 (9)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617332999"
+    },
+    {
+      "id": 152617333029,
+      "name": "test-arm64 (8)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333029"
+    },
+    {
+      "id": 152617333043,
+      "name": "test-x86_64 (2)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333043"
+    },
+    {
+      "id": 152617333061,
       "name": "envoy-go / envoy-go (leg 2)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729395"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333061"
     },
     {
-      "id": 152499729411,
-      "name": "dispatch-browser-pr / shard-share (3)",
+      "id": 152617333074,
+      "name": "envoy-go / envoy-go (leg 1)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729411"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333074"
     },
     {
-      "id": 152499729432,
-      "name": "envoy-infra-build / envoy-infra-go-share",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729432"
-    },
-    {
-      "id": 152499729441,
-      "name": "dispatch-browser-pr / shard-share (5)",
+      "id": 152617333084,
+      "name": "test-x86_64 (7)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729441"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333084"
     },
     {
-      "id": 152499729449,
-      "name": "dispatch-browser-pr / shard-share (1)",
+      "id": 152617333092,
+      "name": "test-x86_64 (4)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729449"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333092"
     },
     {
-      "id": 152499729476,
-      "name": "text-checks / text-checks-daemon-textcheck-share",
+      "id": 152617333093,
+      "name": "test-x86_64 (11)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729476"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333093"
     },
     {
-      "id": 152499729481,
-      "name": "proof-sdk-offline",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729481"
-    },
-    {
-      "id": 152499729557,
-      "name": "envoy-refill",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729557"
-    },
-    {
-      "id": 152499729584,
-      "name": "envoy-smoke",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729584"
-    },
-    {
-      "id": 152499729588,
-      "name": "browser-image",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729588"
-    },
-    {
-      "id": 152499729593,
-      "name": "broker-client / broker-client-share",
+      "id": 152617333114,
+      "name": "test-x86_64 (8)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729593"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333114"
     },
     {
-      "id": 152499729606,
-      "name": "contracts / contracts-share",
+      "id": 152617333116,
+      "name": "test-x86_64 (5)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729606"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333116"
     },
     {
-      "id": 152499729639,
-      "name": "dispatch-memory / dispatch-memory-cistore",
+      "id": 152617333124,
+      "name": "test-x86_64 (1)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729639"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333124"
     },
     {
-      "id": 152499729773,
-      "name": "pgvector-textsearch-image",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729773"
-    },
-    {
-      "id": 152499729793,
-      "name": "envoy-e2e-local",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729793"
-    },
-    {
-      "id": 152499729853,
-      "name": "pi-legion-build / pi-legion-share",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499729853"
-    },
-    {
-      "id": 152499730069,
-      "name": "test / tooling-checks-share",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499730069"
-    },
-    {
-      "id": 152499730071,
-      "name": "broker-multiprocess / broker-multiprocess",
+      "id": 152617333170,
+      "name": "test-x86_64 (3)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499730071"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333170"
     },
     {
-      "id": 152499730077,
-      "name": "listener-server-change / listener-server-change",
+      "id": 152617333173,
+      "name": "test-x86_64 (6)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499730077"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333173"
     },
     {
-      "id": 152499730131,
-      "name": "dispatch-multiprocess / dispatch-multiprocess",
+      "id": 152617333313,
+      "name": "test-x86_64 (13)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499730131"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333313"
     },
     {
-      "id": 152499730144,
-      "name": "ci-filters / ci-filters-share",
+      "id": 152617333314,
+      "name": "test-x86_64 (10)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499730144"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333314"
     },
     {
-      "id": 152499730199,
-      "name": "dispatch-two-builds",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499730199"
-    },
-    {
-      "id": 152499730222,
-      "name": "envoy-go-race / envoy-go-race (forced-order share)",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499730222"
-    },
-    {
-      "id": 152499730624,
-      "name": "dispatch-browser-pr / multiprocess-witness",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499730624"
-    },
-    {
-      "id": 152499730743,
-      "name": "dispatch-ui / dispatch-ui-share",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499730743"
-    },
-    {
-      "id": 152499730799,
-      "name": "dispatch-browser / multiprocess-witness",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499730799"
-    },
-    {
-      "id": 152499730905,
-      "name": "dispatch-browser-pr / multiprocess",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499730905"
-    },
-    {
-      "id": 152499730925,
-      "name": "envoy-go / envoy-go (race-impossible share)",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499730925"
-    },
-    {
-      "id": 152499731018,
-      "name": "dispatch-browser / embedder",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499731018"
-    },
-    {
-      "id": 152499731120,
-      "name": "dispatch-browser / ask-card",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499731120"
-    },
-    {
-      "id": 152499731154,
-      "name": "dispatch-browser-pr / visual",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499731154"
-    },
-    {
-      "id": 152499731188,
-      "name": "dispatch-browser-pr / alone-share (${{ matrix.project }})",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499731188"
-    },
-    {
-      "id": 152499731200,
-      "name": "envoy-go / envoy-go (alone share)",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499731200"
-    },
-    {
-      "id": 152499731206,
-      "name": "dispatch-memory / dispatch-memory",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499731206"
-    },
-    {
-      "id": 152499731209,
-      "name": "dispatch-browser / shard-share (${{ matrix.shard }})",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499731209"
-    },
-    {
-      "id": 152499731375,
-      "name": "text-checks / text-checks-share",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152499731375"
-    },
-    {
-      "id": 152501078712,
-      "name": "tool-fallback",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152501078712"
-    },
-    {
-      "id": 152501079603,
-      "name": "tool-fallback-arm",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152501079603"
-    },
-    {
-      "id": 152502196116,
-      "name": "envoy-infra-build / unit envoy-infra-build/component-inputs",
+      "id": 152617333455,
+      "name": "test-x86_64 (12)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152502196116"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333455"
     },
     {
-      "id": 152504427127,
-      "name": "dispatch-browser-pr / merge",
+      "id": 152617333483,
+      "name": "test-x86_64 (15)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152504427127"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333483"
     },
     {
-      "id": 152504776020,
-      "name": "dispatch-browser / merge",
+      "id": 152617333560,
+      "name": "test-x86_64 (14)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152504776020"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617333560"
     },
     {
-      "id": 152505494193,
-      "name": "daemon-go / unit daemon-go/memory-guard-kill-retry",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152505494193"
-    },
-    {
-      "id": 152505497092,
-      "name": "daemon-go / unit daemon/held-merge-close",
+      "id": 152617336082,
+      "name": "envoy-go-race-docs / envoy-go-race-docs (leg ${{ matrix.leg }})",
       "status": "completed",
       "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152505497092"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152617336082"
     },
     {
-      "id": 152505497101,
-      "name": "daemon-go / unit daemon-go/workflow-regression",
-      "status": "completed",
-      "conclusion": "skipped",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152505497101"
-    },
-    {
-      "id": 152509153932,
-      "name": "envoy-go-build / unit envoy-go-build/openapi",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152509153932"
-    },
-    {
-      "id": 152511861122,
+      "id": 152644196560,
       "name": "ci-ok (dispatch)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152511861122"
+      "check_run_url": "https://api.github.com/repos/cybermonklabs/legion/check-runs/152644196560"
     }
   ],
   "caches": {
-    "bazel-bep-envoy-go-skips-1": {
+    "bazel-bep-test-arm64-1": {
       "identity": {
-        "head": "ad9de4df294133b07d4bf0e3294548785f308bac",
-        "run_id": "49531819764",
-        "run_attempt": "1",
-        "entry": "envoy-go-skips-1"
+        "run_id": 49565288052,
+        "head_sha": "8bbdcf727b0b58fff7087a3f688b5c1210808665"
       },
       "invocations": [
         {
-          "id": "88eafe75-955c-463b-933e-10bc9da0436c",
+          "id": "d2b5bd65-3307-47e4-a06c-1f9d2575d437",
           "command": "test",
           "options": {
             "remote_cache": "grpc://127.0.0.1:9092",

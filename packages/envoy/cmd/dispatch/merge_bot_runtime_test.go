@@ -475,9 +475,10 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	if !found {
 		h.t.Fatalf("no scripted run %d for the checker", s.Pushes[0].Run)
 	}
+	record["latest_attempt"] = run.Attempt
 	for _, raw := range record["caches"].(map[string]any) {
 		identity := raw.(map[string]any)["identity"].(map[string]any)
-		identity["run_id"], identity["head"] = strconv.FormatInt(run.ID, 10), run.SHA
+		identity["run_id"], identity["head_sha"] = run.ID, run.SHA
 	}
 	fixture := filepath.Join(h.trace, "staging-check.json")
 	runtimeWrite(h.t, fixture, runtimeJSON(h.t, record))

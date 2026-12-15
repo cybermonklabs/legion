@@ -60,7 +60,7 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 					}
 				case strings.HasSuffix(r.URL.Path, "/attempts/1/jobs"):
 					_, _ = fmt.Fprint(w, `{"jobs":[]}`)
-				case strings.HasSuffix(r.URL.Path, "/attempts/1"):
+				case strings.HasSuffix(r.URL.Path, "/attempts/1"), r.URL.Path == "/repos/acme/widgets/actions/runs/101":
 					_ = json.NewEncoder(w).Encode(fixture.Run)
 				case r.URL.Path == "/search/issues":
 					_, _ = fmt.Fprint(w, `{"total_count":1,"items":[{"number":1}]}`)

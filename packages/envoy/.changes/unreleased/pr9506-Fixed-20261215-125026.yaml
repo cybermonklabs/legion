@@ -1,11 +1,12 @@
 kind: Fixed
 body: |-
   merge-bot-check staging checks a merge-bot staging dispatch of ci.yaml, as
-  ci.yaml really runs it: a workflow_dispatch titled `merge-bot check <intent>` on
-  the staging ref, whose ci-ok, pr-title and private-names jobs carry their
-  `(dispatch)` names, and each bazel-bep artifact's invocation.json and bep.json.
-  It had required jobs and artifacts ci.yaml does not make, so no real staging
-  run could pass it. The goal check reads staging dispatches, not pushes.
+  ci.yaml's graph route runs it: a workflow_dispatch titled `merge-bot check
+  <intent>` on the staging ref, whose ci-ok and private-names jobs carry their
+  `(dispatch)` names (pr-title skips a dispatch), and each test leg's bazel-bep
+  artifact, this run's at this head, with its ordinary/bep.json. It had required
+  jobs and artifacts ci.yaml does not make, so no real staging run could pass
+  it. The goal check reads staging dispatches, not pushes.
 time: 2026-12-15T12:50:26Z
 custom:
   Issue: pr9506

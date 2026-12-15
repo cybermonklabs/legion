@@ -39,8 +39,8 @@ import yaml
 
 SCRIPTS = Path(sys.argv[1])
 sys.path.insert(0, str(SCRIPTS))
-from workflow_expressions import (Evaluator, evaluated_env, expression_of, interpolate, resolved_matrix,  # noqa: E402
-                                  runs, truthy)
+from workflow_expressions import (Evaluator, Refused, evaluated_env, expression_of, interpolate,  # noqa: E402
+                                  resolved_matrix, runs, truthy, workflow_inputs)
 
 REPO = SCRIPTS.parent.parent
 CI_PATH = REPO / ".github/workflows/ci.yaml"
@@ -1190,6 +1190,132 @@ class Verdict(unittest.TestCase):
         step = next(step for step in broken["jobs"]["ci-ok"]["steps"]
                     if step.get("name") == "Refuse a re-run attempt of a merge-group run")
         self.assertFalse(runs(step, Evaluator(bot.context(broken)), bot.name))
+
+
+def step_conditions(document, case, overrides=None):
+    """What the case's attempt 1 runs below the jobs: each job's key with whether it starts, and in
+    each job it starts, in ci.yaml and in each workflow ci.yaml calls, each step of each matrix row,
+    and each step of a local composite action such a step uses, keyed by where it is, with whether
+    it runs (True or False) or the refusal its `if:` met, a value the fixture does not hold, which
+    two events meet alike unless the condition reads the event. overrides replaces a file's text."""
+    overrides = overrides or {}
+
+    def read(path):
+        return load(overrides[path] if path in overrides else (REPO / path).read_text())
+
+    results, inner = started(document, case, False)
+    base = {**case.context(document), "needs": legs_needs(MOST)}
+    found = {}
+
+    def walk_steps(prefix, steps, context):
+        seen = {}
+        for index, step in enumerate(steps or []):
+            label = step.get("name") or step.get("id") or str(step.get("uses", "")).split("@")[0] or f"step {index + 1}"
+            seen[label] = seen.get(label, 0) + 1
+            key = f"{prefix} / {label}" + (f" #{seen[label]}" if seen[label] > 1 else "")
+            try:
+                found[key] = runs(step, Evaluator(context), key)
+            except Refused as refused:
+                found[key] = f"refused: {refused}"
+            uses = str(step.get("uses", ""))
+            if found[key] is True and uses.startswith("./.github/actions/"):
+                path = next(p for p in (f"{uses[2:]}/action.yml", f"{uses[2:]}/action.yaml")
+                            if p in overrides or (REPO / p).exists())
+                action = read(path)
+                given = {}
+                for name, value in (step.get("with") or {}).items():
+                    try:
+                        given[str(name)] = interpolate(value, Evaluator(context))
+                    except Refused as refused:
+                        # A value no event decides, such as a secret: both events read the same mark.
+                        given[str(name)] = f"<{refused}>"
+                defaults = {str(name): (spec or {}).get("default", "") for name, spec in (action.get("inputs") or {}).items()}
+                walk_steps(f"{key} ({uses[2:]})", (action.get("runs") or {}).get("steps"),
+                           {**context, "inputs": {**defaults, **given}})
+
+    def walk_job(prefix, job, context):
+        try:
+            rows = job_rows(job, context, prefix)
+        except AssertionError:
+            rows = [{}]
+        for number, row in enumerate(rows, 1):
+            walk_steps(f"{prefix}[{number}]", job.get("steps"), {**context, "matrix": row})
+
+    for name, job in document["jobs"].items():
+        found[f"ci.yaml {name}"] = results[name] != "skipped"
+        if not found[f"ci.yaml {name}"]:
+            continue
+        called = str(job.get("uses", ""))
+        if called.startswith("./.github/workflows/"):
+            body = read(called[2:])
+            call = {**base, "inputs": workflow_inputs(body, job.get("with") or {}, base)}
+            for inner_name, inner_job in body["jobs"].items():
+                key = f"{called[2:]} {inner_name}"
+                found[key] = bool(inner[name].get(inner_name))
+                if found[key]:
+                    walk_job(key, inner_job, call)
+        else:
+            walk_job(f"ci.yaml {name}", job, base)
+    return found
+
+
+class StagingRunsWhatAMergeGroupRuns(unittest.TestCase):
+    """The merge bot's attempt-1 dispatch, on its staging ref and on a merge group's ref, runs every
+    job, matrix row, step and composite-action step a merge group's attempt 1 runs, in ci.yaml and
+    every workflow it calls, but MERGE_GROUP_ONLY, each with why the dispatch does without it.
+    Routes holds which jobs each route starts; this holds what runs inside them."""
+
+    MERGE_GROUP_ONLY = {
+        "ci.yaml pr-title": "pr-title checks a pull request's text; the bot requires pr-title at each member's "
+                            "head (workflow_paths.BOT_READINESS_CHECKS), and a dispatch tests a tree",
+        "ci.yaml targets[1] / Cancel the merge-group runs the queue replaced":
+            "queue housekeeping: it cancels the runs GitHub's merge queue replaced, and a dispatch is no queue run",
+    }
+    GROUP = "merge group"
+    BOT = ("merge bot staging on its staging ref", "merge bot staging on a merge group's ref")
+
+    def gaps(self, document, overrides=None):
+        group = step_conditions(document, next(case for case in CASES if case.name == self.GROUP), overrides)
+        missing = {}
+        for name in self.BOT:
+            bot = step_conditions(document, next(case for case in CASES if case.name == name), overrides)
+            missing[name] = sorted(key for key, value in group.items() if value is True and bot.get(key) is not True)
+        return group, missing
+
+    def unexcused(self, keys):
+        return [key for key in keys
+                if not any(key == owner or key.startswith((owner + " ", owner + "[")) for owner in self.MERGE_GROUP_ONLY)]
+
+    def test_the_bots_dispatch_runs_what_a_merge_group_runs(self):
+        group, missing = self.gaps(load(CI_TEXT))
+        # An instrument that read nothing proves nothing: the walk reaches the steps of ci.yaml's
+        # jobs, of the workflows it calls and of the composite actions they use.
+        steps = [key for key in group if " / " in key]
+        self.assertGreater(len(steps), 100, len(steps))
+        self.assertTrue(any(key.startswith(".github/workflows/ci-job-envoy-go.yaml ") and " / " in key for key in group))
+        self.assertTrue(any("(.github/actions/" in key for key in group))
+        for name, keys in missing.items():
+            with self.subTest(dispatch=name):
+                self.assertEqual(self.unexcused(keys), [])
+                for owner in self.MERGE_GROUP_ONLY:
+                    self.assertIn(owner, keys, f"{owner} is excused but the dispatch runs it")
+
+    def test_a_planted_merge_group_only_gate_is_named(self):
+        # A step of ci.yaml's test legs, and a step of a workflow ci.yaml calls, each gated to merge
+        # groups: the walk names each for both of the bot's dispatches.
+        ci_plant = mutate(("name: Keep the ordinary run's evidence\n        if: always()",
+                           "name: Keep the ordinary run's evidence\n        if: always() && github.event_name == 'merge_group'"))
+        _, missing = self.gaps(ci_plant)
+        for name, keys in missing.items():
+            self.assertIn("ci.yaml test-arm64[1] / Keep the ordinary run's evidence", self.unexcused(keys), name)
+        called = ".github/workflows/ci-job-envoy-go.yaml"
+        text = (REPO / called).read_text()
+        old = "      - name: Unit test envoy Go package\n"
+        self.assertEqual(text.count(old), 1)
+        _, missing = self.gaps(load(CI_TEXT), {called: text.replace(old, old + "        if: github.event_name == 'merge_group'\n")})
+        for name, keys in missing.items():
+            self.assertTrue(any(key.startswith(f"{called} ") and key.endswith("/ Unit test envoy Go package")
+                                for key in self.unexcused(keys)), (name, self.unexcused(keys)))
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

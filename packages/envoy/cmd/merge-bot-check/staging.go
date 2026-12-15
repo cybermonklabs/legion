@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -21,12 +20,14 @@ const stagingWorkflow = ".github/workflows/ci.yaml"
 
 var stagingTitle = regexp.MustCompile(`^merge-bot check [0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
-// stagingVerdicts are the jobs a staging dispatch must pass. ci-ok (dispatch) is ci.yaml's own
-// verdict over every job its changes job selected, so no list of other jobs is kept here.
-var stagingVerdicts = []string{"ci-ok (dispatch)", "pr-title (dispatch)", "private-names (dispatch)"}
+// stagingVerdicts are the jobs a staging dispatch must pass, the verdict jobs ci.yaml runs on it,
+// by the names it gives them there (workflow-expressions.test.sh, StagingVerdictNames); pr-title
+// skips every dispatch. ci-ok (dispatch) is ci.yaml's own verdict over every job the graph route
+// started, so no list of other jobs is kept here.
+var stagingVerdicts = []string{"ci-ok (dispatch)", "private-names (dispatch)"}
 
-// cacheArtifact names the artifact .github/actions/bazel-test uploads for each configured group:
-// bazel-bep-<job>-<unit>-<leg>.
+// cacheArtifact names the artifact each test leg of ci.yaml uploads from its leg directory:
+// bazel-bep-<job>-<leg>.
 const cacheArtifact = "bazel-bep-"
 
 func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingRecord) error {
@@ -35,6 +36,11 @@ func collectStaging(ctx context.Context, c *apiClient, o options, r *stagingReco
 	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1", o.repo, o.run), &r.Run); err != nil {
 		return err
 	}
+	var latest workflowRun
+	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d", o.repo, o.run), &latest); err != nil {
+		return err
+	}
+	r.LatestAttempt = latest.Attempt
 	if r.ExpectedSHA == "" {
 		if r.Run.CreatedAt.IsZero() {
 			return fmt.Errorf("run %d has no created_at for the staging lookup", o.run)
@@ -151,21 +157,33 @@ func checkStaging(r *stagingRecord, o options) result {
 		}
 	}
 	if len(r.Caches) == 0 {
-		out.unread("run %d uploaded no %s<job>-<unit>-<leg> artifact, so its native cache use is unread", r.Run.ID, cacheArtifact)
+		out.unread("run %d uploaded no %s<job>-<leg> artifact, so its native cache use is unread", r.Run.ID, cacheArtifact)
+	}
+	// A re-run overwrites a leg's artifact, so the artifacts are attempt 1's only while no later
+	// attempt exists.
+	if r.LatestAttempt != 1 {
+		out.unread("run %d's latest attempt is %d, so its %s artifacts may be a later attempt's", r.Run.ID, r.LatestAttempt, cacheArtifact)
 	}
 	names := make([]string, 0, len(r.Caches))
 	for name := range r.Caches {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	tested := 0
 	for _, name := range names {
 		evidence := r.Caches[name]
 		identity := evidence.Identity
-		if identity.RunID != strconv.FormatInt(r.Run.ID, 10) || identity.RunAttempt != "1" ||
-			r.Run.HeadSHA == "" || identity.Head != r.Run.HeadSHA {
-			out.unread("artifact %s identity is missing or replaced: run %q attempt %q head %q", name, identity.RunID, identity.RunAttempt, identity.Head)
+		if identity.RunID != r.Run.ID || r.Run.HeadSHA == "" || identity.HeadSHA != r.Run.HeadSHA {
+			out.unread("artifact %s is not this run's: run %d head %q", name, identity.RunID, identity.HeadSHA)
 		}
+		if evidence.EmptyPart && len(evidence.Invocations) == 0 {
+			continue
+		}
+		tested++
 		checkNativeCache(name, evidence.Invocations, &out)
+	}
+	if len(r.Caches) > 0 && tested == 0 {
+		out.unread("run %d's %s artifacts are all empty legs, so its native cache use is unread", r.Run.ID, cacheArtifact)
 	}
 	return out
 }

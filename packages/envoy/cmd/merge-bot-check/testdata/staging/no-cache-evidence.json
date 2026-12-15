@@ -13,20 +13,14 @@
     "status": "completed",
     "conclusion": "success"
   },
+  "latest_attempt": 1,
   "jobs": [
     {
       "id": 1,
-      "name": "changes",
+      "name": "targets",
       "status": "completed",
       "conclusion": "success",
       "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/101"
-    },
-    {
-      "id": 2,
-      "name": "pr-title (dispatch)",
-      "status": "completed",
-      "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/102"
     },
     {
       "id": 3,
@@ -51,17 +45,24 @@
     },
     {
       "id": 6,
-      "name": "envoy-go / envoy-go (skip counter share)",
+      "name": "test-arm64 (1)",
       "status": "completed",
       "conclusion": "success",
       "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/106"
     },
     {
       "id": 7,
-      "name": "test / test",
+      "name": "test-arm64 (2)",
       "status": "completed",
       "conclusion": "success",
       "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/107"
+    },
+    {
+      "id": 8,
+      "name": "test-x86_64 (1)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/108"
     }
   ],
   "caches": {}

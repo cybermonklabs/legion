@@ -66,13 +66,15 @@ type requiredSetRecord struct {
 }
 
 // stagingRecord is a merge-bot staging dispatch of ci.yaml: its attempt-1 run and jobs, and the
-// native-cache evidence of each bazel-bep artifact it uploaded, by artifact name.
+// native-cache evidence of each bazel-bep artifact it uploaded, by artifact name, and the run's
+// latest attempt, since a re-run's leg artifacts replace attempt 1's.
 type stagingRecord struct {
-	Repo        string                  `json:"repo"`
-	ExpectedSHA string                  `json:"expected_sha"`
-	Run         workflowRun             `json:"run"`
-	Jobs        []job                   `json:"jobs"`
-	Caches      map[string]stagingCache `json:"caches"`
+	Repo          string                  `json:"repo"`
+	ExpectedSHA   string                  `json:"expected_sha"`
+	Run           workflowRun             `json:"run"`
+	LatestAttempt int                     `json:"latest_attempt"`
+	Jobs          []job                   `json:"jobs"`
+	Caches        map[string]stagingCache `json:"caches"`
 }
 
 type queueEvent struct {

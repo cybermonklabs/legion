@@ -42,7 +42,6 @@ func TestStagingNamedFixtures(t *testing.T) {
 		{"synthetic-pass", 0, ""},
 		{"empty", 3, "jobs"},
 		{"plain-verdict-name", 1, "ci-ok"},
-		{"plain-title-name", 1, "pr-title"},
 		{"plain-private-names", 1, "private-names"},
 		{"plain-verdict-beside-staging", 1, "ci-ok"},
 		{"plain-title-beside-staging", 1, "pr-title"},
@@ -67,21 +66,22 @@ func TestStagingNamedFixtures(t *testing.T) {
 		{"native-read-disabled", 1, "cache read"},
 		{"native-writes-absent", 1, "native writes"},
 		{"native-writes-disabled", 1, "native writes"},
-		{"one-invocation-without-writes", 1, "bazel-bep-test-test-1"},
-		{"bep-other-run", 3, "identity"},
-		{"bep-other-head", 3, "identity"},
-		{"bep-without-attempt", 3, "identity"},
-		{"bep-replaced-by-attempt-2-synthetic", 3, "identity"},
+		{"one-invocation-without-writes", 1, "bazel-bep-test-x86_64-1"},
+		{"bep-other-run", 3, "not this run's"},
+		{"bep-other-head", 3, "not this run's"},
+		{"re-run-replaces-artifacts", 3, "latest attempt is 2"},
+		{"all-legs-empty", 3, "all empty legs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) { checkFixture(t, "staging", tc) })
 	}
 }
 
-// A merge-bot staging dispatch of ci.yaml carries the job names of ci.yaml's own graph. This
-// fixture is a real ci.yaml run's attempt-1 jobs (run 49531819764), re-labelled as the staging
-// dispatch of its tree: the event, the run name, the staging ref, and the three verdict jobs under
-// their (dispatch) names; its cache artifact is that run's bazel-bep-envoy-go-skips-1 evidence. A
-// check that requires a job or artifact ci.yaml does not make fails it.
+// A merge-bot staging dispatch of ci.yaml carries the job names of ci.yaml's own graph route. This
+// fixture is a real graph-route run's attempt-1 jobs (run 49565288052), re-labelled as the staging
+// dispatch of its tree: the event, the run name, the staging ref, its verdict jobs under their
+// (dispatch) names, and pr-title, which a dispatch skips, as GitHub lists a skipped job; its cache
+// artifact is that run's bazel-bep-test-arm64-1, as the artifact listing and its ordinary/bep.json
+// gave it. A check that requires a job or artifact ci.yaml does not make fails it.
 func TestStagingPassesARecordedDispatchOfCIYAML(t *testing.T) {
 	checkFixture(t, "staging", fixtureCase{"dispatch-recorded-jobs", 0, ""})
 }
