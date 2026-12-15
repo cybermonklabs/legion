@@ -251,9 +251,9 @@ func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
 	}
 }
 
-// The evidence bucket's byte limit is D16's budget, B = ⌈10 × [P(2s + 4,096) + 8,192A + 4,096X +
-// 1,024W + 65,536] ÷ 0.7⌉ bytes rounded up to a whole MiB with P = X = W = 2N and A = 3N, at the
-// posted inputs N = 107,851 heads and s = 13,905 bytes.
+// The evidence bucket's byte limit is the evidence store's budget, B = ⌈10 × [P(2s + 4,096) +
+// 8,192A + 4,096X + 1,024W + 65,536] ÷ 0.7⌉ bytes rounded up to a whole MiB with P = X = W = 2N
+// and A = 3N, at N = 107,851 heads and s = 13,905 bytes.
 func TestTheEvidenceLimitIsD16sBudgetAtThePostedInputs(t *testing.T) {
 	t.Parallel()
 	const heads int64 = 107_851
@@ -265,6 +265,6 @@ func TestTheEvidenceLimitIsD16sBudgetAtThePostedInputs(t *testing.T) {
 	}
 	declared := rowNamed(t, "KV_envoy_ci_evidence").Bucket.MaxBytes
 	if want := budget(13_905); declared != want {
-		t.Fatalf("evidence byte limit = %d, want D16 at N=107851, s=13905: %d", declared, want)
+		t.Fatalf("evidence byte limit = %d, want the evidence store's budget at N=107851, s=13905: %d", declared, want)
 	}
 }

@@ -103,6 +103,27 @@ func TestTheEvidenceReadersMakeTheirCallsAndAnInboxHolderReceivesNone(t *testing
 		})
 	}
 
+	// The leak check runs before the refusal probes: a prefix that Host's _INBOX.> also admits
+	// would let Host subscribe it with no refusal, and that probe is not what names the leak.
+	control, controlErrors := streamNamesConnection(t, server.URL(), webhookSeed, "shared-inbox control")
+	message, err := control.RequestWithContext(evidenceCallContext(t, ctx), "$JS.API.STREAM.MSG.GET.KV_envoy_ci_evidence",
+		[]byte(`{"last_by_subj":"$KV.envoy_ci_evidence.webhook"}`))
+	require.NoError(t, err)
+	require.Equal(t, watched, evidenceLeaderRead(t, message.Data, "webhook"))
+	// The server delivers to the observer in the order it routed messages, so a leaked private
+	// answer would arrive before this control's copy.
+	shared := testwait.Receive(t, "the Host observer's copy of the shared-inbox read", observed)
+	require.True(t, strings.HasPrefix(shared.Subject, "_INBOX."), "Host received %s", shared.Subject)
+	require.Equal(t, message.Data, shared.Data, "Host received a message before the shared-inbox control")
+	require.Empty(t, observed)
+	select {
+	case err := <-hostErrors:
+		t.Fatalf("the Host observer's connection reported %v", err)
+	case err := <-controlErrors:
+		t.Fatalf("the shared-inbox control's connection reported %v", err)
+	default:
+	}
+
 	for _, reader := range []struct{ name, seed string }{{"host", hostSeed}, {"plain listener", listenerSeed}} {
 		t.Run(reader.name+" is refused", func(t *testing.T) {
 			conn, violations := streamNamesConnection(t, server.URL(), reader.seed, reader.name+" denied probes")
@@ -149,33 +170,12 @@ func TestTheEvidenceReadersMakeTheirCallsAndAnInboxHolderReceivesNone(t *testing
 				defer cancel()
 				result := make(chan error, 1)
 				go func() { result <- probe.call(callCtx) }()
-				refusal := testwait.Receive(t, "the denied evidence call's publish violation", violations)
-				require.ErrorIs(t, refusal, natsgo.ErrPermissionViolation)
-				require.Contains(t, refusal.Error(), "Publish to "+probe.subject)
+				evidenceViolation(t, violations, "Publish to "+probe.subject)
 				cancel()
 				require.Error(t, testwait.Receive(t, "the refused evidence call to return", result))
 			})
 		}
 	})
-
-	control, controlErrors := streamNamesConnection(t, server.URL(), webhookSeed, "shared-inbox control")
-	message, err := control.RequestWithContext(evidenceCallContext(t, ctx), "$JS.API.STREAM.MSG.GET.KV_envoy_ci_evidence",
-		[]byte(`{"last_by_subj":"$KV.envoy_ci_evidence.webhook"}`))
-	require.NoError(t, err)
-	require.Equal(t, watched, evidenceLeaderRead(t, message.Data, "webhook"))
-	// The server delivers to the observer in the order it routed messages, so a leaked private
-	// answer would arrive before this control's copy.
-	shared := testwait.Receive(t, "the Host observer's copy of the shared-inbox read", observed)
-	require.True(t, strings.HasPrefix(shared.Subject, "_INBOX."), "Host received %s", shared.Subject)
-	require.Equal(t, message.Data, shared.Data, "Host received a message before the shared-inbox control")
-	require.Empty(t, observed)
-	select {
-	case err := <-hostErrors:
-		t.Fatalf("the Host observer's connection reported %v", err)
-	case err := <-controlErrors:
-		t.Fatalf("the shared-inbox control's connection reported %v", err)
-	default:
-	}
 }
 
 func evidenceLeaderRead(t *testing.T, data []byte, key string) []byte {
@@ -213,14 +213,29 @@ func evidenceRefusedPublish(t *testing.T, conn *natsgo.Conn, violations <-chan e
 
 func evidenceRefusal(t *testing.T, violations <-chan error, operation, subject string) {
 	t.Helper()
-	refusal := testwait.Receive(t, "the server's evidence permission violation", violations)
+	evidenceViolation(t, violations, operation+" "+strconv.Quote(subject))
+}
+
+// evidenceCallWait bounds each evidence call and each wait for a refusal. A call that the grant
+// allows by mistake draws no refusal, so its wait fails at this bound, naming the call, and not at
+// the test binary's deadline.
+const evidenceCallWait = 10 * time.Second
+
+// evidenceViolation waits for the connection's next permission violation and requires it to name
+// refused, which is the operation and the subject as the server quotes them.
+func evidenceViolation(t *testing.T, violations <-chan error, refused string) {
+	t.Helper()
+	refusal, came := testwait.Within(violations, evidenceCallWait)
+	if !came {
+		t.Fatalf("the server refused nothing in %s, where the grant must refuse %s", evidenceCallWait, refused)
+	}
 	require.True(t, errors.Is(refusal, natsgo.ErrPermissionViolation), "%v", refusal)
-	require.Contains(t, refusal.Error(), operation+" "+strconv.Quote(subject))
+	require.Contains(t, refusal.Error(), refused)
 }
 
 func evidenceCallContext(t *testing.T, parent context.Context) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, evidenceCallWait)
 	t.Cleanup(cancel)
 	return ctx
 }

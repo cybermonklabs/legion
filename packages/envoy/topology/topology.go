@@ -80,10 +80,10 @@ const revisionsMaxBytes = 48_424 << 20
 // require a limit.
 const measureMaxBytes = 1 << 20
 
-// The CI evidence bucket's limits. Its byte limit is D16's budget
+// The CI evidence bucket's limits. Its byte limit is the evidence store's budget
 // ⌈10 × [P(2s + 4,096) + 8,192A + 4,096X + 1,024W + 65,536] ÷ 0.7⌉, rounded up to a whole MiB,
-// with P = X = W = 2N and A = 3N at the posted N = 107,851 heads and s = 13,905 bytes: a tenfold
-// term of 106,371,939,640 bytes over 0.7 gives 144,920.27 MiB, so 144,921 MiB.
+// with P = X = W = 2N and A = 3N at N = 107,851 heads and s = 13,905 bytes: a tenfold term of
+// 106,371,939,640 bytes over 0.7 gives 144,920.27 MiB, so 144,921 MiB.
 const (
 	evidenceMaxAge        = 192 * time.Hour
 	evidenceMaxValueBytes = 960 << 10
@@ -101,7 +101,7 @@ type Store struct {
 	Bucket *nats.KeyValueConfig
 	// Consumers are the stream's declared consumers, each a durable.
 	Consumers []Consumer
-	// Owner is the issue whose decision the row's values are.
+	// Owner is the issue or pull request whose decision the row's values are.
 	Owner string
 	// Source is where the row's settings come from.
 	Source string
@@ -114,7 +114,7 @@ type Store struct {
 type Consumer struct {
 	// Config is the consumer's declared configuration. Its Durable names it.
 	Config nats.ConsumerConfig
-	// Owner is the issue whose decision the consumer's values are.
+	// Owner is the issue or pull request whose decision the consumer's values are.
 	Owner string
 	// Source is where the consumer's settings come from.
 	Source string
@@ -256,7 +256,7 @@ func Declared() []Store {
 				Replicas:     3,
 			},
 			Owner:  "cybermonklabs/legion#8560",
-			Source: "evidenceMaxAge, evidenceMaxValueBytes and evidenceMaxBytes; the byte limit is D16's budget at N = 107,851 heads and s = 13,905 bytes",
+			Source: "evidenceMaxAge, evidenceMaxValueBytes and evidenceMaxBytes; the byte limit is the evidence store's budget at N = 107,851 heads and s = 13,905 bytes",
 		},
 	}
 }

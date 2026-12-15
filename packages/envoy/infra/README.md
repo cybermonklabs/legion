@@ -6483,10 +6483,12 @@ Neither set holds the stream's create, update, delete, purge, snapshot or restor
 Dispatch's sets hold no direct get, consumer create or delete, or flow-control reply on the bucket, and their entries go once Dispatch's reconcile stops writing it.
 `HostPermissions`, `ListenerPermissions`, `ListenerHostPermissions`, `EdgePermissions` and every session's and the daemon's sets hold no call that reads or writes a value of the bucket, and subscribe neither prefix.
 The listener-based sets among them keep `$JS.API.STREAM.NAMES`, and `natsgrant.Measure()` and `natsgrant.JSRead()` read every stream's info, this one's included: its subjects and counts, and no value.
-Two routes stay open, as they are for every bucket.
+Two routes stay open, as they are for every bucket, and through them a holder of the shared `HostPermissions` set, which every session on a host user holds, can read, overwrite and empty the bucket.
 `HostPermissions` and every other set built on the listener grant but `EdgePermissions` hold the create and update of `ENVOY_NOTIFICATIONS` and of their own buckets' streams, so one of them can give such a stream the evidence bucket as a source and read the copies, until the production cut that takes every stream create and update from the serving grants.
 `EdgePermissions` holds no stream create or update, and so no such route.
-Every client is in one account, `$G`, so any grant that holds a JetStream API request can name a key of the bucket as its reply subject and have the server store its answer there (`released`, below).
+Every client is in one account, `$G`, so any grant that holds a JetStream API request can name a key of the bucket as its reply subject, and the server stores its answer there (`released`, below).
+A direct get answers with the stored value it names, so such a holder can write a value it chose, unchanged, into any evidence key by relaying a get of a key of its own bucket, and can empty the bucket by relaying a value it stored with a roll-up header.
+That write and that purge add nothing to what a shared host user can already do: `HostPermissions` writes and purges `envoy_ci_state` directly.
 The webhook listener's fold and revision loop use a dedicated evidence connection on `_INBOX_envoy._listener_ci_evidence` (`natsgrant.ListenerCIEvidenceInbox`).
 Dispatch's CI writer uses a dedicated evidence connection on `_INBOX_envoy._dispatch_ci_evidence` (`natsgrant.DispatchCIEvidenceInbox`), while `envoy_ci_state` stays on its existing connection.
 Both prefixes are under `natsgrant.ReplyRoot`, outside `_INBOX.>`, and both connections close at shutdown.
