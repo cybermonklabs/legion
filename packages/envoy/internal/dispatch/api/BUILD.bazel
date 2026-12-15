@@ -882,7 +882,7 @@ REPOSITORY_WALKS = [
 ]
 
 # The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
-# the host's bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
+# the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
 # publishes into the checkout, which no sandbox holds, so it runs in api_dispatch_cli_test alone,
 # and every part that may hold it by its group skips it.
 DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
@@ -2127,10 +2127,10 @@ go_test(
     ],
 )
 
-# api_test's tags without slow and the sandbox exits, for its parts that start their own Postgres
-# and run at or under 600 s uncached in .github/ci/test-times.json: slow is only for a test above
-# 600 s. A part gives these in place of the tags it would inherit; daily-compare is each target's
-# own, so no part inherits it.
+# The tags of api_test's parts that start their own Postgres and run at or under 600 s uncached in
+# .github/ci/test-times.json: api_test's without slow, which is only for a test above 600 s, and
+# without the sandbox exits. A part gives these in place of the tags it would inherit;
+# daily-compare is each target's own, so no part inherits it.
 _API_PART_TAGS = ["resources:memory:7500"]
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
