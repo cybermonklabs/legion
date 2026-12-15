@@ -127,8 +127,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	// The decision is the machine's and runs to its end, or to the daemon's stop: a caller that hangs
 	// up mid-request does not get to leave a registration half-recorded.
 	ctx, decided := s.decision(r, launch.Claim)
-	defer decided()
-	err = m.Handle(ctx, supervise.RequestRegister{
+	ended, err := s.registration(ctx, decided, m, supervise.RequestRegister{
 		Claim:          launch.Claim,
 		Generation:     launch.Generation,
 		Session:        req.SessionID,
@@ -136,6 +135,9 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		CapabilityHash: capabilityHash(secret),
 		PluginContract: req.PluginContract,
 	})
+	if ended {
+		defer decided()
+	}
 	if err != nil {
 		s.claimFailure(w, r, "register", launch.Claim, err)
 		return
@@ -153,6 +155,46 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		PromptAgents: s.promptAgentsList(),
 		Replaces:     replacedSession(c, req.SessionID),
 	})
+}
+
+// registration posts ev, a registration, to m and answers what the registering agent is told.
+// Where the decision ends first, that is its answer and ended is true: decided, the route's mark
+// of the decision (decision), is still the caller's to call. Where the decision settles its answer
+// before it ends — a stale registration's refusal, settled before its relaunch stops the process
+// the agent runs in (supervise's staleRegistration, Machine.HandleAnswering) — that answer comes
+// back at once and ended is false: the decision runs on beside the route, on a store mark of its
+// own, and this calls decided once it ends and logs that end (logRegistrationEnded), so the claim
+// stays a route's decision (RouteDecisions) for as long as it runs.
+func (s *server) registration(ctx context.Context, decided func(), m *supervise.Machine, ev supervise.RequestRegister) (ended bool, err error) {
+	answered, done := m.HandleAnswering(store.ForConcurrentWorker(ctx), ev)
+	select {
+	case err := <-done:
+		return true, err
+	case answer := <-answered:
+		select {
+		case err := <-done:
+			return true, err
+		default:
+		}
+		go func() {
+			end := <-done
+			decided()
+			s.logRegistrationEnded(ev.Claim, answer, end)
+		}()
+		return false, answer
+	}
+}
+
+// logRegistrationEnded writes the end of a registration's decision whose route answered before it
+// ended (registration): the route answered what the decision settled early, and this line is where
+// the rest of that decision is read. An end that answers the same, or nothing, is logged at Info,
+// and any other as a failure (logFailure).
+func (s *server) logRegistrationEnded(token claim.Token, answered, end error) {
+	if end == nil || errors.Is(end, answered) {
+		s.log.Info("api: a registration answered before its decision ended; the decision has ended", "claim", token, "answered", answered)
+		return
+	}
+	s.logFailure("api: a registration answered before its decision ended ended in an error", "claim", token, "answered", answered, "error", end)
 }
 
 // refusedDeploymentRole answers the registration of c, the claim of launch, from a plugin of

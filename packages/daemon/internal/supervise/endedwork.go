@@ -421,6 +421,14 @@ func keepsWakePlace(cause string) bool {
 	return cause == endStopped || cause == endSuspendedByController || cause == endSuspendedByOperator
 }
 
+// stopsFirst is whether a launch that lets the claim's process go under cause stops that process
+// before its start (launchTry.stopFirst, launchTries): the stale-plugin relaunch, whose process
+// still runs and was asked to stop by nothing (relaunchStale, staleRegistration). Its start waits
+// the process out (runtime.Runtime's Resume), and the tmux runtime waits its whole stop grace for
+// a pane nobody told to exit and then refuses the start, which the launch would charge as a
+// launch failure.
+func stopsFirst(cause string) bool { return cause == endStalePlugin }
+
 // endFailed is a failure's cause, with the sentence the failure is recorded under (fail), quoted:
 // it can carry the provider's refusal or the launcher's error.
 func endFailed(why string) string { return "its claim failed: " + strconv.Quote(why) }
