@@ -1,4 +1,7 @@
 name: CI caches
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # why: .github/ci-notes/ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
 # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
@@ -17,6 +20,11 @@ on:
         type: choice
         options: [all, dispatch-builds, bazel]
         default: all
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
 
 # One running fill per ref and `only` value, never cut short: a cancelled run saves nothing.
 # why: .github/ci-notes/ci-caches.md#one-fill-at-a-time-per-ref-and-no-cancellation
@@ -259,7 +267,7 @@ jobs:
         working-directory: packages/envoy
 
       # The API's counted coverage binary, in spec_form_terms_counted_test.go's command.
-      # Only arm64: its reader, api_norace_test, runs in ci.yaml's test-arm64 legs.
+      # Only arm64: its reader, api_norace_counted_test, runs in ci.yaml's test-arm64 legs.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary
       - name: Build the counted test binary of internal/dispatch/api, running no test
         if: runner.arch == 'ARM64'
