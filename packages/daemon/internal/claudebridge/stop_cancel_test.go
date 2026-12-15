@@ -2130,21 +2130,28 @@ func agentRow(t *testing.T, r *rig, id string) string {
 	return row
 }
 
-// An agent's message F, which the bridge handed over and Claude Code holds queued behind a turn of
-// its own, is dropped unrun at the cancel of a stop that does not take. Claude Code skips F's own
-// uuid, and no claude-envoy marks an agent's message rehand_uuid, so F's redelivery goes to Claude
-// Code under a row id of the bridge's own that no client is told of: F runs once, under that id,
-// and is answered taken naming no row; the person's Send G, queued behind it, runs after it. A head
-// that holds F until the next start leaves G waiting behind it.
-func TestAnAgentsMessageAStopsCancelDroppedRunsUnderARowNoClientIsToldOf(t *testing.T) {
-	clock := &stopClock{}
-	r := cancelRig(t, clock, nil)
-	dropped := droppedAtCancel[0]
-	_, turn, fc := queueBehindOwnTurn(t, r, agentsMessage("f", cancelF, dropped.script))
+// A stop's interrupt cuts the prompt check of an agent's message F, the bridge's turn's step, so
+// Claude Code writes a prompt_check result naming F and never runs F again in the process. A stop
+// cancels no agent's message and withdraws none (turnRecords), so F is answered not taken, and its
+// redelivery goes to Claude Code under a row id of the bridge's own that no client is told of: F
+// runs once, under that id, and is answered taken naming no row; the person's Send G, queued
+// behind it, runs after it. A head that holds F until the next start leaves G waiting behind it.
+func TestAnAgentsMessageWhosePromptCheckAStopCutRunsUnderARowNoClientIsToldOf(t *testing.T) {
+	r := cancelRig(t, &stopClock{}, nil)
+	w := r.idleWatch()
 	receipts := r.rehandReceipts("receipts")
-	stopGivesBack(t, r, clock, turn, dropped.after)
+	fc := r.dialInbox()
+	fc.writeLine(agentsMessage("f", cancelF, "cancelscript queued,started,line:F-checked,waitinterrupt,init,waitinterrupt,result:self:0:pc,cancelled"))
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("F-checked"))
+	stop := r.requestStop("stop", turn)
+	var answer stopWireAnswer
+	stop.readLine(&answer)
+	if answer.ID != "stop" || !answer.OK || len(answer.Withdrawn) != 0 {
+		t.Fatalf("the stop got %+v, want answered with no withdrawal; the bridge logged:\n%s", answer, r.log)
+	}
 	notTakenOrRefused(t, r, fc, receipts, "f")
-	fc.writeLine(agentsMessage("f", cancelF, dropped.script))
+	fc.writeLine(agentsMessage("f", cancelF, "say F runs"))
 	fRow := agentRow(t, r, "f")
 	g := r.dialInbox()
 	g.writeLine(rehanded("g", cancelG, "say G ran"))
@@ -2175,35 +2182,35 @@ func TestAnAgentsMessageAHookDroppedRunsUnderARowNoClientIsToldOf(t *testing.T) 
 	ranOnceUnder(t, r, dispatchUUID, row)
 }
 
-// An agent's message handed over again under a row id no client is told of, whose row Claude Code
-// has written under that id, and a crash before the bridge reads anything that takes it: the
-// journal's handover record names the row, so the restart finds it and takes the message by it,
-// answers its line, offered again, taken naming no row, and hands nothing over a third time. A
-// bridge that keeps the row out of the journal finds no row of the message and hands it over again.
+// An agent's message a hook dropped goes to Claude Code again under a row id no client is told of,
+// Claude Code writes its row under that id, and the bridge crashes before it reads anything that
+// takes it: the journal's handover record names the row, so the restart finds it and takes the
+// message by it, answers its line, offered again, taken naming no row, and hands nothing over a
+// third time. A bridge whose restart reads the transcript for the message's own uuid finds no row
+// of it and hands it over again.
 func TestARestartTakesAnAgentsMessageByTheRowItWentUnder(t *testing.T) {
-	files, clock := &journalFiles{}, &stopClock{}
-	r := cancelRig(t, clock, func(cfg *Config) { cfg.journalFile = files.open })
-	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "f-again"), nil, 0o600) })
-	script := "cancelscript once:queued;started;init;row;gate:f-again,queued,init,line:F-queued,cancel:true,waitinterrupt,gate:no-result,aborted"
-	_, turn, fc := queueBehindOwnTurn(t, r, agentsMessage("f", cancelF, script))
+	files := &journalFiles{}
+	r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.journalFile = files.open })
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "agent-again"), nil, 0o600) })
 	receipts := r.rehandReceipts("receipts")
-	stopGivesBack(t, r, clock, turn, []string{"no-result"})
-	notTakenOrRefused(t, r, fc, receipts, "f")
-	fc.writeLine(agentsMessage("f", cancelF, script))
-	fRow := agentRow(t, r, "f")
-	within(t, r, "Claude Code to write F's row under its row id", func() bool { return ownRows(t, rigTranscript(r), fRow) == 1 })
-	if r.journalHolds(JournalTake, cancelF) != nil {
-		t.Fatalf("the journal holds a take of F before the crash:\n%+v", r.journal())
+	inbox := r.dialInbox()
+	inbox.writeLine(agentsMessage("agent", dispatchUUID, "script queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"))
+	notTakenOrRefused(t, r, inbox, receipts, "agent")
+	inbox.writeLine(agentsMessage("agent", dispatchUUID, "script queued,started,init:self,row,gate:agent-again"))
+	row := agentRow(t, r, "agent")
+	within(t, r, "Claude Code to write the message's row under its row id", func() bool { return ownRows(t, rigTranscript(r), row) == 1 })
+	if r.journalHolds(JournalTake, dispatchUUID) != nil {
+		t.Fatalf("the journal holds a take of the message before the crash:\n%+v", r.journal())
 	}
 	again := r.crashed(files, nil, restoredFrom(t, r))
-	within(t, again, "the restart to take F by its row", func() bool {
-		return strings.Contains(again.log.String(), "the restart takes attempt "+cancelF+": the restored transcript holds it")
+	within(t, again, "the restart to take the message by its row", func() bool {
+		return strings.Contains(again.log.String(), "the restart takes attempt "+dispatchUUID+": the restored transcript holds it")
 	})
 	offered := again.dialInbox()
-	offered.writeLine(agentsMessage("f", cancelF, script))
-	takenUnder(t, again, offered, again.rehandReceipts("receipts"), "f", "")
+	offered.writeLine(agentsMessage("agent", dispatchUUID, "say the agent's message must not be written"))
+	takenUnder(t, again, offered, again.rehandReceipts("receipts"), "agent", "")
 	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(again.recorded()) != 0 }) {
-		t.Fatalf("the restart handed a frame over again, though F ran under its row:\n%s", claudeRead(again.recorded()))
+		t.Fatalf("the restart handed a frame over again, though the message ran under its row:\n%s", claudeRead(again.recorded()))
 	}
 }
 
