@@ -304,8 +304,10 @@ type sentRevision struct {
 // revisionsHandle is the revisions stream's handle as a loop takes it, with the test's hand on each
 // publish: before runs ahead of each, numbered from 1, and an error it returns answers the publish,
 // which then reaches no stream; after runs once the stream acknowledged a publish, and an error it
-// returns stands in for that acknowledgement, which is then lost. Each publish that reached the
-// stream is kept.
+// returns stands in for that acknowledgement, which is then lost. Each publish before lets through
+// is kept as it goes to the stream, since a consumer can deliver it before the stream's
+// acknowledgement returns; its message id, which the stream's handle writes into its header, is
+// kept once the stream answers.
 type revisionsHandle struct {
 	jetstream.JetStream
 	mu     sync.Mutex
@@ -325,13 +327,17 @@ func (h *revisionsHandle) PublishMsg(ctx context.Context, msg *natsgo.Msg, opts 
 			return nil, err
 		}
 	}
+	h.mu.Lock()
+	sent := len(h.sends)
+	h.sends = append(h.sends, sentRevision{subject: msg.Subject, data: bytes.Clone(msg.Data)})
+	h.mu.Unlock()
 	ack, err := h.JetStream.PublishMsg(ctx, msg, opts...)
+	h.mu.Lock()
+	h.sends[sent].id = msg.Header.Get(jetstream.MsgIDHeader)
+	h.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	h.mu.Lock()
-	h.sends = append(h.sends, sentRevision{msg.Subject, msg.Header.Get(jetstream.MsgIDHeader), bytes.Clone(msg.Data)})
-	h.mu.Unlock()
 	if after != nil {
 		if err := after(ctx, n); err != nil {
 			return nil, err
@@ -910,8 +916,8 @@ func TestASendAgainKeepsTheSequenceAndTextOfItsFirstSend(t *testing.T) {
 		fake.Advance(revisionRetry.Wait(0))
 		got := r.receive(t, durable, 2)
 		sends := handle.published()
-		if len(sends) != 3 || !bytes.Equal(sends[1].data, first.data) || sends[1].id != first.id || sends[1].subject != first.subject {
-			t.Fatalf("the send again carried another text or id: %d sends", len(sends))
+		if len(sends) != 3 || !bytes.Equal(sends[1].data, first.data) || sends[1].id != first.id || first.id != got[0].MsgID || sends[1].subject != first.subject {
+			t.Fatalf("the send again carried another text or id: %d sends, the first under the id %q, the stream's copy under %q", len(sends), first.id, got[0].MsgID)
 		}
 		if got[0].revision.Seq != failed.source.Seq || !bytes.Equal(got[0].Data, first.data) || got[1].revision.Seq != later.source.Seq || got[1].revision.LowestSeq != later.source.Seq {
 			t.Fatalf("the durable took %d then %d, want the first send's revision %d once, then the later change's %d", got[0].revision.Seq, got[1].revision.Seq, failed.source.Seq, later.source.Seq)
