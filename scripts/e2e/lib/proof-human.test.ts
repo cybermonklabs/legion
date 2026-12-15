@@ -14,8 +14,9 @@ exit "\${FAKE_GH_EXIT:-0}"
 `
 );
 
+// The driver runs require_proof_human in its prerequisites check, which its refusal names.
 function run(script: string, fake: { login?: string; stderr?: string; exit?: number } = {}) {
-  return harness(script, {
+  return harness(`check=prerequisites\n${script}`, {
     FAKE_GH_LOGIN: fake.login ?? "",
     FAKE_GH_STDERR: fake.stderr ?? "",
     FAKE_GH_EXIT: String(fake.exit ?? 0),

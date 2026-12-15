@@ -5,15 +5,15 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 
 // The harness of lib/workflow.sh's tests. A run is a bash that takes the stage scripts' shell
 // options, ERR trap and check helpers, sources the lib for the smoke repository, then runs the
-// test's script, with a fake gh of the test file's own first on PATH. Each run has a fresh work
-// directory ($work) and a log of its own for the fake's calls ($FAKE_GH_LOG).
+// test's script, with a fake gh of the test file's own first on PATH. A script that can reach
+// fail or the ERR trap sets `check`, the check they name. Each run has a fresh work directory
+// ($work) and a log of its own for the fake's calls ($FAKE_GH_LOG).
 const lib = join(import.meta.dir, "workflow.sh");
 const prelude = `set -Eeuo pipefail
-check=prerequisites
 note() { printf '   %s\\n' "$*"; }
 fail() { printf 'FAIL %s: %s\\n' "$check" "$*" >&2; exit 1; }
 trap 'printf "FAIL %s: line %s exited %s: %s\\n" "$check" "$LINENO" "$?" "$BASH_COMMAND" >&2' ERR
-repo=sjawhar/legion-smoke project=S3TEST ptoken=s3test ok=
+repo=sjawhar/legion-smoke project=S3TEST
 . "$LIB"
 `;
 
