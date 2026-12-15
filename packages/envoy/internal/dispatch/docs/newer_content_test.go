@@ -55,7 +55,8 @@ func storedHoldsUnknownElement(t *testing.T, service *Service, artifactID string
 // schema: a newer build wrote it while two builds serve one database. Every read answers
 // ErrDocNewerContent, whether a room holds the document or only the store does, and names the
 // element as data on the error (NewerContentError.Elements) as well as in its message, so a log
-// writes the name without writing the message.
+// writes the name without writing the message. The cold reads' cache keeps that refusal for the
+// stored state and nothing else: no rendering and no tree.
 func TestADocumentHoldingAnUnknownElementReadsAsNewerContent(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newerContentDocument(t)
@@ -97,8 +98,14 @@ func TestADocumentHoldingAnUnknownElementReadsAsNewerContent(t *testing.T) {
 		t.Fatalf("evict the document: %v", err)
 	}
 	check(t, "stored")
-	if cacheHas(service, artifactID) {
-		t.Fatal("a document holding newer content was cached")
+	service.reads.mu.Lock()
+	element, kept := service.reads.entries[artifactID]
+	service.reads.mu.Unlock()
+	if !kept {
+		t.Fatal("the cold reads' cache kept no answer for the stored state holding newer content")
+	}
+	if held := element.Value.(*documentRead); !errors.Is(held.failed, ErrDocNewerContent) || held.markdown != "" || held.blocks != nil || held.tree != nil {
+		t.Fatalf("the cold reads' cache holds %+v for a document holding newer content, want its refusal alone", held)
 	}
 }
 

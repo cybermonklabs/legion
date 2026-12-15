@@ -388,8 +388,11 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 		doc, err = documentThrough(p.logger, room, head, updates, p.maxPendingItems)
 		return err
 	})
-	if err != nil {
+	if errors.Is(err, ErrDocumentUnloadable) {
 		return LoadedDocument{Stamp: stamp}, err
+	}
+	if err != nil {
+		return LoadedDocument{}, err
 	}
 	return LoadedDocument{Doc: doc, Stamp: stamp}, nil
 }
