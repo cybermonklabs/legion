@@ -306,12 +306,15 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // handoffOf is the phases row of h's role on on's task whose completion h is, newest first where two
 // carry one report, and the phase of its place: the phase the move that owes the task left. A
 // role's row of no step stands for its step's row (record.RoleRowAt), at the role's place on the
-// task's line. A report that carries nothing of a handoff (no record, session, body, head, verdict
-// or summary) is of a step whose role writes no completion, the owner's acceptance, which its
-// sign-off passes: the core's settle moves such a step on once the task's attestation is complete
-// (its settleAttestations), and it is reported on that role's row at the furthest place the task
-// reached, whatever that row's completion.
+// task's line. The owner's acceptance is the one step that hands on no handoff (acceptanceHandoff):
+// it raises no entry and writes no completion, so the move out of it, which the core's settle of
+// attestations makes once its sign-off passed it, carries an empty report of the architect's, and
+// that report is an empty row of the architect's at accepting, with no row read. Every other report
+// is a completion the record holds, and a report it does not hold is an error.
 func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff) (record.PhaseRow, phase.Phase, error) {
+	if acceptanceHandoff(h) {
+		return record.PhaseRow{Issue: on.issue.Key, Role: claim.RoleArchitect}, phase.Accepting, nil
+	}
 	rows, err := c.store.Phases(ctx, tx, on.issue.Key)
 	if err != nil {
 		return record.PhaseRow{}, "", err
@@ -334,26 +337,19 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 			found, place = row, at
 		}
 	}
-	if place == 0 && h.Version == 0 && h.Session == "" && h.Body == "" && h.Head == "" && h.Verdict == "" && h.Summary == "" {
-		for _, row := range rows {
-			noStep := row.StepTask == "" && row.StepPlace == 0
-			if string(row.Role) != h.Role || row.StepTask != on.line.task.Task && !noStep {
-				continue
-			}
-			at := on.line.rowPlace(row)
-			if noStep && row.StepTask != on.line.task.Task {
-				at = on.line.placeOfRole(row.Role)
-			}
-			if at > place {
-				found, place = row, at
-			}
-		}
-	}
 	if place == 0 {
 		return record.PhaseRow{}, "", fmt.Errorf("start the step after %s's report on task %s of %s: the record holds no completed row of that report",
 			h.Role, on.line.task.Task, on.issue.Key)
 	}
 	return found, on.line.phases[place-1], nil
+}
+
+// acceptanceHandoff says whether h is the report of the owner's acceptance: the architect's, with
+// nothing of a handoff in it (no word, record version, session, body, head, verdict or summary),
+// since the acceptance writes no completion. A worker's report always carries its completion.
+func acceptanceHandoff(h workflow.Handoff) bool {
+	return h.Role == string(claim.RoleArchitect) && h.Word == "" && h.Version == 0 && h.Session == "" && h.Body == "" && h.Head == "" &&
+		h.Verdict == "" && h.Summary == ""
 }
 
 // raised fails unless the run of o's role at o's place that raised its latest entry there holds the
