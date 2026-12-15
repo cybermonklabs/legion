@@ -72,7 +72,7 @@ func TestACIPublishNoStreamTookIsSentAgainWhileTheCIStreamCapturesIt(t *testing.
 			counted.off.Store(false)
 		}
 	}
-	item := contracts.GithubWorkflowJobEnvelope(contracts.GithubEnvelopeInput{
+	item := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{
 		Event: contracts.GithubWorkflowJob, Delivery: "d-leader-change",
 		Body:    map[string]any{"repository": map[string]any{"full_name": "acme/widgets"}},
 		EventID: "event-leader-change", TraceID: "trace-leader-change",

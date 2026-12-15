@@ -110,10 +110,9 @@ func ciLaneResult(ack bus.StoredAck, err error) string {
 // takes the same message once age has made room.
 const ciLaneRetryAfter = "1"
 
-// finishGitHub runs after the ordinary notification or CI record succeeded,
-// including when that path deliberately filters the event. A failed copy
-// must remain eligible for redelivery. The same delivery GUID identifies
-// both attempts, even if the first publish succeeded but its reply was lost.
+// finishGitHub handles workflow_job directly. For other events it runs after
+// normal handling, including events filtered from notifications. A failed
+// copy stays eligible for redelivery under the same delivery GUID.
 // Only publishes made here enter the counters. Startup refusals and invalid
 // requests never reach this point.
 func (o githubOptions) finishGitHub(ctx context.Context, w http.ResponseWriter, event, delivery string, payload map[string]any, raw []byte) {
