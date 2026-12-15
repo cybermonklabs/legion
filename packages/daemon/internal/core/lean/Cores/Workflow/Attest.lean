@@ -462,7 +462,7 @@ def tellInputHead (st : Stepping) (input source verdict head : String) : Steppin
   let mut st := st
   for id in tasksWaitingOn st.s.tasks input do
     let (t, _) := taskOf st.s.tasks id
-    if !implements t || t.«at» == 0 || !(t.state == TaskRunning || t.state == TaskStopped || t.state == TaskPassed) then
+    if !implements t || t.«at» == 0 || !(t.state == TaskRunning || t.state == TaskPassed) then
       continue
     let mut place := t.«at»
     if t.state == TaskPassed || t.wait == WaitAttestation then

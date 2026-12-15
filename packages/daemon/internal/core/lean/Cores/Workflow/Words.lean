@@ -64,20 +64,6 @@ def behindClause (recordBacked : Bool) (commit head : String) (movedBack : Bool)
 def lingeringWords (tree role : String) (reported : Phase) (issue : String) : String :=
   s!"the tree {tree} is lingering after it left the workflow, so the {role}'s completion of phase {reported} of {issue} changed nothing"
 
-/--
-Go's `strings.HasPrefix` is a prefix test on characters: `String.startsWith` recurses well-founded,
-which the kernel does not reduce, and on UTF-8 text a prefix of characters is a prefix of bytes.
--/
-def stoppedSentence (issue task reason : String) : String :=
-  if (s!"task {task} of {issue} ").toList.isPrefixOf reason.toList then reason
-  else s!"task {task} of {issue} was stopped: {reason}"
-
-def lateReportWords (issue task reason : String) (place : Int64) (role : String) : String :=
-  s!"{stoppedSentence issue task reason}. Step {place} ({role}) has ended. This report moved nothing. dispatch steps --issue {issue} shows how that run ended."
-
-def lostStopWords (task issue why : String) : String :=
-  s!"task {task} of {issue} was stopped: {why}"
-
 def returnNoPlanWords (n : Int64) (issue : String) : String :=
   s!"returnTo is {n}, and {issue} has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing"
 
@@ -110,7 +96,14 @@ def ratingUnexpectedWords (what : String) : String :=
 def invalidReturnToWords (returnTo : Int64) : String :=
   s!"returnTo is {returnTo}, and it names a step of the task by its place, 1 for its first; nothing was recorded"
 
-def unreturnedReason (place : Int64) (role : String) : String :=
-  s!"step {place} ({role}) failed and no earlier step of the type implementation can take the work"
+/-- Go's `noInputDefectWords`: the defect a failure of step `place` (`role`) of `task` records where the
+step attests no task (`defectOf`); `summary` is the failure's. -/
+def noInputDefectWords (issue task : String) (place : Int64) (role summary : String) : String :=
+  s!"step {place} ({role}) of task {task} of {issue} failed: {summary}. The step attests no task, so no return takes its work back."
+
+/-- Go's `doneInputsDefectWords`: the defect where each task the failure failed is done; Go's
+`strings.Join(failed, ", ")` is `String.intercalate ", "`. -/
+def doneInputsDefectWords (issue task : String) (place : Int64) (role summary : String) (failed : List String) : String :=
+  s!"step {place} ({role}) of task {task} of {issue} failed {", ".intercalate failed}: {summary}. Each of them is done, so no return takes its work back."
 
 end Workflow

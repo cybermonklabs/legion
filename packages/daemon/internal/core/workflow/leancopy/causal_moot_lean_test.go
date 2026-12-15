@@ -1,6 +1,7 @@
 package leancopy_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -12,7 +13,7 @@ import (
 func TestStepAgreesWithLean_UnrelatedMootFault(t *testing.T) {
 	requireLean(t)
 	cases := stepCases()
-	i := slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "n3_failed_report_stops_and_opens_notice" })
+	i := slices.IndexFunc(cases, func(c stepCase) bool { return c.name == "n3_failed_report_runs_its_step_again" })
 	if i < 0 {
 		t.Fatal("missing auditor failure case")
 	}
@@ -30,10 +31,9 @@ func TestStepAgreesWithLean_UnrelatedMootFault(t *testing.T) {
 	e.Report.Task = "b"
 
 	_, actual := workflow.Step(s, e)
-	if len(actual) != 3 || actual[0].Kind != workflow.EffectStop || actual[0].Notice.Task != "b" ||
-		actual[1].Kind != workflow.EffectOpen || actual[2].Kind != workflow.EffectEndStep ||
+	if len(actual) == 0 || actual[len(actual)-1].Kind != workflow.EffectEndStep || actual[len(actual)-1].Step.Task != "b" ||
 		slices.ContainsFunc(actual, func(f workflow.Effect) bool { return f.Kind == workflow.EffectMoot }) {
-		t.Fatalf("unrelated report effects = %+v, want stop b, open, end b, and no moot", actual)
+		t.Fatalf("unrelated report effects = %+v, want b's run to end and no moot", actual)
 	}
 	if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{e}, nil); err != nil || d != nil {
 		t.Fatalf("unchanged step and Lean disagree: %v %v", d, err)
@@ -56,7 +56,7 @@ func TestStepAgreesWithLean_UnrelatedMootFault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d == nil || d.event != 0 || d.field != "effects[3]" {
-		t.Fatalf("comparison of unrelated moot = %v, want mismatch at event 0 effects[3]", d)
+	if want := fmt.Sprintf("effects[%d]", len(actual)); d == nil || d.event != 0 || d.field != want {
+		t.Fatalf("comparison of unrelated moot = %v, want mismatch at event 0 %s", d, want)
 	}
 }

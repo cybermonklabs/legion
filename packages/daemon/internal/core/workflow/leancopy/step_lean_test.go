@@ -309,7 +309,7 @@ type stepGen struct {
 }
 
 // genShapes are the shapes stepGen.start draws a seed's start state in.
-var genShapes = []string{"attesting plan", "tree", "review round", "review step", "one task", "stop", "acceptance", "several tasks"}
+var genShapes = []string{"attesting plan", "tree", "review round", "review step", "one task", "self return", "acceptance", "several tasks"}
 
 func newStepGen(seed uint64) *stepGen {
 	return &stepGen{r: rand.New(rand.NewPCG(seed, 6532)), high: map[string]int64{}, owing: map[genRun]core.EffectID{}}
@@ -729,7 +729,8 @@ func (g *stepGen) agentEvent(r *rand.Rand) (workflow.Event, bool) {
 	case k < 9:
 		return workflow.NewAgentAvailable(g.at, generation), true
 	}
-	by := []core.Withdrawal{core.RunEnd, core.Backlog, core.ProjectPause, core.TaskStopped}[r.IntN(4)]
+	// EntrySuperseded withdraws no generation's waits (agentWaitsWithdrawn), so the core ignores it.
+	by := []core.Withdrawal{core.RunEnd, core.Backlog, core.ProjectPause, core.EntrySuperseded}[r.IntN(4)]
 	return workflow.NewAgentWaitsWithdrawn(g.at, generation, by), true
 }
 
@@ -826,14 +827,14 @@ func (g *stepGen) start() workflow.State {
 			case 1:
 				tasks = []workflow.Task{{ID: "a", Line: g.ownersRetroLine()}}
 			case 2:
-				// A step with no implementation before it, whose fail stops the task.
+				// A step with no implementation before it, whose fail runs it again, a counted return.
 				tasks = []workflow.Task{{ID: "a", Line: []workflow.LineStep{
 					{Phase: workflow.StepPhase, Role: genAuditor, Claim: genClaim(genAuditor), Type: workflow.TypeReview},
 					{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true,
 						Type: workflow.TypeImplementation},
 					{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Type: workflow.TypeTesting},
 				}}}
-				g.place, g.beforeRetro, g.verifying, g.shape = 1, false, false, "stop"
+				g.place, g.beforeRetro, g.verifying, g.shape = 1, false, false, "self return"
 			case 3:
 				tasks = []workflow.Task{{ID: "a", Line: []workflow.LineStep{
 					{Phase: workflow.Planning, Role: workflow.Planner, Claim: genClaim(workflow.Planner), Type: workflow.TypePlanning},
@@ -1254,8 +1255,6 @@ func (g *stepGen) history(t *workflow.Task) {
 		t.At, t.State = n, workflow.TaskDone
 	case k < 5:
 		t.At, t.State = steps[r.IntN(len(steps))], workflow.TaskPassed
-	case k < 7:
-		t.At, t.State = steps[r.IntN(len(steps))], workflow.TaskStopped
 	default:
 		t.At = 1 + r.Int64N(n)
 	}
@@ -1291,7 +1290,7 @@ func (g *stepGen) history(t *workflow.Task) {
 				g.complete(t, peak, true)
 			} else if i, ok := genLatest(g.s.Runs, t.ID, peak, t.Line[peak-1].Role); ok && g.s.Runs[i].Given && peak > t.At {
 				// Moved back with no report of the peak's run, whose task stays owed until its place is
-				// entered again or the task stops.
+				// entered again.
 				g.owe(g.s.Runs[i])
 			}
 			g.enter(t, target, true)
@@ -1308,14 +1307,6 @@ func (g *stepGen) history(t *workflow.Task) {
 	switch t.State {
 	case workflow.TaskDone, workflow.TaskPassed:
 		g.complete(t, t.At, false)
-	case workflow.TaskStopped:
-		if r.IntN(2) == 0 {
-			t.StoppedReason = fmt.Sprintf("step %d (%s) failed and no earlier step of the type implementation can take the work",
-				t.At, t.Line[t.At-1].Role)
-			g.complete(t, t.At, true)
-		} else {
-			t.StoppedReason = fmt.Sprintf("task %s of %s was stopped by %s: the plan changed", t.ID, genIssue, genOwner)
-		}
 	case workflow.TaskRunning:
 		if t.At < 1 {
 			return
@@ -1613,13 +1604,19 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 		if r.IntN(3) != 0 {
 			phase, role = workflow.Reviewing, workflow.Reviewer
 		}
-		c := workflow.Task{ID: "c", At: 1, State: workflow.TaskRunning, Needs: inputs, JoinAttempt: 1, JoinedHead: "c1",
+		// Now and then c reads no task, so its step attests nothing: a fail of it records a defect of the
+		// issue (defectOf), since no return can take its work back.
+		needs := inputs
+		if r.IntN(6) == 0 {
+			needs = nil
+		}
+		c := workflow.Task{ID: "c", At: 1, State: workflow.TaskRunning, Needs: needs, JoinAttempt: 1, JoinedHead: "c1",
 			PullState: workflow.PullRequestOpen, PullHead: "c1",
 			Line: []workflow.LineStep{{Phase: phase, Role: role, Claim: genClaim(role), Attests: true, Type: workflow.TypeTesting}}}
 		if phase == workflow.Reviewing {
 			c.Line[0].Type = workflow.TypeReview
 		}
-		for _, id := range inputs {
+		for _, id := range needs {
 			head := id + "1"
 			if r.IntN(3) == 0 {
 				head = id + "0"
@@ -1735,7 +1732,8 @@ func (g *stepGen) workPoint() workflow.Event {
 		return workflow.NewWorkPoint(g.at, workflow.ObligationStep,
 			fmt.Sprintf("%s/%s/%d/%s/%d", s.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))
 	case k < 3:
-		return workflow.NewWorkPoint(g.at, workflow.ObligationNotice, core.WorkflowNoticeSubject(s.Issue, s.Tasks[r.IntN(len(s.Tasks))].ID),
+		// The notice kind, which this core no longer opens (NoStop), names a wait it never opened.
+		return workflow.NewWorkPoint(g.at, "notice", core.WorkflowNoticeSubject(s.Issue, s.Tasks[r.IntN(len(s.Tasks))].ID),
 			int64(s.LastEffect))
 	}
 	return workflow.NewWorkPoint(g.at, "start", "LEG-9/x", int64(s.LastEffect)+7)
@@ -2126,26 +2124,29 @@ var stepRules = []string{
 	"refuse INVALID_RETURN_TO",
 	"refuse HANDOFF_RETRY_CHANGED", "refuse DISPATCH_WRITE_FAILED", "refuse HANDOFF_NO_RUN", "refuse HANDOFF_STALE_GENERATION",
 	"refuse ACCEPTANCE_IS_SIGN_OFF", "refuse HANDOFF_NOT_CURRENT_PHASE", "refuse HANDOFF_NOT_THE_STEPS_WORKER",
-	"refuse HANDOFF_STALE_ENTRY", "refuse TREE_LINGERING", "refuse TASK_STOPPED", "refuse RETURN_REFUSED",
+	"refuse HANDOFF_STALE_ENTRY", "refuse TREE_LINGERING", "refuse RETURN_REFUSED",
 	"refuse HANDOFF_HEAD_MERGED_FORWARD", "refuse FAILED_TASKS_UNEXPECTED", "refuse FAILED_TASKS_NEED_FAILURE",
 	"refuse FAILED_TASK_INVALID", "refuse FAILED_TASKS_REQUIRED", "refuse FAILED_TASKS_NEED_REJECTION",
 	"refuse ATTESTATION_WAITING", "refuse ATTESTATION_INPUT_RUNNING", "refuse ATTESTATION_STALE_READ",
 	"refuse ATTESTATION_OLD_HEAD", "refuse HANDOFF_REPORT_REQUIRED", "refuse HANDOFF_REPORT_UNEXPECTED",
 	"refuse PLAN_RATING_REQUIRED", "refuse PLAN_RATING_UNEXPECTED",
-	"effect owe_task", "effect owe_entry", "effect stop", "effect notice", "effect refuse", "effect open", "effect close",
+	"effect owe_task", "effect owe_entry", "effect notice", "effect refuse", "effect open", "effect close",
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect post", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
-	"notice phase-finished", "notice task-stopped", "notice pull-request-missing",
+	"effect record_defect",
+	"notice phase-finished", "notice pull-request-missing",
 	"notice review-stuck", "notice pr-blocked", "notice retro-held", "notice awaiting-children",
-	"open step", "open notice", "close delivered", "close advanced", "moot task_stopped", "moot entry_superseded",
+	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end", "moot backlog",
 	"open start", "close started", "moot project_pause", "agent available of a ready waiter",
 	"start work point of a ready waiter", "start work point of a busy waiter", "start owed from its agent wait",
 	"taken, task at planning", "taken, task at implementing", "taken, task at testing", "taken, task at reviewing",
 	"taken, task at step", "taken, task at retro", "taken, task at merging", "taken, task at verifying",
 	"taken, task done", "taken, merger no longer owed", "taken, task moved into accepting", "return",
 	"an accepting task moves on after its sign-off",
-	"return to the step the fail names", "stale entry owed again", "stale entry refused while owed",
+	"return to the step the fail names", "a fail with no step to return to runs its step again",
+	"a defect recorded for a step that attests no task", "a defect recorded for a fail of done inputs only",
+	"stale entry owed again", "stale entry refused while owed",
 	"applied retry with the same body", "delivered of no owed task", "restart", "work point of an owed task",
 	"work point of no owed task",
 	"attestation evidence kept", "pass records its head", "task waits for attestation", "task done by its attestation",
@@ -2193,7 +2194,7 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			case workflow.EffectRefuse:
 				refused, refusedWords = f.Refuse.Code, f.Refuse.Words
 				seen["refuse "+f.Refuse.Code] = true
-			case workflow.EffectStop, workflow.EffectNotice:
+			case workflow.EffectNotice:
 				seen["notice "+f.Notice.Kind] = true
 				toldRetro = toldRetro || f.Notice.Kind == workflow.NoticeRetroHeld
 			case workflow.EffectOpen:
@@ -2225,6 +2226,19 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				}
 				if f.Owe.FromAgentWait {
 					seen["start owed from its agent wait"] = true
+				}
+			case workflow.EffectEndStep:
+				// A fail whose report names no step, with no step of the type implementation before it,
+				// returns the work to the step itself (returnPlace).
+				if f.Step.Result == workflow.ResultFailed && f.Step.ReturnedTo != 0 && f.Step.ReturnedTo == f.Step.Place {
+					seen["a fail with no step to return to runs its step again"] = true
+				}
+			case workflow.EffectRecordDefect:
+				switch {
+				case strings.Contains(f.Defect.Why, "The step attests no task"):
+					seen["a defect recorded for a step that attests no task"] = true
+				case strings.Contains(f.Defect.Why, "Each of them is done"):
+					seen["a defect recorded for a fail of done inputs only"] = true
 				}
 			}
 		}
@@ -2889,8 +2903,6 @@ func stepCases() []stepCase {
 	busy := caseAt(3, false)
 	busy.Tasks = append(busy.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
 		Line: []workflow.LineStep{{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)}}})
-	lost := caseAt(3, false)
-	lost.Tasks[0].Line[3].Lost = "reviewer unavailable"
 	highEntry := caseAt(3, false)
 	highEntry.Entries = []workflow.RoleEntry{{Role: workflow.Reviewer, Entry: 9}}
 	resent := l15
@@ -2906,11 +2918,6 @@ func stepCases() []stepCase {
 	otherBase.PullRequest.MergedIntoIssueBase = true
 	treeMerge := merged
 	treeMerge.Beneath = []string{"LEG-8"}
-	lostReturn := caseAt(3, false)
-	lostReturn.Tasks[0].Line[1].Lost = "implementer unavailable"
-	lateStop := caseAt(3, false)
-	lateStop.Tasks[0].State = workflow.TaskStopped
-	lateStop.Tasks[0].StoppedReason = "stopped"
 
 	return []stepCase{
 		{
@@ -2920,24 +2927,6 @@ func stepCases() []stepCase {
 				if states[0].Tasks[0].State != workflow.TaskHeldForChildren ||
 					!strings.Contains(effects[0][1].Notice.Why, "before its merge and its retro") {
 					t.Fatalf("tree hold state/effects: %+v %+v", states[0].Tasks[0], effects[0])
-				}
-			},
-		},
-		{
-			name: "lost_return_step_stops", start: lostReturn, events: []workflow.Event{workflow.NewReport(200, testerFail)},
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "lost return", effects[0], workflow.EffectStop, workflow.EffectOpen, workflow.EffectEndStep)
-				if states[0].Tasks[0].State != workflow.TaskStopped || effects[0][2].Step.ReturnedTo != 2 {
-					t.Fatalf("lost return state/effects: %+v %+v", states[0].Tasks[0], effects[0])
-				}
-			},
-		},
-		{
-			name: "late_stopped_report_has_no_notice", start: lateStop, events: []workflow.Event{workflow.NewReport(200, testerPass)},
-			check: func(t *testing.T, _ []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "late stopped report", effects[0], workflow.EffectRefuse)
-				if effects[0][0].Refuse.Code != "TASK_STOPPED" {
-					t.Fatalf("late stopped report refusal: %+v", effects[0])
 				}
 			},
 		},
@@ -2979,16 +2968,6 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			name: "lost_step_stops", start: lost, events: []workflow.Event{workflow.NewReport(200, testerPass)},
-			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "lost step", effects[0], workflow.EffectStop, workflow.EffectOpen, workflow.EffectEndStep)
-				if states[0].Tasks[0].State != workflow.TaskStopped || states[0].Tasks[0].At != 3 ||
-					states[0].Tasks[0].StoppedReason != "reviewer unavailable" {
-					t.Fatalf("lost step state: %+v", states[0].Tasks[0])
-				}
-			},
-		},
-		{
 			name: "recorded_entry_sets_floor", start: highEntry, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, _ []workflow.State, effects [][]workflow.Effect) {
 				wantKinds(t, "recorded entry", effects[0], workflow.EffectOweTask, workflow.EffectOpen, workflow.EffectNotice, workflow.EffectEndStep)
@@ -3025,17 +3004,21 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			name:   "n3_failed_report_stops_and_opens_notice",
+			// No task stops (NoStop, cc1283c4): the auditor's fail names no step and no step of the type
+			// implementation stands before it, so its step runs again itself, a counted return.
+			name:   "n3_failed_report_runs_its_step_again",
 			start:  auditing,
 			events: []workflow.Event{workflow.NewReport(200, caseReport("auditor-fail", genAuditor, 1, workflow.VerdictFail, "audited", ""))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
-				wantKinds(t, "the fail with no step to return to", effects[0], workflow.EffectStop, workflow.EffectOpen, workflow.EffectEndStep)
-				stop, open := effects[0][0], effects[0][1]
-				if states[0].Tasks[0].State != workflow.TaskStopped || stop.Notice.Kind != workflow.NoticeTaskStopped ||
-					stop.Notice.To != genOwner || open.Open.Kind != workflow.ObligationNotice || open.Open.Episode != int64(stop.ID) ||
-					open.Open.Owner != genOwner {
-					t.Fatalf("the fail left task a %s and answered %+v then %+v; want it stopped, the stop told to %s, and its notice opened under the stop's id",
-						states[0].Tasks[0].State, stop, open, genOwner)
+				task, end := states[0].Tasks[0], effects[0][len(effects[0])-1]
+				if task.State != workflow.TaskRunning || task.At != 1 || task.Pass != auditing.Tasks[0].Pass+1 ||
+					task.Rounds <= auditing.Tasks[0].Rounds || end.Kind != workflow.EffectEndStep ||
+					end.Step.Result != workflow.ResultFailed || end.Step.ReturnedTo != 1 ||
+					slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+						return f.Kind == workflow.EffectOpen && f.Open.Kind != workflow.ObligationStep
+					}) {
+					t.Fatalf("the fail left task a %+v and answered %+v; want it running again at step 1, a round counted, "+
+						"its run ended failed returning to 1, and no obligation but a step opened", task, effects[0])
 				}
 			},
 		},
@@ -3194,7 +3177,6 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 		{"wrong_work_point", nil, workflow.NewWorkPoint(300, "start", "wrong", 10), nil, ""},
 		{"stale_event", nil, workflow.NewAgentAvailable(300, 2), nil, ""},
 		{"restart", nil, workflow.NewRestart(300), nil, ""},
-		{"stopped", func(s *workflow.State) { s.Tasks[0].State = workflow.TaskStopped }, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectMoot}, core.TaskStopped},
 		{"removed", func(s *workflow.State) { s.Tasks = nil }, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectMoot}, core.TaskWithdrawn},
 		{"superseded", func(s *workflow.State) { s.Tasks[0].Wait = "" }, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectMoot}, core.EntrySuperseded},
 		{"changed_claim", func(s *workflow.State) { s.Tasks[0].Line[3].Claim = "new" }, workflow.NewAgentAvailable(300, 3), []workflow.EffectKind{workflow.EffectMoot}, core.NoLongerWanted},
@@ -3231,7 +3213,7 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 		{"run_end", nil, workflow.NewAgentWaitsWithdrawn(300, 3, core.RunEnd), []workflow.EffectKind{workflow.EffectMoot}, core.RunEnd},
 		{"backlog", nil, workflow.NewAgentWaitsWithdrawn(300, 3, core.Backlog), []workflow.EffectKind{workflow.EffectMoot}, core.Backlog},
 		{"pause", nil, workflow.NewAgentWaitsWithdrawn(300, 3, core.ProjectPause), []workflow.EffectKind{workflow.EffectMoot}, core.ProjectPause},
-		{"invalid_withdrawal", nil, workflow.NewAgentWaitsWithdrawn(300, 3, core.TaskStopped), nil, ""},
+		{"invalid_withdrawal", nil, workflow.NewAgentWaitsWithdrawn(300, 3, core.EntrySuperseded), nil, ""},
 	}
 	for _, c := range tests {
 		t.Run(c.name, func(t *testing.T) {
