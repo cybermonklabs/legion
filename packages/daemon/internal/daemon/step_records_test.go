@@ -267,9 +267,10 @@ var stepRecordsSeven = []stepWant{
 // Each block is held to the complete run rows it receives. The step-commit block removes only
 // its four documented commit fields; the stored-run block folds the rows to the latest run of
 // each place. Their exact before/after assertions run at those blocks. The phase-key and
-// step-record rollbacks then keep every queued row and folded start. Plan roles' rollback waits
-// until the current-record reads finish, because they still need phases.reviewed_heads.
-// It runs before the owner-plan rollback, whose issue_plans table plan_roles references.
+// step-record rollbacks then keep every queued row and folded start. The phase handoff report's and
+// plan roles' rollbacks wait until the current-record reads finish, because those reads still name
+// phases.handoff_report, phases.handoff_session and phases.reviewed_heads (rollBackAfterTheReads).
+// Plan roles' runs before the owner-plan rollback, whose issue_plans table plan_roles references.
 // The older daemon's shape is then rebooted and the newer image re-applies the removed migrations.
 // The interrupted implementer keeps its original record and stopped moment, and each tester run
 // its own record.
@@ -303,7 +304,8 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_tasks where issue = $1`, r.key).Scan(&tasks); err != nil || tasks != 1 {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
-	// The plan-role columns remain until the current-record reads finish below.
+	// The phase handoff report's and the plan roles' columns remain until the current-record reads
+	// finish below.
 	starts = r.rollBackAboveTheStepKey(starts)
 	expectedStarts := stepStartRows(t, starts)
 	outbox := r.storeRows(stepRecordsOutboxRows)
@@ -364,12 +366,12 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("the tester's row the earlier release moved into testing is %+v, want its last round's handoff cleared and its entry raised at %s, the rest of %+v kept",
 			got, earlierStart, testerRow)
 	}
-	// The ways back of the plan roles' and the plan's migrations drop columns this release's read of
-	// a phases row names, so they run once the reads above are done; the earlier release's writes
-	// name neither those columns nor the plan's tables, so the store is the same as had they run
-	// first. Plan roles' runs first: plan_roles has a foreign key to issue_plans, which
-	// rollBackOwnersPlans drops.
-	r.rollBackPlanRoles()
+	// The ways back of the phase handoff report's, the plan roles' and the plan's migrations drop
+	// columns this release's read of a phases row names, so they run once the reads above are done;
+	// the earlier release's writes name none of those columns nor the plan's tables, so the store is
+	// the same as had they run first. Plan roles' runs before the plan's: plan_roles has a foreign key
+	// to issue_plans, which rollBackOwnersPlans drops.
+	r.rollBackAfterTheReads()
 	r.rollBackOwnersPlans()
 	var left *string
 	if err := r.st.Pool().QueryRow(context.Background(), `select to_regclass('plan_tasks')::text`).Scan(&left); err != nil || left != nil {
@@ -499,16 +501,25 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
-// rollBackPlanRoles removes plan_roles and phases.reviewed_heads after the current-record reads
-// finish and before rollBackOwnersPlans drops issue_plans, which plan_roles references.
-// Deleting its migration row makes the roll forward recreate the table and column.
-func (r *stepRecordsRig) rollBackPlanRoles() {
+// deferredWaysBack ends the names of the migrations whose ways back rollBackAboveTheStepKey leaves
+// to rollBackAfterTheReads, highest version first, the order a rollback runs them in: each drops a
+// column this release's read of a phases row names (record's Phases) — the phase handoff report's
+// handoff_report and handoff_session, and plan roles' reviewed_heads, beside plan_roles itself.
+var deferredWaysBack = []string{phaseHandoffReportMigration, planRolesMigration}
+
+// rollBackAfterTheReads runs the ways back deferredWaysBack names, in its order, once the
+// current-record reads finish, and before rollBackOwnersPlans drops issue_plans, which plan_roles
+// references. Deleting each migration's row makes the roll forward add its columns again.
+func (r *stepRecordsRig) rollBackAfterTheReads() {
 	r.t.Helper()
-	r.exec(wayBackOf(r.t, planRolesMigration))
+	for _, suffix := range deferredWaysBack {
+		r.exec(wayBackOf(r.t, suffix))
+	}
 }
 
 // rollBackAboveTheStepKey runs the shared migration chain above the key of a phases row by its
-// step, with only plan roles deferred to rollBackPlanRoles for the current-record reads.
+// step, with only the ways back deferredWaysBack names left to rollBackAfterTheReads for the
+// current-record reads.
 // Other blocks keep the order migrations.WaysBackAbove gives them, and none is omitted.
 // Project-scoped blocks run for the rig's project; global blocks run once.
 //
@@ -570,10 +581,13 @@ func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 		}
 		return nil
 	}
-	roles := wayBackOf(r.t, planRolesMigration)
+	deferred := make([]string, len(deferredWaysBack))
+	for i, suffix := range deferredWaysBack {
+		deferred[i] = wayBackOf(r.t, suffix)
+	}
 	testrollback.Run(r.t, stepKey.Version, 0, []string{r.cfg.Project}, func(block string) error {
-		if block == roles {
-			return nil // roles runs after the current-record reads finish.
+		if slices.Contains(deferred, block) {
+			return nil // it runs after the current-record reads finish (rollBackAfterTheReads).
 		}
 		return apply(block)
 	})
@@ -602,7 +616,7 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // key of a phases row by its step runs before it (rollBackStepKey,
 // the last paragraph of its migration's header), since this one drops step_task and step_place
 // and that key with them. The migrations above the phase key already ran through
-// rollBackAboveTheStepKey, or, for plan roles, rollBackPlanRoles after the reads.
+// rollBackAboveTheStepKey, or, for those deferredWaysBack names, rollBackAfterTheReads.
 // This helper runs the remaining selected plan-table conversions, including outbox kinds before
 // task copies, which rewrites its kind check and drops branch.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
@@ -631,6 +645,10 @@ func (r *stepRecordsRig) migrationEnding(suffix string) migrations.Migration {
 // stands at two steps of a task keeps a row for each; its way back writes the key (issue, role)
 // again, which every release before it writes its phases rows by.
 const phaseStepKeyMigration = "_phase_step_key.up.sql"
+
+// phaseHandoffReportMigration ends the name of the migration that keeps the report of a phase's
+// handoff record on its phases row (handoff_report, handoff_session) and drops last_handoff.
+const phaseHandoffReportMigration = "_phase_handoff_report.up.sql"
 
 // The record of a member of a tree: a child's acceptance is the work of the child's own architect,
 // the owner of its acceptance (record.OwnerClaim), never of an architect above it, so the record of
