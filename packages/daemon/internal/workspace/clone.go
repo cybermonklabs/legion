@@ -446,11 +446,20 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	// Only the Jujutsu setup below spends this clone budget.
 	source.steps().Begin("jj-init")
 	steps.deadline = steps.clock.Now().Add(steps.bound)
+	// The clone has no files. Importing its populated HEAD before clearing the sparse patterns
+	// makes jj record a deletion of every tracked path, only for the abandon below to undo it.
+	// Keep HEAD unborn until the clone excludes every path from its working copy.
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", strings.TrimPrefix(rootHeadRef, "ref: ")); err != nil {
+		return err
+	}
 	if err := steps.run(ctx, run, []string{"jj", "git", "init", "--colocate", temporary}, nil); err != nil {
 		return err
 	}
 	source.steps().Begin("jj-clone-working-copy")
 	if err := steps.runIn(ctx, run, temporary, []string{"jj", "sparse", "set", "--clear", "--color=never", "-R", temporary}, nil); err != nil {
+		return err
+	}
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", "refs/heads/"+defaults[0]); err != nil {
 		return err
 	}
 	if err := steps.runIn(ctx, run, temporary, []string{"jj", "abandon", "@", "--color=never", "-R", temporary}, nil); err != nil {

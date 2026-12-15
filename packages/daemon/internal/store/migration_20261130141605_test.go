@@ -81,11 +81,18 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 		return `insert into phases (issue, role, claim, handoff_commit, rounds, verdict)
 			values ('` + issue + `', '` + role + `', '', '', 0, '')`
 	}
-	waitingParent := func(key, start string) string {
+	// waitingParent is a parent that waits on its open children to start start. owner is the task
+	// whose start the wait holds (issues.children_wait_owner, which 20261209072212_children_wait_owner
+	// adds and requires beside the start), "" for a write of a schema before that migration.
+	waitingParent := func(key, start, owner string) string {
+		columns, values := "", ""
+		if owner != "" {
+			columns, values = ", children_wait_owner", ", '"+owner+"'"
+		}
 		return `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
-			children_wait_start, children_wait_task, children_wait_reason, children_wait_since)
+			children_wait_start, children_wait_task, children_wait_reason, children_wait_since` + columns + `)
 			values ('` + key + `', '` + key + `', 'LEGION', 'a parent', 'awaiting_children', 1, 'in_progress', 'A', 1,
-			'` + start + `', 'the held task', 'a child is open', now())`
+			'` + start + `', 'the held task', 'a child is open', now()` + values + `)`
 	}
 	releaseOf := func(issue, role, kind string) string {
 		return `insert into issue_releases (project, issue, generation, first_row, boundary_row, last_row, started_row, role, kind)
@@ -106,7 +113,7 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 	mustExec("an issue at work", issueAt("LEGION-208", "implementing", ""))
 	mustExec("an issue of an unowned pod", issueAt("LEGION-210", "implementing", ""))
 	mustExec("the release of an unowned pod", releaseOf("LEGION-210", "", "unowned"))
-	mustExec("a parent that waits on its open children", waitingParent("LEGION-207", "testing"))
+	mustExec("a parent that waits on its open children", waitingParent("LEGION-207", "testing", ""))
 
 	refusedBy("the claim of checker before the migration", claimOf("legion-legion-legion-208-checker", "LEGION-208", "checker"), "claims_role_check")
 	if _, err := store.Migrate(ctx); err != nil {
@@ -118,7 +125,9 @@ func TestTheStoreTakesADeploymentRoleAndTheStepPhase(t *testing.T) {
 	mustExec("the idle release of checker", releaseOf("LEGION-208", "checker", "idle"))
 	mustExec("an issue at step", `update issues set phase = 'step' where key = 'LEGION-208'`)
 	mustExec("an issue held from step", issueAt("LEGION-209", "held", "step"))
-	mustExec("a parent that waits on its children to start step", waitingParent("LEGION-213", "step"))
+	// The store is at the latest schema here, so the wait names the task whose start it holds: the
+	// task default of a run with no plan rows (plan.DefaultTask), as that migration stamps it.
+	mustExec("a parent that waits on its children to start step", waitingParent("LEGION-213", "step", "default"))
 
 	long := "c" + strings.Repeat("x", 32)
 	for _, refusal := range []struct{ what, sql, constraint string }{
