@@ -6,7 +6,9 @@ go_library(
     # puts it on them.
     testonly = True,
     srcs = [
+        "calls.go",
         "classify.go",
+        "columns.go",
         "parse_cgo.go",
         "parse_nocgo.go",
         "plpgsql_cgo.go",

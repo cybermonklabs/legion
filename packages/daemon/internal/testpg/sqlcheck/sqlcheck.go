@@ -16,6 +16,7 @@ package sqlcheck
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -236,18 +237,29 @@ type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// treeState is the tables of tree state, by name, once Load has read them.
-var treeState atomic.Pointer[map[string]bool]
+// schema is what Load read of the database: the tables of tree state, by name; the database's own
+// functions, by name (loadFunctions); and the column names of its relations and of the rows of its
+// functions, by name, which say what a column of an SQL function's body hides (unhidden).
+type schema struct {
+	tables          map[string]bool
+	functions       map[string]function
+	relationColumns map[string][]string
+	functionColumns map[string][]string
+}
+
+// loaded is the schema once Load has read it.
+var loaded atomic.Pointer[schema]
 
 // errNotLoaded refuses every classing before Load has read the tables of tree state.
 var errNotLoaded = errors.New("the tables of tree state are not loaded: sqlcheck.Load reads them from the write fence's triggers")
 
 // Load reads from the database q reaches the tables of tree state — each table whose
 // <table>_tree_fence trigger calls legion_tree_fence with the tree, issue, claim or pull_request
-// class as its first argument — and the bodies of the database's own functions, so a read inside a
-// function a statement calls is classed as the statement's own are (loadFunctions). testpg.Main
-// loads them from its template, which carries every migration. A database with no fence trigger
-// refuses: the check would see no read.
+// class as its first argument — the bodies of the database's own functions, so a read inside a
+// function a statement calls is classed as the statement's own are (loadFunctions), and the
+// columns of its relations and functions (loadColumns). testpg.Main loads them from its template,
+// which carries every migration. A database with no fence trigger refuses: the check would see no
+// read.
 func Load(ctx context.Context, q querier) error {
 	rows, err := q.Query(ctx, `select c.relname::text
   from pg_trigger t
@@ -266,16 +278,17 @@ func Load(ctx context.Context, q querier) error {
 	if len(names) == 0 {
 		return errors.New("the database has no write fence trigger of the tree, issue, claim or pull_request class, so no read of tree state could be seen")
 	}
-	tables := map[string]bool{}
+	read := schema{tables: map[string]bool{}}
 	for _, name := range names {
-		tables[name] = true
+		read.tables[name] = true
 	}
-	bodies, err := loadFunctions(ctx, q)
-	if err != nil {
+	if read.functions, err = loadFunctions(ctx, q); err != nil {
 		return err
 	}
-	treeState.Store(&tables)
-	functions.Store(&bodies)
+	if read.relationColumns, read.functionColumns, err = loadColumns(ctx, q); err != nil {
+		return err
+	}
+	loaded.Store(&read)
 	return nil
 }
 
@@ -285,84 +298,197 @@ func Load(ctx context.Context, q querier) error {
 type function struct {
 	bodies []body
 	err    error
+	// argumentRows is whether the rows of each body are values of its arguments (rowsOfArguments):
+	// it is an SQL function whose statements name no table and call one of the database's own
+	// functions only to filter rows (design_news_credits reads jsonb_to_recordset over its
+	// argument), so its rows over parameters are values of parameters too (levelParameters).
+	argumentRows bool
 }
 
-// body is the statements of one function's body, with its own arguments: inside the body a
-// reference to an argument is a parameter, as $n is (isParameter), since the caller binds it.
+// body is the statements of one function's body, with what binds them: inside the body an input
+// argument the caller binds is a parameter, as $n is (bindArguments).
 type body struct {
 	statements []string
-	arguments  parameters
+	// inputs is the name of each input argument, in order ("" for an unnamed one), and variadic
+	// whether the last of them is VARIADIC.
+	inputs   []string
+	variadic bool
+	// written are the arguments a PL/pgSQL body writes: there an argument holds what the body put
+	// in it, not what the caller bound.
+	written []string
+	// sql is whether the body is an SQL function's, where a column takes the place of an argument
+	// of the same name (unhidden).
+	sql bool
 }
 
-// functions are the database's own functions, by name, once Load has read them.
-var functions atomic.Pointer[map[string]function]
-
 // loadFunctions is each function of the database's own schema, by name, with the statements of its
-// body and the names of its input arguments: an SQL function's body is its statements, and a
-// PL/pgSQL function's are the queries of its parse tree, read under its own definition
+// body and its input arguments: an SQL function's body is its statements, and a PL/pgSQL
+// function's are the queries of its parse tree, read under its own definition
 // (pg_get_functiondef), which bodyStatements reads. A name two functions share (an overload) keeps
 // the bodies of both, so a call of either is classed against all of them.
 func loadFunctions(ctx context.Context, q querier) (map[string]function, error) {
 	rows, err := q.Query(ctx, `select p.proname::text, l.lanname::text, coalesce(p.prosrc, ''),
 		  case when p.prosqlbody is null then '' else pg_get_function_sqlbody(p.oid)::text end,
 		  case when l.lanname = 'plpgsql' then pg_get_functiondef(p.oid) else '' end,
-		  coalesce(p.proargnames, '{}'::text[]), coalesce(p.proargmodes::text[], '{}'::text[])
+		  p.pronargs::int, coalesce(p.proargnames, '{}'::text[]), coalesce(p.proargmodes::text[], '{}'::text[])
 	  from pg_proc p join pg_language l on l.oid = p.prolang
 	 where p.pronamespace = current_schema()::regnamespace and l.lanname in ('sql', 'plpgsql')`)
 	if err != nil {
 		return nil, fmt.Errorf("read the bodies of the database's own functions: %w", err)
 	}
-	loaded := map[string]function{}
+	found := map[string]function{}
 	defer rows.Close()
 	for rows.Next() {
 		var name, language, source, sqlBody, definition string
+		var inputCount int
 		var argumentNames, argumentModes []string
-		if err := rows.Scan(&name, &language, &source, &sqlBody, &definition, &argumentNames, &argumentModes); err != nil {
+		if err := rows.Scan(&name, &language, &source, &sqlBody, &definition, &inputCount, &argumentNames, &argumentModes); err != nil {
 			return nil, fmt.Errorf("read the bodies of the database's own functions: %w", err)
 		}
-		statements, err := bodyStatements(language, source, sqlBody, definition)
-		held := loaded[name]
+		statements, writes, err := bodyStatements(language, source, sqlBody, definition)
+		held := found[name]
 		if err != nil {
 			held.err = fmt.Errorf("read the body of the function %s: %w", name, err)
 		}
-		held.bodies = append(held.bodies, body{statements: statements, arguments: inputArguments(name, argumentNames, argumentModes)})
-		loaded[name] = held
+		inputs, variadic := inputArguments(inputCount, argumentNames, argumentModes)
+		held.bodies = append(held.bodies, body{statements: statements, inputs: inputs, variadic: variadic, written: writes, sql: language == "sql"})
+		found[name] = held
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the bodies of the database's own functions: %w", err)
 	}
-	return loaded, nil
-}
-
-// inputArguments is the names a body of function name reads its input arguments by: each named
-// argument whose mode (pg_proc.proargmodes, all inputs where it is empty) is in, inout or variadic,
-// bare and qualified by the function's name. An output column of RETURNS TABLE is a variable the
-// body writes, not a value the caller binds.
-func inputArguments(name string, names, modes []string) parameters {
-	arguments := parameters{}
-	for i, argument := range names {
-		if argument == "" || (len(modes) != 0 && (i >= len(modes) || !slices.Contains([]string{"i", "b", "v"}, modes[i]))) {
-			continue
-		}
-		arguments[argument] = true
-		arguments[name+"."+argument] = true
+	for name, held := range found {
+		held.argumentRows = rowsOfArguments(held, found)
+		found[name] = held
 	}
-	return arguments
+	return found, nil
 }
 
-// bodyStatements is the statements of one function's body: an SQL function's source, or the body
-// PostgreSQL rewrote where the function was written with BEGIN ATOMIC and keeps no source; and a
-// PL/pgSQL function's queries, read from the parse tree of its whole definition (plpgsqlQueries),
-// so its arguments, its result and RETURN QUERY read as they do in the database. A body this
-// package cannot read answers the error that says so.
-func bodyStatements(language, source, sqlBody, definition string) ([]string, error) {
+// inputArguments is the name of each of a function's count input arguments, in order: each
+// argument whose mode (pg_proc.proargmodes, all inputs where it is empty) is in, inout or variadic,
+// "" where it has no name, and whether the last is variadic. An output column of RETURNS TABLE is a
+// variable the body writes, not a value the caller binds.
+func inputArguments(count int, names, modes []string) ([]string, bool) {
+	inputs := make([]string, 0, count)
+	variadic := false
+	for i := 0; len(inputs) < count; i++ {
+		if len(modes) != 0 {
+			if i >= len(modes) {
+				break
+			}
+			if !slices.Contains([]string{"i", "b", "v"}, modes[i]) {
+				continue
+			}
+			variadic = modes[i] == "v"
+		}
+		name := ""
+		if i < len(names) {
+			name = names[i]
+		}
+		inputs = append(inputs, name)
+	}
+	return inputs, variadic
+}
+
+// rowsOfArguments is whether every body of held is an SQL function's whose statements parse, name
+// no table (namesTable), and call a function of functions only in a WHERE, which filters the rows
+// and gives them no value (function.argumentRows).
+func rowsOfArguments(held function, functions map[string]function) bool {
+	if held.err != nil || len(held.bodies) == 0 {
+		return false
+	}
+	for _, body := range held.bodies {
+		if !body.sql {
+			return false
+		}
+		for _, statement := range body.statements {
+			tree, err := parseJSON(statement)
+			if err != nil {
+				return false
+			}
+			var parsed any
+			if err := json.Unmarshal([]byte(tree), &parsed); err != nil || namesTable(parsed) || callsOutsideWhere(parsed, functions) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// namesTable is whether node, a parse tree, names a table anywhere: a relation it reads, or the
+// table an INSERT, UPDATE or DELETE writes, whose parse tree holds its relname without a RangeVar.
+func namesTable(node any) bool {
+	switch typed := node.(type) {
+	case []any:
+		return slices.ContainsFunc(typed, namesTable)
+	case map[string]any:
+		if _, ok := typed["relname"]; ok {
+			return true
+		}
+		for _, value := range typed {
+			if namesTable(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// loadColumns is the column names of each relation of the database's own schema and of pg_catalog
+// (a table's system columns among them), and of the rows of each function there: its output
+// arguments, or the columns of the composite type it returns.
+func loadColumns(ctx context.Context, q querier) (relations, functions map[string][]string, err error) {
+	read := func(sql string) (map[string][]string, error) {
+		rows, err := q.Query(ctx, sql)
+		if err != nil {
+			return nil, fmt.Errorf("read the columns of the database's relations and functions: %w", err)
+		}
+		type named struct {
+			Name    string
+			Columns []string
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[named])
+		if err != nil {
+			return nil, fmt.Errorf("read the columns of the database's relations and functions: %w", err)
+		}
+		columns := map[string][]string{}
+		for _, each := range found {
+			columns[each.Name] = append(columns[each.Name], each.Columns...)
+		}
+		return columns, nil
+	}
+	if relations, err = read(`select c.relname::text, array_agg(a.attname::text)
+	  from pg_class c join pg_attribute a on a.attrelid = c.oid
+	 where c.relnamespace in (current_schema()::regnamespace, 'pg_catalog'::regnamespace)
+	   and c.relkind in ('r', 'p', 'v', 'm', 'f') and a.attnum <> 0 and not a.attisdropped
+	 group by 1`); err != nil {
+		return nil, nil, err
+	}
+	functions, err = read(`select p.proname::text, coalesce(array_agg(o.name) filter (where o.name is not null), '{}')
+	  from pg_proc p
+	  left join lateral (
+	    select n.name from unnest(p.proargnames, p.proargmodes::text[]) n(name, mode) where n.mode in ('o', 'b', 't')
+	    union all
+	    select a.attname::text from pg_type t join pg_attribute a on a.attrelid = t.typrelid
+	     where t.oid = p.prorettype and t.typrelid <> 0 and a.attnum > 0 and not a.attisdropped) o on true
+	 where p.pronamespace in (current_schema()::regnamespace, 'pg_catalog'::regnamespace)
+	 group by 1`)
+	return relations, functions, err
+}
+
+// bodyStatements is the statements of one function's body and the variables it writes: an SQL
+// function's source, or the body PostgreSQL rewrote where the function was written with BEGIN
+// ATOMIC and keeps no source; and a PL/pgSQL function's queries, read from the parse tree of its
+// whole definition (plpgsqlQueries), so its arguments, its result and RETURN QUERY read as they do
+// in the database. A body this package cannot read answers the error that says so.
+func bodyStatements(language, source, sqlBody, definition string) (statements, writes []string, err error) {
 	switch {
 	case language == "plpgsql":
 		return plpgsqlQueries(definition)
 	case source != "":
-		return []string{source}, nil
+		return []string{source}, nil, nil
 	case sqlBody != "":
-		return []string{sqlBody}, nil
+		return []string{sqlBody}, nil, nil
 	}
-	return nil, errors.New("the database holds neither its source nor a rewritten body")
+	return nil, nil, errors.New("the database holds neither its source nor a rewritten body")
 }

@@ -36,12 +36,6 @@ var guardsOutsideTheSweep = map[string]string{
 // readCall calls one function of the daemon in tx, under ctx, and answers its error.
 type readCall func(ctx context.Context, tx pgx.Tx) error
 
-// fencedByName are the reads of tree state across the project that the trace cannot see, with the
-// reason: each must answer ErrNeedsExclusive under a tree scope. The trace reads the body of each
-// function a statement calls (sqlcheck.Load), so a read through a function of the database's own
-// schema is not one of these.
-var fencedByName = map[string]string{}
-
 // listedFencedReads are the functions the plan names as reads of tree state across the project:
 // under Exclusive() the trace must see each send one, or the check cannot see the reads it holds.
 var listedFencedReads = []string{
@@ -364,8 +358,7 @@ func methodCalls(pkg string, receiver any) map[string]readCall {
 // ForTrees("A"), where it must send no such read where treelock.ProjectRead refuses and, where it
 // sent one under Exclusive(), answer ErrNeedsExclusive; and with nothing taken, where it must not
 // answer ErrNeedsExclusive. A read in a transaction the function opens for itself takes no scope,
-// so the fence does not govern it (sqlcheck.Read.Taken). The reads fencedByName names, which
-// the trace cannot see, answer ErrNeedsExclusive under ForTrees("A").
+// so the fence does not govern it (sqlcheck.Read.Taken).
 //
 // A silent call fails: a call that sends no statement under Exclusive() is one whose reads the test
 // cannot see, a function that returns before its SQL when its arguments are zero among them. Such
@@ -448,7 +441,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 					"Its first statement must be `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`", name, read)
 			}
 		}
-		if _, byName := fencedByName[name]; (reading[name] || byName) && !errors.Is(err, treelock.ErrNeedsExclusive) {
+		if reading[name] && !errors.Is(err, treelock.ErrNeedsExclusive) {
 			t.Errorf("%s reads tree state across the project, and under ForTrees(A) answers %v, want %v", name, err, treelock.ErrNeedsExclusive)
 		}
 		if sent == 0 && errors.Is(err, treelock.ErrNeedsExclusive) {
@@ -468,11 +461,6 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 	for _, name := range listedFencedReads {
 		if !reading[name] {
 			t.Errorf("the trace saw %s read no tree state across the project under Exclusive(), and the plan names it as such a read: the check cannot see it", name)
-		}
-	}
-	for name := range fencedByName {
-		if _, ok := calls[name]; !ok {
-			t.Errorf("%s is fenced by name, and the test has no call of it", name)
 		}
 	}
 	for _, guard := range treelockReferences(t)["ProjectRead"] {
