@@ -49,6 +49,7 @@ import type {
 } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
+import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   badgePrimary,
   quoteAccentBorder,
@@ -107,9 +108,9 @@ import {
   inboxMessageQuery,
   messageSessions,
   useInboxAskRead,
+  useInboxOpenNaming,
   useInboxOpenRead,
   useInboxOpenResult,
-  useSessionsNamed,
 } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { threadOwner } from "./list-row";
@@ -214,6 +215,7 @@ function ThreadTurns({
   composer,
   dataAt,
   markNewest,
+  naming,
   openAtFirstUnread,
   replies,
   root,
@@ -228,6 +230,9 @@ function ThreadTurns({
   /** The read mark's watch, placed on the thread's newest message: once that message has been
    *  on screen long enough (`useDwell`), the thread is read. */
   markNewest: DwellRef;
+  /** Whether the open waits for the registry to settle the names the turns draw
+   *  (`useInboxOpenNaming`). */
+  naming: boolean;
   /** Whether the thread opens at its first unread message, which the reading pane's own thread
    *  body and its fall-backs do under **Oldest first**, and which a thread drawn inside a
    *  document the pane has placed and a card never do. A thread the column's document owner
@@ -323,7 +328,11 @@ function ThreadTurns({
     />
   );
   return (
-    <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
+    <div
+      className="mt-2 space-y-2"
+      data-inbox-thread={threadId}
+      {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: naming ? "" : undefined }}
+    >
       {root === undefined ? null : turnView(root)}
       {composerFirst ? composer : fold}
       {shown.length === 0 ? null : (
@@ -426,6 +435,7 @@ function QuotableReplyThread({
   composer,
   dataAt,
   markNewest,
+  naming,
   openAtFirstUnread,
   replies,
   root,
@@ -435,6 +445,7 @@ function QuotableReplyThread({
   composer: ReactNode;
   dataAt: number;
   markNewest: DwellRef;
+  naming: boolean;
   openAtFirstUnread: boolean;
   replies: readonly ThreadTurn[];
   root: ThreadTurn | undefined;
@@ -453,6 +464,7 @@ function QuotableReplyThread({
         composer={composer}
         dataAt={dataAt}
         markNewest={markNewest}
+        naming={naming}
         openAtFirstUnread={openAtFirstUnread}
         replies={replies}
         root={root}
@@ -499,18 +511,17 @@ function CommentThreadBody({
   );
   const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
-  const named = useSessionsNamed(
+  const naming = useInboxOpenNaming(
     thread.thread_id,
     comments.data === undefined ? undefined : commentSessions(comments.data)
   );
-  useInboxOpenResult(timing.open, named ? comments.data : undefined, thread.thread_id);
+  useInboxOpenResult(timing.open, comments.data, thread.thread_id);
   // A document owner waits on this thread's content before it builds its document, but for a read
   // still out past the open's target, which has nothing drawn for the build to delay; a read given
-  // up is content it will never have. A thread waiting on the registry's names has nothing drawn
-  // either.
+  // up is content it will never have.
   const placement = use(DocumentThreadPlacementContext);
   const gaveUp = comments.isError;
-  const out = comments.isPending || (comments.isSuccess && !named);
+  const out = comments.isPending;
   useEffect(() => {
     if (gaveUp) placement?.failed(thread.thread_id);
   }, [gaveUp, placement, thread.thread_id]);
@@ -518,9 +529,7 @@ function CommentThreadBody({
     () => (out ? placement?.reading(thread.thread_id) : undefined),
     [out, placement, thread.thread_id]
   );
-  if (comments.isPending || (comments.isSuccess && !named)) {
-    return <LoadingSkeleton label="Opening the thread" />;
-  }
+  if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (comments.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
@@ -566,6 +575,7 @@ function CommentThreadBody({
       }
       dataAt={comments.dataUpdatedAt}
       markNewest={markNewest}
+      naming={naming}
       openAtFirstUnread={openAtFirstUnread}
       replies={replies}
       root={rootTurn}
@@ -621,14 +631,12 @@ function MessageThreadBody({
   const options = inboxMessageQuery(issueKey, thread.thread_id);
   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
   const messages = useQuery(inboxMessageQuery(issueKey, thread.thread_id, timing.read));
-  const named = useSessionsNamed(
+  const naming = useInboxOpenNaming(
     thread.thread_id,
     messages.data === undefined ? undefined : messageSessions(messages.data)
   );
-  useInboxOpenResult(timing.open, named ? messages.data : undefined, thread.thread_id);
-  if (messages.isPending || (messages.isSuccess && !named)) {
-    return <LoadingSkeleton label="Opening the thread" />;
-  }
+  useInboxOpenResult(timing.open, messages.data, thread.thread_id);
+  if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (messages.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
@@ -680,6 +688,7 @@ function MessageThreadBody({
       }
       dataAt={messages.dataUpdatedAt}
       markNewest={markNewest}
+      naming={naming}
       openAtFirstUnread={openAtFirstUnread}
       replies={replies}
       root={rootTurn}
@@ -712,23 +721,26 @@ function AskThreadBody({
         : { artifact: artifactId }
   );
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
-  const named = useSessionsNamed(
+  const naming = useInboxOpenNaming(
     thread.thread_id,
     read.data === undefined ? undefined : askSessions(read.data)
   );
   useInboxOpenResult(
     open,
-    named && read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
+    read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
     thread.thread_id
   );
-  if (read.isPending || (read.isSuccess && !named)) {
-    return <LoadingSkeleton label="Opening the thread" />;
-  }
+  if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (read.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   return (
-    <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
+    <div
+      className="mt-2"
+      data-inbox-thread={thread.thread_id}
+      ref={markNewest}
+      {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: naming ? "" : undefined }}
+    >
       {/* Keyed by the ask: the column draws this body for one ask's thread after another, and
           the card holds the writes it made - an upload, an unfollow, an unsubscribe - each with
           its refusal and its Retry, so the next ask is drawn with a card of its own, never under
@@ -786,6 +798,7 @@ const AgentThreadView = memo(function AgentThreadView({
   dataAt,
   live,
   markNewest,
+  naming,
   openAtFirstUnread,
   read,
   thread,
@@ -793,6 +806,7 @@ const AgentThreadView = memo(function AgentThreadView({
   dataAt: number;
   live: AgentList<AgentRow>;
   markNewest: DwellRef;
+  naming: boolean;
   openAtFirstUnread: boolean;
   read: MessageRead | undefined;
   thread: MyReplyAgentRow;
@@ -868,6 +882,7 @@ const AgentThreadView = memo(function AgentThreadView({
           }
           dataAt={dataAt}
           markNewest={markNewest}
+          naming={naming}
           openAtFirstUnread={openAtFirstUnread}
           replies={turns.slice(1)}
           root={turns[0]}
@@ -1004,13 +1019,13 @@ function AgentThreadBody({
     byRoot && !answered
       ? last?.read
       : drawn?.find((candidate) => candidate.message.id === thread.thread_id);
-  const named = useSessionsNamed(
+  const naming = useInboxOpenNaming(
     thread.thread_id,
     read === undefined ? undefined : [sessionId, ...messageSessions(read)]
   );
   useInboxOpenResult(
     timing.open,
-    messages.isSuccess && read !== undefined && named ? drawn : undefined,
+    messages.isSuccess && read !== undefined ? drawn : undefined,
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES, () => {
@@ -1019,11 +1034,7 @@ function AgentThreadBody({
     }
     setReadMark({ root: thread.thread_id, landed: true });
   });
-  if (
-    messages.isPending ||
-    (byRoot && !answered && !refused && read === undefined) ||
-    (read !== undefined && !named)
-  ) {
+  if (messages.isPending || (byRoot && !answered && !refused && read === undefined)) {
     return <LoadingSkeleton label="Opening the conversation" />;
   }
   if (refused && isNotOfferedYet(focused.error)) {
@@ -1043,6 +1054,7 @@ function AgentThreadBody({
       dataAt={drawnAt}
       live={live}
       markNewest={markNewest}
+      naming={naming}
       openAtFirstUnread={openAtFirstUnread}
       read={read}
       thread={thread}

@@ -12,6 +12,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { jump, onFakeClock, onRealTurns } from "../../__tests__/fake-clock";
 import { elementPaint, mockFirstScreen } from "../../__tests__/first-screen-timing";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
@@ -52,6 +53,7 @@ import {
   startBrowserVisit,
 } from "../../lib/browser-timings";
 import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { agentStatesQuery } from "../refs/agent-registry";
@@ -696,150 +698,256 @@ const sessionThreads = [
   },
 ] as const;
 
-for (const thread of sessionThreads) {
-  for (const registry of ["answers", "fails"] as const) {
-    test(`an Inbox open of a ${thread.kind} thread a session replied in, while the registry's read of it is out, completes once that read ${registry}, naming the session ${registry === "answers" ? "by its registry title" : "as its write does"}`, async () => {
-      const states = Promise.withResolvers<void>();
-      const statesRead = spyOn(api, "listAgentStates").mockImplementation(
-        async (sessions, roles) => {
-          await states.promise;
-          return statesOf([session])(sessions, roles);
-        }
-      );
-      restores.push(spyOn(api, "listAgents").mockResolvedValue([session]), statesRead);
-      if (thread.kind === "ask") spy("getIssueSubscribers", []);
-      const main = document.createElement("main");
-      main.id = "main-content";
-      const paint = mockFirstScreen(main);
-      const release = holdFirstScreenWithoutContent("inbox");
-      const client = new QueryClient({
-        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-      });
-      client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-      client.setQueryData(issueQuery("CORE-1").queryKey, {
-        closed_at: null,
-      } as unknown as IssueDetails);
-      thread.seed(client);
-      const turn = () => main.querySelector<HTMLElement>(thread.turn);
-      const targets = () => [
-        ...main.querySelectorAll<HTMLElement>(`[elementtiming^="inbox-open:${thread.threadId}:"]`),
-      ];
-      const advance = () => act(() => jest.advanceTimersByTime(1));
-      let unmount: (() => void) | undefined;
-      try {
-        paint.observe("/", observeBrowserTimings);
-        startBrowserVisit("/", "/", "inbox", undefined);
-        paint.now.mockReturnValue(100);
-        const press = beginNamedPress("dispatch.inbox.open", {
-          isTrusted: true,
-          target: main,
-          timeStamp: 100,
-          type: "click",
-        });
-        if (press?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
-        const open: InboxOpenTiming = {
-          canTimeRead: () => false,
-          isCurrent: () => true,
-          press,
-          ready: 0,
-        };
-        // What the reader sees when the open completes: the session's reply, byline and all.
-        let atMark: string | undefined;
-        paint.mark.mockImplementation((name) => {
-          if (name === "dispatch.inbox.open") atMark = turn()?.textContent ?? "";
-        });
-        paint.now.mockReturnValue(120);
-        ({ unmount } = render(
-          <MemoryRouter>
-            <QueryClientProvider client={client}>
-              <InboxOpenContext.Provider value={open}>
-                <section id="inbox-pane">
-                  <InboxOpenPaintScope threadId={thread.threadId}>
-                    <ThreadBody thread={thread.row} />
-                  </InboxOpenPaintScope>
-                </section>
-              </InboxOpenContext.Provider>
-            </QueryClientProvider>
-          </MemoryRouter>,
-          { container: main }
-        ));
-        expect(turn()).toBeNull();
-        await onRealTurns(
-          () => statesRead.mock.calls.some(([sessions]) => sessions.includes("planner")),
-          "the registry's read of the replying session",
-          { each: advance }
-        );
-        expect(turn()).toBeNull();
-        expect(open.ready).toBe(0);
-        await act(async () => {
-          if (registry === "answers") states.resolve();
-          else states.reject(new ApiError(500, { code: "INTERNAL", error: "Listener down" }));
-        });
-        await onRealTurns(
-          () => turn() !== null && targets().length > 0,
-          "the thread's reply and its paint targets",
-          { each: advance }
-        );
-        expect(paint.mark).not.toHaveBeenCalled();
-        for (const target of targets()) {
-          target.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
-          const body = target.closest<HTMLElement>("[data-inbox-open-body]");
-          if (body !== null) body.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
-        }
-        paint.now.mockReturnValue(170);
-        paint.emit(targets().map((target) => elementPaint(target, 160)));
-        expect(paint.mark).toHaveBeenCalledWith(
-          "dispatch.inbox.open",
-          expect.objectContaining({ duration_ms: 60, render_source: "element" })
-        );
-        if (registry === "answers") {
-          expect(atMark).toContain("Planner");
-          expect(atMark).not.toContain("session:planner");
-        } else {
-          expect(atMark).toContain("session:planner…");
-        }
-      } finally {
-        unmount?.();
-        client.clear();
-        release();
-        identifyBrowserUser(undefined);
-        paint.restore();
+/** A timed Inbox open of `thread` in the reading pane's place, under a stand-in for Chromium's paint
+ *  observer, with the thread's own read answered before the press (`seed`). */
+function openThread(thread: (typeof sessionThreads)[number], client: QueryClient) {
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const paint = mockFirstScreen(main);
+  const release = holdFirstScreenWithoutContent("inbox");
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(issueQuery("CORE-1").queryKey, {
+    closed_at: null,
+  } as unknown as IssueDetails);
+  thread.seed(client);
+  paint.observe("/", observeBrowserTimings);
+  startBrowserVisit("/", "/", "inbox", undefined);
+  paint.now.mockReturnValue(100);
+  const press = beginNamedPress("dispatch.inbox.open", {
+    isTrusted: true,
+    target: main,
+    timeStamp: 100,
+    type: "click",
+  });
+  if (press?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
+  const open: InboxOpenTiming = {
+    canTimeRead: () => false,
+    isCurrent: () => true,
+    press,
+    ready: 0,
+  };
+  const turn = () => main.querySelector<HTMLElement>(thread.turn);
+  const targets = () => [
+    ...main.querySelectorAll<HTMLElement>(`[elementtiming^="inbox-open:${thread.threadId}:"]`),
+  ];
+  // What the reader sees when the open completes: the session's reply, byline and all.
+  let atMark: string | undefined;
+  paint.mark.mockImplementation((name) => {
+    if (name === "dispatch.inbox.open") atMark = turn()?.textContent ?? "";
+  });
+  paint.now.mockReturnValue(120);
+  const { unmount } = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <InboxOpenContext.Provider value={open}>
+          <section id="inbox-pane">
+            <InboxOpenPaintScope threadId={thread.threadId}>
+              <ThreadBody thread={thread.row} />
+            </InboxOpenPaintScope>
+          </section>
+        </InboxOpenContext.Provider>
+      </QueryClientProvider>
+    </MemoryRouter>,
+    { container: main }
+  );
+  return {
+    advance: () => act(() => jest.advanceTimersByTime(1)),
+    atMark: () => atMark,
+    naming: () => main.querySelector(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`),
+    paint,
+    /** Delivers a paint at `at` of every timed target now drawn, each in view. */
+    paintTargets(at: number) {
+      const drawn = targets();
+      for (const target of drawn) {
+        target.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
+        const body = target.closest<HTMLElement>("[data-inbox-open-body]");
+        if (body !== null) body.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
       }
-    });
-  }
+      paint.now.mockReturnValue(at + 10);
+      paint.emit(drawn.map((target) => elementPaint(target, at)));
+    },
+    targets,
+    turn,
+    restore() {
+      unmount();
+      client.clear();
+      release();
+      identifyBrowserUser(undefined);
+      paint.restore();
+    },
+  };
 }
 
-// The common case: the registry has answered for the replying session before the thread mounts,
-// so the hold costs nothing - the reply is drawn, named, in the commit the thread mounts in.
+/** The registry's states read, answered as a listener listing `listed` answers it once `states`
+ *  settles. */
+function heldStates(listed: Agent[]) {
+  const states = Promise.withResolvers<void>();
+  const read = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) => {
+    await states.promise;
+    return statesOf(listed)(sessions, roles);
+  });
+  restores.push(spyOn(api, "listAgents").mockResolvedValue(listed), read);
+  return { read, states };
+}
+
+const NO_RETRY = { defaultOptions: { queries: { retry: false, staleTime: Infinity } } };
+
+// A name the registry changes once the bodies have painted is a change of what the reader sees, so
+// the open ends at the paint of the bodies drawn again with it, not at their earlier paint.
 for (const thread of sessionThreads) {
-  test(`a ${thread.kind} thread whose sessions the registry has answered for draws its reply, named, in the commit it mounts in`, async () => {
+  test(`an Inbox open of a ${thread.kind} thread draws at once, and once the registry titles the session it drew by a fallback name, completes at the paint of its bodies drawn again`, async () => {
+    const { states } = heldStates([session]);
     if (thread.kind === "ask") spy("getIssueSubscribers", []);
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-    });
-    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-    client.setQueryData(issueQuery("CORE-1").queryKey, {
-      closed_at: null,
-    } as unknown as IssueDetails);
-    client.setQueryData(agentStatesQuery(["session:planner", "session:session-1"]).queryKey, [
-      stateRow(session),
-    ]);
-    thread.seed(client);
-    const view = render(
-      <MemoryRouter>
-        <QueryClientProvider client={client}>
-          <ThreadBody thread={thread.row} />
-        </QueryClientProvider>
-      </MemoryRouter>
-    );
+    const opened = openThread(thread, new QueryClient(NO_RETRY));
     try {
-      expect(view.container.querySelector(thread.turn)?.textContent).toContain("Planner");
+      expect(opened.turn()?.textContent).toContain("session:planner…");
+      expect(opened.naming()).not.toBeNull();
+      await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
+        each: opened.advance,
+      });
+      const earlier = opened.targets();
+      opened.paintTargets(160);
+      expect(opened.paint.mark).not.toHaveBeenCalled();
+      await act(async () => states.resolve());
+      await onRealTurns(() => opened.naming() === null, "the names settled", {
+        each: opened.advance,
+      });
+      await act(async () => {});
+      act(() => opened.paint.runFrame(190));
+      expect(opened.paint.mark).not.toHaveBeenCalled();
+      await onRealTurns(
+        () =>
+          opened.targets().length > 0 &&
+          opened.targets().every((target) => !earlier.includes(target)),
+        "the bodies drawn again",
+        { each: opened.advance }
+      );
+      opened.paintTargets(200);
+      expect(opened.paint.mark).toHaveBeenCalledWith(
+        "dispatch.inbox.open",
+        expect.objectContaining({ duration_ms: 100, render_source: "element" })
+      );
+      expect(opened.atMark()).toContain("Planner");
+      expect(opened.atMark()).not.toContain("session:planner");
     } finally {
-      view.unmount();
-      client.clear();
+      opened.restore();
     }
   });
 }
+
+const commentThread = sessionThreads[0];
+
+// The registry answers that it does not list the session, as it answers for an ended one: nothing
+// drawn changes, so the bodies' earlier paint is the open's, and nothing is drawn again for it.
+test("an Inbox open whose names settle unchanged completes at its bodies' earlier paint, drawing nothing again", async () => {
+  const { states } = heldStates([]);
+  const opened = openThread(commentThread, new QueryClient(NO_RETRY));
+  try {
+    await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
+      each: opened.advance,
+    });
+    const earlier = opened.targets();
+    opened.paintTargets(160);
+    expect(opened.paint.mark).not.toHaveBeenCalled();
+    await act(async () => states.resolve());
+    await onRealTurns(() => opened.naming() === null, "the names settled", {
+      each: opened.advance,
+    });
+    act(() => opened.paint.runFrame(190));
+    expect(opened.paint.mark).toHaveBeenCalledWith(
+      "dispatch.inbox.open",
+      expect.objectContaining({ duration_ms: 60, render_source: "element" })
+    );
+    expect(opened.targets().every((target) => earlier.includes(target))).toBe(true);
+    expect(opened.atMark()).toContain("session:planner…");
+  } finally {
+    opened.restore();
+  }
+});
+
+// A refilling listener answers 503 with a Retry-After of 5 s, which the page's own retries wait
+// out: the open waits for none of them, and completes with the names it drew.
+test("an Inbox open whose registry read fails once completes at once with the names it drew, waiting for no retry", async () => {
+  const { read, states } = heldStates([session]);
+  const client = appQueryClient();
+  const opened = openThread(commentThread, client);
+  try {
+    await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
+      each: opened.advance,
+    });
+    opened.paintTargets(160);
+    expect(opened.paint.mark).not.toHaveBeenCalled();
+    await act(async () =>
+      states.reject(
+        new ApiError(503, { code: "ENVOY_REFILLING", error: "The agent list is refilling" }, 5_000)
+      )
+    );
+    await onRealTurns(
+      () =>
+        client
+          .getQueryCache()
+          .findAll({ queryKey: ["agent-states"] })
+          .some((query) => query.state.fetchFailureCount > 0),
+      "the registry read's first failed attempt",
+      { each: opened.advance }
+    );
+    await act(async () => {});
+    expect(opened.naming()).toBeNull();
+    act(() => opened.paint.runFrame(190));
+    expect(opened.paint.mark).toHaveBeenCalledWith(
+      "dispatch.inbox.open",
+      expect.objectContaining({ duration_ms: 60, render_source: "element" })
+    );
+    expect(opened.atMark()).toContain("session:planner…");
+    expect(read).toHaveBeenCalledTimes(1);
+  } finally {
+    opened.restore();
+  }
+});
+
+// The common case: the registry has answered for the session before the thread mounts, so the
+// open waits for nothing - no mark of waiting is drawn even in the commit the thread mounts in.
+test("an Inbox open whose names the registry has already settled waits for none, from the commit it mounts in", async () => {
+  heldStates([session]);
+  const client = new QueryClient(NO_RETRY);
+  client.setQueryData(agentStatesQuery(["session:planner"]).queryKey, [stateRow(session)]);
+  // Any commit that put the mark on the page, even one a later commit undid before the row looks.
+  const watch = new MutationObserver(() => {});
+  watch.observe(document.body, {
+    attributeFilter: [INBOX_OPEN_NAMING_ATTRIBUTE],
+    childList: true,
+    subtree: true,
+  });
+  const opened = openThread(commentThread, client);
+  const marked = watch
+    .takeRecords()
+    .some(
+      (record) =>
+        record.type === "attributes" ||
+        [...record.addedNodes].some(
+          (node) =>
+            node instanceof Element &&
+            (node.matches(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`) ||
+              node.querySelector(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`) !== null)
+        )
+    );
+  watch.disconnect();
+  try {
+    expect(marked).toBe(false);
+    expect(opened.naming()).toBeNull();
+    expect(opened.turn()?.textContent).toContain("Planner");
+    await onRealTurns(() => opened.targets().length > 0, "the thread's paint targets", {
+      each: opened.advance,
+    });
+    opened.paintTargets(160);
+    expect(opened.paint.mark).toHaveBeenCalledWith(
+      "dispatch.inbox.open",
+      expect.objectContaining({ duration_ms: 60, render_source: "element" })
+    );
+  } finally {
+    opened.restore();
+  }
+});
 
 test("a selected Agent root the list holds draws from the list with no read by root", async () => {
   listed([session]);

@@ -4,6 +4,7 @@ import {
   INBOX_OPEN_BODY_ATTRIBUTE,
   INBOX_OPEN_INCOMPLETE,
   INBOX_OPEN_LATER_ATTRIBUTE,
+  INBOX_OPEN_NAMING_ATTRIBUTE,
   INBOX_OPEN_RECORD_LIMIT,
   type InboxEntryCheck,
   type InboxOpenIncomplete,
@@ -132,8 +133,14 @@ export const DRAW_ATTRIBUTES = [
   "elementtiming",
   "hidden",
 ];
-// An inline style can hide, show or move a holder without any other counted change.
-const INBOX_OPEN_ATTRIBUTES = [...DRAW_ATTRIBUTES, INBOX_OPEN_BODY_ATTRIBUTE, "style"];
+// An inline style can hide, show or move a holder without any other counted change, and the names
+// a result waits on settle by an attribute alone.
+const INBOX_OPEN_ATTRIBUTES = [
+  ...DRAW_ATTRIBUTES,
+  INBOX_OPEN_BODY_ATTRIBUTE,
+  INBOX_OPEN_NAMING_ATTRIBUTE,
+  "style",
+];
 const INBOX_OPEN_BODIES = `[${INBOX_OPEN_BODY_ATTRIBUTE}]`;
 // The live view's targets sit in its front view (`data-front`). No other screen's target reads it,
 // so there a change of it only queues a sample like any other change of the page.
@@ -571,9 +578,9 @@ export class BrowserDraws {
       if (finish()) done(draw, frameBound?.at, missed);
     };
     // Whether the last completion pass found the result still drawing: a visible body's Markdown
-    // pending, a visible picture still loading, or a stand-in for replies still to draw in view. No
-    // frame bound is taken then, so the one-second wait for a native paint starts only once the
-    // result is drawn.
+    // pending, a visible picture still loading, a stand-in for replies still to draw in view, or
+    // names the agent registry has not settled. No frame bound is taken then, so the one-second
+    // wait for a native paint starts only once the result is drawn.
     let drawing = false;
     const laterInView = (): boolean => {
       for (const later of root.querySelectorAll(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)) {
@@ -581,17 +588,26 @@ export class BrowserDraws {
       }
       return false;
     };
+    const namesPending = (): boolean => {
+      for (const naming of root.querySelectorAll(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`)) {
+        if (naming.closest(selector) !== null || naming.querySelector(selector) !== null) {
+          return true;
+        }
+      }
+      return false;
+    };
     const stopAt = (check: InboxOpenIncomplete): false => {
       if (journal !== undefined) journal.last = { at: performance.now(), check };
-      // A pass that stops at a body before it reaches the stand-ins still finds the result
-      // drawing while one of them is in view.
+      // A pass that stops at a body before it reaches the stand-ins or the naming hold still finds
+      // the result drawing while a stand-in is in view or names are unsettled.
       drawing =
         check === INBOX_OPEN_INCOMPLETE.pendingMarkdown ||
         check === INBOX_OPEN_INCOMPLETE.pictureLoading ||
         check === INBOX_OPEN_INCOMPLETE.laterShown ||
+        check === INBOX_OPEN_INCOMPLETE.namesPending ||
         ((check === INBOX_OPEN_INCOMPLETE.bodyWithoutTarget ||
           check === INBOX_OPEN_INCOMPLETE.noBody) &&
-          laterInView());
+          (laterInView() || namesPending()));
       return false;
     };
     const completeContent = (): boolean => {
@@ -666,6 +682,9 @@ export class BrowserDraws {
       }
       if (bodies === 0) return stopAt(INBOX_OPEN_INCOMPLETE.noBody);
       if (laterInView()) return stopAt(INBOX_OPEN_INCOMPLETE.laterShown);
+      // The bodies may all have painted, and a name drawn beside them still change once the
+      // registry settles; their paints are kept meanwhile.
+      if (namesPending()) return stopAt(INBOX_OPEN_INCOMPLETE.namesPending);
       const at = latestInboxPaint(visibleTargets, paints);
       if (at === undefined) {
         const rejected: InboxOpenRecovery[] = [];

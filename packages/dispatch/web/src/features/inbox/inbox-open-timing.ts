@@ -27,8 +27,9 @@ import {
   type InboxPressRoute,
   type NamedInboxPress,
 } from "../../lib/browser-timings";
-import { TIMING_MARK } from "../../lib/timing-contract";
-import { startAgentStatesRead, useAgentRegistry } from "../refs/agent-registry";
+import { renewInboxOpenBodies } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE, TIMING_MARK } from "../../lib/timing-contract";
+import { startAgentStatesRead, useRegistrySettled } from "../refs/agent-registry";
 import { commentQuery, messageQuery } from "../refs/reference-target";
 import { isSessionActor } from "../refs/SessionName";
 import { isDecisionAsk } from "./ask-decision";
@@ -261,9 +262,9 @@ export const askSessions = ({
 }: Pick<AskRead, "ask"> & { readonly replies?: AskRead["replies"] }) =>
   postSessions(replies ?? [], [ask.author, ask.resolution?.actor]);
 
-/** `answer`, once the registry's read of `sessions`, the ones it names, is out: the thread's draw
- *  waits on that read (`useSessionsNamed`), so it goes out at the answer rather than at the
- *  draw. */
+/** `answer`, once the registry's read of `sessions`, the ones it names, is out: the open's
+ *  completion waits for the registry to settle for them (`useInboxOpenNaming`), so the read goes
+ *  out at the answer rather than once the result's readers mount. */
 function namingSessions<T>(client: QueryClient, answer: T, sessions: readonly string[]): T {
   startAgentStatesRead(client, { sessions });
   return answer;
@@ -273,23 +274,61 @@ function namingSessions<T>(client: QueryClient, answer: T, sessions: readonly st
 const NO_SESSIONS: readonly string[] = [];
 
 /**
- * Whether an Inbox result may draw: once its own facts are in hand (`sessions` given) and the
- * registry has answered for `sessions`, the ones it names - bylines, an ask's asker and resolver
- * - whether it lists them or not, or its read of them failed. The open's completed result is the
- * native paint of what is drawn, so the result draws those names as the registry names them
- * rather than by the name a write carries (`session:<8>…` for one with no title), renamed after
- * its words have painted. The press, or the answer of the result's own read, has already sent
- * that read (`startInboxRowRead`, `inboxCommentQuery`). Once drawn for `id`, the result stays
- * drawn for as long as `id` is the one shown: a reply by a session the registry has not answered
- * for yet draws as it comes.
+ * Whether the open waits for the registry to settle the names its result draws: the caller puts
+ * `INBOX_OPEN_NAMING_ATTRIBUTE` on the result while this answers true, and the result watch does
+ * not complete while it stands (`names_pending`). The result draws at once, with whatever names
+ * the registry holds; `sessions` are the ones it names - bylines, an ask's asker and resolver -
+ * and undefined while its own read has not answered. The registry has settled for them once it
+ * has answered for each, listed or not, once an attempt of its read has failed, or at once where
+ * they are none (`useRegistrySettled`). Settled for `id`, it stays so while `id` is shown.
+ * Where settling renamed what was drawn - a session the registry titles now that it did not title
+ * when the result first drew - the result's bodies take a fresh paint, so the open's mark is the
+ * paint of the names now drawn. Where it renamed nothing, the paints the watch has already kept
+ * stand and complete the open.
  */
-export function useSessionsNamed(id: string, sessions: readonly string[] | undefined): boolean {
-  const registry = useAgentRegistry({ sessions: sessions ?? NO_SESSIONS });
-  const answered =
-    sessions !== undefined && (sessions.length === 0 || registry.known || registry.isError);
-  const [drawn, setDrawn] = useState<string | undefined>(undefined);
-  if (answered && drawn !== id) setDrawn(id);
-  return answered || drawn === id;
+export function useInboxOpenNaming(
+  id: string,
+  sessions: readonly string[] | undefined,
+  target: "thread" | "ask" = "thread"
+): boolean {
+  const [settledFor, setSettledFor] = useState<string | undefined>(undefined);
+  const kept = settledFor === id;
+  const { registry, settled } = useRegistrySettled({ sessions: sessions ?? NO_SESSIONS }, !kept);
+  // The sessions the registry titled when the result first drew: a title it gives one of the
+  // others later renames what was drawn.
+  const [drawn, setDrawn] = useState<{
+    readonly id: string;
+    readonly titled: ReadonlySet<string>;
+  }>();
+  if (sessions !== undefined && drawn?.id !== id) {
+    const titled = sessions.filter((session) => registry.title(session) !== undefined);
+    setDrawn({ id, titled: new Set(titled) });
+  }
+  if (sessions !== undefined && settled && !kept) setSettledFor(id);
+  const naming = sessions !== undefined && !settled && !kept;
+  const titled = drawn?.id === id ? drawn.titled : undefined;
+  const renamed =
+    titled !== undefined &&
+    (sessions ?? NO_SESSIONS).some(
+      (session) => !titled.has(session) && registry.title(session) !== undefined
+    );
+  const waited = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (naming) {
+      waited.current = id;
+      return;
+    }
+    if (waited.current !== id) return;
+    waited.current = undefined;
+    if (!renamed) return;
+    const result = inboxOpenResultSelector(id, target);
+    renewInboxOpenBodies(
+      [...document.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)].filter(
+        (body) => body.closest(result) !== null
+      )
+    );
+  }, [id, naming, renamed, target]);
+  return naming;
 }
 
 export const inboxCommentQuery = (threadId: string, read: InboxOpenReader = untimedRead) =>
@@ -400,11 +439,11 @@ export function dropStaleRowRead(client: QueryClient, row: InboxListRow | undefi
   client.getQueryCache().remove(query);
 }
 
-/** Starts the pressed thread's own cold read, and then the registry's read of the sessions the row
- *  names (an Agent row's session, a Reply row's root and newest reply's authors, a question's
- *  asker, resolver and replies' authors), which the result's draw waits on; its body keeps the
- *  queries and their errors. A question comes with its facts in its row, so no read of it goes
- *  out here. */
+/** Starts the pressed thread's own cold read, and then the registry's read of every session the
+ *  row names (an Agent row's session; a Reply row's root and newest reply's authors and whoever
+ *  deleted either; a question's asker, resolver and replies' authors), which the open's
+ *  completion waits on; its body keeps the queries and their errors. A question comes with its
+ *  facts in its row, so no read of it goes out here. */
 export function startInboxRowRead(
   client: QueryClient,
   row: InboxListRow | undefined,
@@ -470,7 +509,10 @@ export function startInboxRowRead(
     sessions:
       thread.kind === "agent"
         ? [thread.session.id]
-        : postSessions([], [thread.root_author, thread.reply.author]),
+        : postSessions(
+            [],
+            [thread.root_author, thread.deleted_by, thread.reply.author, thread.reply.deleted_by]
+          ),
   });
 }
 

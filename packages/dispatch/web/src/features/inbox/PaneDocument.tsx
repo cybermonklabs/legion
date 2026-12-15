@@ -34,8 +34,12 @@ import { askThreadQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, Ask, AskRead, AskWithTrees, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { InboxOpenPaintScope, renewInboxOpenBodies } from "../../lib/inbox-open-paint";
-import { INBOX_OPEN_BODY_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import {
+  INBOX_OPEN_BODY_ATTRIBUTE,
+  INBOX_OPEN_NAMING_ATTRIBUTE,
+  PRESS_LIMIT_MS,
+} from "../../lib/timing-contract";
 import { quoteAccentBorder } from "../../theme/classes";
 import {
   borderDefault,
@@ -83,9 +87,8 @@ import {
   askSessions,
   InboxOpenContext,
   type InboxOpenTiming,
-  inboxOpenResultSelector,
+  useInboxOpenNaming,
   useInboxOpenResult,
-  useSessionsNamed,
 } from "./inbox-open-timing";
 import { holdSection, type SectionHold } from "./pane-placement";
 
@@ -1175,13 +1178,15 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     initialData: decision?.initialThread,
   });
   const decisionAsk = decision === undefined ? undefined : (askThread.data?.ask ?? decision.ask);
-  // The decision's card names its asker and its exchange's authors, so its early form, its footer
-  // and its fall-back card wait for the registry to name them (`useSessionsNamed`); the reads and
-  // the early-read clock below do not.
-  const named = useSessionsNamed(
+  // The decision's card names its asker and its exchange's authors, so the open waits for the
+  // registry to settle them (`useInboxOpenNaming`), marked on whatever holds the decision: its early
+  // form, its document, its retired text. The decision draws as it would without the mark.
+  const naming = useInboxOpenNaming(
     item,
-    decisionAsk === undefined ? [] : askSessions(askThread.data ?? { ask: decisionAsk })
+    decisionAsk === undefined ? [] : askSessions(askThread.data ?? { ask: decisionAsk }),
+    "ask"
   );
+  const namingMark = { [INBOX_OPEN_NAMING_ATTRIBUTE]: naming ? "" : undefined };
   // Where the readiness read fails, the document's present read says whether it is retired: the
   // server's own fact, with no room. A refusal of that read says nothing of retirement.
   const retirementRead = useQuery({
@@ -1261,8 +1266,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // path: the form ended, the block placed with its readiness still out, or the card fallen back.
   useInboxOpenResult(
     decision?.open,
-    named &&
-      decision !== undefined &&
+    decision !== undefined &&
       !unreadable &&
       (earlyForm?.kind !== "waiting" || lateItem === item || fallsBack)
       ? decision.ask
@@ -1270,21 +1274,6 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     item,
     "ask"
   );
-  // A decision placed in its built document is drawn there by the document itself, its card
-  // naming its asker whether or not the registry has: once the registry has named them, the
-  // result's bodies take a fresh paint, so the open's mark is the paint of the card named.
-  const namedBefore = useRef(named);
-  useLayoutEffect(() => {
-    const wasNamed = namedBefore.current;
-    namedBefore.current = named;
-    if (wasNamed || !named || decision === undefined || lateItem !== item) return;
-    const selector = inboxOpenResultSelector(item, "ask");
-    renewInboxOpenBodies(
-      [...globalThis.document.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)].filter(
-        (body) => body.closest(selector) !== null
-      )
-    );
-  }, [decision, item, lateItem, named]);
   const builds =
     !retired &&
     !unreadable &&
@@ -1521,7 +1510,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       ? blockAsk
       : decisionAsk;
   const decisionFooter =
-    !named || decisionAsk === undefined || decisionBlock === undefined
+    decisionAsk === undefined || decisionBlock === undefined
       ? undefined
       : askBlockFooterChoice({ ...decisionBlock, ask: footerAsk });
   const decisionHeader =
@@ -1564,9 +1553,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
         </div>
       );
     }
-    if (failed && !retired) {
-      return named ? fallback : <LoadingSkeleton label={`Opening ${loadingName}`} />;
-    }
+    if (failed && !retired) return fallback;
     if (
       decision === undefined ||
       decisionAsk === undefined ||
@@ -1577,7 +1564,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     }
     if (footerInBlock) return null;
     return (
-      <div data-inbox-pane-body={paneBody} data-inbox-pane-early="">
+      <div data-inbox-pane-body={paneBody} data-inbox-pane-early="" {...namingMark}>
         <InboxOpenPaintScope threadId={item}>
           <section
             aria-label="Decision"
@@ -1640,10 +1627,11 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
           holdQuestion={holdQuestion}
           hold={holdUnderBlock}
           item={item}
+          naming={naming}
         />
       ) : null}
       {drawsDocument ? (
-        <div data-inbox-pane-body={paneBody}>
+        <div data-inbox-pane-body={paneBody} {...namingMark}>
           {builds ? (
             <PaneDocument
               anchoredThread={
@@ -1748,6 +1736,7 @@ function RetiredContext({
   holdQuestion,
   hold,
   item,
+  naming,
 }: {
   artifactId: string;
   blockId: string;
@@ -1755,6 +1744,8 @@ function RetiredContext({
   holdQuestion: (target: HTMLElement) => (() => void) | undefined;
   hold: (target: HTMLElement) => (() => void) | undefined;
   item: string;
+  /** Whether the open waits for the registry to settle the decision's names. */
+  naming: boolean;
 }): ReactNode {
   const text = useQuery({
     queryFn: () => api.getArtifactTextWithBlocks(artifactId),
@@ -1794,7 +1785,10 @@ function RetiredContext({
     setSlots({ footer: footerSlot, header: headerSlot });
   }, [blockId, item, text.data]);
   return (
-    <div data-inbox-retired-context="">
+    <div
+      data-inbox-retired-context=""
+      {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: naming ? "" : undefined }}
+    >
       {text.isError ? (
         <p className={`mt-2 text-sm ${dangerText}`}>
           The document's current text could not be read.

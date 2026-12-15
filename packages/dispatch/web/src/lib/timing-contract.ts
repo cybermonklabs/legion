@@ -48,6 +48,10 @@ export const INBOX_OPEN_BODY_ATTRIBUTE = "data-inbox-open-body";
 /** Stands in the result for the part of it the page draws after its first frames, so an open is
  *  not complete while it is in view. */
 export const INBOX_OPEN_LATER_ATTRIBUTE = "data-inbox-open-later";
+/** Stands on the result, or on an element around it, while the agent registry has not settled
+ *  for the sessions the result names (`useInboxOpenNaming`), so an open is not complete while the
+ *  names it draws can still change. */
+export const INBOX_OPEN_NAMING_ATTRIBUTE = "data-inbox-open-naming";
 
 const INBOX_OPEN_TIMING = "inbox-open:";
 
@@ -92,6 +96,7 @@ export const INBOX_OPEN_INCOMPLETE = {
   bodyWithoutTarget: "body_without_target",
   noBody: "no_body",
   laterShown: "later_shown",
+  namesPending: "names_pending",
   targetUnpainted: "target_unpainted",
 } as const;
 export type InboxOpenIncomplete =
