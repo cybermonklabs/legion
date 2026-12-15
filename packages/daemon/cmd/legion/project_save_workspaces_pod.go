@@ -301,12 +301,15 @@ func podPython(ctx context.Context, pods projectPods, pod string, stdin io.Reade
 
 // podScriptPrelude opens directories of the pod's disk for podListingScript and podChangesScript:
 // the root from / one name at a time, and each directory below relative to the one above with
-// O_NOFOLLOW, so the kernel resolves no path that passes through a link a role made. opendir
-// answers None where nothing, or something that is no directory, is there; a link, and any other
-// error, fail the script with the path and the error on stderr.
+// O_NOFOLLOW, so the kernel resolves no path that passes through a link a role made. It asks no
+// O_DIRECTORY, under which gVisor follows a link despite O_NOFOLLOW, and takes what it opened only
+// where its fstat says a directory. opendir answers None where nothing, or something that is no
+// directory, is there; a link, and any other error, fail the script with the path and the error
+// on stderr.
 const podScriptPrelude = `import errno, os, stat, sys
 
 FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+LINK = "is a symbolic link, which this run does not follow"
 
 def shown(path):
     text = os.fsdecode(path)
@@ -327,9 +330,14 @@ def plain(path):
 
 def opendir(fd, name, path):
     try:
-        return os.open(name, FLAGS | os.O_DIRECTORY, dir_fd=fd)
+        child = os.open(name, FLAGS | os.O_NOCTTY, dir_fd=fd)
     except OSError as err:
         error = err
+    else:
+        if stat.S_ISDIR(os.fstat(child).st_mode):
+            return child
+        os.close(child)
+        return None
     try:
         mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
     except FileNotFoundError:
@@ -337,7 +345,7 @@ def opendir(fd, name, path):
     except OSError as err:
         fail("%s: %s" % (shown(path), why(err)))
     if stat.S_ISLNK(mode):
-        fail("%s is a symbolic link, which this run does not follow" % shown(path))
+        fail("%s %s" % (shown(path), LINK))
     if not stat.S_ISDIR(mode):
         return None
     fail("%s: %s" % (shown(path), why(error)))
@@ -629,7 +637,8 @@ func dockerContainer(ctx context.Context, image, dir, origin string, args ...str
 // writes `<status>\0<path>\0<reason>\0`: M, D or T as git status writes them, or ? with why the
 // file could not be compared. A regular file matches a blob of its bytes or of the Git LFS pointer
 // of its bytes; each is hashed as it is read, so no file is held in memory. It reads files alone:
-// no directory is opened through a link, and no file is opened that is not a regular file.
+// no directory is opened through a link, and no file is read that is not the regular file its
+// name holds, a file whose name changed while it was opened being ? too.
 // It exits 3 when the working copy's directory is gone.
 const podChangesScript = podScriptPrelude + `import hashlib
 
@@ -638,6 +647,18 @@ LFS = b"version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %d\n"
 
 class Changed(Exception):
     pass
+
+def unlike(fd, name, file):
+    # A file renamed over its name while it was opened is not compared as the file its name holds.
+    try:
+        named, opened = os.stat(name, dir_fd=fd, follow_symlinks=False), os.fstat(file)
+    except OSError as err:
+        return "could not be read: " + why(err)
+    if stat.S_ISLNK(named.st_mode):
+        return LINK
+    if not stat.S_ISREG(named.st_mode) or (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino):
+        return "changed while this run opened it"
+    return None
 
 def chunks(file):
     os.lseek(file, 0, os.SEEK_SET)
@@ -698,9 +719,10 @@ def judge(fd, name, entries, deletion, algorithm):
         except OSError as err:
             return b"?", "it could not be read: " + why(err)
         try:
+            reason = unlike(fd, name, file)
+            if reason:
+                return b"?", "it " + reason
             opened = os.fstat(file)
-            if not stat.S_ISREG(opened.st_mode):
-                return b"T", ""
             if any(oid in wanted for oid in ids(file, opened.st_size, algorithm)):
                 return None, ""
         except Changed:
@@ -715,14 +737,18 @@ def directory(root, parent):
     fd = os.dup(root)
     for name in parent.split(b"/") if parent else []:
         try:
-            child = os.open(name, FLAGS | os.O_DIRECTORY, dir_fd=fd)
+            child = os.open(name, FLAGS | os.O_NOCTTY, dir_fd=fd)
         except (FileNotFoundError, NotADirectoryError):
             child = None
         except OSError as err:
-            if err.errno != errno.ELOOP:
+            if err.errno not in (errno.ELOOP, errno.ENXIO):
                 os.close(fd)
                 return None, "its directory %s could not be read: %s" % (shown(parent), why(err))
             child = None
+        else:
+            if not stat.S_ISDIR(os.fstat(child).st_mode):
+                os.close(child)
+                child = None
         os.close(fd)
         if child is None:
             return None, ""

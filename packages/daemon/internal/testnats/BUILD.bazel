@@ -8,6 +8,9 @@ go_library(
         "leakcheck.go",
         "loopback.go",
         "nats.go",
+        "serverlock.go",
+        "serverlock_linux.go",
+        "serverlock_other.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/testnats",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -28,6 +31,7 @@ go_test(
         "inprocess_test.go",
         "loopback_test.go",
         "nats_test.go",
+        "serverlock_test.go",
     ],
     embed = [":testnats"],
     # Its tests start NATS containers through the runner's Docker.
