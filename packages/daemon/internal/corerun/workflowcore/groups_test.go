@@ -53,9 +53,9 @@ func TestAMoveAnOpenChildHoldsWaitsOnTheChildren(t *testing.T) {
 	r, report := planned(t)
 	r.openChild("LEGION-209", "todo")
 	got := r.apply(report.Key, workflow.NewReport(0, report))
-	kinds := make([]workflow.EffectKind, len(got.Effects))
-	for i, f := range got.Effects {
-		kinds[i] = f.Kind
+	var kinds []workflow.EffectKind
+	for _, f := range workflowEffects(got.Effects) {
+		kinds = append(kinds, f.Kind)
 	}
 	if want := []workflow.EffectKind{workflow.EffectAwaitChildren, workflow.EffectNotice, workflow.EffectEndStep}; !reflect.DeepEqual(kinds, want) {
 		t.Fatalf("the planner's report emitted %v, want %v", kinds, want)
@@ -116,7 +116,8 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRecorded(t *testing.T)
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:merger:merging:default:0:1:m1:", Claim: merger.Claim, Role: "merger", Task: "default",
 		Generation: 7, Serving: 7, Entry: 1, Commit: "m1"}
 	got := r.apply(report.Key, workflow.NewReport(0, report))
-	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) || len(got.Effects) == 0 || got.Effects[len(got.Effects)-1].Kind != workflow.EffectJudgeClose {
+	effects := workflowEffects(got.Effects)
+	if answer := workflowcore.AnswerOf(got); answer != (workflowcore.Answer{}) || len(effects) == 0 || effects[len(effects)-1].Kind != workflow.EffectJudgeClose {
 		t.Fatalf("the merger's completion was answered %+v with %+v, want it taken, judging the close last", answer, got.Effects)
 	}
 	if n := r.count(`select count(*) from issues where key = $1 and not merger_completion_owed`, issueKey); n != 1 {
@@ -148,7 +149,8 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 		Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2", Body: `{"head":"c2"}`, Write: workflow.WriteWritten, Record: "rec-implement",
 		Version: 1, Session: "ses-implementer", GitHubUnread: true}
 	held := r.apply(report.Key, workflow.NewReport(0, report))
-	if len(held.Effects) == 0 || held.Effects[len(held.Effects)-1].Notice.Kind != workflow.NoticePullRequestMissing {
+	heldEffects := workflowEffects(held.Effects)
+	if len(heldEffects) == 0 || heldEffects[len(heldEffects)-1].Notice.Kind != workflow.NoticePullRequestMissing {
 		t.Fatalf("the held completion emitted %+v, want the pull-request-missing notice last", held.Effects)
 	}
 	moved := record.PullRequest{State: record.PullRequestOpen, HeadSHA: "c2"}
@@ -193,7 +195,7 @@ func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 		t.Fatalf("the linked pull requests = %+v, want #43 with its request for changes", linked)
 	}
 	if _, err := r.scripted(func(s *workflow.State) { s.Linked[0].Decision = workflow.ReviewDecision{} }).
-		Apply(r.t.Context(), issueKey, "clear", workflow.NewReport(0, workflow.Report{Key: "clear", Role: "reviewer", Task: "default"})); err != nil {
+		Apply(r.t.Context(), issueKey, "clear", workflowcore.Event(issueKey, workflow.NewReport(0, workflow.Report{Key: "clear", Role: "reviewer", Task: "default"}))); err != nil {
 		t.Fatal(err)
 	}
 	if n := r.count(`select count(*) from pull_requests where number = 43 and review_decision is null`); n != 1 {

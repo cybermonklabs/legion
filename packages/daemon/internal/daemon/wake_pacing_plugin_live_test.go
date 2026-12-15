@@ -47,6 +47,7 @@ const wakePluginCause = "it ran an older plugin and was started again on the cur
 // stale-caller refusal, the stale registration's answer, split relaunch prompt and missing
 // restored-row log each fail at a different runtime boundary.
 func TestWakePacingAndLoadedPluginCutoverLive(t *testing.T) {
+	// Not parallel: startRig calls fixtureenv.Live, which gives the process back the operator's own environment, as t.Setenv does.
 	t.Run("no-rate-wave-and-pause", wakePluginNoRate)
 	t.Run("explicit-rate-zero-pause", wakePluginRateZeroPause)
 	for _, controller := range []bool{true, false} {

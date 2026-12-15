@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
@@ -46,7 +47,12 @@ func TestTheCompletionsResultIsTheRunnersAnswer(t *testing.T) {
 			corerun.Result[workflow.Effect]{},
 			intake.Result{Refusal: recorded, Unspent: true}},
 	} {
-		if got := workflowcore.CompletionResult(c.result, fact); !reflect.DeepEqual(got, c.want) {
+		result := corerun.Result[composed.WorkflowDeliveryEffect]{At: c.result.At, Repeat: c.result.Repeat, Spent: c.result.Spent}
+		for _, effect := range c.result.Effects {
+			result.Effects = append(result.Effects, composed.WorkflowDeliveryEffect{Part: composed.PartWorkflow,
+				Workflow: composed.WorkflowEffect{Part: composed.PartWorkflow, Issue: issueKey, Workflow: effect}})
+		}
+		if got := workflowcore.CompletionResult(result, fact); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: the result = %+v (refusal %+v), want %+v (refusal %+v)", c.name, got, got.Refusal, c.want, c.want.Refusal)
 		}
 	}

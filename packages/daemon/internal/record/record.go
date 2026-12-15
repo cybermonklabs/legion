@@ -1403,6 +1403,10 @@ type RunningStep struct {
 	Agent       claim.Agent
 	RunsAsAgent claim.Agent
 	Held        bool
+	// AgentWaitEffect is positive where the workflow core owns this step's wait for its agent
+	// (pods.RunningRow.AgentWaitEffect); the legacy hand-on skips such a step but keeps it as a
+	// FIFO blocker. Zero for a legacy wait or a step that waits for nothing.
+	AgentWaitEffect int64
 }
 
 // RunningOf is the running steps of an issue standing where stands says (Issue.Running) from the
@@ -1480,7 +1484,7 @@ var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 // row: the running steps (RunningOf), the step a stop ended (Postgres.StoppedStep) and the steps
 // that wait for their agent (Postgres.AgentWaiters) each read it.
 func stepOfRow(row pods.RunningRow) RunningStep {
-	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
+	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}, AgentWaitEffect: row.AgentWaitEffect}
 	switch row.Kind {
 	case PlaceRetro:
 		step.Phase = phase.Retro
@@ -5188,6 +5192,9 @@ type Store interface {
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)
+	StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error)
+	ClearStartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the

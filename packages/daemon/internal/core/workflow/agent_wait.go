@@ -247,6 +247,13 @@ func agentAvailable(s State, at core.Time, generation int64, point *WorkPoint) (
 		st.removeAgentWait(i)
 		t.Wait = ""
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		// The re-entry runs the same entry checks as a direct entry: a child that opened while the
+		// start waited for its agent holds the retro and tells the owner, rather than entering it.
+		if st.holdsStart(t, w.Start.MovedBack, w.Start.Report, Notice{}) {
+			st.rememberHeldRetroAgent(t.ID)
+			continue
+		}
+		t = st.s.Tasks[ti]
 		st.enterReady(t, step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true, w.Start.Failed)
 	}
 	return st.s, st.effects

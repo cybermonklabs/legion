@@ -48,8 +48,10 @@
 //   - Rows: phases rows of a task's places, every handoff field, the whole review decision, the
 //     reviewed head and the reviews. A row's failed tasks and rating have no column: the evidence
 //     keeps the one, the rate_retro carrier writes the other.
-//   - Applied: none is loaded; the runner answers a spent key before the step. Owed: the kept
-//     owe_task and owe_entry effects. LastEffect: core_subjects.minted.
+//   - Applied: none is loaded; the runner answers a spent key before the step. Owed: each open
+//     step obligation of the issue in the project's obligation table (core_obligation_tables, the
+//     one store of an obligation), in episode order, its claim read from the owe_task or owe_entry
+//     effect kept as the owed task's detail (owedOn). LastEffect: core_subjects.minted.
 //
 // # How each effect is carried
 //

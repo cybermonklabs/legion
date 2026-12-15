@@ -495,6 +495,22 @@ func (r *doneByChecksRig) walkReview(number int, head string) {
 	r.walk(fmt.Sprintf("an approving review of #%d at %s", number, head), func() { r.reviewOf(r.key, number, head, phase.Accepting) })
 }
 
+// walkReviewMerged is the reviewer's round when the issue's pull request merged before the run:
+// submit_review is refused REVIEW_NO_PULL_REQUEST on the merged pull request. A person's APPROVED
+// review relayed from GitHub sets the round's decision, and the reviewer's handoff then runs
+// settleRound (step.go Reviewing case), where reviewRound reads the merged pull request as
+// roundApproved (review.go:223) and moveOn advances the issue to accepting.
+func (r *doneByChecksRig) walkReviewMerged(head string) {
+	r.t.Helper()
+	r.walk("the reviewer's round on the merged pull request", func() {
+		c := r.worker(claim.RoleReviewer)
+		r.taskOf(c)
+		c.endTurn()
+		r.publishReview(r.number, "APPROVED")
+		r.finish(c, "review", api.HandoffCompleteRequest{Summary: "reviewed", Commit: head}, phase.Accepting)
+	})
+}
+
 // walkSignOff is the tree architect's sign-off of the walk's issue.
 func (r *doneByChecksRig) walkSignOff() {
 	r.t.Helper()

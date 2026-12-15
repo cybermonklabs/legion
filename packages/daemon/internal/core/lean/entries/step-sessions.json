@@ -31,18 +31,66 @@
     }
   },
   "theorems": [
-    { "name": "Sessions.Faults.L7.refutes", "module": "Cores.Sessions.Faults.L7", "test": "TestLean_l7_refutes" },
-    { "name": "Sessions.Faults.L7.valid", "module": "Cores.Sessions.Faults.L7", "test": "TestLean_l7_valid" },
-    { "name": "Sessions.Faults.L7.ready_refutes", "module": "Cores.Sessions.Faults.L7", "test": "TestLean_l7_ready_refutes" },
-    { "name": "Sessions.Faults.L7.ready_valid", "module": "Cores.Sessions.Faults.L7", "test": "TestLean_l7_ready_valid" },
-    { "name": "Sessions.Faults.L12.owed_refutes", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_owed_refutes" },
-    { "name": "Sessions.Faults.L12.owed_valid", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_owed_valid" },
-    { "name": "Sessions.Faults.L12.owed_ready_refutes", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_owed_ready_refutes" },
-    { "name": "Sessions.Faults.L12.owed_ready_valid", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_owed_ready_valid" },
-    { "name": "Sessions.Faults.L12.queue_refutes", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_queue_refutes" },
-    { "name": "Sessions.Faults.L12.queue_valid", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_queue_valid" },
-    { "name": "Sessions.Faults.L12.queue_ready_refutes", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_queue_ready_refutes" },
-    { "name": "Sessions.Faults.L12.queue_ready_valid", "module": "Cores.Sessions.Faults.L12", "test": "TestLean_l12_queue_ready_valid" },
+    {
+      "name": "Sessions.Faults.L7.refutes",
+      "module": "Cores.Sessions.Faults.L7",
+      "test": "TestLean_l7_refutes"
+    },
+    {
+      "name": "Sessions.Faults.L7.valid",
+      "module": "Cores.Sessions.Faults.L7",
+      "test": "TestLean_l7_valid"
+    },
+    {
+      "name": "Sessions.Faults.L7.ready_refutes",
+      "module": "Cores.Sessions.Faults.L7",
+      "test": "TestLean_l7_ready_refutes"
+    },
+    {
+      "name": "Sessions.Faults.L7.ready_valid",
+      "module": "Cores.Sessions.Faults.L7",
+      "test": "TestLean_l7_ready_valid"
+    },
+    {
+      "name": "Sessions.Faults.L12.owed_refutes",
+      "module": "Cores.Sessions.Faults.L12",
+      "test": "TestLean_l12_owed_refutes"
+    },
+    {
+      "name": "Sessions.Faults.L12.owed_valid",
+      "module": "Cores.Sessions.Faults.L12",
+      "test": "TestLean_l12_owed_valid"
+    },
+    {
+      "name": "Sessions.Faults.L12.owed_ready_refutes",
+      "module": "Cores.Sessions.Faults.L12",
+      "test": "TestLean_l12_owed_ready_refutes"
+    },
+    {
+      "name": "Sessions.Faults.L12.owed_ready_valid",
+      "module": "Cores.Sessions.Faults.L12",
+      "test": "TestLean_l12_owed_ready_valid"
+    },
+    {
+      "name": "Sessions.Faults.L12.queue_refutes",
+      "module": "Cores.Sessions.Faults.L12",
+      "test": "TestLean_l12_queue_refutes"
+    },
+    {
+      "name": "Sessions.Faults.L12.queue_valid",
+      "module": "Cores.Sessions.Faults.L12",
+      "test": "TestLean_l12_queue_valid"
+    },
+    {
+      "name": "Sessions.Faults.L12.queue_ready_refutes",
+      "module": "Cores.Sessions.Faults.L12",
+      "test": "TestLean_l12_queue_ready_refutes"
+    },
+    {
+      "name": "Sessions.Faults.L12.queue_ready_valid",
+      "module": "Cores.Sessions.Faults.L12",
+      "test": "TestLean_l12_queue_ready_valid"
+    },
     {
       "name": "Sessions.state_decode_encode",
       "module": "Cores.Sessions.Codec",

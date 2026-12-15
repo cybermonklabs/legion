@@ -14,8 +14,13 @@
 -- No earlier release reads these tables or the owedEffect key a start the core owes carries, which
 -- it refuses to decode. The way back drops the tables and takes the key off every queued start,
 -- with every daemon sharing the database stopped: what the tables held is the runner's alone, and
--- the release before has no runner.
+-- release before has no runner.
 --
+-- core_subjects holds the minted id each open obligation's episode names (migration
+-- 20261214221811, core_obligation_tables and core_obligation_points). Dropping core_subjects
+-- restarts minted at 0, so this way back must run only once that migration's way back has dropped
+-- those tables: never drop core_subjects while an open obligation remains, or a new effect would
+-- mint an id the obligation still names.
 -- begin;
 -- drop table if exists core_effects;
 -- drop table if exists core_events;
