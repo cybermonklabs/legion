@@ -1,4 +1,4 @@
-import Cores.Workflow.Proofs
+import Cores.Workflow.SettleAttest
 import Cores.Workflow.SettleKeeps
 
 /-!
@@ -63,18 +63,35 @@ def HeldReleased (B C : Stepping) : Prop :=
       ∀ k < B.s.tasks.length, ReleaseOne k (X k) (X (k + 1)))
 
 /-- doc.go's first pass from `st`: the settle of the attestations, as `settle_moves` states it, keeping the event's
-time, the open runs and the settings the later passes read. -/
+time, the open runs and the settings the later passes read. Each task does what its rule says (`AttestRule`): made
+done where its attestation is complete, sent back to its first attesting place, or moved on. -/
 def AttestationsSettled (st A : Stepping) : Prop :=
   SettleKeeps.Kept st A ∧
   ((st.s.attests = false ∨ st.s.lingers = true) → A = st) ∧
   A.s.applied = st.s.applied ∧ A.s.movedAt = st.s.movedAt ∧ A.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
   ∃ m, A.effects = st.effects ++ m ∧
-    ∀ j, A.s.tasks.getD j default = st.s.tasks.getD j default ∨
+    (∀ j, A.s.tasks.getD j default = st.s.tasks.getD j default ∨
          A.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
          (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
           ((A.s.tasks.getD j default).wait = WaitAttestation ∨
            ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
-                    (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))
+                    (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
+    (st.s.attests = true → st.s.lingers = false → ∀ j, j < st.s.tasks.length →
+      SettleAttest.AttestRule st.s (st.s.tasks.getD j default) (A.s.tasks.getD j default) m)
+
+/-- The settle that does nothing does not settle `completeCase`: its passed task's attestation is complete, and the
+rule makes it done. -/
+theorem identity_does_not_settle :
+    ¬ AttestationsSettled SettleAttest.completeCase SettleAttest.completeCase := by
+  rintro ⟨-, -, -, -, -, m, -, -, hr⟩
+  have hA := (hr rfl rfl 0 (by decide)).1 rfl (by decide +kernel)
+  have h1 := congrArg Task.state hA
+  exact absurd h1 (by decide)
+
+/--
+info: 'Workflow.SettlePasses.identity_does_not_settle' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms identity_does_not_settle
 
 /-! ## The copy's release meets the rule -/
 

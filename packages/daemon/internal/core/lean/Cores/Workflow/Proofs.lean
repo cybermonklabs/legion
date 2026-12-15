@@ -198,7 +198,7 @@ ready cases, with the task's told record reset where a retro hold could apply an
 `fromAgentWait`; every other held start is passed over. `start_point_coverage` starts one and
 passes over it while its agent is busy.
 
-In clauses 18 to 21, where the tasks' ids are distinct, the settle of the attestations (`settle_moves`,
+In clauses 18 to 21, where the tasks' ids are distinct, the settle of the attestations (`settle_moves_frame`,
 `ProofsSettle.lean`) is stated too (`SettleFacts`): it only appends effects, and each task is as the
 report left it, made done, or (waiting for its attestation or not implementing) waits for it or has
 the end of its run or its attester's join emitted. With two tasks of one id the settle moves a task by
@@ -216,7 +216,7 @@ pre- and post-taking review rounds agree (`reviewRound_taken`); passing and fail
 classified across late, move, hold, return and review-attestation refusal outcomes. The attesting
 stuck round's detailed outcome, including when a stuck notice is told, remains weaker than clause 11.
 
-The return clauses describe the stepping before settling. `settle_moves` describes the output under
+The return clauses describe the stepping before settling. `settle_moves_frame` describes the output under
 distinct task ids; only clause 24 includes these settle facts in its conclusion.
 
 C4: the workflow core has no `Limits`. Its step reads none; the composed step computes each
@@ -5594,7 +5594,7 @@ def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
 
 theorem settleFacts_of {pre : Stepping} {out : State × List Effect} (hS : Settles pre out)
     (hN : (pre.s.tasks.map (·.id)).Nodup) : SettleFacts pre out := by
-  obtain ⟨-, -, -, hids, m, hm, hall⟩ := settle_moves pre hN
+  obtain ⟨-, -, -, hids, m, hm, hall⟩ := settle_moves_frame pre hN
   subst hS
   exact ⟨hids, m, hm, hall⟩
 
