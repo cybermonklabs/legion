@@ -1948,7 +1948,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   Each holder of a slot is counted in one state, the first of these five that is true of it.
   `working`: a claim of the holder is in a turn, a start of one of its roles is on its way, or a claim of it holds a task that no turn has taken yet.
   A claim is in a turn while its last turn is open and its process runs: a compaction of its session is no turn, and neither is the open turn of a process the runtime has reported gone.
-  A start is on its way while the outbox holds it, whether a lane runs it, it waits to try again or a pause holds it, while the start of a claim of one of its roles has not reached ready, and while a released pod is coming back for one of its roles that has not taken its first turn.
+  A start is on its way while the outbox holds it, whether a lane runs it, it waits to try again or a pause holds it, and while the start of a claim of one of its roles has not reached ready.
   A launch the daemon owes a claim is on its way too once the claim's process has ended: the relaunch after the process died, after the daemon replaced its pod or after something outside the pod ended it, and a replacement the daemon queued before the process ended.
   A launch queued to replace a process that still runs does not count while that process runs: the claim reads by that process's turn, or as idle.
   A launch that the tree's lifecycle refuses, or that ends with nothing started, is no longer on its way.
@@ -1961,7 +1961,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   A P0 holder is counted in one of them like any other, so the five states add up to the slots in use.
 
   The time after `oldest` is the earliest moment a holder of that count entered its state, in UTC to the minute.
-  A `working` holder entered it at the start of its oldest open turn, else at the oldest moment at which a start or a task of its roles still on its way was queued or began: when the outbox queued a start, when a claim's start that has not reached ready began, when the daemon queued a launch it owes a claim, when a pod was woken, or when a task that no turn has taken was queued.
+  A `working` holder entered it at the start of its oldest open turn, else at the oldest moment at which a start or a task of its roles still on its way was queued or began: when the outbox queued a start, when a claim's start that has not reached ready began, when the daemon queued a launch it owes a claim, or when a task that no turn has taken was queued.
   A launch keeps the moment it was queued while pacing holds it and through each start step until ready.
   A daemon restart keeps that time only for a start already under way or a relaunch of a process end the claim records.
   A replacement parked over a process with no recorded end loses its wake at restart, and its queue time goes with it.

@@ -268,8 +268,8 @@ func (e envoyEnvelope) factID() string {
 	return e.EventID
 }
 
-// legionWakeSubject is the one subject the Envoy listener reports a wake of a released pod on,
-// and the whole of the wake durable's filter (OpenConsumers). It is a new leaf under
+// legionWakeSubject is the one subject the Envoy listener reports a wake on, and the whole of the
+// wake durable's filter (OpenConsumers). It is a new leaf under
 // notifications.legion.>, which the stream already carries, so it needs no stream change and no
 // new grant. Every daemon consumes it: the listener does not know which daemon owns a session.
 // A role report names its project in its token, so a daemon decodes another project's role
