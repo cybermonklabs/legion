@@ -40,6 +40,7 @@ import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
   actOnAttempt,
+  confirmWrite,
   isUserTurnCandidate,
   type QueuedRecovery,
   recoverOnAttempt,
@@ -64,7 +65,7 @@ import type { ContentBlock } from "@legion/pi-shared/pi-types"
 import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
-import { rememberBounded } from "./bounded-set"
+import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ChannelNotificationOutcome } from "./envoy-channel-server"
 import {
   type InboxHold,
@@ -75,7 +76,7 @@ import {
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
-import type { UserTurnState } from "./user-turn-state"
+import type { LateWrite, UserTurnState } from "./user-turn-state"
 
 /**
  * How long a person's direct message waits on Dispatch's acceptance. An unresolved answer leaves
@@ -235,11 +236,18 @@ export const NATIVE_WRITE_UNKNOWN_REPLY =
   "Claude Code cannot tell whether this message reached the session. It may already have arrived, so it was not sent again. If you send it again, it may run twice."
 
 /** The error reply of a Send whose line the bridge answered `transcript_unread`, where the bridge's
- *  later evidence decided Claude Code did not take it (its `refused` line, `InboxReceiptsHost`). It
- *  replaces the cannot-tell reply (`NATIVE_WRITE_UNKNOWN_REPLY`): a reply without a reason settles
- *  the attempt failed and clears its hold. */
+ *  later evidence decided Claude Code did not take it and no Stop withdrew it (its `refused` line,
+ *  `InboxReceiptsHost`). It replaces the cannot-tell reply (`NATIVE_WRITE_UNKNOWN_REPLY`): a reply
+ *  without a reason settles the attempt failed and clears its hold. */
 export const NATIVE_WRITE_REFUSED_REPLY =
   "Claude Code did not run this message: the session never took it. Send it again to run it."
+
+/** The error reply of a Send the Legion bridge withdrew at a Stop, with the Stop's words
+ *  `reason`: a withdrawal the bridge answered on the Send's own line, or sent later as its
+ *  `refused` line (`InboxReceiptsHost`). */
+export function bridgeWithdrewReply(reason: string): string {
+  return `Claude Code did not run this message: the Legion bridge withdrew it (${reason}). Send it again to run it.`
+}
 
 /** What stderr says where Dispatch's answer to an error reply carries no `reply_reason` for its
  *  `reason`: a Dispatch older than reply reasons ignored the reason and settled the attempt failed,
@@ -692,7 +700,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           ),
         )
     },
-    refused: (hold, reason) => lateRefusal(hold, reason),
+    refused: (hold, reason, withdrawn) => lateRefusal(hold, reason, withdrawn),
   })
 
   /** The reserved attempt whose line the bridge holds as `hold`: the one attempt of the hold's
@@ -710,31 +718,53 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  inbox watches for the `settled` or `refused` line the bridge's later evidence sends
    *  (`InboxReceiptsHost`), by its line's row id: `row` is Claude Code's transcript giving the
    *  Send's own row since, and `take` that settled line. While its reservation stands, each goes
-   *  the way every Send's row and settled line go (`written`, `heldAttempt`); once the cannot-tell
-   *  reply confirmed it, neither posts a receipt there, so `confirm` posts the write receipt once
-   *  both are in, and a refused line posts `NATIVE_WRITE_REFUSED_REPLY`. In memory only: after a
-   *  restart in between nothing is posted, and the cannot-tell reply stands. */
-  interface LateWrite {
+   *  the way every Send's row and settled line go (`nativeWrite`, `heldAttempt`); once the
+   *  cannot-tell reply confirmed it, neither posts a receipt there, so `confirm` posts the write
+   *  receipt once both are in, and a refused line posts its error reply (`lateRefusal`). The turn
+   *  state saves each with what has come (`UserTurnState.lateWrites`), so a restarted server
+   *  keeps watching and posts once both are in, in either order. At most
+   *  `ANSWERED_DELIVERIES_MAX` are kept, the oldest dropped. */
+  interface LateWatch {
     readonly key: string
     readonly messageId: string
-    readonly written: () => Promise<void>
     readonly confirm: () => Promise<void>
     row: boolean
     take: boolean
   }
-  const lateWrites = new Map<string, LateWrite>()
+  const lateWrites = new Map<string, LateWatch>()
 
-  const lateWrite = ([id, uuid]: InboxHold): LateWrite | undefined => {
+  const saveLateWrites = (): void => {
+    const watches = [...lateWrites].map(
+      ([uuid, { key, row, take }]): LateWrite => ({ key, uuid, row, take }),
+    )
+    void state.saveLateWrites(watches).catch((error: unknown) => {
+      warn(`could not save the watched Sends answered transcript_unread: ${messageFor(error)}`)
+    })
+  }
+
+  const watchLate = (uuid: string, late: LateWatch): void => {
+    rememberBoundedEntry(lateWrites, uuid, late, ANSWERED_DELIVERIES_MAX)
+    saveLateWrites()
+  }
+
+  const lateWrite = ([id, uuid]: InboxHold): LateWatch | undefined => {
     const late = lateWrites.get(uuid)
     return late?.messageId === id ? late : undefined
   }
 
-  const postLateWrite = (uuid: string, late: LateWrite): void => {
+  /** Posts the write receipt once both are in. The watch stays saved until the post succeeds, so
+   *  a failed one is posted again by the next restart. */
+  const postLateWrite = (uuid: string, late: LateWatch): void => {
     if (!late.row || !late.take || !state.receiptConfirmed(late.key)) return
     lateWrites.delete(uuid)
-    void actOnAttempt(late.key, late.confirm).catch((error: unknown) => {
-      warn(`could not confirm the native write of attempt ${late.key}: ${messageFor(error)}`)
-    })
+    void actOnAttempt(late.key, late.confirm).then(
+      () => saveLateWrites(),
+      (error: unknown) => {
+        warn(`could not confirm the native write of attempt ${late.key}: ${messageFor(error)}`)
+        lateWrites.set(uuid, late)
+        saveLateWrites()
+      },
+    )
   }
 
   const lateRow = (uuid: string): void => {
@@ -743,34 +773,65 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     late.row = true
     record(uuid, late.messageId)
     if (state.receiptConfirmed(late.key)) {
+      saveLateWrites()
       postLateWrite(uuid, late)
       return
     }
     lateWrites.delete(uuid)
-    void late
-      .written()
-      .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
+    saveLateWrites()
+    void nativeWrite(late.key, late.confirm).catch((error: unknown) =>
+      warn(`could not confirm a native write: ${messageFor(error)}`),
+    )
   }
 
   const lateTake = (hold: InboxHold): void => {
     const late = lateWrite(hold)
     if (late === undefined) return
     late.take = true
+    saveLateWrites()
     postLateWrite(hold[1], late)
   }
 
-  const lateRefusal = (hold: InboxHold, reason: string): void => {
+  const lateRefusal = (hold: InboxHold, reason: string, withdrawn: boolean): void => {
     const late = lateWrite(hold)
     const attempt = late === undefined ? undefined : parseAttemptKey(late.key)
     if (late === undefined || attempt === undefined) return
     lateWrites.delete(hold[1])
+    saveLateWrites()
     options.log?.(
-      `the Legion bridge decided Claude Code did not take attempt ${late.key}: ${reason}`,
+      withdrawn
+        ? `the Legion bridge withdrew attempt ${late.key}: ${reason}`
+        : `the Legion bridge decided Claude Code did not take attempt ${late.key}: ${reason}`,
     )
     const target = messageReplyTarget({ id: attempt.messageId, attempt: attempt.attempt })
-    void actOnAttempt(late.key, () =>
-      errorReplyRecorded(target, NATIVE_WRITE_REFUSED_REPLY, recordReply),
-    ).catch((error: unknown) => warn(replyWarning(attempt.messageId, error)))
+    const text = withdrawn ? bridgeWithdrewReply(reason) : NATIVE_WRITE_REFUSED_REPLY
+    void actOnAttempt(late.key, () => errorReplyRecorded(target, text, recordReply)).catch(
+      (error: unknown) => warn(replyWarning(attempt.messageId, error)),
+    )
+  }
+
+  // A restored watch posts under the session this record is for, as recovery's accepts do. Its
+  // confirmed receipt is the cannot-tell reply, so a refusal it posts is a follow-up of that reply.
+  const restoredActor = options.sessionId()
+  for (const { key, uuid, row, take } of state.lateWrites()) {
+    const attempt = parseAttemptKey(key)
+    if (attempt === undefined) continue
+    const late: LateWatch = {
+      key,
+      messageId: attempt.messageId,
+      confirm: () =>
+        confirmWrite(
+          () => options.dispatch(ACCEPT_TIMEOUT_MS),
+          restoredActor,
+          attempt.messageId,
+          attempt.attempt,
+        ),
+      row,
+      take,
+    }
+    lateWrites.set(uuid, late)
+    if (state.receiptConfirmed(key)) rememberBounded(answered, key, ANSWERED_DELIVERIES_MAX)
+    postLateWrite(uuid, late)
   }
 
   const holdsAttempt = (key: string): boolean => awaited.some((row) => row.key === key)
@@ -1073,18 +1134,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               receiptBridge &&
               inboxRows === "attempt" &&
               uuid !== undefined &&
-              bridgeWritten !== undefined &&
               confirm !== undefined &&
               !state.nativeWritten(key)
             ) {
-              lateWrites.set(uuid, {
-                key,
-                messageId: turn.messageId,
-                written: bridgeWritten,
-                confirm,
-                row: false,
-                take: false,
-              })
+              watchLate(uuid, { key, messageId: turn.messageId, confirm, row: false, take: false })
             }
           }
           forgetRow(started.expected)

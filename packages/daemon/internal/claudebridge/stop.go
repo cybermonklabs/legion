@@ -453,6 +453,7 @@ func (b *bridge) withdrawCancelled(p *turnStop, uuid string) {
 		return
 	}
 	ds := b.takeEach(uuid)
+	b.lateDropped(uuid)
 	delete(b.handed, uuid)
 	pending := &pendingWithdrawal{p: p, reason: stopReason(p), expired: p.answer != nil}
 	for _, d := range ds {

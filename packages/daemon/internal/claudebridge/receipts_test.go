@@ -1,11 +1,17 @@
 package claudebridge
 
 import (
+	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (r *rig) receiptClient(id string) *inboxClient {
@@ -204,39 +210,187 @@ func unreadAtTheBound(t *testing.T, files *journalFiles, extra []string, content
 	return r, inbox, held
 }
 
-// A marked person's Send answered transcript_unread stays owed: the first read that started after
-// its step's end and succeeds decides it, the one the last failed read's retry started or else
-// the one the person's next Send starts. Where Claude Code wrote its row, its take is recorded
-// once and the receipts connection gets one settled line; where it did not, one refused line.
-// Claude Code is written the Send once.
-func TestALaterReadDecidesASendAnsweredTranscriptUnreadOnTheReceiptsConnection(t *testing.T) {
-	const laterUUID = "44444444-4444-4444-8444-444444444444"
+// lateDecisions fails the test unless the journal holds takes take records and refusals refused
+// records of the Send, and the bridge wrote it to Claude Code once.
+func (r *rig) lateDecisions(takes, refusals int) {
+	r.t.Helper()
+	if t, n := len(r.journalAll(JournalTake, dispatchUUID)), len(r.journalAll(JournalRefused, dispatchUUID)); t != takes || n != refusals {
+		r.t.Fatalf("the journal holds %d takes and %d refusals of the Send, want %d and %d", t, n, takes, refusals)
+	}
+	if n := r.writes(dispatchUUID); n != 1 {
+		r.t.Fatalf("the bridge wrote the Send to Claude Code %d times, want once:\n%s", n, r.recorded())
+	}
+}
+
+// laterRead has the person's next Send end its step without its echo, which starts a read of the
+// transcript where none is under way, and ends the read under way with no row of its own.
+func laterRead(r *rig, inbox *inboxClient, held string) {
+	r.t.Helper()
+	inbox.writeLine(InboxDelivery{ID: "later", UUID: "44444444-4444-4444-8444-444444444444", Message: "dispatch-later",
+		Content: "<bash-stdout>the person's next Send</bash-stdout>"})
+	r.stepEnds()
+	r.readSucceeds(held, "", 2)
+}
+
+// A marked person's Send answered transcript_unread stays owed until a later read finds its row:
+// its take is recorded once, and the receipts connection gets one settled line.
+func TestALaterReadThatFindsItsRowTakesASendAnsweredTranscriptUnread(t *testing.T) {
+	r, inbox, held := unreadAtTheBound(t, &journalFiles{}, noLifecycle, "<bash-stdout>the person pasted this output</bash-stdout>")
+	receipts := r.receiptClient("receipts")
+	receipts.noAnswer()
+	laterRead(r, inbox, held)
+	receipts.receipt(JournalAckSettled, "send", dispatchUUID, 0)
+	r.quiet()
+	receipts.noAnswer()
+	r.lateDecisions(1, 0)
+}
+
+// lateOwedBridge is a bridge with no loop whose durable journal holds a marked person's Send it
+// handed over under the capture's start and then answered transcript_unread: its handover and its
+// owed mark. Claude Code has reported no state of the frame yet, and no delivery of it waits in the
+// bridge.
+func lateOwedBridge(t *testing.T) *bridge {
+	t.Helper()
+	b := &bridge{log: log.New(io.Discard, "", 0), offered: map[string]struct{}{}, claimed: map[string]struct{}{}}
+	j := withTestJournal(t, b)
+	records, _ := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}},
+		[]JournalRecord{{Kind: JournalOwed, ID: "send", UUID: dispatchUUID}}, nil)
+	if err := j.Append(records...); err != nil {
+		t.Fatal(err)
+	}
+	b.indexJournal(records)
+	b.handed = map[string]*handedFrame{dispatchUUID: {}}
+	return b
+}
+
+// Of the lifecycle states Claude Code reports of a Send answered transcript_unread, only its drop
+// of the frame unrun at a stop's own cancel, a cancelled state or a cancel answered cancelled, is
+// positive evidence that it never ran: the withdrawal of its message and its refusal with the
+// stop's words are recorded, which owes one refused line that says the stop withdrew it. A
+// cancelled state with no stop's cancel, and one after a start, prove neither take nor non-take,
+// so the Send stays owed and nothing is recorded.
+func TestOnlyAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *testing.T) {
 	for _, row := range []struct {
-		name, content, kind string
-		count               int
+		name     string
+		cancel   bool
+		answered bool
+		states   []string
+		refused  bool
 	}{
-		{name: "its row", content: "<bash-stdout>the person pasted this output</bash-stdout>", kind: JournalAckSettled},
-		{name: "no row", content: "dropped say never taken", kind: JournalAckRefused, count: 1},
+		{name: "a stop's cancel, then cancelled", cancel: true, states: []string{"cancelled"}, refused: true},
+		{name: "a stop's cancel answered cancelled", cancel: true, answered: true, refused: true},
+		{name: "cancelled with no stop's cancel", states: []string{"cancelled"}},
+		{name: "a stop's cancel, then started and cancelled", cancel: true, states: []string{"started", "cancelled"}},
+		{name: "started, then cancelled", states: []string{"started", "cancelled"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r, inbox, held := unreadAtTheBound(t, &journalFiles{}, noLifecycle, row.content)
-			receipts := r.receiptClient("receipts")
-			receipts.noAnswer()
-			inbox.writeLine(InboxDelivery{ID: "later", UUID: laterUUID, Message: "dispatch-later", Content: "<bash-stdout>the person's next Send</bash-stdout>"})
-			r.stepEnds()
-			r.readSucceeds(held, "", 2)
-			receipts.receipt(row.kind, "send", dispatchUUID, row.count)
-			r.quiet()
-			receipts.noAnswer()
-			takes, refusals := len(r.journalAll(JournalTake, dispatchUUID)), len(r.journalAll(JournalRefused, dispatchUUID))
-			if want := map[string][2]int{JournalAckSettled: {1, 0}, JournalAckRefused: {0, 1}}[row.kind]; takes != want[0] || refusals != want[1] {
-				t.Fatalf("the journal holds %d takes and %d refusals of the Send, want %v", takes, refusals, want)
+			b := lateOwedBridge(t)
+			if row.cancel {
+				p := &turnStop{requests: []stopRequest{{id: "stop", turn: "turn"}}}
+				b.handed[dispatchUUID].stop, b.handed[dispatchUUID].cancel = p, "cancel-1"
+				b.cancelling = map[string]cancelRequest{"cancel-1": {p: p, uuid: dispatchUUID}}
 			}
-			if n := r.writes(dispatchUUID); n != 1 {
-				t.Fatalf("the bridge wrote the Send to Claude Code %d times, want once:\n%s", n, r.recorded())
+			if row.answered {
+				b.cancelAnswered("cancel-1", "success", json.RawMessage(`{"cancelled":true}`))
+			}
+			for _, state := range row.states {
+				b.frameLifecycle(dispatchUUID, state)
+			}
+			if !row.refused {
+				if len(b.journalOps) > 0 || b.journalFlight != nil {
+					t.Fatalf("the bridge records %+v of a Send no evidence decided", append(b.journalOps, b.journalFlight...))
+				}
+				return
+			}
+			settleJournal(t, b)
+			const reason = "withdrawn by a stop of turn turn"
+			records := b.journal.Records()
+			tail := records[max(len(records)-2, 0):]
+			wantTail := []JournalRecord{
+				{Kind: JournalWithdrawn, ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Reason: reason},
+				{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1, Reason: reason},
+			}
+			for i := range tail {
+				tail[i].Seq, tail[i].At = 0, time.Time{}
+			}
+			if !reflect.DeepEqual(tail, wantTail) {
+				t.Fatalf("the journal ends with %+v, want %+v", tail, wantTail)
+			}
+			w := newReceiptsWatch("receipts")
+			b.addReceipts(w)
+			want := receiptLine{Kind: JournalAckRefused, ID: "send", UUID: dispatchUUID, Error: reason, Count: 1, Withdrawn: true}
+			if got := testwait.Receive(t, "the refused line", w.lines); got != want {
+				t.Fatalf("the receipts connection got %+v, want %+v", got, want)
 			}
 		})
 	}
+}
+
+// A Send answered transcript_unread that Claude Code dropped unrun at a stop's cancel is withdrawn
+// for good: a restart from the journal that drop left hands it to no Claude Code, and answers a
+// line of it offered again withdrawn. The control's journal lacks the withdrawal record, as a
+// refusal alone would leave it, and the restart replays the Send under the capture's witness.
+func TestARestartAfterAStopsCancelDropWritesTheSendNoMore(t *testing.T) {
+	for _, row := range []struct {
+		name       string
+		withdrawal bool
+	}{
+		{name: "the drop's records", withdrawal: true},
+		{name: "control: no withdrawal record"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			b := lateOwedBridge(t)
+			p := &turnStop{requests: []stopRequest{{id: "stop", turn: "turn"}}}
+			b.handed[dispatchUUID].stop, b.handed[dispatchUUID].cancel = p, "cancel-1"
+			b.cancelling = map[string]cancelRequest{"cancel-1": {p: p, uuid: dispatchUUID}}
+			b.frameLifecycle(dispatchUUID, "cancelled")
+			settleJournal(t, b)
+			var seed []JournalRecord
+			for _, record := range b.journal.Records() {
+				if record.Kind == JournalWithdrawn && !row.withdrawal {
+					continue
+				}
+				record.Seq, record.At = 0, time.Time{}
+				seed = append(seed, record)
+			}
+			r := journalRig(t, &journalFiles{}, nil, readAhead, seed, "-p", "--resume", sessionID)
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, sendScript))
+			if !row.withdrawal {
+				r.stepEnds()
+				if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+					t.Fatalf("the control's resubmission got %+v, want taken as a replay; the bridge logged:\n%s", got, r.log)
+				}
+				if n := r.writes(dispatchUUID); n != 1 {
+					t.Fatalf("the control's restart handed the Send over %d times, want once as a replay", n)
+				}
+				return
+			}
+			inbox.refusedAs("send", "withdrawn")
+			r.quiet()
+			if n := r.writes(dispatchUUID); n != 0 {
+				t.Fatalf("the restart handed the withdrawn Send over %d times:\n%s\nthe bridge logged:\n%s", n, r.recorded(), r.log)
+			}
+		})
+	}
+}
+
+// A Send answered transcript_unread whose row a later read does not find stays owed, though the
+// capture forwarded a model response after its hand-over: no line reaches the receipts
+// connection, and no take or refusal is recorded.
+func TestASendAnsweredTranscriptUnreadStaysOwedWhereALaterReadFindsNoRow(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstream.Close()
+	r, inbox, held := unreadAtTheBound(t, &journalFiles{}, append([]string{"ANTHROPIC_BASE_URL=" + upstream.URL}, noLifecycle...),
+		"script init,model,result:other:1")
+	receipts := r.receiptClient("receipts")
+	laterRead(r, inbox, held)
+	r.quiet()
+	receipts.noAnswer()
+	r.lateDecisions(0, 0)
 }
 
 // A marked person's Send answered transcript_unread, whose bridge then ended, is handed over once
@@ -253,6 +407,7 @@ func TestAReplayOfASendAnsweredTranscriptUnreadSendsOneSettledLine(t *testing.T)
 	second := first.restartedWith(nil)
 	receipts := second.receiptClient("receipts")
 	second.stepEnds()
+	second.waitFor("the replay's take", func() bool { return second.journalHolds(JournalTake, dispatchUUID) != nil })
 	receipts.receipt(JournalAckSettled, "send", dispatchUUID, 0)
 	second.quiet()
 	receipts.noAnswer()

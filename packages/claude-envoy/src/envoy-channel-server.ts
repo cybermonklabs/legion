@@ -226,6 +226,7 @@ import { shorterInterval } from "./shorter-interval"
 import { gatedStderr } from "./stop-gates"
 import { recordTakenMessage, type TakenMessage } from "./taken-messages"
 import {
+  bridgeWithdrewReply,
   COMMAND_WAITING_MS,
   COMMAND_WAITING_VARIABLE,
   type CommandRefusalReply,
@@ -1073,12 +1074,7 @@ export function createChannelDelivery(input: {
           const owed = stopAnswerOwed(routing.state.stopAnswerDue(key), routing.state.now())
           return owed ? routing.router : "withdrawn"
         }
-        await refuse(
-          delivery,
-          recipient,
-          "bridge's withdrawal",
-          `Claude Code did not run this message: the Legion bridge withdrew it (${reason}). Send it again to run it.`,
-        )
+        await refuse(delivery, recipient, "bridge's withdrawal", bridgeWithdrewReply(reason))
         await state?.confirmRefusal(key)
         return "refused"
       },

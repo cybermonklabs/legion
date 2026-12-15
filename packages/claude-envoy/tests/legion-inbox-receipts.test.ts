@@ -106,12 +106,12 @@ function held(outcome: ChannelNotificationOutcome): ChannelHold {
 function recordingHost(saved: readonly InboxHold[] = []) {
   const saves: (readonly InboxHold[])[] = []
   const settles: InboxHold[] = []
-  const refusals: [InboxHold, string][] = []
+  const refusals: [InboxHold, string, boolean][] = []
   const host: InboxReceiptsHost = {
     saved,
     save: (holds) => saves.push(holds),
     settled: (hold) => settles.push(hold),
-    refused: (hold, reason) => refusals.push([hold, reason]),
+    refused: (hold, reason, withdrawn) => refusals.push([hold, reason, withdrawn]),
   }
   return { host, saves, settles, refusals }
 }
@@ -371,6 +371,41 @@ test("a restarted plugin reopens the receipts connection for the holds its turn 
   await until("the closed receipts connection", () => receipts.closed || receipts.destroyed)
   expect(saves.at(-1)).toEqual([])
   expect(settles).toEqual([["evt-saved", "uuid-saved"]])
+})
+
+test("a refused line of a hold no frame holds reports a Stop's withdrawal only where the line says so", async () => {
+  const inbox = await bridge(({ id }) => ({ id, ok: true }))
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  const { host, refusals } = recordingHost([
+    ["evt-withdrawn", "uuid-withdrawn"],
+    ["evt-refused", "uuid-refused"],
+  ])
+  notifier.receipts?.bind(host)
+  const receipts = await until("the reopened receipts connection", () => inbox.receipts[0])
+  send(receipts, {
+    kind: "refused",
+    id: "evt-withdrawn",
+    uuid: "uuid-withdrawn",
+    count: 1,
+    error: "withdrawn by a stop of turn turn-1",
+    withdrawn: true,
+  })
+  send(receipts, {
+    kind: "refused",
+    id: "evt-refused",
+    uuid: "uuid-refused",
+    count: 1,
+    error: "Claude Code refused this delivery before it checked its prompt",
+  })
+  await until("the acknowledgements", () => inbox.acks().length === 2)
+  expect(refusals).toEqual([
+    [["evt-withdrawn", "uuid-withdrawn"], "withdrawn by a stop of turn turn-1", true],
+    [
+      ["evt-refused", "uuid-refused"],
+      "Claude Code refused this delivery before it checked its prompt",
+      false,
+    ],
+  ])
 })
 
 test("the host saves each hold as it begins, and the list without it once it ends", async () => {

@@ -175,8 +175,9 @@ export interface InboxReceiptsHost {
    *  `transcript_unread`. It is the bridge's durable take of that line. */
   settled(hold: InboxHold): void
   /** Takes the bridge's `refused` line of such a hold, with its reason: evidence decided Claude
-   *  Code did not take that line. */
-  refused(hold: InboxHold, reason: string): void
+   *  Code did not take that line. `withdrawn` is true where the line says a Stop withdrew it, and
+   *  `reason` is then the Stop's words. */
+  refused(hold: InboxHold, reason: string, withdrawn: boolean): void
 }
 
 export interface InboxReceipts {
@@ -222,6 +223,7 @@ const ReceiptLineSchema = z.discriminatedUnion("kind", [
     uuid: z.string().min(1),
     count: z.number().int().positive(),
     error: z.string().optional(),
+    withdrawn: z.boolean().optional(),
   }),
 ])
 
@@ -428,7 +430,7 @@ export function createInboxNotifier(
     const reason = line.error ?? "the bridge gave no reason"
     if (hold.code === undefined) {
       end(hold, new Error(`the Legion inbox refused delivery ${id}: ${reason}`))
-      host?.refused([id, uuid], reason)
+      host?.refused([id, uuid], reason, line.withdrawn === true)
       return
     }
     if (line.count >= GIVE_UP_REFUSAL) end(hold, new InboxGiveUpError(id, reason))

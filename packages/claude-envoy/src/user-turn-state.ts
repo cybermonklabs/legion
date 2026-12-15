@@ -63,6 +63,10 @@
 //     any other, and only its receipt waits for that take, also across a restart. A refusal or a
 //     withdrawal of the line leaves the take pending, so the receipt never posts on the write
 //     alone; the holds above tell a line the bridge still holds from one it refused.
+//   - the person's Sends whose line the Legion bridge answered `transcript_unread`, which the
+//     router watches for the Send's own row and the bridge's later `settled` line (`LateWrite`),
+//     with whether each has come, so a restarted server posts the write receipt once both have,
+//     in either order and across the restart.
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
@@ -145,6 +149,8 @@ interface Withdrawal {
  * written or confirmed receipt, which owes nothing (`stopAnswerDue`). `take_pending` names the
  * reservations whose receipt waits for the Legion bridge's take; a file with none, an earlier
  * release's among them, holds no such wait, and a reader of an earlier release writes none.
+ * `late_writes` names the watched Sends answered `transcript_unread`; a reader of an earlier
+ * release ignores it and writes none, so after a rollback those Sends keep their cannot-tell reply.
  */
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
@@ -165,9 +171,23 @@ export const UserTurnStateSchema = z.object({
   /** Reservations whose native write's receipt waits for the Legion bridge's durable take of their
    *  line (`UserTurnState.takePending`). */
   take_pending: z.array(z.string()).optional(),
+  /** The watched Sends answered `transcript_unread` (`LateWrite`). */
+  late_writes: z
+    .array(z.object({ key: z.string(), uuid: z.string(), row: z.boolean(), take: z.boolean() }))
+    .optional(),
 })
 
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
+
+/** A person's Send whose line a receipt-capable bridge answered `transcript_unread`, as the turn
+ *  state saves it: its attempt `key`, its line's row id `uuid`, and whether Claude Code's
+ *  transcript has given its own row (`row`) and the bridge its `settled` line (`take`). */
+export interface LateWrite {
+  readonly key: string
+  readonly uuid: string
+  readonly row: boolean
+  readonly take: boolean
+}
 
 /** The `.json` suffix is what keeps a session id of `.` or `..` a file of the directory itself,
  *  since `encodeURIComponent` leaves a dot alone. */
@@ -443,6 +463,10 @@ export interface UserTurnState {
   inboxHolds(): readonly InboxHold[]
   /** Saves `holds` as those, behind the state's other writes. */
   saveInboxHolds(holds: readonly InboxHold[]): Promise<void>
+  /** The watched Sends answered `transcript_unread`, as last saved (`late_writes`). */
+  lateWrites(): readonly LateWrite[]
+  /** Saves `watches` as those, behind the state's other writes. */
+  saveLateWrites(watches: readonly LateWrite[]): Promise<void>
 }
 
 /** Restored plain reservations whose native write still needs evidence. Commands have their
@@ -611,6 +635,7 @@ export function userTurnState(
   const commandReplies = new Set<string>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let inboxHolds: readonly InboxHold[] = restored.inbox_holds ?? []
+  let lateWrites: readonly LateWrite[] = restored.late_writes ?? []
   /** The reservations whose receipt waits for the Legion bridge's take (`takePending`), with
    *  entries whose reservation has since settled, which `awaitsTake` and the file leave out. */
   const takePending = new Set(restored.take_pending ?? [])
@@ -712,6 +737,7 @@ export function userTurnState(
         ? {}
         : { inbox_holds: inboxHolds.map(([id, uuid]): [string, string] => [id, uuid]) }),
       ...(awaitingTake.length === 0 ? {} : { take_pending: awaitingTake }),
+      ...(lateWrites.length === 0 ? {} : { late_writes: [...lateWrites] }),
       // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
       // interrupted list distinguishes an unknown result without making the whole file unreadable.
       commands: [...commands].map(([key, receipt]) => [
@@ -1116,6 +1142,11 @@ export function userTurnState(
     inboxHolds: () => inboxHolds,
     saveInboxHolds(holds) {
       inboxHolds = holds
+      return write()
+    },
+    lateWrites: () => lateWrites,
+    saveLateWrites(watches) {
+      lateWrites = watches
       return write()
     },
     idle: () => settled,

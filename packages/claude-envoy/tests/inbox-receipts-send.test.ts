@@ -14,6 +14,7 @@ import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TakenMessage } from "../src/taken-messages"
 import {
+  bridgeWithdrewReply,
   createUserTurnRouter,
   NATIVE_WRITE_REFUSED_REPLY,
   NATIVE_WRITE_UNKNOWN_REPLY,
@@ -129,8 +130,11 @@ async function bridge(path: string, code: string | undefined, answered?: Promise
       gate = after
     },
     settle: () => receipt({ kind: "settled" }),
-    refuse: (count: number) =>
-      receipt({ kind: "refused", count, error: "the bridge proved the Send not taken" }),
+    refuse: (count: number, error = "the bridge proved the Send not taken") =>
+      receipt({ kind: "refused", count, error }),
+    /** A refused line that says a Stop withdrew the Send, with the Stop's words. */
+    withdraw: (count: number, error: string) =>
+      receipt({ kind: "refused", count, error, withdrawn: true }),
   }
 }
 
@@ -237,6 +241,8 @@ async function pane(
     },
     savedHolds: async () =>
       (await readUserTurnState(userTurnStateFile(directory, SESSION))).inbox_holds,
+    savedLateWrites: async () =>
+      (await readUserTurnState(userTurnStateFile(directory, SESSION))).late_writes,
     close: async () => {
       await session.shutdown()
       lifetime.abort()
@@ -534,18 +540,115 @@ test("a late refused line of a Send answered transcript_unread posts the refusal
   }
 })
 
-// A limit: the row and the late line are paired in memory. A restart between the cannot-tell reply
-// and them keeps the watch, so the restarted server reopens the receipts connection and
-// acknowledges the line, but it posts nothing: no write receipt and no reply, so the cannot-tell
-// reply stands and nothing claims a write.
-test("a server restarted after the cannot-tell reply acknowledges the late settled line of its watch and posts nothing, though the Send's own row comes", async () => {
+// The bridge's refused line of a watched Send says whether a Stop withdrew it (`withdrawn`): a
+// Stop's cancel that Claude Code dropped it at, or a restart's withdrawal of a Send a Stop
+// targeted. The reply then names the bridge's withdrawal with the Stop's words. The control's line
+// carries the same words with no such word, and gets the reply that Claude Code never took it.
+const STOP_WORDS = "withdrawn by a stop of turn turn-1"
+const WITHDREW = {
+  target: expect.objectContaining({ id: MESSAGE, attempt: 1 }),
+  result: { error: bridgeWithdrewReply(STOP_WORDS), followUp: true },
+}
+
+for (const withdrawn of [true, false] as const) {
+  test(
+    withdrawn
+      ? "a late refused line that says a Stop withdrew a Send answered transcript_unread posts the bridge's withdrawal with the Stop's words in place of the cannot-tell reply, and no write receipt"
+      : "control: a late refused line with a Stop's words and no word that a Stop withdrew the Send posts that Claude Code never took it",
+    async () => {
+      const directory = scratch()
+      const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+      const session = await pane(directory)
+      try {
+        await answeredUnread(session, inbox)
+        if (withdrawn) await inbox.withdraw(1, STOP_WORDS)
+        else await inbox.refuse(1, STOP_WORDS)
+        await until("the refusal", () => session.replies.length === 2)
+        await attemptQuiet(inbox, 1)
+        await session.router().recover()
+        expect(session.replies).toEqual([
+          CANNOT_TELL,
+          withdrawn
+            ? WITHDREW
+            : {
+                target: expect.objectContaining({ id: MESSAGE, attempt: 1 }),
+                result: { error: NATIVE_WRITE_REFUSED_REPLY, followUp: true },
+              },
+        ])
+        expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+      } finally {
+        await session.close()
+      }
+    },
+  )
+}
+
+// The turn state saves the watch with whether the row and the settled line have come, so a
+// plugin restarted between them, as one is at each restart of its bridge, still posts the write
+// receipt once both are in, and a refused line after the restart still posts its reply.
+const ROW_FIRST = "the row before the restart, the settled line after"
+for (const order of [ROW_FIRST, "the settled line before the restart, the row after"] as const) {
+  test(`a Send the bridge answered transcript_unread gets one write receipt once both its own row and the bridge's late settled line are in, across a restart of the plugin between them (${order})`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+    const first = await pane(directory)
+    let sent: Line
+    try {
+      sent = await answeredUnread(first, inbox)
+      if (order === ROW_FIRST) {
+        first.router().observe(liveRow(sent.uuid))
+        await until("the row's arrival saved", async () =>
+          (await first.savedLateWrites())?.some(({ row }) => row),
+        )
+      } else {
+        await inbox.settle()
+        await until("the settled line's arrival saved", async () =>
+          (await first.savedLateWrites())?.some(({ take }) => take),
+        )
+      }
+      await attemptQuiet(inbox, order === ROW_FIRST ? 0 : 1)
+      expect(first.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+    } finally {
+      await first.close()
+      resetUserTurnAcceptsForTests()
+    }
+    const opened = inbox.receipts.length
+    const second = await pane(directory)
+    try {
+      if (order === ROW_FIRST) {
+        await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+        await inbox.settle()
+      } else {
+        second.router().observe(liveRow(sent.uuid))
+      }
+      await until("the write receipt", () =>
+        second.dispatchCalls.some(([call]) => call === "written"),
+      )
+      await attemptQuiet(inbox, 1)
+      await until(
+        "the watch's end saved",
+        async () => (await second.savedLateWrites()) === undefined,
+      )
+      await second.router().recover()
+      expect(second.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+        ["written", MESSAGE, 1],
+      ])
+      expect(second.replies).toEqual([])
+    } finally {
+      await second.close()
+    }
+  })
+}
+
+test("a server restarted after the cannot-tell reply posts the bridge's withdrawal at a late refused line that says a Stop withdrew the Send, and no write receipt", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
   const first = await pane(directory)
-  let sent: Line
   try {
-    sent = await answeredUnread(first, inbox)
-    expect(await first.savedHolds()).toEqual([[sent.id, sent.uuid]])
+    const sent = await answeredUnread(first, inbox)
+    expect(await first.savedLateWrites()).toEqual([
+      { key: KEY, uuid: sent.uuid, row: false, take: false },
+    ])
   } finally {
     await first.close()
     resetUserTurnAcceptsForTests()
@@ -554,13 +657,13 @@ test("a server restarted after the cannot-tell reply acknowledges the late settl
   const second = await pane(directory)
   try {
     await until("the reopened receipts connection", () => inbox.receipts.length > opened)
-    await inbox.settle()
-    await until("the watch's end saved", async () => (await second.savedHolds()) === undefined)
-    second.router().observe(liveRow(sent.uuid))
+    await inbox.withdraw(1, STOP_WORDS)
+    await until("the withdrawal reply", () => second.replies.length === 1)
     await attemptQuiet(inbox, 1)
     await second.router().recover()
+    expect(second.replies).toEqual([WITHDREW])
     expect(second.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
-    expect(second.replies).toEqual([])
+    expect(await second.savedLateWrites()).toBeUndefined()
   } finally {
     await second.close()
   }

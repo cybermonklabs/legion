@@ -139,7 +139,7 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 		b.nativeFiles = snapshot.files
 		b.rows.add(snapshot.written)
 		b.readFailure = nil
-		b.decideLate(snapshot.read)
+		b.decideLate()
 		maps.DeleteFunc(b.unread, func(_ string, from uint64) bool { return from <= snapshot.read })
 		b.transcriptEvidence(snapshot.written, snapshot.dropped)
 	} else {

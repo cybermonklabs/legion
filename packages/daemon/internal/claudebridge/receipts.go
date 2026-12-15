@@ -15,21 +15,24 @@ import (
 // again on each new connection, and each new one as it becomes durable; the opening line gets no
 // answer of its own. The client answers each with
 // {"kind":"ack","id":"<delivery id>","uuid":"<attempt uuid>","of":"settled"|"refused","count":n},
-// count only for a refused line, and the bridge journals the ack, which retires that line.
+// count only for a refused line, and the bridge journals the ack, which retires that line. A
+// refused line of a stop's withdrawal, the one refusal whose record carries a reason, says so
+// ("withdrawn":true) and carries the stop's words as its error.
 //
 // A marked person's Send the bridge wrote and answered codeTranscriptUnread at its bound keeps an
 // owed mark (markUnread), as one a restart whose read failed keeps (recoverAttempt). The later
 // take that decides it owes its client a settled line, and a later non-take a refused line: a read
-// that finds its row, or that started after its step's end and finds none (decideLate), a
-// restart's read, or a replay's own evidence.
+// that finds its row (decideLate), Claude Code's drop of it unrun at a stop's own cancel
+// (lateDropped), a restart's read, or a replay's own evidence.
 
 // receiptLine is one settled or refused line.
 type receiptLine struct {
-	Kind  string `json:"kind"`
-	ID    string `json:"id"`
-	UUID  string `json:"uuid"`
-	Error string `json:"error,omitempty"`
-	Count int    `json:"count,omitempty"`
+	Kind      string `json:"kind"`
+	ID        string `json:"id"`
+	UUID      string `json:"uuid"`
+	Error     string `json:"error,omitempty"`
+	Count     int    `json:"count,omitempty"`
+	Withdrawn bool   `json:"withdrawn,omitempty"`
 }
 
 // receiptAck is a client's acknowledgement of one receipt line.
@@ -135,7 +138,7 @@ func (b *bridge) publishReceipts() {
 			}
 			line := receiptLine{Kind: r.Of, ID: r.Attempt.ID, UUID: r.Attempt.UUID}
 			if r.Of == JournalAckRefused {
-				line.Error, line.Count = cmp.Or(r.Reason, refusedReason), r.Count
+				line.Error, line.Count, line.Withdrawn = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != ""
 			}
 			select {
 			case w.lines <- line:
@@ -184,36 +187,54 @@ func (b *bridge) markUnread(d delivery) {
 	b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: func() {}, unwritable: keepTrying})
 }
 
-// decideLate decides each person's Send an owed mark keeps that no take or refused record answers
+// decideLate takes each person's Send an owed mark keeps that no take or refused record answers
 // (Journal.owedSends) and nothing else of the bridge holds (holdsDelivery, decisionQueued), at the
-// end of read, a read that succeeded: taken where the loaded snapshot records its row, and not
-// taken where it does not and read is the first read that started after its step's end (unread)
-// under the reads' rule, before Claude Code has reported a lifecycle state. A restart's owed Send
-// is in no such read, so a read decides it only where its row is there. Each is answered as
-// evidence answers a marked line already answered: its take, once durable, ends its hold and
-// sends its settled line, and its non-take sends a refused line (answerTaken, answerNotTaken).
-func (b *bridge) decideLate(read uint64) {
+// end of a read that succeeded, where the loaded snapshot records its row: its take, once durable,
+// ends its hold and sends its settled line (answerTaken). Nothing here refuses one. The absence of
+// its row proves no non-take: the row can come later, and a fold carries a Send with no row of its
+// own. Nor does a final state of its own alone, started or not. The capture's witness that no
+// model answered after its hand-over would prove one only once the Claude Code it went to is gone,
+// since a live Claude Code may still hold the frame queued, and it needs the sidechain files no
+// read here reads (absenceUnproved). So the bridge, which may refuse by the witness but need not,
+// never does: such a Send stays owed until its row, a stop's cancel drop (lateDropped) or the next
+// restart decides it (recoverAttempt).
+func (b *bridge) decideLate() {
 	if b.journal == nil {
 		return
 	}
 	for _, late := range b.journal.owedSends() {
 		a := late.attempt
-		if b.holdsDelivery(a.UUID) || b.decisionQueued(a) {
+		if _, written := b.native[a.UUID]; !written || b.holdsDelivery(a.UUID) || b.decisionQueued(a) {
 			continue
 		}
-		d := delivery{id: a.ID, uuid: a.UUID, message: late.message, receipts: true}
-		_, written := b.native[a.UUID]
-		from, unread := b.unread[a.UUID]
-		switch {
-		case written:
-			b.log.Printf("Envoy delivery %s, answered %s, is in the native transcript, so Claude Code took it: a settled line follows once its take is durable", a.ID, codeTranscriptUnread)
-			delete(b.handed, a.UUID)
-			b.answerTaken(d, JournalEvidenceRow)
-		case unread && from <= read && !b.lifecycleSeen:
-			b.log.Printf("Envoy delivery %s, answered %s, is not in the native transcript, which a read that started after its step's end read, so Claude Code did not take it: a refused line follows", a.ID, codeTranscriptUnread)
-			delete(b.handed, a.UUID)
-			b.answerNotTaken(d)
+		b.log.Printf("Envoy delivery %s, answered %s, is in the native transcript, so Claude Code took it: a settled line follows once its take is durable", a.ID, codeTranscriptUnread)
+		delete(b.handed, a.UUID)
+		b.answerTaken(delivery{id: a.ID, uuid: a.UUID, message: late.message, receipts: true}, JournalEvidenceRow)
+	}
+}
+
+// lateDropped withdraws the owed Send of the frame uuid, one an owed mark keeps that no take or
+// refused record answers and nothing else of the bridge holds, which Claude Code dropped unrun at a
+// stop's own cancel (withdrawCancelled): its word that the frame never ran, the one positive
+// evidence of a non-take this bridge reads. It records what a restart's withdrawal of a Send a stop
+// targeted records (withdrawStopped): the withdrawal of its message, so no later restart hands it
+// over again after its client was told to send it again, and its refusal with the stop's words,
+// whose refused line says the stop withdrew it (recordWithdrawal).
+func (b *bridge) lateDropped(uuid string) {
+	h := b.handed[uuid]
+	if b.journal == nil || h == nil || h.stop == nil {
+		return
+	}
+	for _, late := range b.journal.owedSends() {
+		a := late.attempt
+		if a.UUID != uuid || b.holdsDelivery(uuid) || b.decisionQueued(a) {
+			continue
 		}
+		b.log.Printf("Envoy delivery %s, answered %s, was dropped unrun at a stop's cancel, so Claude Code did not take it: it is withdrawn, and a refused line follows", a.ID, codeTranscriptUnread)
+		d := delivery{id: a.ID, uuid: a.UUID, message: late.message, receipts: true, owned: true}
+		b.retireHeld(d)
+		b.notTaken(d)
+		b.recordWithdrawal(d, stopReason(h.stop))
 	}
 }
 
