@@ -750,6 +750,21 @@ func issueKeysSeenBy(ctx context.Context, q store.Queryer, viewer model.Viewer, 
 	return seen, nil
 }
 
+// priorityFromSeen is a resolved priority and the issue it comes from (refs.IssuePriorityTerms'
+// priority_from) as a caller reads them who sees the issues seen holds (issueKeysSeenBy): both nil
+// where that issue is one seen does not hold, as the issue read answers a priority that comes from
+// an issue the caller does not see, so no reader names that issue or answers what it states; and
+// as they are otherwise. It is the one rule of every read that answers a resolved priority to a
+// caller who may not see every issue above the one it answers it for: the delivery reads
+// (deliveryPopulationSeen), the architecture tree (treeIssuesSeen), the Legion board
+// (legionBoardCardsSeen) and the merge bot's ranks (holdMergeBotPrioritySources).
+func priorityFromSeen(resolved *int, from *string, seen map[string]bool) (*int, *string) {
+	if from != nil && !seen[*from] {
+		return nil, nil
+	}
+	return resolved, from
+}
+
 // priorityActFrom is one tuple of the log as the history answers it. An attribute tuple holds its
 // value in the far end itself (ToKind KindValue), and a relation names the node at the end that
 // is not this priority, which for `advances` is the issue that states it.

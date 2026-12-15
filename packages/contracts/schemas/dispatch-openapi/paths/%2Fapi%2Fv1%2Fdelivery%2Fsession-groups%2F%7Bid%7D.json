@@ -1,6 +1,6 @@
 {
   "delete": {
-    "description": "Delete a Delivery session group; its sessions show as themselves again. A non-UUID group ID returns 400 SESSION_GROUP_ID_INPUT. An unknown group returns 404 NOT_FOUND.",
+    "description": "Delete a Delivery session group; its sessions show as themselves again. A non-UUID group ID returns 400 SESSION_GROUP_ID_INPUT. An unknown group returns 404 NOT_FOUND. A caller who does not see every row writes as if the sessions it does not see did not exist: it names, adds and removes none of them, a group holding none it sees answers as an id no group carries, a delete takes out only the sessions it sees, and the answer names none it does not see.",
     "operationId": "deleteApiV1DeliverySessionGroupsById",
     "parameters": [
       {
@@ -58,7 +58,7 @@
     "x-write-scope": "deployment"
   },
   "patch": {
-    "description": "Rename a Delivery session group, add sessions to it and remove sessions from it {name?, add?, remove?}, with the create route's refusals; 400 SESSION_GROUP_INPUT for an edit that would leave it empty. A non-UUID group ID returns 400 SESSION_GROUP_ID_INPUT. An unknown group returns 404 NOT_FOUND.",
+    "description": "Rename a Delivery session group, add sessions to it and remove sessions from it {name?, add?, remove?}, with the create route's refusals; 400 SESSION_GROUP_INPUT for an edit that would leave it empty. A non-UUID group ID returns 400 SESSION_GROUP_ID_INPUT. An unknown group returns 404 NOT_FOUND. A caller who does not see every row writes as if the sessions it does not see did not exist: it names, adds and removes none of them, a group holding none it sees answers as an id no group carries, a delete takes out only the sessions it sees, and the answer names none it does not see.",
     "operationId": "patchApiV1DeliverySessionGroupsById",
     "parameters": [
       {

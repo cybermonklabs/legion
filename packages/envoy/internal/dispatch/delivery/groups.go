@@ -47,10 +47,12 @@ var ErrSessionGroupNotFound = errors.New("no such session group")
 // changes nothing, so it is deleted rather than kept.
 var ErrSessionGroupEmpty = errors.New("a session group holds at least one session; delete the group instead")
 
+// ErrSessionGroupNoSessionSeen is a create none of whose sessions its writer sees
+// (CreateSessionGroup): a session the writer does not see and one nobody holds alike.
+var ErrSessionGroupNoSessionSeen = errors.New("sessions names no session the writer sees")
+
 // SessionInGroupError is a session another group already holds: a session belongs to at most one
-// group, so its pull requests have one Parent agent. GroupID and GroupName are empty where the
-// writer does not see the session (sessionsSeenByWriter): which group holds a session is the
-// session's, so the refusal names no group to such a writer.
+// group, so its pull requests have one Parent agent.
 type SessionInGroupError struct {
 	Session   string
 	GroupID   string
@@ -58,9 +60,6 @@ type SessionInGroupError struct {
 }
 
 func (e *SessionInGroupError) Error() string {
-	if e.GroupID == "" {
-		return fmt.Sprintf("session %s is already in another session group", e.Session)
-	}
 	return fmt.Sprintf("session %s is already in the group %q; remove it there first", e.Session, e.GroupName)
 }
 
@@ -178,8 +177,8 @@ func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pg
 }
 
 // refuseHeldSessions refuses the first of sessions another group than groupID holds (any group,
-// when groupID is nil), naming that group only where writer sees the session (SessionInGroupError).
-func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, sessions []string, writer *model.Viewer) error {
+// when groupID is nil).
+func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, sessions []string) error {
 	if len(sessions) == 0 {
 		return nil
 	}
@@ -197,13 +196,6 @@ func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, session
 	}
 	if err != nil {
 		return err
-	}
-	seen, err := sessionsSeenByWriter(ctx, tx, writer, []string{held.Session})
-	if err != nil {
-		return err
-	}
-	if !seen[held.Session] {
-		return &SessionInGroupError{Session: held.Session}
 	}
 	return &held
 }
@@ -300,9 +292,14 @@ func refuseTitleClash(ctx context.Context, tx pgx.Tx, name string, members, remo
 // session another group holds, a name another group has, and a name that is the title of a
 // session outside the group. name is already trimmed and sessions de-duplicated and non-empty.
 // The group's id is drawn here, a random UUID as the column's default draws one, so its writes and
-// the read of it go in one round trip (writeSessionGroup). actor.Viewer, where the caller sets it,
-// is what the writer sees: the refusals of a held session and of a title answer by it
-// (refuseHeldSessions, refuseTitleClash), and with none they answer as the server sees.
+// the read of it go in one round trip (writeSessionGroup).
+//
+// actor.Viewer, where the caller sets it, is what the writer sees (sessionsSeenByWriter): a session
+// it does not see is one it cannot name, so the group holds none of them, and a create naming no
+// other is ErrSessionGroupNoSessionSeen; and the title rule answers by it (refuseTitleClash). A
+// session the writer does not see and one nobody holds read alike to such a writer
+// (access.SessionClause), so the two answer alike. With none, every session is the writer's to
+// name, as before a project could be private.
 func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []string, actor model.Actor) (SessionGroup, error) {
 	if len(sessions) == 0 {
 		return SessionGroup{}, ErrSessionGroupEmpty
@@ -310,7 +307,14 @@ func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return SessionGroup{}, err
 	}
-	if err := refuseHeldSessions(ctx, tx, nil, sessions, actor.Viewer); err != nil {
+	seen, err := sessionsSeenByWriter(ctx, tx, actor.Viewer, sessions)
+	if err != nil {
+		return SessionGroup{}, err
+	}
+	if sessions = slices.DeleteFunc(slices.Clone(sessions), func(session string) bool { return !seen[session] }); len(sessions) == 0 {
+		return SessionGroup{}, ErrSessionGroupNoSessionSeen
+	}
+	if err := refuseHeldSessions(ctx, tx, nil, sessions); err != nil {
 		return SessionGroup{}, err
 	}
 	if err := refuseTakenName(ctx, tx, nil, name); err != nil {
@@ -349,13 +353,20 @@ type SessionGroupUpdate struct {
 }
 
 // UpdateSessionGroup applies update to the group id in tx, after the same refusals as
-// CreateSessionGroup for what it adds and names, answered by the same writer's sight
-// (actor.Viewer), and ErrSessionGroupEmpty for an edit that removes every session. An edit that
-// changes neither the name nor the members writes nothing and answers the group as it stands,
-// whoever sends it: the change trigger of delivery_session_groups (migration 0100) logs no update
-// that moves updated_at alone, so writing one would leave a live view answering the old updated_at
-// while the read answers the new. That decision is a read under the session groups' lock, so such
-// an edit never takes the change log's lock.
+// CreateSessionGroup for what it adds and names, and ErrSessionGroupEmpty for an edit that
+// removes every session. An edit that changes neither the name nor the members writes nothing and
+// answers the group as it stands, whoever sends it: the change trigger of delivery_session_groups
+// (migration 0100) logs no update that moves updated_at alone, so writing one would leave a live
+// view answering the old updated_at while the read answers the new. That decision is a read under
+// the session groups' lock, so such an edit never takes the change log's lock.
+//
+// actor.Viewer, where the caller sets it, holds the edit to what the writer sees
+// (sessionsSeenByWriter), as CreateSessionGroup holds a create: a group none of whose sessions it
+// sees is ErrSessionGroupNotFound, as a group nobody holds; a session it does not see is one it
+// neither adds nor removes, so an add or a removal naming one changes nothing for it, as one
+// naming a session nobody holds changes nothing; the group stays its sessions' when the edit
+// removes every session the writer sees, so that edit is ErrSessionGroupEmpty, as it is for a
+// group of those sessions alone; and the answer names only the sessions the writer sees.
 func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update SessionGroupUpdate, actor model.Actor) (SessionGroup, error) {
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return SessionGroup{}, err
@@ -363,6 +374,20 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	current, err := getSessionGroup(ctx, tx, id)
 	if err != nil {
 		return SessionGroup{}, err
+	}
+	seen, err := sessionsSeenByWriter(ctx, tx, actor.Viewer, slices.Concat(current.Sessions, update.Add))
+	if err != nil {
+		return SessionGroup{}, err
+	}
+	unseen := func(session string) bool { return !seen[session] }
+	if actor.Viewer != nil && !slices.ContainsFunc(current.Sessions, func(session string) bool { return seen[session] }) {
+		return SessionGroup{}, ErrSessionGroupNotFound
+	}
+	answer := func(group SessionGroup) SessionGroup {
+		if actor.Viewer != nil {
+			group.Sessions = slices.DeleteFunc(slices.Clone(group.Sessions), unseen)
+		}
+		return group
 	}
 	name := current.Name
 	setsName := update.Name != nil && *update.Name != current.Name
@@ -372,7 +397,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	members := []string{}
 	removed := []string{}
 	for _, session := range current.Sessions {
-		if slices.Contains(update.Remove, session) {
+		if seen[session] && slices.Contains(update.Remove, session) {
 			removed = append(removed, session)
 			continue
 		}
@@ -380,18 +405,18 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	}
 	added := []string{}
 	for _, session := range update.Add {
-		if !slices.Contains(members, session) {
+		if seen[session] && !slices.Contains(members, session) {
 			added = append(added, session)
 			members = append(members, session)
 		}
 	}
-	if len(members) == 0 {
+	if !slices.ContainsFunc(members, func(session string) bool { return seen[session] }) {
 		return SessionGroup{}, ErrSessionGroupEmpty
 	}
 	if !setsName && len(removed) == 0 && len(added) == 0 {
-		return current, nil
+		return answer(current), nil
 	}
-	if err := refuseHeldSessions(ctx, tx, &id, added, actor.Viewer); err != nil {
+	if err := refuseHeldSessions(ctx, tx, &id, added); err != nil {
 		return SessionGroup{}, err
 	}
 	if setsName {
@@ -406,33 +431,42 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	if err != nil {
 		return SessionGroup{}, fmt.Errorf("encode session group editor: %w", err)
 	}
-	// updated_at is the statement's own moment, clock_timestamp(), read under the lock, and always
-	// later than what the row holds, by at least a microsecond (the column's resolution). The
-	// transaction began before it took the lock, and now() is that beginning, so of two writes of
-	// one group the one that began first and committed last would stamp the earlier time, and a
-	// reader that keeps whichever version has the later updated_at would keep the version it
-	// overwrote. The floor, the stored value, keeps a clock that stepped back from moving the
-	// column backwards, as issueUpdatedNow does for an issue (api/issue_patch.go); the step past it
-	// keeps two versions of a group from tying, which a reader comparing them could not order.
-	return writeSessionGroup(ctx, tx, id, func(batch *pgx.Batch) {
-		batch.Queue(`
-			update delivery_session_groups
-			set name = $2, updated_by = $3,
-				updated_at = greatest(updated_at + interval '1 microsecond', clock_timestamp())
-			where id = $1::uuid
-		`, id, name, actorJSON)
-		if len(removed) > 0 {
-			batch.Queue(`
-				delete from delivery_session_group_members where group_id = $1::uuid and session_id = any($2)
-			`, id, removed)
-		}
-		if len(added) > 0 {
-			batch.Queue(`
-				insert into delivery_session_group_members (session_id, group_id)
-				select unnest($2::text[]), $1::uuid
-			`, id, added)
-		}
+	group, err := writeSessionGroup(ctx, tx, id, func(batch *pgx.Batch) {
+		queueSessionGroupEdit(batch, id, name, actorJSON, removed, added)
 	})
+	return answer(group), err
+}
+
+// queueSessionGroupEdit queues an edit of the group id onto batch: its name and its editor
+// (actorJSON), with the moment it was edited, and the memberships of removed taken out and those
+// of added put in.
+//
+// updated_at is the statement's own moment, clock_timestamp(), read under the lock, and always
+// later than what the row holds, by at least a microsecond (the column's resolution). The
+// transaction began before it took the lock, and now() is that beginning, so of two writes of one
+// group the one that began first and committed last would stamp the earlier time, and a reader
+// that keeps whichever version has the later updated_at would keep the version it overwrote. The
+// floor, the stored value, keeps a clock that stepped back from moving the column backwards, as
+// issueUpdatedNow does for an issue (api/issue_patch.go); the step past it keeps two versions of a
+// group from tying, which a reader comparing them could not order.
+func queueSessionGroupEdit(batch *pgx.Batch, id, name string, actorJSON []byte, removed, added []string) {
+	batch.Queue(`
+		update delivery_session_groups
+		set name = $2, updated_by = $3,
+			updated_at = greatest(updated_at + interval '1 microsecond', clock_timestamp())
+		where id = $1::uuid
+	`, id, name, actorJSON)
+	if len(removed) > 0 {
+		batch.Queue(`
+			delete from delivery_session_group_members where group_id = $1::uuid and session_id = any($2)
+		`, id, removed)
+	}
+	if len(added) > 0 {
+		batch.Queue(`
+			insert into delivery_session_group_members (session_id, group_id)
+			select unnest($2::text[]), $1::uuid
+		`, id, added)
+	}
 }
 
 // DeleteSessionGroup deletes the group id and its memberships in tx, so its sessions show as
@@ -452,4 +486,44 @@ func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 		return err
 	})
 	return tx.SendBatch(ctx, batch).Close()
+}
+
+// DeleteSessionGroupAs is DeleteSessionGroup for actor, whose actor.Viewer, where the caller sets
+// it, is what the writer sees (sessionsSeenByWriter). A group none of whose sessions the writer
+// sees is ErrSessionGroupNotFound, as a group nobody holds. A group holding a session it does not
+// see loses only the memberships of the sessions the writer sees, written as an edit of the group
+// by actor (queueSessionGroupEdit): the memberships of the rest are their sessions', which the
+// writer may neither name nor change, so the group stays for them under its name, and to the
+// writer, who sees none of what it holds now, it answers as a group nobody holds, as a deleted
+// group does. Every other group, and every group with no viewer set, is deleted whole.
+func DeleteSessionGroupAs(ctx context.Context, tx pgx.Tx, id string, actor model.Actor) error {
+	if actor.Viewer == nil {
+		return DeleteSessionGroup(ctx, tx, id)
+	}
+	if err := lockSessionGroups(ctx, tx); err != nil {
+		return err
+	}
+	current, err := getSessionGroup(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	seen, err := sessionsSeenByWriter(ctx, tx, actor.Viewer, current.Sessions)
+	if err != nil {
+		return err
+	}
+	removed := slices.DeleteFunc(slices.Clone(current.Sessions), func(session string) bool { return !seen[session] })
+	switch len(removed) {
+	case 0:
+		return ErrSessionGroupNotFound
+	case len(current.Sessions):
+		return DeleteSessionGroup(ctx, tx, id)
+	}
+	actorJSON, err := json.Marshal(actor)
+	if err != nil {
+		return fmt.Errorf("encode session group editor: %w", err)
+	}
+	_, err = writeSessionGroup(ctx, tx, id, func(batch *pgx.Batch) {
+		queueSessionGroupEdit(batch, id, current.Name, actorJSON, removed, nil)
+	})
+	return err
 }
