@@ -25,7 +25,6 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/cmd/ci-report:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 

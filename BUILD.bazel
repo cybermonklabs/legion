@@ -419,7 +419,6 @@ exports_files(
         "//.github/scripts:__pkg__",
         # TestMergeBotStagingRuntime's GitHub stand-in admits only the dispatch inputs ci.yaml declares.
         "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/checkrunjob:__pkg__",
     ],
 )
 
@@ -432,7 +431,6 @@ exports_files(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//bazel:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
         "//tools/bazelci/configurations:__pkg__",
     ],
 )
@@ -611,7 +609,6 @@ filegroup(
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
         "//tools/bazelci/configurations:__pkg__",
     ],
 )
@@ -669,7 +666,8 @@ filegroup(
 )
 
 # Every spec file, which envoy-go-build's spec-check step judges whole
-# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one).
+# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one),
+# and whose program checks rule 19 (m) of check-workflow-files.sh reads.
 # keep
 filegroup(
     name = "dispatch_spec",
@@ -679,7 +677,7 @@ filegroup(
     ),
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
 )
 
@@ -1042,7 +1040,6 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:all_files",
         "//packages/envoy/internal/dispatch/benchtime:all_files",
         "//packages/envoy/internal/dispatch/bytelru:all_files",
-        "//packages/envoy/internal/dispatch/checkrunjob:all_files",
         "//packages/envoy/internal/dispatch/cipher:all_files",
         "//packages/envoy/internal/dispatch/cireconcile:all_files",
         "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:all_files",
