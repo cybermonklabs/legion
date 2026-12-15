@@ -39,15 +39,15 @@ var shared struct {
 	builds map[string]*build
 }
 
-// build is one command's binary, built on first use.
+// build is one command's binary, resolved on first use.
 type build struct {
 	once sync.Once
 	path string
 	err  error
 }
 
-// EnvoyBinary is the path of the envoy module's command — "./cmd/dispatch", "./cmd/listener" —
-// built once per test process and gone when the process ends.
+// EnvoyBinary resolves an Envoy command once per test process. Locally built
+// commands are removed when the process ends.
 func EnvoyBinary(t testing.TB, command string) string {
 	t.Helper()
 	if !shared.main {
@@ -146,6 +146,9 @@ func bazelBinary(command string, getenv func(string) string) (string, bool, erro
 	if getenv(RootEnv) != "" {
 		return "", true, fmt.Errorf("%s selects a checkout, but Bazel uses binaries from its own tree; run the live proof outside Bazel", RootEnv)
 	}
+	if getenv(PrebuiltEnv) != "" {
+		return "", true, fmt.Errorf("%s selects other binaries, but Bazel uses binaries from its own tree", PrebuiltEnv)
+	}
 	var variable string
 	switch command {
 	case "./cmd/dispatch":
@@ -219,8 +222,8 @@ func envoyModule() (string, error) {
 	return module, nil
 }
 
-// ProvisionFixtureBuckets runs envoy's fixturebuckets command, built once per test process
-// (EnvoyBinary), on the NATS server at natsURL, which then holds every bucket a listener copies.
+// ProvisionFixtureBuckets runs Envoy's fixturebuckets command (EnvoyBinary) on
+// the NATS server at natsURL, which then holds every bucket a listener copies.
 // No listener creates one, so a test's own server is given them before a listener
 // starts on it; the command leaves a server it already provisioned as it is.
 func ProvisionFixtureBuckets(t testing.TB, natsURL string) {

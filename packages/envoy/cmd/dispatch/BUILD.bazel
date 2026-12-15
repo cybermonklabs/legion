@@ -180,6 +180,20 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# keep
+go_binary(
+    name = "dispatch_test_plain",
+    basename = "dispatch",
+    embed = [":dispatch_lib"],
+    race = "off",
+    testonly = True,
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
+    ],
+)
+
 go_test(
     name = "dispatch_test",
     timeout = "eternal",  # keep

@@ -1211,17 +1211,14 @@ filegroup(
 # inside this module alone, so the go_srcs live here.
 
 # natsd, fixturebuckets and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts,
-# which the session-stall suites and role takeover smoke start, the commands
-# packages/daemon/internal/daemon's daemon_test builds through testbuild.EnvoyBinary besides
-# cmd/dispatch, and the three scripts/e2e-local.sh builds in envoy-e2e-local's acceptance step
-# (//.github/ci/jobs:envoy-e2e-local_steps).
+# which the session-stall suites and role takeover smoke start, and the three scripts/e2e-local.sh
+# builds in envoy-e2e-local's acceptance step (//.github/ci/jobs:envoy-e2e-local_steps).
 # keep
 go_srcs(
     name = "envoy_stack_go_srcs",
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//packages/claude-envoy:__pkg__",
-        "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy-client:__pkg__",
         "//packages/pi-envoy:__pkg__",
     ],

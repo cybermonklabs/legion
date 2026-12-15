@@ -208,11 +208,11 @@ go_library(
 )
 
 _ENVOY_BINARIES = [
-    "//packages/envoy/cmd/dev-oidc-issuer",
-    "//packages/envoy/cmd/dispatch",
-    "//packages/envoy/cmd/listener",
-    "//packages/envoy/internal/testnats/cmd/fixturebuckets",
-    "//packages/envoy/internal/testnats/cmd/natsd",
+    "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
+    "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+    "//packages/envoy/cmd/listener:listener_test_plain",
+    "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
+    "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
 ]
 
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
@@ -232,7 +232,6 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
-    "//packages/envoy:envoy_stack_go_srcs",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
     "//packages/pi-shared:src/workspace-recreated.ts",  # keep
 ] + _ENVOY_BINARIES
@@ -1067,11 +1066,11 @@ go_test(
     data = _DAEMON_TEST_DATA,  # keep
     env = {
         "LEGION_TEST_BUILD_BAZEL": "1",
-        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch)",
-        "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets)",
-        "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener)",
-        "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
-        "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer)",
+        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
+        "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
+        "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
+        "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
     },  # keep
     embed = [":daemon"],
     embedsrcs = [
@@ -1382,7 +1381,7 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
     "//scripts:pi-plugin-prepack.sh",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
-] + _ENVOY_BINARIES
+]
 
 # The plugin-pack job's tests (ci-job-plugin-pack.yaml, plugin-pack): the real Oh My Pi over the
 # packed plugins (`packedRelease` in promptreferences_omp_test.go, shared with the shipped-prompts
@@ -1397,6 +1396,7 @@ go_test_part(
         anchored(PLUGIN_PACK),
     ],
     data = _PLUGIN_PACK_DATA,
+    env = {},
 )
 
 # The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`,
@@ -1415,10 +1415,15 @@ go_test_part(
         ":commands_go_srcs",
         "//:.bun-version",
         "//packages/claude-envoy:tree",
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
+    env = {
+        "LEGION_TEST_BUILD_BAZEL": "1",
+        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+    },
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -1462,6 +1467,5 @@ go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/daemon/cmd/legion",
-        "//packages/envoy/cmd/dispatch",
     ],
 )

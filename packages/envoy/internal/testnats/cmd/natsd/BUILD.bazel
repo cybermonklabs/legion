@@ -17,9 +17,19 @@ go_library(
 go_binary(
     name = "natsd",
     embed = [":natsd_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+# keep
+go_binary(
+    name = "natsd_test_plain",
+    basename = "natsd",
+    embed = [":natsd_lib"],
+    race = "off",
+    testonly = True,
     visibility = [
-        "//packages/daemon:__subpackages__",
-        "//packages/envoy:__subpackages__",
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
     ],
 )
 

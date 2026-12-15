@@ -110,6 +110,21 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# keep
+go_binary(
+    name = "listener_test_plain",
+    basename = "listener",
+    embed = [":listener_lib"],
+    race = "off",
+    testonly = True,
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
+        "//packages/daemon/internal/testenvoy:__pkg__",
+    ],
+)
+
 go_test(
     name = "listener_test",
     timeout = "eternal",  # keep

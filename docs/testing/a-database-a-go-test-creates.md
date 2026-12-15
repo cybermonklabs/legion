@@ -172,9 +172,10 @@ A test that needs another size names it in the DSN or sets MaxConns itself.
 `testpool` is a public package of the Envoy module, which the daemon imports through its replace, and imports only pgx and the standard library:
 Envoy's `internal/testpg` imports testcontainers.
 
-A test that needs one of envoy's binaries takes it from
-`packages/daemon/internal/testbuild`'s `EnvoyBinary`, which builds each command once per test
-process and removes the directory when `testbuild.Main` ends the run.
+A test that needs an Envoy binary takes it from `packages/daemon/internal/testbuild`'s
+`EnvoyBinary`. Configured Bazel tests use declared binary runfiles. Plain Go tests use a named
+prebuilt directory when supplied, or build each command once per test process; `testbuild.Main`
+removes the build directory when the run ends.
 
 A test that needs the Envoy listener production runs, rather than the checkout's, takes `packages/daemon/internal/testenvoy`'s `Start` with the binary `testenvoy.PinnedBinary` answers:
 the listener `scripts/e2e/lib/live-rig.sh` builds from the commit `pinned.go` names.

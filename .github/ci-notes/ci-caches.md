@@ -106,7 +106,7 @@ build job of release-envoy-infra.yaml).
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`),
-such as daemon_test's builds of the Envoy binaries or a go vet target. Bazel compiles a job's own
+such as a daemon test's host-built `legion` command or a go vet target. Bazel compiles a job's own
 Go tests with its own Go SDK and reads no family. Two jobs restore none. plugin-pack's tests run
 Oh My Pi, `bun pm pack` and tar; its host go runs `go env` and bazel-test's
 `go tool test2json`, which reads no module and builds the standard library's cmd/test2json into
