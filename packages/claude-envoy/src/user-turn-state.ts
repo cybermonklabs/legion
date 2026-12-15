@@ -363,8 +363,9 @@ export interface UserTurnState {
    *  reservation whose own row it holds counts as written (`newWrittenEvidence`), and loses a
    *  Stop's mark of it, one with only a row under its message's tag becomes unknown
    *  (`legacyUnknown`), and every other one is known unwritten unless a Stop left it unknown
-   *  (`stopLeftUnknown`). Reads that overlap share one. A failed read rejects and changes
-   *  nothing. Undefined where no restored reservation waits on a read. */
+   *  (`stopLeftUnknown`); each watched Send whose row it holds is one `lateRowRead` names. Reads
+   *  that overlap share one. A failed read rejects and changes nothing. Undefined where neither a
+   *  restored reservation nor a watched Send waits on a read. */
   readNativeWrites(): Promise<void> | undefined
   /** The reservations counted written since the last call, each named once, that were still
    *  reserved when counted and that no Stop withdrew, and whose take no answer of the bridge is
@@ -465,6 +466,9 @@ export interface UserTurnState {
   saveInboxHolds(holds: readonly InboxHold[]): Promise<void>
   /** The watched Sends answered `transcript_unread`, as last saved (`late_writes`). */
   lateWrites(): readonly LateWrite[]
+  /** Whether a read of Claude Code's transcript, the restore's or a later one (`readNativeWrites`),
+   *  found the row `uuid` of a watched Send whose row had not come when it was saved. */
+  lateRowRead(uuid: string): boolean
   /** Saves `watches` as those, behind the state's other writes. */
   saveLateWrites(watches: readonly LateWrite[]): Promise<void>
 }
@@ -488,6 +492,14 @@ export function restoredNativeCandidates(
   return candidates
 }
 
+/** Whether `restored` holds a watched Send answered `transcript_unread` whose own row has not come
+ *  (`late_writes`): the restore reads Claude Code's transcript for it as for a restored plain
+ *  reservation, since a row written while no process of this plugin watched is reported by no
+ *  live event. */
+export function lateRowsUnread(restored: UserTurnStateFile): boolean {
+  return restored.late_writes?.some(({ row }) => !row) === true
+}
+
 /** The restore's read of Claude Code's transcript that failed: `read` makes it again, for the
  *  session id the record was restored for (`UserTurnState.readNativeWrites`). */
 export interface UnreadNativeRows {
@@ -495,8 +507,9 @@ export interface UnreadNativeRows {
 }
 
 /** `nativeRows` is what the restore read of Claude Code's transcript for the restored plain
- *  reservations (`restoredNativeCandidates`): the user row ids it holds, or the read that failed
- *  (`UnreadNativeRows`), or undefined for a host whose transcript gives no such evidence. */
+ *  reservations (`restoredNativeCandidates`) and the watched Sends whose row has not come
+ *  (`lateRowsUnread`): the user row ids it holds, or the read that failed (`UnreadNativeRows`), or
+ *  undefined for a host whose transcript gives no such evidence. */
 export function userTurnState(
   file: string,
   restored: UserTurnStateFile,
@@ -587,16 +600,27 @@ export function userTurnState(
       }
     }
   }
+  /** The rows of watched Sends a read of the transcript found (`lateRowRead`). */
+  const lateRowsRead = new Set<string>()
+  const takeLateRows = (found: ReadonlySet<string>): void => {
+    for (const { uuid, row } of restored.late_writes ?? []) {
+      if (!row && found.has(uuid)) lateRowsRead.add(uuid)
+    }
+  }
   /** The restored plain reservations whose native write is unknown while the restore's failed
-   *  read (`readNative`) waits to be made again (`readNativeWrites`). */
+   *  read (`readNative`) waits to be made again (`readNativeWrites`), and whether watched Sends'
+   *  rows wait for it too (`lateRowsUnknown`). */
   const nativeUnknown = new Set<string>()
+  let lateRowsUnknown = false
   let readNative: (() => Promise<ReadonlySet<string>>) | undefined
   let readingNative: Promise<void> | undefined
   if (nativeRows !== undefined && "read" in nativeRows) {
     readNative = nativeRows.read
     for (const key of restoredRows.keys()) nativeUnknown.add(key)
+    lateRowsUnknown = lateRowsUnread(restored)
   } else if (nativeRows !== undefined) {
     takeRows(nativeRows, restoredRows.keys())
+    takeLateRows(nativeRows)
   }
   const hostQueued = new Set(restored.host_queued ?? [])
   /** Each withdrawal by its attempt key: the reason the Stop gave, and when it was recorded, for
@@ -1031,12 +1055,14 @@ export function userTurnState(
     },
     readNativeWrites() {
       const read = readNative
-      if (read === undefined || nativeUnknown.size === 0) return undefined
+      if (read === undefined || (nativeUnknown.size === 0 && !lateRowsUnknown)) return undefined
       readingNative ??= Promise.resolve()
         .then(read)
         .then((rows) => {
           takeRows(rows, nativeUnknown)
+          takeLateRows(rows)
           nativeUnknown.clear()
+          lateRowsUnknown = false
           readNative = undefined
         })
         .finally(() => {
@@ -1044,6 +1070,7 @@ export function userTurnState(
         })
       return readingNative
     },
+    lateRowRead: (uuid) => lateRowsRead.has(uuid),
     newWrittenEvidence() {
       // A Stop may have withdrawn an attempt before a later read found its row (`takeRows`).
       const keys = [...newlyWritten].filter((key) => !withdrawals.has(key))

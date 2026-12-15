@@ -685,20 +685,23 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         warn(`could not save the inbox's held deliveries: ${messageFor(error)}`)
       })
     },
+    saveTake: async (hold) => {
+      const late = lateWrite(hold)
+      if (late !== undefined) {
+        late.take = true
+        await persistLateWrites()
+      }
+      const key = heldAttempt(hold)
+      if (key !== undefined) await state.confirmTake(key)
+    },
     settled: (hold) => {
-      lateTake(hold)
+      const late = lateWrite(hold)
+      if (late !== undefined) postLateWrite(hold[1], late)
       const key = heldAttempt(hold)
       if (key === undefined) return
-      void state
-        .confirmTake(key)
-        .catch((error: unknown) => {
-          warn(`could not save the Legion bridge's take of attempt ${key}: ${messageFor(error)}`)
-        })
-        .then(() =>
-          recoverNativeOnly(options.sessionId(), () =>
-            reconciled.receiptAttempts().filter((attempt) => attempt === key),
-          ),
-        )
+      void recoverNativeOnly(options.sessionId(), () =>
+        reconciled.receiptAttempts().filter((attempt) => attempt === key),
+      )
     },
     refused: (hold, reason, withdrawn) => lateRefusal(hold, reason, withdrawn),
   })
@@ -733,11 +736,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
   const lateWrites = new Map<string, LateWatch>()
 
-  const saveLateWrites = (): void => {
-    const watches = [...lateWrites].map(
-      ([uuid, { key, row, take }]): LateWrite => ({ key, uuid, row, take }),
+  const persistLateWrites = (): Promise<void> =>
+    state.saveLateWrites(
+      [...lateWrites].map(([uuid, { key, row, take }]): LateWrite => ({ key, uuid, row, take })),
     )
-    void state.saveLateWrites(watches).catch((error: unknown) => {
+
+  const saveLateWrites = (): void => {
+    void persistLateWrites().catch((error: unknown) => {
       warn(`could not save the watched Sends answered transcript_unread: ${messageFor(error)}`)
     })
   }
@@ -784,14 +789,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     )
   }
 
-  const lateTake = (hold: InboxHold): void => {
-    const late = lateWrite(hold)
-    if (late === undefined) return
-    late.take = true
-    saveLateWrites()
-    postLateWrite(hold[1], late)
-  }
-
   const lateRefusal = (hold: InboxHold, reason: string, withdrawn: boolean): void => {
     const late = lateWrite(hold)
     const attempt = late === undefined ? undefined : parseAttemptKey(late.key)
@@ -808,30 +805,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     void actOnAttempt(late.key, () => errorReplyRecorded(target, text, recordReply)).catch(
       (error: unknown) => warn(replyWarning(attempt.messageId, error)),
     )
-  }
-
-  // A restored watch posts under the session this record is for, as recovery's accepts do. Its
-  // confirmed receipt is the cannot-tell reply, so a refusal it posts is a follow-up of that reply.
-  const restoredActor = options.sessionId()
-  for (const { key, uuid, row, take } of state.lateWrites()) {
-    const attempt = parseAttemptKey(key)
-    if (attempt === undefined) continue
-    const late: LateWatch = {
-      key,
-      messageId: attempt.messageId,
-      confirm: () =>
-        confirmWrite(
-          () => options.dispatch(ACCEPT_TIMEOUT_MS),
-          restoredActor,
-          attempt.messageId,
-          attempt.attempt,
-        ),
-      row,
-      take,
-    }
-    lateWrites.set(uuid, late)
-    if (state.receiptConfirmed(key)) rememberBounded(answered, key, ANSWERED_DELIVERIES_MAX)
-    postLateWrite(uuid, late)
   }
 
   const holdsAttempt = (key: string): boolean => awaited.some((row) => row.key === key)
@@ -921,6 +894,40 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     void recorded.catch(() => undefined)
     return actOnAttempt(key, () => state.settleNativeWrite(key, confirm, recorded))
   }
+
+  /** Takes the row of each watched Send that a read of Claude Code's transcript made by the
+   *  restore, or again by a recovery pass, found (`UserTurnState.lateRowRead`): a row written while
+   *  no process of this plugin watched the transcript, which no live event reports. */
+  const takeLateRows = (): void => {
+    for (const uuid of [...lateWrites.keys()]) {
+      if (state.lateRowRead(uuid)) lateRow(uuid)
+    }
+  }
+
+  // A restored watch posts under the session this record is for, as recovery's accepts do. Its
+  // confirmed receipt is the cannot-tell reply, so a refusal it posts is a follow-up of that reply.
+  const restoredActor = options.sessionId()
+  for (const { key, uuid, row, take } of state.lateWrites()) {
+    const attempt = parseAttemptKey(key)
+    if (attempt === undefined) continue
+    const late: LateWatch = {
+      key,
+      messageId: attempt.messageId,
+      confirm: () =>
+        confirmWrite(
+          () => options.dispatch(ACCEPT_TIMEOUT_MS),
+          restoredActor,
+          attempt.messageId,
+          attempt.attempt,
+        ),
+      row,
+      take,
+    }
+    lateWrites.set(uuid, late)
+    if (state.receiptConfirmed(key)) rememberBounded(answered, key, ANSWERED_DELIVERIES_MAX)
+    postLateWrite(uuid, late)
+  }
+  takeLateRows()
 
   const accepted = (
     rendered: RenderInboundResult,
@@ -1837,8 +1844,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               warn(nativeWritesUnread(error))
             })
           }
-          // Each restored Send that read, or the restore's own, counted written gets its take.
+          // Each restored Send that read, or the restore's own, counted written gets its take, and
+          // each watched Send whose row it found takes that row.
           takeWrittenEvidence()
+          takeLateRows()
           // A restore of a file an earlier release wrote gave its withdrawals the restore's time;
           // until that time is saved they are owed nothing, so the pass saves it first.
           const saving = state.saveRestoredTimes()

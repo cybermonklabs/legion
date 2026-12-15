@@ -20,7 +20,12 @@ import {
   NATIVE_WRITE_UNKNOWN_REPLY,
   type UserTurnRouter,
 } from "../src/user-turn-router"
-import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
+import {
+  type LateWrite,
+  readUserTurnState,
+  type UserTurnState,
+  userTurnStateFile,
+} from "../src/user-turn-state"
 import {
   FakeNats,
   liveRow,
@@ -61,6 +66,7 @@ interface Line {
   readonly kind?: string
   readonly message?: string
   readonly content?: string
+  readonly of?: string
 }
 
 /** `legion claude-bridge`'s inbox, answering every line of a person's Send with `code` (`ok` for a
@@ -74,6 +80,9 @@ async function bridge(path: string, code: string | undefined, answered?: Promise
   let takes = 0
   const lines: Line[] = []
   const receipts: Socket[] = []
+  // The receipts lines not acknowledged yet, which the bridge's journal owes and writes again on
+  // each new receipts connection (`Journal.Receipts`).
+  const owed: Record<string, unknown>[] = []
   const server = createServer((socket) => {
     sockets.add(socket)
     let buffered = ""
@@ -84,7 +93,19 @@ async function bridge(path: string, code: string | undefined, answered?: Promise
         const line = JSON.parse(buffered.slice(0, end)) as Line
         buffered = buffered.slice(end + 1)
         lines.push(line)
-        if (line.kind === "receipts") receipts.push(socket)
+        if (line.kind === "receipts") {
+          receipts.push(socket)
+          for (const receipt of owed) socket.write(`${JSON.stringify(receipt)}\n`)
+        }
+        if (line.kind === "ack") {
+          const acked = owed.findIndex(
+            (receipt) =>
+              receipt["id"] === line.id &&
+              receipt["uuid"] === line.uuid &&
+              receipt["kind"] === line.of,
+          )
+          if (acked >= 0) owed.splice(acked, 1)
+        }
         if (line.kind === "stop") {
           const withdrawn = answering === "withdrawn" ? [MESSAGE] : []
           socket.write(
@@ -108,13 +129,14 @@ async function bridge(path: string, code: string | undefined, answered?: Promise
   servers.push(server)
   server.listen(path)
   await once(server, "listening")
-  /** Writes a receipts line about the Send's line on the latest receipts connection. */
+  /** Writes a receipts line about the Send's line on the latest receipts connection, and on each
+   *  later one until the line is acknowledged. */
   const receipt = async (fields: Record<string, unknown>) => {
     const socket = await until("the receipts connection", () => receipts.at(-1))
     const sent = lines.find((line) => line.message === MESSAGE)
-    const id = sent?.id ?? "evt-saved"
-    const uuid = sent?.uuid ?? "uuid-saved"
-    socket.write(`${JSON.stringify({ ...fields, id, uuid })}\n`)
+    const line = { ...fields, id: sent?.id ?? "evt-saved", uuid: sent?.uuid ?? "uuid-saved" }
+    owed.push(line)
+    socket.write(`${JSON.stringify(line)}\n`)
   }
   return {
     lines,
@@ -138,13 +160,28 @@ async function bridge(path: string, code: string | undefined, answered?: Promise
   }
 }
 
+/** Holds the turn state's saves of a bridge's take (`saveLateWrites`, `confirmTake`) of the pane it
+ *  is given to once its mode is set: `hang` never makes the save, and `save, then hang` makes it
+ *  and never answers, as a process that dies there does. */
+class TakeSaves {
+  mode: "pass" | "hang" | "save, then hang" = "pass"
+  held = 0
+
+  run(save: () => Promise<void>): Promise<void> {
+    if (this.mode === "pass") return save()
+    this.held += 1
+    const never = new Promise<void>(() => undefined)
+    return this.mode === "hang" ? never : save().then(() => never)
+  }
+}
+
 /** A pane session behind the bridge's inbox at `directory`, with a Dispatch that records each
  *  write of the Send's attempt. `nativeRows` are the user row ids the restore's read of Claude
- *  Code's transcript finds. */
+ *  Code's transcript finds, or the read itself. */
 async function pane(
   directory: string,
-  nativeRows?: ReadonlySet<string>,
-  { stops = false }: { readonly stops?: boolean } = {},
+  nativeRows?: ReadonlySet<string> | (() => Promise<ReadonlySet<string>>),
+  { stops = false, takeSaves }: { readonly stops?: boolean; readonly takeSaves?: TakeSaves } = {},
 ) {
   const lifetime = new AbortController()
   const path = join(directory, "inbox.sock")
@@ -186,11 +223,22 @@ async function pane(
       notifier,
       capabilities: () => INBOX_CAPABILITIES,
       client,
-      ...(nativeRows === undefined ? {} : { nativeUserRows: async () => nativeRows }),
+      ...(nativeRows === undefined
+        ? {}
+        : {
+            nativeUserRows: typeof nativeRows === "function" ? nativeRows : async () => nativeRows,
+          }),
       ...(stops ? { claudeStop: { inboxSocket: path, stopSocket: path } } : {}),
       router: (state, _reply, taken) => {
         router = createUserTurnRouter({
-          state,
+          state:
+            takeSaves === undefined
+              ? state
+              : Object.assign(Object.create(state) as UserTurnState, {
+                  saveLateWrites: (watches: readonly LateWrite[]) =>
+                    takeSaves.run(() => state.saveLateWrites(watches)),
+                  confirmTake: (key: string) => takeSaves.run(() => state.confirmTake(key)),
+                }),
           reply: async (target, result) => {
             replies.push({ target, result })
             return undefined
@@ -668,6 +716,134 @@ test("a server restarted after the cannot-tell reply posts the bridge's withdraw
     await second.close()
   }
 })
+
+// The plugin acknowledges a settled line only once its turn state holds the take the line gives:
+// the late watch's (`late_writes`) or the held Send's (`take_pending`). A plugin that dies while it
+// saves that take, or after the save and before the ack, has acknowledged nothing, so the
+// restarted plugin gets the line again on its reopened receipts connection, saves the take, which
+// a save already made leaves as it is, and posts the write receipt exactly once.
+for (const kind of ["a watched Send answered transcript_unread", "a held Send"] as const) {
+  for (const crash of [
+    "while the take's save runs",
+    "after the take's save, before the ack",
+  ] as const) {
+    test(`${kind} whose plugin dies ${crash} gets its settled line again after the restart, and one write receipt`, async () => {
+      const directory = scratch()
+      const watched = kind === "a watched Send answered transcript_unread"
+      const inbox = await bridge(
+        join(directory, "inbox.sock"),
+        watched ? "transcript_unread" : "undecided",
+      )
+      const takeSaves = new TakeSaves()
+      const first = await pane(directory, undefined, { takeSaves })
+      let sent: Line
+      try {
+        if (watched) sent = await answeredUnread(first, inbox)
+        else {
+          first.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+          await until("the saved hold", async () => (await first.savedHolds()) !== undefined)
+          sent = await until("the bridge's line of the Send", () => inbox.send())
+          first.router().observe(liveRow(sent.uuid))
+          await actOnAttempt(KEY, () => undefined)
+        }
+        takeSaves.mode = crash === "while the take's save runs" ? "hang" : "save, then hang"
+        await inbox.settle()
+        await until("the take's save", () => takeSaves.held === 1)
+        if (crash === "after the take's save, before the ack") {
+          await until("the saved take", async () => {
+            const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+            return watched
+              ? saved.late_writes?.some(({ take }) => take) === true
+              : saved.take_pending === undefined
+          })
+        }
+        expect(inbox.lines.filter((line) => line.kind === "ack")).toEqual([])
+        expect(first.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+      } finally {
+        await first.close()
+        resetUserTurnAcceptsForTests()
+      }
+      const opened = inbox.receipts.length
+      const second = await pane(directory, watched ? undefined : new Set([sent.uuid]))
+      try {
+        await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+        await until("the acknowledgement", () => inbox.lines.some((line) => line.kind === "ack"))
+        if (watched) second.router().observe(liveRow(sent.uuid))
+        await until("the write receipt", () =>
+          second.dispatchCalls.some(([call]) => call === "written"),
+        )
+        await actOnAttempt(KEY, () => undefined)
+        await second.router().recover()
+        expect(second.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+          ["written", MESSAGE, 1],
+        ])
+        expect(second.replies).toEqual([])
+      } finally {
+        await second.close()
+      }
+    })
+  }
+}
+
+// A row Claude Code wrote while no process of this plugin watched its transcript reaches no live
+// event: the restarted plugin finds the watched Send's row in the restore's read of the
+// transcript, or, where that read fails, in a recovery pass's read, and posts the write receipt
+// once the bridge's settled line is in too.
+for (const order of [
+  "the settled line after the restart",
+  "the settled line before the restart",
+  "the restore's read fails and a recovery pass's read finds the row",
+] as const) {
+  test(`a Send the bridge answered transcript_unread whose own row was written while no plugin watched gets one write receipt after the restart (${order})`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+    const first = await pane(directory)
+    let sent: Line
+    try {
+      sent = await answeredUnread(first, inbox)
+      if (order !== "the settled line after the restart") {
+        await inbox.settle()
+        await until("the settled line's arrival saved", async () =>
+          (await first.savedLateWrites())?.some(({ take }) => take),
+        )
+        await attemptQuiet(inbox, 1)
+      }
+    } finally {
+      await first.close()
+      resetUserTurnAcceptsForTests()
+    }
+    const row = new Set([sent.uuid])
+    let reads = 0
+    const opened = inbox.receipts.length
+    const second = await pane(
+      directory,
+      order === "the restore's read fails and a recovery pass's read finds the row"
+        ? async () => {
+            reads += 1
+            if (reads === 1) throw new Error("the transcript cannot be read")
+            return row
+          }
+        : row,
+    )
+    try {
+      if (order === "the settled line after the restart") {
+        await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+        await inbox.settle()
+      }
+      await until("the write receipt", () =>
+        second.dispatchCalls.some(([call]) => call === "written"),
+      )
+      await attemptQuiet(inbox, 1)
+      await second.router().recover()
+      expect(second.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+        ["written", MESSAGE, 1],
+      ])
+      expect(second.replies).toEqual([])
+    } finally {
+      await second.close()
+    }
+  })
+}
 
 // A bridge whose journal cannot record refuses a marked person's Send `frame_unrecorded`: it
 // handed nothing over and keeps nothing, so the relay offers the frame again until the bridge can

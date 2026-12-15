@@ -101,19 +101,28 @@ function held(outcome: ChannelNotificationOutcome): ChannelHold {
   return outcome
 }
 
-/** A receipts host that records each list of holds the notifier saves, and each hold no frame
- *  holds that it reports settled or refused. */
-function recordingHost(saved: readonly InboxHold[] = []) {
+/** A receipts host that records each list of holds the notifier saves, each hold whose take it is
+ *  asked to save, which `saveTake` saves, and each hold no frame holds that it reports settled or
+ *  refused. */
+function recordingHost(
+  saved: readonly InboxHold[] = [],
+  saveTake: (hold: InboxHold) => Promise<void> = async () => undefined,
+) {
   const saves: (readonly InboxHold[])[] = []
+  const takes: InboxHold[] = []
   const settles: InboxHold[] = []
   const refusals: [InboxHold, string, boolean][] = []
   const host: InboxReceiptsHost = {
     saved,
     save: (holds) => saves.push(holds),
+    saveTake: (hold) => {
+      takes.push(hold)
+      return saveTake(hold)
+    },
     settled: (hold) => settles.push(hold),
     refused: (hold, reason, withdrawn) => refusals.push([hold, reason, withdrawn]),
   }
-  return { host, saves, settles, refusals }
+  return { host, saves, takes, settles, refusals }
 }
 
 const SEND = { messageId: "33333333-3333-4333-8333-333333333333", attempt: 1 }
@@ -406,6 +415,35 @@ test("a refused line of a hold no frame holds reports a Stop's withdrawal only w
       false,
     ],
   ])
+})
+
+test("a settled line is acknowledged only once the host has saved its take, and one whose save fails comes again on a reopened connection", async () => {
+  const inbox = await bridge(({ id }) => ({ id, ok: true }))
+  const notifier = createInboxNotifier(inbox.path, inbox.path, inbox.path, inbox)
+  const saving: PromiseWithResolvers<void>[] = []
+  const { host, takes, settles } = recordingHost([["evt-saved", "uuid-saved"]], () => {
+    const save = Promise.withResolvers<void>()
+    saving.push(save)
+    return save.promise
+  })
+  notifier.receipts?.bind(host)
+  const first = await until("the reopened receipts connection", () => inbox.receipts[0])
+  send(first, { kind: "settled", id: "evt-saved", uuid: "uuid-saved" })
+  await until("the take's first save", () => saving.length === 1)
+  saving[0]?.reject(new Error("the disk is full"))
+  const second = await until("the receipts connection opened again", () => inbox.receipts[1])
+  expect(inbox.acks()).toEqual([])
+  send(second, { kind: "settled", id: "evt-saved", uuid: "uuid-saved" })
+  await until("the take's second save", () => saving.length === 2)
+  expect(inbox.acks()).toEqual([])
+  expect(settles).toEqual([])
+  saving[1]?.resolve()
+  await until("the acknowledgement", () => inbox.acks().length === 1)
+  expect(takes).toEqual([
+    ["evt-saved", "uuid-saved"],
+    ["evt-saved", "uuid-saved"],
+  ])
+  expect(settles).toEqual([["evt-saved", "uuid-saved"]])
 })
 
 test("the host saves each hold as it begins, and the list without it once it ends", async () => {

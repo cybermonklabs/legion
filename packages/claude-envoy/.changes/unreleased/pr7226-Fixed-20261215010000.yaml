@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In a Legion pane whose bridge takes receipts, the plugin now acknowledges the bridge's settled line only after its turn state has saved the take the line gives: a held Send's take (take_pending) or a watched Send's (late_writes). Before, it acknowledged first, so a plugin that died before the save lost the take, the bridge never sent the line again, and the Send's write receipt was never posted. A save that fails leaves the line unacknowledged, and the plugin opens the receipts connection again, where the bridge sends it once more. A plugin that dies after the save and before the acknowledgement gets the line again after its restart, and posts the write receipt once.
+time: 2026-12-15T01:00:00Z
+custom:
+  Issue: pr7226

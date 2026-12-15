@@ -244,6 +244,7 @@ import {
 } from "./user-turn-router"
 import {
   HANDLED_ATTEMPTS_MAX,
+  lateRowsUnread,
   pruneStaleSessionTurns,
   readUserTurnState,
   restoredNativeCandidates,
@@ -2422,10 +2423,12 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * spent under the new one. A record that cannot be read leaves the session with none, and
    * every frame then arrives as the card it renders as: taking a person's message as their own
    * turn needs the record of which attempts this session has already spent, and without it an
-   * attempt could be accepted twice. Where the record holds a restored plain reservation, the
-   * host's transcript is read first (`nativeUserRows`), so no Stop withdraws a Send Claude Code
-   * already has. A read that fails proves neither way: the router is built all the same, only
-   * those restored Sends wait (`UserTurnState.nativeUnknown`), and each recovery pass reads the
+   * attempt could be accepted twice. Where the record holds a restored plain reservation, or a
+   * watched Send whose own row has not come (`lateRowsUnread`), the host's transcript is read first
+   * (`nativeUserRows`), so no Stop withdraws a Send Claude Code already has, and a row written
+   * while no process of this plugin watched still counts. A read that fails proves neither way:
+   * the router is built all the same, only those restored Sends and watched rows wait
+   * (`UserTurnState.nativeUnknown`), and each recovery pass reads the
    * transcript of this same session id again until a read succeeds (`readNativeWrites`). The
    * router records the take of each restored Send a read counts written
    * (`UserTurnState.newWrittenEvidence`), beside the takes of the saved rows recorded here.
@@ -2456,7 +2459,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
     let nativeRows: ReadonlySet<string> | UnreadNativeRows | undefined
     const { nativeUserRows } = options
-    if (nativeUserRows !== undefined && restoredNativeCandidates(restored).length > 0) {
+    if (
+      nativeUserRows !== undefined &&
+      (restoredNativeCandidates(restored).length > 0 || lateRowsUnread(restored))
+    ) {
       // Every read is for the session id this record was restored for, and none is made once a
       // `/clear` moved this session to another id, whose transcript proves nothing of this
       // record's Sends. Under the QA override a `/clear` moves Claude Code's native session and

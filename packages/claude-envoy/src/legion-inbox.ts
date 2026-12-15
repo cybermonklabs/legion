@@ -170,9 +170,15 @@ export interface InboxReceiptsHost {
   /** The holds the session's saved turn state lists, which a restarted plugin waits on. */
   readonly saved: readonly InboxHold[]
   save(holds: readonly InboxHold[]): void
+  /** Saves the take the bridge's `settled` line of any hold gives, and resolves once the saved
+   *  turn state holds it. The notifier acknowledges the line only after that: the bridge sends an
+   *  acknowledged line no more, so a take saved after the ack would be lost to a crash between
+   *  them. A save that rejects leaves the line unacknowledged, and the receipts connection is
+   *  opened again, where the bridge sends the line once more. */
+  saveTake(hold: InboxHold): Promise<void>
   /** Takes the bridge's `settled` line of a hold no frame of this process holds, so no
    *  `ChannelHold.decided` reports it: one `saved` listed, or a watch of a person's Send answered
-   *  `transcript_unread`. It is the bridge's durable take of that line. */
+   *  `transcript_unread`. It is the bridge's durable take of that line, which `saveTake` saved. */
   settled(hold: InboxHold): void
   /** Takes the bridge's `refused` line of such a hold, with its reason: evidence decided Claude
    *  Code did not take that line. `withdrawn` is true where the line says a Stop withdrew it, and
@@ -289,7 +295,8 @@ export interface InboxNotifierOptions {
  * `ChannelHold`: no refusal, so nothing counts toward the give-up, and the delivery stays owned and
  * not yet known until a `settled` line takes it or a `refused` line refuses it. While any is held a
  * receipts connection stays open, reopened whenever it closes, and each line on it is
- * acknowledged and applied once per delivery and refusal number. The bridge keeps a
+ * acknowledged and applied once per delivery and refusal number; a `settled` line is acknowledged
+ * only once the host has saved its take (`InboxReceiptsHost.saveTake`). The bridge keeps a
  * `frame_unrecorded` frame in its own queue and hands it over again after a refusal below the
  * third, so it stays held; after a refusal of any other hold the bridge holds nothing, so the hold
  * rejects as an inbox refusal does, and the relay sends the frame again. A third refusal rejects
@@ -403,26 +410,49 @@ export function createInboxNotifier(
     connection.socket.write(line)
   }
 
-  const receiptLine = (socket: Socket, text: string): void => {
-    const line = ReceiptLineSchema.parse(JSON.parse(text))
-    const { id, uuid } = line
-    const key = holdKey(id, uuid)
+  const acknowledge = (socket: Socket, line: z.infer<typeof ReceiptLineSchema>): void => {
     socket.write(
       `${JSON.stringify({
         kind: "ack",
-        id,
-        uuid,
+        id: line.id,
+        uuid: line.uuid,
         of: line.kind,
         ...(line.kind === "refused" ? { count: line.count } : {}),
       })}\n`,
     )
+  }
+
+  const receiptLine = (socket: Socket, text: string): void => {
+    const line = ReceiptLineSchema.parse(JSON.parse(text))
+    const { id, uuid } = line
+    const key = holdKey(id, uuid)
     const hold = holds.get(key)
     if (line.kind === "settled") {
-      if (hold === undefined) return
-      end(hold)
-      if (hold.code === undefined) host?.settled([id, uuid])
+      if (hold === undefined || host === undefined) {
+        acknowledge(socket, line)
+        if (hold !== undefined) end(hold)
+        return
+      }
+      const saver = host
+      void saver.saveTake([id, uuid]).then(
+        () => {
+          // A connection that closed meanwhile cannot carry the ack: the next one gets the line again.
+          if (socket.destroyed) return
+          acknowledge(socket, line)
+          if (holds.get(key) !== hold) return
+          end(hold)
+          if (hold.code === undefined) saver.settled([id, uuid])
+        },
+        (error: unknown) => {
+          log?.(
+            `could not save the Legion bridge's take of delivery ${id}, so its settled line is not acknowledged and comes again: ${error instanceof Error ? error.message : String(error)}`,
+          )
+          socket.destroy()
+        },
+      )
       return
     }
+    acknowledge(socket, line)
     const counted = `${key}\n${line.count}`
     if (refusals.has(counted)) return
     rememberBounded(refusals, counted, REFUSALS_REMEMBERED)
