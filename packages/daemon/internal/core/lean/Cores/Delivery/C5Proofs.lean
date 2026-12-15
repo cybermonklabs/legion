@@ -279,7 +279,7 @@ theorem St.setState_ext (s : State) (hl : s.lastEpisode = st.s.lastEpisode) (ho 
     Ext (Allowed S e) st (st.setState s) := Ext.of_same rfl hl ho
 
 theorem allowed_close (x : Effect) (hk : x.kind = "close") (hc : CloseKind e x.close)
-    (hs : (S.tasks.map (·.seq)).Nodup → CloseAt S e x.close) : Allowed S e x := by
+    (hs : (S.tasks.map (·.seq)).Nodup → CloseAt S e [] x.close) : Allowed S e x := by
   refine ⟨fun h => ?_, fun _ => ⟨hc, hs⟩, fun h => ?_, fun h => ?_, fun h => ?_⟩ <;> rw [hk] at h <;> contradiction
 
 theorem allowed_moot (x : Effect) (hk : x.kind = "moot") (hm : MootAt S e [] x.moot) : Allowed S e x := by
@@ -642,12 +642,6 @@ theorem RowKeep.emit (st : St) (x : Effect) : RowKeep st (st.emit x) :=
   ⟨⟨⟨_, rfl⟩, fun o h => h, fun o h => Or.inl h⟩, rfl, fun _ => rfl,
     fun u hu => ⟨u, hu, rfl, rfl, rfl, rfl, rfl⟩, id⟩
 
-theorem RowKeep.setState (st : St) (s : State) (ho : s.owed = st.s.owed) (hn : s.notices = st.s.notices)
-    (hs : s.sessions = st.s.sessions) (ht : s.tasks = st.s.tasks) : RowKeep st (st.setState s) := by
-  refine ⟨OwedGrows.same ho rfl, hn, fun b => by simp only [St.setState_s', hs], fun u hu => ?_, fun h => ?_⟩
-  · rw [St.setState_s', ht] at hu; exact ⟨u, hu, rfl, rfl, rfl, rfl, rfl⟩
-  · rw [St.setState_s', ht]; exact h
-
 theorem RowKeep.dropWithdrawn (st : St) (seq : Int64) : RowKeep st (st.dropWithdrawn seq).1 := by
   unfold St.dropWithdrawn
   split
@@ -657,7 +651,7 @@ theorem RowKeep.dropWithdrawn (st : St) (seq : Int64) : RowKeep st (st.dropWithd
   · exact RowKeep.refl st
 
 /-- `openDeliver` owes the obligation it opens, carried by its own subject, and emits its Open. -/
-theorem RowKeep.openDeliver (st : St) (a id : String) : RowKeep st (st.openDeliver a id) := by
+theorem RowKeep.openDeliver (st : St) (a tid : String) : RowKeep st (st.openDeliver a tid) := by
   unfold St.openDeliver
   dsimp only
   split
@@ -665,8 +659,10 @@ theorem RowKeep.openDeliver (st : St) (a id : String) : RowKeep st (st.openDeliv
   · refine ⟨⟨⟨_, rfl⟩, fun o h => mem_insertBy_of_mem _ _ _ h, fun o h => ?_⟩, rfl, fun _ => rfl,
       fun u hu => ⟨u, hu, rfl, rfl, rfl, rfl, rfl⟩, id⟩
     rcases mem_insertBy_cases _ _ _ h with rfl | h
-    · refine Or.inr ⟨rfl, rfl, _, ?_, rfl, rfl, rfl⟩
-      simp [opens, St.emit_eq, St.emitId, St.setState, openEffect, effect, EffectOpen]
+    · refine Or.inr ⟨rfl, rfl, { openEffect ⟨KindDeliver, deliverSubject a tid, st.s.lastEpisode + 1,
+        (st.sess a).facts.owner, if (st.sess a).up then Core.DeliverBound else Core.StartBound, 0⟩ with
+        id := st.s.lastEffect + 1 }, ?_, rfl, rfl, rfl⟩
+      simp [opens, St.owe, St.setOwed, St.emit_eq, St.setState, openEffect, effect, EffectOpen]
     · exact Or.inl h
 
 theorem RowKeep.requeued (st : St) (seq : Int64) : RowKeep st (st.requeued seq) := by
@@ -1470,7 +1466,9 @@ theorem step_ext (l : Limits) (s : State) (e : Event) :
   have hrow : Ext (Allowed (rowStart l s e).s e) (rowStart l s e) _ :=
     (St.apply_ext _ (rowCtx_self (rowStart l s e))).trans ((St.dispatch_ext _).trans
       ((St.tellWork_ext _).trans (St.updateAlarm_ext _)))
-  exact ⟨_, rfl, (St.expire_ext _).trans hrow, hrow.1⟩
+  have hgrow := hrow
+  obtain ⟨new, heff, -⟩ := hgrow
+  exact ⟨_, rfl, (St.expire_ext _).trans hrow, new, heff⟩
 
 /-- The effects of one step: each allowed at the event, given what its row started from; the Opens
 of the next episodes; and each obligation the state held kept, by its key, or ended by one of them. -/
@@ -1605,7 +1603,9 @@ theorem step_carried (l : Limits) (s : State) (e : Event) :
   intro x hx hk
   obtain ⟨-, hn, -, -, -⟩ := rowKeep_expire l s e
   obtain ⟨h1, h2, h3, h4, n, hfind, hc⟩ := ((step_new l s e).1 x hx).2.2.2.1 hk
-  exact ⟨h1, h2, h3, h4, n, by rw [← hfind, hn]; rfl, carriedNames_lift hc⟩
+  have hn' : (rowStart l s e).s.notices = s.notices := hn
+  rw [hn'] at hfind
+  exact ⟨h1, h2, h3, h4, n, hfind, carriedNames_lift hc⟩
 
 theorem delivery_carried_only_at_show : CarriedOnlyAtShow step := by
   intro l s e _ x hx hk
