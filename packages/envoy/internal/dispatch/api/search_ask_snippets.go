@@ -120,7 +120,7 @@ func (s *server) drawBlockAskSnippets(ctx context.Context, results []displaymode
 		}
 		slog.Warn("dispatch: read the pieces of a search's block asks failed; each keeps the one read of its cut",
 			"hits", len(ids), "error", err)
-		return nil
+		read = nil
 	}
 	for _, hit := range read {
 		if hit.mathDocument {

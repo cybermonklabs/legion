@@ -308,8 +308,9 @@ func (r *displayTreeReader) readCurrentAnswers() (map[string]model.AskAnswer, er
 // answer reads it (asks.ReadAnswer). A part of one run is that run's document; a text the ask's
 // answer cannot split is parsed whole as the flat text it is a copy of. The answer and its labels'
 // renderings are read on q apart from its transaction (readApart): a read of them that fails, but
-// for an ended request, is logged and the quote matched in text parsed as main parses it
-// (pmdoc.Parse), so no reply is refused for a read main does not make.
+// for an ended request, is logged and the quote matched in the part parsed whole as its flat text,
+// as a read that cannot read them draws it (resolveAnswerParts) and as main parses it on the
+// ordinary build, so no reply is refused for a read main does not make.
 func answerPartDocument(ctx context.Context, q queryer, askID, text string) (*pmdoc.Node, error) {
 	var pieces []refs.AskAnswerPiece
 	var labels []chosenLabelSource
@@ -335,9 +336,9 @@ func answerPartDocument(ctx context.Context, q queryer, askID, text string) (*pm
 	case err != nil && ctx.Err() != nil:
 		return nil, err
 	case err != nil:
-		slog.Warn("dispatch: read the answer of a quoted answer part failed; matching the quote as a request's text",
+		slog.Warn("dispatch: read the answer of a quoted answer part failed; matching the quote in its flat text",
 			"ask", askID, "error", err)
-		return pmdoc.Parse(text)
+		fallthrough
 	case !split:
 		return pmdoc.FlatTextRead().Parse(text)
 	}

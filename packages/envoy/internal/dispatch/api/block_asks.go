@@ -166,12 +166,12 @@ func (r *displayTreeReader) flatInto(mode pmdoc.DisplayMode, text blockAskText) 
 // readAskRenderings reads the block of every block ask this read shows whose document's newest
 // version reads math by its stamp, by document and block id, reading each such document once for
 // all of its asks: at a cut, the version the cut shows. The stamps the read does not know are read
-// in one query (readMathDocuments). A version that holds no text (versionAtTheCut's refusal) gives
-// no block and is logged with the document's id, as a version that does not parse gives none
+// in one query (readMathDocuments). A version that does not parse gives no block
 // (docs.AskBlockRenderings). A failed read of the stamps gives every document's asks no block, and
 // a failed read of one document - one the document service did not read
-// (docs.ErrAskBlocksNotRead) among them - gives its asks none: each is logged and marks the read
-// degraded, and only a request that ended fails it (drawsFromRows).
+// (docs.ErrAskBlocksNotRead), and at a cut a version that holds no text (versionAtTheCut's
+// refusal), among them - gives its asks none: each is logged and marks the read degraded, and only
+// a request that ended fails it (drawsFromRows).
 func (r *displayTreeReader) readAskRenderings() (map[string]map[string]docs.AskBlockRendering, error) {
 	renderings := map[string]map[string]docs.AskBlockRendering{}
 	if r.sources == nil {

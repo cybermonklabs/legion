@@ -717,6 +717,18 @@ func TestAFailedReadOfChosenLabelSourcesDrawsTheLabelsAsTheirOwnText(t *testing.
 			t.Errorf("%s drew its labels without their stored renderings and carries the feed's ETag %q, want none or its bytes' hash", target, etag)
 		}
 	}
+	requireFlatTree(t, "the plain ask's chosen label", treeAt(t, handler, "/api/v1/asks/"+askID, "ask.answer.selected_trees.0"), "Pay $x$")
+	requireFlatTree(t, "the block ask's chosen label", treeAt(t, handler, "/api/v1/asks/"+blockAsk, "ask.answer.selected_trees.0"), "Pick $n$")
+	type searchHit struct {
+		ID          string          `json:"id"`
+		SnippetTree json.RawMessage `json:"snippet_tree"`
+	}
+	hits := decodeBody[struct {
+		Results []searchHit `json:"results"`
+	}](t, treesRequest(t, handler, "/api/v1/search?q=price&limit=50", true)).Results
+	if at := slices.IndexFunc(hits, func(hit searchHit) bool { return hit.ID == blockAsk }); at < 0 || len(hits[at].SnippetTree) == 0 {
+		t.Errorf("the search's hits %+v hold no snippet tree of the block ask %s, want the one read of its cut", hits, blockAsk)
+	}
 	if _, err := served.newShapedAsk(t.Context(), model.Ask{ID: askID, Answer: &answer}, true); err != nil {
 		t.Errorf("a write's response failed on a read main does not make: %v", err)
 	}
