@@ -881,7 +881,7 @@ def from_run(directory, checkout):
 
 
 def query_rules(text):
-    """{label: {kind, srcs, data, args}} of the rules a query names, from bazel query
+    """{label: {kind, srcs, data, args, tags}} of the rules a query names, from bazel query
     --output=streamed_jsonproto read a line at a time (a line is a rule with all its
     attributes; the whole graph's output is tens of megabytes)."""
     rules = {}
@@ -892,8 +892,8 @@ def query_rules(text):
             if target.get("type") != "RULE" or not rule:
                 continue
             attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
-                          if a["name"] in ("srcs", "data", "args")}
-            rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in ("srcs", "data", "args")}}
+                          if a["name"] in ("srcs", "data", "args", "tags")}
+            rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in ("srcs", "data", "args", "tags")}}
     except bazel_patterns.QueryFailed as error:
         raise Failed(error.reason if isinstance(error.__cause__, OSError) else str(error)) from error
     return rules
@@ -1287,14 +1287,15 @@ def held_by_units(units, rules, checkout, listing):
     """Each unit's tests, from its patterns read against every test target (bazel_patterns.Graph,
     as the first job reads them), or bazel query where a pattern is of a shape Graph cannot read.
     Returns the labels some unit holds."""
-    graph = Graph(rules)
+    graph = Graph(rules, manual=(label for label, rule in rules.items() if "manual" in rule["tags"]))
     covered = set()
     for job, job_units in units.items():
         for unit, entry in job_units.items():
-            tests = graph.evaluate(entry["patterns"], every_positive_names=True)
+            named_patterns = entry.get("named_patterns", entry["patterns"])
+            tests = graph.evaluate(entry["patterns"], every_positive_names=True, named_patterns=named_patterns)
             if tests is None:
                 try:
-                    tests = set(bazel_patterns.query(f"tests({expression(entry['patterns'])})"))
+                    tests = graph.filter_manual(bazel_patterns.query(f"tests({expression(entry['patterns'])})"), named_patterns)
                 except bazel_patterns.QueryFailed as error:
                     raise Failed(str(error)) from error
             modes = unit_modes(checkout, entry)

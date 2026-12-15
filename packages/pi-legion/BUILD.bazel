@@ -105,8 +105,10 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
 # Run each test file as its own Bazel action. The package's test:main command still supplies its
 # preload and ignores score.test.ts; an explicit path confines Bun to this action's file.
 # A single-file Bun invocation has no parallel worker, so pass the worker's 300 s row guard.
-# These two files each take over five minutes. Their second actions run the complements of their
-# first patterns, so a new test in either file is included without changing these lists.
+# These two files each take over five minutes: the three merge-train runs measured phase-stall at
+# 384.5 to 458.2 s and the stall watchdog at 274.4 to 316.1 s. Their second actions run the
+# complements of their first patterns, so a new test in either file is included without changing
+# these lists.
 _PHASE_STALL = "extensions/legion-phase-stall-omp.test.ts"
 _WATCHDOG = "extensions/legion-stall-watchdog-omp.test.ts"
 _PHASE_FIRST = "a.turn.that.ends.on|a.worker.the.daemon.says|a.WAITING.reply|a.run.of.unanswered|a.real.tool.call|a.daemon.that.answers|with.the.daemon.unreachable|a.role.whose.completion.was.refused|a.role.whose.completion.is.recorded|a.tester.the.daemon.moves|a.finished.role.woken.by.a.role-topic"

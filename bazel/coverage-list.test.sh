@@ -392,6 +392,92 @@ check "exits 2" "$(is "$status" 2)"
 check "names the directory" \
   "$(contains "$(cat "$work/err")" "bazel-bep-text-checks-gone-1: no unit of the head is bazel-bep-<job>-<unit>-<leg> of it")"
 
+# A real graph reader receives Bazel's query output, including manual tags. The fallback response
+# models a suite that expands to the same three tests, with a subtraction applied by Bazel.
+echo "case: manual tests require an explicit positive label, including across pattern sets"
+cat > "$work/manual-query.jsonl" <<'JSON'
+{"type":"RULE","rule":{"name":"//manual:plain","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//manual:plain.test.sh"]}]}}
+{"type":"RULE","rule":{"name":"//manual:chosen","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//manual:chosen.test.sh"]},{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//manual:idle","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//manual:idle.test.sh"]},{"name":"tags","stringListValue":["manual"]}]}}
+JSON
+cat > "$work/manual-units.json" <<'JSON'
+{
+  "text-checks": {
+    "wildcard": {"patterns": ["//manual/..."]},
+    "explicit": {"patterns": ["//manual:chosen"]},
+    "negative": {"patterns": ["//manual/...", "//manual:chosen", "-//manual:chosen"]},
+    "cross-set": {"patterns": ["//manual/..."], "named_patterns": ["//manual/...", "//manual:chosen"]},
+    "fallback-wildcard": {"patterns": ["//manual/...", "@external//:suite"]},
+    "fallback-explicit": {"patterns": ["//manual:chosen", "@external//:suite"]},
+    "fallback-negative": {"patterns": ["//manual:chosen", "@external//:suite", "-//manual:chosen"]},
+    "fallback-cross-set": {"patterns": ["//manual/...", "@external//:suite"], "named_patterns": ["//manual/...", "@external//:suite", "//manual:chosen"]}
+  }
+}
+JSON
+cat > "$work/manual-bazel" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+query=
+format=label
+for arg in "$@"; do
+  case $arg in
+    --query_file=*) query=$(cat "${arg#--query_file=}") ;;
+    --output=*) format=${arg#--output=} ;;
+  esac
+done
+if [ "$format" = streamed_jsonproto ] && { [ "$query" = 'tests("//...")' ] || [ "$query" = 'set(//manual:chosen)' ]; }; then
+  cat "$STUB_QUERY"
+elif [ "$format" = label ] && [[ "$query" == *'@external//:suite'* ]]; then
+  printf '%s\n' '//manual:plain' '//manual:idle'
+  if [[ "$query" != *'- "//manual:chosen"'* ]]; then printf '%s\n' '//manual:chosen'; fi
+else
+  echo "stand-in bazel: unexpected $format query $query" >&2
+  exit 2
+fi
+STUB
+chmod +x "$work/manual-bazel"
+status=0
+list=$(BAZEL="$work/manual-bazel" STUB_QUERY="$work/manual-query.jsonl" \
+  python3 "$tool" --from-graph --root "$root" --units "$work/manual-units.json" 2> "$work/err") || status=$?
+check "manual graph inventory exits 0" "$(is "$status" 0)"
+check "manual graph inventory says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "a wildcard holds the ordinary test" \
+  "$(has "$list" "harness${tab}manual/plain.test.sh${tab}text-checks/wildcard${tab}//manual:plain")"
+check "a wildcard does not hold a manual test" "$(lacks "$list" "^harness${tab}manual/chosen.test.sh${tab}text-checks/wildcard${tab}")"
+check "an explicit positive holds the manual test" \
+  "$(has "$list" "harness${tab}manual/chosen.test.sh${tab}text-checks/explicit${tab}//manual:chosen")"
+check "a negative removes the explicitly named manual test" "$(lacks "$list" "^harness${tab}manual/chosen.test.sh${tab}text-checks/negative${tab}")"
+check "subtraction retains the ordinary test" \
+  "$(has "$list" "harness${tab}manual/plain.test.sh${tab}text-checks/negative${tab}//manual:plain")"
+check "a positive in another set opts the manual test into a wildcard" \
+  "$(has "$list" "harness${tab}manual/chosen.test.sh${tab}text-checks/cross-set${tab}//manual:chosen")"
+check "fallback keeps the ordinary test" \
+  "$(has "$list" "harness${tab}manual/plain.test.sh${tab}text-checks/fallback-wildcard${tab}//manual:plain")"
+check "fallback filters a wildcard-only manual test" "$(lacks "$list" "^harness${tab}manual/chosen.test.sh${tab}text-checks/fallback-wildcard${tab}")"
+check "fallback retains an explicitly named manual test" \
+  "$(has "$list" "harness${tab}manual/chosen.test.sh${tab}text-checks/fallback-explicit${tab}//manual:chosen")"
+check "fallback retains subtraction" "$(lacks "$list" "^harness${tab}manual/chosen.test.sh${tab}text-checks/fallback-negative${tab}")"
+check "fallback subtraction retains the ordinary test" \
+  "$(has "$list" "harness${tab}manual/plain.test.sh${tab}text-checks/fallback-negative${tab}//manual:plain")"
+check "fallback honors an explicit positive in another set" \
+  "$(has "$list" "harness${tab}manual/chosen.test.sh${tab}text-checks/fallback-cross-set${tab}//manual:chosen")"
+check "a manual test named by no unit stays under no-unit" \
+  "$(has "$list" "harness${tab}manual/idle.test.sh${tab}no-unit${tab}//manual:idle")"
+check "the unheld manual target is reported under no-unit" \
+  "$(has "$list" "target${tab}//manual:idle${tab}no-unit${tab}a test target in no job's unit")"
+
+echo "case: a BEP event records an executed manual test even under a wildcard unit"
+mkdir -p "$work/manual-bep/bazel-bep-text-checks-wildcard-1"
+printf '%s\n' '{"id":{"testResult":{"label":"//manual:chosen","run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED"}}' \
+  > "$work/manual-bep/bazel-bep-text-checks-wildcard-1/bep.json"
+status=0
+list=$(BAZEL="$work/manual-bazel" STUB_QUERY="$work/manual-query.jsonl" \
+  python3 "$tool" --from-bep "$work/manual-bep" --root "$root" --units "$work/manual-units.json" 2> "$work/err") || status=$?
+check "manual BEP inventory exits 0" "$(is "$status" 0)"
+check "manual BEP inventory says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "the BEP reader keeps the manual test that actually ran" \
+  "$(has "$list" "harness${tab}manual/chosen.test.sh${tab}text-checks/wildcard${tab}//manual:chosen (leg 1)")"
+
 # --------------------------------------------------------------------------------- --compare
 
 # The head the comparison reads: a Go package of each kind of holder, test files held, one not

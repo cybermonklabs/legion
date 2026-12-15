@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -415,9 +416,37 @@ seed_ts capture-controller-p0 "$R/fixture.json" "$R"
 
 test.skipIf(skip)(
   "controller-p0 T37: scratch Dispatch records six writes and scratch Envoy records the session's sends",
-  () => {
+  async () => {
     const work = path.join(workRoot, "writes");
+    // A sibling, not a descendant of the capture, must not make its cleanup fail or be killed.
+    // Its proc directory still has this user's UID, while the kernel refuses its environment.
+    const foreign =
+      process.platform === "linux"
+        ? Bun.spawn(
+            [
+              "python3",
+              "-I",
+              "-u",
+              "-c",
+              [
+                "import ctypes, os, signal, sys",
+                "libc = ctypes.CDLL(None, use_errno=True)",
+                "if libc.prctl(4, 0, 0, 0, 0) != 0: sys.exit('PR_SET_DUMPABLE failed')",
+                "if libc.prctl(3, 0, 0, 0, 0) != 0: sys.exit('PR_GET_DUMPABLE is not zero')",
+                "os.write(1, b'ready\\n')",
+                "signal.pause()",
+              ].join("\n"),
+            ],
+            { stdout: "pipe", stderr: "pipe" }
+          )
+        : undefined;
     try {
+      if (foreign) {
+        const ready = await foreign.stdout.getReader().read();
+        expect(new TextDecoder().decode(ready.value)).toBe("ready\n");
+        expect(statSync(`/proc/${foreign.pid}`).uid).toBe(process.getuid?.());
+        expect(() => readFileSync(`/proc/${foreign.pid}/environ`)).toThrow();
+      }
       const fn = scriptFunctions(rig);
       const assignment = scriptAssignments(rig);
       const prelude = [
@@ -484,6 +513,10 @@ done`,
         ].map(fn),
       ].join("\n");
       runShell(work, ["-s", "--", here], { input: `${prelude}\n${capture}` });
+      if (foreign) {
+        const state = readFileSync(`/proc/${foreign.pid}/stat`, "utf8").replace(/^.*\) /, "");
+        expect(state.startsWith("Z ")).toBe(false);
+      }
       const run = path.join(work, "maps", "runs", "controller-p0-claude-capture-1");
       const read = (file: string) => readFileSync(path.join(run, file), "utf8");
       const captured = ControllerP0Captured.parse(JSON.parse(read("captured.json")));
@@ -614,6 +647,10 @@ done`,
       const fixtureOut = process.env.SKILL_SCENARIOS_T37_ENVOY_OUT;
       if (fixtureOut) copyFileSync(envoyFile, fixtureOut);
     } finally {
+      if (foreign) {
+        if (foreign.exitCode === null) foreign.kill();
+        await foreign.exited;
+      }
       dropRunDatabases(work);
     }
   },
