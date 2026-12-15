@@ -19,9 +19,11 @@
 #
 # gate and profile build the web app, run the spec on one worker in Chromium against a stack of two
 # Dispatch processes of its own, with the stack's output in $OUT/server.log, and write
-# $OUT/report.md and $OUT/report.json. Exit 0 when every gate passed, 1 when a gate or the spec
-# failed, 2 when the build failed, 3 when no gate failed but a percentile gate was not decided (the
-# small seed, or fewer presses than the check counts), which is never a pass. PG_DIAG=1 also keeps
+# $OUT/report.md and $OUT/report.json, which name beside the verdict the node the run ran on and
+# the node's and the run's own disk and processor pressure over the timed presses. Exit 0 when
+# every gate passed, 1 when a gate or the spec failed, 2 when the build failed, 3 when no gate
+# failed but a percentile gate was not decided (the small seed, or fewer presses than the check
+# counts), which is never a pass. PG_DIAG=1 also keeps
 # the stack's Postgres log, with its lock waits, its statements of 100 ms or more, its autovacuums
 # and its checkpoints, and its activity sampled every 20 ms, in $OUT/postgres
 # (DISPATCH_E2E_PG_DIAG, e2e/harness-postgres.ts), whatever the run's outcome; no gate reads them.
@@ -62,10 +64,21 @@ fi
 commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 gvisor=false
 grep -qi gvisor /proc/version 2>/dev/null && gvisor=true
-printf '{"commit":"%s","runnerClass":%s,"image":%s,"gvisor":%s,"cpus":%s}\n' "$commit" \
-  "$(if [[ -n "${RUNNER_CLASS:-}" ]]; then printf '"%s"' "$RUNNER_CLASS"; else echo null; fi)" \
-  "$(if [[ -n "${RUNNER_IMAGE:-}" ]]; then printf '"%s"' "$RUNNER_IMAGE"; else echo null; fi)" \
-  "$gvisor" "$(nproc)" >"$out/head.json"
+# The node the run's pod runs on: NODE_NAME where the Job hands it down, else the instance the
+# GCE metadata server names, whose name a GKE node takes, or the first label of its host name.
+node=${NODE_NAME:-}
+for field in name hostname; do
+  [[ -n "$node" ]] && break
+  node=$(curl -fsS --max-time 2 -H 'Metadata-Flavor: Google' \
+    "http://metadata.google.internal/computeMetadata/v1/instance/$field" 2>/dev/null)
+  node=${node%%.*}
+done
+# The pod's own name, its host name, which the remote-test runner's log places on a node.
+pod=${PROOF_POD_NAME:-$(hostname 2>/dev/null)}
+quoted() { if [[ -n "$1" ]]; then printf '"%s"' "$1"; else echo null; fi; }
+printf '{"commit":"%s","runnerClass":%s,"image":%s,"gvisor":%s,"cpus":%s,"node":%s,"pod":%s}\n' \
+  "$commit" "$(quoted "${RUNNER_CLASS:-}")" "$(quoted "${RUNNER_IMAGE:-}")" "$gvisor" "$(nproc)" \
+  "$(quoted "$node")" "$(quoted "$pod")" >"$out/head.json"
 
 { bun run build:contracts && bun run build:web; } >"$out/build.log" 2>&1 || {
   tail -c 3000 "$out/build.log"
