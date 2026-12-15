@@ -143,11 +143,14 @@ func prebuiltCommand(c Command) (string, bool, error) {
 		return "", false, nil
 	}
 	if c.Dir != "" || c.Target != "" || c.Env != nil || os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
-		return "", true, fmt.Errorf("the declared binaries do not cover command %+v or an overlay", c)
+		return "", true, fmt.Errorf("declared binary for %q cannot use an explicit directory, target, environment, or overlay", c.Name)
 	}
 	var manifest struct {
-		Command  string            `json:"command"`
-		Binaries map[string]string `json:"binaries"`
+		Command  string `json:"command"`
+		Binaries []struct {
+			Flags []string `json:"flags"`
+			Path  string   `json:"path"`
+		} `json:"binaries"`
 	}
 	if err := json.Unmarshal([]byte(raw), &manifest); err != nil {
 		return "", true, fmt.Errorf("parse ENVOY_TEST_BINARIES: %w", err)
@@ -155,7 +158,20 @@ func prebuiltCommand(c Command) (string, bool, error) {
 	if manifest.Command == "" || c.Name != manifest.Command {
 		return "", true, fmt.Errorf("no declared binaries for command %q", c.Name)
 	}
-	path, found := manifest.Binaries[strings.Join(c.Flags, "\n")]
+	var path string
+	found := false
+	for _, binary := range manifest.Binaries {
+		if binary.Flags == nil {
+			return "", true, fmt.Errorf("declared binary for %s has no flag list", c.Name)
+		}
+		if !slices.Equal(binary.Flags, c.Flags) {
+			continue
+		}
+		if found {
+			return "", true, fmt.Errorf("multiple declared binaries for %s with flags %q", c.Name, c.Flags)
+		}
+		path, found = binary.Path, true
+	}
 	if !found || !filepath.IsLocal(filepath.FromSlash(path)) {
 		return "", true, fmt.Errorf("no declared binary for %s with flags %q", c.Name, c.Flags)
 	}

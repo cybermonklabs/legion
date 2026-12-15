@@ -209,10 +209,13 @@ go_binary(
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
 )
 
-_LISTENER_BINARIES = {
-    ("-ldflags\n" + " ".join(["-X %s=%s" % (key, value) for key, value in defs]) if defs else ""): "$(rlocationpath :listener_test_%s)" % name
+_LISTENER_BINARIES = [
+    {
+        "flags": ["-ldflags", " ".join(["-X %s=%s" % (key, value) for key, value in defs])] if defs else [],
+        "path": "$(rlocationpath :listener_test_%s)" % name,
+    }
     for name, defs in _LISTENER_DEFS.items()
-}
+]
 
 _HOST_GO_GUARDS = [
     "TestEdgeListenerLinksNoDispatchStore",
