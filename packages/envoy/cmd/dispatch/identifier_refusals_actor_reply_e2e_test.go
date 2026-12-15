@@ -162,7 +162,7 @@ func runActorReplyBranch(
 		t.Helper()
 		baseEnv := &identifierCaseEnv{Stack: stack, Project: idRefProjectKey, Form: "ordinary", Seq: baseSeq}
 		c := actorRowNewCase(t, baseEnv, entry, "ordinary")
-		seeded := seedActorReplyBranch(c, routeIdx, rt, branch)
+		seeded := seedActorReplyBranch(c, routeIdx, rt, branch, 0)
 		extraTables := actorReplyExtraTables(c, branch)
 		if branch == "kept" {
 			actorReplyAssertAttemptState(t, stack, rt.comment, seeded.itemID, isW, false, seeded.replier)
@@ -170,15 +170,24 @@ func runActorReplyBranch(
 
 		preKeys := actorReplyReadKeyRows(t, stack)
 
-		// The lone-CR probes run before the ordinary reply, so they meet the branch's seeded,
-		// unanswered state. H's fresh-refusal assertions run against every build: on H they must
-		// pass; on W and B, whose observed answer is the later 403 REPLY_FORBIDDEN stored under
-		// its key, they must fail.
+		// The lone-CR probes run before the ordinary reply. Each takes an item and a replier of its
+		// own, seeded as the branch seeds its own, so it meets the branch's unanswered state and no
+		// accepted request names its replier. H's fresh-refusal assertions run against every build:
+		// on H they must pass; on W and B, whose observed answer is the later 403 REPLY_FORBIDDEN
+		// stored under its key, they must fail.
 		for fi, form := range []string{"leading", "interior", "trailing"} {
 			t.Run(stack.Role+"/lone-cr-"+form, func(t *testing.T) {
-				val, tokens := actorReplyFormValue(seeded.replier, form)
+				// A project of its own, so the issue its seed may create meets no near copy.
+				probeCase := *c
+				probeCase.t = t
+				probeCase.project = actorRowProjectKey(entry.ID+"|"+branch+"|"+form, baseSeq)
+				probe := seedActorReplyBranch(&probeCase, routeIdx, rt, branch, fi+1)
+				if branch == "kept" {
+					actorReplyAssertAttemptState(t, stack, rt.comment, probe.itemID, isW, false, probe.replier)
+				}
+				val, tokens := actorReplyFormValue(probe.replier, form)
 				key := fmt.Sprintf("ar1-rp-%s-%s-%d-%d", rt.name, branch, baseSeq, fi+1)
-				req := actorReplyBuildReq(t, c, baseSeq+int64(fi+1), rt, seeded.itemID, val, key, tokens, sources, extraTables)
+				req := actorReplyBuildReq(t, &probeCase, baseSeq+int64(fi+1), rt, probe.itemID, val, key, tokens, sources, extraTables)
 				req.UserAgent = h.nextUserAgent(strings.ToLower(stack.Role) + "-" + rt.name + "-" + branch + "-" + form)
 
 				stack.quiesce(t, stack.Role+" before "+rt.name+"/"+branch+"/"+form)
@@ -192,7 +201,7 @@ func runActorReplyBranch(
 				actorReplyAssertPreexistingKeysUnchanged(t, stack, preKeys)
 				violations := actorReplyCheckFreshHRefusal(rt.name+"/"+branch+"/"+form, req, ans, logLines, before, after, eventsBefore, eventsAfter)
 				if branch == "kept" {
-					actorReplyAssertAttemptState(t, stack, rt.comment, seeded.itemID, isW, false, seeded.replier)
+					actorReplyAssertAttemptState(t, stack, rt.comment, probe.itemID, isW, false, probe.replier)
 				}
 
 				if isH {
@@ -322,10 +331,23 @@ func runActorReplyBranch(
 	}
 }
 
-func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, branch string) actorReplySeed {
+// seedActorReplyBranch seeds branch's item and the session that may reply to it. probe 0 is the
+// branch's own seed, which the LF, CRLF and ordinary replies take; probe n is the seed of the n-th
+// lone-CR probe alone.
+func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, branch string, probe int) actorReplySeed {
 	c.t.Helper()
 	sid := func(who string) string {
 		return fmt.Sprintf("ar1-rp%d-%s-%s", routeIdx, branch, who)
+	}
+	roleN := routeIdx
+	if probe > 0 {
+		// A probe's sessions share no prefix with another seed's, since the interior form's side
+		// tokens are its replier's two halves.
+		sid = func(who string) string {
+			sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%s|%d|%s", routeIdx, branch, probe, who)))
+			return "rq" + hex.EncodeToString(sum[:8])
+		}
+		roleN = 10*routeIdx + probe
 	}
 	sendDirect := func(session string) string {
 		ans := c.seedCall(http.MethodPost, "/api/v1/agents/"+url.PathEscape(session)+"/messages", map[string]any{
@@ -361,7 +383,9 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 	case "owner":
 		owner := sid("owner")
 		c.registerListenerSession(owner, []string{"notifications.team.ar1rp"})
-		if rt.comment {
+		// A direct message's path names its session, which every build logs, so a probe's owner
+		// is sent its message on an issue, where only the body names it.
+		if rt.comment || probe > 0 {
 			issue := c.seedIssue()
 			return actorReplySeed{itemID: sendIssueTarget(issue.Key, "session:"+owner), replier: owner}
 		}
@@ -369,7 +393,7 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 
 	case "role":
 		oldHolder, newHolder := sid("old"), sid("new")
-		role := fmt.Sprintf("ar1rprole-%d", routeIdx)
+		role := fmt.Sprintf("ar1rprole-%d", roleN)
 		c.registerListenerSession(oldHolder, []string{"notifications.team.ar1rp"})
 		c.registerListenerSession(newHolder, []string{"notifications.team.ar1rp"})
 		actorReplySetRole(c.t, c.stack, oldHolder, role, "")
@@ -381,7 +405,7 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 
 	case "successor":
 		oldSess, newSess := sid("old"), sid("new")
-		role := fmt.Sprintf("ar1rpsucc-%d", routeIdx)
+		role := fmt.Sprintf("ar1rpsucc-%d", roleN)
 		c.registerListenerSession(oldSess, []string{"notifications.team.ar1rp"})
 		c.registerListenerSession(newSess, []string{"notifications.team.ar1rp"})
 		var itemID string
@@ -397,7 +421,7 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 
 	case "kept":
 		newHolder := sid("new")
-		role := fmt.Sprintf("%s%d-planner", actorReplyKeptRoleBase, routeIdx)
+		role := fmt.Sprintf("%s%d-planner", actorReplyKeptRoleBase, roleN)
 		c.registerListenerSession(newHolder, []string{"notifications.team.ar1rp"})
 		actorReplySetLegionProjectAnswering(c.t, c.stack, actorReplyLegionProject)
 		issue := c.seedIssue()

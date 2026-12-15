@@ -13222,16 +13222,78 @@ func identifierGeneratedNumberMember(member string, keyCols []string) bool {
 		strings.HasSuffix(member, "_id") || strings.HasSuffix(member, "_seq")
 }
 
+// identifierIDKindHolders names, for a kind of generated integer id a bound pair can carry, each
+// member besides the kind's own column that holds an id of that kind. The schema is the same at W
+// 6cece6d2, B d4ead431 and H (store/migrations). An events.id is held by:
+//   - event_id: 0154_suggestion_outcome_cursor.up.sql:17, 20261101180039_comment_fallback_copies.up.sql:32,
+//     20261116085957_project_access_changes.up.sql:23, 20261118115645_block_index_event_cursors.up.sql:45,50,
+//     20261119050003_word_questions.up.sql:41,73, 20261120021308_search_text_versions.up.sql:73,90,
+//     20261124134448_outbox_role_copy_expiries.up.sql:44,69 and 20261207134734_event_write_ids.up.sql:39,
+//     and role.undelivered's payload (model/model.go:2176 at W, :2224 at B and H);
+//   - source_event: 20261109013400_graph_store.up.sql:45,60, 20261112024320_priority_nodes.up.sql:50,63 and
+//     20261116235202_workflow_nodes.up.sql:40,53;
+//   - source_seq, the global events.id and not the owner's events.seq (0032_refs_provenance.up.sql:3-11,
+//     0121_block_graph.up.sql:41, 0142_item_blocks.up.sql:109,123, 20261101143211_ask_blocks.up.sql:89), and
+//     legacy_source_seq (20261109013400_graph_store.up.sql:61);
+//   - event_ids, a write answer's write_recipients (model/write_recipients.go:8 at B and H; W has none);
+//   - opened_event_id, an opened ask's (api/v2_asks.go:97 at W, B and H; model/model.go:2427 at W, :2475 at
+//     B and H).
+//
+// last_seq, event_seq and found_seq hold an owner's own event sequence, events.seq, and no events.id
+// (events/broker.go:122-131 at W, B and H; 20261120021308_search_text_versions.up.sql:20). A Yjs
+// client id is held by doc_retired_clients.client (20261128234500_doc_retired_clients.up.sql:28).
+var identifierIDKindHolders = map[string][]string{
+	"events.id":     {"event_id", "event_ids", "legacy_source_seq", "opened_event_id", "source_event", "source_seq"},
+	"yjs client id": {"client"},
+}
+
+var identifierIDKindPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*`)
+
+// identifierIDKind is the kind of id a bound pair's source names: the table and column it starts
+// with ("events.id of <key>"; an IDPaths source after its comparison's mode, "b-to-h events.id"),
+// or the whole source where it starts with none ("yjs client id").
+func identifierIDKind(source string) string {
+	for _, mode := range []identifierComparisonMode{compareWToB, compareBToH, compareWToH} {
+		source = strings.TrimPrefix(source, string(mode)+" ")
+	}
+	if kind := identifierIDKindPattern.FindString(source); kind != "" {
+		return kind
+	}
+	return source
+}
+
+// identifierMemberHoldsIDKind reports whether member, a column of a row of table or a member of a
+// JSON value such a row holds, holds an id of the kind source binds: that kind's own column, or a
+// member identifierIDKindHolders names for it.
+func identifierMemberHoldsIDKind(table, member, source string) bool {
+	kind := identifierIDKind(source)
+	if own, column, ok := strings.Cut(kind, "."); ok && own == table && column == member {
+		return true
+	}
+	return slices.Contains(identifierIDKindHolders[kind], member)
+}
+
+func identifierDecimalInteger(s string) bool {
+	_, err := strconv.ParseInt(s, 10, 64)
+	return err == nil
+}
+
 // rowSignature is a row's columns with each value the binder pairs written as the right side's,
 // each value its own row determines written as the rule that determines it where the value
 // follows that rule (ownRowValues), and each generated value set aside: a UUID, an RFC 3339 time, a
 // run of hex, the stored bytes of a value (a bytea column's hex text among them), an integer an id,
 // key or sequence column holds, and each such value inside a nested JSON text, which is read as
-// bind reads it (identifierNestedJSON).
+// bind reads it (identifierNestedJSON). A bound pair of integers is written so only under a member
+// that holds an id of its kind (identifierMemberHoldsIDKind): a small integer of one kind is often
+// the value of an unrelated column too, as an events.id pair 10/7 meets
+// artifact_versions.renderer_version 10. Any other bound value names its one row wherever it stands.
 func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, left bool) string {
 	binder := c.binder
 	keyCols := identifierRowKeyColumns(row.Key)
 	generatedNumber := func(member string) bool { return identifierGeneratedNumberMember(member, keyCols) }
+	takes := func(member, value, source string) bool {
+		return !identifierDecimalInteger(value) || identifierMemberHoldsIDKind(table, member, source)
+	}
 	var mask func(member string, v any) any
 	mask = func(member string, v any) any {
 		switch tv := v.(type) {
@@ -13252,10 +13314,10 @@ func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, lef
 		case json.Number:
 			// Both sides write a bound pair's right value: the left its partner, the right its own.
 			if left {
-				if mapped, ok := binder.leftToRight[tv.String()]; ok {
+				if mapped, ok := binder.leftToRight[tv.String()]; ok && takes(member, tv.String(), binder.leftSource[tv.String()]) {
 					return mapped
 				}
-			} else if _, ok := binder.rightToLeft[tv.String()]; ok {
+			} else if _, ok := binder.rightToLeft[tv.String()]; ok && takes(member, tv.String(), binder.rightSource[tv.String()]) {
 				return tv.String()
 			}
 			if generatedNumber(member) {
@@ -13264,7 +13326,7 @@ func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, lef
 			return tv.String()
 		case string:
 			if left {
-				if mapped, ok := binder.leftToRight[tv]; ok {
+				if mapped, ok := binder.leftToRight[tv]; ok && takes(member, tv, binder.leftSource[tv]) {
 					tv = mapped
 				}
 			}
@@ -13282,7 +13344,7 @@ func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, lef
 			var b strings.Builder
 			for _, token := range identifierEmbeddedTokens(tv) {
 				if left {
-					if mapped, ok := binder.leftToRight[token]; ok {
+					if mapped, ok := binder.leftToRight[token]; ok && takes(member, token, binder.leftSource[token]) {
 						token = mapped
 					}
 				}
@@ -15427,6 +15489,65 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if res := compare(side(lWin, nil, 1, 5), side(rWin, nil, 7, 9), identifierComparisonConfig{}); rowUnpaired(res, "graph_tuples") || !located(res, "table:graph_tuples[seq=1].after.source_event") {
 			t.Fatalf("tuples naming events no pair binds must still pair, their numbers compared: %v", res.Differences)
+		}
+	})
+
+	t.Run("a-bound-integer-pair-replaces-only-a-member-of-its-kind", func(t *testing.T) {
+		const lID, rID = "0195d1a0-3242-7000-8000-0000000000c1", "0195d1a0-3242-7000-8000-0000000000c2"
+		const lArtifact, rArtifact = "0195d1a0-3242-7000-8000-0000000000c3", "0195d1a0-3242-7000-8000-0000000000c4"
+		// The event pair of refusal-build issue-labels-create-v1/ordinary: B's create appended event
+		// 10 and H's event 7, and both stamp their spec version renderer_version 10.
+		bind := func() identifierComparisonConfig {
+			binder := newIdentifierIDBinder()
+			for _, p := range [][3]string{{"10", "7", "events.id"}, {lArtifact, rArtifact, "artifacts.id"}} {
+				if err := binder.BindPair(p[0], p[1], p[2]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return identifierComparisonConfig{IDBinder: binder}
+		}
+		version := func(win identifierTimeWindow, id, artifact string, columns map[string]any) identifierObservedAnswer {
+			after := map[string]any{"id": id, "artifact_id": artifact, "number": json.Number("1")}
+			maps.Copy(after, columns)
+			return answerOf(delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"artifact_versions": {{
+				Key: "id=" + id, Columns: map[string]any{"operation": "added", "after": after},
+			}}}))
+		}
+		for name, columns := range map[string]map[string]any{
+			"a-number-column":  {"renderer_version": json.Number("10")},
+			"a-number-in-text": {"summary": "renderer 10"},
+		} {
+			if res := compare(version(lWin, lID, lArtifact, columns), version(rWin, rID, rArtifact, columns), bind()); !res.Equal {
+				t.Errorf("%s: a value equal to a bound event id under a member of another kind must pair as it stands: %v", name, res.Differences)
+			}
+		}
+		tuple := func(win identifierTimeWindow, seq, source int) identifierObservedAnswer {
+			return answerOf(delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"graph_tuples": {{Key: fmt.Sprintf("seq=%d", seq), Columns: map[string]any{"operation": "added", "after": map[string]any{
+				"seq": json.Number(strconv.Itoa(seq)), "from_kind": "issue", "from_id": "K-1", "kind": "state",
+				"to_kind": "value", "to_id": "open", "source_event": json.Number(strconv.Itoa(source)),
+			}}}}}))
+		}
+		if res := compare(tuple(lWin, 1, 10), tuple(rWin, 4, 7), bind()); !res.Equal {
+			t.Fatalf("a source_event, which holds an events.id, must take the bound pair: %v", res.Differences)
+		}
+		if res := compare(tuple(lWin, 1, 10), tuple(rWin, 4, 10), bind()); res.Equal || !rowUnpaired(res, "graph_tuples") {
+			t.Fatalf("a source_event equal to the left's, not its bound partner, must not pair: %v", res.Differences)
+		}
+		for _, c := range []struct {
+			table, member, source string
+			holds                 bool
+		}{
+			{"events", "id", "events.id of the request", true},
+			{"graph_nodes", "source_event", "b-to-h events.id", true},
+			{"request_keys", "event_ids", "events.id", true},
+			{"issues", "last_seq", "events.id", false},
+			{"artifact_versions", "renderer_version", "events.id", false},
+			{"delivery_changes", "seq", "delivery_changes.seq", true},
+			{"comment_list_marks", "seq", "delivery_changes.seq", false},
+		} {
+			if got := identifierMemberHoldsIDKind(c.table, c.member, c.source); got != c.holds {
+				t.Errorf("%s.%s holds an id of %q: %v, want %v", c.table, c.member, c.source, got, c.holds)
+			}
 		}
 	})
 

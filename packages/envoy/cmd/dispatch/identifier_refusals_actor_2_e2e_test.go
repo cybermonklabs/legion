@@ -1164,6 +1164,8 @@ func runActorOwnSessCase(
 	}
 	sum := sha256.Sum256([]byte(rt.entryID + "|" + credName))
 	loneBase := "os" + hex.EncodeToString(sum[:8])
+	lineSum := sha256.Sum256([]byte(rt.entryID + "|" + credName + "|line-ending"))
+	lineBase := "ol" + hex.EncodeToString(lineSum[:8])
 	ordinarySteps := []string{"ordinary"}
 	if rt.v2 {
 		ordinarySteps = append(ordinarySteps, "ordinary-keyed", "replay")
@@ -1175,7 +1177,7 @@ func runActorOwnSessCase(
 		stack *identifierRoleStack
 	}{{"W", w}, {"B", b}, {"H", hs}} {
 		t.Run(run.kind, func(t *testing.T) {
-			obs := actorOwnSessDrive(t, h, run.kind, run.stack, routeIdx, rt, entry, credName, cred, baseSeq, loneBase, sources, ordinarySteps)
+			obs := actorOwnSessDrive(t, h, run.kind, run.stack, routeIdx, rt, entry, credName, cred, baseSeq, loneBase, lineBase, sources, ordinarySteps)
 			switch run.kind {
 			case "B":
 				bObs = obs
@@ -1216,9 +1218,10 @@ func runActorOwnSessCase(
 }
 
 // actorOwnSessDrive runs one route and credential on one stack: the ordinary own-session removals
-// (on v2 also a keyed first removal and its same-key replay), the LF and CRLF spellings, then each
-// lone-CR form, unkeyed and, on v2, under a fresh key. The ordinary keyed removal runs first, so the
-// lone-CR cases meet request-key records they must leave unchanged.
+// (on v2 also a keyed first removal and its same-key replay), the LF and CRLF spellings of
+// lineBase, then each lone-CR form of loneBase, unkeyed and, on v2, under a fresh key. The ordinary
+// keyed removal runs first, so the lone-CR cases meet request-key records they must leave
+// unchanged. The two bases differ, so no accepted spelling holds a lone-CR form's side token.
 func actorOwnSessDrive(
 	t *testing.T,
 	h *identifierRefusalsHarness,
@@ -1230,7 +1233,7 @@ func actorOwnSessDrive(
 	credName string,
 	cred identifierCredentialKind,
 	baseSeq int64,
-	loneBase string,
+	loneBase, lineBase string,
 	sources []actorRowSource,
 	ordinarySteps []string,
 ) map[string]actorReplyObs {
@@ -1291,7 +1294,7 @@ func actorOwnSessDrive(
 	}
 
 	for li, form := range []string{"lf", "crlf"} {
-		val, _ := actorReplyFormValue(loneBase, form)
+		val, _ := actorReplyFormValue(lineBase, form)
 		req := actorOwnSessBuild(t, c, baseSeq+int64(4+li), prefix+"/subscribers/"+url.PathEscape(val), val, cred, "", nil, sources, extra)
 		req.UserAgent = userAgent(form)
 		callStart := actorOwnSessCallStart(stack)

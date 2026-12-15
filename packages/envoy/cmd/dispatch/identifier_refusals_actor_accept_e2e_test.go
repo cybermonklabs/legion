@@ -211,10 +211,12 @@ func runActorAcceptRow(t *testing.T, h *identifierRefusalsHarness, rt actorAccep
 }
 
 // actorAcceptDrive runs one row on one stack. A first delivery takes the LF and CRLF spellings,
-// whose keyed 403s are request-key rows every later case must leave unchanged, then every lone-CR
-// form the inventory lists, keyed and unkeyed. A second delivery, seeded the same way, takes the
-// owner's keyed accept, its same-key replay and a repeat under a new key: an accept counts only
-// within a minute of its attempt (acceptFresh), which the probes' waits could outrun.
+// whose keyed 403s are request-key rows every later case must leave unchanged, and the compat
+// forms. Every lone-CR form the inventory lists, keyed and unkeyed, takes a delivery and an owner
+// of its own, so no accepted request names the owner it spells. A second delivery, seeded as the
+// first, takes the owner's keyed accept, its same-key replay and a repeat under a new key: an
+// accept counts only within a minute of its attempt (acceptFresh), which the probes' waits could
+// outrun.
 func actorAcceptDrive(
 	t *testing.T,
 	h *identifierRefusalsHarness,
@@ -257,12 +259,18 @@ func actorAcceptDrive(
 			seq++
 			stepSeq, mode := seq, actorAcceptMode(keyed)
 			t.Run("lone-cr-"+form+"-"+mode, func(t *testing.T) {
-				val, tokens := actorAcceptFormValue(t, owner, form)
+				// A project of its own, so the issue its seed creates meets no near copy.
+				probeCase := *c
+				probeCase.t = t
+				probeCase.project = actorRowProjectKey(entry.ID+"|"+form+"|"+mode, baseSeq)
+				probeSum := sha256.Sum256([]byte(entry.ID + "|" + form + "|" + mode))
+				probeOwner := "ac" + hex.EncodeToString(probeSum[:8])
+				val, tokens := actorAcceptFormValue(t, probeOwner, form)
 				reqKey := ""
 				if keyed {
 					reqKey = key("lone-" + form)
 				}
-				req := actorAcceptBuildReq(t, c, stepSeq, rt, probed, val, reqKey, tokens, extra)
+				req := actorAcceptBuildReq(t, &probeCase, stepSeq, rt, actorAcceptSeedProbeDelivery(&probeCase, probeOwner), val, reqKey, tokens, extra)
 				req.UserAgent = userAgent(form + "-" + mode)
 				if kind != "H" {
 					req.ExpectWarning = true
@@ -526,6 +534,23 @@ func actorAcceptSeedDelivery(c *actorRowCase, owner string) string {
 	c.registerListenerSession(owner, []string{})
 	ans := c.seedCall(http.MethodPost, "/api/v1/agents/"+url.PathEscape(owner)+"/messages", map[string]any{
 		"body":     "A direct message its session accepts as its turn.",
+		"delivery": "aside",
+	}, credPersonCookie, http.StatusCreated)
+	id := actorRowExtractID(c.t, ans.body)
+	c.recordSeed("messages.id", id)
+	return id
+}
+
+// actorAcceptSeedProbeDelivery seeds a lone-CR probe's own delivery: a person's message to owner,
+// whom the stack's listener knows, on an issue in the case's project. Only its body names owner, so
+// no build logs owner, as a direct message's path would.
+func actorAcceptSeedProbeDelivery(c *actorRowCase, owner string) string {
+	c.t.Helper()
+	c.registerListenerSession(owner, []string{})
+	issue := c.seedIssue()
+	ans := c.seedCall(http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		"body":     "A message on an issue to the session a lone-CR probe spells.",
+		"target":   "session:" + owner,
 		"delivery": "aside",
 	}, credPersonCookie, http.StatusCreated)
 	id := actorRowExtractID(c.t, ans.body)
