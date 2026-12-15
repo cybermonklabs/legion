@@ -10,6 +10,8 @@ Shared Actions artifact and log proof readers run through `.github/workflows/ci-
 
 The leak guard's recording push tests require the pinned strace recorder: [`docs/testing/prepush-strace-recorder.md`](testing/prepush-strace-recorder.md) documents `LEGION_PREPUSH_STRACE` and installation.
 
+A daemon test seeds workflow state through the moves that reach it, and the store's writers refuse a shape the daemon never writes: [`docs/testing/a-test-seeds-workflow-state-through-the-moves-that-reach-it.md`](testing/a-test-seeds-workflow-state-through-the-moves-that-reach-it.md) states the rule.
+
 Each heading below is a section this file held before its rules moved to files of their own.
 The heading stays so that a link to its anchor still lands here, and the line under it opens the rule.
 
