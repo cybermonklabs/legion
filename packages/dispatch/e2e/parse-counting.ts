@@ -179,7 +179,20 @@ export async function countParses(context: BrowserContext): Promise<void> {
     };
   });
   await context.route(/\.js(\?|$)/, async (route) => {
-    const asset = await countedAsset(route);
+    let asset: CountedAsset;
+    try {
+      asset = await countedAsset(route);
+    } catch (failure) {
+      // A fetch can outlive the page that asked for it: closing the context takes every fetched
+      // body away (`Response has been disposed`) under a `fetchCounted` still reading one. Nobody
+      // is left to serve, so a route whose page has closed is aborted, which Playwright takes
+      // quietly for a closed page; any other failure is thrown, so a page still open that gets no
+      // script fails the row. A service worker's request has no page to close.
+      const request = route.request();
+      if (request.serviceWorker() !== null || !request.frame().page().isClosed()) throw failure;
+      await route.abort();
+      return;
+    }
     // Every serve adds its file's call sites, the kept ones too: the count is of what this
     // context's pages were served, whichever context's page fetched it first.
     rewrittenCallSites.set(context, (rewrittenCallSites.get(context) ?? 0) + asset.rewritten);
