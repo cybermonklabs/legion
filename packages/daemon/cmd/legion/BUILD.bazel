@@ -19,6 +19,7 @@ go_library(
         "gh_reads.go",
         "gh_relay.go",
         "gh_relay_cache.go",
+        "gh_relay_dispatch.go",
         "gh_relay_keys.go",
         "gh_relay_roots_darwin.go",
         "gh_relay_roots_linux.go",
