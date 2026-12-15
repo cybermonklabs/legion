@@ -27,10 +27,11 @@ import (
 // countLateFinal's transaction takes the lock every fact holds (intake.SerializeFacts) until it
 // commits. It takes the pool's fact turn before it begins that transaction, so a count that waits
 // for the lock holds no pool connection while it waits (store.Pool.FactTurn): at most one count,
-// the one the turn let begin, holds a connection and waits on the lock. Here a foreign session
-// holds the fact lock and several counts of launches that ended at once run against it. While the
-// lock is held, exactly one of them holds a connection waiting on it; the rest wait for the turn,
-// holding none, so the number of pool connections queued on the fact lock stays one.
+// the one the turn let begin, holds a connection and waits on the lock. Here a long fact, a
+// transaction of the store's own pool, holds the fact lock, and several counts of launches that
+// ended at once run against it. While the lock is held, exactly one of them holds a connection
+// waiting on it; the rest wait for the turn, holding none, so the number of pool connections
+// queued on the fact lock stays one.
 //
 // The mutation that makes it fail: drop the FactTurn call from countLateFinal (begin the
 // transaction straight away, as before the fix). Then every count begins its transaction, takes a
@@ -63,7 +64,7 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 
 	// observer reads the database's lock waits from a session of its own, so it answers even when
 	// every connection of the count pool is held. A count waiting on the fact lock is a backend with
-	// an ungranted advisory lock; the foreign holder's lock is granted, so it is not counted.
+	// an ungranted advisory lock; the long fact's lock is granted, so it is not counted.
 	observer := databaseSession(t, dsn, "legion late-count test observer")
 	factLockWaiters := func() int {
 		var n int
