@@ -1,10 +1,9 @@
 """The groups of //packages/envoy/cmd/listener's top-level tests that its race legs run apart,
 each as long as one leg.
 
-Each group but the last is a go_test_part of the package with a -test.run of its names; the
-package's own go_test skips them, so it runs the last group, and a test added later lands there
-with no edit. Moving names from the last group into another, or between groups, rebalances the
-legs.
+The first group runs in a go_test_part with a -test.run of its names. The package's go_test skips
+that group and runs every other test in its sources. The two host-Go guard files compile in a
+separate external target. Moving names between groups rebalances the legs.
 """
 
 GROUPS = [
@@ -850,7 +849,6 @@ GROUPS = [
         "TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation",
         "TestEdgeFrameVerdictReadsEachFieldByItsExactKey",
         "TestEdgeGivesBackOnlyItsOwnRequestsProof",
-        "TestEdgeListenerLinksNoDispatchStore",
         "TestEdgePublishesOnlyRoleSubjectsOfItsProjects",
         "TestEdgeRefusesToStartBesideSharedCredentials",
         "TestEdgeRetryOfAProofAfterAPreAuth503IsServed",
@@ -995,7 +993,6 @@ GROUPS = [
         "TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget",
         "TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem",
         "TestTheListenerLogsItsOldFormCounterAndStart",
-        "TestTheListenerNamesEveryInboxByItsConnection",
         "TestTheListenerStartEndsAtTheCredentialBound",
         "TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects",
         "TestTheListenersNATSClientReportsASilentCutWithinSeconds",

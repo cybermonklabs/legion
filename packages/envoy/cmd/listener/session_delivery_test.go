@@ -974,6 +974,10 @@ func TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat(t *testing.T
 	// The relay is pulling: a message stored now reaches the session, which answers it.
 	first, firstSeq := rig.storeEvent(t, agent)
 	requireFrames(t, standIn.collect(t, 1, 5*time.Second), first)
+	// Receipt of the frame precedes the relay's acknowledgement reaching JetStream. Wait for
+	// that acknowledgement before removing the record, or the relay can return the first frame
+	// on handover and deliver it again after the heartbeat.
+	awaitAcked(t, rig.consumers, sessionID, firstSeq)
 
 	// The record leaves the bucket with no delete marker, as the bucket's maximum age removes one
 	// (a purge of the key's subject on the bucket's stream, which a KV bucket's DenyDelete leaves

@@ -27,8 +27,13 @@ green. This program holds the targets' lists, read from Bazel, to these rules:
    profile counts for neither: the planner admits it on pull requests and the daily run only, so
    a test it alone ran would run in no merge group.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
-   run by another go_test target of the package by its `-test.run`: where a BUILD file writes a
-   skip and its part's run as two lists, a name renamed or dropped in one would run nowhere.
+   run by another Go test target of the package by its `-test.run` and not excluded by its
+   `-test.skip`: where a BUILD file writes a skip and its part's run as two lists, a name renamed
+   or dropped in one would run nowhere.
+
+The public service and tools wrappers of a Go test are read as that test, with the arguments
+the wrapper actually runs. Their manual inner Go targets are not separate test targets here.
+Shell service tests are not Go tests.
 
 Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
@@ -200,12 +205,45 @@ def bazel_query(text: str, output: str = "label") -> list:
 
 
 def go_tests() -> dict:
-    """Each go_test rule of the tree: label -> (package, name, args)."""
-    rules = {}
-    for line in bazel_query('kind("go_test rule", //packages/... + //tools/...)', "streamed_jsonproto"):
+    """Each public Go test label -> (package, name, arguments passed to its executable)."""
+    targets = {}
+    query = ('kind("(go_test|service_test|sh_test) rule", '
+             '//packages/... + //tools/...)')
+    for line in bazel_query(query, "streamed_jsonproto"):
         rule = json.loads(line).get("rule") or {}
-        label = rule.get("name", "")
-        args = next((a.get("stringListValue", []) for a in rule.get("attribute", []) if a.get("name") == "args"), [])
+        label = rule.get("name", "").removeprefix("@@")
+        attrs = {a["name"]: a for a in rule.get("attribute", [])}
+        targets[label] = (rule.get("ruleClass"), attrs)
+
+    def values(attrs, name):
+        return [value.removeprefix("@@") for value in attrs.get(name, {}).get("stringListValue", [])]
+
+    go = {label for label, (kind, _) in targets.items() if kind == "go_test"}
+    wrapped = {}
+    for label, (kind, attrs) in targets.items():
+        inner = label + "_inner"
+        if inner not in go:
+            continue
+        if kind == "service_test":
+            runner_label = attrs.get("test", {}).get("stringValue", "").removeprefix("@@")
+            runner_kind, runner = targets.get(runner_label, (None, {}))
+            if (runner_label != label + "_run" or runner_kind != "sh_test"
+                    or values(runner, "srcs") != ["//bazel/go:service-test-run.sh"]
+                    or inner not in values(runner, "data")):
+                continue
+        elif kind == "sh_test":
+            if (values(attrs, "srcs") != ["//bazel/tools:with-tools.sh"]
+                    or inner not in values(attrs, "data")):
+                continue
+        else:
+            continue
+        wrapped[inner] = label
+
+    rules = {}
+    for inner in go:
+        label = wrapped.get(inner, inner)
+        attrs = targets[label][1]
+        args = attrs.get("args", {}).get("stringListValue", [])
         package, _, name = label[2:].partition(":")
         rules[label] = (package, name, args)
     return rules
@@ -250,17 +288,17 @@ def units():
 
 
 def reached(patterns: list, graph: Graph) -> set:
-    """The go_test labels of `graph` the patterns reach, read left to right (a leading - subtracts).
-    The patterns are read against the go_test rules themselves, which is what
-    `kind("go_test rule", tests(...))` answers here: no test_suite widens a pattern (this tree
-    declares none), and only a label of `graph` is read below. A pattern of another shape is asked
-    of Bazel, one query a unit."""
+    """The public Go test labels the patterns reach, read left to right.
+
+    Graph handles ordinary patterns without a query. For other patterns Bazel expands test suites;
+    intersecting with the public Go labels excludes shell tests and manual wrapper internals.
+    """
     if not any(not p.startswith("-") for p in patterns):
         return set()
     found = graph.evaluate(patterns)
     if found is not None:
         return found
-    return set(bazel_query(f'kind("go_test rule", tests({expression(patterns)}))'))
+    return {label.removeprefix("@@") for label in bazel_query(f'tests({expression(patterns)})')} & graph.labels
 
 
 def main():
@@ -285,7 +323,8 @@ def main():
                 problems.append(f"{label}: its -test.run names {alternative}, which no _test.go file of {package} "
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                 "the name out of the list")
-            names_of.setdefault(label, set()).update(hit)
+            skip = flag_value(args, "-test.skip")
+            names_of.setdefault(label, set()).update(hit - (matched(skip, hit) if skip else set()))
     # Rule 1, over each test_groups.bzl: every name of its lists, the last group's among them.
     for groups in group_files:
         package = groups.parent.as_posix()
@@ -316,9 +355,9 @@ def main():
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                 "the name out of the list")
             for test in sorted(hit - elsewhere):
-                problems.append(f"{label}: its -test.skip takes {test}, which no other go_test target of {package} "
-                                "runs by its -test.run, so no target runs it: name it in the part that runs it, or "
-                                "take it out of the skip")
+                problems.append(f"{label}: its -test.skip takes {test}, which no other Go test target of {package} "
+                                "runs by its -test.run without skipping it, so no target runs it: name it in the "
+                                "part that runs it, or take it out of the skip")
     # Rule 3.
     every = units()
     if every is None:
