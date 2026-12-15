@@ -97,6 +97,14 @@ func CallerOf(ctx context.Context) string {
 	return Other
 }
 
+type withoutCountKey struct{}
+
+// WithoutCounting marks a non-GitHub request sent through the GitHub transport. It leaves native
+// receipts unchanged but excludes the request from the GitHub counts.
+func WithoutCounting(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutCountKey{}, true)
+}
+
 type appKey struct{}
 
 // WithApp marks ctx's calls to GitHub as calls the App's JWT signs, app being the App's id: a
@@ -392,6 +400,9 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 // None, so neither counts GraphQL points. The recorder is told of the call after the lock is let
 // go, so a slow recorder holds up no other call's count.
 func (c *Counter) count(request *http.Request, status int, headers http.Header, took time.Duration) {
+	if skip, _ := request.Context().Value(withoutCountKey{}).(bool); skip {
+		return
+	}
 	ctx := request.Context()
 	call := Call{Installation: None, Resource: None, Caller: CallerOf(ctx), StatusClass: StatusError, Duration: took}
 	var answer Bucket
