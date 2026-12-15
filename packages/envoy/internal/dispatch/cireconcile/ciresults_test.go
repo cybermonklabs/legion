@@ -1269,6 +1269,37 @@ func TestARunQueuedLessThanADayStillHoldsTheListing(t *testing.T) {
 	}
 }
 
+// TestARunQueuedMoreThanADayWithAJobStillHoldsTheListing: a run GitHub has held queued for 8 days
+// but lists a job of was not abandoned, so it holds the sweep's position at its creation, as any
+// run not completed does: the next pass lists from it. The first pass lists its jobs, and the
+// second asks GitHub for them no more.
+func TestARunQueuedMoreThanADayWithAJobStillHoldsTheListing(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	start := time.Now().UTC().Truncate(time.Second)
+	advance := h.clockAt(start)
+	runs := newCIResultsRuns(t, h)
+	queued := start.Add(-8 * 24 * time.Hour)
+	runs.addAt(8001, "completed", start.Add(-9*24*time.Hour))
+	runs.addAt(8002, "queued", queued)
+
+	h.pass()
+	first := h.passLine()
+	asked := len(runs.windows(0))
+
+	advance(Interval)
+	h.pass()
+	if next := runs.windows(asked); len(next) == 0 || !next[0].since.Equal(queued) {
+		t.Fatalf("the second pass asked for %v, want windows from run 8002's creation, %s", next, queued)
+	}
+	if abandoned := number(t, first, "ci_results_runs_abandoned"); abandoned != 0 {
+		t.Fatalf("the first pass line counts %d runs abandoned, want none: %v", abandoned, first)
+	}
+	if jobs := h.github.countPath(jobsRead(8002)); jobs != 1 {
+		t.Fatalf("the passes listed the jobs of run 8002 %d times, want once", jobs)
+	}
+}
+
 // TestARunLeftQueuedThatGitHubNoLongerHoldsHoldsNothing: GitHub answers 404 for the jobs of a run
 // deleted since a listing named it. A run listed queued since 8 days ago whose jobs GitHub answers
 // so holds neither the sweep nor the watermark, and its read counts as no failure. GitHub's 500 to
