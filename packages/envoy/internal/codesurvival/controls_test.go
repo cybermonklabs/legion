@@ -34,7 +34,7 @@ func controlRepo(t *testing.T) (*gitRepo, replayed) {
 	repo.commit("delete the file", at(4, 10, 0))
 	repo.write("dup.txt", "dup head line\nDUPLICATED LINE OF INTEREST\ndup middle line\ndup tail line\n")
 	repo.commit("drop one of the two copies", at(5, 10, 0))
-	r := readChain(t, repo, jobLog)
+	r := readChain(t, repo, LogArgs)
 	if len(r.chain) != 6 {
 		t.Fatalf("the chain holds %d commits, want the 6 the repository made", len(r.chain))
 	}
@@ -61,7 +61,7 @@ func TestControl1ARenamedFileSurvives(t *testing.T) {
 
 	// The negative control: the same history read without git's rename detection reads the rename
 	// as a delete, and the renamed file's 20 lines as removed by it.
-	noRenames := slices.Clone(jobLog)
+	noRenames := slices.Clone(LogArgs)
 	noRenames[slices.Index(noRenames, "-M")] = "--no-renames"
 	got := readChain(t, repo, noRenames).measure(t, 1)
 	if len(got) != 1 || got[0].Standing != 4 || !slices.Contains(got[0].Removals, Removal{By: 2, Lines: 20}) {
@@ -160,7 +160,7 @@ func TestControl8NoCommitIsCreditedBeyondItsLines(t *testing.T) {
 	repo.commit("cohort commit", at(1, 9, 0))
 	repo.write("ledger.py", head+block+tail+"# the same block again\n"+block)
 	tip := repo.commit("copy the block inside the same file", at(2, 9, 0))
-	r := readChain(t, repo, jobLog)
+	r := readChain(t, repo, LogArgs)
 	want := []Result{{Index: 1, Added: 18, Standing: 18}, {Index: 2, Added: 11, Standing: 11}}
 	if got := r.measure(t, 1, 2); !reflect.DeepEqual(got, want) {
 		t.Errorf("the cohort and its copy read %+v, want %+v: each credited with its own lines", got, want)
@@ -310,13 +310,13 @@ func TestControl9TheReplayReproducesTheTree(t *testing.T) {
 	repo, skip := control9Repo(t)
 	tip := repo.head()
 	read := map[string]func(t *testing.T) replayed{
-		"the job's git log": func(t *testing.T) replayed { return readChain(t, repo, jobLog) },
+		"the job's git log": func(t *testing.T) replayed { return readChain(t, repo, LogArgs) },
 		"git log with git's default path quoting": func(t *testing.T) replayed {
-			return readChain(t, repo, slices.Delete(slices.Clone(jobLog), 0, 2))
+			return readChain(t, repo, slices.Delete(slices.Clone(LogArgs), 0, 2))
 		},
 		"GitHub's diff media type": func(t *testing.T) replayed {
 			var out replayed
-			for _, commit := range repo.firstParents(tip, jobLog) {
+			for _, commit := range repo.firstParents(tip, LogArgs) {
 				files, err := ParseDiff(repo.githubDiff(commit.SHA))
 				if err != nil {
 					t.Fatalf("parse GitHub's shape of %s: %v", commit.SHA, err)
@@ -365,7 +365,7 @@ func TestAMergeIsCreditedWithItsFirstParentDiffAlone(t *testing.T) {
 	repo.write("base.txt", lines("base line", 6))
 	repo.commit("main moves on", at(3, 9, 0))
 	merge := repo.merge("feature", "merge the feature", at(5, 9, 0))
-	r := readChain(t, repo, jobLog)
+	r := readChain(t, repo, LogArgs)
 	if len(r.chain) != 3 || r.chain[2].SHA != merge {
 		t.Fatalf("the first-parent chain is %+v, want base, main's commit and the merge commit %s", r.chain, merge)
 	}
@@ -377,7 +377,7 @@ func TestAMergeIsCreditedWithItsFirstParentDiffAlone(t *testing.T) {
 	// The negative control: the branch's own commits' patches add 13 lines between them, the line
 	// the second one rewrote counted twice.
 	branch := 0
-	for _, commit := range repo.firstParents(merge+"^2", jobLog)[1:] {
+	for _, commit := range repo.firstParents(merge+"^2", LogArgs)[1:] {
 		files, err := ParseDiff(commit.Patch)
 		if err != nil {
 			t.Fatal(err)

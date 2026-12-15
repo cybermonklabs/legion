@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -53,17 +54,33 @@ var censusContextWrites = map[string]bool{
 // with a context.Context parameter is checked for legacy bus.KeyValue writes, including writes
 // through its fields and returned handles.
 // No such direct write is allowlisted. It also finds each function literal passed to a give-up
-// call (censusGiveUps), whose first argument is its caller's context. Inside the literal:
+// call (censusGiveUps), and first reads how the context the call is given is made
+// (contextOrigin), inside the function the call stands in. That context is its caller's
+// (originCallerBound) when it is a context.Context parameter of that function, or of a function
+// literal holding the call that the function hands on to be called elsewhere (a literal the
+// function calls itself, or through a local, is read with the contexts it is called with), or a
+// context made from one that still ends when it ends: package context's WithCancel, WithTimeout,
+// WithDeadline, their Cause forms and WithValue, and the WithTimeout, WithTimeoutCause and
+// WithDeadline of internal/clock's Clock, Timeouts and Bounded, through locals, = and := (ctx,
+// cancel := context.WithTimeout(ctx, d) reads the parameter), a function literal a local is
+// declared with, and a function or method of the module whose every return makes it so. A context
+// made from context.Background() or context.TODO() under any bound (originRoot), one
+// context.WithoutCancel detached with no timeout or deadline set after it
+// (originDetachedUnbounded), and one the census cannot trace (originUnknown), as a variable whose
+// address is taken, are not, and every write the call's literal judges bound is reported under
+// that kind instead. A context detached and then bounded (originDetachedBounded), as the broker's
+// proof release outlives the request on purpose so a retry can reuse the proof, is logged and
+// counted apart, neither bound nor reported. Inside the literal:
 //
 //   - a call of Put, PutString, Create, Update, Delete or Purge is a write through a handle given
-//     no context. One whose first argument is the caller's context is a jetstream handle's, which
+//     no context. One whose first argument is the call's context is a jetstream handle's, which
 //     takes its context first, and is bound: kvchunk's PurgeMarkers purges a stream subject so.
 //   - a call of CreateWithin, UpdateWithin, PutWithin, DeleteWithin, DeleteAt or DeleteAtRead,
 //     the writes of bus.KeyValue that take a context first, is bound when that context is the
-//     caller's (the same identifier or selector text), and is given another context than its
-//     caller's otherwise. DeleteAt and DeleteAtRead count by that argument because each of their
-//     deletes goes through DeleteWithin under it
-//     (TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext).
+//     call's (the variable it names, not another of that name declared inside the literal:
+//     siteContext), and is given another context than its caller's otherwise. DeleteAt and
+//     DeleteAtRead count by that argument because each of their deletes goes through DeleteWithin
+//     under it (TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext).
 //   - a call of a parameter of the function the literal is declared in, as kvchunk.Write's
 //     head(ctx, value), is read at every call of that function in the module's non-test files:
 //     a function by its name in its own package and by pkg.Name in a package that imports it, a
@@ -101,18 +118,29 @@ var censusContextWrites = map[string]bool{
 // by position), a parameter no call hands a value and a field no literal sets are logged by file
 // and line ("cannot follow"), and never counted as bound.
 //
-// It logs each bound write and each call it cannot follow, then reports each write given no
-// context, or another context than its caller's, by file and line, and only then its three guards:
-// it fails when it read no such literal, no bound write or no function with a context.Context
-// parameter, since a census that enumerated nothing has passed nothing.
+// It logs each bound write, each write given a context detached and bounded after, and each call
+// it cannot follow, then reports each write given no context, another context than its caller's,
+// or a context that does not end with its caller's (naming its kind), by file and line, and only
+// then its three guards: it fails when it read no such literal, no bound write or no function with
+// a context.Context parameter, since a census that enumerated nothing has passed nothing.
 //
 // Not proven:
 //
-//   - a name reassigned after the give-up call: a write is judged by the text of its context
-//     argument (in a callee or a function read for a parameter or a field, by the parameter it
-//     names), so a literal or a callee that assigns that name again before the write is read as
-//     bound; and a function value is read where it is declared or a literal sets it, so a local
-//     assigned another function later, or a field set after its literal, is not read;
+//   - a context made above the function the give-up call stands in: a parameter of that function
+//     is its caller's whatever its callers pass, so a context made from context.Background() a
+//     call or more above it is read as its caller's, and so is a lifecycle root a loop or a store
+//     owns (KnownSessions.untilStopped, the listener's loop contexts) or a callback's own bounded
+//     context; and the parameter of a function literal handed to another function is read as its
+//     caller's whatever that function calls it with, even a context.Background() the same
+//     declaration hands it beside the literal; contextOrigin reads the making of the call's
+//     context in its own declaration alone;
+//   - a parameter assigned again in a callee or a function read for a parameter or a field: a
+//     write there is judged by the parameter it names, so a callee that assigns that parameter
+//     before the write is read as bound; and a function value is read where it is declared or a
+//     literal sets it, so a local assigned another function later, or a field set after its
+//     literal, is not read;
+//   - a clock method's contract: a method of internal/clock's interfaces is taken to end with the
+//     context it is given, as Clock says, whatever implementation the value holds;
 //   - a handle passed deeper than one call: a callee's own calls are not followed, but for those
 //     of its parameters and function fields, nor are the calls inside a function read for one,
 //     nor the writes a callee makes through anything but its parameters (its receiver, a handle
@@ -130,11 +158,14 @@ func TestEveryGivenUpBucketWritePassesItsCallersContext(t *testing.T) {
 	for _, site := range census.bound {
 		t.Log(site)
 	}
+	for _, site := range census.detached {
+		t.Log(site)
+	}
 	for _, site := range census.unfollowed {
 		t.Log(site)
 	}
-	t.Logf("%d Go files, %d context-bearing functions, %d function literals passed to a give-up call, %d bucket writes given their caller's context, %d given none or another, %d calls not followed",
-		census.files, census.contextFunctions, census.literals, len(census.bound), len(census.unbound), len(census.unfollowed))
+	t.Logf("%d Go files, %d context-bearing functions, %d function literals passed to a give-up call, %d bucket writes given their caller's context, %d given it detached on purpose and bounded after, %d given none or another, %d calls not followed",
+		census.files, census.contextFunctions, census.literals, len(census.bound), len(census.detached), len(census.unbound), len(census.unfollowed))
 	for _, site := range census.unbound {
 		t.Error(site)
 	}
@@ -158,8 +189,8 @@ type censusModule struct {
 	importers map[string][]string       // the non-test files that import each package of the module, by its import path
 	parsed    map[string]*ast.File      // files read again with their names resolved, by path
 
-	files, literals, contextFunctions int
-	bound, unbound, unfollowed        []string
+	files, literals, contextFunctions    int
+	bound, detached, unbound, unfollowed []string
 }
 
 // censusPackage is one directory's declarations: its non-test files, the files that declare each
@@ -184,9 +215,10 @@ type censusScope struct {
 
 // censusSite is a give-up call whose literal the census reads.
 type censusSite struct {
-	censusScope        // where the call stands
-	giveUp      string // the call as written: BoundedOn, bus.BoundedOn
-	context     string // its first argument as written
+	censusScope                     // where the call stands
+	giveUp      string              // the call as written: BoundedOn, bus.BoundedOn
+	context     ast.Expr            // its first argument
+	origin      censusContextOrigin // how that argument is made (contextOrigin)
 }
 
 // censusValue is a call of a function value, a parameter or a function field, inside site's
@@ -370,12 +402,18 @@ func (c *censusModule) readSites(path string) error {
 		if giveUp == "" || len(call.Args) < 2 {
 			return true
 		}
-		site := censusSite{censusScope: censusScope{fn: fn, dir: dir, imports: imports}, giveUp: giveUp, context: c.text(call.Args[0])}
+		site := censusSite{censusScope: censusScope{fn: fn, dir: dir, imports: imports}, giveUp: giveUp, context: call.Args[0]}
+		site.origin = c.contextOrigin(site.censusScope, call.Args[0], call.Pos())
 		given := call.Args[len(call.Args)-1]
 		lit, ok := given.(*ast.FuncLit)
 		if !ok {
 			c.unfollow(site, "", call, given, "its function is no literal")
 			return true
+		}
+		// The literal runs on after its caller gave up, so every write under it reads the context
+		// as any later definition of it leaves it, as a variable the literal captured is read.
+		if inside := c.contextOrigin(site.censusScope, call.Args[0], lit.Body.Lbrace); censusOriginRank[inside.kind] > censusOriginRank[site.origin.kind] {
+			site.origin = inside
 		}
 		c.literals++
 		c.readLiteral(site, lit)
@@ -422,157 +460,6 @@ func (c *censusModule) readContextWrites(path string, file *ast.File) {
 	}
 }
 
-// namedType resolves a named type in its declaring file; pointer and generic wrappers do not
-// change the package and name. Anonymous types have no name.
-func (c *censusModule) namedType(in censusScope, typ ast.Expr) (string, string) {
-	if star, ok := typ.(*ast.StarExpr); ok {
-		return c.namedType(in, star.X)
-	}
-	switch typ := censusCallee(typ).(type) {
-	case *ast.Ident:
-		return c.importPath(in.dir), typ.Name
-	case *ast.SelectorExpr:
-		if pkg, ok := censusPackagePath(typ.X, in.imports); ok {
-			return pkg, typ.Sel.Name
-		}
-	}
-	return "", ""
-}
-
-// expressionType follows the declarations that give x its type, without building the module.
-// Each expression is followed once, so recursive declarations cannot loop.
-func (c *censusModule) expressionType(in censusScope, x ast.Expr, seen map[ast.Node]bool) (string, string) {
-	if x == nil || seen[x] {
-		return "", ""
-	}
-	seen[x] = true
-	switch x := censusCallee(x).(type) {
-	case *ast.Ident:
-		typ, value := censusDeclared(x)
-		if typ != nil {
-			return c.namedType(in, typ)
-		}
-		if value != nil {
-			return c.expressionType(in, value, seen)
-		}
-		if x.Obj != nil {
-			if decl, ok := x.Obj.Decl.(*ast.AssignStmt); ok && len(decl.Rhs) == 1 {
-				if call, ok := decl.Rhs[0].(*ast.CallExpr); ok {
-					for at, lhs := range decl.Lhs {
-						if lhs == x || c.text(lhs) == x.Name {
-							return c.resultType(in, call, at, seen)
-						}
-					}
-				}
-			}
-		}
-	case *ast.UnaryExpr:
-		return c.expressionType(in, x.X, seen)
-	case *ast.StarExpr:
-		return c.expressionType(in, x.X, seen)
-	case *ast.CompositeLit:
-		return c.namedType(in, x.Type)
-	case *ast.CallExpr:
-		return c.resultType(in, x, 0, seen)
-	case *ast.SelectorExpr:
-		pkg, name := c.expressionType(in, x.X, seen)
-		dir, local := c.moduleDir(pkg)
-		if !local || c.packages[dir] == nil {
-			break
-		}
-		for _, path := range c.packages[dir].files {
-			file, err := c.file(path)
-			if err != nil {
-				continue
-			}
-			for _, decl := range file.Decls {
-				gen, ok := decl.(*ast.GenDecl)
-				if !ok {
-					continue
-				}
-				for _, spec := range gen.Specs {
-					spec, ok := spec.(*ast.TypeSpec)
-					if !ok || spec.Name.Name != name {
-						continue
-					}
-					st, ok := spec.Type.(*ast.StructType)
-					if !ok {
-						continue
-					}
-					scope := censusScope{dir: dir, imports: c.importsOf(file)}
-					for _, field := range st.Fields.List {
-						for _, fieldName := range field.Names {
-							if fieldName.Name == x.Sel.Name {
-								return c.namedType(scope, field.Type)
-							}
-						}
-						if _, embedded := c.namedType(scope, field.Type); len(field.Names) == 0 && embedded == x.Sel.Name {
-							return c.namedType(scope, field.Type)
-						}
-					}
-				}
-			}
-		}
-	}
-	return "", ""
-}
-
-// resultType is the named type of result at of call, resolved through its function declaration.
-func (c *censusModule) resultType(in censusScope, call *ast.CallExpr, at int, seen map[ast.Node]bool) (string, string) {
-	dir, name, receiver := in.dir, "", ""
-	switch fun := censusCallee(call.Fun).(type) {
-	case *ast.Ident:
-		name = fun.Name
-	case *ast.SelectorExpr:
-		name = fun.Sel.Name
-		pkg, imported := censusPackagePath(fun.X, in.imports)
-		if !imported {
-			pkg, receiver = c.expressionType(in, fun.X, seen)
-		}
-		var local bool
-		if dir, local = c.moduleDir(pkg); !local {
-			return "", ""
-		}
-	default:
-		return "", ""
-	}
-	p := c.packages[dir]
-	if p == nil {
-		return "", ""
-	}
-	files := p.funcs[name]
-	if receiver != "" {
-		files = p.methods[name]
-	}
-	for _, path := range files {
-		file, err := c.file(path)
-		if err != nil {
-			continue
-		}
-		scope := censusScope{dir: dir, imports: c.importsOf(file)}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != name || fn.Type.Results == nil || (fn.Recv != nil) != (receiver != "") {
-				continue
-			}
-			if fn.Recv != nil {
-				if _, got := c.namedType(scope, fn.Recv.List[0].Type); got != receiver {
-					continue
-				}
-			}
-			index := 0
-			for _, result := range fn.Type.Results.List {
-				count := max(1, len(result.Names))
-				if at >= index && at < index+count {
-					return c.namedType(scope, result.Type)
-				}
-				index += count
-			}
-		}
-	}
-	return "", ""
-}
-
 // giveUpName is call as written when it is a give-up call (censusGiveUps), and "" otherwise.
 func (c *censusModule) giveUpName(dir string, imports map[string]string, call *ast.CallExpr) string {
 	switch f := censusCallee(call.Fun).(type) {
@@ -593,7 +480,7 @@ func (c *censusModule) giveUpName(dir string, imports map[string]string, call *a
 // readLiteral judges each write inside lit, and follows each other call that passes an argument.
 // A give-up call inside it is a site of its own, read with its own context.
 func (c *censusModule) readLiteral(site censusSite, lit *ast.FuncLit) {
-	callers := func(arg ast.Expr) bool { return c.text(arg) == site.context }
+	callers := c.siteContext(site)
 	ast.Inspect(lit.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -611,14 +498,41 @@ func (c *censusModule) readLiteral(site censusSite, lit *ast.FuncLit) {
 	})
 }
 
+// siteContext reports whether an argument, standing inside site's literal, is the give-up call's
+// context: the variable it names, not another of that name declared inside the literal, or, where
+// the call is given no variable, the same expression naming the same variables.
+func (c *censusModule) siteContext(site censusSite) func(ast.Expr) bool {
+	names := func(x ast.Expr) []*ast.Object {
+		var objects []*ast.Object
+		ast.Inspect(x, func(n ast.Node) bool {
+			if ident, ok := n.(*ast.Ident); ok {
+				objects = append(objects, ident.Obj)
+			}
+			return true
+		})
+		return objects
+	}
+	text, given := c.text(site.context), names(site.context)
+	return func(arg ast.Expr) bool { return c.text(arg) == text && slices.Equal(names(arg), given) }
+}
+
 // judge names the write call, through sel, bound when callers reports its first argument to be
-// its caller's context, and unbound otherwise. via names the callee a literal called that holds
-// it, and is "" for a write in the literal itself.
+// the give-up call's context and that context is its caller's (site.origin), and unbound
+// otherwise; one given a context its caller's made detached on purpose and bounded after is
+// counted apart from both. via names the callee a literal called that holds it, and is "" for a
+// write in the literal itself.
 func (c *censusModule) judge(site censusSite, via string, call *ast.CallExpr, sel *ast.SelectorExpr, callers func(ast.Expr) bool) {
 	where := c.at(call) + ": " + c.text(sel.X) + "." + sel.Sel.Name + " inside " + via + site.giveUp
 	switch {
 	case len(call.Args) > 0 && callers(call.Args[0]):
-		c.bound = append(c.bound, where+", given its caller's context")
+		switch origin := site.origin; origin.kind {
+		case originCallerBound:
+			c.bound = append(c.bound, where+", given its caller's context")
+		case originDetachedBounded:
+			c.detached = append(c.detached, where+", given its caller's context detached on purpose and bounded after ("+origin.kind.String()+"): "+origin.reason)
+		default:
+			c.unbound = append(c.unbound, where+", given a context that does not end with its caller's ("+origin.kind.String()+"): "+origin.reason)
+		}
 	case censusContextWrites[sel.Sel.Name]:
 		c.unbound = append(c.unbound, where+", given another context than its caller's")
 	default:
@@ -708,7 +622,7 @@ func (c *censusModule) readCallees(site censusSite, call *ast.CallExpr, files []
 				c.unfollow(site, "", call, call.Fun, "it is declared with no body, at "+c.at(fn))
 				continue
 			}
-			params, contexts := censusParams(fn.Type, call, func(arg ast.Expr) bool { return c.text(arg) == site.context })
+			params, contexts := censusParams(fn.Type, call, c.siteContext(site))
 			callers := func(arg ast.Expr) bool {
 				ident, ok := arg.(*ast.Ident)
 				return ok && ident.Obj != nil && contexts[ident.Obj]

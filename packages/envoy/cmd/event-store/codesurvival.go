@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,10 +26,6 @@ import (
 // dueWait is how long after its mark a pull request waits before it is written: a commit with a
 // committer time before the mark can still land on the branch after it.
 const dueWait = 48 * time.Hour
-
-// sinceSlack is how far before the kept tip's read a run looks again for commits at or before
-// that tip that came due: one can come due while that run reads the branch.
-const sinceSlack = 24 * time.Hour
 
 // listSlack is how far before the oldest commit it looks for the GitHub list reaches: GitHub's
 // updated_at is at or after its merged_at, which a merge commit's committer time can lead.
@@ -48,7 +45,9 @@ type codeSurvivalJob struct {
 
 // codeStore is what the job reads from and writes to the store.
 type codeStore interface {
-	// listedRepositories answers the rows of the list's highest version.
+	// columns answers the columns of each table or view of tables that the store's login may use.
+	columns(ctx context.Context, tables []string) (map[string][]string, error)
+	// listedRepositories answers the rows of the repository list's highest version.
 	listedRepositories(ctx context.Context) ([]listedRepository, error)
 	// keptTip answers the repository's newest code_tips row, a zero keptTip where it has none.
 	keptTip(ctx context.Context, repository string) (keptTip, error)
@@ -56,7 +55,7 @@ type codeStore interface {
 	storedPulls(ctx context.Context, repository string) ([]storedPull, error)
 	// mergedPulls answers, per pull request number, the newest stored merged pr message of a
 	// repository named by one of names.
-	mergedPulls(ctx context.Context, names []string) ([]busPull, error)
+	mergedPulls(ctx context.Context, names []string) ([]pullMessage, error)
 	// githubCoverage answers how far back the store holds the GitHub messages of a repository
 	// named by one of names.
 	githubCoverage(ctx context.Context, names []string) (githubCoverage, error)
@@ -65,6 +64,13 @@ type codeStore interface {
 	commitPulls(ctx context.Context, repository string) ([]commitPullRow, error)
 	insert(ctx context.Context, table string, body []byte) error
 }
+
+// readTables are what a run reads, and writtenRows each table a run inserts into, with the row it
+// marshals there.
+var (
+	readTables  = []string{"code_commit_pulls", "code_lines", "code_repository_list", "code_tips", "gaps", "github_pull_messages"}
+	writtenRows = map[string]any{"code_commit_pulls": commitPullRow{}, "code_lines": codeLinesRow{}, "code_removals": removalRow{}, "code_tips": codeTipRow{}}
+)
 
 type listedRepository struct {
 	Project     string   `json:"project"`
@@ -84,11 +90,11 @@ type storedPull struct {
 	Gone         uint8    `json:"gone"`
 }
 
-// keptTip is the tip a run read and when. The run writes it last, so every commit at or before it
-// that was due by then was examined.
+// keptTip is the tip a run read and the start it measured from. The run writes it last, so the
+// stored rows hold for that tip under that start.
 type keptTip struct {
-	Tip        string `json:"tip"`
-	ReadMillis int64  `json:"read_ms"`
+	Tip         string `json:"tip"`
+	StartMillis int64  `json:"start_ms"`
 }
 
 // githubCoverage is the count of a repository's stored GitHub messages, the publish time of the
@@ -108,16 +114,15 @@ func (c githubCoverage) trustedSince() (time.Time, bool) {
 	return time.UnixMilli(max(c.OldestMillis, c.GapMillis)).UTC(), true
 }
 
-// busPull holds the fields of a GitHub pr message's payload the job reads, each a string as the
-// payload carries it.
-type busPull struct {
-	Number        string `json:"number"`
+// pullMessage is the part of a stored merged pr message the job reads.
+type pullMessage struct {
+	Number        uint64 `json:"number"`
 	MergeCommit   string `json:"merge_commit_sha"`
 	HeadRef       string `json:"head_ref"`
 	Author        string `json:"author"`
 	Title         string `json:"title"`
 	Body          string `json:"body"`
-	BodyTruncated string `json:"body_truncated"`
+	BodyTruncated bool   `json:"body_truncated"`
 }
 
 // codeRepository is one repository to measure: its name, the names it had before, and the
@@ -145,6 +150,11 @@ func runCodeSurvival(ctx context.Context) error {
 	if len(replicas) == 0 {
 		return errors.New("CLICKHOUSE_URLS is required")
 	}
+	home, err := os.MkdirTemp("", "code-survival-home-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(home)
 	token := os.Getenv("GITHUB_TOKEN")
 	job := codeSurvivalJob{
 		store: &clickhouseCodeStore{clickhouse{urls: replicas, user: os.Getenv("CLICKHOUSE_USER"), password: os.Getenv("CLICKHOUSE_PASSWORD"),
@@ -152,7 +162,7 @@ func runCodeSurvival(ctx context.Context) error {
 		github:  githubClient{base: envOr("GITHUB_API_URL", "https://api.github.com"), token: token, client: &http.Client{Timeout: time.Minute}},
 		gitBase: envOr("CODE_SURVIVAL_GIT_BASE", "https://github.com"),
 		git:     "git",
-		gitEnv:  gitEnvironment(os.Environ(), token),
+		gitEnv:  gitEnvironment(home, token),
 		tempDir: os.TempDir(),
 		now:     time.Now,
 	}
@@ -166,27 +176,25 @@ func envOr(name, fallback string) string {
 	return fallback
 }
 
-// gitEnvironment is base with the token, where there is one, as an HTTP header of git's own
-// configuration: on a command line or in a URL it would show in the process list and in git's
-// error messages. A pair the environment already holds keeps its index.
-func gitEnvironment(base []string, token string) []string {
-	env := append(slices.Clip(base), "GIT_TERMINAL_PROMPT=0")
+// gitEnvironment is the whole environment of each git the job runs. It holds nothing of the job's
+// own, which carries the store's password and the GitHub token, and no git configuration of the
+// machine's or of a home other than home: a diff.algorithm, a diff.renames or an attributes file's
+// textconv would change the hunks git writes, and with them the counts. The token, where there is
+// one, goes as an HTTP header of git's own configuration: on a command line or in a URL it would
+// show in the process list and in git's error messages.
+func gitEnvironment(home, token string) []string {
+	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0"}
 	if token == "" {
 		return env
 	}
-	count := 0
-	for _, entry := range base {
-		if value, ok := strings.CutPrefix(entry, "GIT_CONFIG_COUNT="); ok {
-			count, _ = strconv.Atoi(value)
-		}
-	}
 	credential := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	index := strconv.Itoa(count)
-	return append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(count+1),
-		"GIT_CONFIG_KEY_"+index+"=http.extraHeader", "GIT_CONFIG_VALUE_"+index+"=Authorization: Basic "+credential)
+	return append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+credential)
 }
 
 func (j *codeSurvivalJob) run(ctx context.Context) error {
+	if err := j.checkStore(ctx); err != nil {
+		return err
+	}
 	listed, err := j.store.listedRepositories(ctx)
 	if err != nil {
 		return fmt.Errorf("read the listed repositories: %w", err)
@@ -205,21 +213,62 @@ func (j *codeSurvivalJob) run(ctx context.Context) error {
 	return nil
 }
 
+// checkStore refuses a store that lacks, for the job's login, a table the job reads or a column of
+// a row it writes. ClickHouse drops a JSONEachRow field its table has no column for, with no error,
+// so a store that lacks a column would take each row without it.
+func (j *codeSurvivalJob) checkStore(ctx context.Context) error {
+	tables := slices.Concat(readTables, slices.Collect(maps.Keys(writtenRows)))
+	slices.Sort(tables)
+	tables = slices.Compact(tables)
+	found, err := j.store.columns(ctx, tables)
+	if err != nil {
+		return fmt.Errorf("read the store's columns: %w", err)
+	}
+	var missing []error
+	for _, table := range tables {
+		columns, ok := found[table]
+		if !ok {
+			missing = append(missing, fmt.Errorf("the store has no events.%s that the job's login may use", table))
+			continue
+		}
+		row, written := writtenRows[table]
+		if !written {
+			continue
+		}
+		for _, column := range jsonColumns(row) {
+			if !slices.Contains(columns, column) {
+				missing = append(missing, fmt.Errorf("events.%s has no column %s, which the job writes", table, column))
+			}
+		}
+	}
+	return errors.Join(missing...)
+}
+
+// jsonColumns are the JSON names of row's fields, the columns a JSONEachRow row of it fills.
+func jsonColumns(row any) []string {
+	rowType := reflect.TypeOf(row)
+	columns := make([]string, 0, rowType.NumField())
+	for i := range rowType.NumField() {
+		name, _, _ := strings.Cut(rowType.Field(i).Tag.Get("json"), ",")
+		columns = append(columns, name)
+	}
+	return columns
+}
+
 func codeRepositories(listed []listedRepository) []codeRepository {
 	byName := map[string]*codeRepository{}
 	for _, row := range listed {
-		name := strings.ToLower(row.Repository)
 		start := time.UnixMilli(row.StartMillis).UTC()
-		repo := byName[name]
+		repo := byName[row.Repository]
 		if repo == nil {
-			repo = &codeRepository{name: name, names: []string{name}, start: start}
-			byName[name] = repo
+			repo = &codeRepository{name: row.Repository, names: []string{row.Repository}, start: start}
+			byName[row.Repository] = repo
 		}
 		if start.Before(repo.start) {
 			repo.start = start
 		}
 		for _, former := range row.FormerNames {
-			if former = strings.ToLower(former); !slices.Contains(repo.names, former) {
+			if !slices.Contains(repo.names, former) {
 				repo.names = append(repo.names, former)
 			}
 		}
@@ -257,81 +306,45 @@ func (j *codeSurvivalJob) measureRepository(ctx context.Context, repo codeReposi
 	if err != nil {
 		return fmt.Errorf("read the stored pull requests: %w", err)
 	}
+	answers, err := j.store.commitPulls(ctx, repo.name)
+	if err != nil {
+		return fmt.Errorf("read GitHub's stored answers for commits: %w", err)
+	}
 	index := make(map[string]int, len(chain))
 	for i, commit := range chain {
 		index[commit.SHA] = i
 	}
-	changed := historyChanged(chain, index, kept.Tip, stored)
-	due, needed := commitsToRead(chain, index, stored, kept, repo.start, now, changed)
-	facts, asked := map[string]*pull{}, 0
-	if len(needed) > 0 {
-		if facts, asked, err = j.pullFacts(ctx, repo, chain, needed, now); err != nil {
-			return err
-		}
-	}
-	track, measured := pullsToMeasure(chain, index, facts, stored, due, changed)
-
+	changed := historyChanged(chain, index, kept, repo.start, stored)
+	candidates, needed := commitsToRead(chain, index, stored, answers, repo.start, now, changed)
 	countedAt := now.Format(millisLayout)
-	var lines, removals bytes.Buffer
-	linesOut, removalsOut := json.NewEncoder(&lines), json.NewEncoder(&removals)
+	facts, asked, err := j.pullFacts(ctx, repo, chain, needed, stored, answers, countedAt)
+	if err != nil {
+		return err
+	}
+	m := measurement{repository: repo.name, countedAt: countedAt, chain: chain, index: index, facts: facts, stored: stored}
+	var track []int
+	track, m.measured = pullsToMeasure(chain, facts, candidates)
 	if len(track) > 0 {
-		results, lo, err := j.replay(ctx, dir, chain, track)
-		if err != nil {
-			return err
-		}
-		for _, result := range results {
-			i := lo + result.Index
-			p := measured[i]
-			if err := j.resolveKeys(ctx, repo.name, p); err != nil {
-				return err
-			}
-			for _, removal := range result.Removals {
-				remover := chain[lo+removal.By]
-				by := facts[remover.SHA]
-				if by == nil {
-					continue
-				}
-				if err := j.resolveKeys(ctx, repo.name, by); err != nil {
-					return err
-				}
-				if err := removalsOut.Encode(removalRow{Repository: repo.name, PullRequest: p.number, CountedAt: countedAt, Remover: by.number,
-					RemoverMergeCommit: remover.SHA, RemoverMergedAt: remover.CommittedAt.Format(millisLayout), RemoverHeadBranch: by.headBranch,
-					RemoverLogin: by.login, RemoverIssueKeys: by.keys, RemoverTrailerKeys: by.trailers, LinesRemoved: uint64(removal.Lines)}); err != nil {
-					return err
-				}
-			}
-			if err := linesOut.Encode(codeLinesRow{Repository: repo.name, PullRequest: p.number, MergedAt: chain[i].CommittedAt.Format(millisLayout),
-				CountedAt: countedAt, LinesAdded: uint64(result.Added), LinesSurvived: uint64(result.Standing), MergeCommit: chain[i].SHA,
-				HeadBranch: p.headBranch, Login: p.login, IssueKeys: p.keys, TrailerKeys: p.trailers}); err != nil {
-				return err
-			}
-		}
-	}
-	gone := 0
-	for _, row := range stored {
-		if _, onChain := index[row.MergeCommit]; onChain || row.Gone != 0 {
-			continue
-		}
-		gone++
-		if err := linesOut.Encode(codeLinesRow{Repository: repo.name, PullRequest: row.PullRequest, MergedAt: time.UnixMilli(row.MergedMillis).UTC().Format(millisLayout),
-			CountedAt: countedAt, MergeCommit: row.MergeCommit, HeadBranch: row.HeadBranch, Login: row.Login,
-			IssueKeys: nonNil(row.IssueKeys), TrailerKeys: nonNil(row.TrailerKeys), Gone: 1}); err != nil {
+		if m.results, m.lo, err = j.replay(ctx, dir, chain, track); err != nil {
 			return err
 		}
 	}
-
-	if removals.Len() > 0 {
-		if err := j.store.insert(ctx, "code_removals", removals.Bytes()); err != nil {
+	lines, removals, gone, err := j.rows(ctx, m)
+	if err != nil {
+		return err
+	}
+	if len(removals) > 0 {
+		if err := j.store.insert(ctx, "code_removals", removals); err != nil {
 			return err
 		}
 	}
-	if lines.Len() > 0 {
-		if err := j.store.insert(ctx, "code_lines", lines.Bytes()); err != nil {
+	if len(lines) > 0 {
+		if err := j.store.insert(ctx, "code_lines", lines); err != nil {
 			return err
 		}
 	}
-	if tip != kept.Tip {
-		body, err := json.Marshal(codeTipRow{Repository: repo.name, ReadAt: countedAt, Tip: tip})
+	if tip != kept.Tip || repo.start.UnixMilli() != kept.StartMillis {
+		body, err := json.Marshal(codeTipRow{Repository: repo.name, ReadAt: countedAt, Tip: tip, StartAt: repo.start.Format(millisLayout)})
 		if err != nil {
 			return err
 		}
@@ -343,90 +356,164 @@ func (j *codeSurvivalJob) measureRepository(ctx context.Context, repo codeReposi
 	return nil
 }
 
-// commitsToRead answers the commits that may be measured this run, and every commit whose pull
-// request the run needs to know. When the history changed, they are every due commit after the
-// start, and every commit after it. Else they are the due commits after the start that are no
-// stored row's merge and that no run examined since they came due, those after the kept tip and
-// those that came due after its read, and the commits that could have removed their lines by the
-// latest of their marks: every other row stands as stored.
-func commitsToRead(chain []codesurvival.Commit, index map[string]int, stored []storedPull, kept keptTip, start, now time.Time, changed bool) (due, needed []int) {
-	storedCommits := make(map[string]bool, len(stored))
-	for _, row := range stored {
-		storedCommits[row.MergeCommit] = true
+// measurement is what a run read and measured of one repository: the replay's results, whose
+// indexes count from chain index lo, the facts of each measured pull request by chain index, and
+// those of each needed commit that merged one by SHA.
+type measurement struct {
+	repository, countedAt string
+	chain                 []codesurvival.Commit
+	index                 map[string]int
+	lo                    int
+	results               []codesurvival.Result
+	measured              map[int]*pull
+	facts                 map[string]*pull
+	stored                []storedPull
+}
+
+// rows answers the JSONEachRow bodies of a run's code_lines and code_removals rows, and how many
+// gone rows it holds: a row for each measured pull request, a removal row for each pull request
+// that removed some of its lines by its mark, and a gone row for each stored pull request the
+// chain no longer holds.
+func (j *codeSurvivalJob) rows(ctx context.Context, m measurement) (lines, removals []byte, gone int, err error) {
+	var linesBody, removalsBody bytes.Buffer
+	linesOut, removalsOut := json.NewEncoder(&linesBody), json.NewEncoder(&removalsBody)
+	for _, result := range m.results {
+		i := m.lo + result.Index
+		p := m.measured[i]
+		if err := j.resolveKeys(ctx, m.repository, p); err != nil {
+			return nil, nil, 0, err
+		}
+		for _, removal := range result.Removals {
+			remover := m.chain[m.lo+removal.By]
+			by := m.facts[remover.SHA]
+			if by == nil {
+				continue
+			}
+			if err := j.resolveKeys(ctx, m.repository, by); err != nil {
+				return nil, nil, 0, err
+			}
+			if err := removalsOut.Encode(removalRow{Repository: m.repository, PullRequest: p.number, CountedAt: m.countedAt, Remover: by.number,
+				RemoverMergeCommit: remover.SHA, RemoverMergedAt: remover.CommittedAt.Format(millisLayout), RemoverHeadBranch: by.headBranch,
+				RemoverLogin: by.login, RemoverIssueKeys: by.keys, RemoverTrailerKeys: by.trailers, LinesRemoved: uint64(removal.Lines)}); err != nil {
+				return nil, nil, 0, err
+			}
+		}
+		if err := linesOut.Encode(codeLinesRow{Repository: m.repository, PullRequest: p.number, MergedAt: m.chain[i].CommittedAt.Format(millisLayout),
+			CountedAt: m.countedAt, LinesAdded: uint64(result.Added), LinesSurvived: uint64(result.Standing), MergeCommit: m.chain[i].SHA,
+			HeadBranch: p.headBranch, Login: p.login, IssueKeys: p.keys, TrailerKeys: p.trailers}); err != nil {
+			return nil, nil, 0, err
+		}
 	}
-	keptAt, onChain := index[kept.Tip]
-	examined := time.UnixMilli(kept.ReadMillis).Add(-sinceSlack)
-	for i, commit := range chain {
-		dueAt := codesurvival.Mark(commit.CommittedAt).Add(dueWait)
-		if !commit.CommittedAt.After(start) || now.Before(dueAt) {
+	for _, row := range m.stored {
+		if _, onChain := m.index[row.MergeCommit]; onChain || row.Gone != 0 {
 			continue
 		}
-		if changed || (!storedCommits[commit.SHA] && (!onChain || i > keptAt || dueAt.After(examined))) {
-			due = append(due, i)
+		gone++
+		if err := linesOut.Encode(codeLinesRow{Repository: m.repository, PullRequest: row.PullRequest, MergedAt: time.UnixMilli(row.MergedMillis).UTC().Format(millisLayout),
+			CountedAt: m.countedAt, MergeCommit: row.MergeCommit, HeadBranch: row.HeadBranch, Login: row.Login,
+			IssueKeys: row.IssueKeys, TrailerKeys: row.TrailerKeys, Gone: 1}); err != nil {
+			return nil, nil, 0, err
+		}
+	}
+	return linesBody.Bytes(), removalsBody.Bytes(), gone, nil
+}
+
+// commitsToRead answers, in chain order, the candidates, the commits the run measures where they
+// merged a pull request, and the needed commits, whose pull requests it must know. The candidates
+// are the due commits and, when the history changed, every stored pull request still on the chain.
+// A commit is due once it is after the start and two days past its mark, unless it has a
+// code_lines row of its own, and the history did not change, or an answer that it merged no pull
+// request. An answer that names a pull request does not settle the commit alone: the run that
+// stored it can have failed before it wrote that pull request's row. The needed commits are those
+// of the replay range, from the first candidate to the last commit that can remove one of the
+// candidates' lines by their latest mark, wherever the start lies, less those dated after that
+// mark, which remove nothing that counts.
+func commitsToRead(chain []codesurvival.Commit, index map[string]int, stored []storedPull, answers []commitPullRow, start, now time.Time, changed bool) (candidates, needed []int) {
+	settled := make(map[string]bool, len(stored)+len(answers))
+	if !changed {
+		for _, row := range stored {
+			settled[row.MergeCommit] = true
+		}
+	}
+	for _, answer := range answers {
+		if answer.PullRequest == 0 {
+			settled[answer.Commit] = true
+		}
+	}
+	for i, commit := range chain {
+		if commit.CommittedAt.After(start) && !now.Before(codesurvival.Mark(commit.CommittedAt).Add(dueWait)) && !settled[commit.SHA] {
+			candidates = append(candidates, i)
 		}
 	}
 	if changed {
-		for i, commit := range chain {
-			if commit.CommittedAt.After(start) {
-				needed = append(needed, i)
+		for _, row := range stored {
+			if i, onChain := index[row.MergeCommit]; onChain {
+				candidates = append(candidates, i)
 			}
 		}
-		return due, needed
+		slices.Sort(candidates)
+		candidates = slices.Compact(candidates)
 	}
-	if len(due) == 0 {
+	if len(candidates) == 0 {
 		return nil, nil
 	}
-	for i, last := due[0], replayEnd(chain, due); i <= last; i++ {
-		needed = append(needed, i)
-	}
-	return due, needed
-}
-
-// replayEnd answers the last chain index whose committer time is at or before the latest mark of
-// the commits at indexes: no later commit can remove a line of theirs in time to count.
-func replayEnd(chain []codesurvival.Commit, indexes []int) int {
-	var latestMark time.Time
-	for _, i := range indexes {
-		if mark := codesurvival.Mark(chain[i].CommittedAt); mark.After(latestMark) {
-			latestMark = mark
+	mark := latestMark(chain, candidates)
+	for i := candidates[0]; i <= replayEnd(chain, mark); i++ {
+		if !chain[i].CommittedAt.After(mark) {
+			needed = append(needed, i)
 		}
 	}
+	return candidates, needed
+}
+
+// latestMark answers the latest mark of the commits at indexes.
+func latestMark(chain []codesurvival.Commit, indexes []int) time.Time {
+	var latest time.Time
+	for _, i := range indexes {
+		if mark := codesurvival.Mark(chain[i].CommittedAt); mark.After(latest) {
+			latest = mark
+		}
+	}
+	return latest
+}
+
+// replayEnd answers the last chain index whose committer time is at or before mark: no later
+// commit can remove a line in time to count by it.
+func replayEnd(chain []codesurvival.Commit, mark time.Time) int {
 	last := len(chain) - 1
-	for chain[last].CommittedAt.After(latestMark) {
+	for chain[last].CommittedAt.After(mark) {
 		last--
 	}
 	return last
 }
 
-// pullsToMeasure answers the chain indexes of the pull requests to measure, in chain order, with
-// each one's facts: the due commits that merged a pull request and, when the history changed,
-// every stored pull request still on the chain.
-func pullsToMeasure(chain []codesurvival.Commit, index map[string]int, facts map[string]*pull, stored []storedPull, due []int, changed bool) ([]int, map[int]*pull) {
+// pullsToMeasure answers those of the chain indexes candidates whose commit merged a pull request,
+// in chain order, with each one's facts.
+func pullsToMeasure(chain []codesurvival.Commit, facts map[string]*pull, candidates []int) ([]int, map[int]*pull) {
+	var track []int
 	measured := map[int]*pull{}
-	for _, row := range stored {
-		if i, onChain := index[row.MergeCommit]; changed && onChain {
-			measured[i] = facts[row.MergeCommit]
-			if measured[i] == nil {
-				measured[i] = storedFacts(row)
-			}
-		}
-	}
-	for _, i := range due {
+	for _, i := range candidates {
 		if p := facts[chain[i].SHA]; p != nil {
+			track = append(track, i)
 			measured[i] = p
 		}
 	}
-	return slices.Sorted(maps.Keys(measured)), measured
+	return track, measured
 }
 
-// historyChanged reports whether the stored rows may no longer hold for chain: the kept tip left
-// the first-parent chain, a commit the chain gained since the kept tip could still count against a
-// stored pull request, or a pull request stored as gone is back on the chain.
-func historyChanged(chain []codesurvival.Commit, index map[string]int, kept string, stored []storedPull) bool {
-	if kept == "" {
+// historyChanged reports whether the stored rows may no longer hold for chain and start: they have
+// no kept tip, the kept tip was read under another start, which chose other pull requests to
+// measure, the kept tip left the first-parent chain, a commit the chain gained since the kept tip
+// could still count against a stored pull request, or a pull request stored as gone is back on
+// the chain.
+func historyChanged(chain []codesurvival.Commit, index map[string]int, kept keptTip, start time.Time, stored []storedPull) bool {
+	if kept.Tip == "" {
 		return len(stored) > 0
 	}
-	k, ok := index[kept]
+	if kept.StartMillis != start.UnixMilli() {
+		return true
+	}
+	k, ok := index[kept.Tip]
 	if !ok {
 		return true
 	}
@@ -450,21 +537,17 @@ func historyChanged(chain []codesurvival.Commit, index map[string]int, kept stri
 	return false
 }
 
-func storedFacts(row storedPull) *pull {
-	return &pull{number: row.PullRequest, headBranch: row.HeadBranch, login: row.Login, resolved: true,
-		keys: nonNil(row.IssueKeys), trailers: nonNil(row.TrailerKeys)}
-}
-
-// pullFacts answers the merged pull requests of the needed chain indexes, by merge commit, and how
-// many commits it asked GitHub about. Each comes from the stored message that names the commit.
-// Else, for a commit at or before the time from which the store holds every GitHub message of the
-// repository, it comes from GitHub's list; for a later commit, from GitHub's answer for that one
-// commit. It asks nothing about a commit younger than dueWait: no measurement reads one yet, and
-// its message can still arrive, where GitHub's answer would stand for good.
-func (j *codeSurvivalJob) pullFacts(ctx context.Context, repo codeRepository, chain []codesurvival.Commit, needed []int, now time.Time) (map[string]*pull, int, error) {
-	coverage, err := j.store.githubCoverage(ctx, repo.names)
-	if err != nil {
-		return nil, 0, fmt.Errorf("read how far back the store holds GitHub's messages: %w", err)
+// pullFacts answers the merged pull request of each needed commit that merged one, by merge
+// commit, and how many commits it asked GitHub about. Each comes from the stored message that
+// names the commit, else from the commit's own code_lines row, else from GitHub's answer the store
+// holds, else from GitHub. Each needed commit is dated at or before the mark of a commit that came
+// due, so none is younger than dueWait, and no answer of GitHub's stands for a message that can
+// still arrive.
+func (j *codeSurvivalJob) pullFacts(ctx context.Context, repo codeRepository, chain []codesurvival.Commit, needed []int, stored []storedPull,
+	answers []commitPullRow, readAt string) (map[string]*pull, int, error) {
+	facts := map[string]*pull{}
+	if len(needed) == 0 {
+		return facts, 0, nil
 	}
 	messages, err := j.store.mergedPulls(ctx, repo.names)
 	if err != nil {
@@ -474,102 +557,87 @@ func (j *codeSurvivalJob) pullFacts(ctx context.Context, repo codeRepository, ch
 	for _, i := range needed {
 		need[chain[i].SHA] = true
 	}
-	facts := map[string]*pull{}
 	for _, message := range messages {
-		number, err := strconv.ParseUint(message.Number, 10, 64)
-		if err != nil || !need[message.MergeCommit] {
-			continue
+		if need[message.MergeCommit] {
+			facts[message.MergeCommit] = &pull{number: message.Number, headBranch: message.HeadRef, login: message.Author,
+				title: message.Title, body: message.Body, truncated: message.BodyTruncated}
 		}
-		facts[message.MergeCommit] = &pull{number: number, headBranch: message.HeadRef, login: message.Author,
-			title: message.Title, body: message.Body, truncated: message.BodyTruncated == "true"}
 	}
-	trusted, trust := coverage.trustedSince()
-	settled := now.Add(-dueWait)
-	untrusted := map[string]bool{}
-	var unnamed []string
-	var oldest time.Time
+	for _, row := range stored {
+		if need[row.MergeCommit] && facts[row.MergeCommit] == nil {
+			facts[row.MergeCommit] = &pull{number: row.PullRequest, headBranch: row.HeadBranch, login: row.Login, resolved: true,
+				keys: row.IssueKeys, trailers: row.TrailerKeys}
+		}
+	}
+	answered := make(map[string]bool, len(answers))
+	for _, row := range answers {
+		answered[row.Commit] = true
+		if row.PullRequest != 0 && need[row.Commit] && facts[row.Commit] == nil {
+			facts[row.Commit] = &pull{number: row.PullRequest, headBranch: row.HeadBranch, login: row.Login, resolved: true,
+				keys: row.IssueKeys, trailers: row.TrailerKeys}
+		}
+	}
+	var unknown []codesurvival.Commit
 	for _, i := range needed {
-		commit := chain[i]
-		switch {
-		case facts[commit.SHA] != nil:
-		case trust && commit.CommittedAt.After(trusted):
-			if !commit.CommittedAt.After(settled) {
-				unnamed = append(unnamed, commit.SHA)
-			}
-		default:
-			if len(untrusted) == 0 || commit.CommittedAt.Before(oldest) {
-				oldest = commit.CommittedAt
-			}
-			untrusted[commit.SHA] = true
+		if commit := chain[i]; facts[commit.SHA] == nil && !answered[commit.SHA] {
+			unknown = append(unknown, commit)
 		}
 	}
-	asked, err := j.commitFacts(ctx, repo.name, unnamed, facts, now.Format(millisLayout))
-	if err != nil {
-		return nil, 0, err
+	if len(unknown) == 0 {
+		return facts, 0, nil
 	}
-	if len(untrusted) == 0 {
-		return facts, asked, nil
-	}
-	stop := oldest.Add(-listSlack)
-	if stop.Before(repo.start) {
-		stop = repo.start
-	}
-	listed, err := j.github.mergedPulls(ctx, repo.name, stop)
-	if err != nil {
-		return nil, 0, err
-	}
-	for sha, p := range listed {
-		if untrusted[sha] {
-			facts[sha] = p
-		}
-	}
-	return facts, asked, nil
+	asked, err := j.askGitHub(ctx, repo, unknown, facts, readAt)
+	return facts, asked, err
 }
 
-// commitFacts adds to facts the merged pull request of each commit of shas that merged one: from
-// the answers the store holds, and from GitHub for a commit it holds none for. It stores GitHub's
-// answers, "merged none" among them, before the run measures anything and before it returns an
-// error GitHub gave: a run that fails keeps them, and no later run asks GitHub about those commits
-// again. It answers how many commits it asked GitHub about.
-func (j *codeSurvivalJob) commitFacts(ctx context.Context, repository string, shas []string, facts map[string]*pull, readAt string) (int, error) {
-	if len(shas) == 0 {
-		return 0, nil
-	}
-	stored, err := j.store.commitPulls(ctx, repository)
+// askGitHub adds to facts the merged pull request of each of commits that merged one, and stores
+// GitHub's answer for each, "merged none" among them, so no later run asks about it again. It
+// reads GitHub's list of pull requests once for the commits at or before the time from which the
+// store holds every GitHub message of the repository, then asks GitHub about each commit the list
+// did not name: a pull request reopened during the read moves the list's later pull requests up by
+// one, so one page can skip one. It stores the answers it has before it returns an error GitHub
+// gave, so a run that fails keeps them. It answers how many commits it asked GitHub about.
+func (j *codeSurvivalJob) askGitHub(ctx context.Context, repo codeRepository, commits []codesurvival.Commit, facts map[string]*pull, readAt string) (int, error) {
+	coverage, err := j.store.githubCoverage(ctx, repo.names)
 	if err != nil {
-		return 0, fmt.Errorf("read GitHub's stored answers for commits: %w", err)
+		return 0, fmt.Errorf("read how far back the store holds GitHub's messages: %w", err)
 	}
-	answers := make(map[string]commitPullRow, len(stored))
-	for _, row := range stored {
-		answers[row.Commit] = row
+	trusted, trust := coverage.trustedSince()
+	var oldest time.Time
+	list := false
+	for _, commit := range commits {
+		if (!trust || !commit.CommittedAt.After(trusted)) && (!list || commit.CommittedAt.Before(oldest)) {
+			oldest, list = commit.CommittedAt, true
+		}
+	}
+	named := map[string]*pull{}
+	if list {
+		if named, err = j.github.mergedPulls(ctx, repo.name, oldest.Add(-listSlack)); err != nil {
+			return 0, err
+		}
 	}
 	var body bytes.Buffer
 	out := json.NewEncoder(&body)
 	asked := 0
 	var failed error
-	for _, sha := range shas {
-		row, ok := answers[sha]
-		if !ok {
-			p, err := j.github.commitPull(ctx, repository, sha)
-			if err == nil && p != nil {
-				err = j.resolveKeys(ctx, repository, p)
-			}
-			if err != nil {
-				failed = err
+	for _, commit := range commits {
+		p := named[commit.SHA]
+		if p == nil {
+			if p, failed = j.github.commitPull(ctx, repo.name, commit.SHA); failed != nil {
 				break
-			}
-			row = commitPullRow{Repository: repository, Commit: sha, IssueKeys: []string{}, TrailerKeys: []string{}, ReadAt: readAt}
-			if p != nil {
-				row.PullRequest, row.HeadBranch, row.Login, row.IssueKeys, row.TrailerKeys = p.number, p.headBranch, p.login, p.keys, p.trailers
-			}
-			if err := out.Encode(row); err != nil {
-				return 0, err
 			}
 			asked++
 		}
-		if row.PullRequest != 0 {
-			facts[sha] = &pull{number: row.PullRequest, headBranch: row.HeadBranch, login: row.Login, resolved: true,
-				keys: nonNil(row.IssueKeys), trailers: nonNil(row.TrailerKeys)}
+		row := commitPullRow{Repository: repo.name, Commit: commit.SHA, IssueKeys: []string{}, TrailerKeys: []string{}, ReadAt: readAt}
+		if p != nil {
+			if failed = j.resolveKeys(ctx, repo.name, p); failed != nil {
+				break
+			}
+			facts[commit.SHA] = p
+			row.PullRequest, row.HeadBranch, row.Login, row.IssueKeys, row.TrailerKeys = p.number, p.headBranch, p.login, p.keys, p.trailers
+		}
+		if err := out.Encode(row); err != nil {
+			return 0, err
 		}
 	}
 	if body.Len() > 0 {
@@ -593,17 +661,9 @@ func (j *codeSurvivalJob) resolveKeys(ctx context.Context, repository string, p 
 		}
 		p.body = body
 	}
-	p.keys, p.trailers = nonNil(codesurvival.IssueKeys(p.title, p.body)), nonNil(codesurvival.TrailerKeys(p.body))
+	p.keys, p.trailers = codesurvival.IssueKeys(p.title, p.body), codesurvival.TrailerKeys(p.body)
 	p.title, p.body, p.resolved = "", "", true
 	return nil
-}
-
-// nonNil keeps an empty list a JSON array, never null.
-func nonNil(keys []string) []string {
-	if keys == nil {
-		return []string{}
-	}
-	return keys
 }
 
 func (j *codeSurvivalJob) gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
@@ -646,7 +706,7 @@ func (j *codeSurvivalJob) firstParentChain(ctx context.Context, dir, tip string)
 // patches from one git log as Measure asks for them. It answers the results and the chain index of
 // the range's first commit.
 func (j *codeSurvivalJob) replay(ctx context.Context, dir string, chain []codesurvival.Commit, track []int) ([]codesurvival.Result, int, error) {
-	lo, hi := track[0], replayEnd(chain, track)
+	lo, hi := track[0], replayEnd(chain, latestMark(chain, track))
 	revisions := chain[hi].SHA
 	if lo > 0 {
 		revisions = chain[lo-1].SHA + ".." + revisions
@@ -659,7 +719,7 @@ func (j *codeSurvivalJob) replay(ctx context.Context, dir string, chain []codesu
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var stderr bytes.Buffer
-	cmd := j.gitCommand(ctx, dir, "-c", "core.quotePath=false", "log", "--reverse", "--first-parent", "-p", "-U0", "-M", "--no-color", "--format=%x01%H", revisions)
+	cmd := j.gitCommand(ctx, dir, append(slices.Clip(codesurvival.LogArgs), revisions)...)
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -780,6 +840,7 @@ type codeTipRow struct {
 	Repository string `json:"repository"`
 	ReadAt     string `json:"read_at"`
 	Tip        string `json:"tip"`
+	StartAt    string `json:"start_at"`
 }
 
 // commitPullRow is GitHub's answer for one commit of a repository: the merged pull request whose

@@ -42,40 +42,53 @@ func (s *clickhouseCodeStore) insert(ctx context.Context, table string, body []b
 // Each read ends in this, so 64-bit integers arrive as JSON numbers, not quoted strings.
 const jsonRows = " SETTINGS output_format_json_quote_64bit_integers = 0 FORMAT JSONEachRow"
 
+// columns reads system.columns, which holds a table's or a view's columns only for a login that
+// may use it, so a missing grant reads as a missing table, as the run would meet it.
+func (s *clickhouseCodeStore) columns(ctx context.Context, tables []string) (map[string][]string, error) {
+	rows, err := queryRows[struct {
+		Table   string   `json:"table"`
+		Columns []string `json:"columns"`
+	}](ctx, s, `SELECT table, groupArray(name) AS columns FROM system.columns
+WHERE database = 'events' AND table IN (`+quotedList(tables)+`)
+GROUP BY table`+jsonRows)
+	if err != nil {
+		return nil, err
+	}
+	columns := make(map[string][]string, len(rows))
+	for _, row := range rows {
+		columns[row.Table] = row.Columns
+	}
+	return columns, nil
+}
+
 func (s *clickhouseCodeStore) listedRepositories(ctx context.Context) ([]listedRepository, error) {
 	return queryRows[listedRepository](ctx, s, `SELECT project, repository, former_names, toUnixTimestamp64Milli(start_at) AS start_ms
-FROM events.code_repositories FINAL
-WHERE version = (SELECT max(version) FROM events.code_repositories)`+jsonRows)
+FROM events.code_repository_list`+jsonRows)
 }
 
 func (s *clickhouseCodeStore) keptTip(ctx context.Context, repository string) (keptTip, error) {
-	rows, err := queryRows[keptTip](ctx, s, `SELECT tip, toUnixTimestamp64Milli(read_at) AS read_ms FROM events.code_tips
-WHERE repository = `+quoteString(repository)+` ORDER BY read_at DESC, tip DESC LIMIT 1`+jsonRows)
+	rows, err := queryRows[keptTip](ctx, s, `SELECT tip, toUnixTimestamp64Milli(start_at) AS start_ms FROM events.code_tips
+WHERE repository = `+quote(repository)+` ORDER BY read_at DESC, tip DESC LIMIT 1`+jsonRows)
 	if err != nil || len(rows) == 0 {
 		return keptTip{}, err
 	}
 	return rows[0], nil
 }
 
-// storedPulls reads only the rows with an empty project, the job's own: the table's older rows
-// name a project and no merge commit.
 func (s *clickhouseCodeStore) storedPulls(ctx context.Context, repository string) ([]storedPull, error) {
 	return queryRows[storedPull](ctx, s, `SELECT pull_request, merge_commit, toUnixTimestamp64Milli(merged_at) AS merged_ms,
     head_branch, login, issue_keys, trailer_keys, gone
 FROM events.code_lines
-WHERE project = '' AND repository = `+quoteString(repository)+`
+WHERE repository = `+quote(repository)+`
 ORDER BY pull_request, counted_at DESC
 LIMIT 1 BY pull_request`+jsonRows)
 }
 
-// Both bus reads parse the payload of a pull request's messages alone: the listener puts each on a
-// subject with a .pr. part, so the subject filter keeps the JSON reads off every other message.
 func (s *clickhouseCodeStore) githubCoverage(ctx context.Context, names []string) (githubCoverage, error) {
 	rows, err := queryRows[githubCoverage](ctx, s, `SELECT count() AS messages, toUnixTimestamp64Milli(min(published_at)) AS oldest_ms,
     (SELECT toUnixTimestamp64Milli(max(found_at)) FROM events.gaps) AS gap_ms
-FROM events.bus
-WHERE startsWith(subject, 'notifications.github.') AND position(subject, '.pr.') > 0
-    AND lower(JSONExtractString(JSONExtractString(raw, 'payload'), 'repo')) IN (`+quotedList(names)+`)`+jsonRows)
+FROM events.github_pull_messages
+WHERE repository IN (`+quotedList(names)+`)`+jsonRows)
 	if err != nil || len(rows) == 0 {
 		return githubCoverage{}, err
 	}
@@ -83,25 +96,10 @@ WHERE startsWith(subject, 'notifications.github.') AND position(subject, '.pr.')
 }
 
 // mergedPulls needs no FINAL: a message stored twice is two equal rows, and LIMIT 1 BY keeps one.
-func (s *clickhouseCodeStore) mergedPulls(ctx context.Context, names []string) ([]busPull, error) {
-	return queryRows[busPull](ctx, s, `SELECT number, merge_commit_sha, head_ref, author, title, body, body_truncated
-FROM (
-    SELECT published_at,
-        JSONExtractString(raw, 'payload') AS payload,
-        JSONExtractString(payload, 'kind') AS kind,
-        JSONExtractString(payload, 'merged') AS merged,
-        lower(JSONExtractString(payload, 'repo')) AS repo,
-        JSONExtractString(payload, 'number') AS number,
-        JSONExtractString(payload, 'merge_commit_sha') AS merge_commit_sha,
-        JSONExtractString(payload, 'head_ref') AS head_ref,
-        JSONExtractString(payload, 'author') AS author,
-        JSONExtractString(payload, 'title') AS title,
-        JSONExtractString(payload, 'body') AS body,
-        JSONExtractString(payload, 'body_truncated') AS body_truncated
-    FROM events.bus
-    WHERE startsWith(subject, 'notifications.github.') AND position(subject, '.pr.') > 0
-)
-WHERE kind = 'pr' AND merged = 'true' AND repo IN (`+quotedList(names)+`)
+func (s *clickhouseCodeStore) mergedPulls(ctx context.Context, names []string) ([]pullMessage, error) {
+	return queryRows[pullMessage](ctx, s, `SELECT number, merge_commit_sha, head_ref, author, title, body, toBool(body_truncated) AS body_truncated
+FROM events.github_pull_messages
+WHERE merged AND repository IN (`+quotedList(names)+`)
 ORDER BY published_at DESC
 LIMIT 1 BY number`+jsonRows)
 }
@@ -111,7 +109,7 @@ LIMIT 1 BY number`+jsonRows)
 func (s *clickhouseCodeStore) commitPulls(ctx context.Context, repository string) ([]commitPullRow, error) {
 	return queryRows[commitPullRow](ctx, s, `SELECT commit, pull_request, head_branch, login, issue_keys, trailer_keys
 FROM events.code_commit_pulls
-WHERE repository = `+quoteString(repository)+`
+WHERE repository = `+quote(repository)+`
 ORDER BY commit, read_at DESC
 LIMIT 1 BY commit`+jsonRows)
 }
@@ -134,14 +132,10 @@ func queryRows[T any](ctx context.Context, s *clickhouseCodeStore, sql string) (
 	}
 }
 
-func quoteString(value string) string {
-	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(value) + "'"
-}
-
 func quotedList(values []string) string {
 	quoted := make([]string, len(values))
 	for i, value := range values {
-		quoted[i] = quoteString(value)
+		quoted[i] = quote(value)
 	}
 	return strings.Join(quoted, ", ")
 }

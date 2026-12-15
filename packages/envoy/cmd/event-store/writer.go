@@ -1,13 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"io"
-	"log/slog"
-	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 
@@ -29,88 +24,27 @@ const (
 	millisLayout    = "2006-01-02 15:04:05.000"
 )
 
-// clickhouse sends each request to one replica and moves to the next one, in order, after any
-// failure. The writer takes its coverage from the replica it writes, so a lagging replica cannot
-// hand it coverage ahead of that replica's rows (readCheckpoint).
-type clickhouse struct {
-	urls           []string
-	current        int
-	user, password string
-	client         *http.Client
-}
-
-// insert sends body to events.table with deduplication off. Every table's ReplacingMergeTree key
-// collapses a repeated row: bus by message_key, gaps by range and reason, the checkpoint by stream.
-// Deduplication adds nothing to that, and after a rollback Keeper can still hold the block of an
-// insert the writer must make again, which it would then drop. On ClickHouse 26.8
-// deduplicate_insert supersedes insert_deduplicate, which alone leaves deduplication on.
-func (c *clickhouse) insert(ctx context.Context, table string, body []byte) error {
-	params := url.Values{"query": {"INSERT INTO events." + table + " FORMAT JSONEachRow"}, "wait_end_of_query": {"1"}, "deduplicate_insert": {"disable"}}
-	if _, err := c.post(ctx, params, body); err != nil {
-		return fmt.Errorf("clickhouse insert %s: %w", table, err)
-	}
-	return nil
-}
-
-func (c *clickhouse) query(ctx context.Context, sql string) ([]byte, error) {
-	body, err := c.post(ctx, nil, []byte(sql))
-	if err != nil {
-		return nil, fmt.Errorf("clickhouse query: %w", err)
-	}
-	return body, nil
-}
-
-func (c *clickhouse) post(ctx context.Context, params url.Values, body []byte) ([]byte, error) {
-	answer, err := c.send(ctx, c.urls[c.current], params, body)
-	if err != nil && len(c.urls) > 1 {
-		failed := c.current
-		c.current = (c.current + 1) % len(c.urls)
-		slog.Warn("clickhouse replica failed; moving to the next", "failed_replica", failed, "next_replica", c.current, "error", err)
-	}
-	return answer, err
-}
-
-func (c *clickhouse) send(ctx context.Context, replica string, params url.Values, body []byte) ([]byte, error) {
-	endpoint, err := url.Parse(replica)
-	if err != nil {
-		return nil, err
-	}
-	if params != nil {
-		query := endpoint.Query()
-		for name, values := range params {
-			query[name] = values
-		}
-		endpoint.RawQuery = query.Encode()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	if c.user != "" {
-		req.SetBasicAuth(c.user, c.password)
-	}
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("%s: %s", resp.Status, detail)
-	}
-	return io.ReadAll(resp.Body)
-}
-
 type writer struct {
 	js     nats.JetStreamContext
 	stored func(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
-	// stream keys the checkpoint and the gaps: the stream name and its persistent id.
-	stream       string
-	clickhouse   clickhouse
-	covered      uint64
-	lastSeen     uint64
-	lastSeenAt   time.Time
-	checkpointAt time.Time
+	// stream keys the coverage rows and the gaps: the stream name and its persistent id.
+	stream     string
+	clickhouse clickhouse
+	covered    uint64
+	lastSeen   uint64
+	lastSeenAt time.Time
+	// lastAt is the newest at of any coverage row the writer read or wrote.
+	lastAt time.Time
+	// keys holds the newest row of each replica key of the stream that the writer read or wrote;
+	// the serving replica's is the one read there or written since, whose at is the rollback time.
+	keys map[string]coverageRow
+	// known is every replica key a row the writer read names.
+	known map[string]bool
+	// written is the last row this process wrote for each (stream, replica).
+	written map[coverageKey]coverageRow
+	// pendingReset is a reset whose writes failed; setup writes it before anything else it decides.
+	pendingReset *resetPlan
+	readBack     *readBackRange
 	rows         []busRow
 	body         []byte
 }
@@ -159,14 +93,14 @@ func (w *writer) insertRows(ctx context.Context, rows []busRow) error {
 	return w.clickhouse.insert(ctx, "bus", body)
 }
 
-// insertAndCheckpoint inserts rows and then writes the checkpoint again. A backup taken after the
-// newest checkpoint write and before this insert holds a checkpoint as new as the writer's; the
-// write after the insert makes a restore of that backup show as older.
+// insertAndCheckpoint inserts rows and then writes the own row again. A backup taken after the
+// newest own row and before this insert holds a row as new as the writer's; the write after the
+// insert makes a restore of that backup show as older.
 func (w *writer) insertAndCheckpoint(ctx context.Context, rows []busRow) error {
 	if err := w.insertRows(ctx, rows); err != nil {
 		return err
 	}
-	return w.storeCheckpoint(ctx, w.covered, w.lastSeen, w.lastSeenAt)
+	return w.storeCoverage(ctx, w.covered, w.lastSeen, w.lastSeenAt)
 }
 
 func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
@@ -205,7 +139,9 @@ func (w *writer) insertAndAck(ctx context.Context, messages []*nats.Msg) error {
 		if err != nil {
 			return err
 		}
-		if checkpointKey(id) != w.stream {
+		// A reset lowers coverage under a running read-back, whose range starts above it: setup
+		// starts over from the lowered coverage.
+		if checkpointKey(id) != w.stream || w.readBack != nil {
 			return errStreamReset
 		}
 		if err := w.reset(ctx, info, reasonRestored); err != nil {

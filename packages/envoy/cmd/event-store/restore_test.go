@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -50,36 +49,35 @@ func TestStreamRestoreStoresEachMessageOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	notificationStream(t, js, "restore")
-	tables := newFakeTables()
-	replica, server := serveReplica(t, tables)
+	replica := newFakeCluster(t).replica("first")
 	publishAll(t, js, "notifications.legion.p.state", "original-1")
-	stop := startWriter(t, url, server)
-	waitUntil(t, "original-1 stored", 15*time.Second, func() bool { return tables.raws()["original-1"] == 1 && settled(js) })
+	stop := startWriter(t, url, replica)
+	waitUntil(t, "original-1 stored", 15*time.Second, func() bool { return replica.raws()["original-1"] == 1 && settled(js) })
 	stop()
-	stop = startWriter(t, url, server)
-	waitUntil(t, "coverage through original-1", 15*time.Second, func() bool { return tables.checkpoint().Covered == 1 })
+	stop = startWriter(t, url, replica)
+	waitUntil(t, "coverage through original-1", 15*time.Second, func() bool { return replica.own().Covered == 1 })
 	snapshot := snapshotStream(t, nc)
 	replica.set(false, true)
 	publishAll(t, js, "notifications.legion.p.state", "unstored-2", "unstored-3")
-	waitUntil(t, "an unstored message seen", 15*time.Second, func() bool { return tables.checkpoint().LastSeen >= 2 })
+	waitUntil(t, "an unstored message seen", 15*time.Second, func() bool { return replica.own().LastSeen >= 2 })
 	stop()
-	lastSeen := tables.checkpoint().LastSeen
+	lastSeen := replica.own().LastSeen
 	restoreStream(t, nc, js, snapshot)
 	replica.set(false, false)
 	publishAll(t, js, "notifications.legion.p.state", "new-2", "new-3", "new-4")
-	startWriter(t, url, server)
+	startWriter(t, url, replica)
 	waitUntil(t, "the new messages stored", 15*time.Second, func() bool {
-		raws := tables.raws()
+		raws := replica.raws()
 		return raws["new-2"] == 1 && raws["new-3"] == 1 && raws["new-4"] == 1 && settled(js)
 	})
-	if got, want := tables.raws(), map[string]int{"original-1": 1, "new-2": 1, "new-3": 1, "new-4": 1}; !maps.Equal(got, want) {
+	if got, want := replica.raws(), map[string]int{"original-1": 1, "new-2": 1, "new-3": 1, "new-4": 1}; !maps.Equal(got, want) {
 		t.Fatalf("stored rows = %v, want %v", got, want)
 	}
-	if inserted := tables.insertedRows(); inserted <= 4 {
+	if inserted := replica.insertedRows(); inserted <= 4 {
 		t.Fatalf("inserted %d rows: the restored original-1 was not delivered again", inserted)
 	}
 	want := []fakeGap{{Stream: "ENVOY_NOTIFICATIONS@restore", First: 2, Last: lastSeen, Reason: reasonRestored}}
-	if got := tables.gapList(); !slices.Equal(got, want) {
+	if got := replica.gapList(); !slices.Equal(got, want) {
 		t.Fatalf("gaps = %v, want %v", got, want)
 	}
 }
@@ -96,29 +94,29 @@ func TestCaughtUpWriterRecordsNoEmptyGapAfterRestore(t *testing.T) {
 	publishAll(t, js, "notifications.legion.p.state", "first-1")
 	snapshot := snapshotStream(t, nc)
 	publishAll(t, js, "notifications.legion.p.state", "second-2")
-	tables := newFakeTables()
-	_, server := serveReplica(t, tables)
-	stop := startWriter(t, url, server)
-	waitUntil(t, "both stored", 15*time.Second, func() bool { return len(tables.raws()) == 2 && settled(js) })
+	replica := newFakeCluster(t).replica("first")
+	stop := startWriter(t, url, replica)
+	waitUntil(t, "both stored", 15*time.Second, func() bool { return len(replica.raws()) == 2 && settled(js) })
 	stop()
-	stop = startWriter(t, url, server)
-	waitUntil(t, "coverage through second-2", 15*time.Second, func() bool { return tables.checkpoint().Covered == 2 })
+	stop = startWriter(t, url, replica)
+	waitUntil(t, "coverage through second-2", 15*time.Second, func() bool { return replica.own().Covered == 2 })
 	stop()
 	restoreStream(t, nc, js, snapshot)
 	publishAll(t, js, "notifications.legion.p.state", "replacement-2")
-	startWriter(t, url, server)
-	waitUntil(t, "replacement-2 stored", 15*time.Second, func() bool { return tables.raws()["replacement-2"] == 1 && settled(js) })
-	if got, want := tables.raws(), map[string]int{"first-1": 1, "second-2": 1, "replacement-2": 1}; !maps.Equal(got, want) {
+	startWriter(t, url, replica)
+	waitUntil(t, "replacement-2 stored", 15*time.Second, func() bool { return replica.raws()["replacement-2"] == 1 && settled(js) })
+	if got, want := replica.raws(), map[string]int{"first-1": 1, "second-2": 1, "replacement-2": 1}; !maps.Equal(got, want) {
 		t.Fatalf("stored rows = %v, want %v", got, want)
 	}
-	if gaps := tables.gapList(); len(gaps) != 0 {
+	if gaps := replica.gapList(); len(gaps) != 0 {
 		t.Fatalf("gaps = %v, want none: every seen message was covered", gaps)
 	}
 }
 
 // The coverage check reads the stream before any message of the restored stream is delivered.
 func TestCoverageCheckSeesRestoreThatOutranLastSeen(t *testing.T) {
-	nc := testnats.Connect(t, testnats.URL(t))
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
 	defer nc.Close()
 	js, err := nc.JetStream()
 	if err != nil {
@@ -134,19 +132,21 @@ func TestCoverageCheckSeesRestoreThatOutranLastSeen(t *testing.T) {
 	}
 	restoreStream(t, nc, js, snapshot)
 	publishAll(t, js, "notifications.legion.p.state", "new-2", "new-3")
-	tables := newFakeTables()
-	_, server := serveReplica(t, tables)
-	w := writer{js: js, stored: storedReader(t, testnats.URL(t)), stream: checkpointKey("outrun"), covered: 1, lastSeen: 2, lastSeenAt: seen.Time, clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
+	replica := newFakeCluster(t).replica("first")
+	w := stepWriter(t, js, url, replica)
+	identifyReplicas(t, &w)
+	w.stream, w.covered, w.lastSeen, w.lastSeenAt = checkpointKey("outrun"), 1, 2, seen.Time
 	if err := w.checkCoverage(context.Background()); !errors.Is(err, errStreamReset) {
 		t.Fatalf("coverage check = %v, want %v", err, errStreamReset)
 	}
-	if checkpoint := tables.checkpoint(); w.lastSeen != 2 || checkpoint != (fakeCheckpoint{}) {
-		t.Fatalf("last_seen moved to %d over a restore (checkpoint %+v)", w.lastSeen, checkpoint)
+	if rows := replica.allCoverage(); w.lastSeen != 2 || len(rows) != 0 {
+		t.Fatalf("last_seen moved to %d over a restore (coverage rows %+v)", w.lastSeen, rows)
 	}
 }
 
 func TestDeliveredMessagePublishedAfterLastSeenRecordsRestore(t *testing.T) {
-	nc := testnats.Connect(t, testnats.URL(t))
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
 	defer nc.Close()
 	js, err := nc.JetStream()
 	if err != nil {
@@ -173,21 +173,22 @@ func TestDeliveredMessagePublishedAfterLastSeenRecordsRestore(t *testing.T) {
 	if err != nil || len(msgs) != 2 {
 		t.Fatalf("fetched %d: %v", len(msgs), err)
 	}
-	tables := newFakeTables()
-	_, server := serveReplica(t, tables)
-	w := writer{js: js, stream: checkpointKey("delivered"), covered: 1, lastSeen: 2, lastSeenAt: seen.Time, clickhouse: clickhouse{urls: []string{server.URL}, client: &http.Client{}}}
+	replica := newFakeCluster(t).replica("first")
+	w := stepWriter(t, js, url, replica)
+	identifyReplicas(t, &w)
+	w.stream, w.covered, w.lastSeen, w.lastSeenAt = checkpointKey("delivered"), 1, 2, seen.Time
 	if err := w.insertAndAck(context.Background(), msgs); err != nil {
 		t.Fatal(err)
 	}
 	want := []fakeGap{{Stream: "ENVOY_NOTIFICATIONS@delivered", First: 2, Last: 2, Reason: reasonRestored}}
-	if got := tables.gapList(); !slices.Equal(got, want) {
+	if got := replica.gapList(); !slices.Equal(got, want) {
 		t.Fatalf("gaps = %v, want %v", got, want)
 	}
-	if got, want := tables.raws(), map[string]int{"old-1": 1, "new-2": 1}; !maps.Equal(got, want) {
+	if got, want := replica.raws(), map[string]int{"old-1": 1, "new-2": 1}; !maps.Equal(got, want) {
 		t.Fatalf("stored rows = %v, want %v", got, want)
 	}
-	if checkpoint := tables.checkpoint(); checkpoint.Covered != 0 || checkpoint.LastSeen != 2 || !w.lastSeenAt.Equal(msgTime(t, msgs[1])) {
-		t.Fatalf("checkpoint = %+v, last seen at %s; want it at the restored stream's position", checkpoint, w.lastSeenAt)
+	if own := replica.own(); own.Covered != 0 || own.LastSeen != 2 || !w.lastSeenAt.Equal(msgTime(t, msgs[1])) {
+		t.Fatalf("own row = %+v, last seen at %s; want it at the restored stream's position", own, w.lastSeenAt)
 	}
 }
 

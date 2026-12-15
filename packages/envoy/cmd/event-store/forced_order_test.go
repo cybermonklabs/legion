@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -53,14 +54,15 @@ func TestForcedOrderCoverageWaitsForAMessageItsDurablesLeaderHasNotStored(t *tes
 		t.Fatalf("the durable's leader moved from %s to member %d with the stream's leader", cluster.Name(held), got)
 	}
 
-	tables := newFakeTables()
-	_, server := serveReplica(t, tables)
+	replica := newFakeCluster(t).replica("first")
 	client, err := bus.Connect(cluster.URLs(), bus.WithName("event-store-forced-order"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
-	w := writer{js: js, stored: client.NextStoredMessage, stream: checkpointKey("forced-order"), clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
+	w := writer{js: js, stored: client.NextStoredMessage, clickhouse: clickhouse{urls: []string{replica.URL()}, client: &http.Client{Timeout: 30 * time.Second}}}
+	identifyReplicas(t, &w)
+	w.stream = checkpointKey("forced-order")
 	ctx := context.Background()
 
 	hold := hooks.Hold(testnats.StreamApply, testnats.OnServer(cluster.Servers[held]), testnats.Stream(streamName),
@@ -83,9 +85,9 @@ func TestForcedOrderCoverageWaitsForAMessageItsDurablesLeaderHasNotStored(t *tes
 	if err := w.checkCoverage(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if w.covered != 0 || tables.checkpoint().Covered != 0 {
+	if w.covered != 0 || replica.own().Covered != 0 {
 		t.Fatalf("covered through %d, stored %d, while the durable's leader %s had not stored held-1, sequence 1, and so had not delivered it",
-			w.covered, tables.checkpoint().Covered, cluster.Name(held))
+			w.covered, replica.own().Covered, cluster.Name(held))
 	}
 
 	// Control: once the leader stores the message, the durable delivers it, and after its insert the
@@ -105,7 +107,7 @@ func TestForcedOrderCoverageWaitsForAMessageItsDurablesLeaderHasNotStored(t *tes
 	if err := w.checkCoverage(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if w.covered != 1 || tables.raws()["held-1"] != 1 {
-		t.Fatalf("covered through %d with held-1 stored %d times after its delivery, want 1 and once", w.covered, tables.raws()["held-1"])
+	if w.covered != 1 || replica.raws()["held-1"] != 1 {
+		t.Fatalf("covered through %d with held-1 stored %d times after its delivery, want 1 and once", w.covered, replica.raws()["held-1"])
 	}
 }

@@ -39,9 +39,8 @@ func lines(file string, from, to int) string {
 	return text.String()
 }
 
-// gitTestEnvironment is the environment git runs in here, the fixture's and the job's: a home of
-// the test's own and none of this machine's git configuration, so neither reads a person's or a
-// pod's settings.
+// gitTestEnvironment is the environment the fixture's git runs in: a home of the test's own and
+// none of this machine's git configuration, so it reads no person's or pod's settings.
 func gitTestEnvironment(t *testing.T) []string {
 	home := t.TempDir()
 	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "LC_ALL=C",
@@ -175,16 +174,16 @@ var survivalTexts = []string{title1, body1, title2, body2, title3, cutBody3, bod
 type fakeBusMessage struct {
 	repo      string
 	published time.Time
-	pull      busPull
+	pull      pullMessage
 }
 
 // storedMessages are the store's merged pr messages of the history, each published when its pull
 // request merged: #1, #3 with its body cut, and #4. #2 and the direct commit have none.
 func (h *survivalHistory) storedMessages(repo string) []fakeBusMessage {
 	return []fakeBusMessage{
-		{repo: repo, published: at(1), pull: busPull{Number: "1", MergeCommit: h.m1, HeadRef: "legion/EXAMPLE-1-first", Author: "legion-bot", Title: title1, Body: body1, BodyTruncated: "false"}},
-		{repo: survivalRepo, published: at(4), pull: busPull{Number: "3", MergeCommit: h.m3, HeadRef: "legion/EXAMPLE-3-third", Author: "legion-bot", Title: title3, Body: cutBody3, BodyTruncated: "true"}},
-		{repo: survivalRepo, published: at(40), pull: busPull{Number: "4", MergeCommit: h.m4, HeadRef: "legion/EXAMPLE-4-fourth", Author: "legion-bot", Title: title4, Body: body4, BodyTruncated: "false"}},
+		{repo: repo, published: at(1), pull: pullMessage{Number: 1, MergeCommit: h.m1, HeadRef: "legion/EXAMPLE-1-first", Author: "legion-bot", Title: title1, Body: body1}},
+		{repo: survivalRepo, published: at(4), pull: pullMessage{Number: 3, MergeCommit: h.m3, HeadRef: "legion/EXAMPLE-3-third", Author: "legion-bot", Title: title3, Body: cutBody3, BodyTruncated: true}},
+		{repo: survivalRepo, published: at(40), pull: pullMessage{Number: 4, MergeCommit: h.m4, HeadRef: "legion/EXAMPLE-4-fourth", Author: "legion-bot", Title: title4, Body: body4}},
 	}
 }
 
@@ -346,14 +345,18 @@ func (g *fakeGitHub) client() githubClient {
 
 // codeSchema is what the job's test schema, testdata/codesurvival/schema.sql run after the
 // writer's testdata/schema.sql as TestCodeSurvivalLive runs them, creates: each table's columns,
-// and the tables events_code_survival may read and may insert into.
+// each view with the tables it reads (a view's columns go unread, as an empty list), and the
+// tables and views events_code_survival may read and may insert into.
 type codeSchema struct {
 	columns       map[string][]string
+	under         map[string][]string
 	reads, writes []string
 }
 
 var (
 	createTable = regexp.MustCompile(`(?s)^CREATE TABLE IF NOT EXISTS events\.(\w+) \((.*)\) ENGINE = `)
+	createView  = regexp.MustCompile(`(?s)^CREATE VIEW IF NOT EXISTS events\.(\w+) AS\s(.*)$`)
+	eventsTable = regexp.MustCompile(`\bevents\.(\w+)`)
 	alterTable  = regexp.MustCompile(`(?s)^ALTER TABLE events\.(\w+) (.*)$`)
 	addColumn   = regexp.MustCompile(`^ADD COLUMN IF NOT EXISTS (\w+) `)
 	grantTable  = regexp.MustCompile(`^GRANT ([A-Z, ]+) ON events\.(\w+) TO events_code_survival$`)
@@ -362,7 +365,7 @@ var (
 // testSchema reads the two files once. A statement it cannot read fails it, so a table the files
 // create is never missed.
 var testSchema = sync.OnceValues(func() (codeSchema, error) {
-	schema := codeSchema{columns: map[string][]string{}}
+	schema := codeSchema{columns: map[string][]string{}, under: map[string][]string{}}
 	for _, file := range []string{"testdata/schema.sql", "testdata/codesurvival/schema.sql"} {
 		text, err := os.ReadFile(file)
 		if err != nil {
@@ -376,12 +379,20 @@ var testSchema = sync.OnceValues(func() (codeSchema, error) {
 				}
 			}
 			statement = strings.TrimSpace(strings.Join(code, ""))
-			create, alter, grant := createTable.FindStringSubmatch(statement), alterTable.FindStringSubmatch(statement), grantTable.FindStringSubmatch(statement)
+			create, view := createTable.FindStringSubmatch(statement), createView.FindStringSubmatch(statement)
+			alter, grant := alterTable.FindStringSubmatch(statement), grantTable.FindStringSubmatch(statement)
 			switch {
 			case statement == "" || strings.HasPrefix(statement, "CREATE USER "):
 			case create != nil:
 				for _, column := range topLevel(create[2]) {
 					schema.columns[create[1]] = append(schema.columns[create[1]], strings.Fields(column)[0])
+				}
+			case view != nil:
+				schema.columns[view[1]] = []string{}
+				for _, table := range eventsTable.FindAllStringSubmatch(view[2], -1) {
+					if !slices.Contains(schema.under[view[1]], table[1]) {
+						schema.under[view[1]] = append(schema.under[view[1]], table[1])
+					}
 				}
 			case alter != nil:
 				for _, clause := range topLevel(alter[2]) {
@@ -464,6 +475,7 @@ type tipRecord struct {
 	Repository string `json:"repository"`
 	ReadAt     string `json:"read_at"`
 	Tip        string `json:"tip"`
+	StartAt    string `json:"start_at"`
 }
 
 // survivalView is what a reader takes of one repository's rows: each pull request's newest
@@ -587,6 +599,9 @@ type fakeCodeStore struct {
 	gap time.Time
 	// refuse is a table whose every insert fails, as it does when the store cannot take it.
 	refuse string
+	// lacks is what the store's columns read does not see: a table, or a table's column as
+	// "table.column".
+	lacks []string
 
 	inserts  []fakeInsert
 	lines    []linesRecord
@@ -597,6 +612,24 @@ type fakeCodeStore struct {
 
 type fakeInsert struct {
 	table, body string
+}
+
+// columns answers, as system.columns does for the job's login, the columns of each of tables the
+// job's test schema creates and lets events_code_survival read or insert into.
+func (f *fakeCodeStore) columns(_ context.Context, tables []string) (map[string][]string, error) {
+	schema, err := testSchema()
+	if err != nil {
+		return nil, err
+	}
+	found := map[string][]string{}
+	for _, table := range tables {
+		columns, ok := schema.columns[table]
+		if !ok || slices.Contains(f.lacks, table) || !slices.Contains(schema.reads, table) && !slices.Contains(schema.writes, table) {
+			continue
+		}
+		found[table] = slices.DeleteFunc(slices.Clone(columns), func(column string) bool { return slices.Contains(f.lacks, table+"."+column) })
+	}
+	return found, nil
 }
 
 func (f *fakeCodeStore) listedRepositories(context.Context) ([]listedRepository, error) {
@@ -613,7 +646,7 @@ func (f *fakeCodeStore) keptTip(_ context.Context, repository string) (keptTip, 
 	if newest.Tip == "" {
 		return keptTip{}, nil
 	}
-	return keptTip{Tip: newest.Tip, ReadMillis: f.millis(newest.ReadAt)}, nil
+	return keptTip{Tip: newest.Tip, StartMillis: f.millis(newest.StartAt)}, nil
 }
 
 func (f *fakeCodeStore) storedPulls(_ context.Context, repository string) ([]storedPull, error) {
@@ -637,7 +670,8 @@ func (f *fakeCodeStore) millis(stamp string) int64 {
 }
 
 // githubCoverage derives the coverage from the store's messages and its gap row, as
-// clickhouseCodeStore.githubCoverage derives it from events.bus and events.gaps.
+// clickhouseCodeStore.githubCoverage derives it from events.github_pull_messages, which lowers each
+// repository name, and events.gaps.
 func (f *fakeCodeStore) githubCoverage(_ context.Context, names []string) (githubCoverage, error) {
 	var coverage githubCoverage
 	for _, message := range f.messages {
@@ -645,7 +679,7 @@ func (f *fakeCodeStore) githubCoverage(_ context.Context, names []string) (githu
 			continue
 		}
 		if message.published.IsZero() {
-			f.t.Fatalf("the stored message of #%s has no publish time", message.pull.Number)
+			f.t.Fatalf("the stored message of #%d has no publish time", message.pull.Number)
 		}
 		if published := message.published.UnixMilli(); coverage.Messages == 0 || published < coverage.OldestMillis {
 			coverage.OldestMillis = published
@@ -658,8 +692,8 @@ func (f *fakeCodeStore) githubCoverage(_ context.Context, names []string) (githu
 	return coverage, nil
 }
 
-func (f *fakeCodeStore) mergedPulls(_ context.Context, names []string) ([]busPull, error) {
-	var pulls []busPull
+func (f *fakeCodeStore) mergedPulls(_ context.Context, names []string) ([]pullMessage, error) {
+	var pulls []pullMessage
 	for _, message := range f.messages {
 		if slices.Contains(names, strings.ToLower(message.repo)) {
 			pulls = append(pulls, message.pull)
@@ -748,7 +782,7 @@ func listedAt(start time.Time) listedRepository {
 // test's.
 func survivalJobAt(t *testing.T, store codeStore, remote *survivalRemote, github *fakeGitHub, now time.Time) *codeSurvivalJob {
 	return &codeSurvivalJob{store: store, github: github.client(), gitBase: remote.base, git: "git",
-		gitEnv: gitEnvironment(gitTestEnvironment(t), github.token), tempDir: t.TempDir(), now: func() time.Time { return now }}
+		gitEnv: gitEnvironment(t.TempDir(), github.token), tempDir: t.TempDir(), now: func() time.Time { return now }}
 }
 
 // smallHistory is a branch whose first pull request can predate the store's GitHub messages:
@@ -778,9 +812,9 @@ func buildSmallHistory(t *testing.T) *smallHistory {
 // when it merged. #6 merged on day 3.9, into a branch the chain does not hold.
 func (h *smallHistory) messages(numbers ...int) []fakeBusMessage {
 	all := map[int]fakeBusMessage{
-		1: {published: at(5), pull: busPull{Number: "1", MergeCommit: h.m1, HeadRef: "feature/one", Author: "octocat", Title: "EXAMPLE-11: one", BodyTruncated: "false"}},
-		2: {published: at(7), pull: busPull{Number: "2", MergeCommit: h.m2, HeadRef: "legion/EXAMPLE-12-two", Author: "legion-bot", Title: "EXAMPLE-12: two", Body: "Dispatch: EXAMPLE-12", BodyTruncated: "false"}},
-		6: {published: at(3.9), pull: busPull{Number: "6", MergeCommit: strings.Repeat("6", 40), HeadRef: "feature/elsewhere", Author: "octocat", Title: "Elsewhere", BodyTruncated: "false"}},
+		1: {published: at(5), pull: pullMessage{Number: 1, MergeCommit: h.m1, HeadRef: "feature/one", Author: "octocat", Title: "EXAMPLE-11: one"}},
+		2: {published: at(7), pull: pullMessage{Number: 2, MergeCommit: h.m2, HeadRef: "legion/EXAMPLE-12-two", Author: "legion-bot", Title: "EXAMPLE-12: two", Body: "Dispatch: EXAMPLE-12"}},
+		6: {published: at(3.9), pull: pullMessage{Number: 6, MergeCommit: strings.Repeat("6", 40), HeadRef: "feature/elsewhere", Author: "octocat", Title: "Elsewhere"}},
 	}
 	var messages []fakeBusMessage
 	for _, number := range numbers {

@@ -45,6 +45,13 @@ var (
 	hunkPrefix    = []byte("@@")
 )
 
+// LogArgs is the git command, its revision range left off, whose output the code-survival job
+// splits into the patches ParseDiff reads: each first-parent commit's patch with no context line,
+// renames found, and paths as git stores them, each opened by a line of \x01 and the commit's SHA.
+// This package's tests read their patches through it too, so what they hold holds for the job.
+var LogArgs = []string{"-c", "core.quotePath=false", "log", "--reverse", "--first-parent", "-p", "-U0", "-M",
+	"--no-color", "--format=%x01%H"}
+
 // ParseDiff reads every file of one commit's patch: its part of `git log -p -U0 -M`, or the text
 // GitHub's diff media type serves for the commit or compare route. It refuses a hunk header it
 // cannot read and a hunk whose lines its counts do not hold. No path it answers shares memory with

@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// jobLog is the code-survival job's patch command, the range left off.
-var jobLog = []string{"-c", "core.quotePath=false", "log", "--reverse", "--first-parent", "-p", "-U0", "-M",
-	"--no-color", "--format=%x01%H"}
-
 // gitRepo is a repository a test builds with the real git, on the branch main. git runs under an
 // environment of the test's own and none of the process's, so no GIT_DIR, configuration or
 // credential a pod hands its processes reaches it

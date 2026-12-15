@@ -75,12 +75,13 @@ func (r replayed) skipping(index int) replayed {
 func heldIDs(replay *replay, path, sha string) []int {
 	var out []int
 	held := replay.paths[path]
-	if held == nil {
+	at, tracked := replay.index[sha]
+	if held == nil || !tracked {
 		return nil
 	}
-	for _, tracked := range held.lines {
-		if replay.origins[tracked.origin].sha == sha {
-			out = append(out, int(tracked.id))
+	for _, line := range held.lines {
+		if line.origin == at {
+			out = append(out, int(line.id))
 		}
 	}
 	return out

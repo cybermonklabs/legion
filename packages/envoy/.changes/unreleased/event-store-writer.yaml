@@ -2,5 +2,6 @@ kind: Added
 body: |-
   The event-store service copies Legion, Dispatch and GitHub notifications from the durable NATS
   stream into ClickHouse, keyed by each message's subject, stream timestamp and bytes. It
-  acknowledges inserted batches, fails over between ClickHouse replicas, reads back what a restored
-  store lost, and records potentially expired ranges.
+  acknowledges inserted batches, fails over between ClickHouse replicas, keeps its coverage per
+  replica so a replica it moves to vouches only for what that replica holds, reads back what a
+  restored or lagging store lacks, and records potentially expired ranges.

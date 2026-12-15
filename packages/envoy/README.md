@@ -147,14 +147,25 @@ the repository root show how CI runs each.
 
 The event-store command reads `NATS_URLS`, `CLICKHOUSE_URLS`, `CLICKHOUSE_USER` and
 `CLICKHOUSE_PASSWORD`.
-`CLICKHOUSE_URLS` lists the replicas, separated by commas: the writer uses one at a time and moves
-to the next, in order, after any failure. Its coverage comes from the replica it writes and never
-passes the coverage it held before the failure; `last_seen` is the highest that replica, every
-other replica that answers, and the writer itself hold, the writer keeping one it saw and could not
-write and writing it to the replica it now writes, so a replica that lags hides no message any of
-them recorded. When the replica it writes saw another message at its own `last_seen` than the
-stream now holds, whatever coverage setup kept, that replica's rows predate a restore, which setup
-then records and reads back.
+`CLICKHOUSE_URLS` lists one address per replica, separated by commas: each ClickHouse pod's own
+name, never a Service name that reaches several. The writer reads each address's `{replica}` macro
+and server name when it first answers; it stops when two addresses reach one replica or a host
+resolves to more than one address, and takes an answer from another server as a failed request.
+It writes through one replica at a time and moves to the next, in order, after any failure.
+Coverage rows in `events.writer_coverage` are kept per replica, and a row vouches for its replica
+only: the writer writes the serving replica's row after its own inserts there, and another
+replica's row only once `SYSTEM SYNC REPLICA … LIGHTWEIGHT` of `events.bus` and `events.gaps`
+returned on that replica. Setup takes coverage from the serving replica's own row alone, after the
+same two SYNCs there; when one runs out of time, a part that replica is still to fetch below the
+row's recorded block bound (one past the highest block each table held) sets its coverage to 0.
+`last_seen` is the highest that any row and the writer itself hold, so a replica that lags hides no
+message any of them recorded. When the own row's `last_seen` holds another message than it saw,
+or has left the stream while the row is not the last this writer process wrote for that replica,
+that replica's rows may predate a restore, and setup reads back. A reset whose writes fail is
+written at the next setup. A read-back runs a batch at a time between delivered batches, so new
+messages are stored while it runs. The ClickHouse user needs `SELECT` and `INSERT`
+on `events.*`, `SYSTEM SYNC REPLICA` on `events.bus` and `events.gaps`, and `SELECT` on
+`system.parts` and `system.replication_queue`.
 For a service account, set `NATS_SERVICE_TOKEN_FILE` to its projected token file and
 `ENVOY_ALLOW_REMOTE_NATS=1` when NATS is remote.
 The database schema must exist before the command starts.
@@ -167,7 +178,7 @@ row.
 The writer sends every insert with `deduplicate_insert=disable`, which on ClickHouse 26.8
 supersedes `insert_deduplicate`: each table's key collapses a repeat, and a block Keeper keeps
 through a restore would drop an insert the writer must make again.
-The checkpoint, keyed by the stream's persistent id, serves gap accounting only.
+Coverage rows, keyed by the stream's persistent id and the replica, serve gap accounting only.
 Gap rows are potential losses: expired messages may have belonged to subjects the writer excludes.
 Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario.
 Each run prints a new directory, where it keeps one log file per case and the whole `go test` output.
@@ -175,25 +186,34 @@ Run `bash scripts/forced-order.sh ./cmd/event-store/` for its coverage check on 
 cluster whose durable's leader has not stored a message the stream acknowledged.
 
 `event-store code-survival` runs once, as a daily job, over each repository a project lists in
-`events.code_repositories` (the rows of its highest `version`). It clones the repository's default
-branch under the temporary directory, replays its first-parent patches as `git log -p -U0 -M`
-writes them (`internal/codesurvival`), and writes each pull request two days after its mark, 30
-days after its merge commit's committer time: its lines added and standing at the mark to
-`events.code_lines`, one `events.code_removals` row for each later pull request that removed some
-of them by the mark, and the tip it read to `events.code_tips`. When the first-parent chain no
-longer holds the kept tip, gained a commit that can count against a stored pull request, or holds
-again one stored as gone, it measures every stored pull request again, and one whose merge commit
-left the chain gets a gone row. Each pull request's number, head branch, login and issue keys come
-from the store's merged `pr` messages; GitHub's pull request list is read only for commits from
-before the store holds every GitHub message of the repository (its oldest stored message, or the
-newest `events.gaps` row when later), and a body only where its message carries the first part.
-No title, body or patch is stored.
+`events.code_repository_list`. It clones the repository's default branch under the temporary
+directory, replays its first-parent patches as `git log -p -U0 -M` writes them
+(`internal/codesurvival`), and writes each pull request two days after its mark, 30 days after its
+merge commit's committer time: its lines added and standing at the mark to `events.code_lines`,
+one `events.code_removals` row for each later pull request that removed some of them by the mark,
+and the tip it read, with the start it measured from, to `events.code_tips`. When the first-parent
+chain no longer holds the kept tip, gained a commit that can count against a stored pull request,
+holds again one stored as gone, or the listed start differs from the kept one, it measures every
+stored pull request again, and one whose merge commit left the chain gets a gone row. Before it
+writes anything it reads `system.columns` and refuses to run where the store lacks a column it
+writes, so a store older than this binary fails the run rather than losing a field.
+Each pull request's number, head branch, login and issue keys come from the store's merged `pr`
+messages (`events.github_pull_messages`); GitHub fills only what the store cannot answer. Its pull
+request list is read for commits from before the store holds the repository's messages (its oldest
+stored `pr` message, or the newest `events.gaps` row when later); after that point each settled
+commit no message names is asked of `/repos/{owner}/{name}/commits/{sha}/pulls` once and the
+answer, "merged no pull request" included, is kept in `events.code_commit_pulls`, so no commit is
+asked about twice; a body is read only where its message carries the first part. Each GitHub
+address is checked against the configured base before the token is sent. No title, body or patch
+is stored.
 It reads `CLICKHOUSE_URLS` (each request tries the replicas in order until one answers),
 `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, `GITHUB_TOKEN` (optional: sent to GitHub's API, and to git
 as an `http.extraHeader` in git's environment, never on its command line), `GITHUB_API_URL`
 (default `https://api.github.com`) and `CODE_SURVIVAL_GIT_BASE` (default `https://github.com`; a
-repository `owner/name` is cloned from `<base>/<owner>/<name>.git`). A repository that fails is
-logged, the others still run, and the command then exits non-zero.
+repository `owner/name` is cloned from `<base>/<owner>/<name>.git`). Each git child runs with a
+fixed environment, git's system and user configuration left out, so the diff is git's own whatever
+the image holds, and neither the store's password nor the GitHub token reaches it. A repository
+that fails is logged, the others still run, and the command then exits non-zero.
 Run `bash cmd/event-store/testdata/codesurvival/run-live.sh` for its suite against a ClickHouse.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in

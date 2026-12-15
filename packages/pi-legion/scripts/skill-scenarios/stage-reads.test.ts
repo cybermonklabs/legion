@@ -139,12 +139,18 @@ async function stage(dispatchReads: string[] = []) {
       fetchCommits: async (_commits, repository) => {
         await mkdir(repository);
       },
+      mainAt: async () => {
+        throw new Error("unexpected read of main's history");
+      },
       blockSchema: async () =>
         readFile(
           new URL("../../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
           "utf8"
         ),
       dispatch: captureDispatch,
+      present: async () => {
+        throw new Error("unexpected read of Dispatch's present");
+      },
       async *transcript() {
         yield JSON.stringify({
           type: "message",

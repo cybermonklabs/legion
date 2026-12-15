@@ -32,8 +32,22 @@ func fetchAll(t *testing.T, js nats.JetStreamContext, payloads ...string) []*nat
 	return msgs
 }
 
+// identifyReplicas reads each address's replica as setup does first, for a test that sets the
+// writer's checkpoint itself and runs no setup: every coverage row names the serving replica's
+// macro, which only that read gives.
+func identifyReplicas(t *testing.T, w *writer) {
+	t.Helper()
+	if err := w.clickhouse.identifyAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.clickhouse.choose(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInsertFailureLeavesBatchUnacknowledged(t *testing.T) {
-	nc := testnats.Connect(t, testnats.URL(t))
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
 	defer nc.Close()
 	js, err := nc.JetStream()
 	if err != nil {
@@ -41,10 +55,11 @@ func TestInsertFailureLeavesBatchUnacknowledged(t *testing.T) {
 	}
 	notificationStream(t, js, "insert")
 	msgs := fetchAll(t, js, "hello")
-	tables := newFakeTables()
-	replica, server := serveReplica(t, tables)
+	replica := newFakeCluster(t).replica("first")
 	replica.set(false, true)
-	w := writer{js: js, stream: checkpointKey("insert"), clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
+	w := stepWriter(t, js, url, replica)
+	identifyReplicas(t, &w)
+	w.stream = checkpointKey("insert")
 	if err = w.insertAndAck(context.Background(), msgs); err == nil {
 		t.Fatal("failed insert was accepted")
 	}
@@ -57,7 +72,7 @@ func TestInsertFailureLeavesBatchUnacknowledged(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err = js.ConsumerInfo(streamName, "event-store")
-	if err != nil || info.NumAckPending != 0 || tables.raws()["hello"] != 1 {
-		t.Fatalf("inserted batch must be stored and acknowledged: %+v %v %v", info, err, tables.raws())
+	if err != nil || info.NumAckPending != 0 || replica.raws()["hello"] != 1 {
+		t.Fatalf("inserted batch must be stored and acknowledged: %+v %v %v", info, err, replica.raws())
 	}
 }

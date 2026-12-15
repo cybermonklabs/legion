@@ -14,7 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -39,15 +39,15 @@ func TestCodeSurvivalStoreTriesTheNextReplica(t *testing.T) {
 			mu.Unlock()
 			return
 		}
-		fmt.Fprintln(w, `{"tip":"`+strings.Repeat("a", 40)+`","read_ms":1767225600000}`)
+		fmt.Fprintln(w, `{"tip":"`+strings.Repeat("a", 40)+`","start_ms":1767225600000}`)
 	}))
 	t.Cleanup(up.Close)
 	store := &clickhouseCodeStore{clickhouse{urls: []string{down.URL, up.URL}, client: &http.Client{Timeout: 5 * time.Second}}}
-	if kept, err := store.keptTip(context.Background(), survivalRepo); err != nil || kept != (keptTip{Tip: strings.Repeat("a", 40), ReadMillis: 1767225600000}) {
+	if kept, err := store.keptTip(context.Background(), survivalRepo); err != nil || kept != (keptTip{Tip: strings.Repeat("a", 40), StartMillis: 1767225600000}) {
 		t.Fatalf("keptTip = %+v, %v, want the second replica's tip", kept, err)
 	}
 	store.current = 0
-	row := `{"repository":"example-org/example-repo","read_at":"2026-01-01 00:00:00.000","tip":"abc"}` + "\n"
+	row := `{"repository":"example-org/example-repo","read_at":"2026-01-01 00:00:00.000","tip":"abc","start_at":"2026-01-01 00:00:00.000"}` + "\n"
 	if err := store.insert(context.Background(), "code_tips", []byte(row)); err != nil || !slices.Equal(inserted, []string{row}) {
 		t.Fatalf("insert = %v, the second replica took %q, want the row", err, inserted)
 	}
@@ -200,7 +200,7 @@ func TestCodeSurvivalMeasuresAgainWhenALateCommitLandsBeforeAMark(t *testing.T) 
 	m1 := r.commit(at(1), "first", map[string]string{"f1.txt": lines("f1", 1, 10)})
 	r.push(m1)
 	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}, messages: []fakeBusMessage{
-		{repo: survivalRepo, published: at(1), pull: busPull{Number: "1", MergeCommit: m1, HeadRef: "feature/one", Author: "octocat", Title: "One", Body: "", BodyTruncated: "false"}},
+		{repo: survivalRepo, published: at(1), pull: pullMessage{Number: 1, MergeCommit: m1, HeadRef: "feature/one", Author: "octocat", Title: "One"}},
 	}}
 	github := newFakeGitHub(t, "", [][]map[string]any{{}}, 1, nil)
 	runJob(t, survivalJobAt(t, store, r, github, at(40)))
@@ -236,8 +236,8 @@ func TestCodeSurvivalMeasuresAGonePullRequestBackOnTheChain(t *testing.T) {
 	m5 := r.commit(at(50), "fifth", map[string]string{"f5.txt": lines("f5", 1, 3)})
 	r.push(m5)
 	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}, messages: []fakeBusMessage{
-		{repo: survivalRepo, published: at(1), pull: busPull{Number: "1", MergeCommit: m1, HeadRef: "feature/one", Author: "octocat", Title: "One", BodyTruncated: "false"}},
-		{repo: survivalRepo, published: at(50), pull: busPull{Number: "5", MergeCommit: m5, HeadRef: "feature/five", Author: "octocat", Title: "Five", BodyTruncated: "false"}},
+		{repo: survivalRepo, published: at(1), pull: pullMessage{Number: 1, MergeCommit: m1, HeadRef: "feature/one", Author: "octocat", Title: "One"}},
+		{repo: survivalRepo, published: at(50), pull: pullMessage{Number: 5, MergeCommit: m5, HeadRef: "feature/five", Author: "octocat", Title: "Five"}},
 	}}
 	// The store names every commit, the root among them, so GitHub is never read: stopPage 0 fails
 	// any list read.
@@ -267,17 +267,18 @@ func TestCodeSurvivalMeasuresAGonePullRequestBackOnTheChain(t *testing.T) {
 // TestCodeSurvivalReadsGitHubOnlyForCommitsTheStoreMayHaveLost measures the small history from an
 // empty store at day 40, when both pull requests are due, under four ways the store can hold
 // GitHub's messages. In each, the direct commit has no message. Before the trusted point the job
-// reads GitHub's list; after it, it asks GitHub about each commit no message names.
+// reads GitHub's list; it asks GitHub about each commit after it that no message names, and about
+// each the list did not name, the direct commit in every case.
 func TestCodeSurvivalReadsGitHubOnlyForCommitsTheStoreMayHaveLost(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		messages []int
 		gap      time.Time
-		listed   bool
+		pages    int
 	}{
-		{name: "the store holds no GitHub message", listed: true},
-		{name: "#1 merged before the oldest stored message", messages: []int{2}, listed: true},
-		{name: "a gap row found after the oldest message", messages: []int{6, 2}, gap: at(6.5), listed: true},
+		{name: "the store holds no GitHub message", pages: 2},
+		{name: "#1 merged before the oldest stored message", messages: []int{2}, pages: 2},
+		{name: "a gap row found after the oldest message", messages: []int{6, 2}, gap: at(6.5), pages: 2},
 		{name: "every commit after the oldest message", messages: []int{1, 2}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -286,15 +287,141 @@ func TestCodeSurvivalReadsGitHubOnlyForCommitsTheStoreMayHaveLost(t *testing.T) 
 			github := newFakeGitHub(t, "", h.githubPages(), 2, nil)
 			runJob(t, survivalJobAt(t, store, h.remote, github, at(40)))
 			requireView(t, "day 40", store.view(), h.view())
-			if row.listed && (github.listReads != 2 || len(github.commitReads) > 0) {
-				t.Fatalf("read %d pages of GitHub's list and asked GitHub about commits %v, want 2 pages, #1's and the one that ends a day before it, and no commit",
-					github.listReads, github.commitReads)
-			}
-			if !row.listed && (github.listReads != 0 || !slices.Equal(github.commitReads, []string{h.z})) {
-				t.Fatalf("read %d pages of GitHub's list and asked GitHub about commits %v, want no page and the direct commit %s alone",
-					github.listReads, github.commitReads, h.z)
+			if github.listReads != row.pages || !slices.Equal(github.commitReads, []string{h.z}) {
+				t.Fatalf("read %d pages of GitHub's list and asked GitHub about commits %v, want %d pages (#1's and the one that ends a day before it, where the list is read) and the direct commit %s alone",
+					github.listReads, github.commitReads, row.pages, h.z)
 			}
 		})
+	}
+}
+
+// TestCodeSurvivalMeasuresFromAStartTheListMovesEarlier runs the job with the repository listed from
+// day 3, then again from survivalT0, in two ways a start moves earlier: a later list version lowers
+// it, and a second project lists the repository from the earlier start. The second run must write
+// #1 and #2, which merged between the two starts, as a run from an empty store does, measure #3
+// and #4 again, since a moved start is a history change, and keep the new start beside the tip it
+// did not move.
+func TestCodeSurvivalMeasuresFromAStartTheListMovesEarlier(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		later []listedRepository
+	}{
+		{name: "a later list version lowers the start", later: []listedRepository{listedAt(survivalT0)}},
+		{name: "a second project lists the repository from an earlier start", later: []listedRepository{
+			{Project: "ALPHA", Repository: survivalRepo, StartMillis: at(3).UnixMilli()},
+			{Project: "BETA", Repository: survivalRepo, StartMillis: survivalT0.UnixMilli()},
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := buildSurvivalHistory(t)
+			store, github := historyStore(t, h), historyGitHub(t, h, "")
+			store.listed = []listedRepository{{Project: "ALPHA", Repository: survivalRepo, StartMillis: at(3).UnixMilli()}}
+			runJob(t, survivalJobAt(t, store, h.remote, github, at(80)))
+			full := h.historyView()
+			requireView(t, "from day 3", store.view(), full.without(1, 2))
+
+			store.listed = row.later
+			runJob(t, survivalJobAt(t, store, h.remote, github, at(81)))
+			empty := historyStore(t, h)
+			empty.listed = row.later
+			runJob(t, survivalJobAt(t, empty, h.remote, github, at(81)))
+			requireView(t, "from survivalT0, against an empty store", store.view(), empty.view())
+			requireView(t, "from survivalT0", store.view(), full)
+			requireCountedAt(t, store, at(81), 1, 2, 3, 4)
+			if tips := store.tipsOf(survivalRepo); !slices.Equal(tips, []string{h.m4, h.m4}) {
+				t.Fatalf("tips = %v, want [%s %s]: the start moved under the same tip", tips, h.m4, h.m4)
+			}
+		})
+	}
+}
+
+// TestCodeSurvivalKeepsTheRemovalsOfPullRequestsBeforeARaisedStart measures the whole history, then
+// raises the start past #1, #2 and #3, as a later list version can, and then lands a direct commit
+// dated before #4's mark, which changes the history. Each of the two changes measures the stored
+// pull requests again, and #1's lines that #2 and #3 removed must keep their removal rows, since
+// the lines stay subtracted from what stands.
+func TestCodeSurvivalKeepsTheRemovalsOfPullRequestsBeforeARaisedStart(t *testing.T) {
+	h := buildSurvivalHistory(t)
+	store, github := historyStore(t, h), historyGitHub(t, h, "")
+	runJob(t, survivalJobAt(t, store, h.remote, github, at(80)))
+	full := h.historyView()
+	requireView(t, "day 80", store.view(), full)
+
+	store.listed = []listedRepository{listedAt(at(5))}
+	runJob(t, survivalJobAt(t, store, h.remote, github, at(81)))
+	requireView(t, "after the start rose to day 5", store.view(), full)
+	requireCountedAt(t, store, at(81), 1, 2, 3, 4)
+
+	late := h.remote.commit(at(41), "late", map[string]string{"g.txt": lines("g", 1, 2)})
+	h.remote.push(late)
+	runJob(t, survivalJobAt(t, store, h.remote, github, at(82)))
+	requireView(t, "after a commit dated before #4's mark", store.view(), full)
+	requireCountedAt(t, store, at(82), 1, 2, 3, 4)
+}
+
+// requireCountedAt fails the test unless each of numbers' newest code_lines row was counted at when.
+func requireCountedAt(t *testing.T, store *fakeCodeStore, when time.Time, numbers ...uint64) {
+	t.Helper()
+	newest := newestLines(store.lines, survivalRepo)
+	for _, number := range numbers {
+		if got := newest[number].CountedAt; got != when.Format(millisLayout) {
+			t.Errorf("#%d was last counted at %q, want %s", number, got, when.Format(millisLayout))
+		}
+	}
+}
+
+// TestCodeSurvivalKeepsTheRowOfARemoverDatedAtTheStart measures #1, after the start, whose line #2
+// removed with a committer time at the start, before #1's own, and then lands a direct commit dated
+// before #1's mark, which changes the history. #2 is no pull request the job measures, but its
+// removal of #1's line counts, so both runs must write its removal row.
+func TestCodeSurvivalKeepsTheRowOfARemoverDatedAtTheStart(t *testing.T) {
+	r := newSurvivalRemote(t, survivalRepo)
+	r.commit(at(-1), "base", map[string]string{"base.txt": lines("base", 1, 3)})
+	m1 := r.commit(at(5), "one", map[string]string{"a.txt": lines("a", 1, 6)})
+	m2 := r.commit(at(4), "two", map[string]string{"a.txt": lines("a", 2, 6)})
+	r.push(m2)
+	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(at(4))}, messages: []fakeBusMessage{
+		{repo: survivalRepo, published: at(5), pull: pullMessage{Number: 1, MergeCommit: m1, HeadRef: "feature/one", Author: "octocat", Title: "EXAMPLE-1: one"}},
+		{repo: survivalRepo, published: at(6), pull: pullMessage{Number: 2, MergeCommit: m2, HeadRef: "feature/two", Author: "octocat", Title: "EXAMPLE-2: two"}},
+	}}
+	github := newFakeGitHub(t, "", nil, 0, nil)
+	want := survivalView{
+		lines: map[uint64]linesRecord{1: {Repository: survivalRepo, PullRequest: 1, MergedAt: "2026-01-06 00:00:00.000", LinesAdded: 6, LinesSurvived: 5,
+			MergeCommit: m1, HeadBranch: "feature/one", Login: "octocat", IssueKeys: []string{"EXAMPLE-1"}, TrailerKeys: []string{}}},
+		removals: map[uint64][]removalRecord{1: {{Repository: survivalRepo, PullRequest: 1, Remover: 2, RemoverMergeCommit: m2,
+			RemoverMergedAt: "2026-01-05 00:00:00.000", RemoverHeadBranch: "feature/two", RemoverLogin: "octocat",
+			RemoverIssueKeys: []string{"EXAMPLE-2"}, RemoverTrailerKeys: []string{}, LinesRemoved: 1}}},
+	}
+	runJob(t, survivalJobAt(t, store, r, github, at(40)))
+	requireView(t, "day 40", store.view(), want)
+
+	late := r.commit(at(20), "late", map[string]string{"b.txt": lines("b", 1, 2)})
+	r.push(late)
+	runJob(t, survivalJobAt(t, store, r, github, at(41)))
+	requireView(t, "after a commit dated before #1's mark", store.view(), want)
+}
+
+// TestCodeSurvivalAsksGitHubAboutACommitItsListSkipped measures the small history from a store with
+// no GitHub message, through a list that skips #1, as a page does when a pull request before it is
+// reopened during the read. The job asks GitHub about each commit the list did not name, #1's merge
+// commit and the direct commit, keeps both answers, and the next run asks GitHub nothing.
+func TestCodeSurvivalAsksGitHubAboutACommitItsListSkipped(t *testing.T) {
+	h := buildSmallHistory(t)
+	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}}
+	pages := h.githubPages()
+	pages[0] = pages[0][:1]
+	github := newFakeGitHub(t, "", pages, 2, nil)
+	github.answer(h.m1, h.pullJSON(1))
+	runJob(t, survivalJobAt(t, store, h.remote, github, at(40)))
+	requireView(t, "day 40", store.view(), h.view())
+	if !slices.Equal(github.commitReads, []string{h.m1, h.z}) {
+		t.Fatalf("asked GitHub about %v, want #1's merge commit %s and the direct commit %s", github.commitReads, h.m1, h.z)
+	}
+
+	asked := github.requests
+	runJob(t, survivalJobAt(t, store, h.remote, github, at(40).Add(time.Hour)))
+	if github.requests != asked {
+		t.Fatalf("the next run sent GitHub %d requests, want none: the store holds every answer", github.requests-asked)
 	}
 }
 
@@ -312,7 +439,7 @@ func TestCodeSurvivalMeasuresAPullRequestPushedOnTopOfTheKeptTip(t *testing.T) {
 	m3 := h.remote.commit(at(50), "three", map[string]string{"c.txt": lines("c", 1, 3)})
 	h.remote.push(m3)
 	store.messages = append(store.messages, fakeBusMessage{repo: survivalRepo, published: at(50),
-		pull: busPull{Number: "3", MergeCommit: m3, HeadRef: "feature/three", Author: "octocat", Title: "Three", BodyTruncated: "false"}})
+		pull: pullMessage{Number: 3, MergeCommit: m3, HeadRef: "feature/three", Author: "octocat", Title: "Three"}})
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(201)))
 	if row := store.view().lines[3]; row.MergeCommit != m3 || row.LinesAdded != 3 || row.LinesSurvived != 3 {
 		t.Fatalf("#3 pushed on top of the kept tip = %+v, want its merge with 3 lines added and standing", row)
@@ -344,10 +471,11 @@ func TestCodeSurvivalAsksGitHubNothingWhenNothingCameDue(t *testing.T) {
 func TestCodeSurvivalRunsEveryListedRepository(t *testing.T) {
 	h := buildSurvivalHistory(t)
 	// The repository is listed by two projects, the later start first, and was renamed: #1's message
-	// names it by its former name. A second listed repository has no remote.
+	// names it by its former name, cased as GitHub cases it. A second listed repository has no
+	// remote.
 	store := &fakeCodeStore{t: t, messages: h.storedMessages("Example-Org/Old-Name"), gap: at(50), listed: []listedRepository{
 		{Project: "ALPHA", Repository: survivalRepo, StartMillis: at(3).UnixMilli()},
-		{Project: "BETA", Repository: "Example-Org/Example-Repo", FormerNames: []string{"example-org/old-name"}, StartMillis: survivalT0.UnixMilli()},
+		{Project: "BETA", Repository: survivalRepo, FormerNames: []string{"example-org/old-name"}, StartMillis: survivalT0.UnixMilli()},
 		{Project: "BETA", Repository: "example-org/broken", StartMillis: survivalT0.UnixMilli()},
 	}}
 	job := survivalJobAt(t, store, h.remote, historyGitHub(t, h, ""), at(80))
@@ -362,7 +490,13 @@ func TestCodeSurvivalRunsEveryListedRepository(t *testing.T) {
 	}
 }
 
-func TestCodeSurvivalGivesGitTheTokenOnlyInItsEnvironment(t *testing.T) {
+// TestCodeSurvivalGivesGitOnlyItsOwnEnvironment runs the job, with the store's password and the
+// GitHub token in the process's environment, through a wrapper that logs each git's arguments and
+// the environment it was started with: each must hold the names the job gives git alone, the
+// token only as git's http.extraHeader, and neither secret's value.
+func TestCodeSurvivalGivesGitOnlyItsOwnEnvironment(t *testing.T) {
+	t.Setenv("CLICKHOUSE_PASSWORD", "example-password")
+	t.Setenv("GITHUB_TOKEN", "test-token")
 	h := buildSurvivalHistory(t)
 	store, github := historyStore(t, h), historyGitHub(t, h, "test-token")
 	real, err := exec.LookPath("git")
@@ -374,6 +508,7 @@ func TestCodeSurvivalGivesGitTheTokenOnlyInItsEnvironment(t *testing.T) {
 	wrapper := filepath.Join(dir, "git")
 	script := "#!/bin/sh\nprintf 'call %s\\n' \"$*\" >> '" + log + "'\n" +
 		"printf 'config %s %s %s\\n' \"$GIT_CONFIG_COUNT\" \"$GIT_CONFIG_KEY_0\" \"$GIT_CONFIG_VALUE_0\" >> '" + log + "'\n" +
+		"printf 'environ ' >> '" + log + "'; tr '\\000' '\\001' < /proc/$$/environ >> '" + log + "'; echo >> '" + log + "'\n" +
 		"exec '" + real + "' \"$@\"\n"
 	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -387,7 +522,8 @@ func TestCodeSurvivalGivesGitTheTokenOnlyInItsEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var n int
+	want := []string{"GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_KEY_0", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_VALUE_0", "GIT_TERMINAL_PROMPT", "HOME", "PATH"}
+	var n, environs int
 	for line := range strings.Lines(string(calls)) {
 		switch {
 		case strings.HasPrefix(line, "call "):
@@ -395,12 +531,26 @@ func TestCodeSurvivalGivesGitTheTokenOnlyInItsEnvironment(t *testing.T) {
 			if strings.Contains(line, "test-token") || strings.Contains(line, "eC1hY2Nlc3MtdG9rZW46dGVzdC10b2tlbg") {
 				t.Errorf("git's command line holds the token: %s", line)
 			}
+		case strings.HasPrefix(line, "environ "):
+			environs++
+			var names []string
+			for entry := range strings.SplitSeq(strings.TrimSpace(strings.TrimPrefix(line, "environ ")), "\x01") {
+				if name, _, _ := strings.Cut(entry, "="); name != "" {
+					names = append(names, name)
+				}
+			}
+			if slices.Sort(names); !slices.Equal(names, want) {
+				t.Errorf("git's environment holds %v, want %v", names, want)
+			}
+			if strings.Contains(line, "example-password") || strings.Contains(line, "test-token") {
+				t.Errorf("git's environment holds the store's password or the GitHub token")
+			}
 		case line != "config 1 http.extraHeader Authorization: Basic eC1hY2Nlc3MtdG9rZW46dGVzdC10b2tlbg==\n":
-			t.Errorf("git's environment = %q, want the token as http.extraHeader", line)
+			t.Errorf("git's configuration from its environment = %q, want the token as http.extraHeader", line)
 		}
 	}
-	if n < 4 {
-		t.Fatalf("the job ran git %d times, want its clone, rev-parse and two logs:\n%s", n, calls)
+	if n < 4 || environs != n {
+		t.Fatalf("the job ran git %d times and the wrapper read %d environments, want its clone, rev-parse and two logs, each read:\n%s", n, environs, calls)
 	}
 }
 
@@ -535,9 +685,9 @@ func TestCodeSurvivalReadsAStoredAnswerForACommitNotYetDue(t *testing.T) {
 
 // TestCodeSurvivalAsksGitHubNothingAboutACommitTooYoungToUse force-pushes the small history back to
 // #1's merge and lands #9 on it an hour before the run, with no stored message. The history changed,
-// so the run reads every commit after the start, but no measurement can use #9 before it is due,
-// and its message can still arrive: the run asks GitHub nothing about it, and the run at its due
-// time asks once.
+// so the run measures #1 again, but #9 is dated after #1's mark, no measurement can use it before
+// it is due, and its message can still arrive: the run asks GitHub nothing about it, and the run at
+// its due time asks once.
 func TestCodeSurvivalAsksGitHubNothingAboutACommitTooYoungToUse(t *testing.T) {
 	h := buildSmallHistory(t)
 	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}, messages: h.messages(6, 1, 2)}
@@ -635,10 +785,11 @@ func TestCodeSurvivalGitHubClientSendsNothingOffItsBase(t *testing.T) {
 	}
 }
 
-// TestCodeSurvivalTestSchemaHoldsWhatTheJobReadsAndWrites holds the job's test schema to the job:
-// each table a read of the store names is created, and is one events_code_survival may read; each
-// table a run inserts into is one it may insert into, and fakeCodeStore.insert holds every row the
-// run writes to that table's columns.
+// TestCodeSurvivalTestSchemaHoldsWhatTheJobReadsAndWrites holds the job's test schema, and the
+// lists the job checks a store against, to the job: the tables and views the store's reads name
+// are readTables, each is created, and events_code_survival may read them and the tables under
+// those views and nothing else; the tables a run inserts into are writtenRows' and those it may
+// insert into, and fakeCodeStore.insert holds every row the run writes to that table's columns.
 func TestCodeSurvivalTestSchemaHoldsWhatTheJobReadsAndWrites(t *testing.T) {
 	schema, err := testSchema()
 	if err != nil {
@@ -656,6 +807,7 @@ func TestCodeSurvivalTestSchemaHoldsWhatTheJobReadsAndWrites(t *testing.T) {
 	store := &clickhouseCodeStore{clickhouse{urls: []string{server.URL}, client: server.Client()}}
 	ctx, names := context.Background(), []string{survivalRepo}
 	reads := map[string]func() error{
+		"columns":            func() error { _, err := store.columns(ctx, readTables); return err },
 		"listedRepositories": func() error { _, err := store.listedRepositories(ctx); return err },
 		"keptTip":            func() error { _, err := store.keptTip(ctx, survivalRepo); return err },
 		"storedPulls":        func() error { _, err := store.storedPulls(ctx, survivalRepo); return err },
@@ -679,15 +831,24 @@ func TestCodeSurvivalTestSchemaHoldsWhatTheJobReadsAndWrites(t *testing.T) {
 	}
 	read := map[string]bool{}
 	for _, sql := range sent {
-		for _, table := range regexp.MustCompile(`\bevents\.(\w+)`).FindAllStringSubmatch(sql, -1) {
+		for _, table := range eventsTable.FindAllStringSubmatch(sql, -1) {
 			read[table[1]] = true
 			if _, ok := schema.columns[table[1]]; !ok {
 				t.Errorf("the store reads events.%s, which the test schema does not create", table[1])
 			}
 		}
 	}
-	if got := slices.Sorted(maps.Keys(read)); !slices.Equal(got, slices.Sorted(slices.Values(schema.reads))) {
-		t.Errorf("the store reads %v; the test schema lets events_code_survival read %v", got, schema.reads)
+	if got := slices.Sorted(maps.Keys(read)); !slices.Equal(got, slices.Sorted(slices.Values(readTables))) {
+		t.Errorf("the store reads %v; the job checks a store for %v", got, readTables)
+	}
+	granted := maps.Clone(read)
+	for view := range read {
+		for _, table := range schema.under[view] {
+			granted[table] = true
+		}
+	}
+	if got := slices.Sorted(maps.Keys(granted)); !slices.Equal(got, slices.Sorted(slices.Values(schema.reads))) {
+		t.Errorf("the store reads %v, which with the tables under its views is %v; the test schema lets events_code_survival read %v", slices.Sorted(maps.Keys(read)), got, schema.reads)
 	}
 
 	// A run that writes each of the job's tables: #1's message is lost after the trusted point.
@@ -700,7 +861,64 @@ func TestCodeSurvivalTestSchemaHoldsWhatTheJobReadsAndWrites(t *testing.T) {
 	for _, insert := range written.inserts {
 		inserted[insert.table] = true
 	}
-	if got := slices.Sorted(maps.Keys(inserted)); !slices.Equal(got, slices.Sorted(slices.Values(schema.writes))) {
-		t.Errorf("a run inserted into %v; the test schema lets events_code_survival insert into %v", got, schema.writes)
+	got := slices.Sorted(maps.Keys(inserted))
+	if !slices.Equal(got, slices.Sorted(slices.Values(schema.writes))) || !slices.Equal(got, slices.Sorted(maps.Keys(writtenRows))) {
+		t.Errorf("a run inserted into %v; the test schema lets events_code_survival insert into %v, and the job checks a store for %v",
+			got, schema.writes, slices.Sorted(maps.Keys(writtenRows)))
+	}
+}
+
+// TestCodeSurvivalRefusesAStoreThatLacksWhatItUses runs the job over stores that lack, for the
+// job's login, a column of a row it writes or a view it reads: each run must fail before it writes
+// anything, naming what is missing.
+func TestCodeSurvivalRefusesAStoreThatLacksWhatItUses(t *testing.T) {
+	for _, row := range []struct {
+		lacks []string
+		want  []string
+	}{
+		{lacks: []string{"code_tips.start_at"}, want: []string{"events.code_tips has no column start_at"}},
+		{lacks: []string{"code_removals.remover_login", "code_lines.gone"}, want: []string{"events.code_removals has no column remover_login", "events.code_lines has no column gone"}},
+		{lacks: []string{"github_pull_messages"}, want: []string{"no events.github_pull_messages"}},
+	} {
+		t.Run(strings.Join(row.lacks, " "), func(t *testing.T) {
+			h := buildSmallHistory(t)
+			store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}, messages: h.messages(1, 2), lacks: row.lacks}
+			err := survivalJobAt(t, store, h.remote, newFakeGitHub(t, "", nil, 0, nil), at(40)).run(context.Background())
+			for _, want := range row.want {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("run = %v, want a refusal that says %q", err, want)
+				}
+			}
+			if len(store.inserts) > 0 {
+				t.Errorf("the refused run wrote %+v", store.inserts)
+			}
+		})
+	}
+}
+
+// TestCodeSurvivalStartsOnlyTheCommandItsArgumentsName holds the event-store command to its
+// arguments: none starts the writer, "code-survival" alone the job, and any other the usage line,
+// never the writer under the job's credentials.
+func TestCodeSurvivalStartsOnlyTheCommandItsArgumentsName(t *testing.T) {
+	entry := func(command func(context.Context) error) uintptr {
+		if command == nil {
+			return 0
+		}
+		return reflect.ValueOf(command).Pointer()
+	}
+	for _, row := range []struct {
+		args []string
+		want func(context.Context) error
+	}{
+		{args: nil, want: run},
+		{args: []string{"code-survival"}, want: runCodeSurvival},
+		{args: []string{"code_survival"}},
+		{args: []string{"code-survival", "extra"}},
+		{args: []string{"--help"}},
+		{args: []string{""}},
+	} {
+		if got := commandOf(row.args); entry(got) != entry(row.want) {
+			t.Errorf("commandOf(%q) runs %q, want %q", row.args, runtime.FuncForPC(entry(got)).Name(), runtime.FuncForPC(entry(row.want)).Name())
+		}
 	}
 }

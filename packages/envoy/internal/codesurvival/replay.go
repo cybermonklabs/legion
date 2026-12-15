@@ -16,7 +16,6 @@ type replay struct {
 }
 
 type origin struct {
-	sha      string
 	added    int
 	removals []Removal
 }
@@ -53,7 +52,7 @@ func (r *replay) apply(sha string, files []FileDiff) {
 		delete(r.track, sha)
 		from = int32(len(r.origins))
 		r.index[sha] = from
-		r.origins = append(r.origins, origin{sha: sha})
+		r.origins = append(r.origins, origin{})
 	}
 	for index := range files {
 		r.applyFile(by, from, &files[index])

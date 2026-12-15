@@ -9,16 +9,16 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
 
 // TestCodeSurvivalLive runs the job against a real ClickHouse (testdata/codesurvival/run-live.sh),
-// as the job's own user, over the history the unit tests measure: the store's reads, the rows it
-// writes, the newest of them it reads back after each push, and the command's environment.
+// as the job's own user, over the history the unit tests measure: the job's check of the store,
+// the store's reads, the rows the job writes, the newest of them it reads back after each push, and
+// the command's environment.
 func TestCodeSurvivalLive(t *testing.T) {
 	endpoint := os.Getenv("CODESURVIVAL_CLICKHOUSE_URL")
 	if endpoint == "" {
@@ -90,22 +90,23 @@ func TestCodeSurvivalLive(t *testing.T) {
 			"written_at": stamp(published), "raw": string(raw)}
 	}
 	pr := func(m fakeBusMessage, author string) map[string]string {
-		return map[string]string{"kind": "pr", "action": "closed", "merged": "true", "repo": m.repo, "number": m.pull.Number,
+		return map[string]string{"kind": "pr", "action": "closed", "merged": "true", "repo": m.repo, "number": strconv.FormatUint(m.pull.Number, 10),
 			"merge_commit_sha": m.pull.MergeCommit, "head_ref": m.pull.HeadRef, "author": author, "title": m.pull.Title,
-			"body": m.pull.Body, "body_truncated": m.pull.BodyTruncated, "base_ref": "main", "state": "closed"}
+			"body": m.pull.Body, "body_truncated": strconv.FormatBool(m.pull.BodyTruncated), "base_ref": "main", "state": "closed"}
 	}
 	stored := h.storedMessages("Example-Org/Old-Name")
-	other := pr(fakeBusMessage{repo: "example-org/other", pull: busPull{Number: "2", MergeCommit: h.m2, HeadRef: "wrong", Title: "Elsewhere", BodyTruncated: "false"}}, "someone-else")
+	other := pr(fakeBusMessage{repo: "example-org/other", pull: pullMessage{Number: 2, MergeCommit: h.m2, HeadRef: "wrong", Title: "Elsewhere"}}, "someone-else")
 	insertRows("bus",
 		message("notifications.github.example-org.old-name.pr.1", at(0.9), pr(stored[0], "someone-else")),
 		message("notifications.github.example-org.old-name.pr.1", at(1), pr(stored[0], "legion-bot")),
 		message("notifications.github.example-org.example-repo.pr.3", at(4), pr(stored[1], "legion-bot")),
 		message("notifications.github.example-org.example-repo.pr.4", at(40), pr(stored[2], "legion-bot")),
 		message("notifications.github.example-org.other.pr.2", at(2), other),
-		message("notifications.legion.example.state", at(2), pr(fakeBusMessage{repo: survivalRepo, pull: busPull{Number: "2", MergeCommit: h.m2, HeadRef: "wrong", BodyTruncated: "false"}}, "someone-else")),
+		message("notifications.legion.example.state", at(2), pr(fakeBusMessage{repo: survivalRepo, pull: pullMessage{Number: 2, MergeCommit: h.m2, HeadRef: "wrong"}}, "someone-else")),
 	)
 	// Two gap rows, the newer found on day 50: before it the store may have lost GitHub's
-	// messages, so the job reads the commits before it that no message names from GitHub's list.
+	// messages, so the job reads the commits before it that no message names from GitHub's list,
+	// and asks GitHub about each the list does not name.
 	insertRows("gaps",
 		map[string]any{"stream": streamName, "first_seq": 1, "last_seq": 2, "found_at": stamp(at(10)), "reason": "expired"},
 		map[string]any{"stream": streamName, "first_seq": 3, "last_seq": 4, "found_at": stamp(at(50)), "reason": "expired"},
@@ -123,17 +124,17 @@ func TestCodeSurvivalLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]busPull{}
+	got := map[uint64]pullMessage{}
 	for _, pull := range pulls {
 		got[pull.Number] = pull
 	}
-	if len(got) != 3 || len(pulls) != 3 || got["1"].Author != "legion-bot" || got["3"].BodyTruncated != "true" || got["4"].MergeCommit != h.m4 {
+	if len(got) != 3 || len(pulls) != 3 || got[1].Author != "legion-bot" || !got[3].BodyTruncated || got[4].MergeCommit != h.m4 {
 		t.Fatalf("mergedPulls = %+v, want #1's newest, #3's and #4's", pulls)
 	}
 
 	read := func() (survivalView, []string) {
 		t.Helper()
-		where := " WHERE repository = " + quoteString(survivalRepo)
+		where := " WHERE repository = " + quote(survivalRepo)
 		lines, err := queryRows[linesRecord](ctx, admin, "SELECT * FROM events.code_lines"+where+jsonRows)
 		if err != nil {
 			t.Fatal(err)
@@ -155,6 +156,25 @@ func TestCodeSurvivalLive(t *testing.T) {
 	}
 	github := historyGitHub(t, h, "test-token")
 	full := h.historyView()
+
+	// A store that lacks, for the job's login, a column of a row the job writes or a view it reads
+	// refuses the run before it writes anything: ClickHouse would take a row and drop the field its
+	// table has no column for.
+	for _, lack := range []struct{ make, mend, want string }{
+		{"ALTER TABLE events.code_removals DROP COLUMN remover_login", "ALTER TABLE events.code_removals ADD COLUMN remover_login String AFTER remover_head_branch",
+			"events.code_removals has no column remover_login"},
+		{"REVOKE SELECT ON events.github_pull_messages FROM events_code_survival", "GRANT SELECT ON events.github_pull_messages TO events_code_survival",
+			"no events.github_pull_messages"},
+	} {
+		run(lack.make)
+		err := survivalJobAt(t, store, h.remote, github, at(80)).run(ctx)
+		removals, readErr := queryRows[map[string]any](ctx, admin, "SELECT * FROM events.code_removals"+jsonRows)
+		if err == nil || !strings.Contains(err.Error(), lack.want) || readErr != nil || len(removals) > 0 || github.requests > 0 {
+			t.Fatalf("after %s: run = %v, want a refusal that says %q; it wrote code_removals rows %v (%v) and sent GitHub %d requests, want none",
+				lack.make, err, lack.want, removals, readErr, github.requests)
+		}
+		run(lack.mend)
+	}
 
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(80)))
 	view, tips := read()
@@ -195,10 +215,9 @@ func TestCodeSurvivalLive(t *testing.T) {
 	// a first replica that refuses every connection.
 	x := h.remote.merge(at(100), h.m1, h.m4)
 	h.remote.push(x)
-	home, temp := t.TempDir(), t.TempDir()
-	fixtureenv.Unset(t, "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR", "GIT_CONFIG_COUNT")
+	temp := t.TempDir()
 	for name, value := range map[string]string{
-		"HOME": home, "XDG_CONFIG_HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.DevNull, "TMPDIR": temp,
+		"TMPDIR":          temp,
 		"CLICKHOUSE_URLS": "http://127.0.0.1:1," + endpoint, "CLICKHOUSE_USER": "events_code_survival", "CLICKHOUSE_PASSWORD": "code-survival",
 		"GITHUB_API_URL": github.server.URL, "GITHUB_TOKEN": "test-token", "CODE_SURVIVAL_GIT_BASE": h.remote.base,
 	} {
@@ -218,8 +237,9 @@ func TestCodeSurvivalLive(t *testing.T) {
 		t.Fatalf("clones left behind: %v %v", left, err)
 	}
 
-	// The second-parent merge is after the gap row and no message names it: the command asked GitHub
-	// about it once and stored that it merged no pull request.
+	// The run at day 80 took #2 from GitHub's list and asked GitHub about the two direct commits,
+	// which the list does not name. The second-parent merge is after the gap row and no message
+	// names it: the command asked GitHub about it once and stored that it merged no pull request.
 	answers := func() map[string]commitPullRow {
 		t.Helper()
 		rows, err := store.commitPulls(ctx, survivalRepo)
@@ -232,9 +252,14 @@ func TestCodeSurvivalLive(t *testing.T) {
 		}
 		return byCommit
 	}
-	merged0 := commitPullRow{Commit: x, IssueKeys: []string{}, TrailerKeys: []string{}}
-	if got := answers(); !slices.Equal(github.commitReads, []string{x}) || fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", map[string]commitPullRow{x: merged0}) {
-		t.Fatalf("asked GitHub about %v and stored %+v, want the merge %s once, stored as no pull request", github.commitReads, got, x)
+	none := func(sha string) commitPullRow {
+		return commitPullRow{Commit: sha, IssueKeys: []string{}, TrailerKeys: []string{}}
+	}
+	want := map[string]commitPullRow{h.d: none(h.d), h.e: none(h.e), x: none(x), h.m2: {Commit: h.m2, PullRequest: 2, HeadBranch: "feature/two", Login: "octocat",
+		IssueKeys: []string{"EXAMPLE-2", "EXAMPLE-20"}, TrailerKeys: []string{}}}
+	if got := answers(); !slices.Equal(github.commitReads, []string{h.d, h.e, x}) || fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", want) {
+		t.Fatalf("asked GitHub about %v and stored %+v, want the direct commits %s and %s and the merge %s once each, and %+v stored",
+			github.commitReads, got, h.d, h.e, x, want)
 	}
 
 	// #5 lands on the merge, its message lost: the job asks GitHub about it once. A push back to the
@@ -250,9 +275,9 @@ func TestCodeSurvivalLive(t *testing.T) {
 	if view, _ = read(); fmt.Sprintf("%#v", view.lines[5]) != fmt.Sprintf("%#v", five) {
 		t.Fatalf("#5 = %+v, want %+v", view.lines[5], five)
 	}
-	want := map[string]commitPullRow{x: merged0, m5: {Commit: m5, PullRequest: 5, HeadBranch: "feature/five", Login: "octocat", IssueKeys: []string{"EXAMPLE-5"}, TrailerKeys: []string{"EXAMPLE-5"}}}
-	if got := answers(); !slices.Equal(github.commitReads, []string{x, m5}) || fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", want) {
-		t.Fatalf("asked GitHub about %v and stored %+v, want %s and %s once each, stored as %+v", github.commitReads, got, x, m5, want)
+	want[m5] = commitPullRow{Commit: m5, PullRequest: 5, HeadBranch: "feature/five", Login: "octocat", IssueKeys: []string{"EXAMPLE-5"}, TrailerKeys: []string{"EXAMPLE-5"}}
+	if got := answers(); !slices.Equal(github.commitReads, []string{h.d, h.e, x, m5}) || fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", want) {
+		t.Fatalf("asked GitHub about %v and stored %+v, want %s once more, and %+v stored", github.commitReads, got, m5, want)
 	}
 	asked = github.requests
 	h.remote.push(x)
