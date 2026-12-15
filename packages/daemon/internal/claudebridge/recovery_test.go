@@ -2045,9 +2045,10 @@ func TestAnUndecidedReleasedSendIsRefusedSoTheSendsBehindItReachTheBridge(t *tes
 // withdraws G once the journal holds that durable, naming it, and G never reaches Claude Code: not
 // in that process, and not after a restart, where the journal holds G withdrawn and G's card is
 // answered withdrawn. Another turn's result left the undecided Send's step open
-// (anotherTurnsResult), so the stop is of that turn: Claude Code drops the undecided Send it holds
-// queued at the stop's cancel, which withdraws it too, and its cancelled row ends the step, where
-// the stop settles, naming both.
+// (anotherTurnsResult), so the stop is of that turn. The stop names the undecided Send only on
+// proof that it never ran: Claude Code answers the stop's cancel of it true (cancel:true) and
+// drops it from its queue, and that cancelled row ends the step, where the stop settles, naming
+// both. A Send that started and was interrupted would be decided by its own evidence instead.
 func TestAStopWithdrawsAReleasedSendSavedBehindAnUndecidedOne(t *testing.T) {
 	held, clock := &fakeHeld{}, &advanceClock{}
 	r, chain := undecidedReleasedSend(t, held, clock, "cancelscript queued,init,assistant,result:none:1,cancel:true,waitinterrupt")

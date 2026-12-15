@@ -75,6 +75,7 @@ go_test(
         "receipts_test.go",
         "recovery_test.go",
         "retired_outcome_test.go",
+        "stop_cancel_test.go",
         "turnoutcome_tail_test.go",
         "turnoutcome_test.go",
         "turnoutcome_tls_timeout_test.go",
