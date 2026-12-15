@@ -19,7 +19,9 @@ body: |-
   now carries `expired_at` and, like `ci revision expired`, ends the head's series
   (`packages/envoy/deploy/README.md` lists each line). A workflow run's event alone, for a commit
   with no evidence record, makes no record and asks Dispatch for no read; the commit's first check
-  run or status does both, and the read brings the event.
+  run or status does both, and the read brings the event. Where that read's list of workflow runs
+  fails (a 502 from GitHub), the event stays unknown and the record says so: `complete` false, with
+  the cause "the head's workflow runs were not read".
 time: 2026-12-15T06:34:41Z
 custom:
     Issue: pr8560
