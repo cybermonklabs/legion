@@ -11,7 +11,7 @@
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
 # are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the
-# captured ones, a subset):
+# captured ones, a subset), but for graph/, which is written by hand:
 #   run/  a merge-group run of ci.yaml before Bazel chose the jobs' work:
 #         jobs-steps.json   `gh api 'repos/cybermonklabs/legion/actions/runs/46755317678/jobs?
 #                           filter=latest&per_page=100' --paginate`, six of its jobs' objects whole,
@@ -47,10 +47,15 @@
 #         targets); units.json, text-checks' units as `bazel/bazel-select.sh units` printed them;
 #         query.jsonl, `bazel query --output=streamed_jsonproto` of those targets at the head, each
 #         rule cut to its name, rule class, srcs, data and args.
+#   graph/  two graphs written by hand, each a query.jsonl as `bazel query
+#         --output=streamed_jsonproto` prints rules, its units.json, a leg's BEP file under bep/
+#         and the stand-in Bazel that answers its queries (bazel): manual/, manual targets a
+#         wildcard skips and an explicit label keeps; wrapper/, a with_tools_test's wrapped test
+#         and the test executables a rig_binaries collector gives the skill-scenario rig.
 # The checkouts each case reads (go.mod files, Go and Python test files, .bazelrc, ci.yaml) are
-# written here by hand, under $TMPDIR (mktemp -d honours it), never /tmp by name. A stand-in Bazel
-# answers the one query --from-bep asks from query.jsonl, so nothing here reaches Bazel or the
-# network.
+# written here by hand, under $TMPDIR (mktemp -d honours it), never /tmp by name. Stand-in Bazels
+# answer the queries the cases ask from those query.jsonl files, so nothing here reaches Bazel or
+# the network.
 #
 # Run from anywhere: bazel/coverage-list.test.sh
 set -euo pipefail
@@ -466,54 +471,13 @@ check "names the directory" \
   "$(contains "$(cat "$work/err")" "bazel-bep-text-checks-gone-1: no unit of the head is bazel-bep-<job>-<unit>-<leg> of it")"
 
 # A real graph reader receives Bazel's query output, including manual tags. The fallback response
-# models a suite that expands to the same three tests, with a subtraction applied by Bazel.
+# models a suite that expands to the same three tests, with a subtraction applied by Bazel
+# (testdata/coverage-list/graph/manual/).
 echo "case: manual tests require an explicit positive label, including across pattern sets"
-cat > "$work/manual-query.jsonl" <<'JSON'
-{"type":"RULE","rule":{"name":"//manual:plain","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//manual:plain.test.sh"]}]}}
-{"type":"RULE","rule":{"name":"//manual:chosen","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//manual:chosen.test.sh"]},{"name":"tags","stringListValue":["manual"]}]}}
-{"type":"RULE","rule":{"name":"//manual:idle","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//manual:idle.test.sh"]},{"name":"tags","stringListValue":["manual"]}]}}
-JSON
-cat > "$work/manual-units.json" <<'JSON'
-{
-  "text-checks": {
-    "wildcard": {"patterns": ["//manual/..."]},
-    "explicit": {"patterns": ["//manual:chosen"]},
-    "negative": {"patterns": ["//manual/...", "//manual:chosen", "-//manual:chosen"]},
-    "cross-set": {"patterns": ["//manual/..."], "named_patterns": ["//manual/...", "//manual:chosen"]},
-    "fallback-wildcard": {"patterns": ["//manual/...", "@external//:suite"]},
-    "fallback-explicit": {"patterns": ["//manual:chosen", "@external//:suite"]},
-    "fallback-negative": {"patterns": ["//manual:chosen", "@external//:suite", "-//manual:chosen"]},
-    "fallback-cross-set": {"patterns": ["//manual/...", "@external//:suite"], "named_patterns": ["//manual/...", "@external//:suite", "//manual:chosen"]}
-  }
-}
-JSON
-cat > "$work/manual-bazel" <<'STUB'
-#!/usr/bin/env bash
-set -euo pipefail
-query=
-format=label
-for arg in "$@"; do
-  case $arg in
-    --query_file=*) query=$(cat "${arg#--query_file=}") ;;
-    --output=*) format=${arg#--output=} ;;
-  esac
-done
-if [ "$format" = streamed_jsonproto ] && { [ "$query" = 'tests("//...")' ] || [ "$query" = 'set(//manual:chosen)' ]; }; then
-  cat "$STUB_QUERY"
-elif [ "$format" = label ] && [[ "$query" == 'labels(binaries, '* ]]; then
-  : # This graph has no rig_binaries collector.
-elif [ "$format" = label ] && [[ "$query" == *'@external//:suite'* ]]; then
-  printf '%s\n' '//manual:plain' '//manual:idle'
-  if [[ "$query" != *'- "//manual:chosen"'* ]]; then printf '%s\n' '//manual:chosen'; fi
-else
-  echo "stand-in bazel: unexpected $format query $query" >&2
-  exit 2
-fi
-STUB
-chmod +x "$work/manual-bazel"
+manual="$data/graph/manual"
 status=0
-list=$(BAZEL="$work/manual-bazel" STUB_QUERY="$work/manual-query.jsonl" \
-  python3 "$tool" --from-graph --root "$root" --units "$work/manual-units.json" 2> "$work/err") || status=$?
+list=$(BAZEL="$manual/bazel" STUB_QUERY="$manual/query.jsonl" \
+  python3 "$tool" --from-graph --root "$root" --units "$manual/units.json" 2> "$work/err") || status=$?
 check "manual graph inventory exits 0" "$(is "$status" 0)"
 check "manual graph inventory says nothing on stderr" "$(is "$(cat "$work/err")" "")"
 check "a wildcard holds the ordinary test" \
@@ -542,12 +506,9 @@ check "the unheld manual target is reported under no-unit" \
   "$(has "$list" "target${tab}//manual:idle${tab}no-unit${tab}a test target in no job's unit")"
 
 echo "case: a BEP event records an executed manual test even under a wildcard unit"
-mkdir -p "$work/manual-bep/bazel-bep-text-checks-wildcard-1"
-printf '%s\n' '{"id":{"testResult":{"label":"//manual:chosen","run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED"}}' \
-  > "$work/manual-bep/bazel-bep-text-checks-wildcard-1/bep.json"
 status=0
-list=$(BAZEL="$work/manual-bazel" STUB_QUERY="$work/manual-query.jsonl" \
-  python3 "$tool" --from-bep "$work/manual-bep" --root "$root" --units "$work/manual-units.json" 2> "$work/err") || status=$?
+list=$(BAZEL="$manual/bazel" STUB_QUERY="$manual/query.jsonl" \
+  python3 "$tool" --from-bep "$manual/bep" --root "$root" --units "$manual/units.json" 2> "$work/err") || status=$?
 check "manual BEP inventory exits 0" "$(is "$status" 0)"
 check "manual BEP inventory says nothing on stderr" "$(is "$(cat "$work/err")" "")"
 check "the BEP reader keeps the manual test that actually ran" \
@@ -558,65 +519,16 @@ check "the BEP reader keeps the manual test that actually ran" \
 # (packages/daemon/rig_binaries.bzl) in a held target's deps gives the skill-scenario rig test
 # executables it runs cases of: they run in a job, but no unit runs their tests whole. The
 # controls stay under no-unit: a manual test only a wildcard reaches, a manual test in the data of
-# a held target that is no wrapper, and the part of a collector only an unheld target reaches. The
-# stand-in answers the graph from wrapper-query.jsonl, the rig query with the parts of each
-# collector whose holder the deps it asks of name, and --from-bep's two queries; each query's text
-# is logged.
+# a held target that is no wrapper, and the part of a collector only an unheld target reaches
+# (testdata/coverage-list/graph/wrapper/; its stand-in logs each query's text).
 echo "case: a with_tools_test's wrapped test is its unit's, and a held collector's rig parts are no unit's full run"
 root="$work/root-wrappers"
 cp -r "$work/root-bep" "$root"
 printf 'build:race --@rules_go//go/config:race\n' > "$root/.bazelrc"
-cat > "$work/wrapper-query.jsonl" <<'JSON'
-{"type":"RULE","rule":{"name":"//tools/ci:ci_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/tools:with-tools.sh"]},{"name":"data","stringListValue":["//tools/ci:ci_test_inner","//bazel/tools:go_sdk"]}]}}
-{"type":"RULE","rule":{"name":"//tools/ci:ci_test_inner","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//tools/ci:ci_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
-{"type":"RULE","rule":{"name":"//tools/other:other_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//tools/other:other.test.sh"]},{"name":"data","stringListValue":["//tools/other:data_test"]}]}}
-{"type":"RULE","rule":{"name":"//tools/other:data_test","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//tools/other:data_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
-{"type":"RULE","rule":{"name":"//tools/idle:idle_test","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//tools/idle:idle_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
-{"type":"RULE","rule":{"name":"//packages/pi:rig_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//packages/pi:rig.test.sh"]}]}}
-{"type":"RULE","rule":{"name":"//packages/daemon/api:rig_binary","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//packages/daemon/api:api_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
-{"type":"RULE","rule":{"name":"//packages/web:rig_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//packages/web:rig.test.sh"]},{"name":"tags","stringListValue":["manual"]}]}}
-{"type":"RULE","rule":{"name":"//packages/daemon/web:rig_binary","ruleClass":"go_test","attribute":[{"name":"srcs","stringListValue":["//packages/daemon/web:web_test.go"]},{"name":"tags","stringListValue":["manual"]}]}}
-JSON
-cat > "$work/wrapper-units.json" <<'JSON'
-{
-  "text-checks": {
-    "tools": {"patterns": ["//tools/..."], "runs": [{"steps": [{"command": "test", "flags": ["--config=race"]}]}]},
-    "packages": {"patterns": ["//packages/..."]}
-  }
-}
-JSON
-cat > "$work/wrapper-bazel" <<'STUB'
-#!/usr/bin/env bash
-set -euo pipefail
-query=
-format=label
-for arg in "$@"; do
-  case $arg in
-    --query_file=*) query=$(cat "${arg#--query_file=}") ;;
-    --output=*) format=${arg#--output=} ;;
-  esac
-done
-printf '%s\n' "$query" >> "$STUB_LOG"
-rule() { grep -F "\"name\":\"$1\"," "$STUB_QUERY"; }
-if [ "$format" = streamed_jsonproto ] && [ "$query" = 'tests("//...")' ]; then
-  cat "$STUB_QUERY"
-elif [ "$format" = streamed_jsonproto ] && [ "$query" = 'set(//tools/ci:ci_test)' ]; then
-  rule //tools/ci:ci_test
-elif [ "$format" = streamed_jsonproto ] && [[ "$query" == 'tests(set('*'//tools/ci:ci_test_inner'*'))' ]]; then
-  rule //tools/ci:ci_test_inner
-elif [ "$format" = label ] && [[ "$query" == 'labels(binaries, kind("^rig_binaries rule$", deps(set('*'))))' ]]; then
-  # Bazel's answer: the parts of each collector in the deps of the targets the query names.
-  if [[ "$query" == *'//packages/pi:rig_test'* ]]; then echo //packages/daemon/api:rig_binary; fi
-  if [[ "$query" == *'//packages/web:rig_test'* ]]; then echo //packages/daemon/web:rig_binary; fi
-else
-  echo "stand-in bazel: unexpected $format query $query" >&2
-  exit 2
-fi
-STUB
-chmod +x "$work/wrapper-bazel"
+wrapper="$data/graph/wrapper"
 status=0
-list=$(BAZEL="$work/wrapper-bazel" STUB_LOG="$work/wrapper-stub.log" STUB_QUERY="$work/wrapper-query.jsonl" \
-  python3 "$tool" --from-graph --root "$root" --units "$work/wrapper-units.json" 2> "$work/err") || status=$?
+list=$(BAZEL="$wrapper/bazel" STUB_LOG="$work/wrapper-stub.log" STUB_QUERY="$wrapper/query.jsonl" \
+  python3 "$tool" --from-graph --root "$root" --units "$wrapper/units.json" 2> "$work/err") || status=$?
 check "wrapper graph inventory exits 0" "$(is "$status" 0)"
 check "wrapper graph inventory says nothing on stderr" "$(is "$(cat "$work/err")" "")"
 check "the wrapped manual test's package is the wrapper's unit's, under that unit's race flag" \
@@ -644,12 +556,9 @@ check "it is held by the wrapper's unit" \
   "$(has "$out" "held${tab}go${tab}tools/ci tags=- race=on${tab}text-checks${tab}text-checks/tools //tools/ci:ci_test_inner run by //tools/ci:ci_test")"
 
 echo "case: a BEP event of a with_tools_test lists the tests of the test it ran"
-mkdir -p "$work/wrapper-bep/bazel-bep-text-checks-tools-1"
-printf '%s\n' '{"id":{"testResult":{"label":"//tools/ci:ci_test","run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED"}}' \
-  > "$work/wrapper-bep/bazel-bep-text-checks-tools-1/bep.json"
 status=0
-list=$(BAZEL="$work/wrapper-bazel" STUB_LOG="$work/wrapper-stub.log" STUB_QUERY="$work/wrapper-query.jsonl" \
-  python3 "$tool" --from-bep "$work/wrapper-bep" --root "$root" --units "$work/wrapper-units.json" 2> "$work/err") || status=$?
+list=$(BAZEL="$wrapper/bazel" STUB_LOG="$work/wrapper-stub.log" STUB_QUERY="$wrapper/query.jsonl" \
+  python3 "$tool" --from-bep "$wrapper/bep" --root "$root" --units "$wrapper/units.json" 2> "$work/err") || status=$?
 check "wrapper BEP inventory exits 0" "$(is "$status" 0)"
 check "wrapper BEP inventory says nothing on stderr" "$(is "$(cat "$work/err")" "")"
 check "the wrapped test's package is the leg's, under the flags the leg ran with" \
