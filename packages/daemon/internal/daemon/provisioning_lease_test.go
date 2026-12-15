@@ -221,9 +221,8 @@ func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 		"metadata": "read", "checks": "read", "statuses": "read"}
 	withoutActions := map[string]string{"contents": "read", "pull_requests": "read", "metadata": "read",
 		"checks": "read", "statuses": "read"}
-	// writeSet is what each installation below is granted, bar the one its own case takes a
-	// permission from: the implement App's write set less issues, security events and
-	// attestations.
+	// writeSet is an installation grant wider than the implement App's write set in statuses,
+	// less issues, security events and attestations.
 	writeSet := map[string]string{"actions": "write", "checks": "read", "contents": "write",
 		"metadata": "read", "pull_requests": "write", "statuses": "write", "workflows": "write"}
 	withoutActionsGranted := map[string]string{"checks": "read", "contents": "write",
