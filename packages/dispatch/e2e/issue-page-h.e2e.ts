@@ -1923,6 +1923,9 @@ test.describe("the shared controls of Details keep the focus while their write l
     });
   });
 
+  // SLOW(>=2s): it seeds 25 issues, 20 documents and an imported component model, signs in with
+  // the new page on and loads the issue once, then holds the Blocked by save while it is out and
+  // the issue's read after it, waiting out the page's frames at each of three focus readings.
   test("Details' Blocked by Cancel keeps the focus in its row while the save is out, and the save sends one write", async ({
     browser,
   }) => {
@@ -1931,13 +1934,16 @@ test.describe("the shared controls of Details keep the focus while their write l
       const { three, two } = seeded.keys;
       await gotoIssue(page, `/issues/${two}/conversation`);
       await openDetails(page);
+      // The hold goes on before the edit starts: reads pass through it until the write it holds
+      // goes on to Dispatch, and a route installed the moment before the Enter that sends the
+      // write can let that write reach Dispatch unheld.
+      const issue = await holdIssue(page, two, true);
       const row = detailsRow(page, PROPERTY_LABELS.blocked_by);
       const open = row.getByRole("button", { name: blockedByControlName(two, 0) });
       await open.focus();
       await page.keyboard.press("Enter");
       await expect(row.getByLabel(`Issues ${two} waits on`, { exact: true })).toBeFocused();
       await page.keyboard.type(three);
-      const issue = await holdIssue(page, two, true);
       // The box's Enter sends the list, so Save never held the focus as the save went out.
       await page.keyboard.press("Enter");
       await issue.writeOut;
