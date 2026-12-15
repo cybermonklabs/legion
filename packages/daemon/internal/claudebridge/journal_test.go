@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -198,7 +199,7 @@ func TestJournalFailingPredicateDropsNothing(t *testing.T) {
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
 	j := journalOpen(t, opts)
 	taken := journalRow(JournalDecided, "first")
-	taken.Outcome = JournalOutcomeTaken
+	taken.Outcome, taken.RowFound = JournalOutcomeTaken, true
 	journalAppend(t, j, journalFrame("first"), taken, journalFrame("second"), journalRow(JournalOwed, "second"))
 	before := journalRead(t, opts.Path)
 	readFailed := errors.New("transcript read failed")
@@ -513,19 +514,28 @@ func TestJournalRewriteKeepsResultOnlyFrameAndUndecidedEffectsWhole(t *testing.T
 	}
 }
 
-func TestJournalDecidedTakenAndAFoundRowSettle(t *testing.T) {
+// A found row settles its delivery, and so does a restart's decided take whose read found the
+// take's own row (row_found). A decided take without row_found settles nothing: the restart took
+// it with its turn incomplete, or found only a descendant of it, and the next restart judges it.
+func TestJournalADecidedTakeSettlesOnlyWhereItsRowWasFound(t *testing.T) {
 	t.Parallel()
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
 	j := journalOpen(t, opts)
 	taken := journalRow(JournalDecided, "taken")
-	taken.Outcome = JournalOutcomeTaken
-	journalAppend(t, j, journalFrame("open"), journalFrame("taken"), taken, journalFrame("found"),
-		JournalRecord{Kind: JournalTake, ID: "found", UUID: "attempt-found", Evidence: JournalEvidenceEcho})
+	taken.Outcome, taken.RowFound = JournalOutcomeTaken, true
+	incomplete := journalRow(JournalDecided, "incomplete")
+	incomplete.Outcome = JournalOutcomeTaken
+	journalAppend(t, j, journalFrame("open"), journalFrame("taken"), taken, journalFrame("incomplete"), incomplete,
+		journalFrame("found"), JournalRecord{Kind: JournalTake, ID: "found", UUID: "attempt-found", Evidence: JournalEvidenceEcho})
 	if err := j.Rewrite(func(a JournalAttempt) (bool, error) { return a.ID == "found", nil }); err != nil {
 		t.Fatal(err)
 	}
-	if got := j.Records(); len(got) != 1 || got[0].ID != "open" {
-		t.Fatalf("the open delivery was settled, or the decided take or the found row was not: %+v", got)
+	var ids []string
+	for _, record := range j.Records() {
+		ids = append(ids, record.ID)
+	}
+	if want := []string{"open", "incomplete", "incomplete"}; !slices.Equal(ids, want) {
+		t.Fatalf("the rewrite kept the records of %v, want %v: the open delivery and the decided take without row_found", ids, want)
 	}
 }
 
@@ -822,7 +832,7 @@ func TestJournalFailedReadKeepsEvenDecidedRecords(t *testing.T) {
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
 	j := journalOpen(t, opts)
 	decision := journalRow(JournalDecided, "decided")
-	decision.Outcome = JournalOutcomeTaken
+	decision.Outcome, decision.RowFound = JournalOutcomeTaken, true
 	journalAppend(t, j, journalFrame("decided"), decision)
 	readFailed := errors.New("transcript read failed")
 	err := j.Rewrite(func(JournalAttempt) (bool, error) { return false, readFailed })
@@ -1212,7 +1222,7 @@ func TestJournalRewriteKeepsTheFirstResponseAfterAnUnsettledHandover(t *testing.
 		t.Fatal("after the rewrite and a restart no response follows the unsettled handover")
 	}
 	decided := journalRow(JournalDecided, "unsettled")
-	decided.Outcome = JournalOutcomeTaken
+	decided.Outcome, decided.RowFound = JournalOutcomeTaken, true
 	journalAppend(t, j, decided)
 	if err := j.Rewrite(holds); err != nil {
 		t.Fatal(err)
@@ -1851,6 +1861,65 @@ func TestJournalRewriteKeepsAnOwedSendAndOneResponseAfterIt(t *testing.T) {
 	}
 	if forwarded, _ := journalOpen(t, opts).ResponseSince("old", handover); !forwarded {
 		t.Fatal("the reopened journal lost the response after the owed handover")
+	}
+}
+
+// A take whose row Claude Code never wrote stays whole after a restart decides it taken without
+// finding that row, its turn incomplete or only a descendant of it found: the launcher restores
+// the journal from the store (Load), the restart records its decision, and the journal's next
+// rewrite of its own, whose read finds no row of the take, keeps the take's handover, the take and
+// its output in the file and the store. A decision whose read found the take's row (row_found)
+// settles it, and that rewrite drops every record of it.
+func TestJournalKeepsATakeARestartDecidedWithoutItsRow(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		found bool
+	}{
+		{name: "its row not found"},
+		{name: "its row found", found: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sink := &journalStore{}
+			path := claudelaunch.JournalPath(t.TempDir(), "session")
+			earlier := journalOpen(t, JournalOptions{Path: path, Sink: sink})
+			journalAppend(t, earlier, JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"})
+			journalAppend(t, earlier, takenTurn("lost", "capture", 1)...)
+			if err := earlier.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			var reads atomic.Int32
+			j := journalOpen(t, JournalOptions{Path: path, Sink: sink, rewriteEvery: 1,
+				Holds: func(JournalAttempt) (bool, error) { return false, nil },
+				Read:  func() { reads.Add(1) }})
+			decided := journalRow(JournalDecided, "lost")
+			decided.Outcome, decided.RowFound = JournalOutcomeTaken, row.found
+			journalAppend(t, j, decided)
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if reads.Load() == 0 {
+				t.Fatal("the journal made no rewrite of its own after the restart's decision")
+			}
+			want := []JournalKind{JournalHandover, JournalTake, JournalOutput, JournalSealed, JournalDecided}
+			if row.found {
+				want = nil
+			}
+			for where, records := range map[string][]JournalRecord{"file": journalRead(t, path), "store": sink.stored(t)} {
+				var kinds []JournalKind
+				for _, record := range records {
+					if record.ID == "lost" || slices.ContainsFunc(record.Handovers, func(a JournalAttempt) bool { return a.ID == "lost" }) {
+						kinds = append(kinds, record.Kind)
+					}
+				}
+				if !slices.Equal(kinds, want) {
+					t.Fatalf("after the rewrite the %s holds %v of the take, want %v", where, kinds, want)
+				}
+			}
+		})
 	}
 }
 

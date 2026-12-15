@@ -150,10 +150,16 @@ type recoveryRead struct {
 	sidechainUndated bool
 }
 
+// holds answers whether the read holds the attempt uuid's own row or a fold of it.
+func (r recoveryRead) holds(uuid string) bool {
+	_, ok := r.taken[uuid]
+	return ok
+}
+
 // descends answers whether the read holds the attempt uuid's own row, a fold of it, or a row whose
 // parent chain reaches it.
 func (r recoveryRead) descends(uuid string) bool {
-	if _, ok := r.taken[uuid]; ok {
+	if r.holds(uuid) {
 		return true
 	}
 	for row := range r.parents {
@@ -464,7 +470,8 @@ func (b *bridge) recoverAttempt(a JournalAttempt, read recoveryRead, readErr err
 		s.outcome = recoveredTaken
 		// The take owes a settled line to a client answered undecided or owed before the
 		// restart (Journal.Receipts); the decided record keeps the restart's decision.
-		b.recordDecided(s, d, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: true})
+		found := read.holds(a.UUID)
+		b.recordDecided(s, d, found, JournalRecord{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: JournalEvidenceRow, RowFound: found})
 	case s.output || forwarded:
 		b.leaveUndecided(s, d, "the journal holds output, a failed write or a model response of its capture after its handover, and no take of it")
 	case s.stopIntent() && h.Message != "":
@@ -499,6 +506,7 @@ func (b *bridge) leaveUndecided(s *attemptState, d delivery, why string) {
 // attempt again.
 func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 	why, lasting := b.replayBar(s, read)
+	whole := false
 	switch {
 	case why == "":
 		b.log.Printf("the restart hands attempt %s over once more, though the journal holds a take of it: its context is lost whole, and no model response reached Claude Code after its handover", d.uuid)
@@ -506,6 +514,7 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 		return
 	case read.descends(d.uuid) && !s.stopIntent():
 		b.log.Printf("the restart takes attempt %s: the journal holds a take of it, and the restored transcript holds it or a turn it began", d.uuid)
+		whole = true
 	default:
 		b.log.Printf("the restart takes attempt %s, with its turn incomplete: the journal holds a take of it, and the frame is not handed over again: %s", d.uuid, why)
 	}
@@ -514,7 +523,7 @@ func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 		s.decided = true
 		return
 	}
-	b.recordDecided(s, d)
+	b.recordDecided(s, d, whole && read.holds(d.uuid))
 }
 
 // withdrawStopped gives attempt s's Send, d, the withdrawal the stop that targeted it meant
@@ -656,11 +665,13 @@ func (b *bridge) replay(s *attemptState, d delivery) {
 
 func keepTrying(error) bool { return true }
 
-// recordDecided records a restart's taking of d, whose attempt is s, after records. A delivery
-// of it that arrives before the decision is durable waits for it (answeredFromJournal), and is
-// answered taken once it is.
-func (b *bridge) recordDecided(s *attemptState, d delivery, records ...JournalRecord) {
-	records = append(records, JournalRecord{Kind: JournalDecided, ID: d.id, UUID: d.uuid, Outcome: JournalOutcomeTaken})
+// recordDecided records a restart's taking of d, whose attempt is s, after records, saying
+// whether the restart's read found the take's own row (rowFound): only such a decision settles
+// the delivery when the journal rewrites itself (keptJournal). A delivery of it that arrives
+// before the decision is durable waits for it (answeredFromJournal), and is answered taken once
+// it is.
+func (b *bridge) recordDecided(s *attemptState, d delivery, rowFound bool, records ...JournalRecord) {
+	records = append(records, JournalRecord{Kind: JournalDecided, ID: d.id, UUID: d.uuid, Outcome: JournalOutcomeTaken, RowFound: rowFound})
 	b.record(&journalOp{records: records,
 		durable: func() {
 			s.decided = true

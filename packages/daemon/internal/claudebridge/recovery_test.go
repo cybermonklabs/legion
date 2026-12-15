@@ -152,8 +152,8 @@ func TestARestartDecidesFromTheRestoredTranscript(t *testing.T) {
 			if n := r.writes(dispatchUUID); n != 0 {
 				t.Fatalf("a frame the transcript holds was handed over %d times", n)
 			}
-			if record := r.journalHolds(JournalDecided, dispatchUUID); record == nil || record.Outcome != JournalOutcomeTaken {
-				t.Fatalf("no taken decision recorded: %+v", record)
+			if record := r.journalHolds(JournalDecided, dispatchUUID); record == nil || record.Outcome != JournalOutcomeTaken || !record.RowFound {
+				t.Fatalf("no taken decision with its row found recorded: %+v", record)
 			}
 		})
 	}
@@ -286,6 +286,9 @@ func TestARestartTakesAnAttemptWhoseTakeTheJournalHolds(t *testing.T) {
 				t.Fatalf("the restart recorded a decision a later restart could not overturn: %+v", record)
 			case !row.unrecorded && (record == nil || record.Outcome != JournalOutcomeTaken):
 				t.Fatalf("the restart recorded no taken decision: %+v", record)
+			case !row.unrecorded && record.RowFound == row.incomplete:
+				// Only a take whose row the read found, its turn whole, settles in a rewrite.
+				t.Fatalf("the decided take says row_found %v, want %v", record.RowFound, !row.incomplete)
 			}
 			for _, kind := range []JournalKind{JournalUndecided, JournalOwed} {
 				if record := r.journalHolds(kind, dispatchUUID); record != nil {
@@ -879,15 +882,16 @@ func TestARestartReadsTheSessionsSidechainFiles(t *testing.T) {
 		return func(config string) { writeRestored(t, sidechainFile(config), rows) }
 	}
 	for _, row := range []struct {
-		name    string
-		prepare func(config string)
-		outcome string
+		name     string
+		prepare  func(config string)
+		outcome  string
+		rowFound bool
 	}{
 		{name: "a main-file row whose parent chain reaches it", outcome: recoveredTaken,
 			prepare: mainFile(`{"type":"assistant","uuid":"reply","parentUuid":"` + dispatchUUID + `","message":{"role":"assistant"}}` + "\n")},
 		{name: "a subagent row whose parent chain reaches it", outcome: recoveredTaken,
 			prepare: sidechain(`{"type":"user","uuid":"sidechain-prompt","parentUuid":"` + dispatchUUID + `","isSidechain":true,"timestamp":"` + earlier + `","message":{"role":"user","content":"Look around."}}` + "\n")},
-		{name: "a fold attachment in a subagent file", outcome: recoveredTaken,
+		{name: "a fold attachment in a subagent file", outcome: recoveredTaken, rowFound: true,
 			prepare: sidechain(`{"type":"attachment","uuid":"fold","parentUuid":null,"isSidechain":true,"timestamp":"` + earlier + `","attachment":{"type":"queued_command","source_uuid":"` + dispatchUUID + `"}}` + "\n")},
 		{name: "a subagent file written after the handover", outcome: recoveredUndecided,
 			prepare: sidechain(sidechainRows(time.Now().Add(time.Minute)))},
@@ -922,8 +926,8 @@ func TestARestartReadsTheSessionsSidechainFiles(t *testing.T) {
 				if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
 					t.Fatalf("answer = %+v, want taken; the bridge logged:\n%s", got, r.log)
 				}
-				if record := r.journalHolds(JournalDecided, dispatchUUID); record == nil || record.Outcome != JournalOutcomeTaken {
-					t.Fatalf("no taken decision recorded: %+v", record)
+				if record := r.journalHolds(JournalDecided, dispatchUUID); record == nil || record.Outcome != JournalOutcomeTaken || record.RowFound != row.rowFound {
+					t.Fatalf("no taken decision with row_found %v recorded: %+v", row.rowFound, record)
 				}
 			case recoveredUndecided:
 				inbox.undecidedAnswer("send")
