@@ -25,16 +25,19 @@ import (
 var errNoSaver = errors.New("this runtime cannot have a role's shim save the issue workspace")
 
 // quietReplacement is the replacement the walk leaves the sweep for issue's pod, whose drift
-// reasons only drains and no start waits on, with no round open over it: one where the pod is
-// quiet (quietReading), the project is not paused, no keep of the pod stands (podKeepStands: a
-// failed save keeps the pod until a claim of the issue starts or runs a turn, an hour after a
-// save that could not be made, or until the pod moves), and the sweep's budget of openings
-// (`pod_update_rounds_per_minute`, podUpdateSweep.budget) has one left, which it takes; nil where
-// any of those fails, or where the pod has no drift. The replacement reads it all again before it
-// acts (replaceQuietPod).
+// reasons only drains and no start waits on, with no round open over it, where those reasons hold
+// a new image (runtime.DriftImage): only a new image has the quiet replacement. Every other kind
+// that drains waits for the pod to be next made, and a new plugin contract reaches a role at its
+// next start (supervise's stale-plugin relaunch). It answers one where the pod is quiet (quietReading), the project is not
+// paused, no keep of the pod stands (podKeepStands: a failed save keeps the pod until a claim of
+// the issue starts or runs a turn, an hour after a save that could not be made, or until the pod
+// moves), and the sweep's budget of openings (`pod_update_rounds_per_minute`,
+// podUpdateSweep.budget) has one left, which it takes; nil where any of those fails. The other
+// reasons the pod drifts by go with the image. The replacement reads it all again before it acts
+// (replaceQuietPod).
 func (s *supervision) quietReplacement(ctx context.Context, issue string, group []supervise.Claim, pod string, reasons runtime.DriftReasons,
 	sweep *podUpdateSweep, clock roundClock) *podReplacement {
-	if len(reasons) == 0 || clock.held() || sweep.budget.exhausted() {
+	if !slices.Contains(reasons.Kinds(), runtime.DriftImage) || clock.held() || sweep.budget.exhausted() {
 		return nil
 	}
 	round := supervise.PodRound(pod)
@@ -160,15 +163,21 @@ func (s *supervision) quietReplacementDue(issue, round string, read workspaceRea
 
 // saveQuietPod saves the workspace of issue's pod, the pod of round, before its quiet replacement,
 // as the read a round's replacement makes before its call (readPodWorkspace), from at: through
-// the shim of each claim of live whose process runs in the pod, but the reviewer's, as the save a
-// move to backlog makes (the outbox's saveWorkspace), in token order until one saves
+// the shim of each claim of live whose process runs in the pod, until one saves
 // (runtime.WorkspaceSaver: each working copy's unsaved work pushed to its saved branch on origin,
-// leaving out the merged heads the issue's record names). A save that pushed work marks the issue's
-// generation as the one whose next launch restores it (store.Store.MarkSavedWork), so the roles
-// started in the pod that replaces this one stand on the work they left. The answer is a read for
-// the round's call: one that found nothing unsaved where the save succeeded and its mark was
-// written, and one that failed otherwise, which keeps the pod (roundKeeps). The save is bounded as
-// the read is: slow_command_timeout_seconds and one sweep interval more.
+// leaving out the merged heads the issue's record names). Every role, the reviewer included, is
+// told the issue workspace and starts in it (internal/runtime/sandbox's issuePod.agentEnv), and the
+// shim saves every working copy of that workspace's clone (workspace.SaveWork), so a save through
+// any one shim saves what each role wrote there. The reviewer is asked last, after the other roles
+// in token order: a reviewer launched by an earlier deployment can still point its shim at a
+// retired clone of its own (internal/runtime/sandbox's Runtime.WorkspaceWork), so another role's
+// shim is the better witness of the issue workspace, and the reviewer's saves it only where no other
+// role's does. A save that pushed work marks the issue's generation as the one whose next launch
+// restores it (store.Store.MarkSavedWork), so the roles started in the pod that replaces this one
+// stand on the work they left. The answer is a read for the round's call: one that found nothing
+// unsaved where the save succeeded and its mark was written, and one that failed otherwise, which
+// keeps the pod (roundKeeps). The save is bounded as the read is: slow_command_timeout_seconds and
+// one sweep interval more.
 func (s *supervision) saveQuietPod(ctx context.Context, issue, round string, live []supervise.Claim, at time.Time) workspaceRead {
 	read := workspaceRead{round: round, by: viaProcess, at: at}
 	saver, ok := s.runtime.(runtime.WorkspaceSaver)
@@ -186,11 +195,19 @@ func (s *supervision) saveQuietPod(ctx context.Context, issue, round string, liv
 	pod := strings.TrimPrefix(round, supervise.PodRoundPrefix)
 	var savers []supervise.Claim
 	for _, c := range live {
-		if inRoundPod(c, round) && c.Role != claim.RoleReviewer {
+		if inRoundPod(c, round) {
 			savers = append(savers, c)
 		}
 	}
-	slices.SortFunc(savers, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })
+	slices.SortFunc(savers, func(a, b supervise.Claim) int {
+		if ar, br := a.Role == claim.RoleReviewer, b.Role == claim.RoleReviewer; ar != br {
+			if ar {
+				return 1
+			}
+			return -1
+		}
+		return strings.Compare(string(a.Token), string(b.Token))
+	})
 	var failures []string
 	for _, c := range savers {
 		saved, err := saver.SaveWorkspaceWork(limited, issue, c.Token, heads)
@@ -212,7 +229,7 @@ func (s *supervision) saveQuietPod(ctx context.Context, issue, round string, liv
 		return read
 	}
 	if len(failures) == 0 {
-		read.err = errors.New("no role process of the issue but the reviewer's runs in the pod to save its workspace through")
+		read.err = errors.New("no role process of the issue runs in the pod to save its workspace through")
 	} else {
 		read.err = errors.New("the save of the workspace failed " + strings.Join(failures, "; "))
 	}

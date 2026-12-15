@@ -3032,7 +3032,7 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-below-
 
 ### Pinning a release that drops what a running pod still uses
 
-A pod is built whole from the image pinned when it was launched, and it keeps that image for its whole life: no launch and no update round replaces a live issue pod for its image alone, however old the pod is, since the image is drift that drains ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
+A pod is built whole from the image pinned when it was launched, and it keeps that image until it is replaced: no launch and no update round replaces a live issue pod for its image alone, since the image is drift that drains ([The disk dies with its pod](#the-disk-dies-with-its-pod)); the daemon replaces such a pod at a quiet moment instead (below).
 So a release whose daemon stops serving a route, or stops setting a variable, that the previous image's agents call or read leaves every pod still on the earlier image calling this daemon as the older release, until that pod is next made ([The disk dies with its pod](#the-disk-dies-with-its-pod)) or until the floor rises above the contract the pod was made under ([Contract discipline](#contract-discipline)).
 LEGION-631 is one: it deletes the `/legion/v1/gh-token` and `/legion/v1/git-credential` routes, which a pod's `legion gh` and `legion credential` from the earlier image still call.
 The daemon's boot log, and every orphan sweep after it, names each pod still on another image, with the image it runs and the configured image (`warnPodDrift` in `internal/runtime/sandbox/sandbox.go`).
@@ -3051,7 +3051,11 @@ The daemon-launched controller's pod is in scope for both warnings, and for the 
 An unset `service_account` is read as the namespace's `default` on both sides, so a pod running as `default` under a deployment that names none has not drifted at all.
 The boot action is the log line alone: refusing to adopt a drifted pod would stop observing a live pod and trigger nothing.
 
-An issue pod on another image is not replaced for it: the image opens no update round, whatever the pod's age and however many daemon restarts pass, and the pod's roles keep working on that image until the pod is next made, on the configured image: after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, or by an update round that drift of a kind that breaks opens ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
+An issue pod on another image opens no update round for it, whatever the pod's age and however many daemon restarts pass.
+The daemon replaces it at a quiet moment instead: once no turn of the issue runs, every role with a process in the pod reports nothing of its own running since its last turn, and no claim of the issue is in a decision, the sweep saves the workspace through a role's shim, as a move to `backlog` saves it, and replaces the pod; the roles start again in their own sessions on the configured image, and each working copy is put back on the work the save pushed.
+Such a replacement asks no role anything, records no round and counts against `pod_update_rounds_per_minute`.
+A save that fails keeps the pod, and the next try waits until a role of the issue starts or runs a turn, or an hour after a save that could not be made.
+Only the image has this replacement: every other kind of drift that drains keeps the pod until it is next made, after a move to `backlog` and a `todo`, after a launch finds the pod gone or ended, by an update round that drift of a kind that breaks opens, or by the image's own quiet replacement ([The disk dies with its pod](#the-disk-dies-with-its-pod)).
 A release that a pod made by an older daemon can no longer run a role under raises the floor instead ([Contract discipline](#contract-discipline)), and each issue pod below the floor is replaced by its own update round (INFRA-484, [The disk dies with its pod](#the-disk-dies-with-its-pod)):
 the orphan sweep reads the floor kind, which breaks, and publishes one message to each role the round asks, on that role's own topic, which asks the role to push its work, let its subagents and background jobs finish or stop them, push what they made and answer `ready_for_update`.
 The round asks no role that failed and no role the daemon itself suspended, and it does not wait for either ([The disk dies with its pod](#the-disk-dies-with-its-pod) says which roles it asks).
@@ -3090,7 +3094,7 @@ A pod running as a ServiceAccount other than the configured one is replaced by a
 Everything else a running pod cannot be changed to carry
 — its image, its pod kind's reservation, the roles it was built with, the operator's volumes and mounts, the disk size, its sandbox, a role's overlays, the leak check digest it records, a GitHub owner it lacks, the secrets broker's enrollment, the exchange identity, the session store, a daemon contract below the floor, the repository it was built from once the issue's record names another, and the ServiceAccount it runs as wherever a round covers the pod
 — is drift, which no launch replaces the pod for:
-drift of a kind that breaks opens an update round, which replaces the pod whatever the read of the issue's workspace finds (`roundKeeps`), and drift of a kind that drains opens none, so the pod keeps working until it is next made ([The disk dies with its pod](#the-disk-dies-with-its-pod)), unless a start waits on it (below).
+drift of a kind that breaks opens an update round, which replaces the pod whatever the read of the issue's workspace finds (`roundKeeps`), and drift of a kind that drains opens none, so the pod keeps working until it is next made ([The disk dies with its pod](#the-disk-dies-with-its-pod)), by its quiet replacement where its image drifted (above), unless a start waits on it (below).
 The roles a pod was built with are drift that drains (`runtime.DriftRoles`):
 every role the pod was built with keeps working in it, so a role the deployment defines later is no drift of a pod whose issue runs no start or claim of that role, and the pod keeps working until it ends.
 The drift breaks nothing, but a start waits on it:

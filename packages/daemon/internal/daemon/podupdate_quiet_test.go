@@ -8,6 +8,7 @@ package daemon
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func (r *podUpdateRig) wantSavedThenReplaced(what string) {
 		r.t.Fatalf("%s: the runtime was called %v, want one save of the workspace and then one replacement of the pod", what, got)
 	}
 	saves := r.rt.CallsOf("SaveWorkspaceWork")
-	if saves[0].Issue != podUpdateIssue || saves[0].Token != r.tokens[claim.RoleImplementer] && saves[0].Token != r.tokens[claim.RoleTester] {
+	if saves[0].Issue != podUpdateIssue || !slices.Contains(slices.Collect(maps.Values(r.tokens)), saves[0].Token) {
 		r.t.Fatalf("%s: the save went %+v, want the issue's save through a claim with a process in the pod", what, saves[0])
 	}
 	if asks := r.asks(); len(asks) > 0 {
@@ -79,6 +80,41 @@ func TestAQuietPodOnAnOlderImageIsSavedThenReplaced(t *testing.T) {
 	rig.reportsNothingRunning(claim.RoleTester)
 	rig.sweepsSettled(1)
 	rig.wantSavedThenReplaced("a sweep over a quiet pod drifted on its image")
+}
+
+// A quiet pod whose drift is of a kind that drains other than its image is not replaced: only a
+// new image is what the quiet replacement brings a running pod. Each such kind is iterated as data
+// (kindsThat), so a trigger that replaces the pod for any one of them fails here for that kind.
+func TestAQuietPodDriftedOnAnotherKindIsNotReplaced(t *testing.T) {
+	t.Parallel()
+	for _, kind := range kindsThat(true) {
+		if kind == runtime.DriftImage {
+			continue
+		}
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+			rig.driftsBy(driftOf(kind))
+			rig.reportsNothingRunning(claim.RoleImplementer)
+			rig.reportsNothingRunning(claim.RoleTester)
+			rig.sweepsSettled(2)
+			rig.wantUntouched("two sweeps over a quiet pod drifted on " + string(kind))
+			rig.wantNoRound("two sweeps over a quiet pod drifted on " + string(kind))
+		})
+	}
+}
+
+// The reviewer works in the issue workspace as every other role does, so a pod whose one process
+// is the reviewer's is saved through the reviewer's shim and replaced.
+func TestAQuietPodWhoseOnlyProcessIsTheReviewersIsSavedThroughIt(t *testing.T) {
+	t.Parallel()
+	rig := quietRig(t, readyWorker(claim.RoleReviewer))
+	rig.reportsNothingRunning(claim.RoleReviewer)
+	rig.sweepsSettled(1)
+	rig.wantSavedThenReplaced("a sweep over a quiet pod whose one process is the reviewer's")
+	if saved := rig.rt.CallsOf("SaveWorkspaceWork")[0].Token; saved != rig.tokens[claim.RoleReviewer] {
+		t.Fatalf("the save went through %s, want the reviewer's claim %s", saved, rig.tokens[claim.RoleReviewer])
+	}
 }
 
 // A turn that runs holds the replacement: nothing is saved and the pod stays, however many sweeps
