@@ -425,31 +425,24 @@ export type AgentStreamInterrupt = {
  * Dispatch withdraw each message's newest attempt to the session at the press; a Dispatch built
  * before it reads it as an extension and does the same. The field is forbidden on the other two
  * outcomes, as `withdrawn` is.
- *
- * A stopped answer may also carry `interrupt_unanswered: true`, where the host never answered the
- * stop's interrupt, so the turn may still run. It is display only, present only as `true` and
- * only on a stopped answer; a Dispatch built before it reads it as an extension.
  */
 export type AgentStreamInterruptAnswer = { readonly v: typeof AGENT_STREAM_PROTOCOL } & (
   | {
       readonly outcome: "stopped";
       readonly withdrawn: string[];
       readonly withdrawn_attempts?: (number | null)[];
-      readonly interrupt_unanswered?: true;
       readonly reason?: never;
     }
   | {
       readonly outcome: "nothing_to_stop";
       readonly withdrawn?: never;
       readonly withdrawn_attempts?: never;
-      readonly interrupt_unanswered?: never;
       readonly reason?: never;
     }
   | {
       readonly outcome: "cannot_stop";
       readonly withdrawn?: never;
       readonly withdrawn_attempts?: never;
-      readonly interrupt_unanswered?: never;
       readonly reason: string;
     }
 );
@@ -541,22 +534,15 @@ function isInterruptAnswer(value: unknown): value is AgentStreamInterruptAnswer 
         !("reason" in value) &&
         isWithdrawnMessageList(withdrawn) &&
         (!("withdrawn_attempts" in value) ||
-          isWithdrawnAttemptList(value["withdrawn_attempts"], withdrawn.length)) &&
-        (!("interrupt_unanswered" in value) || value["interrupt_unanswered"] === true)
+          isWithdrawnAttemptList(value["withdrawn_attempts"], withdrawn.length))
       );
     }
     case "nothing_to_stop":
-      return (
-        !("withdrawn" in value) &&
-        !("withdrawn_attempts" in value) &&
-        !("interrupt_unanswered" in value) &&
-        !("reason" in value)
-      );
+      return !("withdrawn" in value) && !("withdrawn_attempts" in value) && !("reason" in value);
     case "cannot_stop":
       return (
         !("withdrawn" in value) &&
         !("withdrawn_attempts" in value) &&
-        !("interrupt_unanswered" in value) &&
         isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars)
       );
     default:

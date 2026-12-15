@@ -405,7 +405,6 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
             ...(result.withdrawn_attempts === undefined
               ? {}
               : { withdrawn_attempts: result.withdrawn_attempts }),
-            ...(result.interrupt_unanswered === true ? { interrupt_unanswered: true } : {}),
           })
           if (answer !== null) return answer
           break

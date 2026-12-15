@@ -293,42 +293,6 @@ test("a stop goes on a connection of its own and resolves with the bridge's outc
   expect(await pending).toBe("taken")
 })
 
-// The bridge says when Claude Code never answered a stop's interrupt. Control: an answer without
-// the field resolves without it.
-for (const unanswered of [true, false]) {
-  test(`a stopped answer ${unanswered ? "passes on an interrupt Claude Code never answered" : "without the field resolves without it"}`, async () => {
-    const extra = unanswered ? { interrupt_unanswered: true as const } : {}
-    const { socketPath } = await inbox((line) => ({
-      id: line.id,
-      ok: true,
-      outcome: "stopped",
-      withdrawn: ["dispatch-person"],
-      ...extra,
-    }))
-    expect(await stopTurn(socketPath, "bridge-turn")).toEqual({
-      outcome: "stopped",
-      withdrawn: ["dispatch-person"],
-      ...extra,
-    })
-  })
-}
-
-for (const [name, value] of [
-  ["false", false],
-  ["null", null],
-] as const) {
-  test(`a stopped answer whose unanswered interrupt is ${name} is an invalid outcome`, async () => {
-    const { socketPath } = await inbox((line) => ({
-      id: line.id,
-      ok: true,
-      outcome: "stopped",
-      withdrawn: [],
-      interrupt_unanswered: value,
-    }))
-    await expect(stopTurn(socketPath, "bridge-turn")).rejects.toThrow("invalid outcome")
-  })
-}
-
 test("a delivery the bridge withdrew resolves as withdrawn with the bridge's reason, not as a refusal", async () => {
   const { socketPath } = await inbox(({ id }) => ({
     id,
