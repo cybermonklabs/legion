@@ -158,7 +158,8 @@ func (s *server) requireProjectIssue(r *http.Request, project, key string) error
 	}
 	var issueProject string
 	err := s.deps.Store.Pool.QueryRow(r.Context(), `select project_key from issues where key = $1`, key).Scan(&issueProject)
-	if errors.Is(err, pgx.ErrNoRows) {
+	// An issue of a project the caller does not see is one nobody holds (projectSeen).
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && issueProject != project && !projectSeen(r.Context())(issueProject) {
 		return errorf(apicode.ExcludeIssueInput, "exclude_issue issue %s not found", key)
 	}
 	if err != nil {

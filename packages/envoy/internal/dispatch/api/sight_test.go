@@ -233,10 +233,16 @@ func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool 
 
 // sightWalkWant is what one viewer, at a browser, is to meet on one row: the gate's refusal, or
 // the gate passing it on to what lies behind. A row that admits a bearer alone is passed on to,
-// since the row refuses a browser whatever row its path names.
+// since the row refuses a browser whatever row its path names. A row whose path names HIDDEN's
+// session is held to the content rule of a session's files (access.PartyClause), which the
+// fixture's session, tied to no person, meets for no viewer while HIDDEN is private, and for no
+// restricted member at all.
 func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bool) {
 	switch route.Sight {
 	case sightPath:
+		if route.ProjectOf == projectPathSession {
+			return hiddenPrivate || login == sightRestricted
+		}
 		return route.Auth != authBearer && login != sightControl && (hiddenPrivate || login == sightRestricted)
 	case sightUntilPrivate:
 		return hiddenPrivate || login == sightRestricted
@@ -386,7 +392,10 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		t.Fatalf("%s by %s, who sees HIDDEN: %d %s, want 201", writes[0].hidden, sightControl, taken.Code, taken.Body.String())
 	}
 	// A file sent into the conversation of HIDDEN's session answers sightOutsider as one sent into
-	// a session nobody has used, and writes nothing; sightControl, who sees the session, writes it.
+	// a session nobody has used, and writes nothing; once no project is private, the same upload
+	// is written, so the 404 was the session's sight. (While HIDDEN is private the session's files
+	// are held to the content rule, access.PartyClause, which the fixture's session, tied to no
+	// person, meets for no viewer but its own.)
 	files := func() string {
 		return fixture.lookup(`select count(*)::text from artifacts where session_id = $1`, sightHiddenSession)
 	}
@@ -403,8 +412,10 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	if after := files(); after != before {
 		t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", sightOutsider, after, before)
 	}
-	if taken := upload(sightHiddenSession, sightControl); taken.Code != http.StatusCreated {
-		t.Errorf("an upload into HIDDEN's session's conversation by %s, who sees HIDDEN: %d %s, want 201", sightControl, taken.Code, taken.Body.String())
+	fixture.hiddenNoLonger(t)
+	if taken := upload(sightHiddenSession, sightOutsider); taken.Code != http.StatusCreated {
+		t.Errorf("an upload into HIDDEN's session's conversation by %s once no project is private: %d %s, want 201",
+			sightOutsider, taken.Code, taken.Body.String())
 	}
 }
 

@@ -151,13 +151,14 @@ func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (b
 
 // seenReferences is a references read without what ctx's viewer does not see: each member whose
 // document it does not see (access.DocumentClause), and each link and backlink whose node is of a
-// project it does not see. A viewer that sees every row keeps every one.
+// project it does not see or of none, such as a conversation's file, whose rule is no project's
+// (referenceSeen). A viewer that sees every row keeps every one.
 func seenReferences(ctx context.Context, q store.Queryer, read refs.References) (refs.References, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
 		return read, nil
 	}
-	seen := projectSeen(ctx)
+	seen := referenceSeen(ctx)
 	link := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) }
 	read.Links = slices.DeleteFunc(slices.Clone(read.Links), link)
 	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), link)
@@ -183,17 +184,29 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	return read, nil
 }
 
-// seenOutgoing and seenReferencedBy are a document's references without those of a project ctx's
-// viewer does not see: a cited document of such a project, and an item of one.
+// referenceSeen is the test a references read holds a row's project to: every project for a
+// request that carries no viewer or a viewer that sees every row, and otherwise the projects it
+// sees and no row of none, since a row of no project (a conversation's file, a session) is held
+// by a rule the read does not bind.
+func referenceSeen(ctx context.Context) func(project string) bool {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return func(string) bool { return true }
+	}
+	return func(project string) bool { return project != "" && slices.Contains(viewer.Sees, project) }
+}
+
+// seenOutgoing and seenReferencedBy are a document's references without those ctx's viewer does
+// not see by referenceSeen: a cited document, and an item, of a project it does not see or of none.
 func seenOutgoing(ctx context.Context, outgoing []model.OutgoingReference) []model.OutgoingReference {
-	seen := projectSeen(ctx)
+	seen := referenceSeen(ctx)
 	return slices.DeleteFunc(outgoing, func(edge model.OutgoingReference) bool {
 		return edge.Artifact != nil && !seen(edge.Artifact.Project)
 	})
 }
 
 func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []model.ReferencedBy {
-	seen := projectSeen(ctx)
+	seen := referenceSeen(ctx)
 	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool { return !seen(edge.Project) })
 }
 
@@ -412,11 +425,13 @@ var sightStatements = map[projectPath]sightRow{
 		statement: `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`,
 	},
 	projectPathSession: {
-		// The session whose conversation the path writes into, by the rule of who sees a session
-		// (access.SessionClause); no row is read, so the answer is the clause's alone, and a
-		// session id nobody has used passes no viewer but its own session's.
+		// The session whose conversation the path writes into, by the rule that reads that
+		// conversation's files (access.PartyClause over the session, as DocumentClause binds it:
+		// SessionClause and the content rule, SessionContentClause), since an upload answers the
+		// file it writes over; no row is read, so the answer is the clause's alone, and a session
+		// id nobody has used passes no viewer but its own session's.
 		value: "session_id", code: apicode.NotFound, noun: "session",
-		statement: `select ` + access.SessionClause("$1::text", "$2"),
+		statement: `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2"),
 	},
 	projectPathResult: {
 		value: "id", code: apicode.ResultNotFound, noun: "result",
