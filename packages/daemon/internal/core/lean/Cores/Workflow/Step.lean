@@ -444,7 +444,9 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
-    if row.role == Reviewer && row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+    -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
+    -- of any role not completed, or no row at all (the zero row `rowAt` answers), stands not yet.
+    if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     if !implements t && (rejected || !joinedCurrent settled.tasks t) then
