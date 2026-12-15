@@ -34,7 +34,7 @@ Only a complete valid manifest can establish that an entry was not selected.
 Native work keeps its existing commands and services; its graph declaration is not proof of a completed execution port.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
-`ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` in a merge group and on the daily run, not on a pull request, and fails on drift; `bazel/test-inventory.sh` runs in `lint / lint-fast` on every pull request and merge group.
+`ci.yaml`'s `lint` job runs `bazel run //:gazelle -- -mode=diff` in a merge group and on the daily run, and `lint-fast` runs it on every pull request, both failing on drift; `bazel/test-inventory.sh` runs in `lint / lint-fast` on every pull request and merge group.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
