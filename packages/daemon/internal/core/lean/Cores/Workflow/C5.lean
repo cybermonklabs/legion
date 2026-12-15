@@ -1132,23 +1132,52 @@ elab "ok_step" : tactic => do
       pred == some `Workflow.ReturnsTo || pred == some `Workflow.InputsReturn || pred == some `Workflow.SettlesAt ||
       pred == some `Workflow.SettleOK then
     throwError "ok_step: an entry goal is the caller's: {tgt}"
+  -- A rewrite by `forgetRunningAgent_tasks` or `mootAgentTask_tasks` is tried only where the goal names that
+  -- function: where it does not, the rewrite fails only after unfolding every task list of the goal.
+  let hasF := (tgt.find? (·.isConstOf ``Workflow.forgetRunningAgent)).isSome
+  let hasM := (tgt.find? (·.isConstOf ``Workflow.mootAgentTask)).isSome
   if pred == some ``Workflow.C5Frames.LinesFrom then
-    evalTactic (← `(tactic| first
-      | exact Ok.lines (by assumption)
-      | apply C5Frames.lines_putTask
-      | rw [forgetRunningAgent_tasks]
-      | rw [mootAgentTask_tasks]))
+    if hasF && hasM then
+      evalTactic (← `(tactic| first
+        | exact Ok.lines (by assumption)
+        | apply C5Frames.lines_putTask
+        | rw [forgetRunningAgent_tasks]
+        | rw [mootAgentTask_tasks]))
+    else if hasF then
+      evalTactic (← `(tactic| first
+        | exact Ok.lines (by assumption)
+        | apply C5Frames.lines_putTask
+        | rw [forgetRunningAgent_tasks]))
+    else if hasM then
+      evalTactic (← `(tactic| first
+        | exact Ok.lines (by assumption)
+        | apply C5Frames.lines_putTask
+        | rw [mootAgentTask_tasks]))
+    else
+      evalTactic (← `(tactic| first
+        | exact Ok.lines (by assumption)
+        | apply C5Frames.lines_putTask))
     return
   if pred == some ``Workflow.C5Frames.Linked then
-    evalTactic (← `(tactic| first
-      | assumption
-      | exact C5Frames.linked_getD (Ok.lines (by assumption)) _
-      | exact C5Frames.linked_of_fields (C5Frames.linked_getD (Ok.lines (by assumption)) _) rfl rfl
-      | exact C5Frames.linked_of_fields (by assumption) rfl rfl
-      | apply C5Frames.linked_countRound
-      | apply C5Frames.linked_forIn
-      | rw [forgetRunningAgent_tasks]
-      | split))
+    if hasF then
+      evalTactic (← `(tactic| first
+        | assumption
+        | exact C5Frames.linked_getD (Ok.lines (by assumption)) _
+        | exact C5Frames.linked_of_fields (C5Frames.linked_getD (Ok.lines (by assumption)) _) rfl rfl
+        | exact C5Frames.linked_of_fields (by assumption) rfl rfl
+        | apply C5Frames.linked_countRound
+        | apply C5Frames.linked_forIn
+        | rw [forgetRunningAgent_tasks]
+        | split))
+    else
+      evalTactic (← `(tactic| first
+        | assumption
+        | exact C5Frames.linked_getD (Ok.lines (by assumption)) _
+        | exact C5Frames.linked_of_fields (C5Frames.linked_getD (Ok.lines (by assumption)) _) rfl rfl
+        | exact C5Frames.linked_of_fields (by assumption) rfl rfl
+        | apply C5Frames.linked_countRound
+        | apply C5Frames.linked_forIn
+        | split))
     return
   if pred == some ``And then
     evalTactic (← `(tactic| first | exact ⟨trivial, trivial⟩ | exact ⟨rfl, rfl⟩))
@@ -1244,6 +1273,200 @@ elab "ok_step" : tactic => do
         `(tactic| apply $lemma)
     | none => throwError "ok_step: no step for {x}" : TacticM (TSyntax `tactic))
   evalTactic t
+
+/-! The tactics the proofs below run. A command that defines a tactic waits until every proof before it is done,
+so they all come before the first proof that uses one. `ok_step2` names lemmas proved below, so it reads them
+where it runs (`hygiene false`). -/
+
+set_option hygiene false in
+open Lean Elab Tactic Meta in
+/-- `ok_step`, and the three places the copy withdraws owed tasks or rewrites an emitted owe. -/
+elab "ok_step2" : tactic => withMainContext do
+  let tgt := (← instantiateMVars (← getMainTarget)).consumeMData
+  unless tgt.isForall || tgt.isApp do throwError "ok_step2: no step for the goal {tgt}"
+  let x := if tgt.isForall then tgt else tgt.appArg!.consumeMData
+  let snd? (y : Expr) : Option Expr := match y with
+    | .proj ``Prod 1 z => some z
+    | _ => if y.isAppOfArity ``Prod.snd 3 then some y.appArg! else none
+  if x.isAppOfArity ``Workflow.owe 3 then
+    let mid := x.getArg! 0
+    if mid.isAppOfArity ``Workflow.Stepping.mk 3 then
+      let effects := mid.getArg! 1
+      let pre? := match effects with
+        | .proj ``Workflow.Stepping 1 z => some z
+        | .app (.const ``Workflow.Stepping.effects _) z => some z
+        | _ => none
+      if let some pre := pre? then
+        if pre.isAppOfArity ``Workflow.mootOwed 3 then
+          let source ← Lean.Elab.Term.exprToSyntax (pre.getArg! 0)
+          let predicate ← Lean.Elab.Term.exprToSyntax (pre.getArg! 1)
+          evalTactic (← `(tactic| refine (ok_moot_owe_frame (st := $source) (m := $predicate) ?_
+            (fun o hmo => by
+              simp only [Bool.and_eq_true, beq_iff_eq] at hmo
+              exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) rfl
+            rfl rfl rfl rfl rfl rfl
+            (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq])
+            (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq, and_self]))))
+          return
+  if x.isAppOfArity ``Workflow.owe 3 && (x.getArg! 0).isAppOf ``Workflow.mootOwed then
+    evalTactic (← `(tactic| (refine ok_moot_owe ?_ (fun o hmo => by
+      simp only [Bool.and_eq_true, beq_iff_eq] at hmo
+      exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) rfl)))
+    return
+  if x.isAppOfArity ``Workflow.takeMerge 5 && (x.getArg! 0).isAppOf ``Workflow.mootOwed then
+    evalTactic (← `(tactic| (refine ok_moot_takeMerge ?_ ?_ (fun o hmo => by
+      simp only [Bool.and_eq_true, beq_iff_eq] at hmo
+      exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) (by assumption))))
+    return
+  if x.isAppOfArity ``Workflow.waitAgent 7 && (x.getArg! 0).isAppOf ``Workflow.mootOwed then
+    evalTactic (← `(tactic| (refine ok_moot_waitAgent ?_ ?_ (fun o hmo => by
+      simp only [Bool.and_eq_true, beq_iff_eq] at hmo
+      exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩))))
+    return
+  if x.isAppOfArity ``Workflow.mootOwed 3 then
+    let taskName := mkIdent `t
+    evalTactic (← `(tactic| refine (ok_moot_mergeBase (t := $taskName) ?_ ?_
+      (by simp_all only [Bool.and_eq_true, beq_iff_eq, mootOwed_eq])
+      (by simp_all only [Bool.and_eq_true, beq_iff_eq, mootOwed_eq])
+      (by simp_all only [Bool.and_eq_true, beq_iff_eq, mootOwed_eq])
+      (fun o hmo => by
+        simp only [Bool.and_eq_true, beq_iff_eq] at hmo
+        exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) (by assumption))))
+    return
+  if let some em := snd? x then
+    if em.isAppOfArity ``Workflow.emit 2 then
+      if let some em2 := snd? (em.getArg! 0) then
+        if em2.isAppOfArity ``Workflow.emit 2 && (em2.getArg! 0).isAppOf ``Workflow.mootOwed then
+          evalTactic (← `(tactic| (refine ok_stop_open ?_ ⟨rfl, rfl⟩ (fun o hmo => beq_iff_eq.mp hmo) ⟨rfl, rfl⟩)))
+          return
+  if x.isAppOfArity ``Workflow.Stepping.mk 3 && (x.getArg! 1).isAppOf ``Workflow.oweFailedFrom then
+    evalTactic (← `(tactic| apply ok_oweFailedFrom))
+    return
+  evalTactic (← `(tactic| ok_step))
+
+open Lean Elab Tactic Meta in
+elab "ok_entry_step" : tactic => do
+  let tgt := (← instantiateMVars (← getMainTarget)).consumeMData
+  unless tgt.isForall || tgt.isApp do throwError "ok_entry_step: no step for the goal {tgt}"
+  let x := if tgt.isForall then tgt else tgt.appArg!.consumeMData
+  if x.isAppOf ``ite then
+    evalTactic (← `(tactic| split))
+  else
+    evalTactic (← `(tactic| ok_step2))
+
+open Lean Elab Tactic Meta in
+/-- Names `pre` the stepping an entry's withdrawal (`mootOwed`) reads, with `hpre` its definition, so
+the branches of the entry do not copy it. -/
+elab "gen_pre" : tactic => withMainContext do
+  let tgt ← instantiateMVars (← getMainTarget)
+  let some app := tgt.find? (fun x => x.isAppOfArity ``Workflow.mootOwed 3 && !(x.getArg! 0).isFVar)
+    | throwError "gen_pre: no withdrawal of a computed stepping"
+  let a ← Lean.Elab.Term.exprToSyntax (app.getArg! 0)
+  let pre := mkIdent `pre
+  let hpre := mkIdent `hpre
+  evalTactic (← `(tactic| generalize $hpre:ident : $a = $pre:ident))
+
+set_option hygiene false in
+/-- A pass of `agentAvailable`'s reconciling loop, from `hb : ReconcileInv s e b`: a stale held start of
+the input is mooted by its word, at the agent-available fact `hrec'`. -/
+macro "reconcile_pass" : tactic => `(tactic| (
+  obtain ⟨hbo, hbw, hbt, hba⟩ := hb
+  split
+  · next hep =>
+    split
+    · next hc =>
+      have hep' : (b.1.s.agentWaiters.getD b.2 default).episode ≠ 0 := by simpa using hep
+      have hinv := invalidAgentWait_congr hbo.generation hbt hba (b.1.s.agentWaiters.getD b.2 default)
+      have hne : invalidAgentWait s (b.1.s.agentWaiters.getD b.2 default) ≠ "" := by
+        rw [← hinv]; simpa using hc
+      have hsm := (StartMoots.refl b.1 (fun _ => True)).mootAgentWait b.2
+        (invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default)) trivial
+      refine ⟨Ok.mootAgentWait hbo ⟨_, ⟨hep', Or.inl (hbw _ (waiter_mem hep')), rfl, by rw [hbo.issue]; rfl⟩,
+        Or.inr (Or.inl ⟨hrec'.1, hrec'.2, by rw [hinv, staleWait_eq]; exact ⟨hne, rfl⟩⟩)⟩,
+        fun x hx => hbw x (hsm.waiters x hx), hsm.tasks.trans hbt, ?_⟩
+      simp only [mootAgentWait, emit_eq, removeAgentWait]
+      exact hba
+    · exact ⟨hbo, hbw, hbt, hba⟩
+  · exact ⟨hbo, hbw, hbt, hba⟩))
+
+set_option hygiene false in
+/-- A pass of `agentAvailable`'s starting loop, from `hb : StartInv s e b`: a held start whose agent is
+free ends `started` at an event that can start it (`hstart`), and its task is held or entered at the
+start's place. -/
+macro "start_pass" : tactic => `(tactic| (
+  obtain ⟨hb, hbw⟩ := hb
+  split
+  · exact ⟨hb, hbw⟩
+  · rename_i hc
+    simp only [Bool.not_eq_true, Bool.or_eq_false_iff] at hc
+    obtain ⟨⟨⟨⟨h1, -⟩, h3⟩, h4⟩, -⟩ := hc
+    have hep : (b.1.s.agentWaiters.getD b.2 default).episode ≠ 0 := by simpa using h1
+    have hwin : b.1.s.agentWaiters.getD b.2 default ∈ s.agentWaiters := hbw _ (waiter_mem hep)
+    obtain ⟨w', hn, hs⟩ := open_names (fun g hg => hg) hep ((hb.waiters _ (waiter_mem hep)).resolve_left hep)
+    have hn' : NamesStart s b.1.effects (b.1.s.agentWaiters.getD b.2 default).episode
+        (agentWaitSubject b.1.s.issue (b.1.s.agentWaiters.getD b.2 default)) w' :=
+      ⟨hn.1, hn.2.1, hn.2.2.1, by rw [hb.issue]; exact hn.2.2.2⟩
+    have hst : StartsAt s e w'.episode (agentWaitSubject b.1.s.issue (b.1.s.agentWaiters.getD b.2 default)) :=
+      hs.1 ▸ hstart _ _ hep h4
+    have h3' : invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default) = "" := by simpa using h3
+    have hfound := invalidAgentWait_found h3'
+    have hplace := invalidAgentWait_at h3'
+    obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hfound
+    dsimp only [Id.run, ForInStep.value]
+    have hlink : C5Frames.Linked s { b.1.s.tasks.getD (taskIndex b.1.s.tasks
+        (b.1.s.agentWaiters.getD b.2 default).task).1 default with wait := "" } :=
+      C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines _) rfl rfl
+    have hstw : StartsAt s e w'.episode
+        (agentWaitSubject b.1.s.issue (b.1.s.agentWaiters.getD b.2 default)) := hst
+    have hXw : ∀ (f : Effect) (i : Nat), ∀ x ∈ (removeAgentWait (emit b.1 f).2 i).s.agentWaiters,
+        x ∈ s.agentWaiters := fun _ _ x hx =>
+      hbw x ((List.mem_append.mp hx).elim List.mem_of_mem_take List.mem_of_mem_drop)
+    split
+    all_goals rename_i b' heq
+    all_goals split at heq
+    all_goals cases heq
+    · refine ⟨Ok.rememberHeldRetroAgent (Ok.holdsStart ?_ hlink), ?_⟩
+      · exact ok_update (Ok.removeAgentWait (ok_startClose hb rfl ⟨rfl, rfl, w', hn', hstw⟩))
+          (C5Frames.lines_putTask hb.lines hlink)
+      intro x hx
+      rw [rememberHeldRetroAgent_agentWaiters, holdsStart_agentWaiters] at hx
+      exact hXw _ _ x hx
+    · rename_i hf
+      have hmap : (b.1.s.tasks.set (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD b.2 default).task).1
+          { b.1.s.tasks.getD (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD b.2 default).task).1 default with
+            wait := "" }).map (·.id) = b.1.s.tasks.map (·.id) := C5Frames.map_id_set rfl
+      obtain ⟨hi, hl, ha⟩ := holdsStart_task (hf := Bool.eq_false_iff.mpr hf)
+        (ti := (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD b.2 default).task).1)
+        (by
+          show (taskIndex (b.1.s.tasks.set _ _) _).1 = _
+          rw [C5Frames.taskIndex_ids hmap]
+          exact congrArg (fun x => (taskIndex b.1.s.tasks x).1) hid)
+        (by
+          show ((b.1.s.tasks.set _ _).getD _ default).id = _ ∧ ((b.1.s.tasks.set _ _).getD _ default).line = _ ∧
+            ((b.1.s.tasks.set _ _).getD _ default).«at» = _
+          rw [C5Frames.getD_set_self hlt]
+          exact ⟨rfl, rfl, rfl⟩)
+      constructor
+      · try dsimp only
+        refine Ok.enterReady (Ok.holdsStart ?_ hlink) ?_ ?_ ?_
+        · exact ok_update (Ok.removeAgentWait (ok_startClose hb rfl ⟨rfl, rfl, w', hn', hstw⟩))
+            (C5Frames.lines_putTask hb.lines hlink)
+        · exact C5Frames.linked_getD (Ok.holdsStart (ok_update (Ok.removeAgentWait
+            (ok_startClose hb rfl ⟨rfl, rfl, w', hn', hstw⟩)) (C5Frames.lines_putTask hb.lines hlink)) hlink).lines _
+        · simp only [stepAt, hl, ha]
+        · unfold MergeEntered
+          intro _
+          rw [hi, ha]
+          dsimp only
+          rw [hid, hplace]
+          refine Or.inr (Or.inr ⟨?_, _, hwin, hep, rfl, rfl⟩)
+          rcases hst with ⟨hk, -⟩ | ⟨hk, hp, -⟩
+          · exact Or.inl hk
+          · exact Or.inr ⟨hk, hp⟩
+      · intro x hx
+        try dsimp only at hx
+        rw [enterReady_agentWaiters, holdsStart_agentWaiters] at hx
+        exact hXw _ _ x hx))
 
 theorem Ok.tellPullRequestAtAnotherHead {s : State} {e : Event} {A : List Applied} {st : Stepping} {t : Task}
     {c : String} {pr : PullRequest} (h : Ok s e A st) : Ok s e A (tellPullRequestAtAnotherHead st t c pr) := by
@@ -1954,93 +2177,6 @@ theorem countRound_quiet (s' : State) (t : Task) (pr : PullRequest) (place : Int
   all_goals first
     | rfl
     | exact all_forIn_append rfl fun _ => rfl
-
-open Lean Elab Tactic Meta in
-/-- `ok_step`, and the three places the copy withdraws owed tasks or rewrites an emitted owe. -/
-elab "ok_step2" : tactic => withMainContext do
-  let tgt := (← instantiateMVars (← getMainTarget)).consumeMData
-  unless tgt.isForall || tgt.isApp do throwError "ok_step2: no step for the goal {tgt}"
-  let x := if tgt.isForall then tgt else tgt.appArg!.consumeMData
-  let snd? (y : Expr) : Option Expr := match y with
-    | .proj ``Prod 1 z => some z
-    | _ => if y.isAppOfArity ``Prod.snd 3 then some y.appArg! else none
-  if x.isAppOfArity ``Workflow.owe 3 then
-    let mid := x.getArg! 0
-    if mid.isAppOfArity ``Workflow.Stepping.mk 3 then
-      let effects := mid.getArg! 1
-      let pre? := match effects with
-        | .proj ``Workflow.Stepping 1 z => some z
-        | .app (.const ``Workflow.Stepping.effects _) z => some z
-        | _ => none
-      if let some pre := pre? then
-        if pre.isAppOfArity ``Workflow.mootOwed 3 then
-          let source ← Lean.Elab.Term.exprToSyntax (pre.getArg! 0)
-          let predicate ← Lean.Elab.Term.exprToSyntax (pre.getArg! 1)
-          evalTactic (← `(tactic| refine (ok_moot_owe_frame (st := $source) (m := $predicate) ?_
-            (fun o hmo => by
-              simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-              exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) rfl
-            rfl rfl rfl rfl rfl rfl
-            (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq])
-            (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq, and_self]))))
-          return
-  if x.isAppOfArity ``Workflow.owe 3 && (x.getArg! 0).isAppOf ``Workflow.mootOwed then
-    evalTactic (← `(tactic| (refine ok_moot_owe ?_ (fun o hmo => by
-      simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-      exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) rfl)))
-    return
-  if x.isAppOfArity ``Workflow.takeMerge 5 && (x.getArg! 0).isAppOf ``Workflow.mootOwed then
-    evalTactic (← `(tactic| (refine ok_moot_takeMerge ?_ ?_ (fun o hmo => by
-      simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-      exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) (by assumption))))
-    return
-  if x.isAppOfArity ``Workflow.waitAgent 7 && (x.getArg! 0).isAppOf ``Workflow.mootOwed then
-    evalTactic (← `(tactic| (refine ok_moot_waitAgent ?_ ?_ (fun o hmo => by
-      simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-      exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩))))
-    return
-  if x.isAppOfArity ``Workflow.mootOwed 3 then
-    let taskName := mkIdent `t
-    evalTactic (← `(tactic| refine (ok_moot_mergeBase (t := $taskName) ?_ ?_
-      (by simp_all only [Bool.and_eq_true, beq_iff_eq, mootOwed_eq])
-      (by simp_all only [Bool.and_eq_true, beq_iff_eq, mootOwed_eq])
-      (by simp_all only [Bool.and_eq_true, beq_iff_eq, mootOwed_eq])
-      (fun o hmo => by
-        simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-        exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) (by assumption))))
-    return
-  if let some em := snd? x then
-    if em.isAppOfArity ``Workflow.emit 2 then
-      if let some em2 := snd? (em.getArg! 0) then
-        if em2.isAppOfArity ``Workflow.emit 2 && (em2.getArg! 0).isAppOf ``Workflow.mootOwed then
-          evalTactic (← `(tactic| (refine ok_stop_open ?_ ⟨rfl, rfl⟩ (fun o hmo => beq_iff_eq.mp hmo) ⟨rfl, rfl⟩)))
-          return
-  if x.isAppOfArity ``Workflow.Stepping.mk 3 && (x.getArg! 1).isAppOf ``Workflow.oweFailedFrom then
-    evalTactic (← `(tactic| apply ok_oweFailedFrom))
-    return
-  evalTactic (← `(tactic| ok_step))
-
-open Lean Elab Tactic Meta in
-elab "ok_entry_step" : tactic => do
-  let tgt := (← instantiateMVars (← getMainTarget)).consumeMData
-  unless tgt.isForall || tgt.isApp do throwError "ok_entry_step: no step for the goal {tgt}"
-  let x := if tgt.isForall then tgt else tgt.appArg!.consumeMData
-  if x.isAppOf ``ite then
-    evalTactic (← `(tactic| split))
-  else
-    evalTactic (← `(tactic| ok_step2))
-
-open Lean Elab Tactic Meta in
-/-- Names `pre` the stepping an entry's withdrawal (`mootOwed`) reads, with `hpre` its definition, so
-the branches of the entry do not copy it. -/
-elab "gen_pre" : tactic => withMainContext do
-  let tgt ← instantiateMVars (← getMainTarget)
-  let some app := tgt.find? (fun x => x.isAppOfArity ``Workflow.mootOwed 3 && !(x.getArg! 0).isFVar)
-    | throwError "gen_pre: no withdrawal of a computed stepping"
-  let a ← Lean.Elab.Term.exprToSyntax (app.getArg! 0)
-  let pre := mkIdent `pre
-  let hpre := mkIdent `hpre
-  evalTactic (← `(tactic| generalize $hpre:ident : $a = $pre:ident))
 
 theorem Ok.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice}
     (h : Ok s e A st) (ht : C5Frames.Linked s t) : Ok s e A (takeMerge st t line claim n) := by
@@ -2939,112 +3075,10 @@ theorem holdsStart_task {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n 
       exact hat
   · exact hat
 
-set_option hygiene false in
-/-- A pass of `agentAvailable`'s reconciling loop, from `hb : ReconcileInv s e b`: a stale held start of
-the input is mooted by its word, at the agent-available fact `hrec'`. -/
-macro "reconcile_pass" : tactic => `(tactic| (
-  obtain ⟨hbo, hbw, hbt, hba⟩ := hb
-  split
-  · next hep =>
-    split
-    · next hc =>
-      have hep' : (b.1.s.agentWaiters.getD b.2 default).episode ≠ 0 := by simpa using hep
-      have hinv := invalidAgentWait_congr hbo.generation hbt hba (b.1.s.agentWaiters.getD b.2 default)
-      have hne : invalidAgentWait s (b.1.s.agentWaiters.getD b.2 default) ≠ "" := by
-        rw [← hinv]; simpa using hc
-      have hsm := (StartMoots.refl b.1 (fun _ => True)).mootAgentWait b.2
-        (invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default)) trivial
-      refine ⟨Ok.mootAgentWait hbo ⟨_, ⟨hep', Or.inl (hbw _ (waiter_mem hep')), rfl, by rw [hbo.issue]; rfl⟩,
-        Or.inr (Or.inl ⟨hrec'.1, hrec'.2, by rw [hinv, staleWait_eq]; exact ⟨hne, rfl⟩⟩)⟩,
-        fun x hx => hbw x (hsm.waiters x hx), hsm.tasks.trans hbt, ?_⟩
-      simp only [mootAgentWait, emit_eq, removeAgentWait]
-      exact hba
-    · exact ⟨hbo, hbw, hbt, hba⟩
-  · exact ⟨hbo, hbw, hbt, hba⟩))
-
 /-- What the starting pass of `agentAvailable` keeps: an `Ok` stepping that holds only the input's held
 starts. -/
 def StartInv (s : State) (e : Event) (b : Stepping × Nat) : Prop :=
   Ok s e s.applied b.1 ∧ ∀ w ∈ b.1.s.agentWaiters, w ∈ s.agentWaiters
-
-set_option hygiene false in
-/-- A pass of `agentAvailable`'s starting loop, from `hb : StartInv s e b`: a held start whose agent is
-free ends `started` at an event that can start it (`hstart`), and its task is held or entered at the
-start's place. -/
-macro "start_pass" : tactic => `(tactic| (
-  obtain ⟨hb, hbw⟩ := hb
-  split
-  · exact ⟨hb, hbw⟩
-  · rename_i hc
-    simp only [Bool.not_eq_true, Bool.or_eq_false_iff] at hc
-    obtain ⟨⟨⟨⟨h1, -⟩, h3⟩, h4⟩, -⟩ := hc
-    have hep : (b.1.s.agentWaiters.getD b.2 default).episode ≠ 0 := by simpa using h1
-    have hwin : b.1.s.agentWaiters.getD b.2 default ∈ s.agentWaiters := hbw _ (waiter_mem hep)
-    obtain ⟨w', hn, hs⟩ := open_names (fun g hg => hg) hep ((hb.waiters _ (waiter_mem hep)).resolve_left hep)
-    have hn' : NamesStart s b.1.effects (b.1.s.agentWaiters.getD b.2 default).episode
-        (agentWaitSubject b.1.s.issue (b.1.s.agentWaiters.getD b.2 default)) w' :=
-      ⟨hn.1, hn.2.1, hn.2.2.1, by rw [hb.issue]; exact hn.2.2.2⟩
-    have hst : StartsAt s e w'.episode (agentWaitSubject b.1.s.issue (b.1.s.agentWaiters.getD b.2 default)) :=
-      hs.1 ▸ hstart _ _ hep h4
-    have h3' : invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default) = "" := by simpa using h3
-    have hfound := invalidAgentWait_found h3'
-    have hplace := invalidAgentWait_at h3'
-    obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hfound
-    dsimp only [Id.run, ForInStep.value]
-    have hlink : C5Frames.Linked s { b.1.s.tasks.getD (taskIndex b.1.s.tasks
-        (b.1.s.agentWaiters.getD b.2 default).task).1 default with wait := "" } :=
-      C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines _) rfl rfl
-    have hstw : StartsAt s e w'.episode
-        (agentWaitSubject b.1.s.issue (b.1.s.agentWaiters.getD b.2 default)) := hst
-    have hXw : ∀ (f : Effect) (i : Nat), ∀ x ∈ (removeAgentWait (emit b.1 f).2 i).s.agentWaiters,
-        x ∈ s.agentWaiters := fun _ _ x hx =>
-      hbw x ((List.mem_append.mp hx).elim List.mem_of_mem_take List.mem_of_mem_drop)
-    split
-    all_goals rename_i b' heq
-    all_goals split at heq
-    all_goals cases heq
-    · refine ⟨Ok.rememberHeldRetroAgent (Ok.holdsStart ?_ hlink), ?_⟩
-      · exact ok_update (Ok.removeAgentWait (ok_startClose hb rfl ⟨rfl, rfl, w', hn', hstw⟩))
-          (C5Frames.lines_putTask hb.lines hlink)
-      intro x hx
-      rw [rememberHeldRetroAgent_agentWaiters, holdsStart_agentWaiters] at hx
-      exact hXw _ _ x hx
-    · rename_i hf
-      have hmap : (b.1.s.tasks.set (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD b.2 default).task).1
-          { b.1.s.tasks.getD (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD b.2 default).task).1 default with
-            wait := "" }).map (·.id) = b.1.s.tasks.map (·.id) := C5Frames.map_id_set rfl
-      obtain ⟨hi, hl, ha⟩ := holdsStart_task (hf := Bool.eq_false_iff.mpr hf)
-        (ti := (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD b.2 default).task).1)
-        (by
-          show (taskIndex (b.1.s.tasks.set _ _) _).1 = _
-          rw [C5Frames.taskIndex_ids hmap]
-          exact congrArg (fun x => (taskIndex b.1.s.tasks x).1) hid)
-        (by
-          show ((b.1.s.tasks.set _ _).getD _ default).id = _ ∧ ((b.1.s.tasks.set _ _).getD _ default).line = _ ∧
-            ((b.1.s.tasks.set _ _).getD _ default).«at» = _
-          rw [C5Frames.getD_set_self hlt]
-          exact ⟨rfl, rfl, rfl⟩)
-      constructor
-      · try dsimp only
-        refine Ok.enterReady (Ok.holdsStart ?_ hlink) ?_ ?_ ?_
-        · exact ok_update (Ok.removeAgentWait (ok_startClose hb rfl ⟨rfl, rfl, w', hn', hstw⟩))
-            (C5Frames.lines_putTask hb.lines hlink)
-        · exact C5Frames.linked_getD (Ok.holdsStart (ok_update (Ok.removeAgentWait
-            (ok_startClose hb rfl ⟨rfl, rfl, w', hn', hstw⟩)) (C5Frames.lines_putTask hb.lines hlink)) hlink).lines _
-        · simp only [stepAt, hl, ha]
-        · unfold MergeEntered
-          intro _
-          rw [hi, ha]
-          dsimp only
-          rw [hid, hplace]
-          refine Or.inr (Or.inr ⟨?_, _, hwin, hep, rfl, rfl⟩)
-          rcases hst with ⟨hk, -⟩ | ⟨hk, hp, -⟩
-          · exact Or.inl hk
-          · exact Or.inr ⟨hk, hp⟩
-      · intro x hx
-        try dsimp only at hx
-        rw [enterReady_agentWaiters, holdsStart_agentWaiters] at hx
-        exact hXw _ _ x hx))
 
 /-- `agentAvailable` moots each stale held start by its word at an agent-available fact (`hrec`), and
 closes an open held start only where its event can start it (`hpt`). -/
@@ -3430,7 +3464,40 @@ theorem spent_ne {s : State} {r : Report} {code w : String} (hA : (appliedOf s.a
     (refuseSpent { s, effects := [], «at» := t } r code w).1.applied ≠ s.applied :=
   putApplied_ne (b := r.body) hA
 
-set_option maxHeartbeats 1000000 in
+/-- `s'` is `s` but for its effect counter and its owed tasks, which no rule that refuses a report reads: a
+refusal's output state, whose predicates the proof below reads through these lemmas rather than by unfolding
+the refusal against `s`. -/
+def SameBut (s s' : State) : Prop := s' = { s with lastEffect := s'.lastEffect, owed := s'.owed }
+
+theorem NoRun.same {s s' : State} {r : Report} (hs : SameBut s s') (h : NoRun s r) : NoRun s' r := by
+  rw [hs]; exact h
+
+theorem AnotherAuthor.same {s s' : State} {r : Report} (hs : SameBut s s') (h : AnotherAuthor s r) :
+    AnotherAuthor s' r := by
+  rw [hs]; exact h
+
+theorem StaleEntryAhead.same {s s' : State} {r : Report} (hs : SameBut s s') (h : StaleEntryAhead s r) :
+    StaleEntryAhead s' r := by
+  rw [hs]; exact h
+
+theorem StaleEntryBehind.same {s s' : State} {r : Report} (hs : SameBut s s') (h : StaleEntryBehind s r) :
+    StaleEntryBehind s' r := by
+  rw [hs]; exact h
+
+theorem Judged.same {s s' : State} {r : Report} (hs : SameBut s s') (h : Judged s r) : Judged s' r := by
+  rw [hs]; exact h
+
+theorem RefusedLater.same {s s' : State} {r : Report} (hs : SameBut s s') (h : RefusedLater s r) :
+    RefusedLater s' r := by
+  rw [hs]; exact h
+
+theorem Case.entry_same {s s' : State} {r : Report} (hs : SameBut s s') : Case.entry s' r = Case.entry s r := by
+  rw [hs]; rfl
+
+theorem owes_entry_same {s s' : State} {r : Report} {c : String} (hs : SameBut s s')
+    (h : owes s'.owed c (Case.entry s r) = true) : owes s'.owed c (Case.entry s' r) = true := by
+  rw [Case.entry_same hs]; exact h
+
 /-- C5 (a) for a report refused without spending its key: the same report sent again opens nothing. -/
 theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
   intro s e he hap
@@ -3458,7 +3525,7 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
       rw [report_noRun h, h1]
       simp
     · rw [h1]
-      have h' : NoRun (refuse { s, effects := [], «at» := t } 409 code w).1 r := h
+      have h' : NoRun (refuse { s, effects := [], «at» := t } 409 code w).1 r := NoRun.same rfl h
       rw [report_noRun h']
       rcases servesNoRun_shape (s := (refuse { s, effects := [], «at» := t } 409 code w).1) (t := t)
         (T := ((refuse { s, effects := [], «at» := t } 409 code w).1.tasks.getD
@@ -3475,12 +3542,13 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
   · obtain ⟨w, hw⟩ := report_author (t := t) h
     rw [hw]
     obtain ⟨w', hw'⟩ := report_author (t := t) (s := (refuse { s, effects := [], «at» := t } 409
-      "HANDOFF_NOT_THE_STEPS_WORKER" w).1) h
+      "HANDOFF_NOT_THE_STEPS_WORKER" w).1) (AnotherAuthor.same rfl h)
     rw [hw']
     exact noOpen_refuse
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]
-    obtain ⟨code', w', hw'⟩ := report_ahead (t := t) (s := (refuse { s, effects := [], «at» := t } 409 code w).1) h
+    obtain ⟨code', w', hw'⟩ := report_ahead (t := t) (s := (refuse { s, effects := [], «at» := t } 409 code w).1)
+      (StaleEntryAhead.same rfl h)
     rw [hw']
     exact noOpen_refuse
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
@@ -3488,7 +3556,7 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
     cases ho : owes s.owed r.claim (Case.entry s r)
     · simp only [Bool.false_eq_true, ↓reduceIte]
       have h' : StaleEntryBehind (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
-          "HANDOFF_STALE_ENTRY" w).1 r := h
+          "HANDOFF_STALE_ENTRY" w).1 r := StaleEntryBehind.same rfl h
       obtain ⟨w', hw'⟩ := report_behind (t := t) h'
       rw [hw']
       have ho' : owes (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
@@ -3498,14 +3566,14 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
       have ho'' : owes (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
           "HANDOFF_STALE_ENTRY" w).1.owed r.claim
           (Case.entry (refuse (owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409
-            "HANDOFF_STALE_ENTRY" w).1 r) = true := ho'
+            "HANDOFF_STALE_ENTRY" w).1 r) = true := owes_entry_same rfl ho'
       rw [ho'']
       simp only [↓reduceIte]
       exact noOpen_refuse_resend
     · simp only [↓reduceIte]
       have h' : StaleEntryBehind (refuse (emit { s, effects := [], «at» := t }
           { (default : Effect) with kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
-          409 "HANDOFF_STALE_ENTRY" w).1 r := h
+          409 "HANDOFF_STALE_ENTRY" w).1 r := StaleEntryBehind.same rfl h
       obtain ⟨w', hw'⟩ := report_behind (t := t) h'
       rw [hw']
       have ho'' : owes (refuse (emit { s, effects := [], «at» := t }
@@ -3513,7 +3581,7 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
           409 "HANDOFF_STALE_ENTRY" w).1.owed r.claim
           (Case.entry (refuse (emit { s, effects := [], «at» := t }
             { (default : Effect) with kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
-            409 "HANDOFF_STALE_ENTRY" w).1 r) = true := ho
+            409 "HANDOFF_STALE_ENTRY" w).1 r) = true := owes_entry_same rfl ho
       rw [ho'']
       simp only [↓reduceIte]
       exact noOpen_refuse_resend
@@ -3523,7 +3591,7 @@ theorem refused_again_opens_nothing : RefusedAgainOpensNothing step := by
       exact absurd hap (spent_ne hJ.1.1.1.1.2.1)
     · rw [hw]
       exact noOpen_refShape (report_later (t := t)
-        (s := (refuse { s, effects := [], «at» := t } status code w).1) hJ hRL)
+        (s := (refuse { s, effects := [], «at» := t } status code w).1) (Judged.same rfl hJ) (RefusedLater.same rfl hRL))
   · obtain ⟨st, hout, hok⟩ := taken_ok (e := NewReport t r) h rfl
     have ha : (report s t r).1.applied = putApplied s.applied { key := r.key, report := r.body } := by
       rw [show report s t r = _ from hout]
