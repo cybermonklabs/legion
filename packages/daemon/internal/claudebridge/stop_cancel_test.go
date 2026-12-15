@@ -826,16 +826,17 @@ func TestAStopRecordsTheSavedSendsItWithdrawsBeforeItsInterrupt(t *testing.T) {
 	}
 }
 
-// stopStallStore is a store that takes no append of a stop's records until release is closed, as a
-// store that stalls at the press does; every other append goes through.
+// stopStallStore is a store that takes no append of a batch holding a record of kind until release
+// is closed, as a store that stalls at a stop's press does; every other append goes through.
 type stopStallStore struct {
 	journalStore
+	kind             JournalKind
 	once             sync.Once
 	entered, release chan struct{}
 }
 
 func (s *stopStallStore) Append(ctx context.Context, data []byte) error {
-	if bytes.Contains(data, []byte(`"kind":"stop_target"`)) {
+	if bytes.Contains(data, []byte(`"kind":"`+s.kind+`"`)) {
 		s.once.Do(func() { close(s.entered) })
 		select {
 		case <-s.release:
@@ -857,7 +858,7 @@ func (s *stopStallStore) Append(ctx context.Context, data []byte) error {
 // Code's own result ended F's step answers the stop otherwise.
 func TestAStopWhoseStoreStallsWhileClaudeCodeStartsTheQueuedSendInterruptsIt(t *testing.T) {
 	clock := &stopClock{}
-	sink := &stopStallStore{entered: make(chan struct{}), release: make(chan struct{})}
+	sink := &stopStallStore{kind: JournalStopTarget, entered: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(sink.release) })
 	t.Cleanup(release)
 	r := cancelRig(t, clock, func(cfg *Config) { cfg.JournalSink = sink })
@@ -942,4 +943,105 @@ func TestAStopsIntentHoldsAnOwedSendWhoseReadSucceedsBeforeTheIntentIsDurable(t 
 		t.Fatalf("Claude Code read the owed Send the stop targeted:\n%s", claudeRead(r.recorded()))
 	}
 	r.waitFor("the late withdrawal", func() bool { return r.journalHolds(JournalWithdrawn, dispatchUUID) != nil })
+}
+
+// A stop whose bound passes while it settles with a withdrawal record pending answers at that
+// bound (round-11 doc review, 3). A claude-envoy 7.3.0 card waits on Dispatch's read, so the stop
+// withdraws it in the batch it makes durable before its interrupt, and the store stalls on that
+// batch. The stop presses at pressBound with it pending, and the interrupt ends F's turn, whose
+// result, held behind the stalled batch, settles the stop (settleHeld), which then waits on its
+// records, past its bound. At that bound it is answered stopped, naming nothing, since no
+// withdrawal of it is durable. Once the store takes the batch the card is answered withdrawn, its
+// Send's withdrawal is posted to Dispatch, which no answer told, and the Send never runs. A head
+// that waits on the bound that already fired answers only once the store confirms the batch.
+func TestAStopWhoseBoundPassesWhileItSettlesWithARecordPendingAnswersAtItsBound(t *testing.T) {
+	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
+		return WithdrawalRead{Err: errors.New("Dispatch cannot be reached")}
+	}}
+	clock := &stopClock{}
+	sink := &stopStallStore{kind: JournalWithdrawn, entered: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(sink.release) })
+	t.Cleanup(release)
+	r := cancelRig(t, clock, func(cfg *Config) { cfg.Held, cfg.JournalSink = held, sink })
+	w := r.idleWatch()
+	cards := r.dialInbox()
+	cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say must not run")))
+	r.logged("Envoy delivery " + releasedCardEvent + " is held: Dispatch's record of Dispatch message " + releasedCardMessage + " cannot be read")
+	fc := r.dialInbox()
+	fc.writeLine(marked("f", cancelF, "cancelscript queued,started,init,echo,line:F-started,waitinterrupt,aborted:self"))
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("F-started"))
+	stop := r.requestStop("stop", turn)
+	testwait.Receive(t, "the store to hold the stop's records", sink.entered)
+	clock.raise(pressBound)
+	r.waitInterrupts(1)
+	r.logged("stop stop waits for what Claude Code does with the frames it cancelled")
+	stop.noAnswer()
+	clock.raise(turnStopTimeout)
+	got, answered := stop.answerWithin(time.Second)
+	if !answered {
+		t.Fatalf("the stop got no answer within 1 s of its bound, its withdrawal record still pending; the bridge logged:\n%s", r.log)
+	}
+	if got.ID != "stop" || !got.OK || got.Outcome != "stopped" || got.Withdrawn == nil || len(got.Withdrawn) != 0 {
+		t.Fatalf("the stop was answered %+v at its bound, want stopped naming nothing", got)
+	}
+	cards.noAnswer()
+	release()
+	cards.withdrawnAnswer(releasedCardEvent)
+	r.reported(held, heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: "withdrawn by a stop of turn " + turn})
+	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
+		t.Fatalf("F got %+v, want taken by its echo", got)
+	}
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "must not run") }) {
+		t.Fatalf("Claude Code read the withdrawn card's Send:\n%s", claudeRead(r.recorded()))
+	}
+}
+
+// A stop that settles at its bound by rule (b) answers at that bound while a withdrawal of it
+// waits for its record (round-11 doc review, 3). F waits queued behind Claude Code's own turn on
+// the stop's cancel, which Claude Code holds, and G, claude-envoy 7.3.0's line of another Send,
+// waits in the bridge's queue. The interrupt aborts that turn, and at its bound the stop settles as
+// at that turn's result (stoppedAnotherTurn), withdrawing G, whose record the journal, which has no
+// store, must hold first (recordsFirst), while its syncs are held. The stop is answered at once,
+// stopped, naming nothing; once the sync completes G is withdrawn, unnamed, its withdrawal is
+// posted to Dispatch, and G never runs. A head that waits on the bound that already fired answers
+// only once the sync completes.
+func TestAStopSettledAtItsBoundByRuleBAnswersWithAWithdrawalPending(t *testing.T) {
+	const gMessage = "7a1f3c5e-2b4d-4e6f-8a9b-0c1d2e3f4a5b"
+	held, files, clock := &fakeHeld{}, &journalFiles{}, &stopClock{}
+	files.holdSyncs(t)
+	holding(files, false)
+	r := cancelRig(t, clock, func(cfg *Config) { cfg.Held, cfg.journalFile = held, files.open })
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	_, turn, fc := queueBehindOwnTurn(t, r, marked("f", cancelF, "cancelscript queued,init,line:F-queued,cancel:hold,waitinterrupt,aborted,gate:late-cancel,answercancel"))
+	g := r.dialInbox()
+	g.writeLine(releasedSendLine(gMessage, "say must not run"))
+	r.logged("Envoy delivery " + gMessage + " waits for the next step")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	cancelledBeforeInterrupt(t, r, cancelF)
+	r.logged("another turn's result")
+	stop.noAnswer()
+	holding(files, true)
+	clock.raise(turnStopTimeout)
+	got, answered := stop.answerWithin(time.Second)
+	if !answered {
+		t.Fatalf("the stop got no answer within 1 s of its bound, G's withdrawal record still pending; the bridge logged:\n%s", r.log)
+	}
+	if got.ID != "stop" || !got.OK || got.Outcome != "stopped" || got.Withdrawn == nil || len(got.Withdrawn) != 0 {
+		t.Fatalf("the stop was answered %+v at its bound, want stopped naming nothing", got)
+	}
+	sync := heldSyncWithin(t, r, files, JournalWithdrawn, heldTag(gMessage))
+	g.noAnswer()
+	holding(files, false)
+	sync.free()
+	withdrawn := "withdrawn by a stop of turn " + turn
+	g.deliveryAnswer(gMessage, withdrawn, "withdrawn")
+	r.reported(held, heldCall{method: "WithdrawalReply", message: gMessage, why: withdrawn})
+	r.release("late-cancel")
+	fc.deliveryAnswer("f", withdrawn, "withdrawn")
+	runsNext(t, r)
+	if n := r.writes(heldTag(gMessage)); n != 0 {
+		t.Fatalf("the bridge wrote G %d times, want never:\n%s", n, claudeRead(r.recorded()))
+	}
 }

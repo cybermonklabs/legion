@@ -581,15 +581,15 @@ func (b *bridge) expireStopIfReady() {
 // withdraws and names the person's Sends it captured queued, none of which reached Claude Code, and
 // its answer says the interrupt had no answer (unanswered); one that names none is answered
 // not_taken (answerStop). One that stopped a turn ahead of its step's frame, which waits only on
-// the stop's cancel, settles as at that turn's result (stoppedAnotherTurn). Otherwise it is
-// answered not_taken, withdrawing nothing.
+// the stop's cancel, settles as at that turn's result (stoppedAnotherTurn), answered at once
+// (settleAtBound). Otherwise it is answered not_taken, withdrawing nothing.
 func (b *bridge) expireStop() {
 	p := b.pendingStop
 	if b.stoppedAnotherTurn(p) {
 		b.log.Printf("stop %s settles at its bound as at the result of the turn its interrupt stopped: its step's frame waits on its cancel", p.requests[0].id)
 		p.held, p.retry = true, false
 		p.aborted, p.stepped, p.ended = true, true, b.arrivals
-		b.settleStop(p)
+		b.settleAtBound(p)
 		b.startQueued()
 		return
 	}
@@ -711,7 +711,8 @@ func (b *bridge) settleOrWait(p *turnStop) {
 // is. A stop that has withdrawn a delivery already stopped its turn (stopsTurn). The taking
 // deliveries the stop does not withdraw were never taken: the read p waited for took out those the
 // loaded snapshot records (takeWritten). Where a withdrawal of p waits for its record
-// (pendingWithdrawal), p answers once that record is durable, or at its bound without it.
+// (pendingWithdrawal), p answers once that record is durable, or at its bound without it
+// (recordBound; settleAtBound where the bound has passed already).
 func (b *bridge) settleStop(p *turnStop) {
 	outcome := "nothing"
 	if b.stopsTurn(p) {
@@ -728,6 +729,17 @@ func (b *bridge) settleStop(p *turnStop) {
 		return
 	}
 	b.answerStop(p, outcome, p.withdrawn, nil)
+}
+
+// settleAtBound settles p, whose bound has passed, as its result decides (settleStop), and answers
+// it at once, without each withdrawal still waiting for its record (answerAtBound). Its bound fires
+// only once, so p would otherwise be answered only once the store confirms the record, after the
+// plugin has given p up.
+func (b *bridge) settleAtBound(p *turnStop) {
+	b.settleStop(p)
+	if b.awaitsWithdrawal(p) {
+		b.answerAtBound(p)
+	}
 }
 
 // unstopped answers d, a delivery whose step a stop ended without its echo and that the stop does
@@ -849,15 +861,16 @@ func (b *bridge) settleBound() <-chan time.Time {
 // expireSettling answers the oldest stop in settling once its bound has passed. One that waited for
 // the transcript's read is answered not_taken: like a stop no result answered in time, it withdraws
 // nothing, and the deliveries it held back go on (sendable) once no stop holds them. One that
-// waited only on the frames it targeted settles as its result decides, naming none of them that
-// Claude Code has not dropped yet; one it drops later is withdrawn all the same (withdrawCancelled).
+// waited only on what it targeted settles as its result decides, answered at once (settleAtBound),
+// naming none of the frames that Claude Code has not dropped yet; one it drops later is withdrawn
+// all the same (withdrawCancelled).
 func (b *bridge) expireSettling() {
 	p := b.settling[0]
 	b.settling = slices.Delete(b.settling, 0, 1)
 	if b.awaitsTranscript(p) {
 		b.abandonStop(p, "not_taken", nil)
 	} else {
-		b.settleStop(p)
+		b.settleAtBound(p)
 	}
 	b.startQueued()
 }
@@ -1162,13 +1175,18 @@ func (b *bridge) recordBound() <-chan time.Time {
 	return nil
 }
 
-// expireRecordWait answers the stop recordBound belongs to, whose bound has passed, without the
-// withdrawals whose records are not durable.
+// expireRecordWait answers the stop recordBound belongs to, whose bound has passed (answerAtBound).
 func (b *bridge) expireRecordWait() {
-	p := b.recordWaiter()
+	b.answerAtBound(b.recordWaiter())
+	b.startQueued()
+}
+
+// answerAtBound answers p, settled with p.outcome and past its bound, without the withdrawals whose
+// records are not durable: each is made once its record is, unnamed (expireRecords).
+func (b *bridge) answerAtBound(p *turnStop) {
+	b.log.Printf("stop %s answers at its bound without the withdrawals whose records are not durable", p.requests[0].id)
 	b.expireRecords(p)
 	b.answerStop(p, p.outcome, p.withdrawn, nil)
-	b.startQueued()
 }
 
 // dropWithdrawals ends every withdrawal waiting for its record once Claude Code is done: no record
