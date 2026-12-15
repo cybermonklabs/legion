@@ -185,23 +185,30 @@ func scanOwedRead(row pgx.CollectableRow) (owedReadRow, error) {
 // runObligation.with does, and gives the row a new revision, so a reader that took the row's state
 // before this owe deletes nothing and moves nothing (settleOwedRead). It keeps the row's reads, and
 // its owed_at unless owe advances the obligation, to a later attempt, or to the completion of the
-// attempt owed: such an owe is a fact the row did not owe before, so its 28 days start at at
-// (dropOwedReadsBefore), and an older obligation's age never drops it unread.
+// attempt owed, an owe of a completion that names no attempt included, which completes the attempt
+// the row owes: such an owe is a fact the row did not owe before, so its 28 days start at at
+// (dropOwedReadsBefore), and an older obligation's age never drops it unread. Then, in the same
+// transaction, it merges the run's stored version into the row (advanceOwedRun): a read that stored
+// a later attempt than the envelopes named, or its completion, but did not finish, as one whose
+// jobs listing failed, so owes what it stored, and no failure between two writes leaves the owe
+// behind the run. The envelopes' obligation meets the row's before the stored run does, since a
+// completion that names no attempt completes the attempt the row owes, not the one stored.
 func writeOwedRead(ctx context.Context, pool *store.Pool, owe owedRead, at time.Time) error {
 	var runKind *string
 	if owe.subject == OwedReadRun {
 		kind := string(owe.runKind)
 		runKind = &kind
 	}
-	// A comparison with a null attempt is null, so the case falls to its else: either names none.
-	_, err := pool.Exec(ctx, `
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		// A comparison with a null attempt is null, so the case falls to its else: either names none.
+		if _, err := tx.Exec(ctx, `
 		insert into delivery_reads_owed as o (repo, subject, number, run_kind, run_attempt, completed, reason, delivery_id,
 			owed_at, last_owed_at, next_read_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $9)
 		on conflict (repo, subject, number) do update set
 			owed_at = case
 				when coalesce(excluded.run_attempt > o.run_attempt, o.run_attempt is null and excluded.run_attempt is not null)
-					or (excluded.run_attempt is not distinct from o.run_attempt and excluded.completed and not o.completed)
+					or ((excluded.run_attempt is null or excluded.run_attempt is not distinct from o.run_attempt) and excluded.completed and not o.completed)
 				then excluded.owed_at else o.owed_at end,
 			run_kind = excluded.run_kind,
 			completed = case
@@ -211,8 +218,11 @@ func writeOwedRead(ctx context.Context, pool *store.Pool, owe owedRead, at time.
 			run_attempt = greatest(o.run_attempt, excluded.run_attempt),
 			reason = excluded.reason, delivery_id = excluded.delivery_id,
 			last_owed_at = excluded.last_owed_at, next_read_at = excluded.next_read_at, revision = excluded.revision`,
-		owe.repo, string(owe.subject), owe.number, runKind, owe.need.attempt, owe.need.completed, string(owe.reason), owe.deliveryID, at)
-	return err
+			owe.repo, string(owe.subject), owe.number, runKind, owe.need.attempt, owe.need.completed, string(owe.reason), owe.deliveryID, at); err != nil {
+			return err
+		}
+		return advanceOwedRun(ctx, tx, owe.owedReadKey, at)
+	})
 }
 
 // owedStateOf is the state of key's owed row, and whether a read of key is owed.
@@ -235,22 +245,57 @@ func owedStateOf(ctx context.Context, q store.Queryer, key owedReadKey) (owedRea
 // as its reason. Either applies only while the row still holds state's revision and obligation: an
 // owe made during the read gave the row another revision, and maybe another obligation
 // (writeOwedRead), so a read made for the obligation before it neither ends nor moves it, and its
-// row stands as that owe wrote it. It answers whether the row held state.
+// row stands as that owe wrote it. Unless it deleted the row, it then advances the row's obligation
+// to the stored run where that is later (advanceOwedRun), whatever revision the row holds by then,
+// since an advance only moves an obligation forward: an owe made during the read, which kept the
+// row from this settle, may name only the attempt the read had passed. It answers whether the row
+// held state.
 func settleOwedRead(ctx context.Context, pool *store.Pool, key owedReadKey, state owedReadState, again OwedReadReason, reads int64, now time.Time) (bool, error) {
 	var (
 		tag pgconn.CommandTag
 		err error
 	)
-	const held = `repo = $1 and subject = $2 and number = $3 and revision = $4 and run_attempt is not distinct from $5 and completed = $6`
+	const matches = `repo = $1 and subject = $2 and number = $3 and revision = $4 and run_attempt is not distinct from $5 and completed = $6`
 	if again == "" {
-		tag, err = pool.Exec(ctx, `delete from delivery_reads_owed where `+held,
+		tag, err = pool.Exec(ctx, `delete from delivery_reads_owed where `+matches,
 			key.repo, string(key.subject), key.number, state.revision, state.need.attempt, state.need.completed)
 	} else {
-		tag, err = pool.Exec(ctx, `update delivery_reads_owed set reads = $7, reason = $8, next_read_at = $9 where `+held,
+		tag, err = pool.Exec(ctx, `update delivery_reads_owed set reads = $7, reason = $8, next_read_at = $9 where `+matches,
 			key.repo, string(key.subject), key.number, state.revision, state.need.attempt, state.need.completed,
 			reads+1, string(again), now.Add(owedReadBackoff(reads+1)))
 	}
-	return tag.RowsAffected() == 1, err
+	if err != nil {
+		return false, err
+	}
+	held := tag.RowsAffected() == 1
+	if again == "" && held {
+		return held, nil
+	}
+	return held, advanceOwedRun(ctx, pool, key, now)
+}
+
+// advanceOwedRun merges the version the run's stored row holds into the obligation of key's owed
+// row, a run's, where that is later: the later attempt, with the stored completion, or the attempt
+// owed completed; an obligation naming no attempt takes the stored attempt and keeps its own
+// completion, which completes the attempt the run stands at. A read that stored a re-run but did not
+// finish, as one whose jobs listing failed, owes the stored attempt then, and its 28 days start at
+// at, as writeOwedRead starts them for an owe that advances: the re-run is a fact the row did not
+// owe, and the run's listing window, which runs from its creation, may never reach it again.
+func advanceOwedRun(ctx context.Context, q dbWriter, key owedReadKey, at time.Time) error {
+	if key.subject != OwedReadRun {
+		return nil
+	}
+	_, err := q.Exec(ctx, `
+		update delivery_reads_owed o
+		set run_attempt = r.run_attempt,
+			completed = case when o.run_attempt is null then o.completed or r.completed_at is not null else r.completed_at is not null end,
+			owed_at = $3
+		from delivery_runs r
+		where o.repo = $1 and o.subject = 'run' and o.number = $2 and r.repo = o.repo and r.run_id = o.number
+			and (coalesce(r.run_attempt > o.run_attempt, o.run_attempt is null and r.run_attempt is not null)
+				or (r.run_attempt is not distinct from o.run_attempt and r.completed_at is not null and not o.completed))`,
+		key.repo, key.number, at)
+	return err
 }
 
 // dueOwedReads is at most limit rows whose read is due at now, the longest due first.
@@ -381,14 +426,21 @@ func (read mergeRead) claimInputs(ctx context.Context, q dbWriter) error {
 // where no whole read of it that began after read has written it (mergeRead.claim), and answers
 // errMergeReadOvertaken where one has. It deletes rather than flags the row: a pull request
 // outside the population is no row of the timeline, and a flag would be a second way of saying so.
-func deletePullRequestAsRead(ctx context.Context, pool *store.Pool, read mergeRead) error {
-	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+// It answers too whether it deleted a row while no read of the pull request was owed, decided in
+// the delete's transaction, which the merged-PR search counts as a removal no event made
+// (scanWindow.noteRemoval).
+func deletePullRequestAsRead(ctx context.Context, pool *store.Pool, read mergeRead) (removed bool, err error) {
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := read.claim(ctx, tx); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `delete from delivery_pull_requests where repo = $1 and number = $2`, read.repo, read.number)
-		return err
+		return tx.QueryRow(ctx, `
+			with deleted as (delete from delivery_pull_requests where repo = $1 and number = $2 returning 1)
+			select exists (select 1 from deleted)
+				and not exists (select 1 from delivery_reads_owed where repo = $1 and subject = 'merge' and number = $2)`,
+			read.repo, read.number).Scan(&removed)
 	})
+	return removed, err
 }
 
 // readMerge reads merged pull request number of repoFull (owner/repo) from GitHub and stores what
@@ -426,7 +478,7 @@ func (a *Attributor) readMerge(ctx context.Context, waits pageClock, pool *store
 		return false, OwedReadUnlabeled, fmt.Errorf("classify %s#%d: %w", repoFull, number, err)
 	}
 	if !isPopulation {
-		err = deletePullRequestAsRead(ctx, pool, read)
+		_, err = deletePullRequestAsRead(ctx, pool, read)
 	} else {
 		err = a.completePullRequest(ctx, waits, pool, github, owner, repo, repoFull, number, fetched, messages, read)
 	}
@@ -568,16 +620,21 @@ func sameAttempt(a, b *int) bool {
 
 // jobsListingSettled reports whether a jobs listing of a run GitHub reported completed at attempt is
 // one a read may finish on: whole (every page named one total, and the pages held that many jobs),
-// with no job that has neither a completion time nor a conclusion (jobUnfinished), and every job
-// naming exactly attempt. GitHub's latest listing (filter=latest, the one every read here makes)
+// each job named once, with no job that has neither a completion time nor a conclusion
+// (jobUnfinished), and every job naming exactly attempt. A name the pages repeat counts twice
+// toward the total, so the pages held a job fewer than they meet, as when a job moved between pages
+// while they were read. GitHub's latest listing (filter=latest, the one every read here makes)
 // names the run's latest attempt on every job, a re-run of failed jobs included, whose kept jobs it
 // lists under the new attempt with their first start; so a job of another attempt means the run was
 // re-run while the pages were read, whichever way the pages straddle it. An empty whole listing
 // settles too: a run that ended with no job, as one whose workflow could not start, has none to
 // come.
 func jobsListingSettled(jobs []DeliveryRunJob, whole bool, attempt *int) bool {
+	named := make(map[string]bool, len(jobs))
 	return whole && !slices.ContainsFunc(jobs, func(job DeliveryRunJob) bool {
-		return jobUnfinished(job) || !sameAttempt(job.RunAttempt, attempt)
+		repeated := named[job.Name]
+		named[job.Name] = true
+		return repeated || jobUnfinished(job) || !sameAttempt(job.RunAttempt, attempt)
 	})
 }
 

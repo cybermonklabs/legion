@@ -13,7 +13,8 @@ body: |-
   older answer of GitHub lands after a newer one, whichever read or listing wrote it, and a stored
   job never moves back to an earlier attempt's job (`delivery_run_jobs.run_attempt`) or from
   finished to unfinished. A delivery seen again writes what GitHub reports by then. A newer
-  attempt, or a newly owed completion, starts its own 28 days before an owed read is dropped.
+  attempt, or a newly owed completion, starts its own 28 days before an owed read is dropped,
+  the re-run a repair stores without its jobs included.
   When the intake and the reconcile read one merged pull request at once, the
   merged-PR search and the attribution backfill included, a read that began before another read
   wrote the row writes nothing over it (`delivery_merge_reads`), and its read stays owed unless the

@@ -774,8 +774,9 @@ func jobsRule(production Production) string {
 // finalListingAttempt is the attempt of run, ended, that fetched (listWorkflowRunJobs, whole as
 // whole says) lists the jobs of as a final listing: whole, each job named once, and every job run
 // in that attempt, as GitHub names on each job. It is nil where any of that fails or GitHub named no
-// attempt for the run, and the listing then proves nothing (upsertRunJobs). A listing of a re-run
-// that ran only some jobs again holds jobs an earlier attempt ran, so it proves nothing either.
+// attempt for the run, and the listing then proves nothing (upsertRunJobs). GitHub's latest listing
+// of a re-run that ran only some jobs again names the re-run's attempt on the jobs it kept too, so
+// such a listing proves the re-run's jobs as any other does.
 func finalListingAttempt(run FetchedRun, fetched []FetchedJob, whole bool) *int {
 	if run.CompletedAt == nil || run.RunAttempt == nil || !whole {
 		return nil

@@ -615,9 +615,10 @@ func (r *Reconcile) reconcilePullRequest(ctx context.Context, settings DeliveryS
 	}
 	read := mergeRead{repo: repoFull, number: pr.Number, ticket: ticket}
 	if !isPopulation {
-		err = deletePullRequestAsRead(ctx, r.pool, read)
+		var removed bool
+		removed, err = deletePullRequestAsRead(ctx, r.pool, read)
 		if err == nil {
-			window.noteRemoval(index, *pr.MergedAt, "repo", repoFull, "number", pr.Number)
+			window.noteRemoval(removed, *pr.MergedAt, "repo", repoFull, "number", pr.Number)
 		}
 	} else {
 		window.note(index, *pr.MergedAt, "repo", repoFull, "number", pr.Number)

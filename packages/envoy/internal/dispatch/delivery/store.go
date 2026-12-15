@@ -803,16 +803,17 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 // what is stored.
 var errJobsSuperseded = errors.New("a stored job holds a later version than the listing's")
 
-// jobVersionAtLeast is the condition that job row r holds a version at or above stored job row s:
-// the attempt GitHub named on the job, where a row naming none orders before every attempt, then a
-// finished job (a completion time or a conclusion; a skipped job may have no times) over an
-// unfinished one. A row naming no attempt is at or above no row that names one.
-func jobVersionAtLeast(r, s string) string {
-	return fmt.Sprintf(`(coalesce(%[1]s.run_attempt > %[2]s.run_attempt, false)
-		or (%[2]s.run_attempt is null and %[1]s.run_attempt is not null)
-		or (%[1]s.run_attempt is not distinct from %[2]s.run_attempt
+// jobVersionAtLeast is the condition that job row r, of attempt rAttempt, holds a version at or
+// above stored job row s, of attempt sAttempt: the attempt GitHub named on the job, where a row
+// naming none orders before every attempt, then a finished job (a completion time or a conclusion;
+// a skipped job may have no times) over an unfinished one. upsertRunJobs reads a stored row naming
+// no attempt, as the release before the column writes, as a job of the locked run's attempt.
+func jobVersionAtLeast(r, rAttempt, s, sAttempt string) string {
+	return fmt.Sprintf(`(coalesce(%[2]s > %[4]s, false)
+		or (%[4]s is null and %[2]s is not null)
+		or (%[2]s is not distinct from %[4]s
 			and (%[1]s.completed_at is not null or %[1]s.conclusion is not null
-				or (%[2]s.completed_at is null and %[2]s.conclusion is null))))`, r, s)
+				or (%[3]s.completed_at is null and %[3]s.conclusion is null))))`, r, rAttempt, s, sAttempt)
 }
 
 // jobsDigest hashes job rows under the alias j, ordered by name under the C collation: each job's
@@ -910,11 +911,12 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 			from unnest($3::text[], $4::timestamptz[], $5::timestamptz[], $6::text[], $7::text[], $8::text[], $11::integer[])
 				as l (name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion, run_attempt)
 		), before as (
-			select j.name, j.started_at, j.completed_at, j.conclusion, j.apply_step, j.apply_step_conclusion, j.run_attempt
+			select j.name, j.started_at, j.completed_at, j.conclusion, j.apply_step, j.apply_step_conclusion,
+				coalesce(j.run_attempt, locked.run_attempt) as run_attempt
 			from delivery_run_jobs j join locked on j.repo = locked.repo and j.run_id = locked.run_id
 		), older as (
 			select count(*) as n from listing l join before b on b.name = l.name
-			where not `+jobVersionAtLeast("l", "b")+`
+			where not `+jobVersionAtLeast("l", "l.run_attempt", "b", "b.run_attempt")+`
 		), run as (
 			update delivery_runs r
 			set jobs_unfetchable_at = null, jobs_unfetchable_reason = null,
@@ -933,7 +935,8 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 				apply_step = excluded.apply_step,
 				apply_step_conclusion = excluded.apply_step_conclusion,
 				run_attempt = excluded.run_attempt
-			where `+jobVersionAtLeast("excluded", "delivery_run_jobs")+`
+			where `+jobVersionAtLeast("excluded", "excluded.run_attempt", "delivery_run_jobs",
+			"coalesce(delivery_run_jobs.run_attempt, (select run_attempt from locked))")+`
 			returning name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion, run_attempt
 		)
 		select exists (select 1 from locked), coalesce((select proves from locked), false), (select n from older),

@@ -609,3 +609,38 @@ func TestAJobsWriteCountsTheRowsItChangesBehindAnotherWrite(t *testing.T) {
 		t.Errorf("the write that replaced the successful job with the failed one answered %d changed job rows, want 1", got.changed)
 	}
 }
+
+// TestAJobRowTheReleaseBeforeWroteKeepsItsRunsAttempt: run 830 is stored at attempt 2, ended, and
+// its production job is stored successful as the release before the attempt column writes it, with
+// no attempt. A late listing of attempt 1, its production job failed, writes nothing over it, since
+// a stored job naming no attempt is read as a job of the run's attempt (upsertRunJobs), and the
+// write answers that it left a later job as it was.
+// Negative control: a write that ranks a stored job naming no attempt below every attempt stores
+// attempt 1's failed job over it.
+func TestAJobRowTheReleaseBeforeWroteKeepsItsRunsAttempt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+	ended := started.Add(time.Hour)
+	run := changeTestRun(830, DeliveryRunKindDeploy, started, started)
+	run.RunAttempt, run.CompletedAt, run.Conclusion = new(2), &ended, new(DeliveryRunConclusionSuccess)
+	if err := UpsertRun(ctx, pool, run); err != nil {
+		t.Fatalf("store run 830: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
+		values ('acme/widgets', 830, 'production', $1, $2, 'success')`, started, ended); err != nil {
+		t.Fatalf("store run 830's production job as the release before writes it: %v", err)
+	}
+	const job = `select count(*) from delivery_run_jobs where repo = 'acme/widgets' and run_id = 830 and name = 'production' and conclusion = $1`
+
+	_, err := upsertRunJobs(ctx, pool, "acme/widgets", 830, []DeliveryRunJob{{
+		Repo: "acme/widgets", RunID: 830, Name: "production", StartedAt: &started, CompletedAt: &ended,
+		Conclusion: new(DeliveryJobConclusionFailure), RunAttempt: new(1),
+	}}, true, nil, "")
+	if err != nil && !errors.Is(err, errJobsSuperseded) {
+		t.Fatalf("write attempt 1's late listing: %v", err)
+	}
+	if failed, succeeded := count(t, ctx, pool, job, "failure"), count(t, ctx, pool, job, "success"); failed != 0 || succeeded != 1 || !errors.Is(err, errJobsSuperseded) {
+		t.Errorf("run 830 holds its production job failed %d times and successful %d times after attempt 1's late listing, which answered %v, want 0, 1 and errJobsSuperseded: a job the release before wrote was ranked below attempt 1", failed, succeeded, err)
+	}
+}

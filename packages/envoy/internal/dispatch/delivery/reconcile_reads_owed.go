@@ -112,9 +112,11 @@ func (r *Reconcile) readOwedRows(ctx context.Context, settings DeliverySettings,
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				slog.Warn("dispatch delivery: stopped reading owed delivery reads: rate limit",
 					"repo", row.repo, "subject", row.subject, "number", row.number, "error", err)
+				r.advanceUnsettled(ctx, row, now)
 				return limited
 			}
 			if ctx.Err() != nil {
+				r.advanceUnsettled(ctx, row, now)
 				return nil
 			}
 			c.read++
@@ -131,6 +133,7 @@ func (r *Reconcile) readOwedRows(ctx context.Context, settings DeliverySettings,
 		switch {
 		case err != nil:
 			c.failed++
+			r.advanceUnsettled(ctx, row, now)
 			if ctx.Err() == nil {
 				slog.Warn("dispatch delivery: did not settle an owed delivery read; a later pass reads it again",
 					"repo", row.repo, "subject", row.subject, "number", row.number, "error", err)
@@ -147,6 +150,20 @@ func (r *Reconcile) readOwedRows(ctx context.Context, settings DeliverySettings,
 		}
 	}
 	return nil
+}
+
+// advanceUnsettled advances row's obligation to the stored run where the read the pass stopped on,
+// at a rate limit or as it was cancelled, or whose settling failed, as one a cancellation cut
+// short, stored a later version before it stopped (advanceOwedRun), on a context that ctx's end
+// does not end: the pass leaves the row unsettled, and the re-run it stored would otherwise keep
+// the row's old obligation and age.
+func (r *Reconcile) advanceUnsettled(ctx context.Context, row owedReadRow, now time.Time) {
+	advanceCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), owedReadWriteTimeout)
+	defer cancel()
+	if err := advanceOwedRun(advanceCtx, r.pool, row.owedReadKey, now); err != nil {
+		slog.Warn("dispatch delivery: did not advance an owed read to the stored run; it stays owed as it was",
+			"repo", row.repo, "subject", row.subject, "number", row.number, "error", err)
+	}
 }
 
 // readOwedRow reads what row names as the intake would have read it: a merge through readMerge
@@ -296,29 +313,21 @@ func (s *scanRecoveries) visited(scan scanKind, facts int) {
 // one no stored row and no owed read held, and unowed, for a run, whether no read of it was owed. A
 // failed comparison makes every visited fact unknown, not a zero recovery.
 type scanWindow struct {
-	finds                    *scanRecoveries
-	kind                     scanKind
-	alone, unowed, removable []bool
-	err                      error
+	finds         *scanRecoveries
+	kind          scanKind
+	alone, unowed []bool
+	err           error
 }
 
-// mergeWindow checks the pull requests a merged-PR search window found, in one statement before any
-// is written: alone, whether no row is stored and no read is owed, which a row the search stores
-// then counts as a recovery (note); and removable, whether a row is stored and no read is owed,
-// which the search's deletion of a pull request it finds outside the population then counts as a
-// removal (noteRemoval).
 func (s *scanRecoveries) mergeWindow(ctx context.Context, q store.Queryer, repos []string, numbers []int) scanWindow {
 	w := scanWindow{finds: s, kind: scanMergedPullRequests}
 	if s != nil && len(repos) > 0 {
 		w.err = q.QueryRow(ctx, `
-			with x as (
-				select x.pos,
-					exists (select 1 from delivery_pull_requests p where p.repo = x.repo and p.number = x.number) as stored,
-					not exists (select 1 from delivery_reads_owed o where o.repo = x.repo and o.subject = 'merge' and o.number = x.number) as unowed
+			select array(
+				select not exists (select 1 from delivery_pull_requests p where p.repo = x.repo and p.number = x.number)
+					and not exists (select 1 from delivery_reads_owed o where o.repo = x.repo and o.subject = 'merge' and o.number = x.number)
 				from unnest($1::text[], $2::bigint[]) with ordinality as x(repo, number, pos)
-			)
-			select array(select not stored and unowed from x order by pos), array(select stored and unowed from x order by pos)`,
-			repos, numbers).Scan(&w.alone, &w.removable)
+				order by x.pos)`, repos, numbers).Scan(&w.alone)
 	}
 	return w
 }
@@ -413,28 +422,20 @@ func (w scanWindow) note(i int, at time.Time, fields ...any) {
 	}
 }
 
-// noteRemoval counts the merged-PR search's deletion of the window's i-th pull request, which it
-// found outside the population: a removal where the window's check found its row stored and no read
-// of it owed, and unknown where that check failed.
-func (w scanWindow) noteRemoval(i int, at time.Time, fields ...any) {
-	if w.finds == nil {
+// noteRemoval counts the merged-PR search's deletion of a pull request it found outside the
+// population, where its delete's transaction removed a row while no read of it was owed
+// (deletePullRequestAsRead): a row a read that began before the search inserted after the
+// window's check is counted too, as the check, made before the insert, could not.
+func (w scanWindow) noteRemoval(removed bool, at time.Time, fields ...any) {
+	if w.finds == nil || !removed {
 		return
 	}
-	s, scan, err := w.finds, w.kind, w.err
-	removed := err == nil && w.removable[i]
+	s, scan := w.finds, w.kind
 	s.mu.Lock()
-	tally := &s.scans[scan]
-	switch {
-	case err != nil:
-		tally.unknown++
-	case removed:
-		tally.removed++
-	}
+	s.scans[scan].removed++
 	s.mu.Unlock()
-	if removed {
-		slog.Info("dispatch delivery: a scan removed a row no event or owed read removed",
-			append([]any{"scan", scanNames[scan], "at", at}, fields...)...)
-	}
+	slog.Info("dispatch delivery: a scan removed a row no event or owed read removed",
+		append([]any{"scan", scanNames[scan], "at", at}, fields...)...)
 }
 
 func (s *scanRecoveries) log() {

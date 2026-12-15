@@ -711,7 +711,7 @@ func TestDeletingAPullRequestLogsItsOldMergeTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := deletePullRequestAsRead(ctx, pool, read); err != nil {
+	if _, err := deletePullRequestAsRead(ctx, pool, read); err != nil {
 		t.Fatalf("delete #13: %v", err)
 	}
 	changes := changesAfter(t, ctx, pool, before)

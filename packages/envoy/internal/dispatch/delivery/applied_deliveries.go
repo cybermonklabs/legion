@@ -14,8 +14,11 @@ import (
 // handler error, and Dispatch's redelivery sweep asks GitHub to send the deliveries of the last
 // three days again. applied_deliveries records each effect a delivery applied, keyed by GitHub's
 // delivery id (the envelope's SourceEventID) and the effect's name, in the transaction of the
-// effect: a delivery seen again writes none of the effects it applied, and a failed apply records
-// nothing, so its redelivery applies it again. The reconcile's own writes carry no delivery and
+// effect: a delivery seen again writes none of the effects it applied once (appliedOnce,
+// appliedInTx), and a failed apply records nothing, so its redelivery applies it again. A run and
+// its jobs are recorded the same way but written again whatever the record holds
+// (appliedMonotonic), since each of their rows takes only a version at or above its own and a
+// delivery seen again can read a newer answer. The reconcile's own writes carry no delivery and
 // are not keyed.
 
 // The effects a delivery applies, each one write of its own: a pull request's head row with the
@@ -38,7 +41,8 @@ const AppliedDeliveriesKept = 7 * 24 * time.Hour
 type deliveryIDKey struct{}
 
 // withDeliveryID is ctx carrying the GitHub delivery whose envelope the intake handles: every
-// effect written under it is written once for that delivery (appliedOnce, claimEffect).
+// effect written under it is recorded for that delivery (claimEffect), and written once where it
+// is applied once (appliedOnce, appliedInTx).
 func withDeliveryID(ctx context.Context, delivery string) context.Context {
 	if delivery == "" {
 		return ctx

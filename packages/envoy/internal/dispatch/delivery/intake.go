@@ -921,15 +921,16 @@ const owedReadWriteTimeout = 5 * time.Second
 // one after a `completed` one or an earlier attempt's, finishes only where GitHub meets the row's
 // obligation too. Where onlyOwed is set and no read is owed, it reads nothing. A read that finishes
 // deletes the row, only while the row still holds that state, so an owe a concurrent read or repair
-// made since stands (settleOwedRead). A read of a merge that a read of the pull request that began
-// later has written finishes only where the row as stored agrees with its answer (readMerge). A
-// read that does not finish owes the read, with the reason read gave, the delivery and the
-// obligation read was given (writeOwedRead), on a context that ctx's end does not end, since a read
-// that ran out of the message's time is the one most in need of its owe. Where
-// that write fails it answers the read's error joined with errDeliveryReadNotOwed, or with
-// errOwedReadRefused where Postgres refused the row itself, which deliver hands back. It answers
-// whether read stored the fact, and read's error, which deliver logs at WARN (`process event`) once
-// the read is owed.
+// made since stands, and is advanced to what the read stored where that is later (settleOwedRead).
+// A read of a merge that a read of the pull request that began later has written finishes only
+// where the row as stored agrees with its answer (readMerge). A read that does not finish owes the
+// read, with the reason read gave, the delivery and the obligation read was given (writeOwedRead).
+// Both writes run on a context that ctx's end does not end, since a read that ran out of the
+// message's time is the one most in need of its owe, and a finished read's advance of a superseded
+// row is the one way back to what it stored. Where the owe's write fails it answers the read's
+// error joined with errDeliveryReadNotOwed, or with errOwedReadRefused where Postgres refused the
+// row itself, which deliver hands back. It answers whether read stored the fact, and read's error,
+// which deliver logs at WARN (`process event`) once the read is owed.
 //
 // A failed read of the owed row's state is logged and the read goes on, for owe's obligation
 // alone: a read that finishes then deletes no row, which the repair reads again for the row's own,
@@ -950,9 +951,12 @@ func (in *Intake) readOwing(ctx context.Context, owe owedRead, onlyOwed bool, re
 		owe.need = owe.need.with(state.need)
 	}
 	wrote, again, readErr := read(owe.need)
+	oweCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), owedReadWriteTimeout)
+	defer cancel()
+	now := in.clock.Now()
 	if again == "" {
 		if owed {
-			if _, err := settleOwedRead(ctx, in.pool, owe.owedReadKey, state, "", 0, time.Time{}); err != nil {
+			if _, err := settleOwedRead(oweCtx, in.pool, owe.owedReadKey, state, "", 0, now); err != nil {
 				in.tuning.log.Warn("dispatch delivery: a finished read did not end its owed row; the repair reads it again",
 					"repo", owe.repo, "subject", owe.subject, "number", owe.number, "error", err)
 			}
@@ -960,9 +964,7 @@ func (in *Intake) readOwing(ctx context.Context, owe owedRead, onlyOwed bool, re
 		return wrote, readErr
 	}
 	owe.reason = again
-	oweCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), owedReadWriteTimeout)
-	defer cancel()
-	if err := writeOwedRead(oweCtx, in.pool, owe, in.clock.Now()); err != nil {
+	if err := writeOwedRead(oweCtx, in.pool, owe, now); err != nil {
 		notOwed := errDeliveryReadNotOwed
 		if owedWriteRefused(err) {
 			notOwed = errOwedReadRefused
