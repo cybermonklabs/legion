@@ -179,8 +179,10 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 // fakeClaude answers Claude Code's stream-json the way the probes recorded it: each user message
 // gets a system/init, then, once the step takes it, its user row in the transcript and the message
 // re-emitted as --replay-user-messages does (the same message, marked isReplay), then its script's
-// lines, then a result. A user
-// message's text picks its script:
+// lines, then a result. A user line whose uuid the fake already read in this process runs nothing:
+// it gets its re-emission alone, as Claude Code 2.1.310 and 2.1.311 skip a stdin line whose uuid
+// they already read ("Skipping duplicate user message"; run 20261215T102821Z-c953b4228f0f-02df).
+// A user message's text picks its script:
 //   - "/rename <title>": no init and no re-emission, an assistant line naming the title, a success
 //     result;
 //   - "handoff ok": a `legion` handoff_complete call and its result;
@@ -323,20 +325,35 @@ func fakeClaude() int {
 			}
 		}
 	}()
+	// seen is each user line's uuid the fake read: Claude Code keeps the uuids of the stdin lines
+	// it reads for the process's life, whatever became of each line, and checks each later line
+	// against them before it queues it.
+	seen := make(map[string]bool)
 	read := func() (fakeClaudeInput, error) {
-		var input fakeClaudeInput
-		in := <-lines
-		if in.err != nil {
-			return input, in.err
+		for {
+			var input fakeClaudeInput
+			in := <-lines
+			if in.err != nil {
+				return input, in.err
+			}
+			if os.Getenv("FAKE_CLAUDE_READ_AHEAD") == "" {
+				fmt.Fprintf(record, "in %s", in.line)
+			}
+			err := json.Unmarshal(in.line, &input)
+			if err == nil && input.Type == "user" && input.UUID != "" {
+				if seen[input.UUID] {
+					fmt.Fprintf(record, "skipped %s\n", input.UUID)
+					_ = out.Encode(map[string]any{"type": "user", "message": input.Message, "session_id": "s", "parent_tool_use_id": nil,
+						"uuid": input.UUID, "isReplay": true})
+					continue
+				}
+				seen[input.UUID] = true
+			}
+			if input.Type == "user" {
+				inputUUID, inputPending, inputStarted = input.UUID, true, false
+			}
+			return input, err
 		}
-		if os.Getenv("FAKE_CLAUDE_READ_AHEAD") == "" {
-			fmt.Fprintf(record, "in %s", in.line)
-		}
-		err := json.Unmarshal(in.line, &input)
-		if input.Type == "user" {
-			inputUUID, inputPending, inputStarted = input.UUID, true, false
-		}
-		return input, err
 	}
 	var recordedCommand string
 	write := func(line []byte) {
