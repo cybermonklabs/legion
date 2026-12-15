@@ -821,6 +821,37 @@ theorem ok_moot_owe {st : Stepping} {m : Owed → Bool} {ow : Owe} (h : Ok s e A
     exact Or.inr ⟨rfl, Or.inl ⟨_, List.mem_cons_self, Or.inl ⟨rfl, h1.symm, h2.symm, h3.symm⟩⟩⟩
   · simpa only [owe_eq, mootOwed_eq] using h.lines
 
+theorem ok_moot_owe_frame {st mid : Stepping} {m : Owed → Bool} {ow : Owe}
+    (h : Ok s e A st)
+    (hm : ∀ o, m o = true → o.task = ow.task ∧ o.place = ow.place ∧ o.role = ow.role)
+    (hr : ow.resent = false)
+    (hi : mid.s.issue = (mootOwed st m Core.EntrySuperseded).s.issue)
+    (ho : mid.s.owner = (mootOwed st m Core.EntrySuperseded).s.owner)
+    (ha : mid.s.applied = (mootOwed st m Core.EntrySuperseded).s.applied)
+    (hd : mid.s.owed = (mootOwed st m Core.EntrySuperseded).s.owed)
+    (hl : mid.s.lastEffect = (mootOwed st m Core.EntrySuperseded).s.lastEffect)
+    (he : mid.effects = (mootOwed st m Core.EntrySuperseded).effects)
+    (hln : mid.s.tasks = st.s.tasks) (hpull : mid.s.pullRequest = st.s.pullRequest) :
+    Ok s e A (owe mid EffectOweTask ow) := by
+  have base := ok_moot_owe h hm hr
+  have heff : (owe mid EffectOweTask ow).effects =
+      (owe (mootOwed st m Core.EntrySuperseded) EffectOweTask ow).effects := by
+    simp only [owe_eq, owedEffects, he, hi, ho, hl]
+  have owed : (owe mid EffectOweTask ow).s.owed =
+      (owe (mootOwed st m Core.EntrySuperseded) EffectOweTask ow).s.owed := by
+    simp only [owe_eq, hd, hl]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · simpa only [owe_eq, hi, mootOwed_eq] using h.issue
+  · simpa only [owe_eq, ho, mootOwed_eq] using h.owner
+  · simpa only [owe_eq, ha, mootOwed_eq] using h.applied
+  · rw [heff]; exact base.good
+  · intro o hmem
+    rw [owed] at hmem
+    rw [heff]
+    exact base.owed o hmem
+  · simpa only [owe_eq, hln] using h.lines
+  · simpa only [owe_eq, hpull] using h.pull
+
 theorem ok_moot_mergeBase {st : Stepping} {t : Task} {m : Owed → Bool}
     (h : Ok s e A st) (ht : C5Frames.Linked s t)
     (hphase : (stepAt t t.«at»).1.phase = Merging)
@@ -1089,6 +1120,25 @@ elab "ok_step2" : tactic => do
   let snd? (y : Expr) : Option Expr := match y with
     | .proj ``Prod 1 z => some z
     | _ => if y.isAppOfArity ``Prod.snd 3 then some y.appArg! else none
+  if x.isAppOfArity ``Workflow.owe 3 then
+    let mid := x.getArg! 0
+    if mid.isAppOfArity ``Workflow.Stepping.mk 3 then
+      let effects := mid.getArg! 1
+      let pre? := match effects with
+        | .proj ``Workflow.Stepping 1 z => some z
+        | .app (.const ``Workflow.Stepping.effects _) z => some z
+        | _ => none
+      if let some pre := pre? then
+        if pre.isAppOfArity ``Workflow.mootOwed 3 then
+          let source ← Lean.Elab.Term.exprToSyntax (pre.getArg! 0)
+          let predicate ← Lean.Elab.Term.exprToSyntax (pre.getArg! 1)
+          evalTactic (← `(tactic| refine (ok_moot_owe_frame (st := $source) (m := $predicate) ?_
+            (fun o hmo => by
+              simp only [Bool.and_eq_true, beq_iff_eq] at hmo
+              exact ⟨hmo.1.1, hmo.1.2, hmo.2⟩) rfl
+            rfl rfl rfl rfl rfl rfl
+            (by simp only [mootOwed_eq]) (by simp only [mootOwed_eq]))))
+          return
   if x.isAppOfArity ``Workflow.owe 3 && (x.getArg! 0).isAppOf ``Workflow.mootOwed then
     evalTactic (← `(tactic| (refine ok_moot_owe ?_ (fun o hmo => by
       simp only [Bool.and_eq_true, beq_iff_eq] at hmo
@@ -1139,10 +1189,12 @@ theorem Ok.stopLost {st : Stepping} {ti : Nat} {lost : Int64} {w : StepRecord}
   ok_unfold [Workflow.stopLost]
   repeat' ok_step2
 
+set_option maxHeartbeats 1000000 in
 theorem Ok.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Ok s e A st) (ht : C5Frames.Linked s t) : Ok s e A (enter st t mb c reason n) := by
   ok_unfold [Workflow.enter]
   repeat' ok_entry_step
+  all_goals exact (Ok.holdsStart h ht).lines
 
 theorem Ok.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ok s e A st) :
     Ok s e A (moveOn st ti c n w) := by
@@ -1170,6 +1222,8 @@ theorem Ok.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {rea
   ok_unfold [Workflow.returnWork]
   repeat' ok_step2
   all_goals first
+    | exact (Ok.returnAttested h).lines
+    | exact C5Frames.linked_of_fields (C5Frames.linked_getD (Ok.returnAttested h).lines _) rfl rfl
     | exact ok_emit' (by assumption) (tells_quiet (by assumption))
     | exact ok_emit' (by assumption) (countRound_quiet _ _ _ _ _ (by assumption))
 
@@ -1922,6 +1976,9 @@ theorem work_point_closes_nothing_coverage :
   decide
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
+
+/-- info: 'Workflow.step_good' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms step_good
 
 /-- info: 'Workflow.open_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms open_once

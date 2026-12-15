@@ -25,6 +25,24 @@ theorem refutes_resend : ¬ ResendOpensNothing step := by
   let s := (Workflow.step reentered (NewReport 200 staleTester)).1
   exact h s (NewReport 200 staleTester) 0 (by decide) (by decide) (by decide) (by decide) (by decide)
 
+theorem refutes_open_once : ¬ OpenOnce step := by
+  intro h
+  apply refutes_resend
+  intro s e
+  dsimp only
+  intro i hi hk hr hnext hopen
+  obtain ⟨j, hj, o, hji, hex, _⟩ := (h s e).2.1 (i + 1) hnext hopen
+  have hj0 : j = i := by omega
+  subst j
+  have hs : (step s e).2[i].kind ≠ EffectStop := by
+    rcases hk with hk | hk <;> rw [hk] <;> decide
+  have hn : expects s ((step s e).2[i]'hj) = none := by simp [expects, hr, hs]
+  rw [hn] at hex
+  cases hex
+
+/-- info: 'Workflow.Faults.OpenOnResend.refutes_open_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes_open_once
+
 open C5Witness in
 theorem refutes : ¬ RefusedAgainOpensNothing step := by
   intro h

@@ -49,15 +49,14 @@ theorem linked_merging {s : State} {t : Task} {place : Int64} (h : Linked s t)
       (stepAt original place).1.phase = Merging ∧ (stepAt original place).1.role = (stepAt t place).1.role := by
   rcases h with hl | ⟨original, ho, hi, hl⟩
   · unfold stepAt at hm
-    split at hm <;> simp only [hl, List.getD_nil, Prod.fst] at hm <;> exact absurd hm (by decide)
+    split at hm <;> simp only [hl, List.getD_nil] at hm <;> exact absurd hm (by decide)
   · have hs : stepAt original place = stepAt t place := by simp only [stepAt, hl]
     exact ⟨original, ho, hi, by rw [hs]; exact hm, by rw [hs]⟩
 
 theorem countRound_fields (s : State) (t : Task) (pr : PullRequest) (place : Int64) :
     (countRound s t pr place).1.id = t.id ∧ (countRound s t pr place).1.line = t.line := by
   unfold countRound
-  simp only [Id.run_pure, Id.run_bind, show ∀ {α : Type} (x : α), (pure x : Id α) = x from fun _ => rfl,
-    show ∀ {α : Type} (x : Id α), Id.run x = x from fun _ => rfl]
+  dsimp only
   repeat' split
   all_goals simp only [Id.run_bind, Id.run_pure, true_and]
 
