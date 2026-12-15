@@ -753,7 +753,10 @@ describe("the live view's stop", () => {
    * marks the Send accepted before any timer or I/O callback runs. The handled-attempt record
    * cannot stand for that: `acceptUserTurn` writes it before it reads the session's Dispatch
    * configuration from disk and asks for the accept, and Stop withdraws only an accepted Send
-   * (`withdrawForStop`), so a Stop between the two leaves that Send to its accept.
+   * (`withdrawForStop`), so a Stop between the two leaves that Send to its accept. A row whose
+   * stand-in holds or delays its answer to an accept must not use this wait: it would end while
+   * that Send still waits for its answer. The count is this row's own: the harness's `fetch`
+   * refuses every request from a session whose row has ended (`recordingFetch`).
    */
   const accepted = (what: string, accepts: readonly unknown[], count: number) =>
     until(what, () => accepts.length === count);
@@ -788,6 +791,27 @@ describe("the live view's stop", () => {
       },
     };
   }
+
+  test("an accept from a session whose row has ended never reaches Dispatch's stand-in, so a row counts only its own accepts", async () => {
+    const { accepts } = await bootDirectSession("ended-row-accept");
+    const accept = () =>
+      fetch(
+        `${process.env.DISPATCH_URL}/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+        {
+          method: "POST",
+          headers: { "Idempotency-Key": "ended-row-accept" },
+          body: JSON.stringify({ actor: { id: session, kind: "session" } }),
+        }
+      );
+    // The work of a session booted in the row before this one.
+    await expect(rowScope.run(currentRow - 1, accept)).rejects.toThrow(
+      "stopped fetch from an ended row"
+    );
+    expect(accepts).toEqual([]);
+    // Control: the same accept from this row's own work reaches the stand-in and is counted.
+    expect((await accept()).status).toBe(200);
+    expect(accepts).toHaveLength(1);
+  });
 
   test("a stop withdraws queued steers and asides before abort in one synchronous turn, settles their claims and records one private entry; a card stays", async () => {
     const host = createQueuedInputHost();
@@ -1311,6 +1335,36 @@ describe("the live view's stop", () => {
     ).toBeUndefined();
     expect(relayAnswers("picture-stop-claim")).toEqual(["received", "done"]);
     expect(relayAnswers("ordered-stop-claim")).toEqual(["received", "done"]);
+  });
+
+  test("a Send whose accept Dispatch has not answered when Stop arrives is not withdrawn: Stop's answer names nothing, and the Send reaches the host after the stop", async () => {
+    const host = createQueuedInputHost();
+    const answer = Promise.withResolvers<AcceptAnswer>();
+    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
+      "open-accept",
+      { ...host, accept: () => answer.promise, idle: () => false }
+    );
+    await watch();
+    await emit("agent_start");
+    const turnId = running();
+    agent.push(directDispatchEnvelope("steer", "open-accept"), "open-accept-claim");
+    // The request alone: Dispatch holds its answer, so the Send is not accepted (`accepted` would
+    // say it is).
+    await until("the Send's accept to reach Dispatch", () => accepts.length === 1);
+    await interrupt(turnId, "open-accept-stop");
+    expect(host.calls).toEqual([
+      { kind: "withdraw", tags: [], options: { forInterrupt: true }, sessionID: session },
+      { kind: "abort" },
+      { kind: "after-withdraw" },
+    ]);
+    await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+    expect(answers("open-accept-stop")).toEqual([stopped]);
+    expect(inputs).toEqual([]);
+    answer.resolve({ accepted: true });
+    await settled("the Send to reach the host after the stop", delivered(1));
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    expect(stopEntries(fixture)).toEqual([]);
+    expect(replies).toEqual([]);
   });
 
   test("an old host keeps accepted Sends waiting for pictures and ordered handoff after Stop", async () => {
