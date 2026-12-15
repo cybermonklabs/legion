@@ -39,15 +39,31 @@ def lastStepReport (s : State) (t : Task) : Handoff :=
       summary := row.summary, body := row.report }
   else default
 
+/-- doc.go:697-699, a hold on the acceptance that still holds the task at index `k` of `X`, told as a move tells it,
+with no phase-finished notice before it, from `X` to `Y`, whole: the task held for its children, the hold's code
+added to its told codes where they lack it, and then the retro-held notice numbered after `X`'s last effect id;
+nothing else. A move's hold also updates the running agents (`Entry`); a release does not move the task. -/
+def HoldTold (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
+  let T := X.s.tasks.getD k default
+  let hold := retroHoldOf X.s T
+  let fresh := !T.retroHeldTold.contains hold.1.code
+  let held := { T with
+    state := TaskHeldForChildren,
+    retroHeldTold := if fresh = true then sortStrings (T.retroHeldTold ++ [hold.1.code]) else T.retroHeldTold }
+  Y.s = { X.s with
+    tasks := X.s.tasks.set k held,
+    lastEffect := if fresh = true then X.s.lastEffect + 1 else X.s.lastEffect } ∧
+  Y.effects = X.effects ++ (if fresh = true then [{ retroHeldOf X.s T hold.1 with id := X.s.lastEffect + 1 }] else [])
+
 /-- doc.go's release of the task at index `k` of `X`, giving `Y`. A task not held for its children at its retro is
 left. Where one of the three holds on the acceptance still holds it, that hold is told as a move tells it, with no
-phase-finished notice before it. Where none does, the task runs again where it stands, MovedAt is the event's time,
-and its place is entered as a move enters it, not moved back, with no reason and no notice of the move, carrying the
-report of its last step. -/
+phase-finished notice before it (`HoldTold`). Where none does, the task runs again where it stands, MovedAt is the
+event's time, and its place is entered as a move enters it, not moved back, with no reason and no notice of the move,
+carrying the report of its last step. -/
 def ReleaseOne (k : Nat) (X Y : Stepping) : Prop :=
   (¬ HeldAtRetro (X.s.tasks.getD k default) → Y = X) ∧
   (HeldAtRetro (X.s.tasks.getD k default) → (retroHoldOf X.s (X.s.tasks.getD k default)).2 = true →
-    Y.«at» = X.«at» ∧ Entry X k (X.s.tasks.getD k default) false default "" default [] Y.s Y.effects) ∧
+    Y.«at» = X.«at» ∧ HoldTold X k Y) ∧
   (HeldAtRetro (X.s.tasks.getD k default) → (retroHoldOf X.s (X.s.tasks.getD k default)).2 = false →
     Y.«at» = X.«at» ∧ Y.s.movedAt = X.«at» ∧
       Entry { X with s.movedAt := X.«at» } k { X.s.tasks.getD k default with state := TaskRunning } false
@@ -111,35 +127,24 @@ theorem lastReport_eq (s : State) (t : Task) : lastReport s t = lastStepReport s
 
 theorem default_notice_kind : (default : Notice).kind = "" := rfl
 
-/-- A hold that still holds the task at index `k` is told as a move tells it. -/
-theorem holdRetro_entry {X : Stepping} {k : Nat} {hold : RetroHold}
+/-- A hold that still holds the task at index `k` is told as a move tells it (`HoldTold`). -/
+theorem holdRetro_told {X : Stepping} {k : Nat} {hold : RetroHold}
     (hr : retroHoldOf X.s (X.s.tasks.getD k default) = (hold, true)) :
-    Entry X k (X.s.tasks.getD k default) false default "" default []
-      (holdRetro X k (X.s.tasks.getD k default) hold default).s
-      (holdRetro X k (X.s.tasks.getD k default) hold default).effects := by
-  generalize X.s.tasks.getD k default = T at hr ⊢
-  unfold Entry
+    HoldTold X k (holdRetro X k (X.s.tasks.getD k default) hold default) := by
+  unfold HoldTold
   dsimp only
-  rw [hr]
-  rw [holdRetro_eq, tellEnded_spec]
+  generalize X.s.tasks.getD k default = T at hr ⊢
+  rw [hr, holdRetro_eq, tellEnded_spec]
+  have hl : afterTold (default : Notice) X.s.lastEffect = X.s.lastEffect := by
+    simp [afterTold, default_notice_kind]
+  have he : toldAt (default : Notice) (X.s.lastEffect + 1) = [] := by
+    simp [toldAt, default_notice_kind]
   by_cases hf : (!T.retroHeldTold.contains hold.code) = true
-  · simp only [hf, ↓reduceIte]
-    refine ⟨fun _ => ⟨?_, ?_, ?_, ?_, ?_⟩, fun h => by simp at h, fun h => by simp at h,
-      fun h => by simp at h, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
-    all_goals first
-      | rfl
-      | (have hf' : hold.code ∉ T.retroHeldTold := by simpa using hf
-         unfold Same
-         simp [List.map_append, emit_eq, unId, hf, hf', retroHeldOf, told, toldAt, default_notice_kind])
+  · simp only [hf, ↓reduceIte, emit_eq, hl, he, List.append_nil]
+    constructor <;> first | trivial | rfl
   · have hf0 : (!T.retroHeldTold.contains hold.code) = false := by simpa using hf
-    simp only [hf0, Bool.false_eq_true, ↓reduceIte]
-    refine ⟨fun _ => ⟨?_, ?_, ?_, ?_, ?_⟩, fun h => by simp at h, fun h => by simp at h,
-      fun h => by simp at h, fun h => by simp at h, fun h => by simp at h, fun h => by simp at h⟩
-    all_goals first
-      | rfl
-      | trivial
-      | (unfold Same
-         simp [List.map_append, unId, told, toldAt, default_notice_kind])
+    simp only [hf0, Bool.false_eq_true, ↓reduceIte, hl, he, List.append_nil]
+    constructor <;> first | trivial | rfl
 
 /-- The release loop after the tasks before `k`: a chain of releases from `B`, keeping what `Kept` names and every
 task's id. -/
@@ -223,7 +228,7 @@ theorem heldReleased_releaseHeldRetro (B : Stepping) (hN : (B.s.tasks.map (·.id
               ((retroHoldOf b.s (b.s.tasks.getD k default)).1, true) := Prod.ext rfl hr
           have hK := SettleKeeps.Kept.holdRetro (ti := k) (t := b.s.tasks.getD k default)
             (hold := (retroHoldOf b.s (b.s.tasks.getD k default)).1) (n := default) (SettleKeeps.Kept.refl b)
-          refine ⟨_, rfl, hb.extend ⟨fun h => absurd hH h, fun _ _ => ⟨hK.1, holdRetro_entry hrr⟩,
+          refine ⟨_, rfl, hb.extend ⟨fun h => absurd hH h, fun _ _ => ⟨hK.1, holdRetro_told hrr⟩,
             fun _ h => by rw [hr] at h; exact absurd h (by decide)⟩ hK
             (SettleFrame.frame_holdRetro b k _ _ default rfl).1.2.2.1⟩
       · have hb' : (!(stepAt (b.s.tasks.getD k default) (b.s.tasks.getD k default).«at»).2 ||
@@ -250,13 +255,11 @@ theorem heldReleased_releaseHeldRetro (B : Stepping) (hN : (B.s.tasks.map (·.id
 
 /-! ## A pass only adds effects -/
 
-theorem same_prefix {effs pre suffix : List Effect} (h : Same effs (pre ++ suffix)) :
-    ∃ l, effs.map unId = pre.map unId ++ l := ⟨suffix.map unId, by rw [h, List.map_append]⟩
-
-theorem output_prefix {next : State} {pre suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : EntryOutput next pre suffix s' effs) : ∃ l, effs.map unId = pre.map unId ++ l := by
-  obtain ⟨-, ⟨post, hp, -⟩, -⟩ := h
-  exact ⟨post.map unId, by rw [hp, List.map_append]⟩
+theorem output_prefix {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suffix : List Effect}
+    {s' : State} {effs : List Effect} (h : EntryOutput next last ra pre suffix s' effs) :
+    ∃ l, effs.map unId = pre.map unId ++ l := by
+  rw [h.2]
+  exact ⟨(stamped last suffix).map unId, List.map_append⟩
 
 theorem prefix_trans {a b c : List Effect} (h1 : ∃ l, b.map unId = a.map unId ++ l)
     (h2 : ∃ l, c.map unId = b.map unId ++ l) : ∃ l, c.map unId = a.map unId ++ l := by
@@ -292,7 +295,7 @@ theorem Entry.prefix {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact prefix_of_out (by simp [List.prefix_append]) (same_prefix (h3 hh hc ha).2.2.2.2)
+      · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h3 hh hc ha))
       · refine by_prop (h4 hh hc ha)
           (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
           (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho)) (fun hr => ?_)
@@ -302,8 +305,8 @@ theorem Entry.prefix {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho))
           (fun ho => prefix_of_out (by simp [List.prefix_append]) (output_prefix ho))
-    · exact prefix_of_out (by simp [List.prefix_append]) (same_prefix (h2 hh hc).2.2.2.2.2.2.2.2.2)
-  · exact prefix_of_out (by simp [List.prefix_append]) (same_prefix (h1 hh).2.2.2.2)
+    · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h2 hh hc))
+  · exact prefix_of_out (by simp [List.prefix_append]) (output_prefix (h1 hh))
 
 /-- A release only adds effects. -/
 theorem ReleaseOne.prefix {k : Nat} {X Y : Stepping} (h : ReleaseOne k X Y) :
@@ -313,7 +316,9 @@ theorem ReleaseOne.prefix {k : Nat} {X Y : Stepping} (h : ReleaseOne k X Y) :
   · cases hr : (retroHoldOf X.s (X.s.tasks.getD k default)).2
     · obtain ⟨l, hl⟩ := Entry.prefix (h3 hH hr).2.2
       exact ⟨l, hl⟩
-    · exact Entry.prefix (h2 hH hr).2
+    · obtain ⟨-, -, he⟩ := h2 hH hr
+      rw [he]
+      exact ⟨_, List.map_append⟩
   · rw [h1 hH]
     exact ⟨[], by simp⟩
 
@@ -470,8 +475,8 @@ theorem settle_passes_coverage :
 info: 'Workflow.SettlePasses.heldReleased_releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms heldReleased_releaseHeldRetro
-/-- info: 'Workflow.SettlePasses.holdRetro_entry' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms holdRetro_entry
+/-- info: 'Workflow.SettlePasses.holdRetro_told' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms holdRetro_told
 /-- info: 'Workflow.SettlePasses.HeldReleased.prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms HeldReleased.prefix
 /-- info: 'Workflow.SettlePasses.later_same' depends on axioms: [propext, Classical.choice, Quot.sound] -/

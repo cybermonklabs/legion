@@ -479,10 +479,10 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) :
     s'.rows = B.s.rows ∨ ∃ row : Row, row.task = T'.id ∧ s'.rows = putRow B.s.rows row := by
-  have hout : ∀ {next : State} {pre suf : List Effect}, EntryOutput next pre suf s' effs → s'.rows = next.rows := by
-    intro next pre suf ho
-    obtain ⟨⟨last, ws, ra, he⟩, -⟩ := ho
-    rw [he]
+  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
+      EntryOutput next last ra pre suf s' effs → s'.rows = next.rows := by
+    intro next last ra pre suf ho
+    rw [ho.1]
   have hput : ∀ (W : State) (step : LineStep),
       (if (enteredRow W T' step).2 = true then putRow B.s.rows (enteredRow W T' step).1 else B.s.rows) = B.s.rows ∨
       ∃ row : Row, row.task = T'.id ∧
@@ -495,16 +495,17 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  have fin : ∀ {next : State} {pre suf : List Effect}, EntryOutput next pre suf s' effs →
+  have fin : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
+      EntryOutput next last ra pre suf s' effs →
       (next.rows = B.s.rows ∨ ∃ row : Row, row.task = T'.id ∧ next.rows = putRow B.s.rows row) →
       s'.rows = B.s.rows ∨ ∃ row : Row, row.task = T'.id ∧ s'.rows = putRow B.s.rows row := by
-    intro next pre suf ho hn
+    intro next last ra pre suf ho hn
     rw [hout ho]
     exact hn
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact Or.inl (h3 hh hc ha).2.2.1
+      · exact fin (h3 hh hc ha) (Or.inl rfl)
       · refine by_prop (h4 hh hc ha)
           (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
           (fun ho => fin ho (hput _ _)) (fun hr => ?_)
@@ -512,8 +513,8 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
         refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => fin ho (hput _ _)) (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => fin ho (hput _ _)) (fun ho => fin ho (hput _ _))
-    · exact Or.inl (h2 hh hc).2.2.2.2.2.2.2.1
-  · exact Or.inl (h1 hh).2.2.1
+    · exact fin (h2 hh hc) (Or.inl rfl)
+  · exact fin (h1 hh) (Or.inl rfl)
 
 theorem rows_forget (st : Stepping) (task : String) : (forgetRunningAgent st task).s.rows = st.s.rows := by
   rw [forgetRunningAgent_spec]
@@ -758,9 +759,7 @@ theorem moveOn_moves (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
     generalize enter { B with s.tasks := B.s.tasks.set j { B.s.tasks.getD j default with
       «at» := (B.s.tasks.getD j default).«at» + 1 } } { B.s.tasks.getD j default with
       «at» := (B.s.tasks.getD j default).«at» + 1 } false c "" n = E at he ⊢
-    have hx := enters_extend (E.s.lastEffect + 1) he
-      (show Same [{ endStepOf (workedEnd w) with id := E.s.lastEffect + 1 }]
-        [endStepOf (workedEnd w)] by simp [Same, unId, endStepOf])
+    have hx := enters_extend [endStepOf (workedEnd w)] he
     rw [emit_eq]
     exact hx
 
@@ -1619,15 +1618,16 @@ theorem passAttested_other (x : Stepping) (j : Nat) (hw : (x.s.tasks.getD j defa
 theorem entry_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) : ∃ X : Task, s'.tasks = B.s.tasks.set i X := by
-  have hout : ∀ {next : State} {pre suf : List Effect}, EntryOutput next pre suf s' effs → s'.tasks = next.tasks :=
-    fun ⟨⟨_, _, _, he⟩, _⟩ => by rw [he]
+  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
+      EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
+    fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact ⟨_, (h3 hh hc ha).1⟩
+      · exact ⟨_, hout (h3 hh hc ha)⟩
       · refine by_prop (h4 hh hc ha)
           (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
           (fun ho => ⟨_, hout ho⟩) (fun hr => ?_)
@@ -1635,8 +1635,8 @@ theorem entry_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
         refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => ⟨_, hout ho⟩) (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => ⟨_, hout ho⟩) (fun ho => ⟨_, hout ho⟩)
-    · exact ⟨_, (h2 hh hc).1⟩
-  · exact ⟨_, (h1 hh).1⟩
+    · exact ⟨_, hout (h2 hh hc)⟩
+  · exact ⟨_, hout (h1 hh)⟩
 
 /-- A move from `B` of the task at index `k` leaves every other task of `B`. -/
 theorem movesFrom_other {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord} {s' : State}
@@ -2372,15 +2372,16 @@ theorem entry_task_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
   have hw : ∀ X : Task, X.«at» = T'.«at» → ((B.s.tasks.set i X).getD i default).«at» = T'.«at» := fun X hX => by
     rw [getD_set_self hi]; exact hX
   have hwait : (if HoldPoint T' then { T' with retroHeldTold := [] } else T').«at» = T'.«at» := by split <;> rfl
-  have hout : ∀ {next : State} {pre suf : List Effect}, EntryOutput next pre suf s' effs → s'.tasks = next.tasks :=
-    fun ⟨⟨_, _, _, he⟩, _⟩ => by rw [he]
+  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
+      EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
+    fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · rw [(h3 hh hc ha).1]; exact hw _ rfl
+      · rw [hout (h3 hh hc ha)]; exact hw _ rfl
       · refine by_prop (h4 hh hc ha)
           (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
           (fun ho => by rw [hout ho]; exact hw _ hwait) (fun hr => ?_)
@@ -2389,8 +2390,8 @@ theorem entry_task_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
           (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
-    · rw [(h2 hh hc).1]; exact hw _ rfl
-  · rw [(h1 hh).1]; exact hw _ rfl
+    · rw [hout (h2 hh hc)]; exact hw _ rfl
+  · rw [hout (h1 hh)]; exact hw _ rfl
 
 /-- A move from `B` of the task at index `k`, its pass `T` with its wait left: past the last place it waits for
 nothing; else it stands at the next place. -/

@@ -24,7 +24,7 @@ fields and the effects under `AttestationsSettled`, and also the time and those 
 - `retroCase` is `soloCase` with a retro after `x`'s one step. The copy enters the retro: it keeps a run of the
   implementer there and owes the task. `free_runs_owed` gives the copy's output and `holdOut`, `x` held for its
   children at the retro with no run kept and nothing owed, both under `AttestationsSettled`. They differ in the tasks,
-  runs, owed tasks, last effect id and effects (`holdOut_writes`).
+  runs, owed tasks, Beneath, last effect id and effects (`holdOut_writes`).
 
 Why the fields are free. In `MovedStep` the stepping `B` that a move starts from is tied to the stepping before it only
 by `AttestFrame`: runs, owed, applied, `MovedAt`, each task's place, and effects that are tells and reads. Past the last
@@ -556,20 +556,22 @@ abbrev retroTask : Task := retroCase.s.tasks.getD 0 default
 /-- The copy's settle of `retroCase`: `x` enters its retro, a run of the implementer kept there and the task owed. -/
 def retroOut : Stepping := settleAttestations retroCase
 
-/-- The copy's settle of `retroCase` with Beneath `["c"]`, with its Beneath put back: `x` held for its children at its
-retro, no run kept and nothing owed. -/
-def holdOut : Stepping := { settleAttestations { retroCase with s.beneath := ["c"] } with s.beneath := [] }
+/-- The copy's settle of `retroCase` with Beneath `["c"]`: `x` held for its children at its retro, no run kept and
+nothing owed. The whole `Entry` fixes the output's Beneath to that of the stepping the move starts from, and
+`AttestFrame` leaves that stepping's Beneath free, so the output keeps `["c"]`. -/
+def holdOut : Stepping := settleAttestations { retroCase with s.beneath := ["c"] }
 
 /-- `x` held for its children at its retro, its retro-held code told. -/
 def holdTask : Task :=
   { retroTask with «at» := 2, wait := "", state := TaskHeldForChildren, retroHeldTold := [signOffChildInWorkflow] }
 
-/-- The two outputs differ in the tasks, runs, owed tasks, last effect id and effects, and in nothing else: the copy
-owes the task and opens its wait before the phase-finished notice and the end of the run; the held move tells the
-retro-held notice after the phase-finished one. -/
+/-- The two outputs differ in the tasks, runs, owed tasks, Beneath, last effect id and effects, and in nothing else:
+the copy owes the task and opens its wait before the phase-finished notice and the end of the run; the held move tells
+the retro-held notice after the phase-finished one. -/
 theorem holdOut_writes :
     retroOut.s.runs ≠ [] ∧ retroOut.s.owed ≠ [] ∧
-      holdOut.s = { retroOut.s with tasks := [holdTask], runs := [], owed := [], lastEffect := 3 } ∧
+      holdOut.s =
+        { retroOut.s with tasks := [holdTask], runs := [], owed := [], beneath := ["c"], lastEffect := 3 } ∧
       retroOut.s.tasks = [{ retroTask with «at» := 2, wait := "" }] ∧ holdOut.«at» = retroOut.«at» ∧
       retroOut.effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
       holdOut.effects.map (·.kind) = [EffectNotice, EffectNotice, EffectEndStep] := by
@@ -594,9 +596,7 @@ theorem retro_movesFrom :
   refine ⟨fun _ => ?_, fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel),
     fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel),
     fun h => absurd h (by decide +kernel)⟩
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
-  show List.map unId _ = List.map unId _
-  decide +kernel
+  exact ⟨by decide +kernel, by decide +kernel⟩
 
 theorem retro_settled : AttestationsSettled retroCase holdOut :=
   ⟨by decide +kernel,
@@ -605,11 +605,39 @@ theorem retro_settled : AttestationsSettled retroCase holdOut :=
 
 /-- Runs and Owed: doc.go:94-98 and 106-107. Entering the retro keeps a run of its role and claim at a new entry,
 owes the task and Owed keeps it (doc.go:620-625); the move holds the start instead only where Beneath, Resting or
-OpenChildren of the issue holds it (doc.go:642-652), and here all three are empty. -/
+OpenChildren of the issue holds it (doc.go:642-652), and the input's three are empty. The held output starts from a
+stepping whose Beneath `AttestFrame` leaves free (`retroB`). -/
 theorem free_runs_owed :
     AttestationsSettled retroCase retroOut ∧ AttestationsSettled retroCase holdOut ∧
       retroOut.s.runs ≠ holdOut.s.runs ∧ retroOut.s.owed ≠ holdOut.s.owed :=
   ⟨copy_settled retroCase (by decide), retro_settled, by decide +kernel, by decide +kernel⟩
+
+/-! ## The copy and doc.go disagree on the gate's read
+
+doc.go:569-574: where the merge's gate is read, "before it is read, each task whose attestation is complete is made
+done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step". The copy's
+`mergeAttested` (Attest.lean:643-651) returns before `queueAttestationRead` once another task is not done, so a gate
+that another task shuts asks no read. `gateRead` (GateRules.lean) states the read as the copy does. -/
+
+/-- A run of `m`'s implementer at its place, so that `m`'s ancestry read can be asked. -/
+def gateRun : Run := { (default : Run) with task := "m", place := 1, role := Implementer, entry := 1, given := true }
+
+/-- `SettleAttest.gateCase` (`m` waits at its last step before its merge, `o` not done) with that run. -/
+def gateReadCase : Stepping := { gateCase with s.runs := [gateRun] }
+
+/-- On `gateReadCase` the gate is read and stays shut, and `m`, once passed, has a read due. The copy's own
+`queueAttestationRead` after the rounds asks `m`'s read, but the copy's settle asks no read, and `m` still waits for
+attestation. -/
+theorem gate_read_not_asked :
+    SettleAttest.MovesOn gateReadCase.s (gateReadCase.s.tasks.getD 0 default) ∧
+    GateRead (gateReadCase.s.tasks.getD 0 default) ∧ ¬ GateOpensAt (settleAt gateReadCase 0) 0 ∧
+    ReadDue gateReadCase.s { gateReadCase.s.tasks.getD 0 default with state := TaskPassed } ∧
+    (queueAttestationRead (finishAttested gateReadCase) (finishAttested gateReadCase).s
+      ((finishAttested gateReadCase).s.tasks.getD 0 default)).effects.any
+        (fun f => f.kind == EffectReadInputs && f.inputs.task == "m") = true ∧
+    (settleAttestations gateReadCase).effects.any (fun f => f.kind == EffectReadInputs) = false ∧
+    ((settleAttestations gateReadCase).s.tasks.getD 0 default).wait = WaitAttestation := by
+  decide +kernel
 
 /-! ## The relations do not fix the settle -/
 
@@ -898,5 +926,9 @@ info: 'Workflow.SettleDetermined.solo_rejects' depends on axioms: [propext, Clas
 info: 'Workflow.SettleDetermined.solo_shape_rejects' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms solo_shape_rejects
+/--
+info: 'Workflow.SettleDetermined.gate_read_not_asked' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms gate_read_not_asked
 
 end Workflow.SettleDetermined

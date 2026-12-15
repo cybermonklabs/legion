@@ -42,15 +42,16 @@ theorem entry_task_rounds {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : 
   have hw : ∀ X : Task, X.rounds = T'.rounds → ((B.s.tasks.set i X).getD i default).rounds = T'.rounds :=
     fun X hX => by rw [SettleFrame.getD_set_self hi]; exact hX
   have hwait : (if HoldPoint T' then { T' with retroHeldTold := [] } else T').rounds = T'.rounds := by split <;> rfl
-  have hout : ∀ {next : State} {pre suf : List Effect}, EntryOutput next pre suf s' effs → s'.tasks = next.tasks :=
-    fun ⟨⟨_, _, _, he⟩, _⟩ => by rw [he]
+  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
+      EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
+    fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
   cases hh : (retroHoldOf B.s T').2
   · cases hc : childrenHold B T' ended.phase
     · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · rw [(h3 hh hc ha).1]; exact hw _ rfl
+      · rw [hout (h3 hh hc ha)]; exact hw _ rfl
       · refine by_prop (h4 hh hc ha)
           (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
           (fun ho => by rw [hout ho]; exact hw _ hwait) (fun hr => ?_)
@@ -59,8 +60,8 @@ theorem entry_task_rounds {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : 
           (fun hr => ?_)
         obtain ⟨j6, j7⟩ := hr
         exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
-    · rw [(h2 hh hc).1]; exact hw _ rfl
-  · rw [(h1 hh).1]; exact hw _ rfl
+    · rw [hout (h2 hh hc)]; exact hw _ rfl
+  · rw [hout (h1 hh)]; exact hw _ rfl
 
 /-! ## The defect recorded, its task left in place -/
 

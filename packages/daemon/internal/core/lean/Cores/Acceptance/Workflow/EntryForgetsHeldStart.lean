@@ -5,16 +5,16 @@ import Cores.Acceptance.Workflow.Transport
 # Acceptance: an entry that forgets another task's held start is refused
 
 doc.go:109-110: "The runner keeps a core-owned await_agent until its Close or Moot". An entry withdraws the held starts
-of the task that enters, and only those; `EntryOutput`'s last conjunct states the output's agent waits as the entry's
+of the task that enters, and only those; `EntryOutput` states the output's state whole, its agent waits the entry's
 own, the input's less that task's.
 
 `s0`: task `a` waits at reviewing for its reviewer, whom task `b` holds, under a held start (`a`'s tester passed in
 `busyReview2`), and `b`'s reviewer's row approves the pull request's head. `broken` is `Workflow.step` except on one
 input: `b`'s reviewer's valid passing report, which moves `b` on and enters its testing step as the copy does, and then
-empties `agentWaiters`, emitting no `moot`. `refutes` shows `ValidReportAdvances` rejects it from `EntryOutput`'s waits
-conjunct alone; `rejected_c5` shows C5 rejects it too, by `HeldStartsKept` (`C5Starts.lean`), one of the statements of
-`Transport.AllC5`. After the copy's step `a`'s held start starts at its work point (`close`, then `owe_task`); after
-`broken` the same work point does nothing (`held_start_lost`).
+empties `agentWaiters`, emitting no `moot`. `refutes` shows `ValidReportAdvances` rejects it from the agent waits of
+`EntryOutput`'s state alone; `rejected_c5` shows C5 rejects it too, by `HeldStartsKept` (`C5Starts.lean`), one of the
+statements of `Transport.AllC5`. After the copy's step `a`'s held start starts at its work point (`close`, then
+`owe_task`); after `broken` the same work point does nothing (`held_start_lost`).
 -/
 
 namespace AccWf.EntryForgetsHeldStart
@@ -63,7 +63,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   have hE := (hA.2 (by decide +kernel)).2.2.2.2.2.2
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
-  exact absurd hE.2.2 (by decide +kernel)
+  exact absurd (congrArg State.agentWaiters hE.1) (by decide +kernel)
 
 theorem rejected_c5 : ¬ Transport.AllC5 broken := by
   intro h
