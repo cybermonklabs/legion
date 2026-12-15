@@ -2461,6 +2461,51 @@ func TestACardWhoseRecordCannotBeReadIsReadAgainBackingOffTo30s(t *testing.T) {
 	}
 }
 
+// A claude-envoy 7.3.0 card held while Dispatch's record of its Send cannot be read waits in the
+// bridge's own queue, so a stop of the turn running withdraws it as a saved line: once the card's
+// withdrawn record is durable, the card is answered withdrawn and the stop's answer names its
+// Send. The Send never reaches Claude Code: not the card, not the card offered again in that
+// process, and not the card offered after a restart, which answers it withdrawn from the journal.
+func TestAStopWithdrawsACardHeldWhileDispatchCannotBeRead(t *testing.T) {
+	held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
+		return WithdrawalRead{Err: errors.New("Dispatch cannot be reached")}
+	}}
+	files := &journalFiles{}
+	r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.Held, cfg.journalFile = held, files.open })
+	w := r.idleWatch()
+	card := releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say must not run"))
+	cards := r.dialInbox()
+	cards.writeLine(card)
+	r.logged("Envoy delivery " + releasedCardEvent + " is held: Dispatch's record of Dispatch message " + releasedCardMessage + " cannot be read")
+	fc := r.dialInbox()
+	fc.writeLine(marked("f", cancelF, "cancelscript queued,started,init,line:F-started,waitinterrupt,echo,aborted:self"))
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("F-started"))
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	stop.stopAnswer("stop", "stopped", releasedCardMessage)
+	if !slices.ContainsFunc(r.journal(), func(record JournalRecord) bool {
+		return record.Kind == JournalWithdrawn && record.Message == releasedCardMessage
+	}) {
+		t.Fatal("the stop named the card's Send with no withdrawn record of it in the journal")
+	}
+	cards.withdrawnAnswer(releasedCardEvent)
+	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
+		t.Fatalf("F got %+v, want taken by its echo", got)
+	}
+	cards.writeLine(card)
+	cards.withdrawnAnswer(releasedCardEvent)
+	r.quiet()
+	again := r.restarted()
+	offered := again.dialInbox()
+	offered.writeLine(card)
+	offered.withdrawnAnswer(releasedCardEvent)
+	again.quiet()
+	if read := claudeRead(r.recorded()) + claudeRead(again.recorded()); strings.Contains(read, "must not run") {
+		t.Fatalf("Claude Code read the withdrawn card's Send:\n%s", read)
+	}
+}
+
 // A rewrite drops the Sends settled for good and every response record a restart does not read,
 // and a restart after it decides each attempt it keeps as a restart on the whole journal does: the
 // owed Send with responses of its capture after its handover stays undecided, the Send whose
