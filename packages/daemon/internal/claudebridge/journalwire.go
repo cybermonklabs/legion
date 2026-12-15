@@ -286,7 +286,7 @@ func (t *transcriptRows) notify() {
 
 // startSyncs starts syncAll where the journal is open, and a row or a failure's record waits.
 func (t *transcriptRows) startSyncs() {
-	if t.journal != nil && !t.closed && !t.syncing && (len(t.pending) > 0 || t.toRecord() != nil) {
+	if t.journal != nil && !t.closed && (len(t.pending) > 0 || t.toRecord() != nil) {
 		t.syncing = true
 		go t.syncAll()
 	}
