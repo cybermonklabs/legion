@@ -6474,7 +6474,7 @@ The webhook listener's sets subscribe `_INBOX_envoy._listener_ci_evidence.>` (`n
 An evidence reply under `_INBOX.` would reach every user that subscribes `_INBOX.>`, `HostPermissions` among them, so every session on a shared host user.
 Each set keeps `_INBOX.>` for its program's other connections.
 A consumer create names its deliver subject in its body, which NATS checks against no grant, so the watcher's deliveries stay apart from other clients only while the webhook listener's client connects with its own prefix.
-Neither set creates, updates, deletes, purges, snapshots or restores the bucket's stream, pulls from a consumer or acknowledges one, so no serving process makes the bucket: the topology service makes it from its row of the `topology` table ([`envoy-infra topology`](#envoy-infra-topology)).
+Neither set holds the stream's create, update, delete, purge, snapshot or restore call (a roll-up write still empties it, above), pulls from a consumer or acknowledges one, so no serving process makes the bucket: the topology service makes it from its row of the `topology` table ([`envoy-infra topology`](#envoy-infra-topology)).
 Dispatch's sets hold no direct get, consumer create or delete, or flow-control reply on the bucket, and their entries go once Dispatch's reconcile stops writing it (dispatch://INFRA-6722).
 `HostPermissions`, `ListenerPermissions`, `ListenerHostPermissions`, `EdgePermissions` and every session's and the daemon's sets hold no call that reads or writes a value of the bucket, and subscribe neither prefix.
 The listener-based sets among them keep `$JS.API.STREAM.NAMES`, and `natsgrant.Measure()` and `natsgrant.JSRead()` read every stream's info, this one's included: its subjects and counts, and no value.

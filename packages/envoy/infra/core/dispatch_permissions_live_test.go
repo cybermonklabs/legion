@@ -184,6 +184,11 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 	}
 }
 
+// liveDispatch is one envoy-dispatch process started under a grant: the NATS server holding six
+// users, Dispatch's (the grant), the test client's (testClientPermissions), the session's
+// (core.SessionPermissions), the listener's, the topology service's and the operator's, the fake
+// GitHub App API behind Dispatch, the test client's connection, the session's, and a connection as
+// Dispatch's own user for the checks of that grant itself.
 type liveDispatch struct {
 	server  natsServer
 	github  *dispatchGitHub
@@ -204,9 +209,13 @@ type liveDispatch struct {
 	dispatchErrs <-chan error
 }
 
-// The topology service makes the declared stores, and the operator the buckets a listener copies,
-// the CI-state bucket among them (provisionAsOperator), while the listener still owns notification
-// provisioning. No fixture lends its grant to Dispatch.
+// startLiveDispatch starts a NATS server, makes the declared stores as the topology service and
+// the buckets a listener copies as the operator (provisionAsOperator), and provisions the
+// notification stream as the listener, which still owns it. It seeds the head's CI read request on
+// the server (seedDispatchCIState) and Dispatch's database in a fresh Postgres, starts
+// envoy-dispatch against both, waits for it to answer healthy, and connects the test client as its
+// own user, the session as its own, and a second connection as Dispatch's. No fixture lends its
+// grant to Dispatch.
 func startLiveDispatch(t *testing.T, binary, image string, grant core.Permissions) liveDispatch {
 	t.Helper()
 	seeds, server, uri := startDispatchServer(t, image, grant)
@@ -231,8 +240,12 @@ func startLiveDispatch(t *testing.T, binary, image string, grant core.Permission
 		dispatchConn: dispatchConn, dispatchErrs: dispatchErrs}
 }
 
+// dispatchSeeds are the nkey seeds of the six users the live server holds.
 type dispatchSeeds struct{ dispatch, client, session, listener, topology, operator string }
 
+// startDispatchServer runs image with separate users for Dispatch, the test client, the session,
+// the listener, the topology service and the operator. It returns the six seeds, the server and
+// its client URL.
 func startDispatchServer(t *testing.T, image string, grant core.Permissions) (dispatchSeeds, natsServer, string) {
 	t.Helper()
 	dispatchSeed, dispatchKey := testnats.User(t)
