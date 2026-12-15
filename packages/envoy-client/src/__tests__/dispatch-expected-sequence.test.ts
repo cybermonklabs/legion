@@ -106,10 +106,10 @@ function staleRefusal(): { readonly code: string; readonly error: string } {
 
 /** That refusal of a call that moves ACME-1 and its children into work, stopped between two
  *  steps, with the entry of the step that committed before it laid over its `changed`, as
- *  `writeStatusChangeRefusal` (status_change.go) writes it. The call's sequence matched ACME-1's
- *  last_seq when it arrived, so its plan passed; a status in work moves the issue the call names
- *  before its children, so ACME-1's own step committed first; another writer's event on ACME-1
- *  then stopped the call before ACME-2's step. */
+ *  `writeStatusChangeRefusal` (status_change_response.go) writes it. The call's sequence matched
+ *  ACME-1's last_seq when it arrived, so its plan passed; a status in work moves the issue the
+ *  call names before its children, so ACME-1's own step committed first; another writer's event
+ *  on ACME-1 then stopped the call before ACME-2's step. */
 const STOPPED_MIDWAY = {
   ...staleRefusal(),
   changed: [
