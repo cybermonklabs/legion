@@ -1326,13 +1326,16 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
   // c17d720e: the row ran out of the config's 60 s budget 7 of 7 times in Chromium at its last
   // width, and with a longer one it finished in 57.7 s and 1.0 min; it takes its siblings' budget.
   test.setTimeout(150_000);
-  const scene = await seedSurfaces();
-  // Enough issues for two of the List's pages at 25 a page.
-  await Promise.all(
-    Array.from({ length: 24 }, (_, index) =>
+  // Enough issues for two of the List's pages at 25 a page, written beside the surfaces' seed,
+  // whose order no paged row joins: a paged row holds no ask and no thread, and the row reads
+  // each List row by its place or by the control it offers. CORE is made first, for both.
+  await createProject({ key: "CORE", name: "Core" });
+  const [scene] = await Promise.all([
+    seedSurfaces(),
+    ...Array.from({ length: 24 }, (_, index) =>
       createIssue({ project: "CORE", title: `Paged row ${index}` })
-    )
-  );
+    ),
+  ]);
   // Two issues in Legion's queue: the second's row offers a Start next of its own, which moves it
   // to the head at the first width, so at the second the other row offers it.
   for (const title of ["Queued first", "Queued second"]) {
@@ -1487,8 +1490,13 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     // The List's pager: Next pressed until the last page and Previous until the first, each
     // refused there rather than disabled, so the focus stays on the button pressed.
     where = `project List at ${at}`;
-    await openSurface(page, "project List", scene);
+    // One load at the page size the walk reads, on the List view, which nothing in this row
+    // leaves for the Board.
     await page.goto("/projects/CORE/issues?size=25");
+    await expect(
+      page.getByRole("button", { exact: true, name: "List" }),
+      `${where}: the Issues tab opened on another view than the List`
+    ).toHaveAttribute("aria-pressed", "true");
     const pager = control(main, CONTROL.pager);
     await expect(pager, `${where}: the List draws no first page`).toContainText(/Page 1 of \d/);
     // The pager was waited for above until it read `Page 1 of N`, so the count of pages is drawn.
@@ -2437,7 +2445,8 @@ interface PickList {
   readonly focusAfterEscape?: Locator;
 }
 
-/** What the lists are read over, as `seedPickLists` made it. */
+/** What the lists are read over, as `seedPickLists` made it for one group; each field another
+ *  group's lists read is empty. */
 interface PickListSeed {
   /** The one member of the first epic, which the List's selection marks. */
   readonly member: string;
@@ -2459,84 +2468,122 @@ interface PickListSeed {
   readonly priorities: readonly { readonly ask: string; readonly issue: string }[];
 }
 
-/** The Agents page's two live sessions and CORE's Keyboard issue and Rollout plan
- *  (`seedAgents`); a second project, OPS, which carol makes, so the search bar's and the Create
- *  issue dialog's Project lists and the Settings page's Source project list hold more than one
- *  project, OPS names carol as its default assignee, and the people an issue can be assigned to,
- *  or a project named by, are alice, bob and carol; three epics, the first with a member; a spec
- *  and a second document of one issue, each in two versions; CORE's default repository,
- *  acme/widgets; three priorities; an issue of CORE assigned to alice, which names no repository
- *  of its own and advances no priority; for each width an issue of CORE at P3 with a question;
- *  the Delivery page's fixture (`seedDeliveryFixture`), which adds project ACME; and, last, so the
- *  Inbox lists them first, three questions for each width that the Snoozes defer. */
-async function seedPickLists(): Promise<PickListSeed> {
-  await seedAgents();
-  await createProject({ key: "OPS", name: "Ops" }, { login: "carol" });
-  const epics: string[] = [];
-  for (const title of ["Lease epic", "Mirror epic", "Ledger epic"]) {
-    const epic = await createIssue({ project: "CORE", title });
-    await patchIssue(epic.key, { labels: ["epic"] });
-    epics.push(epic.key);
-  }
-  const member = await createIssue({ project: "CORE", parent: epics[0], title: "Handover step" });
-  const documented = await createIssue({
-    project: "CORE",
-    spec: "The lease passes at noon.\n",
-    title: "Lease handover",
-  });
-  const notes = await createIssueArtifact(documented.key, {
-    content: "The ledger keeps three leases.\n",
-    name: "notes.md",
-  });
-  for (const [id, find, replacement] of [
-    [documented.primary_artifact_id, "noon", "midnight"],
-    [notes.artifact.id, "three", "seven"],
-  ] as const) {
-    await editArtifact(id, { ops: [{ find, op: "replace", with: replacement }] }, { as: "agent" });
-    await expect
-      .poll(async () => ((await getArtifact(id)).versions ?? []).length)
-      .toBeGreaterThanOrEqual(2);
-  }
-  await putProjectDefaultRepository("CORE", "acme/widgets");
-  for (const title of ["Ship the daemon", "Cut the review queue", "Retire the old ledger"]) {
-    await createPriority({ owner: "alice", title });
-  }
-  const header = await createIssue({ project: "CORE", title: "Harbour crane" });
-  await patchIssue(header.key, { assignee: "alice" });
-  const priorities: { ask: string; issue: string }[] = [];
-  for (const width of [1440, 390]) {
-    const owner = await createIssue({
-      priority: 3,
-      project: "CORE",
-      title: `Priority picked at ${width}`,
-    });
-    const ask = await createAsk(
-      owner.key,
-      { question: `How urgent is it at ${width}?` },
-      SURFACE_SESSION
-    );
-    priorities.push({ ask: ask.id, issue: owner.key });
-  }
-  await seedDeliveryFixture();
-  const snoozes: { after: string; bulk: string; row: string }[] = [];
-  for (const width of [1440, 390]) {
-    // Made oldest first, so the Inbox lists the row's question, the bar's, then the one after.
-    const ids: string[] = [];
-    for (const part of ["moves up", "bar", "row"]) {
-      const owner = await createIssue({ project: "CORE", title: `Snooze ${part} at ${width}` });
-      const question = `Defer the ${part} at ${width}?`;
-      ids.push((await createAsk(owner.key, { question }, SURFACE_SESSION)).id);
-    }
-    const [after = "", bulk = "", row = ""] = ids;
-    snoozes.push({ after, bulk, row });
-  }
-  return {
-    documented: documented.key,
-    header: header.key,
-    member: member.key,
-    priorities,
-    snoozes,
+/** What `group`'s lists are read over, and nothing only another group's lists read, each write
+ *  made one after another:
+ *  - Search: CORE, with the planner's question for the Inbox the search bar opens over
+ *    (`seedAgents`), and a second project, OPS, which carol makes, so the bar's Project list holds
+ *    more than one project.
+ *  - Agents: the Agents page's two live sessions and CORE's Keyboard issue and Rollout plan
+ *    (`seedAgents`).
+ *  - Documents: a spec and a second document of one issue of CORE, each in two versions.
+ *  - Issue properties and Settings: OPS, which carol makes, so the Create issue dialog's Project
+ *    list and the Settings page's Source project list hold more than one project, OPS names carol
+ *    as its default assignee, and the people an issue can be assigned to, or a project named by,
+ *    are alice, bob and carol; CORE's default repository, acme/widgets; three priorities; and an
+ *    issue of CORE assigned to alice, which names no repository of its own and advances no
+ *    priority.
+ *  - Issues and Inbox: three epics of CORE, the first with a member; for each width an issue of
+ *    CORE at P3 with a question; and, last, so the Inbox lists them first, three questions for
+ *    each width that the Snoozes defer.
+ *  - Delivery: the Delivery page's fixture (`seedDeliveryFixture`). */
+async function seedPickLists(group: (typeof PICK_LIST_GROUPS)[number][0]): Promise<PickListSeed> {
+  const seed: PickListSeed = {
+    documented: "",
+    header: "",
+    member: "",
+    priorities: [],
+    snoozes: [],
   };
+  switch (group) {
+    case "Search":
+      await seedAgents();
+      await createProject({ key: "OPS", name: "Ops" }, { login: "carol" });
+      return seed;
+    case "Agents":
+      await seedAgents();
+      return seed;
+    case "Delivery":
+      await seedDeliveryFixture();
+      return seed;
+    case "Documents": {
+      await createProject({ key: "CORE", name: "Core" });
+      const documented = await createIssue({
+        project: "CORE",
+        spec: "The lease passes at noon.\n",
+        title: "Lease handover",
+      });
+      const notes = await createIssueArtifact(documented.key, {
+        content: "The ledger keeps three leases.\n",
+        name: "notes.md",
+      });
+      for (const [id, find, replacement] of [
+        [documented.primary_artifact_id, "noon", "midnight"],
+        [notes.artifact.id, "three", "seven"],
+      ] as const) {
+        await editArtifact(
+          id,
+          { ops: [{ find, op: "replace", with: replacement }] },
+          { as: "agent" }
+        );
+        await expect
+          .poll(async () => ((await getArtifact(id)).versions ?? []).length)
+          .toBeGreaterThanOrEqual(2);
+      }
+      return { ...seed, documented: documented.key };
+    }
+    case "Issue properties and Settings": {
+      await createProject({ key: "CORE", name: "Core" });
+      await createProject({ key: "OPS", name: "Ops" }, { login: "carol" });
+      await putProjectDefaultRepository("CORE", "acme/widgets");
+      for (const title of ["Ship the daemon", "Cut the review queue", "Retire the old ledger"]) {
+        await createPriority({ owner: "alice", title });
+      }
+      const header = await createIssue({ project: "CORE", title: "Harbour crane" });
+      await patchIssue(header.key, { assignee: "alice" });
+      return { ...seed, header: header.key };
+    }
+    case "Issues and Inbox": {
+      await createProject({ key: "CORE", name: "Core" });
+      const epics: string[] = [];
+      for (const title of ["Lease epic", "Mirror epic", "Ledger epic"]) {
+        const epic = await createIssue({ project: "CORE", title });
+        await patchIssue(epic.key, { labels: ["epic"] });
+        epics.push(epic.key);
+      }
+      const member = await createIssue({
+        project: "CORE",
+        parent: epics[0],
+        title: "Handover step",
+      });
+      const priorities: { ask: string; issue: string }[] = [];
+      for (const width of [1440, 390]) {
+        const owner = await createIssue({
+          priority: 3,
+          project: "CORE",
+          title: `Priority picked at ${width}`,
+        });
+        const ask = await createAsk(
+          owner.key,
+          { question: `How urgent is it at ${width}?` },
+          SURFACE_SESSION
+        );
+        priorities.push({ ask: ask.id, issue: owner.key });
+      }
+      const snoozes: { after: string; bulk: string; row: string }[] = [];
+      for (const width of [1440, 390]) {
+        // Made oldest first, so the Inbox lists the row's question, the bar's, then the one after.
+        const ids: string[] = [];
+        for (const part of ["moves up", "bar", "row"]) {
+          const owner = await createIssue({ project: "CORE", title: `Snooze ${part} at ${width}` });
+          const question = `Defer the ${part} at ${width}?`;
+          ids.push((await createAsk(owner.key, { question }, SURFACE_SESSION)).id);
+        }
+        const [after = "", bulk = "", row = ""] = ids;
+        snoozes.push({ after, bulk, row });
+      }
+      return { ...seed, member: member.key, priorities, snoozes };
+    }
+  }
 }
 
 /** The twenty-four single-pick lists, read in descriptor order within each group;
@@ -3059,7 +3106,7 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
     page,
   }) => {
     test.setTimeout(360_000);
-    const seed = await seedPickLists();
+    const seed = await seedPickLists(group);
     /** The lists the row could not read: no trigger, a trigger that names no list of its own, or
      *  a list holding other than one text box. */
     const missing: string[] = [];
@@ -5954,17 +6001,18 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
 // `infra-3135-infra-3135-r30t-heldp` and `-r30v-namep`, Chromium: the rows and the bar gone 14 ms
 // after the writes landed, the read asked at once and held, the landing made while both names
 // stood, and the names ended two seconds later, when the list adopted that read). So with every
-// read of the Inbox held for two seconds, the landing is made while the read is still held, on the
-// row now at the snoozed rows' place. Then each read the route held is let go, and once the answer
-// of every one of them has reached the page and the page has drawn two frames after it, the focus
-// is still on that landing and the snoozed rows are still gone: a name that outlives the write
-// neither holds the landing back nor moves it once the read that ends it is adopted. The row waits
-// for those answers themselves, since a read the route lets go is not yet a read the page has: two
-// frames after the route let go can come before the answer arrives, and would read the page as the
+// read of the Inbox held until the row has read the landing, the landing is made while the read
+// is still held, on the row now at the snoozed rows' place. Then each read the route held is let
+// go, and once the answer of every one of them has reached the page and the page has drawn two
+// frames after it, the focus is still on that landing and the snoozed rows are still gone: a name
+// that outlives the write neither holds the landing back nor moves it once the read that ends it
+// is adopted. The row waits for those answers themselves, since a read the route lets go is not
+// yet a read the page has: two frames after the route let go can come before the answer arrives,
+// and would read the page as the
 // held read left it. `@webkit`: WebKit drew a snoozed row in its band in a commit after its write
 // had settled (builds Job `infra-3135-infra-3135-r30f-s70p`), so the row runs in that engine.
 // Hold only Inbox reads, not the Snooze write. Focus can move as soon as the rows leave.
-// SLOW(>=2s): thirty asks seeded, and the reads of the Inbox held for two seconds.
+// SLOW(>=2s): thirty asks seeded, and the reads of the Inbox held until the landing is read.
 test("the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @webkit", async ({
   page,
 }) => {
@@ -5987,17 +6035,19 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   // The lower row first, so the row marked last is the upper one.
   for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
   await expect(bar).toBeVisible();
-  // From here on every read of the Inbox is held for two seconds. `heldNow` counts the reads held
-  // at this moment, and `unanswered` keeps each read the route held until its answer has reached
-  // the page, or until it failed: a read the page cancels while it is held brings no answer.
+  // From here on every read of the Inbox is held until the row has read the landing and the
+  // snoozed rows' going. `heldNow` counts the reads held at this moment, and `unanswered` keeps
+  // each read the route held until its answer has reached the page, or until it failed: a read
+  // the page cancels while it is held brings no answer.
   let heldNow = 0;
   const unanswered = new Set<Request>();
+  const held = Promise.withResolvers<void>();
   page.on("requestfinished", (request) => unanswered.delete(request));
   page.on("requestfailed", (request) => unanswered.delete(request));
   await page.route(/\/api\/v1\/inbox(?:\?|$)/u, async (route) => {
     unanswered.add(route.request());
     heldNow += 1;
-    await new Promise((settle) => setTimeout(settle, 2_000));
+    await held.promise;
     heldNow -= 1;
     return route.fallback();
   });
@@ -6014,6 +6064,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   await expect(page.locator(`[data-inbox-row="${upper}"]`)).toHaveCount(0);
   await expect(page.locator(`[data-inbox-row="${lower}"]`)).toHaveCount(0);
   // The route lets every held read go, and is taken off, so no later read is held.
+  held.resolve();
   await expect.poll(() => heldNow, { timeout: 15_000 }).toBe(0);
   await page.unroute(/\/api\/v1\/inbox(?:\?|$)/u);
   // Each held read's answer reaches the page, and the page draws two frames after the last of
