@@ -947,6 +947,21 @@ func RunJobsUnfetchable(ctx context.Context, pool *store.Pool, repo string, runI
 // The regular step (reconcileWorkflow) and the runs backfill (backfillWindow) both read it, once
 // per window of runs and before they store that window's runs.
 func ListRunIDsSkippingJobs(ctx context.Context, pool *store.Pool, repo string, runs []FetchedRun, production Production) (map[int64]bool, error) {
+	return runIDsSkippingJobs(ctx, pool, repo, runs, production, true)
+}
+
+// runJobsProved reports whether a final listing of run's jobs still stands for the attempt run
+// names ended and production's rule, as ListRunIDsSkippingJobs judges one. An unfetchable mark is no
+// such listing: a reader that has just read the run from GitHub lists its jobs, and a listing that
+// succeeds clears the mark (UpsertRunJobs).
+func runJobsProved(ctx context.Context, pool *store.Pool, repo string, run FetchedRun, production Production) (bool, error) {
+	proved, err := runIDsSkippingJobs(ctx, pool, repo, []FetchedRun{run}, production, false)
+	return proved[run.RunID], err
+}
+
+// runIDsSkippingJobs is ListRunIDsSkippingJobs, which names a run for its unfetchable mark only
+// where unfetchable is true.
+func runIDsSkippingJobs(ctx context.Context, pool *store.Pool, repo string, runs []FetchedRun, production Production, unfetchable bool) (map[int64]bool, error) {
 	// attempts holds 0 for a run GitHub named no attempt for: GitHub numbers attempts from 1.
 	ids := make([]int64, 0, len(runs))
 	attempts := make([]int, 0, len(runs))
@@ -968,10 +983,10 @@ func ListRunIDsSkippingJobs(ctx context.Context, pool *store.Pool, repo string, 
 		select r.run_id
 		from unnest($2::bigint[], $3::integer[]) as listed (run_id, attempt)
 		join delivery_runs r on r.repo = $1 and r.run_id = listed.run_id
-		where r.jobs_unfetchable_at is not null
+		where ($5::boolean and r.jobs_unfetchable_at is not null)
 			or (listed.attempt > 0 and r.jobs_final_attempt = listed.attempt and r.run_attempt = listed.attempt
 				and r.jobs_final_rule = $4 and r.jobs_final_digest = `+runJobsDigest+`)
-	`, repo, ids, attempts, jobsRule(production))
+	`, repo, ids, attempts, jobsRule(production), unfetchable)
 	if err != nil {
 		return nil, err
 	}

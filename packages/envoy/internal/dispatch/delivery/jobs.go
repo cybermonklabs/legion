@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -63,11 +64,12 @@ type runKey struct {
 }
 
 // pendingRun is one run's burst: when its first event arrived, the production rule the newest
-// event read, and the timer that reads the run's jobs once the burst goes quiet or has waited
-// jobMaxWait.
+// event read, the jobs its events reported, and the timer that reads the run's jobs once the burst
+// goes quiet or has waited jobMaxWait.
 type pendingRun struct {
 	first      time.Time
 	production Production
+	jobs       []DeliveryRunJob
 	timer      clock.Timer
 }
 
@@ -169,9 +171,13 @@ func (j *JobIntake) deliver(d *intakeDelivery, message intakeMessage) {
 // event costs at most one indexed read (RunTracked).
 func (j *JobIntake) receive(ctx context.Context, payload string) {
 	var job struct {
-		Kind  string `json:"kind"`
-		Repo  string `json:"repo"`
-		RunID string `json:"run_id"`
+		Kind        string `json:"kind"`
+		Repo        string `json:"repo"`
+		RunID       string `json:"run_id"`
+		Name        string `json:"name"`
+		Conclusion  string `json:"conclusion"`
+		StartedAt   string `json:"started_at"`
+		CompletedAt string `json:"completed_at"`
 	}
 	if err := json.Unmarshal([]byte(payload), &job); err != nil || job.Kind != "job" {
 		return
@@ -193,16 +199,19 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 	if !tracked {
 		return
 	}
-	j.schedule(runKey{repo: job.Repo, runID: runID}, settings.Production())
+	j.schedule(runKey{repo: job.Repo, runID: runID}, settings.Production(), DeliveryRunJob{
+		Repo: job.Repo, RunID: runID, Name: job.Name, StartedAt: envelopeTime(job.StartedAt),
+		CompletedAt: envelopeTime(job.CompletedAt), Conclusion: mapJobConclusion(&job.Conclusion),
+	})
 }
 
 // schedule starts a run's burst or moves its read to jobQuiet after this event, but never past
-// jobMaxWait after the burst's first event, on the intake's clock. A later event replaces
-// production so a settings update observed before that event governs the deferred read. The read's
-// timer is armed for its moment as the wait from the clock's present at the arm, so a clock that
-// moved since the event's reading fires it at that moment all the same, or at once once it has
-// passed.
-func (j *JobIntake) schedule(key runKey, production Production) {
+// jobMaxWait after the burst's first event, on the intake's clock, and adds reported, the jobs the
+// event reported, to the burst's. A later event replaces production so a settings update observed
+// before that event governs the deferred read. The read's timer is armed for its moment as the wait
+// from the clock's present at the arm, so a clock that moved since the event's reading fires it at
+// that moment all the same, or at once once it has passed.
+func (j *JobIntake) schedule(key runKey, production Production, reported ...DeliveryRunJob) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	now := j.clock.Now()
@@ -214,6 +223,7 @@ func (j *JobIntake) schedule(key runKey, production Production) {
 		run.timer.Stop()
 	}
 	run.production = production
+	run.jobs = append(run.jobs, reported...)
 	due := now.Add(jobQuiet)
 	if limit := run.first.Add(jobMaxWait); limit.Before(due) {
 		due = limit
@@ -221,7 +231,8 @@ func (j *JobIntake) schedule(key runKey, production Production) {
 	run.timer = j.clock.AfterFunc(due.Sub(j.clock.Now()), func() { j.fire(key, run) })
 }
 
-// fire ends a run's burst and reads its jobs once a read slot is free (reads). An event that
+// fire ends a run's burst and reads its jobs once a read slot is free (reads), unless every job its
+// events reported is one a standing final listing stored already (burstProved). An event that
 // arrives during the read starts the next burst; two reads of one run that overlap are safe, since
 // a read never undoes a later one (UpsertRunJobs). The read's deadline, the intake's message
 // timeout (intakeTuning.messageTimeout) on its clock, starts once it has its slot.
@@ -241,7 +252,50 @@ func (j *JobIntake) fire(key runKey, run *pendingRun) {
 	defer func() { <-j.reads }()
 	ctx, cancel := j.clock.WithTimeout(j.ctx, j.tuning.messageTimeout)
 	defer cancel()
+	proved, err := j.burstProved(ctx, key, run.production, run.jobs)
+	if err != nil {
+		j.tuning.log.Warn("dispatch delivery: read whether a final listing holds a burst's jobs; listing them", "repo", key.repo, "run_id", key.runID, "error", err)
+	}
+	if proved {
+		return
+	}
 	j.read(ctx, key, run.production)
+}
+
+// burstProved reports whether a final listing of the run's jobs still stands for the attempt the
+// timeline holds ended, under production's rule (runJobsProved), and stored each job of reported as
+// its event reported it: the same name, start, end and conclusion. A re-run's job starts after the
+// attempt before it ended, so such an event is a late or repeated one of the proved attempt, and a
+// listing would add nothing to it. An event that names no start, end or conclusion tells no
+// attempt, and its burst is listed.
+func (j *JobIntake) burstProved(ctx context.Context, key runKey, production Production, reported []DeliveryRunJob) (bool, error) {
+	if len(reported) == 0 || slices.ContainsFunc(reported, func(job DeliveryRunJob) bool {
+		return job.StartedAt == nil || job.CompletedAt == nil || job.Conclusion == nil
+	}) {
+		return false, nil
+	}
+	run, found, err := storedRun(ctx, j.pool, key.repo, key.runID)
+	if err != nil || !found {
+		return false, err
+	}
+	proved, err := runJobsProved(ctx, j.pool, key.repo, FetchedRun{RunID: key.runID, RunAttempt: run.RunAttempt, CompletedAt: run.CompletedAt}, production)
+	if err != nil || !proved {
+		return false, err
+	}
+	stored, err := ListRunJobs(ctx, j.pool, key.repo, key.runID)
+	if err != nil {
+		return false, err
+	}
+	for _, job := range reported {
+		if !slices.ContainsFunc(stored, func(row DeliveryRunJob) bool {
+			return row.Name == job.Name && row.Conclusion != nil && *row.Conclusion == *job.Conclusion &&
+				row.StartedAt != nil && row.StartedAt.Equal(*job.StartedAt) &&
+				row.CompletedAt != nil && row.CompletedAt.Equal(*job.CompletedAt)
+		}) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // read lists the run's jobs from GitHub and stores that listing. It marks the run's jobs complete

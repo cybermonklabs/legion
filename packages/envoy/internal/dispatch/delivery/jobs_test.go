@@ -77,6 +77,17 @@ func jobPayload(repo string, runID int64) string {
 	return string(payload)
 }
 
+// endedJobPayload is a job event of run 500's production job, finished with success between started
+// and completed, as Envoy publishes a check run's own times.
+func endedJobPayload(started, completed string) string {
+	payload, _ := json.Marshal(map[string]string{
+		"kind": "job", "repo": "acme/widgets", "run_id": "500", "job_id": "9001",
+		"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success",
+		"started_at": started, "completed_at": completed,
+	})
+	return string(payload)
+}
+
 func readJobsComplete(t *testing.T, ctx context.Context, pool *store.Pool, runID int64) bool {
 	t.Helper()
 	var complete bool
@@ -505,6 +516,91 @@ func TestAJobsReadInALullIsNoFinalListing(t *testing.T) {
 		t.Fatalf("the backfill's listing of the ended run brought run 500's jobs reads to %d, want 2: the read in the lull must leave its jobs to be read again", calls)
 	}
 	requireStoredRunJob(t, ctx, pool, 500, "widgets-release / widgets-release", DeliveryJobConclusionSuccess, "2026-09-03T12:09:00Z")
+}
+
+// TestAJobEventOfAnAttemptAFinalListingProvesReadsNothing: run 500 ended at attempt 1, and a final
+// listing of that attempt under the settings' rule stored its jobs. A job event that names the
+// production job as that listing stored it, a late or repeated event of that attempt, has its burst
+// ask GitHub for nothing. Every other row has the burst list the run's jobs: an event naming a
+// later start, as a re-run's job does; an event naming no start or end, which tells no attempt; a
+// burst holding a proved event and a re-run's; a listing recorded under another production rule;
+// job rows a write changed since the listing; and a run the timeline holds at a later attempt.
+// Negative control: a read that lists the jobs of every burst lists them in the first row.
+func TestAJobEventOfAnAttemptAFinalListingProvesReadsNothing(t *testing.T) {
+	t.Parallel()
+	proved := endedJobPayload("2026-09-03T12:05:00Z", "2026-09-03T12:09:00Z")
+	rerun := endedJobPayload("2026-09-03T13:05:00Z", "2026-09-03T13:09:00Z")
+	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name   string
+		events []string
+		// otherRule records the final listing under a rule the settings do not hold.
+		otherRule bool
+		// change runs after the final listing is stored and before the events arrive.
+		change func(t *testing.T, ctx context.Context, pool *store.Pool, run DeliveryRun)
+		reads  int32
+	}{
+		{name: "a proved job's event", events: []string{proved}},
+		{name: "a re-run's job", events: []string{rerun}, reads: 1},
+		{name: "an event naming no times", events: []string{jobPayload("acme/widgets", 500)}, reads: 1},
+		{name: "a burst holding a re-run's job", events: []string{proved, rerun}, reads: 1},
+		{name: "a listing under another rule", events: []string{proved}, otherRule: true, reads: 1},
+		{name: "job rows a write changed", events: []string{proved}, reads: 1,
+			change: func(t *testing.T, ctx context.Context, pool *store.Pool, _ DeliveryRun) {
+				if err := UpsertRunJobs(ctx, pool, "acme/widgets", 500, []DeliveryRunJob{{
+					Repo: "acme/widgets", RunID: 500, Name: "post-release", StartedAt: &started, CompletedAt: &started, Conclusion: new(DeliveryJobConclusionSuccess),
+				}}, true); err != nil {
+					t.Fatalf("write a job of run 500: %v", err)
+				}
+			}},
+		{name: "a run held at a later attempt", events: []string{proved}, reads: 1,
+			change: func(t *testing.T, ctx context.Context, pool *store.Pool, run DeliveryRun) {
+				run.RunAttempt, run.CompletedAt, run.Conclusion = new(2), nil, nil
+				if err := UpsertRun(ctx, pool, run); err != nil {
+					t.Fatalf("store attempt 2 of run 500: %v", err)
+				}
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			run := changeTestRun(500, DeliveryRunKindDeploy, started.Add(-time.Minute), started)
+			ended := started.Add(15 * time.Minute)
+			run.CompletedAt, run.Conclusion, run.RunAttempt = &ended, new(DeliveryRunConclusionSuccess), new(1)
+			if err := UpsertRun(ctx, pool, run); err != nil {
+				t.Fatalf("store run 500 ended: %v", err)
+			}
+			rule := settings.Production()
+			if row.otherRule {
+				rule.ApplyStep = new("Run ./.github/actions/apply")
+			}
+			success := new(DeliveryJobConclusionSuccess)
+			if err := upsertRunJobs(ctx, pool, "acme/widgets", 500, []DeliveryRunJob{
+				{Repo: "acme/widgets", RunID: 500, Name: "build", StartedAt: &started, CompletedAt: new(started.Add(4 * time.Minute)), Conclusion: success},
+				{Repo: "acme/widgets", RunID: 500, Name: "widgets-release / widgets-release", StartedAt: new(started.Add(5 * time.Minute)),
+					CompletedAt: new(started.Add(9 * time.Minute)), Conclusion: success},
+			}, true, new(1), jobsRule(rule), nil); err != nil {
+				t.Fatalf("store the final listing of attempt 1: %v", err)
+			}
+			if row.change != nil {
+				row.change(t, ctx, pool, run)
+			}
+			fake := newJobsFake(t)
+			clock := fakeIntakeClock()
+			jobs := newJobIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), clock, loadedSettingsCache(t, ctx, pool))
+			for _, event := range row.events {
+				jobs.receive(ctx, event)
+			}
+			if armed := len(clock.Armed()); armed != 1 {
+				t.Fatalf("control: the events armed %d reads, want 1", armed)
+			}
+			clock.Advance(jobQuiet)
+			if calls := fake.calls.Load(); calls != row.reads {
+				t.Fatalf("the burst read run 500's jobs %d times, want %d", calls, row.reads)
+			}
+		})
+	}
 }
 
 // concurrentJobClock is a clocktest.Fake whose timers' functions all run at once, each on a

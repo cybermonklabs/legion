@@ -53,7 +53,7 @@ const (
 //     (readDeliveryRun), owed to the repair where that read does not finish. No job's delivery says
 //     that the run's jobs are all there, so it writes no completion and no final listing.
 //   - A completed run's delivery makes the one final read of its jobs (readEndedRunJobs), unless a
-//     final listing of that attempt under the same rule still stands (ListRunIDsSkippingJobs); a
+//     final listing of that attempt under the same rule still stands (runJobsProved); a
 //     read that does not finish is owed to the reconcile's repair (readOwing).
 //
 // A message is acknowledged once what it asks for is stored, so each result stands after a restart,
@@ -244,7 +244,7 @@ func (c *ciIntake) applyRun(ctx context.Context, settings DeliverySettings, repo
 // readEndedRun makes the final read of the jobs of the completed attempt a run's delivery
 // reported, while the run's row holds that attempt completed at that commit: a row moved on to a
 // later attempt is no longer that attempt's, and its own completion reads its jobs. A final listing
-// of the attempt that still stands, under the settings' production rule (ListRunIDsSkippingJobs),
+// of the attempt that still stands, under the settings' production rule (runJobsProved),
 // proves the jobs read already, so a repeated delivery reads nothing. The read lists the jobs once
 // (readEndedRunJobs) for the run the delivery reported, asking GitHub nothing of the run itself, and
 // runs under readOwing: a read owed for a later attempt is not met by this one and stays owed, and
@@ -259,11 +259,11 @@ func (c *ciIntake) readEndedRun(ctx context.Context, settings DeliverySettings, 
 		return ciDone
 	}
 	production := settings.Production()
-	proved, err := ListRunIDsSkippingJobs(ctx, c.pool, reported.repo, []FetchedRun{run}, production)
+	proved, err := runJobsProved(ctx, c.pool, reported.repo, run, production)
 	if err != nil {
 		return c.notStored("read whether a final listing of the run's jobs stands", err, reported)
 	}
-	if proved[run.RunID] {
+	if proved {
 		return ciDone
 	}
 	attempt := int64(*run.RunAttempt)
