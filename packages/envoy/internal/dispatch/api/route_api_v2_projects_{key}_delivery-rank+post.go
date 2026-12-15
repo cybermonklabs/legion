@@ -46,6 +46,7 @@ type deliveryRankDecision struct {
 	First        *string                    `json:"first"`
 	Holders      []deliveryrank.Holder      `json:"holders" nullable:"false"`
 	ReadSet      deliveryrank.ReadSet       `json:"read_set"`
+	Revisions    *deliveryrank.ReadSet      `json:"rank_revisions,omitempty"`
 	HiddenInputs bool                       `json:"hidden_inputs"`
 	ReadAt       time.Time                  `json:"read_at"`
 }
@@ -128,7 +129,7 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 	}
 	decision := deliveryRankDecision{
 		Project: answer.Project, Setting: answer.Setting, Bands: answer.Bands, Holders: answer.Holders,
-		ReadSet: answer.ReadSet, HiddenInputs: answer.HiddenInputs, ReadAt: readAt.UTC(),
+		ReadSet: answer.ReadSet, Revisions: answer.Revisions, HiddenInputs: answer.HiddenInputs, ReadAt: readAt.UTC(),
 	}
 	if answer.First != "" {
 		decision.First = &answer.First
