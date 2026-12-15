@@ -966,9 +966,70 @@ status=$?
 set -e
 check "passes without crashing on omitted held bazel_units" "$(is "$status" 0)"
 check "lists every whole-held race matrix leg" \
-  "$(is "$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (daemon share 1) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (daemon share 2) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (daemon share 3) ')" "true/true/true")"
+  "$(is "$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (daemon share 1) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (daemon share 2) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (daemon share 3) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (daemon share 4) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (daemon share 5) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (daemon share 6) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (daemon share 7) ')" "true/true/true/true/true/true/true")"
 check "lists the partial held daemon-go legs and whole-held rest job too" \
   "$(is "$(contains "$out" 'not run at this head: daemon-go / daemon-go (share 1) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go (share 3) ')/$(contains "$out" 'not run at this head: daemon-go / daemon-go-race (rest and merge-order share) ')" "true/true/true")"
+
+echo "case: a pull request that reaches the race packages runs their plain jobs, and the race shares stay held"
+# The placement reader over this tree, as bazel-shards plan runs it (git.go's projectPlacement), for
+# a change that reaches internal/daemon and the four other race packages and no target of the plain
+# legs. The pull-request profile's units, daemon-go/pr-daemon and daemon-go/pr-rest, hold the race
+# units' targets and are no hold of .github/ci/pull-request-held-back.json, so daemon-go runs them.
+echo '{}' > "$work/pull-request-event.json"
+place() { # place <raw bazel_units>: the reader's projected outputs
+  jq -nc --arg units "$1" '{bazel_units: $units, planner_failed: "false"}' |
+    PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/ci_ok_classes.py" --configured-plan \
+      --root "$script_dir/../.." --event pull_request --event-path "$work/pull-request-event.json"
+}
+placed=$(place '{"daemon-go":{"race-daemon":[1,2,3,4,5,6,7,8,9],"race":[1],"pr-daemon":[1,2,3,4,5,6,7,8,9],"pr-rest":[1]}}')
+check "selects daemon-go" "$(is "$(jq -r .outputs.daemon_go_tests <<<"$placed")" true)"
+check "holds both race jobs whole, and no job of the pull-request units" \
+  "$(is "$(jq -c '.outputs.held_back | fromjson | .["daemon-go"]' <<<"$placed")" '{"daemon-go-race-legs":null,"daemon-go-race-rest":null}')"
+check "admits no plain leg the change did not reach" \
+  "$(is "$(jq -c '.outputs.pull_request_legs | fromjson | .["daemon-go"]' <<<"$placed")" null)"
+# Drive the called workflow's actual job and step conditions with the placement reader's output.
+# The planner subsequently removes held entries from bazel_units; their job guards are checked
+# here as well, so even this raw output cannot start a race job.
+projected_jobs=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" "$placed" <<'PY'
+import json, pathlib, sys, yaml
+sys.path.insert(0, sys.argv[1])
+from workflow_expressions import Evaluator, interpolate, resolved_matrix, runs
+document = yaml.safe_load((pathlib.Path(sys.argv[1]).parent / "workflows/ci-job-daemon-go.yaml").read_text())
+outputs = json.loads(sys.argv[2])["outputs"]
+context = {"github": {"event_name": "pull_request", "run_attempt": "1"},
+           "inputs": {"ci-ok-changes": json.dumps({"result": "success", "outputs": outputs})}}
+actual = []
+for name in ("daemon-go-legs", "daemon-go-race-legs", "daemon-go-race-rest", "daemon-go-pr-legs", "daemon-go-pr-rest"):
+    job = document["jobs"][name]
+    if not runs(job, Evaluator(context), name):
+        continue
+    matrix = (job.get("strategy") or {}).get("matrix")
+    rows, unresolved = resolved_matrix(matrix, Evaluator(context)) if matrix else ([{}], False)
+    if unresolved:
+        raise ValueError(f"{name}: matrix unresolved")
+    for row in rows:
+        ctx = {**context, "matrix": row}
+        for step in job["steps"]:
+            if step.get("uses") == "./.github/actions/bazel-test" and runs(step, Evaluator(ctx), name):
+                args = step.get("with") or {}
+                actual.append([name, args.get("job"), args.get("unit"),
+                               interpolate(args.get("leg", "1"), Evaluator(ctx))])
+print(json.dumps(actual, separators=(",", ":")))
+PY
+)
+check "the actual projection admits only the PR test steps with their intended units and legs" \
+  "$(is "$projected_jobs" '[["daemon-go-pr-legs","daemon-go","pr-daemon",1],["daemon-go-pr-legs","daemon-go","pr-daemon",2],["daemon-go-pr-legs","daemon-go","pr-daemon",3],["daemon-go-pr-legs","daemon-go","pr-daemon",4],["daemon-go-pr-legs","daemon-go","pr-daemon",5],["daemon-go-pr-legs","daemon-go","pr-daemon",6],["daemon-go-pr-legs","daemon-go","pr-daemon",7],["daemon-go-pr-legs","daemon-go","pr-daemon",8],["daemon-go-pr-legs","daemon-go","pr-daemon",9],["daemon-go-pr-rest","daemon-go","pr-rest","1"]]')"
+# The control: the same reach without the pull-request units, as the planner gave it before they
+# existed, leaves daemon-go nothing to run on the pull request.
+placed=$(place '{"daemon-go":{"race-daemon":[1,2,3,4,5,6,7,8,9],"race":[1]}}')
+check "control: without them, the race packages' change runs no daemon-go job on the pull request" \
+  "$(is "$(jq -r .outputs.daemon_go_tests <<<"$placed")" false)"
+# A change that reaches none of the caller's units does not start the caller.
+placed=$(place '{}')
+check "unrelated change leaves daemon-go unselected" \
+  "$(is "$(jq -r .outputs.daemon_go_tests <<<"$placed")" false)"
+check "unrelated change holds no daemon-go job" \
+  "$(is "$(jq -c '.outputs.held_back | fromjson | .["daemon-go"]' <<<"$placed")" null)"
 
 
 echo "case: ci_unit_results.py separates plan-producer vs invocation-execution provenance and refuses forged evidence"

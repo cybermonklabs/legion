@@ -52,10 +52,10 @@
 // not given up before it: the waiting goroutine's, then those its test started, those whose creator
 // is no longer running and the test binary's own, up to a bound; the goroutines other running tests
 // started are counted, not printed (shared.Fail). A wait that began past its end did not wait;
-// where it began on a clock that is no synctest bubble's, its failure is collateral: it prints a
-// line that says so and names the longest completed testwait wait recorded so far, or says none is
-// recorded yet, and the stacks after that line only where no give-up of the binary has printed
-// them yet (shared.Fail). A wait with a failure text of its own
+// where it began on a clock that is no synctest bubble's, its diagnostic names the longest
+// observed testwait give-up, or says none is recorded, and any elapsed deadline bound without
+// claiming an operation waited for it. The stacks follow only where no give-up of the binary has
+// printed them yet (shared.Fail). A wait with a failure text of its own
 // that takes its bound from Remaining, Left or Context gets the same stacks: the watch's
 // cleanup reads and prints them when the test has failed after that bound ended by the time that
 // cleanup runs (shared.Watch). Cleanups run last in, first out, and Go's testing has no hook that
@@ -393,8 +393,8 @@ func deadlineOf(t testing.TB) (time.Time, bool) {
 
 // Context gives a context whose deadline is the binary's deadline less the margin (GiveUpAt),
 // cancelled when t ends. Under -timeout 0 it has no deadline. Its deadline is watched
-// (shared.Watch): where a test fails after a call under it gave up, the watch's cleanup reads and
-// prints the goroutine stacks.
+// (shared.Watch): if the test fails after the bound ends, the watch's cleanup reads and prints the
+// goroutine stacks.
 func Context(t testing.TB) context.Context {
 	end, bounded := GiveUpAt(t)
 	if !bounded {

@@ -81,6 +81,8 @@
 #                              `//go:build !race` file's, or one whose body reads raceEnabled) of a
 #                              package a race unit runs is run by a plain unit, the populations read
 #                              from .github/ci/configurations.json.
+#   go-name-lists-profile      a !race test covered only by a pull-request-profile plain unit is
+#                              refused; adding merge-group plain coverage accepts it.
 #
 # A Bun test target is a test whose srcs is the runner of bazel/bun/defs.bzl. The fixtures under
 # bazel/testdata/f1/ are bazel-diff's answer for one scratch change each: go-sum.txt
@@ -1024,6 +1026,68 @@ with tempfile.TemporaryDirectory() as root:
 sys.exit(1 if failed else 0)
 PY
 
+# Exercise the production coverage decision over a scratch catalog and a real !race file. Only
+# Bazel's rule inventory is substituted; the catalog parser, unit selection and coverage check run.
+read -r -d '' GO_NAME_LISTS_PROFILE <<'PY' || true
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, ".github/scripts")
+import go_name_lists as checker
+
+label = "//packages/example:example_test"
+executor = {"workflow": "ci.yaml", "job": "example", "matrix": [{}], "deadline_minutes": 10}
+
+def configuration(name, flags, profile=None):
+    result = {
+        "name": name, "execution": "bazel", "command": "test", "flags": flags,
+        "executor": executor, "pattern_sets": [{"from": f"{name}/{name}", "patterns": [label]}],
+    }
+    if profile is not None:
+        result["profile"] = profile
+    return result
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    (root / ".github/ci").mkdir(parents=True)
+    (root / "packages/example").mkdir(parents=True)
+    (root / "packages/example/only_plain_test.go").write_text(
+        "//go:build !race\n\npackage example\n\nimport \"testing\"\n\nfunc TestOnlyPlain(t *testing.T) {}\n"
+    )
+    plugin = root / checker.PLUGIN_PACK_FILE
+    plugin.parent.mkdir(parents=True)
+    plugin.write_text("package daemon\n")
+    checker.REPO_ROOT = root
+    checker.go_tests = lambda: {label: ("packages/example", "example_test", [])}
+    os.chdir(root)
+    catalog = [
+        configuration("race", ["--config=race"]),
+        configuration("pr-plain", [], "pull-request"),
+    ]
+    for name, add_plain in (("PR-only plain coverage", False), ("merge-group plain coverage", True)):
+        configurations = catalog + ([configuration("plain", [])] if add_plain else [])
+        (root / ".github/ci/configurations.json").write_text(json.dumps({"configurations": configurations}))
+        checker.problems.clear()
+        checker.main()
+        if add_plain:
+            if checker.problems:
+                raise SystemExit(f"{name}: expected acceptance, got {checker.problems}")
+            print(f"{name}: accepted")
+        else:
+            if (len(checker.problems) != 1
+                    or "TestOnlyPlain runs only in a plain build" not in checker.problems[0]
+                    or "no plain unit runs it" not in checker.problems[0]):
+                raise SystemExit(f"{name}: expected missing plain coverage, got {checker.problems}")
+            print(f"{name}: refused: {checker.problems[0]}")
+PY
+
+go_name_lists_profile() {
+  env PYTHONDONTWRITEBYTECODE=1 python3 -c "$GO_NAME_LISTS_PROFILE"
+}
+
 # The wrapper's arguments are intentionally different from its inner's: only the former run.
 read -r -d '' GO_NAME_LIST_CONTROLS <<'PY' || true
 import json
@@ -1141,13 +1205,13 @@ run_case() {
 
 cases=("$@")
 if [ "${#cases[@]}" -eq 0 ]; then
-  cases=(every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
+  cases=(every-job-has-a-class every-step-file-declared step-directories-declared ignored-directories-untracked every-test-target-in-a-unit every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists go-name-lists-profile)
 fi
 
 py_cases=()
 for name in "${cases[@]}"; do
   case "$name" in
-    every-test-file-in-a-target | tree-aggregates-complete | go-name-lists) ;;
+    every-test-file-in-a-target | tree-aggregates-complete | go-name-lists | go-name-lists-profile) ;;
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       py_cases+=("$name")
       ;;
@@ -1220,6 +1284,7 @@ for name in "${cases[@]}"; do
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" tree_aggregates_complete ;;
     go-name-lists) run_case "$name" go_name_lists_complete ;;
+    go-name-lists-profile) run_case "$name" go_name_lists_profile ;;
     every-job-has-a-class | every-step-file-declared | every-test-target-in-a-unit | ignored-directories-untracked | lock-inputs | pin-inputs | step-directories-declared)
       echo "case: $name"
       if [ -f "$py_dir/$name.status" ]; then

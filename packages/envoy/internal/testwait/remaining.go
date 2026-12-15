@@ -22,10 +22,10 @@ const unbounded = time.Duration(1 << 60)
 // cleanups: that deadline less spare, less now; under -timeout 0, a span no wait reaches. A wait
 // bounded by it ends on its fact or gives up with spare left, never at a fixed span. With spare or
 // less left there is no span to wait, and Remaining fails t at once on the one line Left gives,
-// written to stderr first, as a wait that gives up writes its line (gaveUp). After that line comes
-// the one a wait begun past its end prints (shared.Fail): that its give-up is collateral,
-// and the longest completed testwait wait recorded so far, or that none is recorded yet, then the
-// goroutine stacks where no give-up of the binary has printed them yet.
+// written to stderr first, as a wait that gives up writes its line (gaveUp). After that line,
+// shared.Fail reports when the wait began relative to its end, the longest observed give-up if any,
+// and any elapsed deadline bound without claiming an operation waited for it. Goroutine stacks
+// follow where no give-up of the binary has printed them yet.
 // Callers not yet on testwait.go's waits still use this. Remove it with its last caller.
 func Remaining(t *testing.T, spare time.Duration) time.Duration {
 	t.Helper()
@@ -44,8 +44,8 @@ func Remaining(t *testing.T, spare time.Duration) time.Duration {
 // a goroutine other than the test's, where t.Fatal would end the hook rather than the test: with
 // spare or less of the deadline left it fails nothing and returns, as an error, the line Remaining
 // fails with, "testwait: <test>: " and the cause (spent). Otherwise the span it gives ends at the
-// deadline less spare, which is watched (shared.Watch): where a test fails after its wait gave up
-// there, the watch's cleanup reads and prints the goroutine stacks.
+// deadline less spare, which is watched (shared.Watch): if the test fails after the bound ends, the
+// watch's cleanup reads and prints the goroutine stacks.
 // Callers not yet on testwait.go's waits still use this. Remove it with its last caller.
 func Left(t *testing.T, spare time.Duration) (time.Duration, error) {
 	return leftOf(t, spare, "Left")

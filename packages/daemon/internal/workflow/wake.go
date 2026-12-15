@@ -179,7 +179,7 @@ func PauseWakeRow(issue record.Issue, role claim.Role, pause int64) record.Super
 }
 
 // A wake report that finds its claim in a release that has not ended is applied again every
-// wakeRetryInRelease, until WakeHeldForRelease after the report's own time. That limit is longer
+// Config.WakeRetryInRelease, until WakeHeldForRelease after the report's own time. That limit is longer
 // than INFRA's 610-second bound on a stop (runtime/sandbox), so a release that ends records the
 // claim inside it. A release that has not ended by then has a fault of its own, and the wake is
 // dropped with one warning (listenerWakeInRelease). WakeHeldForRelease is R3's bound on the
@@ -187,10 +187,7 @@ func PauseWakeRow(issue record.Issue, role claim.Role, pause int64) record.Super
 // runs again until its first attempt at or past WakeHeldForRelease after the release's mark,
 // which finishes without that record and clears the mark in the transaction that settles the
 // wakes taken under it (internal/daemon's recordGivenUp and settleGivenUp).
-const (
-	wakeRetryInRelease = 30 * time.Second
-	WakeHeldForRelease = 15 * time.Minute
-)
+const WakeHeldForRelease = 15 * time.Minute
 
 // wakePreamble is the first sentences of the task of a wake whose session an idle release stopped
 // (WakeTask, StoppedByRelease): the pod was released and this wake brought it back, with what the
@@ -525,7 +522,7 @@ func (e *Engine) listenerWakeReleased(ctx context.Context, tx pgx.Tx, released s
 // listenerWakeInRelease is a report that found held, a live claim whose issue's release mark,
 // marked then, still stands (Pods.ClaimInReleaseBySession, Pods.ClaimInReleaseByToken). A release
 // stops a role's process before it records the claim as released, and that record waits for the
-// stop to end. The report is then applied again after wakeRetryInRelease (intake.RetryLater,
+// stop to end. The report is then applied again after the configured interval (intake.RetryLater,
 // Waiting): once the release records the claim, the report marks and wakes it, and once a cancel
 // ends the release, the report finds the claim live or its start queued, and marks it. A report
 // still in that gap WakeHeldForRelease after its own time drops its wake with one warning, once
@@ -538,7 +535,7 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 			"issue", held.Issue, "role", held.Role, "kind", kind, "detail", detail, "report", fact.Report, "at", fact.At)
 		return e.markMessage(ctx, tx, held.Token, fact.At)
 	}
-	return &intake.RetryLater{After: wakeRetryInRelease, Waiting: true, Err: fmt.Errorf(
+	return &intake.RetryLater{After: e.cfg.WakeRetryInRelease, Waiting: true, ExactAfter: true, Err: fmt.Errorf(
 		"the %s wake for %s finds %s's %s in a release marked at %s; it is applied again until the release ends, at the latest until %s",
 		kind, detail, held.Issue, held.Role, marked.UTC().Format(time.RFC3339), deadline.UTC().Format(time.RFC3339))}
 }

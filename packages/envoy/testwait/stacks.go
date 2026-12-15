@@ -25,8 +25,8 @@ var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)
 // wait reads, and EndDescription says what its end means (the test deadline less a caller's spare,
 // for example).
 type Wait struct {
-	// What is what the wait waited for. A wait that reached its end records it, for a later
-	// collateral line to name, unless it began on a synctest bubble's clock (inBubble); a spent
+	// What is what the wait waited for. A wait that reached its end records it, for a later wait
+	// begun past its end to name, unless it began on a synctest bubble's clock (inBubble); a spent
 	// wait records nothing and prints no What (its own failure line names what it waited for), so
 	// a caller whose wait is always spent leaves What empty.
 	What           string
@@ -44,22 +44,21 @@ func DeadlineLess(spare time.Duration) string {
 	return "the test binary's deadline less " + spare.String()
 }
 
-// waited is a completed wait that can explain a later one that begins after its end.
+// waited is an observed give-up, or an elapsed deadline bound, with its test and duration.
 type waited struct {
 	test, what string
 	duration   time.Duration
 }
 
 // binary holds the state shared by every Envoy and daemon testwait package linked into this test
-// binary. The longest completed wait is named in a collateral failure; a first spent wait with no
-// completed wait does not make a false causal claim. A deadline bound that ended while its test
-// ran counts as completed once its timer runs (endedBounds). A wait or a bound that began on a
-// synctest bubble's clock is not recorded (inBubble).
-// stacksPrinted says a give-up of the binary has printed the goroutine stacks, which a collateral
-// give-up prints only where none has.
+// binary. Actual give-ups and elapsed bounds are kept separately: the latter do not establish
+// whether any operation waited until the bound. Bubble-clock observations are not recorded.
+// stacksPrinted says a give-up of the binary has printed the goroutine stacks, so a later wait
+// begun past its end prints them only where none has.
 var binary struct {
 	sync.Mutex
 	longest       *waited
+	longestBound  *waited
 	stacksPrinted bool
 }
 
@@ -69,9 +68,9 @@ var binary struct {
 var processStart = time.Now()
 
 // inBubble says began was read on a testing/synctest bubble's clock (processStart). That clock is
-// not the one the test binary's deadline runs on, so the binary neither records a wait or a bound
-// that began on it nor calls such a wait collateral: how long such a wait waited, or how far after
-// its end it began, says nothing reliable of that deadline.
+// not the one the test binary's deadline runs on, so the binary records no wait or bound that
+// began on it and prints no began-past-its-end line for such a wait: how long it waited, or how far
+// after its end it began, says nothing reliable of that deadline.
 func inBubble(began time.Time) bool { return began.Before(processStart) }
 
 // longer is whichever of a and b waited longer, a where they waited as long; nil is neither.
@@ -82,27 +81,16 @@ func longer(a, b *waited) *waited {
 	return a
 }
 
-// record makes c the binary's longest completed wait where it waited longer than the one recorded.
-// Its caller passes no wait that began on a synctest bubble's clock (inBubble).
-func record(c *waited) {
+// recordBound retains the longest elapsed bound after its watcher finishes.
+func recordBound(c *waited) {
 	binary.Lock()
-	binary.longest = longer(binary.longest, c)
+	binary.longestBound = longer(binary.longestBound, c)
 	binary.Unlock()
 }
 
-// diagnostics is the stack text that follows the failure of wait in t, and whether that text holds
-// the goroutine stacks. A wait whose Began was read on a synctest bubble's clock (inBubble) records
-// nothing and prints a dump, whether or not it reached its end. Any other wait that reached its end
-// records itself and prints a dump. A spent wait not read on a bubble's clock, one that began after
-// its own end (Began is not before End), did not wait: its line says it is collateral, how long it
-// waited, how far after its caller's end it began, and names the longest completed testwait wait
-// recorded so far, a deadline bound of a test still running that has ended among them
-// (endedBounds); it records nothing of its own. Where no give-up of the binary has printed the
-// goroutine stacks yet, it prints them after that line, so a binary whose deadline a wait outside
-// testwait used up still prints them once; otherwise it prints the line alone, as the earlier dump
-// shows what the binary was doing. How long a wait waited runs from Began to GaveUp, or to
-// time.Now() where GaveUp is zero. when says when the stacks were read; empty means as the wait
-// gave up.
+// diagnostics reports a failed wait. Only a wait explicitly reported by Fail is recorded as a
+// completed give-up. A wait begun past its end also reports elapsed bounds separately, with no
+// claim that an operation waited for them.
 func diagnostics(t testing.TB, wait Wait, when string) (string, bool) {
 	gaveUp := wait.GaveUp
 	if gaveUp.IsZero() {
@@ -126,21 +114,25 @@ func diagnostics(t testing.TB, wait Wait, when string) (string, bool) {
 	}
 
 	late := wait.Began.Sub(wait.End)
-	// The bound's own timer establishes its end, even where this give-up reads another clock.
-	ended := endedBounds()
+	bound := endedBounds()
 	binary.Lock()
-	binary.longest = longer(binary.longest, ended)
+	binary.longestBound = longer(binary.longestBound, bound)
 	cause := binary.longest
+	bound = binary.longestBound
 	first := !binary.stacksPrinted
 	binary.stacksPrinted = true
 	binary.Unlock()
-	line := fmt.Sprintf("testwait: %s: this give-up is collateral: it began %s after %s and waited %s; ",
+	line := fmt.Sprintf("testwait: %s: this give-up began %s after %s and waited %s; ",
 		t.Name(), late.Round(time.Millisecond), wait.EndDescription, duration.Round(time.Millisecond))
 	if cause == nil {
 		line += "no completed testwait give-up is recorded yet\n"
 	} else {
 		line += fmt.Sprintf("the longest completed testwait give-up recorded so far waited %s: %s, waiting for %s\n",
 			cause.duration.Round(time.Millisecond), cause.test, cause.what)
+	}
+	if bound != nil {
+		line += fmt.Sprintf("testwait: %s: longest elapsed deadline bound: %s, %s; an elapsed bound does not prove an operation waited until it ended\n",
+			t.Name(), bound.test, bound.what)
 	}
 	if !first {
 		return line, false

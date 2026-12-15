@@ -1,10 +1,8 @@
-"""The groups of //packages/daemon/internal/daemon's top-level tests that its race legs run apart,
-each as long as one leg.
+"""The named groups of //packages/daemon/internal/daemon's top-level tests, run in separate legs.
 
-Each group but the last is a go_test_part of the package with a -test.run of its names; the
-package's own go_test skips them, so it runs the last group, and a test added later lands there
-with no edit. Moving names from the last group into another, or between groups, rebalances the
-legs.
+Each named group has a go_test_part with an anchored -test.run; the package's own go_test skips
+every named group, so a test added later lands in the open-ended last leg without an edit. Moving
+names from that leg into a named group, or between named groups, rebalances the legs.
 """
 
 GROUPS = [
@@ -189,7 +187,6 @@ GROUPS = [
         "TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine",
         "TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce",
         "TestAPlanAndARatingWaitForADispatchThatHasNoRouteForThem",
-        "TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission",
         "TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository",
         "TestAPodTheRuntimeFindsGoneAtTheReplacementIsTold",
         "TestAPodlessRoundIsNotKeptForAPauseResumeWhoseRoleCameUp",
@@ -271,7 +268,6 @@ GROUPS = [
         "TestARoleAPauseStoppedBeforeAReleaseThatGaveUpIsToldTheReleasesWords",
         "TestARoleHoldersPublicationWaitsForADispatchThatHasNoRouteForIt",
         "TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume",
-        "TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk",
         "TestARootArchitectWithAQueuedRetroWakeIsNotSuspended",
         "TestARootHeldPastAParkedRootOnItsChainTakesNoSlot",
         "TestARootTaskNarrowedOfEveryDecisionStillNamesTheRootsRestingOnIt",
@@ -652,6 +648,8 @@ GROUPS = [
         "TestWorkerBackgroundStalledIsToldToItsArchitectOnceAndSentNothing",
     ],
     [
+        "TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission",
+        "TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk",
         "TestABatchAnswerReadsTheHeadsRollupOnlyForTheHeadItNames",
         "TestABootKeepsEachIssueWhoseWorkspaceTheRuntimeMayStillHold",
         "TestABootListingsRootOnARepositoryWhoseReadFailedIsAdmittedOnceItIsServed",
@@ -1267,6 +1265,44 @@ GROUPS = [
         "TestWorkflowBootLogsItsDependencyOrder",
     ],
     [
+        "TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps",
+        "TestANextChangeNeedsAPassAtItsOwnHead",
+        "TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt",
+        "TestARepairTickDuringASignOffWritesNothingOverItsAcceptance",
+        "TestARestartBetweenAStepsStartAndItsCompletion",
+        "TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport",
+        "TestAReviewReadAfterALongLockWaitIsSent",
+        "TestARunOfTheReleaseBeforeKeepsTheRetroBeforeTheMerge",
+        "TestAStepRecordAddsTheCallsOfTwoLaunches",
+        "TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan",
+        "TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod",
+        "TestDaemonCompletesAMigrationLongerThanTheOrdinaryBootBudget",
+        "TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder",
+        "TestRegistrationIsRefusedOnceAnotherProjectsDaemonAcceptsTheAncestor",
+        "TestRunningLanesStayWithinTheirBound",
+        "TestStatusRoutesAgainstScratchDispatch",
+        "TestTheStateLaneDrainsABacklogWhileStateIsWritten",
+        "TestTwoPullRequestsInTwoRepositoriesCloseTheIssueAtTheLastMerge",
+    ],
+    [
+        "TestAChildFiledAfterTheBootHoldsItsRootsClose",
+        "TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart",
+        "TestAPersonsRetroAfterAHeldSessionSetBackEndsTheWait",
+        "TestAPlanInAnyOrderRunsToDone",
+        "TestARestartWithoutARoleStopsItsTasksAndBoots",
+        "TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile",
+        "TestAVersionBetweenTheReturnAndThePublishReachesTheOwnerStep",
+        "TestEachRecordNamesItsOwnAgentsSessionAndModel",
+        "TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt",
+        "TestIdleReleaseReleasesASessionWithNothingRunning",
+        "TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain",
+        "TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath",
+        "TestTheDaemonsControllerMovesIntoTheProjectsSandboxAtItsNextLaunch",
+        "TestTheExperimentSetsHowEachIssueIsDone",
+        "TestTheSetIsFoundAgainAtBoot",
+        "TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches",
+    ],
+    [
         "TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit",
         "TestA401ForTheReviewAppsTokenIsRetriedWithAFreshOne",
         "TestABackstopThatCameDueWhileTheDaemonWasDownFiresAfterItStarts",
@@ -1376,7 +1412,6 @@ GROUPS = [
         "TestALateFirstDeliveryOfAnAdmissionEventIsPreparedAsDispatchNowShowsIt",
         "TestALaterCopyToAnArchitectBackOnAnotherSessionIsDueAtOnce",
         "TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet",
-        "TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart",
         "TestALaunchBeforeTheFirstSweepWritesABreakingRoundsReasonsAgain",
         "TestALaunchHeldWhileTheSweepEndsTheBootRoundKeepsThePod",
         "TestALaunchThatFailedBeforeItsSuspensionLeavesOneNoticeOfTheReplacement",
@@ -1430,7 +1465,6 @@ GROUPS = [
         "TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder",
         "TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce",
         "TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue",
-        "TestAPlanInAnyOrderRunsToDone",
         "TestAPlanRecordIsWrittenUnderItsIssueAndItsID",
         "TestAPlanRecordThatDispatchRefusesEndsWithAWarning",
         "TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound",
@@ -1488,7 +1522,6 @@ GROUPS = [
         "TestARereadReadsOnlyTheRootsWhoseChainHoldsTheEventsIssue",
         "TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRead",
         "TestAReservedTreeCloseFinishesItsCleanupAfterReadmission",
-        "TestARestartBetweenAStepsStartAndItsCompletion",
         "TestARestartBetweenTheKeptPodRecordAndTheRoundsEndStillNamesTheRoles",
         "TestARestartKeepsTheDeathRelaunchInTheFirstQueue",
         "TestARestartKeepsTheMessageMark",
@@ -1539,7 +1572,6 @@ GROUPS = [
         "TestAStatusRefusedAfterItsReasonPostedTellsTheArchitectTheReasonStands",
         "TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting",
         "TestAStatusWriteDispatchRefusesTellsTheArchitectTheStatusDidNotLand",
-        "TestAStepRecordAddsTheCallsOfTwoLaunches",
         "TestAStepRecordSendsItsVariantAfterItsRecord",
         "TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession",
         "TestAStepThatReadsAPullRequestWaitsForAnImplementer",
@@ -1634,7 +1666,6 @@ GROUPS = [
         "TestApprovedVersionNewsAVersionTheArchitectDidNotWriteStopsTheRunBeforeItsAssertion",
         "TestApprovedVersionNewsRunWhoseCleanupFails",
         "TestApprovedVersionNewsThePlanNamesEachStepItsArmsAndTheCountOfRuns",
-        "TestBasisGateStaysOnTheRootDocument",
         "TestBootLeavesALaunchingClaimToItsRegistration",
         "TestBootQueuesEveryRecentIssue",
         "TestBootReconcileReadsWhoSetTheLabelOfAnUnrecordedTriageRoot",
@@ -1675,7 +1706,6 @@ GROUPS = [
         "TestDeploymentRendersTheReportsOfLiveSessionsAlone",
         "TestDeploymentWithoutASupervisorRendersNoSession",
         "TestEachGitHubClientOfATreeRecordedBeforeItsTransferAddressesTheRepositoryGitHubServes",
-        "TestEachRecordNamesItsOwnAgentsSessionAndModel",
         "TestEventsDuringAnOutageEndWhereTheyWouldHaveServed",
         "TestEveryBuilderRecordsExactlyTheNewsItsTextNames",
         "TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable",
@@ -1689,13 +1719,7 @@ GROUPS = [
         "TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait",
         "TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingReady",
         "TestHookEventWorkBackIsOneWordInConfigAndWorkflow",
-        "TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt",
-        "TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork",
-        "TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder",
         "TestIdleOfAClaimThatOwesNothingStillGetsABackstopOnItsReleaseForAnUndeliveredTaskOfItsEntry",
-        "TestIdleReleaseAndWake",
-        "TestIdleReleaseReleasesASessionWithNothingRunning",
-        "TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsItsRole",
         "TestIdleRigRoleProcess",
         "TestKubernetesSandboxReachesTheSandboxRuntime",
         "TestKubernetesSetupReachesTheSandboxRuntime",
@@ -1763,7 +1787,6 @@ GROUPS = [
         "TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides",
         "TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheReplacement",
         "TestPodUpdateNamesOnlyTheRoundsOwnMembersAsHavingLostWork",
-        "TestPodUpdateNamesWhatTheRoundsPodTookAtEachEndOfEachMember",
         "TestPodUpdatePodlessNoticeMarksWhichWorkersAnswered",
         "TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered",
         "TestPodUpdateReplacementReadsAgainOverAnAnsweredRoleWhoseMachineDecides",
@@ -1888,15 +1911,12 @@ GROUPS = [
         "TestTheDaemonLeavesTheExchangeNamesToTheOperatorWhileTheExchangeIsOff",
         "TestTheDaemonNeverSendsTheTransitionToken",
         "TestTheDaemonReadsAStepsAgentFromItsClaimsMachine",
-        "TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath",
         "TestTheDaemonRestartsInTheMiddleOfAStep",
         "TestTheDaemonSaysWhenItsOwnControllerIsNotRegistered",
-        "TestTheDaemonsControllerMovesIntoTheProjectsSandboxAtItsNextLaunch",
         "TestTheDriverReadsAnEndOnlyFromAMoment",
         "TestTheDriverReadsEachRunsSetModelAndAnswers",
         "TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry",
         "TestTheEntrySweepConvergesAtLeastEveryMinuteWithNoOverride",
-        "TestTheExperimentSetsHowEachIssueIsDone",
         "TestTheGateIsToldTheOperatorsSpendAttributesAlone",
         "TestTheGateProbesWithTheProviderKeysAPaneGets",
         "TestTheGateRefusesAClaudeEnvoyRootOfAnotherContract",
@@ -2015,7 +2035,50 @@ GROUPS = [
         "TestWorkerBackgroundOfARoleWhoseCompletionWasAcceptedTellsNobody",
         "TestWorkflowStopReleasesOnlyItsOwnedRateTransport",
     ],
+    [
+        "TestABootServesWhereItsModelFallbackReadAsThePaneUserNeverAnswers",
+        "TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite",
+        "TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod",
+        "TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon",
+        "TestBasisGateStaysOnTheRootDocument",
+        "TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds",
+        "TestEachIssueWalksItsOwnStepsWithADeploymentRole",
+        "TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork",
+        "TestIdleReleaseAndWake",
+        "TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsItsRole",
+        "TestLaunchProfileTracksActualRuns",
+        "TestPodUpdateNamesWhatTheRoundsPodTookAtEachEndOfEachMember",
+        "TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder",
+    ],
+    [
+        "TestABootGoesOnWhenItsCredentialFixUpAsThePaneUserFails",
+        "TestABootServesWhereItsCredentialFixUpAsThePaneUserNeverAnswers",
+        "TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound",
+        "TestALaunchsRunOfTheGateEndsAtItsOwnBound",
+        "TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite",
+        "TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheBootsStatusRepair",
+        "TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick",
+        "TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot",
+        "TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound",
+        "TestNativeReceiptDaemonLifecycle",
+        "TestTheBootRefusesAListenerThatRefusesTheDaemonsToken",
+        "TestTheBootsCredentialFixUpWithNoPaneUserNamesItsBound",
+        "TestTheDaemonsAgentSecretsLoginClientRecordsATLSHandshakeTimeout",
+        "TestTheDaemonsBrokerTradeRecordsATLSHandshakeTimeout",
+        "TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout",
+        "TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout",
+        "TestTheDaemonsMachineIdentityExchangeRecordsATLSHandshakeTimeout",
+        "TestTheRecordRouteAnswersAtTheObservedProjectSize",
+    ],
 ]
+
+def _check_disjoint_groups(groups):
+    seen = {}
+    for index, group in enumerate(groups):
+        for name in group:
+            if name in seen:
+                fail("daemon test %s appears in groups %s and %s" % (name, seen[name] + 1, index + 1))
+            seen[name] = index
 
 # The plugin-pack job's three tests (daemon_plugin_pack_test), which no group holds and the race
 # legs skip (daemon_test's -test.skip).
@@ -2037,3 +2100,5 @@ STEP_MODELS_CHAIN = [
     "TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText",
     "TestTheStandInGivesEachResponseItsOwnID",
 ]
+
+_check_disjoint_groups(GROUPS + [PLUGIN_PACK, STEP_MODELS_CHAIN])

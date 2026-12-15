@@ -90,3 +90,16 @@ func TestAWaitingRetryWaitsItsOwnDelayAtEveryDelivery(t *testing.T) {
 		})
 	}
 }
+
+func TestAWaitingRetryCanUseItsExactDelayWithoutChangingFailureBackoff(t *testing.T) {
+	t.Parallel()
+	spec := ConsumerSpec{NakDelay: time.Second, NakDelayCap: time.Minute}
+	wait := &RetryLater{After: 200 * time.Millisecond, Waiting: true, ExactAfter: true, Err: errors.New("release")}
+	if got, _ := retryDelay(2, spec, wait); got != 200*time.Millisecond {
+		t.Fatalf("waiting retry = %s, want 200ms", got)
+	}
+	wait.Waiting = false
+	if got, _ := retryDelay(2, spec, wait); got != 2*time.Second {
+		t.Fatalf("failure retry = %s, want 2s", got)
+	}
+}

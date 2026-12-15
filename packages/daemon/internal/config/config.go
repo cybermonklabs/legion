@@ -261,6 +261,8 @@ type Config struct {
 	GitHubApps                  GitHubApps
 	// Linger is how long a finished tree keeps its workspace before it closes (`linger_hours`).
 	Linger time.Duration
+	// WakeRetryInRelease is the delay between retries of a wake held by a pod release.
+	WakeRetryInRelease time.Duration
 	// ProductionCheckBound is how long a merged issue's production check stays open from its
 	// opening before its last look (`production_check_hours`, 14 days by default): the check's
 	// bound_at is its open plus this, and the look that starts there is the last one, told that
@@ -572,6 +574,7 @@ type fileConfig struct {
 	Gates                       *Gates
 	GitHubApps                  *GitHubApps
 	Linger                      *time.Duration
+	WakeRetryInRelease          *time.Duration
 	ProductionCheckBound        *time.Duration
 	PodUpdateGrace              *time.Duration
 	StalledTreeNotice           *time.Duration
@@ -1593,6 +1596,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		EnvoyURL:             defaultEnvoyURL,
 		Gates:                Gates{Design: DesignGateRootIssues.Steps()},
 		Linger:               72 * time.Hour,
+		WakeRetryInRelease:   30 * time.Second,
 		ProductionCheckBound: 336 * time.Hour,
 		PodUpdateGrace:       defaultPodUpdateGrace,
 		StalledTreeNotice:    6 * time.Hour,

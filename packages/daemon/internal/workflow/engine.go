@@ -75,6 +75,9 @@ type Config struct {
 	Steps          []record.DesignStep
 	ReviewRoundCap int
 	Linger         time.Duration
+	// WakeRetryInRelease is the delay before retrying a listener wake held by a pod release.
+	// Zero takes the default of 30 seconds.
+	WakeRetryInRelease time.Duration
 	// WorkerSilence is the deployment's `worker_silence_minutes` (config.Config.WorkerSilence):
 	// the bound the fire of an owner's backstop judges the owner silent against, as the periodic
 	// pass judges it with the bound its fact carries (ownerBackstopFired, ownerSilent). Zero, as
@@ -282,6 +285,9 @@ var _ intake.Handler = (*Engine)(nil)
 func New(store record.Store, cfg Config, log *slog.Logger) *Engine {
 	if cfg.ReviewRoundCap <= 0 {
 		cfg.ReviewRoundCap = 3
+	}
+	if cfg.WakeRetryInRelease <= 0 {
+		cfg.WakeRetryInRelease = 30 * time.Second
 	}
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour

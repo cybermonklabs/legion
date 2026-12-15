@@ -109,14 +109,15 @@ A package under `internal/dispatch/delivery` or `internal/dispatch/store` runs u
 The `lint` job's `.github/scripts/ci-bazel-jobs.test.sh` (its case `every-test-target-in-a-unit`) checks test-target coverage, and `python3 bazel/bazel_patterns.py inventory` prints the configured patterns and executors, not the native assignments.
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
-CI runs it only under the race detector, once per run, over three of the four legs of the `daemon-go/race-daemon` unit (the first runs `cmd/legion`'s tests), whose step is "Test internal/daemon and cmd/legion under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`).
+A merge group runs it only under the race detector, once per run, over eight of the nine legs of the `daemon-go/race-daemon` unit (the ninth runs `cmd/legion`'s tests), whose step is "Test internal/daemon and cmd/legion under the race detector" (`.github/workflows/ci-job-daemon-go.yaml`, job `daemon-go-race-legs`).
+A pull request runs the same eight targets without the detector, 12 tests at a time, over eight of the nine legs of the `daemon-go/pr-daemon` unit (job `daemon-go-pr-legs`), which only pull requests and the daily run admit.
 The plain unit `daemon-go/legs` ("Test the Go daemon") subtracts the package, and `go vet -tags e2e ./...` in the `typecheck` job (`//packages/daemon:go_vet_e2e`) still compiles it without the detector.
-The unit's three targets of the package split its tests by name:
-`daemon_group1_test` and `daemon_group2_test` each run one group of `packages/daemon/internal/daemon/test_groups.bzl` by its `-test.run`, and `daemon_test` skips those two groups, so it runs the last group and every test no group names.
+The unit's eight targets of the package split its tests by name:
+`daemon_group1_test` through `daemon_group7_test` each run one group of `packages/daemon/internal/daemon/test_groups.bzl` by its `-test.run`, and `daemon_test` skips those seven groups, so it runs every test no group names.
 A test you add needs no edit of that file, since `daemon_test` runs it.
 A test you rename or delete that a group names needs the same edit in `test_groups.bzl`:
 rule 1 of `.github/scripts/go_name_lists.py`, which the `lint` job runs, fails on a name the package does not declare.
-`.github/ci-notes/ci-job-daemon-go.md`, "Why internal/daemon's tests run in three legs", says how the groups are balanced.
+`.github/ci-notes/ci-job-daemon-go.md`, "Why internal/daemon's tests run in eight legs", says how the groups are balanced.
 The figures below were measured while these steps were the `test` job's.
 On CI's runners, while the plain step still ran it, it took at most 625 s there over the 49 green main `test` jobs of 2026-11-01 to 2026-11-03, and up to 733.581 s in the jobs whose race step timed out (job 125688799071).
 Under `-race` it took up to 570 s over the 51 green `test` jobs of 2026-11-02 and 2026-11-03 that sjawhar/legion#2709 measured, on main and on pull requests, and ran go test's own ten minutes out on main at job 125691048644 of run 41562777668; the race step gives it 30 minutes.

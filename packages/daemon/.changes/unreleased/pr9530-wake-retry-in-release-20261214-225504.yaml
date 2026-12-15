@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    `wake_retry_in_release_seconds` sets how long a listener wake waits before retrying while
+    its pod release is still in progress. It defaults to 30 seconds and accepts positive decimals.
+time: 2026-12-14T22:55:04Z
+custom:
+    Issue: pr9530

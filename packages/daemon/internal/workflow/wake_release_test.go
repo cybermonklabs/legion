@@ -163,6 +163,22 @@ func loggedLines(rig wakeRig, level, message string) []string {
 	return lines
 }
 
+func TestAReleaseWakeUsesItsConfiguredRetryDelay(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	cfg := rig.engine.cfg
+	cfg.WakeRetryInRelease = 200 * time.Millisecond
+	rig.engine = New(record.NewStore(), cfg, nil)
+	st := releaseStore(t, rig.pool)
+	setClaimState(t, rig.pool, claim.RoleImplementer, "idle", "")
+	markRelease(t, st)
+	fact := intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "report-agent"}
+	var later *intake.RetryLater
+	if err := applyWake(rig, "configured-wake", fact); !errors.As(err, &later) || later.After != 200*time.Millisecond || !later.ExactAfter {
+		t.Fatalf("wake during release = %v, want an exact retry after 200ms", err)
+	}
+}
+
 // R3: a wake report that comes while a release has stopped the role's process and has not yet
 // recorded the claim as released is applied again every 30 seconds until the release ends, for
 // at most 15 minutes after the report. A cancelled release's queued start brings the role back

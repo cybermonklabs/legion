@@ -23,7 +23,9 @@ green. This program holds the targets' lists, read from Bazel, to these rules:
    a plain unit: that unit runs the package's `<dir>_test` with no --test_filter, or a part of the
    package whose names match it. The populations are read from .github/ci/configurations.json
    through bazel_patterns.pattern_sets;
-   a race configuration has --config=race in its flags.
+   a race configuration has --config=race in its flags. A configuration of the pull-request
+   profile counts for neither: the planner admits it on pull requests and the daily run only, so
+   a test it alone ran would run in no merge group.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
    run by another Go test target of the package by its `-test.run` and not excluded by its
    `-test.skip`: where a BUILD file writes a skip and its part's run as two lists, a name renamed
@@ -268,15 +270,18 @@ def named(pattern: str, have: set) -> list:
 
 
 def units():
-    """Every configured pattern set that Bazel tests, with its invocation's flags. A native
-    configuration runs no Bazel test and a build configuration runs no test, so neither is a unit
-    here. A tagged configuration runs only the tests of its tag: the planner computes its
-    --test_filter at plan time (configurations.TaggedFilter), so the marker stands for that filter."""
+    """Every configured pattern set that Bazel tests in a merge group, with its invocation's flags.
+    A native configuration runs no Bazel test, a build configuration runs no test, and one of the
+    pull-request profile runs in no merge group (bazel-shards' plan admits it on pull requests and
+    the daily run only), so none of them is a unit here. A tagged configuration runs only the tests
+    of its tag: the planner computes its --test_filter at plan time (configurations.TaggedFilter),
+    so the marker stands for that filter."""
     try:
         return [(patterns, configuration["flags"] + (["--test_filter"] if configuration.get("tag") else []))
                 for _, _, patterns, _, configuration
                 in bazel_patterns.pattern_sets(REPO_ROOT)
-                if configuration["execution"] == "bazel" and configuration["command"] == "test"]
+                if configuration["execution"] == "bazel" and configuration["command"] == "test"
+                and configuration.get("profile") != "pull-request"]
     except bazel_patterns.ConfigurationsFailed as error:
         problems.append(str(error))
         return None

@@ -162,6 +162,9 @@ func (r *inFlightRig) goOn(issue *inFlightIssue) {
 		fallthrough
 	case phase.Merging:
 		r.merge()
+		// A merge can leave its issue verifying while the queued check read closes it. This
+		// walk requires done, not merely the merge helper's first post-merging phase.
+		r.waitPhaseOf(issue.key, phase.Done)
 	}
 }
 

@@ -300,7 +300,9 @@ type ConsumerSpec struct {
 type RetryLater struct {
 	After   time.Duration
 	Waiting bool
-	Err     error
+	// ExactAfter uses After for this expected wait even when NakDelay is longer.
+	ExactAfter bool
+	Err        error
 }
 
 func (r *RetryLater) Error() string { return r.Err.Error() }

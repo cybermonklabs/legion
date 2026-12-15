@@ -141,6 +141,20 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		return rows
 	}
 
+	// The API can serve before the boot's issue-link read and acceptance repair finish. Wait for
+	// both facts before seeding a tree, so that boot cannot see the test's first issue and ask the
+	// deliberately narrow Dispatch fake for a row that did not exist when the daemon started.
+	testwait.Eventually(t, "the daemon's boot reads and acceptance repair to finish", func() bool {
+		var applied bool
+		err := pool.QueryRow(context.Background(),
+			`select exists(select 1 from processed_events where source = 'daemon' and event_id like $1)`,
+			"owners-acceptance-repair:"+cfg.Project+":%").Scan(&applied)
+		if err != nil {
+			t.Fatalf("read the daemon's completed boot repair: %v", err)
+		}
+		return applied
+	})
+
 	// The planner's one launch the limit allows fails, and the operator is answered with it; the
 	// claim is failed, and the workflow holds the issue.
 	held := cfg.Project + "-1"

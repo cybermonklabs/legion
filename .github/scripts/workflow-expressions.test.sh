@@ -5,6 +5,7 @@
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import copy
 import json
 import os
 from pathlib import Path
@@ -649,8 +650,10 @@ def called_context(event, inputs):
     return {"github": {"event_name": event, "run_attempt": "1"}, "inputs": inputs}
 
 
-def changes_input(result, units=None):
+def changes_input(result, units=None, projection=None):
     outputs = {} if units is None else {"bazel_units": json.dumps(units)}
+    if projection is not None:
+        outputs["pull_request_legs"] = json.dumps(projection)
     return json.dumps({"result": result, "outputs": outputs})
 
 
@@ -708,7 +711,7 @@ class RetainedStepGates(unittest.TestCase):
     def daemon_go(self, document, event, changes):
         ctx = called_context(event, {"ci-ok-changes": changes})
         seen = {}
-        for job in ("daemon-go-legs", "daemon-go-race-legs", "daemon-go-race-rest"):
+        for job in ("daemon-go-legs", "daemon-go-race-legs", "daemon-go-race-rest", "daemon-go-pr-legs", "daemon-go-pr-rest"):
             body = document["jobs"][job]
             if not runs(body, Evaluator(ctx), job):
                 seen[job] = None
@@ -731,17 +734,30 @@ class RetainedStepGates(unittest.TestCase):
         rest_steps = [step for step in document["jobs"]["daemon-go-race-rest"]["steps"] if FAIL_OPEN in str(step.get("if", ""))]
         self.assertGreaterEqual(len(rest_steps), 5)
         failed = self.daemon_go(document, "merge_group", changes_input("failure"))
-        self.assertEqual(failed, {"daemon-go-legs": (1, 2, 3), "daemon-go-race-legs": (1, 2, 3, 4),
-                                  "daemon-go-race-rest": (True,) * len(rest_steps)})
+        self.assertEqual(failed, {"daemon-go-legs": (1, 2, 3), "daemon-go-race-legs": (1, 2, 3, 4, 5, 6, 7, 8, 9),
+                                  "daemon-go-race-rest": (True,) * len(rest_steps),
+                                  "daemon-go-pr-legs": (1, 2, 3, 4, 5, 6, 7, 8, 9), "daemon-go-pr-rest": ()})
         no_units = self.daemon_go(document, "merge_group", changes_input("success", {}))
-        self.assertEqual(no_units, {"daemon-go-legs": None, "daemon-go-race-legs": None, "daemon-go-race-rest": None})
+        self.assertEqual(no_units, {"daemon-go-legs": None, "daemon-go-race-legs": None, "daemon-go-race-rest": None,
+                                    "daemon-go-pr-legs": None, "daemon-go-pr-rest": None})
         reached = self.daemon_go(document, "merge_group", changes_input("success", {"daemon-go": {"legs": [2], "race-daemon": [3], "race": [1]}}))
         self.assertEqual(reached["daemon-go-legs"], (2,))
         self.assertEqual(reached["daemon-go-race-legs"], (3,))
         self.assertIsNotNone(reached["daemon-go-race-rest"])
-        # A pull request whose changes failed runs the fast second leg alone; the race jobs skip.
+        # The merge group's plan holds no pull-request unit (the planner admits that profile on
+        # pull requests and the daily run only), so the plain jobs of the race packages skip there.
+        self.assertIsNone(reached["daemon-go-pr-legs"])
+        self.assertIsNone(reached["daemon-go-pr-rest"])
+        # A pull request runs the legs of the pull-request units its change reached, and no race job.
+        pr_reached = self.daemon_go(document, "pull_request",
+                                    changes_input("success", {"daemon-go": {"pr-daemon": [1, 3, 7], "pr-rest": [1]}}, {}))
+        self.assertEqual(pr_reached, {"daemon-go-legs": None, "daemon-go-race-legs": None, "daemon-go-race-rest": None,
+                                      "daemon-go-pr-legs": (1, 3, 7), "daemon-go-pr-rest": ()})
+        # A pull request whose changes failed runs the fast second leg and the pull-request units'
+        # jobs whole; the race jobs skip.
         pr_failed = self.daemon_go(document, "pull_request", changes_input("failure"))
-        self.assertEqual(pr_failed, {"daemon-go-legs": (2,), "daemon-go-race-legs": None, "daemon-go-race-rest": None})
+        self.assertEqual(pr_failed, {"daemon-go-legs": (2,), "daemon-go-race-legs": None, "daemon-go-race-rest": None,
+                                     "daemon-go-pr-legs": (1, 2, 3, 4, 5, 6, 7, 8, 9), "daemon-go-pr-rest": ()})
         # Broken copies: the legs fallback and the job's fail-open term.
         no_legs = broken_workflow("ci-job-daemon-go.yaml",
                                   "|| (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs']) }}",
@@ -751,6 +767,57 @@ class RetainedStepGates(unittest.TestCase):
                                        "    if: github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null)",
                                        "    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null")
         self.assertIsNone(self.daemon_go(no_race_term, "merge_group", changes_input("failure"))["daemon-go-race-legs"])
+        # Both a job's condition and its matrix must read its own unit. The broken copy has a
+        # valid race-unit matrix, so the observation is real legs, not a refused/unresolved sentinel.
+        race_unit = copy.deepcopy(document)
+        job = race_unit["jobs"]["daemon-go-pr-legs"]
+        job["if"] = job["if"].replace("['pr-daemon']", "['race-daemon']")
+        job["strategy"]["matrix"]["leg"] = job["strategy"]["matrix"]["leg"].replace("['pr-daemon']", "['race-daemon']")
+        self.assertEqual(self.daemon_go(race_unit, "merge_group",
+                                       changes_input("success", {"daemon-go": {"race-daemon": [3]}}))["daemon-go-pr-legs"],
+                         (3,))
+
+    def test_pr_daemon_admission_runs_the_planned_test_steps(self):
+        document = yaml.safe_load(workflow_text("ci-job-daemon-go.yaml"))
+        changes = changes_input("success", {"daemon-go": {"pr-daemon": [1, 3, 7], "pr-rest": [1]}}, {})
+
+        def admitted_steps(doc):
+            context = called_context("pull_request", {"ci-ok-changes": changes})
+            admitted = []
+            for name in ("daemon-go-pr-legs", "daemon-go-pr-rest"):
+                job = doc["jobs"][name]
+                if not runs(job, Evaluator(context), name):
+                    continue
+                matrix = (job.get("strategy") or {}).get("matrix")
+                rows, unresolved = resolved_matrix(matrix, Evaluator(context)) if matrix else ([{}], False)
+                if unresolved:
+                    raise AssertionError(f"{name}: matrix did not resolve")
+                for row in rows:
+                    ctx = {**context, "matrix": row}
+                    for step in job["steps"]:
+                        if step.get("uses") != "./.github/actions/bazel-test" or not runs(step, Evaluator(ctx), name):
+                            continue
+                        inputs = step.get("with") or {}
+                        admitted.append((name, inputs.get("job"), inputs.get("unit"),
+                                         interpolate(inputs.get("leg", "1"), Evaluator(ctx))))
+            return admitted
+
+        expected = [("daemon-go-pr-legs", "daemon-go", "pr-daemon", 1),
+                    ("daemon-go-pr-legs", "daemon-go", "pr-daemon", 3),
+                    ("daemon-go-pr-legs", "daemon-go", "pr-daemon", 7),
+                    ("daemon-go-pr-rest", "daemon-go", "pr-rest", "1")]
+        self.assertEqual(admitted_steps(document), expected)
+        # Dropping a step or replacing its unit with another valid unit must break the observation.
+        missing = copy.deepcopy(document)
+        steps = missing["jobs"]["daemon-go-pr-rest"]["steps"]
+        missing["jobs"]["daemon-go-pr-rest"]["steps"] = [
+            step for step in steps if step.get("uses") != "./.github/actions/bazel-test"]
+        self.assertNotEqual(admitted_steps(missing), expected)
+        wrong = copy.deepcopy(document)
+        step = next(step for step in wrong["jobs"]["daemon-go-pr-rest"]["steps"]
+                    if step.get("uses") == "./.github/actions/bazel-test")
+        step["with"]["unit"] = "race"
+        self.assertNotEqual(admitted_steps(wrong), expected)
 
     def memory_guard_plan(self, document, event, changes, cancelled=False):
         steps = [step for step in document["jobs"]["daemon-go-legs"]["steps"] if step.get("id") == "memory-guard-plan"]

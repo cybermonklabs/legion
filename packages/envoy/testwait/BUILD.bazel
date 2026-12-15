@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "testwait",
@@ -10,4 +10,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/testwait",
     visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "testwait_test",
+    srcs = ["watch_test.go"],
+    embed = [":testwait"],
 )
