@@ -1119,6 +1119,13 @@ theorem Ok.startMoots {a b : Stepping} {P : Core.Moot → Prop} (h : Ok s e A a)
   · rw [hl]
     exact waiters_after h.waiters (WaitersFrom.of_sub hm.waiters) w hw
 
+open Lean Elab Tactic in
+/-- `first | t₁ | t₂ | …` over a list of tactics built at run time. -/
+def firstOf : List (TSyntax `tactic) → TacticM Unit
+  | [] => throwError "firstOf: no tactic"
+  | [t] => evalTactic t
+  | t :: ts => evalTactic t <|> firstOf ts
+
 open Lean Elab Tactic Meta in
 /-- One step of `Ok`, `OkP` or `OkStep` by the head of the term the goal names. -/
 elab "ok_step" : tactic => do
@@ -1132,52 +1139,29 @@ elab "ok_step" : tactic => do
       pred == some `Workflow.ReturnsTo || pred == some `Workflow.InputsReturn || pred == some `Workflow.SettlesAt ||
       pred == some `Workflow.SettleOK then
     throwError "ok_step: an entry goal is the caller's: {tgt}"
-  -- A rewrite by `forgetRunningAgent_tasks` or `mootAgentTask_tasks` is tried only where the goal names that
-  -- function: where it does not, the rewrite fails only after unfolding every task list of the goal.
-  let hasF := (tgt.find? (·.isConstOf ``Workflow.forgetRunningAgent)).isSome
-  let hasM := (tgt.find? (·.isConstOf ``Workflow.mootAgentTask)).isSome
+  -- A rewrite or an `apply` that fails is tried only where the goal names the function it is about: where
+  -- it does not, it fails only after unfolding every task of the goal, about a second each time.
+  let names (c : Name) (x : Expr) : Bool := (x.find? (·.isConstOf c)).isSome
+  let hasF := names ``Workflow.forgetRunningAgent tgt
+  let hasM := names ``Workflow.mootAgentTask tgt
+  let rwF ← `(tactic| rw [forgetRunningAgent_tasks])
+  let rwM ← `(tactic| rw [mootAgentTask_tasks])
   if pred == some ``Workflow.C5Frames.LinesFrom then
-    if hasF && hasM then
-      evalTactic (← `(tactic| first
-        | exact Ok.lines (by assumption)
-        | apply C5Frames.lines_putTask
-        | rw [forgetRunningAgent_tasks]
-        | rw [mootAgentTask_tasks]))
-    else if hasF then
-      evalTactic (← `(tactic| first
-        | exact Ok.lines (by assumption)
-        | apply C5Frames.lines_putTask
-        | rw [forgetRunningAgent_tasks]))
-    else if hasM then
-      evalTactic (← `(tactic| first
-        | exact Ok.lines (by assumption)
-        | apply C5Frames.lines_putTask
-        | rw [mootAgentTask_tasks]))
-    else
-      evalTactic (← `(tactic| first
-        | exact Ok.lines (by assumption)
-        | apply C5Frames.lines_putTask))
+    firstOf ([← `(tactic| exact Ok.lines (by assumption)), ← `(tactic| apply C5Frames.lines_putTask)] ++
+      (if hasF then [rwF] else []) ++ (if hasM then [rwM] else []))
     return
   if pred == some ``Workflow.C5Frames.Linked then
-    if hasF then
-      evalTactic (← `(tactic| first
-        | assumption
-        | exact C5Frames.linked_getD (Ok.lines (by assumption)) _
-        | exact C5Frames.linked_of_fields (C5Frames.linked_getD (Ok.lines (by assumption)) _) rfl rfl
-        | exact C5Frames.linked_of_fields (by assumption) rfl rfl
-        | apply C5Frames.linked_countRound
-        | apply C5Frames.linked_forIn
-        | rw [forgetRunningAgent_tasks]
-        | split))
-    else
-      evalTactic (← `(tactic| first
-        | assumption
-        | exact C5Frames.linked_getD (Ok.lines (by assumption)) _
-        | exact C5Frames.linked_of_fields (C5Frames.linked_getD (Ok.lines (by assumption)) _) rfl rfl
-        | exact C5Frames.linked_of_fields (by assumption) rfl rfl
-        | apply C5Frames.linked_countRound
-        | apply C5Frames.linked_forIn
-        | split))
+    let u := tgt.appArg!
+    let countRound ← `(tactic| apply C5Frames.linked_countRound)
+    let forIn ← `(tactic| apply C5Frames.linked_forIn)
+    firstOf ([← `(tactic| assumption),
+        ← `(tactic| exact C5Frames.linked_getD (Ok.lines (by assumption)) _),
+        ← `(tactic| exact C5Frames.linked_of_fields (C5Frames.linked_getD (Ok.lines (by assumption)) _) rfl rfl),
+        ← `(tactic| exact C5Frames.linked_of_fields (by assumption) rfl rfl)] ++
+      (if names ``Workflow.countRound u then [countRound] else []) ++
+      (if names ``ForIn.forIn u then [forIn] else []) ++
+      (if hasF then [rwF] else []) ++
+      [← `(tactic| split)])
     return
   if pred == some ``And then
     evalTactic (← `(tactic| first | exact ⟨trivial, trivial⟩ | exact ⟨rfl, rfl⟩))
