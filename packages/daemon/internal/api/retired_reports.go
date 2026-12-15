@@ -40,8 +40,28 @@ func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token
 	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 }
 
+const retiredReportRefusal = "the claim is retired; the report was not recorded"
+
 // refuseRetiredReport answers an activity or turn-outcome report of a retired claim 409
 // claim.RetiredClaimCode.
 func (s *server) refuseRetiredReport(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, "the claim is retired; the report was not recorded")
+	s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, retiredReportRefusal)
+}
+
+// bootOperation is what a boot-token caller asks for (claimByBootToken), as its logs and
+// refusals name it.
+type bootOperation string
+
+const (
+	bootTurnOutcome          bootOperation = "turn outcome"
+	bootRepositoryVisibility bootOperation = "repository visibility"
+)
+
+// retiredRefusal is the sentence of a retired claim's 409: a report was not recorded, a read was
+// refused.
+func (o bootOperation) retiredRefusal() string {
+	if o == bootRepositoryVisibility {
+		return "the claim is retired; the read was refused"
+	}
+	return retiredReportRefusal
 }

@@ -91,10 +91,12 @@ def configured_units(root):
             job = documents[path]["jobs"][executor["job"]]
             setup = [step for step in job.get("steps", [])
                      if step.get("uses") == "./.github/actions/setup-bazel"]
+            named_patterns = [pattern for item in configuration["pattern_sets"] for pattern in item["patterns"]]
             entry = units.setdefault(caller, {}).setdefault(
-                unit, {"legs": len(executor["matrix"]), "patterns": patterns, "runs": []})
+                unit, {"legs": len(executor["matrix"]), "patterns": patterns, "named_patterns": [], "runs": []})
             if entry["patterns"] != patterns or entry["legs"] != len(executor["matrix"]):
                 raise ValueError(f"{caller}/{unit}: conflicting configured populations")
+            entry["named_patterns"].extend(named_patterns)
             for matrix in executor["matrix"]:
                 given = (router.get("jobs", {}).get(caller) or {}).get("with") or {}
                 inputs = workflow_inputs(documents[path], given, {})
@@ -268,8 +270,9 @@ class Graph:
     rather than asked of Bazel once a pattern: each `bazel query` costs a second or two of its own
     on a runner, and a reader of every unit would ask hundreds."""
 
-    def __init__(self, labels):
+    def __init__(self, labels, manual=()):
         self.labels = set(labels)
+        self.manual = set(manual)
         self.packages = {}
         for label in self.labels:
             if label.startswith("//"):
@@ -301,11 +304,29 @@ class Graph:
         label = f"//{path}:{target}"
         return {label} & self.labels
 
-    def evaluate(self, patterns, every_positive_names=False):
-        """The labels the patterns name, read left to right (a leading - subtracts). None where a
-        pattern is of a shape names() does not read, and, with every_positive_names, where a
-        positive pattern names nothing here (a test_suite, a file, an external target or a bad
-        pattern): the caller asks bazel query those."""
+    def filter_manual(self, labels, patterns):
+        """Keep a manual target only when a positive literal pattern names it."""
+        if not self.manual:
+            return set(labels)
+        explicit = set()
+        for pattern in patterns:
+            if pattern.startswith("-") or not pattern.startswith("//") or "..." in pattern:
+                continue
+            package, colon, target = pattern[2:].partition(":")
+            if not colon:
+                target = package.rsplit("/", 1)[-1]
+            if target in ("", "all", "*", "all-targets"):
+                continue
+            explicit.add(f"//{package}:{target}")
+        return set(labels) - (self.manual - explicit)
+
+    def evaluate(self, patterns, every_positive_names=False, named_patterns=None):
+        """The labels the patterns name, read as ordered additions and subtractions.
+
+        Return None for an unsupported pattern, or when every_positive_names is set and a
+        positive pattern names nothing here. Manual targets require an explicit positive name,
+        taken from named_patterns when the configuration has more than one pattern set.
+        """
         held = set()
         for pattern in patterns:
             negative = pattern.startswith("-")
@@ -313,7 +334,7 @@ class Graph:
             if named is None or (every_positive_names and not negative and not named):
                 return None
             held = held - named if negative else held | named
-        return held
+        return self.filter_manual(held, patterns if named_patterns is None else named_patterns)
 
 
 if __name__ == "__main__":

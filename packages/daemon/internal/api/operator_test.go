@@ -1156,6 +1156,61 @@ func TestOperatorCloseSurfacesAFailedReleaseAndItsRetryResumesIt(t *testing.T) {
 	}
 }
 
+// cleanupWaiter is a handler that waits for a tree's cleanup (intake.CleanupWaiter), as admission
+// does: it counts each time it is told one confirmed, and applies no fact.
+type cleanupWaiter struct{ told int }
+
+func (*cleanupWaiter) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+	return intake.Result{}, nil
+}
+
+func (w *cleanupWaiter) TreeCleanupConfirmed() { w.told++ }
+
+// The operator's close confirms its tree's cleanup outside any fact, so no fact's pass rule owes
+// the admission pass that admits a workflow root passed over for that cleanup
+// (record.PassedTreeCleanup). The close tells the handlers instead (intake.TellCleanupConfirmed),
+// once for the close that confirms and never for one that does not: not for a release that
+// failed, and not for a close asked again after the cleanup confirmed.
+func TestTheOperatorsCloseTellsTheHandlersWhenItConfirmsTheTreesCleanup(t *testing.T) {
+	waiter := &cleanupWaiter{}
+	h := newHarness(t)
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
+		Pool: h.store.Pool(), Record: record.NewStore(), Releaser: h.runtime, Trees: h.store, Handlers: []intake.Handler{waiter},
+	}).Handler
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
+		t.Fatalf("spawn = %d, want 201; body %s", recorder.Code, recorder.Body)
+	}
+	route := "/legion/v1/operator/claims/" + string(architectToken) + "/close"
+
+	h.runtime.FailCleanupTree(errors.New("foreground Sandbox delete conflicted"))
+	if recorder := h.operator(http.MethodPost, route, nil); recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("close after a failed release = %d, want 500; body %s", recorder.Code, recorder.Body)
+	}
+	if waiter.told != 0 {
+		t.Fatalf("a close whose release failed told the handlers %d times, want none: the cleanup did not confirm", waiter.told)
+	}
+
+	h.runtime.FailCleanupTree(nil)
+	if recorder := h.operator(http.MethodPost, route, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("retried close = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if started, confirmed := h.treeCleanup("LEGION-208"); !started || !confirmed {
+		t.Fatalf("after the retried close: cleanup started %t, confirmed %t; want it confirmed", started, confirmed)
+	}
+	if waiter.told != 1 {
+		t.Fatalf("the close that confirmed the cleanup told the handlers %d times, want once: a root waiting for it waits for the next tick or sweep", waiter.told)
+	}
+
+	if recorder := h.operator(http.MethodPost, route, nil); recorder.Code != http.StatusOK {
+		t.Fatalf("close after the confirmed cleanup = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if waiter.told != 1 {
+		t.Fatalf("a close after the confirmed cleanup told the handlers again (%d times in all), want once: it confirmed nothing", waiter.told)
+	}
+}
+
 // While the tree's cleanup is reserved, nothing of the tree is admitted or launched: a new operator
 // root is refused naming the cleanup, and a worker of the tree is never stored.
 func TestOperatorSpawnsWaitForTheirTreesReservedCleanup(t *testing.T) {
