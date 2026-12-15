@@ -41,7 +41,7 @@ theorem gate_facts :
 /-- Along any chain from `openGateCase`, the gate opens at `m`'s move and `m` moves on to place 2. -/
 theorem chain_moves_through_gate (A : Stepping) (h : SettleChain openGateCase A) :
     (A.s.tasks.getD 0 default).«at» = 2 := by
-  obtain ⟨X, hK, hAF, ht, hend, hs⟩ := h
+  obtain ⟨X, hK, hAF, ht, hend, hs, -⟩ := h
   have hlen : (finishedTasks openGateCase.s).length = 1 := by decide +kernel
   rw [hlen] at hend hs
   have h0 := hs 0 (by decide)

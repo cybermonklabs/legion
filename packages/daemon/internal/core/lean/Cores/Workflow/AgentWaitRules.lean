@@ -3,8 +3,8 @@ import Cores.Workflow.Step
 /-!
 # The rules of a held start: busy, ready and stale
 
-doc.go's rules for an agent that is busy at an entry (lines 543-545), a held start that may start
-(333-336, 341-343) and a held start that is stale (339-340), stated from the rules and proved equal to
+doc.go's rules for an agent that is busy at an entry (lines 597-603, and 86-89 for the places that wait), a held start
+that may start (333-336, 341-343) and a held start that is stale (339-340), stated from the rules and proved equal to
 the copy's readings `agentBusy`, `agentWaitReady` and `invalidAgentWait`. Where a rule names "the task"
 of a held start, it is the first task with the start's id (`taskWithId`), as the copy finds it.
 -/
@@ -90,9 +90,11 @@ def WaitsFor (s : State) (except : String) (a : AgentIdentity) : Prop :=
 instance (s : State) (except : String) (a : AgentIdentity) : Decidable (WaitsFor s except a) := by
   unfold WaitsFor; infer_instance
 
-/-- The agent of `t`'s step `step` under `claim` is busy (doc.go 543-545): a step, not the owner's and not the merge,
-of a task with an id and a claim, where another task runs under the same logical or claim agent, or already waits
-for one. -/
+/-- The agent of `t`'s step `step` under `claim` is busy (doc.go 597-603, 86-89): a step or retro place, not the
+owner's and not the merge, of a task with an id and a claim, waits for its own agent where another task runs under the
+same logical or claim agent, or already waits for one; never for another agent of the issue. A retro's agent is the
+implementer (R13), who does one step at a time, so a retro waits like a step (`retro_place_waits_for_its_own_busy_agent`).
+-/
 def AgentBusy (s : State) (t : Task) (step : LineStep) (claim : String) : Prop :=
   t.id ≠ "" ∧ claim ≠ "" ∧ step.phase ≠ Merging ∧ step.owner = false ∧
     (RunsUnder s t.id (agentOfStep step claim) ∨ WaitsFor s t.id (agentOfStep step claim))
@@ -441,5 +443,39 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
 #guard_msgs in #print axioms agentBusy_iff
 /-- info: 'Workflow.waitReady_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms waitReady_iff
+
+namespace RetroWait
+
+def impl : LineStep :=
+  { (default : LineStep) with phase := Implementing, role := Implementer, claim := "LEG-7/implementer", implements := true }
+def retro : LineStep := { (default : LineStep) with phase := Retro, role := Implementer, claim := "LEG-7/implementer" }
+def review : LineStep := { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "LEG-7/reviewer" }
+
+/-- Task `a` stands at its retro, place 2. -/
+def a : Task := { (default : Task) with id := "a", line := [impl, retro], «at» := 2, state := TaskRunning }
+
+/-- Another task running one step. -/
+def b (step : LineStep) : Task := { (default : Task) with id := "b", line := [step], «at» := 1, state := TaskRunning }
+
+/-- The implementer works task `b`. -/
+def busy : State := { (default : State) with issue := "LEG-7", generation := 3, tasks := [a, b impl] }
+/-- No other task runs. -/
+def idle : State := { (default : State) with issue := "LEG-7", generation := 3, tasks := [a] }
+/-- Only the reviewer, another agent of the issue, works. -/
+def other : State := { (default : State) with issue := "LEG-7", generation := 3, tasks := [a, b review] }
+
+end RetroWait
+
+/-- doc.go 86-89 and 597-603 (`TestARetroPlaceWaitsForItsOwnBusyAgent`): a retro waits for its own agent while the
+implementer works another task, goes at once where no task runs, and goes at once while only another agent of the
+issue works. -/
+theorem retro_place_waits_for_its_own_busy_agent :
+    AgentBusy RetroWait.busy RetroWait.a RetroWait.retro "LEG-7/implementer" ∧
+      ¬ AgentBusy RetroWait.idle RetroWait.a RetroWait.retro "LEG-7/implementer" ∧
+      ¬ AgentBusy RetroWait.other RetroWait.a RetroWait.retro "LEG-7/implementer" := by
+  decide +kernel
+
+/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext] -/
+#guard_msgs in #print axioms retro_place_waits_for_its_own_busy_agent
 
 end Workflow
