@@ -235,8 +235,12 @@ test("a settled line that names another row id has the host save that row before
 
 /** A pane session behind the bridge's inbox at `directory`, with a Dispatch that records each
  *  write of the Send's attempt. `nativeRows` are the user row ids the restore's read of Claude
- *  Code's transcript finds. */
-async function pane(directory: string, nativeRows?: ReadonlySet<string>) {
+ *  Code's transcript finds; `clock`, where given, sets the router's clock `offset` ms ahead. */
+async function pane(
+  directory: string,
+  nativeRows?: ReadonlySet<string>,
+  clock?: { offset: number },
+) {
   const lifetime = new AbortController()
   const path = join(directory, "inbox.sock")
   const inbox = createInboxNotifier(path, path, path, { signal: lifetime.signal })
@@ -284,7 +288,12 @@ async function pane(directory: string, nativeRows?: ReadonlySet<string>) {
       router: (state, _reply, taken) => {
         turns = state
         router = createUserTurnRouter({
-          state,
+          state:
+            clock === undefined
+              ? state
+              : Object.assign(Object.create(state) as UserTurnState, {
+                  now: () => Date.now() + clock.offset,
+                }),
           reply: async (target, result) => {
             replies.push({ target, result })
             return undefined
@@ -442,6 +451,45 @@ for (const take of ["the taken answer", "the settled line"] as const) {
     }
   })
 }
+
+// The plugin keeps a row that matched no message for an hour at most (`UNMATCHED_ROW_MS`). Past
+// that, the take line still saves the row id, so the next restart's read of the transcript finds
+// the row by it.
+test("Claude Code's row under the row id a later taken answer names, a day after the row came, is not taken then, and the next restart finds it by the saved row id and posts the write receipt once", async () => {
+  const directory = scratch()
+  const answer = Promise.withResolvers<void>()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok", {
+    row: ROW,
+    answered: answer.promise,
+  })
+  const clock = { offset: 0 }
+  const first = await pane(directory, undefined, clock)
+  try {
+    first.emit()
+    await until("the bridge's line of the Send", () => inbox.send())
+    first.router().observe(liveRow(ROW))
+    clock.offset = 24 * 60 * 60_000
+    answer.resolve()
+    expect(await first.frame()).toBe("done")
+    await attemptQuiet()
+    expect(first.written()).toEqual([])
+    expect((await first.saved()).row_uuids).toEqual([[KEY, ROW]])
+  } finally {
+    await first.close()
+    resetUserTurnAcceptsForTests()
+  }
+  const second = await pane(directory, new Set([ROW]))
+  try {
+    await second.router().recover()
+    await until("the write receipt", () => second.written().length > 0)
+    await attemptQuiet()
+    await second.router().recover()
+    expect(second.written()).toEqual([["written", MESSAGE, 1]])
+    expect(second.state().messageOf(ROW)).toBe(MESSAGE)
+  } finally {
+    await second.close()
+  }
+})
 
 /** Runs a first pane whose Send the bridge answers taken under `ROW` before Claude Code's row of
  *  it comes, and closes it: the turn file holds the row id, and no write receipt has posted. The

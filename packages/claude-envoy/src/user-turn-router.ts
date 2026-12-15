@@ -108,10 +108,10 @@ const AWAITED_ROWS_MAX = 16
  *  Legion bridge can hand a Send's line over again under a row id of its own, and Claude Code's
  *  row of it can come before the line that names that id (`row_uuid`), which then takes the row
  *  from here (`InboxReceiptsHost.saveRow`). That line follows the row by the bridge's sync of the
- *  row, or by its decision of a held take; a tool result never counts, so in a pane only the
- *  agents' messages, cards and reminders fill this meanwhile. A row gone from here, past either
- *  bound, is found by the next restart's read of the transcript, by its saved id
- *  (`UserTurnState.saveRowUuid`). */
+ *  row, or by its decision of a held take. A tool result never counts, so in a pane only the rows
+ *  of agents' messages, cards, reminders and command echoes fill this meanwhile. A row gone from
+ *  here, past either bound, is found by the next restart's read of the transcript, by its saved
+ *  id (`UserTurnState.saveRowUuid`). */
 const UNMATCHED_ROWS_MAX = 64
 const UNMATCHED_ROW_MS = 60 * 60_000
 
