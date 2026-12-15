@@ -7,8 +7,12 @@ Issues live in Dispatch, never in GitHub issues; Dispatch's server and Envoy, th
 
 ## Architecture
 
-`ARCHITECTURE.md` holds the design principles of the repository and the layout of its components, and links the `ARCHITECTURE.md` of each package, which holds that package's layers, modules, interfaces and dependency rules.
+`ARCHITECTURE.md` holds the design principles of the repository, its parts and how they connect, and links the `ARCHITECTURE.md` of each package.
 Read it, and the `ARCHITECTURE.md` of each package a change touches, before you design the change.
+
+An `ARCHITECTURE.md` records what the code cannot show: what a part is for, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
+It lists no files and restates no code: it names a path only where a reader starts or where an invariant lives.
+Change it in the same pull request when a decision, a boundary or an invariant changes, never for a new file or function.
 
 ## Layout
 

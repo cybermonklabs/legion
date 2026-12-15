@@ -1,47 +1,53 @@
 # Pi Legion architecture
 
-`@sjawhar/pi-legion` is the Oh My Pi plugin a Legion pane loads beside `@sjawhar/pi-envoy`;
-outside a Legion pane or the operator's controller its entry gives the session only Legion's own skills.
-`AGENTS.md` says how to work in it, and `README.md` describes the install and the release.
+`@sjawhar/pi-legion` is the Oh My Pi plugin a Legion pane loads beside `@sjawhar/pi-envoy`.
+It turns a session into a Legion role (a root architect, a phase worker or the controller): it claims the session, gives it its role's skills and task agents, and serves the `legion` tool.
+Outside a Legion pane or the operator's controller it gives the session only Legion's own skills.
+It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.md` describes, with the rules both plugins follow; claude-envoy runs the same Legion modules for Claude Code.
+`AGENTS.md` has the rules, and `README.md` the install and the release.
 
-## Components
+## Parts
 
-- `extensions/legion.ts`: the entry, whose Oh My Pi hooks drive the shared phase machine.
+- The entry: the claims, the turn outcomes reported to the daemon, the stall watch and the role's skills.
+  The daemon client, the claim boot, the phase ops and the phase reminder are pi-shared's.
 
-- `src/`: the entry's lifecycle modules, among them the claim (`claim-session.ts`), the controller's claim (`controller-session.ts`) and the turn outcomes it reports to the daemon (`turn-outcome.ts`).
+- `agents/`: the one set of task agents Legion's prompts dispatch, for every install and launch; claude-envoy's build converts them for Claude Code.
 
-- `agents/`: the canonical task agents Legion's prompts dispatch, shared by ordinary installs and daemon launches.
+- `preload/`: the Bun preload a microVM pod's worker shim names by path, so the agent's process is not dumpable before its own code runs and no command it runs can act as it through ptrace.
+  The shim cannot set this itself, since an exec makes a process dumpable again.
 
-## Dependencies
+## Invariants
 
-- The daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder live in `@legion/pi-shared` (`packages/pi-shared/ARCHITECTURE.md`), shared with claude-envoy.
+- In a Legion session the entry exits, which the daemon sees as a failed launch, when no pi-envoy is loaded, the loaded one speaks another interface version, or the pre-split package is still installed: every role claims through pi-envoy.
 
-- The published tarball ships `dist/legion.js`, which inlines every package it imports but the Oh My Pi host packages: `@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined (`README.md`, "Published package").
-  The pinned community skill packages, `superpowers` and `compound-engineering`, ship whole under `node_modules/` (`bundledDependencies` in `package.json`).
+- The `legion` tool is a role's only agent-facing route to the daemon, the controller's grant-bearing actions included; each operation mints its grant in-process.
+  It answers only for a claimed role session or the claimed controller, so a `task` subagent cannot use it.
 
-- Every tool schema field is built through the injected `pi.zod` (`toolSchema` in `src/tools.ts`):
-  Oh My Pi's converter reads internals only its own Zod produces, and one field from another Zod fails the whole extension load.
+- A Legion session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.
 
-## Interfaces
+- The controller works no checkout, so the daemon sends its default repository's skills with its registration, and the entry serves them beside its row.
 
-- The Envoy messaging and Dispatch tools a session uses are pi-envoy's, and this plugin reaches them only through the interface pi-envoy publishes (`packages/pi-shared/src/interface.ts`).
-  In a Legion session the entry refuses to run when no pi-envoy is loaded, when the loaded one speaks another interface version, or when the pre-split package is still installed beside it (`envoyPluginRefusal` in `extensions/legion.ts`).
+- The daemon-launched controller's role owns its configured Slack-channel interests, so they follow its claim across relaunches rather than outlive the role as the session's own.
 
-- Both plugins release from one commit, with one version, and the daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair whose interface versions differ.
+- A prompt names a task agent only as `task(agent="<name>")` and a skill only as `skill://<name>`, the forms the daemon's boot gate checks (`skills/AGENTS.md`, "Links and names").
 
-- Every Legion session gets its row from `packages/pi-shared/src/role-skills.json`, with no profile selection.
-  A selected skill that pi-shared's model-invocation policy names (`modelInvoked`) is a private directory of the row's collection, whose `SKILL.md` drops the release's `disable-model-invocation` line and whose other entries link to the release's (`src/role-skills.ts`), so Oh My Pi lists it to the role.
-  The controller also gets its default repository's skills through registration because it works no checkout.
-  `src/repository-skills.ts` writes those files, including references, into a private directory.
-  `resources_discover` returns that directory beside the role's row.
-  Both controller launch forms set `controllerProcess` on the shared bridge.
+## Decisions
 
-- Legion's role prompts name the task agents of `agents/` and the Legion skills; `skills/AGENTS.md`, "Links and names", says how a prompt names them, which the daemon's boot gate checks.
+- The manifest declares no `omp.skills`, since Oh My Pi would then give every session every skill shipped here: `resources_discover` returns a private directory holding the row instead.
 
-- The `legion` tool is a role's only agent-facing route to the daemon, including the controller's grant-bearing actions.
-  The entry answers only for a claimed role session or the claimed controller; task subagents hold neither and cannot use the tool (`extensions/legion.ts`).
+- The committed manifest declares no daemon API contract; the release writes one into `legion.daemonApiVersion` before it packs, so the boot gate refuses a plugin linked from a checkout.
 
-- The daemon-launched controller's role owns its configured Slack-channel interests, so they follow its claim across relaunches rather than depend on an `envoy_subscribe` call (`src/controller-session.ts`, `src/slack-channels.ts`).
+## Build and deploy
+
+`scripts/pi-plugin-prepack.sh`, shared with pi-envoy, bundles the entry into `dist/legion.js` with pi-shared, contracts and envoy-client inlined, and stages the Legion skills the role rows name; the tarball also carries the pinned community skill packages whole.
+The release workflow (`.github/workflows/release.yaml`) publishes it to npm and tags `pi-legion-v<version>`, on a version line of its own, and a `legion` release goes out only once both plugins it links are on npm.
+The daemon's profile and the operator's controller machine install both plugins, and the worker image carries both (`README.md`, "Installing both into the daemon's profile").
+
+## Where to start
+
+- `extensions/legion.ts`
+
+- `src/tools.ts`
 
 ## Component notes
 

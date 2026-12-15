@@ -1,38 +1,56 @@
 # Proof editor architecture
 
-`@legion/proof-editor` is Dispatch's document editor.
+`@legion/proof-editor` is Dispatch's document editor, on Milkdown, ProseMirror and Yjs.
+The Dispatch web app draws and edits documents with it, and the server's Go document parser is tested against how it reads them.
+Most of `src/` is copied from the `sjawhar/proof-sdk` fork; the rest is legion's own.
 `AGENTS.md` says how to work in it.
 
-## Modules
+## Entries
 
-- `src/lib.ts`: the Milkdown/ProseMirror entry point.
+`package.json`'s `exports` splits the package so that a host loads only what a view needs:
 
-- `src/display.ts`: the collab-free display entry.
+- The editor (`.`): editing, with marks, typed blocks and collaboration.
 
-- `src/transport.ts`: the document's live connection and its store of unsent edits.
+- The display view (`./display`): draws a shown document with no editor and no collaboration library.
 
-- `src/lib-headless.ts`: the DOM-free parse and serialize engine, which `exports` serves as `@legion/proof-editor/headless`.
+- The live transport (`./transport`): the Yjs document, the Hocuspocus connection and the unsent edits, a chunk that loads with the first document that connects.
 
-- `src/block-schema.ts`: the typed-block grammar, whose shape is the one the server declares in `packages/contracts/schemas/block-schema.schema.json`; `src/editor/schema/block-ids.ts`: the block ids.
+- The headless engine (`./headless`): parse and serialize with no DOM, for the web app's Markdown rendering and the Go parser's fixture generator.
 
-- There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite compiles, and `./sync-wire` serves plain JavaScript (`src/sync-wire.mjs`, its declarations beside it), which Node loads for the browser suite.
+- Smaller entries, each for one need: `./roots` loads no library, `./testing` serves a host's tests, and `./sync-wire` is JavaScript, since the browser suite's Node strips no types under `node_modules`.
 
-## Consumers
+## Invariants
 
-- `packages/dispatch`, the web app, which writes no class into the editor's DOM and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).
+- Edit a copied file only in the kinds `docs/copied-files.md` lists, and as little as the change needs; put new behaviour in a module of legion's own that the copy imports.
+  `bun run check:copies` holds each copy to its recorded difference from its source.
 
-- The pmdoc fixture generator (`packages/envoy/internal/dispatch/pmdoc/gen`), whose fixtures, made with the headless engine, are what the Dispatch server's Go parser of the same documents (`packages/envoy/internal/dispatch/pmdoc`) is tested against.
+- The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
 
-## Dependency rules
+- The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine, so the server reads a document as the browser does; a bound both enforce changes on both sides (`AGENTS.md`).
 
-- Most of `src/` is copied from the `sjawhar/proof-sdk` fork:
-  edit a copied file only in the kinds `docs/copied-files.md` lists, and as little as the change needs;
-  put new behaviour in a module of legion's own that the copy imports.
+- The typed-block grammar's types come from `@legion/contracts`, whose `schemas/block-schema.schema.json` the server shares; the editor declares none of its own.
 
-- `src/` imports the fork's modules as `proof-sdk-upstream/src/…`, and no TypeScript program may open those sources:
-  each resolves through the packed tarball's `exports`, whose `types` condition gives tsc the declarations `scripts/build-upstream-tarball.ts` generated, never edited by hand, and a module the tarball does not export yet means repacking it (`docs/upstream.md`).
+- A module that acts when it loads joins `sideEffects` in `package.json`: a bundler drops every other module a page does not reach.
 
-- `docs/upstream.md` says how the fork's modules are pinned and resolved.
+- The web app reaches the editor stack only through these entries, writes no class into the editor's DOM, and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).
+
+## Decisions
+
+- `src/` imports the fork as `proof-sdk-upstream/src/…`, from the committed tarball `proof-sdk-<commit>.tgz`, whose `exports` give Bun and Vite the sources and tsc generated declarations, since the sources do not type-check.
+  An import the tarball does not export yet means repacking it (`docs/upstream.md`).
+
+- A fix to the editor's or a parser's dependency is a patch in the root `patchedDependencies`, named in `docs/upstream.md` with the rows that fail without it.
+
+## Build and deploy
+
+There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.
+The package is private; `docs/upstream.md` says how to move the fork pin.
+
+## Where to start
+
+- `src/lib.ts`: the editor and its handle.
+
+- `docs/copied-files.md`: which files are copies.
 
 ## Component notes
 
