@@ -1484,12 +1484,17 @@ type ArchitectureTree struct {
 }
 
 // ArchitectureTreeSource is one source row's sync bookkeeping; the tree lists
-// them in the order the project added its sources.
+// them in the order the project added its sources. TrustedAt is the newest
+// moment the importer vouched for the source's model, which a reader judges the
+// source's staleness by: LastSyncAt, or later while a push's import covers the
+// source and the import pass keeps finding that cover standing
+// (architecture.TreeSourceColumns). It is null only while LastSyncAt is.
 type ArchitectureTreeSource struct {
 	Repo       string     `json:"repo"`
 	Branch     string     `json:"branch"`
 	LastCommit *string    `json:"last_commit"`
 	LastSyncAt *time.Time `json:"last_sync_at"`
+	TrustedAt  *time.Time `json:"trusted_at"`
 	LastError  *string    `json:"last_error"`
 }
 
