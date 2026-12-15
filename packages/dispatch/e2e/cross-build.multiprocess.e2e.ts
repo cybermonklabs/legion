@@ -100,7 +100,7 @@ import {
   watchLiveSockets,
 } from "./live-socket-watch";
 import { killProcess, restoreProcesses, startProcess, stopProcess } from "./process-control";
-import { spawnPsql, sql } from "./psql";
+import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild } from "./seed";
@@ -632,77 +632,20 @@ for (const pageProcess of dispatchProcesses) {
   });
 }
 
-/** The name the lock row's psql gives PostgreSQL, so its backend is told apart from every psql of
- *  the harness, whose backends a row's reset ends. */
-const documentLockHolder = "dispatch-e2e-document-lock";
-
-/** What the lock row's held lock reads as: the document lock's backend holds one granted advisory
- *  lock in this run's database while it holds the lock. */
-async function documentLockHeld(): Promise<boolean> {
-  const held = await sql(
-    `select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-     where l.locktype = 'advisory' and l.granted and a.application_name = '${documentLockHolder}'
-       and a.datname = current_database()`
-  );
-  return held === "1";
-}
-
-/** A saved row a tab of another browser client left in IndexedDB: that client's id, and the one
- *  Yjs update the row holds. */
-interface SavedRow {
-  clientId: number;
-  update: Uint8Array;
-}
-
-/** A row of client `clientId` made on a document of its own, which holds no item of the live
- *  document: what `change` writes into the editor's tree (`prosemirror`), applied at its start. */
-function savedRow(clientId: number, change: (tree: Y.XmlFragment) => void): SavedRow {
+/** A saved row a tab of another browser client left in IndexedDB, in the form both builds' pages
+ *  write (`packages/proof-editor/src/pending-edits.ts`): keyed by the document's id, sequence 0,
+ *  holding one Yjs update made by client `clientId` on a document of its own, which holds no item
+ *  of the live document: what `change` writes into the editor's tree (`prosemirror`). */
+function savedRow(
+  artifactId: string,
+  clientId: number,
+  change: (tree: Y.XmlFragment) => void
+): StoredEditRow {
   const doc = new Y.Doc({ gc: false });
   doc.clientID = clientId;
   const tree = doc.getXmlFragment("prosemirror");
   doc.transact(() => change(tree));
-  return { clientId, update: Y.encodeStateAsUpdate(doc) };
-}
-
-/** Writes `rows` into the page's IndexedDB as each build's page keeps a tab's saved rows
- *  (`packages/proof-editor/src/pending-edits.ts`, the same in both builds): database
- *  `dispatch-pending-edits` at version 1, store `edits`, keyed `[artifactId, clientId, seq]`. */
-async function seedSavedRows(page: Page, artifactId: string, rows: SavedRow[]): Promise<void> {
-  await page.evaluate(
-    async ({ id, seeded }) => {
-      const opened = Promise.withResolvers<IDBDatabase>();
-      const request = indexedDB.open("dispatch-pending-edits", 1);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore("edits", { keyPath: ["artifactId", "clientId", "seq"] });
-      };
-      request.onerror = () => opened.reject(request.error);
-      request.onsuccess = () => opened.resolve(request.result);
-      const database = await opened.promise;
-      try {
-        const transaction = database.transaction("edits", "readwrite");
-        const store = transaction.objectStore("edits");
-        for (const row of seeded) {
-          store.put({
-            artifactId: id,
-            at: Date.now(),
-            clientId: row.clientId,
-            seq: 0,
-            update: new Uint8Array(row.update),
-          });
-        }
-        const committed = Promise.withResolvers<void>();
-        transaction.oncomplete = () => committed.resolve();
-        transaction.onerror = () => committed.reject(transaction.error);
-        await committed.promise;
-      } finally {
-        database.close();
-      }
-    },
-    {
-      id: artifactId,
-      seeded: rows.map((row) => ({ clientId: row.clientId, update: [...row.update] })),
-    }
-  );
+  return { artifactId, at: Date.now(), clientId, seq: 0, update: [...Y.encodeStateAsUpdate(doc)] };
 }
 
 /** The client ids of every struct the stored updates of document `artifactId` hold. */
@@ -776,33 +719,27 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
   // admission loads nothing.
   const resident = await splitContext(browser, "a", "a");
   const tab = await splitContext(browser, "b", "a");
-  const holder = spawnPsql(documentLockHolder);
-  let holderExited = false;
-  const exited = Promise.withResolvers<void>();
-  holder.on("exit", () => {
-    holderExited = true;
-    exited.resolve();
-  });
+  let gate: StoreGate | undefined;
   try {
     const residentPage = await resident.newPage();
     await residentPage.goto(`/issues/${issue.key}/spec`);
     await expect(documentEditor(residentPage)).toContainText("Written before the lock.");
     await expect(connectedDot(residentPage)).toHaveText("connected");
 
-    const hidden = savedRow(0x5eed01, (tree) => {
+    const hidden = savedRow(artifactId, 0x5eed01, (tree) => {
       const paragraph = new Y.XmlElement("paragraph");
       paragraph.insert(0, [new Y.XmlText("A hidden saved row.")]);
       tree.insert(0, [paragraph]);
       tree.delete(0, 1);
     });
-    const visible = savedRow(0x5eed02, (tree) => {
+    const visible = savedRow(artifactId, 0x5eed02, (tree) => {
       const paragraph = new Y.XmlElement("paragraph");
       paragraph.insert(0, [new Y.XmlText("A visible saved row.")]);
       tree.insert(0, [paragraph]);
     });
     const page = await tab.newPage();
     await page.goto(`/projects/XBL/issues`);
-    await seedSavedRows(page, artifactId, [hidden, visible]);
+    await seedRows(page, [hidden, visible]);
     const docSockets: { opened: number; closed?: number }[] = [];
     page.on("websocket", (socket) => {
       if (!new URL(socket.url()).pathname.startsWith("/ws/doc/")) return;
@@ -813,10 +750,9 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
       });
     });
 
+    const held = await holdDocumentLock(artifactId, Date.now() + 90_000);
+    gate = held;
     try {
-      holder.stdin.write(`begin;\nselect pg_advisory_xact_lock(hashtext('${artifactId}'));\n`);
-      await expect.poll(documentLockHeld, { timeout: 30_000 }).toBe(true);
-
       await page.goto(`/issues/${issue.key}/spec`);
       // Soft, so a run that fails here still reports what the store holds once the lock is free.
       await expect
@@ -837,7 +773,11 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
       const opened = docSockets[0]?.opened ?? Date.now();
       // Past five seconds from the socket's opening, the lock still held: a token answer that waited for the lock closes the tab's one socket at five seconds, so six show it stayed open and opened no other.
       await page.waitForTimeout(Math.max(0, opened + 6_000 - Date.now()));
-      expect(await documentLockHeld(), "the document's lock, held through the checks").toBe(true);
+      // The lock's psql has neither ended nor failed since it acknowledged the lock, so its
+      // transaction, and the lock, are still held.
+      expect(held.events.at(-1)?.what, "the document's lock, held through the checks").toBe(
+        "acquired"
+      );
       expect
         .soft(
           docSockets.map((socket) => (socket.closed === undefined ? "open" : "closed")),
@@ -845,10 +785,7 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
         )
         .toEqual(["open"]);
     } finally {
-      if (!holderExited) {
-        holder.stdin.end("commit;\n\\q\n");
-        await exited.promise;
-      }
+      await held.commit();
     }
 
     // The lock is given back: what the tab applied reaches the store, the hidden row's items and
@@ -866,9 +803,7 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
       })
       .toContain("A visible saved row.");
   } finally {
-    if (!holderExited) {
-      holder.kill();
-    }
+    await gate?.close();
     await tab.close();
     await resident.close();
   }
