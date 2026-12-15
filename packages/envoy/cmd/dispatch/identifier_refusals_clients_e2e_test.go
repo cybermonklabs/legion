@@ -323,7 +323,7 @@ func famClientForward(ctx context.Context, client *http.Client, target *identifi
 		}
 	}
 	outReq.Header.Set("Accept-Encoding", "identity")
-	start := time.Now().UTC().Add(-100 * time.Millisecond)
+	start := time.Now().UTC().Add(-identifierWindowMargin)
 	resp, err := client.Do(outReq)
 	if err != nil {
 		return famClientAnswer{}, err
@@ -338,7 +338,7 @@ func famClientForward(ctx context.Context, client *http.Client, target *identifi
 		header:           resp.Header,
 		transferEncoding: slices.Clone(resp.TransferEncoding),
 		body:             respBody,
-		window:           identifierTimeWindow{Start: start, End: time.Now().UTC().Add(100 * time.Millisecond)},
+		window:           identifierTimeWindow{Start: start, End: time.Now().UTC().Add(identifierWindowMargin)},
 	}, nil
 }
 

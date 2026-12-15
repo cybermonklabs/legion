@@ -838,7 +838,7 @@ type recoveryRecordingTransport struct {
 }
 
 func (r *recoveryRecordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	start := time.Now().UTC().Add(-100 * time.Millisecond)
+	start := time.Now().UTC().Add(-identifierWindowMargin)
 	var requestBody []byte
 	if req.GetBody != nil {
 		body, err := req.GetBody()
@@ -874,7 +874,7 @@ func (r *recoveryRecordingTransport) RoundTrip(req *http.Request) (*http.Respons
 		ResponseHeaders: resp.Header.Clone(), TransferEncoding: slices.Clone(resp.TransferEncoding),
 		ResponseBodyB64: base64.StdEncoding.EncodeToString(body), ResponseBodySHA: recoverySHA256Bytes(body),
 		ResponseBodyLen: len(body), ResponseTrailLF: bytes.HasSuffix(body, []byte{'\n'}),
-		WindowStart: start, WindowEnd: time.Now().UTC().Add(100 * time.Millisecond),
+		WindowStart: start, WindowEnd: time.Now().UTC().Add(identifierWindowMargin),
 	})
 	return resp, nil
 }
@@ -2313,9 +2313,9 @@ func recoveryHeaders(in recoveryInputs, useAgent bool, idemKey, preferMode, user
 
 func recoverySend(t *testing.T, client *http.Client, baseURL, method, path, body string, headers http.Header) (httpAnswer, []string, identifierTimeWindow) {
 	t.Helper()
-	start := time.Now().UTC().Add(-100 * time.Millisecond)
+	start := time.Now().UTC().Add(-identifierWindowMargin)
 	ans, te := doHTTPRequestWithTE(t, client, method, baseURL+path, "", headers, body)
-	end := time.Now().UTC().Add(100 * time.Millisecond)
+	end := time.Now().UTC().Add(identifierWindowMargin)
 	window := identifierTimeWindow{Start: start, End: end}
 	wantHeaders := ans.header.Clone()
 	wantTE := recoveryReferenceFraming(ans.status, ans.body, wantHeaders, window)

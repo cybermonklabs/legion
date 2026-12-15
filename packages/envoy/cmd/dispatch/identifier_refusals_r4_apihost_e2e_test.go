@@ -464,9 +464,9 @@ func (p *r4APIHostProcess) sendAgentRequest(t *testing.T, method, path, body str
 		h[k] = slices.Clone(vals)
 	}
 	beforeLogLen := len(p.proc.Output.String())
-	winStart := time.Now().UTC().Add(-100 * time.Millisecond)
+	winStart := time.Now().UTC().Add(-identifierWindowMargin)
 	ans := doHTTPRequest(t, p.directHTTP, method, p.url(path), idRefCanonicalHost, h, body)
-	winEnd := time.Now().UTC().Add(100 * time.Millisecond)
+	winEnd := time.Now().UTC().Add(identifierWindowMargin)
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -842,7 +842,7 @@ func runR4APIHostPass(
 		seededKeys[i] = s.issueKey
 	}
 
-	passStart := time.Now().UTC().Add(-100 * time.Millisecond)
+	passStart := time.Now().UTC().Add(-identifierWindowMargin)
 	for _, sc := range seeded {
 		v := sc.variant
 		claimant := "ahst-claimant-" + suiteName + "-" + v.name
@@ -932,7 +932,7 @@ func runR4APIHostPass(
 			}
 		}
 	}
-	res.obs.Window = identifierTimeWindow{Start: passStart, End: time.Now().UTC().Add(100 * time.Millisecond)}
+	res.obs.Window = identifierTimeWindow{Start: passStart, End: time.Now().UTC().Add(identifierWindowMargin)}
 
 	// A nil-503 pass changes no row of any table; its window, empty, is also compared.
 	effects := window.end(t)

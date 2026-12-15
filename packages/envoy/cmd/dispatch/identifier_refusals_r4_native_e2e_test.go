@@ -302,7 +302,7 @@ type r4NativeLogMark struct {
 func r4NativeLogMarkOf(s *identifierRoleStack) r4NativeLogMark {
 	return r4NativeLogMark{
 		stack: s, listener: s.Listener.Output.Len(), dispatch: s.Process.Output.Len(),
-		start: time.Now().UTC().Add(-100 * time.Millisecond),
+		start: time.Now().UTC().Add(-identifierWindowMargin),
 	}
 }
 
@@ -357,7 +357,7 @@ func (m r4NativeLogMark) collect(t *testing.T, awaits []r4NativeLogSelect, selec
 	})
 	logs := r4NativeLogs{
 		role: s.Role, machine: "idref-" + strings.ToLower(s.Role), streams: map[string][]r4LogEntry{},
-		window:    identifierTimeWindow{Start: m.start, End: time.Now().UTC().Add(100 * time.Millisecond)},
+		window:    identifierTimeWindow{Start: m.start, End: time.Now().UTC().Add(identifierWindowMargin)},
 		revisions: map[string]string{}, events: map[string]string{},
 	}
 	read := map[string][]r4LogEntry{}
