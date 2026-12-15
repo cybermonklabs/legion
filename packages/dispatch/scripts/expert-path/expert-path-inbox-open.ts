@@ -1,5 +1,5 @@
 import { dirname, resolve } from "node:path";
-import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
+import { type InboxOpenMissedPaint, PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
 import {
   assetPattern,
   commitPattern,
@@ -88,6 +88,9 @@ export interface InboxEvent {
   browser: string;
   hasServer: boolean;
   serverPart?: string | undefined;
+  /** A missing observation's page record of why its mark ended at an estimate. It decides
+   *  nothing. */
+  missedPaint?: InboxOpenMissedPaint;
 }
 export interface InboxCohort {
   total: number;
@@ -192,6 +195,9 @@ export function inboxEvent(
     browser: mark.browser ?? "unknown",
     hasServer,
     ...(hasServer && serverPart !== undefined ? { serverPart } : {}),
+    ...(observation === "missing" && mark.missedPaint !== undefined
+      ? { missedPaint: mark.missedPaint }
+      : {}),
   };
 }
 
