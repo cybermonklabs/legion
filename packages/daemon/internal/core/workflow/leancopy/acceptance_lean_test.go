@@ -618,7 +618,12 @@ func TestLean_Acc_AwaitMoveForgetsClosed_retro_held_start_lost(t *testing.T) {
 }
 
 var accAwaitSilentStartPointClosed = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed",
-	"AccWf.AwaitSilentStartPointClosed.refutes", "AccWf.AwaitSilentStartPointClosed.case_facts")
+	"AccWf.AwaitSilentStartPointClosed.refutes", "AccWf.AwaitSilentStartPointClosed.case_facts",
+	"AccWf.AwaitSilentStartPointClosed.fires")
+
+func TestLean_Acc_AwaitSilentStartPointClosed_fires(t *testing.T) {
+	accAwaitSilentStartPointClosed.Check(t, "AccWf.AwaitSilentStartPointClosed.fires")
+}
 
 func TestLean_Acc_AwaitSilentStartPointClosed_refutes(t *testing.T) {
 	accAwaitSilentStartPointClosed.Check(t, "AccWf.AwaitSilentStartPointClosed.refutes")
@@ -629,7 +634,12 @@ func TestLean_Acc_AwaitSilentStartPointClosed_case_facts(t *testing.T) {
 }
 
 var accAwaitBusyStartClosed = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.AwaitBusyStartClosed",
-	"AccWf.AwaitBusyStartClosed.refutes", "AccWf.AwaitBusyStartClosed.case_facts")
+	"AccWf.AwaitBusyStartClosed.refutes", "AccWf.AwaitBusyStartClosed.case_facts",
+	"AccWf.AwaitBusyStartClosed.fires")
+
+func TestLean_Acc_AwaitBusyStartClosed_fires(t *testing.T) {
+	accAwaitBusyStartClosed.Check(t, "AccWf.AwaitBusyStartClosed.fires")
+}
 
 func TestLean_Acc_AwaitBusyStartClosed_refutes(t *testing.T) {
 	accAwaitBusyStartClosed.Check(t, "AccWf.AwaitBusyStartClosed.refutes")

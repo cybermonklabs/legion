@@ -678,6 +678,96 @@
       "test": "TestLean_start_rules_coverage"
     },
     {
+      "name": "Workflow.WaitsBefore.trans",
+      "module": "Cores.Workflow.C5Queue",
+      "test": "TestLean_WaitsBefore_trans"
+    },
+    {
+      "name": "Workflow.WaitsBefore.congr",
+      "module": "Cores.Workflow.C5Queue",
+      "test": "TestLean_WaitsBefore_congr"
+    },
+    {
+      "name": "Workflow.WaitersOrdered.sublist",
+      "module": "Cores.Workflow.C5Queue",
+      "test": "TestLean_WaitersOrdered_sublist"
+    },
+    {
+      "name": "Workflow.WaitersOrdered.set_keys",
+      "module": "Cores.Workflow.C5Queue",
+      "test": "TestLean_WaitersOrdered_set_keys"
+    },
+    {
+      "name": "Workflow.Queue.loop",
+      "module": "Cores.Workflow.C5Queue",
+      "test": "TestLean_Queue_loop"
+    },
+    {
+      "name": "Workflow.Queue.spec",
+      "module": "Cores.Workflow.C5Queue",
+      "test": "TestLean_Queue_spec"
+    },
+    {
+      "name": "Workflow.put_pairwise",
+      "module": "Cores.Workflow.C5Queue",
+      "test": "TestLean_put_pairwise"
+    },
+    {
+      "name": "Workflow.string_compare_lt",
+      "module": "Cores.Workflow.C5Queue",
+      "test": "TestLean_string_compare_lt"
+    },
+    {
+      "name": "Workflow.string_compare_gt",
+      "module": "Cores.Workflow.C5Queue",
+      "test": "TestLean_string_compare_gt"
+    },
+    {
+      "name": "Workflow.put_waitersOrdered",
+      "module": "Cores.Workflow.C5Queue",
+      "test": "TestLean_put_waitersOrdered"
+    },
+    {
+      "name": "Workflow.waiters_keep_order",
+      "module": "Cores.Workflow.C5Starts",
+      "test": "TestLean_waiters_keep_order"
+    },
+    {
+      "name": "Workflow.waiters_keep_order_coverage",
+      "module": "Cores.Workflow.C5Starts",
+      "test": "TestLean_waiters_keep_order_coverage"
+    },
+    {
+      "name": "Workflow.Faults.QueueReversed.fires",
+      "module": "Cores.Workflow.Faults.QueueReversed",
+      "test": "TestLean_Faults_QueueReversed_fires"
+    },
+    {
+      "name": "Workflow.Faults.QueueReversed.kept",
+      "module": "Cores.Workflow.Faults.QueueReversed",
+      "test": "TestLean_Faults_QueueReversed_kept"
+    },
+    {
+      "name": "Workflow.Faults.QueueReversed.start_point",
+      "module": "Cores.Workflow.Faults.QueueReversed",
+      "test": "TestLean_Faults_QueueReversed_start_point"
+    },
+    {
+      "name": "Workflow.Faults.QueueReversed.agent_available",
+      "module": "Cores.Workflow.Faults.QueueReversed",
+      "test": "TestLean_Faults_QueueReversed_agent_available"
+    },
+    {
+      "name": "AccWf.AwaitSilentStartPointClosed.fires",
+      "module": "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed",
+      "test": "TestLean_Acc_AwaitSilentStartPointClosed_fires"
+    },
+    {
+      "name": "AccWf.AwaitBusyStartClosed.fires",
+      "module": "Cores.Acceptance.Workflow.AwaitBusyStartClosed",
+      "test": "TestLean_Acc_AwaitBusyStartClosed_fires"
+    },
+    {
       "name": "AccWf.AwaitAcceptForgetsClosed.held_start_lost",
       "module": "Cores.Acceptance.Workflow.AwaitAcceptForgetsClosed",
       "test": "TestLean_Acc_AwaitAcceptForgetsClosed_held_start_lost"
@@ -1845,6 +1935,16 @@
       "test": "TestLean_Faults_AwaitDropsOwed_refutes",
       "valid": "Workflow.Faults.AwaitDropsOwed.unchanged",
       "valid_test": "TestLean_Faults_AwaitDropsOwed_unchanged"
+    },
+    {
+      "id": "c5-queue-reversed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.QueueReversed",
+      "refutes": "Workflow.waiters_keep_order",
+      "witness": "Workflow.Faults.QueueReversed.refutes",
+      "test": "TestLean_Faults_QueueReversed_refutes",
+      "valid": "Workflow.Faults.QueueReversed.unchanged",
+      "valid_test": "TestLean_Faults_QueueReversed_unchanged"
     },
     {
       "id": "c5-withdrawal-silent",

@@ -315,6 +315,58 @@ func TestLean_start_rules_coverage(t *testing.T) {
 	c5Points.Check(t, "Workflow.start_rules_coverage")
 }
 
+var c5Queue = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Queue",
+	"Workflow.WaitsBefore.trans", "Workflow.WaitsBefore.congr", "Workflow.WaitersOrdered.sublist",
+	"Workflow.WaitersOrdered.set_keys", "Workflow.Queue.loop", "Workflow.Queue.spec", "Workflow.put_pairwise",
+	"Workflow.string_compare_lt", "Workflow.string_compare_gt", "Workflow.put_waitersOrdered")
+
+func TestLean_WaitsBefore_trans(t *testing.T) { c5Queue.Check(t, "Workflow.WaitsBefore.trans") }
+func TestLean_WaitsBefore_congr(t *testing.T) { c5Queue.Check(t, "Workflow.WaitsBefore.congr") }
+func TestLean_WaitersOrdered_sublist(t *testing.T) {
+	c5Queue.Check(t, "Workflow.WaitersOrdered.sublist")
+}
+func TestLean_WaitersOrdered_set_keys(t *testing.T) {
+	c5Queue.Check(t, "Workflow.WaitersOrdered.set_keys")
+}
+func TestLean_Queue_loop(t *testing.T)         { c5Queue.Check(t, "Workflow.Queue.loop") }
+func TestLean_Queue_spec(t *testing.T)         { c5Queue.Check(t, "Workflow.Queue.spec") }
+func TestLean_put_pairwise(t *testing.T)       { c5Queue.Check(t, "Workflow.put_pairwise") }
+func TestLean_string_compare_lt(t *testing.T)  { c5Queue.Check(t, "Workflow.string_compare_lt") }
+func TestLean_string_compare_gt(t *testing.T)  { c5Queue.Check(t, "Workflow.string_compare_gt") }
+func TestLean_put_waitersOrdered(t *testing.T) { c5Queue.Check(t, "Workflow.put_waitersOrdered") }
+
+var c5StartsOrder = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Starts",
+	"Workflow.waiters_keep_order", "Workflow.waiters_keep_order_coverage")
+
+func TestLean_waiters_keep_order(t *testing.T) { c5StartsOrder.Check(t, "Workflow.waiters_keep_order") }
+func TestLean_waiters_keep_order_coverage(t *testing.T) {
+	c5StartsOrder.Check(t, "Workflow.waiters_keep_order_coverage")
+}
+
+var queueReversed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.QueueReversed",
+	"Workflow.Faults.QueueReversed.refutes", "Workflow.Faults.QueueReversed.unchanged",
+	"Workflow.Faults.QueueReversed.fires", "Workflow.Faults.QueueReversed.kept",
+	"Workflow.Faults.QueueReversed.start_point", "Workflow.Faults.QueueReversed.agent_available")
+
+func TestLean_Faults_QueueReversed_refutes(t *testing.T) {
+	queueReversed.Check(t, "Workflow.Faults.QueueReversed.refutes")
+}
+func TestLean_Faults_QueueReversed_unchanged(t *testing.T) {
+	queueReversed.Check(t, "Workflow.Faults.QueueReversed.unchanged")
+}
+func TestLean_Faults_QueueReversed_fires(t *testing.T) {
+	queueReversed.Check(t, "Workflow.Faults.QueueReversed.fires")
+}
+func TestLean_Faults_QueueReversed_kept(t *testing.T) {
+	queueReversed.Check(t, "Workflow.Faults.QueueReversed.kept")
+}
+func TestLean_Faults_QueueReversed_start_point(t *testing.T) {
+	queueReversed.Check(t, "Workflow.Faults.QueueReversed.start_point")
+}
+func TestLean_Faults_QueueReversed_agent_available(t *testing.T) {
+	queueReversed.Check(t, "Workflow.Faults.QueueReversed.agent_available")
+}
+
 var withdrawalSilent = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.WithdrawalSilent",
 	"Workflow.Faults.WithdrawalSilent.refutes_withdrawal", "Workflow.Faults.WithdrawalSilent.refutes_stale",
 	"Workflow.Faults.WithdrawalSilent.unchanged")
