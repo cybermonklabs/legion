@@ -19,7 +19,6 @@ import { api } from "../../api/client";
 import { myRepliesOwnerQuery } from "../../api/queries";
 import type { Artifact, Comment, IssueDetails, MyReplyThreadRow } from "../../api/types";
 import { claimInboxOpenRenewal } from "../../lib/inbox-open-paint";
-import { PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -311,24 +310,46 @@ test("an anchored thread reads and draws its replies, and no quote, before its d
   }
 });
 
-test("a ready document starts no room or build while its thread read is held", async () => {
+// The base builds the document once it is read, whatever the thread's own read does, and so does
+// the column: a thread whose read is still out has nothing drawn for the build to delay.
+test("a ready document is built and placed at its section while its thread read is held, and the thread then draws under its block moving nothing", async () => {
   jest.useFakeTimers();
   const held = Promise.withResolvers<typeof THREAD_READ>();
   getComment.mockImplementation(() => held.promise);
-  const { runtime, view } = renderPane(issueThread());
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
   try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    const writes = recordScrollWrites(scroller);
     await tick(DOCUMENT_SETTLE_MS * 2);
     expect(getArtifact).toHaveBeenCalledWith("artifact-1");
-    expect(getComment.mock.calls[0]?.[0]).toBe("comment-1");
-    expect(runtime.connections).toHaveLength(0);
-    expect(runtime.editors).toHaveLength(0);
-    await act(async () => held.resolve(THREAD_READ));
-    await tick(100);
-    await waitFor(() => expect(runtime.connections).toHaveLength(1));
+    await onRealTurns(() => runtime.connections.length === 1, "the document's room opened");
     act(() => runtime.sync());
-    await waitFor(() => expect(runtime.editors).toHaveLength(1));
+    await onRealTurns(
+      () => view.container.querySelector("[data-inbox-placed]") !== null,
+      "the thread's element placed under its block"
+    );
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    expect(scroller.scrollTop).toBe(SECTION_AT);
+    // The placement lets the column go once its clocks run out, with the thread's read still out.
+    await tick(COLUMN_LIMIT_MS);
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    expect(scroller.style.getPropertyValue("overflow-anchor")).toBe("");
+    const placed = writes.length;
+    await act(async () => held.resolve(THREAD_READ));
+    await onRealTurns(
+      () =>
+        view.container.querySelector(
+          '[data-dispatch-thread-slot] [data-inbox-thread-turn="comment-2"]'
+        ) !== null,
+      "the thread drawn under its block"
+    );
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    expect(writes.slice(placed)).toEqual([]);
+    expect(scroller.scrollTop).toBe(SECTION_AT);
   } finally {
     view.unmount();
+    layout.restore();
     realClock();
   }
 });
@@ -667,6 +688,9 @@ const PLACED_REPLY_AT = MARK_AT + 160;
 const MARK_B_AT = MARK_AT - 100;
 /** How tall the quote a fallen-back thread draws above its turns stands. */
 const QUOTE_HEIGHT = 40;
+/** How tall the card a fallen-back thread draws stands at the top of the column's content: its
+ *  subject, its quote and every turn of either thread. */
+const CARD_HEIGHT = 400;
 
 /** Draws the section's heading and under it the thread's block, `budget`, as the editor draws a
  *  thread's block (`drawAnchoredBlock`), with the comment's mark in its text. */
@@ -697,8 +721,9 @@ interface ThreadLayout {
  * the heading `HEADING_AT` and the mark `MARK_AT` down its content and each turn where
  * `EARLY_TURNS` or `PLACED_TURNS` says, all moved up by the column's `scrollTop` and down by what
  * `grow` says grew above them; a thread standing alone with its quote stands `QUOTE_HEIGHT`
- * lower. A wrapper the thread draws around one turn stands where the turn does. Every other
- * element keeps happy-dom's own box, which `restore` gives back.
+ * lower, in a card `CARD_HEIGHT` tall at the top. A wrapper the thread draws around one turn
+ * stands where the turn does. Every other element keeps happy-dom's own box, which `restore`
+ * gives back.
  */
 function layOutThread(height: number): ThreadLayout {
   const scroller = screen.getByTestId("inbox-pane-scroller");
@@ -723,6 +748,9 @@ function layOutThread(height: number): ThreadLayout {
     }
     if (this.matches('[data-id="mark-1b"]')) {
       return at(MARK_B_AT, MARK_HEIGHT);
+    }
+    if (this.matches("[data-inbox-pane-fallback]")) {
+      return at(0, CARD_HEIGHT);
     }
     const turns = this.matches("[data-inbox-thread-turn]")
       ? [this]
@@ -1104,12 +1132,14 @@ const SECOND_THREAD_READ = {
  * - `D-` the document's read fails - its first read, or a later one once it has drawn - and the
  *   thread falls back to standing alone;
  * - `Dx` the document draws without the thread's block, and the thread falls back;
+ * - `Dg` the thread's block goes from the drawn document, as another session's delete takes it,
+ *   and the thread falls back;
  * - `D-+` the read of a document that failed lands;
  * - `C` the placement's clocks run out: its quiet, and its limit;
  * - `R` the reader's wheel in the column, and the scroll it makes;
  * - `L` the reader leaves the thread for another of the same block, whose read has answered.
  */
-type OpenEvent = "C" | "D+" | "D-" | "D-+" | "Ds" | "Dx" | "L" | "R" | "T+" | "T-";
+type OpenEvent = "C" | "D+" | "D-" | "D-+" | "Dg" | "Ds" | "Dx" | "L" | "R" | "T+" | "T-";
 
 /**
  * What the column shows once an event has landed: whether the column is still held, and how the
@@ -1134,21 +1164,24 @@ const SECTION_AT = MARK_AT + MARK_HEIGHT - COLUMN_HEIGHT;
  *  1. a thread opens once, the first time it stands alone with its read answered - before its
  *     document places it, fallen back, or over a block that holds no slot for it - at its first
  *     unread reply under Oldest first and where it stands under Newest first, a scroll made only
- *     while the column is held, so a thread that first stands alone once the placement's clocks
- *     have ended, such as a placed thread whose document fails later, makes no opening scroll; a
- *     thread under its block is placed with its section instead;
+ *     while the column is held but for rule 8; a thread under its block is placed with its
+ *     section instead;
  *  2. no clock of the placement's ends the hold while the thread stands alone still to open, with
  *     its read neither answered there nor given up;
  *  3. a thread fallen back - its document failed, or drawn without its block - lets the column go
  *     once it is done opening, opened or its read given up: at once where it already was,
  *     keeping the reply it opened at in place through the change, and right after its opening
  *     where it was not;
- *  4. after a reader act, no mark, card, unread or opening scroll runs, and only the
+ *  4. after a reader act, no mark, card, unread or opening scroll runs but rule 8's, and only the
  *     content-relative correction keeps the turn's place;
  *  5. a document that comes back before the opening leaves the placement on;
  *  6. each item the reader selects starts with a hold of its own and nothing of the last one's;
  *  7. the placement's clocks run from the drawing passes of a drawn document, and end the hold
- *     once they run out, but for rule 2.
+ *     once they run out, but for rule 2;
+ *  8. a fall-back whose card would stand wholly outside the column where the column stood - down
+ *     in the document, past the card at its top - opens the card at its first unread reply under
+ *     Oldest first, whether or not the column is held, once its read has answered; while any part
+ *     of the card is in the column, a fall-back after the opening makes no scroll.
  *  Whether the thread is done opening, or fell back before it was, is worked out from where the
  *  events leave the document and the thread's read, and nothing else. */
 function outcomesOf(order: readonly OpenEvent[], newest = false): OpenOutcome[] {
@@ -1161,11 +1194,18 @@ function outcomesOf(order: readonly OpenEvent[], newest = false): OpenOutcome[] 
   let opened = false;
   // The opening scroll brought the reply to the column's top, which the column holds since.
   let turnHeld = false;
+  // Where the pane last put the column: at the thread standing alone, which stands at the top of
+  // the column's content, or down in the document.
+  let at: "alone" | "document" = "alone";
+  // A fall-back whose card would stand wholly outside the column, still to open there (rule 8).
+  let outside = false;
   const placed = () => documentIs === "drawn" && block === "slot";
   const fallen = () => documentIs === "failed" || (documentIs === "drawn" && block === "missing");
   const done = () => opened || read === "failed";
   return order.map((event): OpenOutcome => {
     let moves: OpenOutcome["moves"] = "none";
+    const wasFallen = fallen();
+    const doneBefore = done();
     // The reader reads the thread's turns where they stand alone.
     const readAlone = !placed() && read === "answered";
     if (event === "R") {
@@ -1179,6 +1219,7 @@ function outcomesOf(order: readonly OpenEvent[], newest = false): OpenOutcome[] 
       clocks = documentIs === "drawn";
       opened = false;
       turnHeld = false;
+      outside = false;
       if (placed()) moves = "section";
     } else if (event === "T+" || event === "T-") {
       // The read of a thread the reader has left lands on nothing.
@@ -1192,6 +1233,8 @@ function outcomesOf(order: readonly OpenEvent[], newest = false): OpenOutcome[] 
       documentIs = "pending";
     } else if (event === "D-") {
       documentIs = "failed";
+    } else if (event === "Dg") {
+      block = "missing";
     } else {
       documentIs = "drawn";
       block = event === "D+" ? "slot" : event === "Ds" ? "slotless" : "missing";
@@ -1203,6 +1246,9 @@ function outcomesOf(order: readonly OpenEvent[], newest = false): OpenOutcome[] 
         moves = "steady";
       }
     }
+    // A fall-back the column still holds with the thread opened keeps its reply in place (rule 3).
+    if (!wasFallen && fallen() && at === "document" && !(held && doneBefore)) outside = true;
+    if (placed()) outside = false;
     if (!opened && !placed() && read === "answered") {
       opened = true;
       if (held && !newest) {
@@ -1210,20 +1256,26 @@ function outcomesOf(order: readonly OpenEvent[], newest = false): OpenOutcome[] 
         turnHeld = true;
       }
     }
+    if (outside && read !== "out") {
+      if (read === "answered" && !newest) moves = "opens";
+      outside = false;
+    }
     if (held && fallen() && done()) {
       if (turnHeld) moves = "opens";
       held = false;
     }
+    if (moves === "opens") at = "alone";
+    else if (moves !== "none") at = "document";
     return { held, moves };
   });
 }
 
-const DOCUMENT_EVENTS: readonly OpenEvent[] = ["D+", "D-", "D-+", "Ds", "Dx"];
+const DOCUMENT_EVENTS: readonly OpenEvent[] = ["D+", "D-", "D-+", "Dg", "Ds", "Dx"];
 
 /** Every order the events of one open can come in: the thread's read answers or gives up, once;
  *  the document draws, draws a block with no slot, fails, draws without the block, fails and comes
- *  back before it draws, or fails once drawn; a document drawn before the thread's read is done is
- *  built at the open's bound. */
+ *  back before it draws, fails once drawn, or loses the thread's block once drawn; a document is
+ *  built once it is read, whether or not the thread's read is done. */
 const OPEN_ORDERS: readonly (readonly OpenEvent[])[] = [
   ["T+", "D+"],
   ["D+", "T+"],
@@ -1255,6 +1307,9 @@ const OPEN_ORDERS: readonly (readonly OpenEvent[])[] = [
   ["D-", "T-", "D-+", "D+"],
   ["T-", "D-", "D-+", "D+"],
   ["D-", "D-+", "D+", "T-"],
+  ["T+", "D+", "Dg"],
+  ["D+", "T+", "Dg"],
+  ["D+", "Dg", "T+"],
 ];
 
 /** Orders whose thread opens, or falls back, under Newest first, where it opens where it stands. */
@@ -1266,6 +1321,7 @@ const NEWEST_ORDERS: readonly (readonly OpenEvent[])[] = [
   ["D+", "T+", "C", "D-"],
   ["D+", "T+", "R", "D-"],
   ["D+", "L", "D-"],
+  ["D+", "T+", "R", "Dg"],
 ];
 
 interface OpenRow {
@@ -1330,19 +1386,28 @@ for (const { newest, order } of OPEN_ROWS) {
     getComment.mockImplementation((id) =>
       id === "comment-5" ? Promise.resolve(SECOND_THREAD_READ) : threadRead.promise
     );
+    // Once `Dg` takes the thread's block from the drawn document, every later build of the
+    // document draws without it, as the stored text then reads.
+    let blockGone = false;
+    const drawAfterDelete: (inner: CreateEditor) => CreateEditor = (inner) => {
+      const marked = drawMarkedSection(inner);
+      const bare = drawDocument([], '<h2 data-block-id="rollout">Rollout</h2>')(inner);
+      return (root, options) => (blockGone ? bare : marked)(root, options);
+    };
     const { client, rerender, runtime, view } = renderPane(
       issueThread(),
       order.includes("Dx")
         ? drawDocument([], '<h2 data-block-id="rollout">Rollout</h2>')
         : order.includes("Ds")
           ? drawDocument([])
-          : drawMarkedSection
+          : order.includes("Dg")
+            ? drawAfterDelete
+            : drawMarkedSection
     );
     const layout = layOutThread(COLUMN_HEIGHT);
     const scroller = screen.getByTestId("inbox-pane-scroller");
     const writes = recordScrollWrites(scroller);
     let left = false;
-    let answered = false;
     let readerAt = 0;
     // The document drew without the thread's block, so the thread's fall-back took it down.
     let blockless = false;
@@ -1370,8 +1435,6 @@ for (const { newest, order } of OPEN_ROWS) {
     };
     const drawDocumentOut = async (drawn: () => boolean, what: string) => {
       await act(async () => documentRead.resolve(spec("artifact-1")));
-      // A document whose thread's read is still out is built at the open's bound.
-      if (!answered) await tick(PRESS_LIMIT_MS);
       await syncRoom();
       await onRealTurns(drawn, what);
       await flush();
@@ -1405,6 +1468,13 @@ for (const { newest, order } of OPEN_ROWS) {
         await onRealTurns(() => !fellBack(), "the document read again");
         await flush();
       },
+      Dg: async () => {
+        blockGone = true;
+        blockless = true;
+        act(() => view.container.querySelector('[data-block-id="budget"]')?.remove());
+        await onRealTurns(fellBack, "the thread fallen back from the block that went");
+        await flush();
+      },
       Ds: () =>
         drawDocumentOut(
           () => view.container.querySelector('[data-block-id="budget"]') !== null,
@@ -1416,7 +1486,6 @@ for (const { newest, order } of OPEN_ROWS) {
       },
       L: async () => {
         left = true;
-        answered = true;
         act(() => rerender(SECOND_THREAD));
         await onRealTurns(() => reply() !== null, "the second thread drawn");
         // Selecting another thread builds the document again, which holds no block for it either.
@@ -1436,13 +1505,11 @@ for (const { newest, order } of OPEN_ROWS) {
         await flush();
       },
       "T+": async () => {
-        if (!left) answered = true;
         await act(async () => threadRead.resolve(THREAD_READ));
         if (!left) await onRealTurns(() => reply() !== null, "the thread drawn");
         await flush();
       },
       "T-": async () => {
-        if (!left) answered = true;
         await act(async () => {
           threadRead.reject(new Error("the thread is gone"));
           await threadRead.promise.catch(() => {});
@@ -1472,6 +1539,8 @@ for (const { newest, order } of OPEN_ROWS) {
         expect(scroller.style.getPropertyValue("overflow-anchor"), step).toBe(
           outcome?.held === true ? "none" : ""
         );
+        // The section the gone document drew is no part of a column the thread stands alone in.
+        if (fellBack()) expect(screen.queryByTestId("pane-section-bar"), step).toBeNull();
         if (outcome?.moves === "none") {
           expect(writes.slice(before), step).toEqual(event === "R" ? [readerAt] : []);
         } else if (outcome?.moves === "opens") {

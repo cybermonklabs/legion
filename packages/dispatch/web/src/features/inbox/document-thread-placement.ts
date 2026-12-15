@@ -11,6 +11,9 @@ export interface DocumentThreadPlacement {
   readonly opened: (threadId: string, firstUnread: HTMLElement | null) => void;
   /** The thread's own read gave up with nothing to draw. */
   readonly failed: (threadId: string) => void;
+  /** The thread's own read is out with nothing yet to draw, which the owner's build of its
+   *  document need not wait for. Answers the call that says the read is no longer out. */
+  readonly reading: (threadId: string) => () => void;
 }
 
 export const DocumentThreadPlacementContext = createContext<DocumentThreadPlacement | undefined>(

@@ -496,13 +496,19 @@ function CommentThreadBody({
   const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
   useInboxOpenResult(timing.open, comments.data, thread.thread_id);
-  // A document owner waits on this thread's content before it builds its document; a read given
-  // up is content it will never have.
+  // A document owner builds its document while this thread's read is out, which has nothing drawn
+  // for the build to delay, and otherwise waits on this thread's content before it builds; a read
+  // given up is content it will never have.
   const placement = use(DocumentThreadPlacementContext);
   const gaveUp = comments.isError;
+  const out = comments.isPending;
   useEffect(() => {
     if (gaveUp) placement?.failed(thread.thread_id);
   }, [gaveUp, placement, thread.thread_id]);
+  useEffect(
+    () => (out ? placement?.reading(thread.thread_id) : undefined),
+    [out, placement, thread.thread_id]
+  );
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   if (comments.isError) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;

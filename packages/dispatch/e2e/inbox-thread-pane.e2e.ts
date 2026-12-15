@@ -101,12 +101,39 @@ function turnOffset(pane: Locator, id: string): Promise<number> {
   }, id);
 }
 
+/** Where turn `id` and the whole of the comment's mark `markId` stand under the top of the
+ *  column's scroller, and how tall the scroller is, in pixels. */
+function turnAndMark(
+  pane: Locator,
+  id: string,
+  markId: string
+): Promise<{ height: number; markTop: number; turn: number }> {
+  return pane.getByTestId("inbox-pane-scroller").evaluate(
+    (scroller, { mark, turnId }) => {
+      const box = scroller.getBoundingClientRect();
+      const turn = scroller.querySelector(`[data-inbox-thread-turn="${turnId}"]`);
+      if (turn === null) throw new Error(`turn ${turnId} is not drawn`);
+      const spans = [...scroller.querySelectorAll(`[data-id="${mark}"]`)];
+      if (spans.length === 0) throw new Error(`mark ${mark} is not drawn`);
+      return {
+        height: box.height,
+        markTop: Math.min(...spans.map((span) => span.getBoundingClientRect().top)) - box.top,
+        turn: turn.getBoundingClientRect().top - box.top,
+      };
+    },
+    { mark: markId, turnId: id }
+  );
+}
+
 // The column draws the thread at once, alone, while its document is read and built, and then
-// moves it under its block: the turn the reader was reading stays where it stood, so nothing
-// scrolls the section or the quote over it. A second thread of the document the column already
-// shows has no such stage, and opens at its section with its block on screen: its quote is a
-// few blocks under the heading, so the section's scroll leaves it in view and the mark needs
-// no scroll of its own.
+// moves it under its block. The turn the early stage opened at, the first unread reply, keeps its
+// place but for the least scroll that brings the comment's mark into view with that reply's start
+// still in the column: none where the mark already shows, and otherwise the mark comes to the
+// column's top. The document's own styling spaces the turns wider, so the reply is the turn
+// measured, not the root above it. A second thread of the document the column already shows has
+// no such stage, and opens at its section with its block on screen: its quote is a few blocks
+// under the heading, so the section's scroll leaves it in view and the mark needs no scroll of
+// its own.
 test("the pane places an anchored thread under its block with the quote lit, keeping the turn the reader saw, and opens the document's next thread at its section", async ({
   browser,
 }) => {
@@ -123,7 +150,7 @@ test("the pane places an anchored thread under its block with the quote lit, kee
   const blockId = root.anchor?.block_id;
   const markId = root.anchor?.mark_id;
   expect(blockId).toBeTruthy();
-  await createArtifactComment(
+  const reply = await createArtifactComment(
     document.artifact.id,
     { body: "One hour, then it gives up.", reply_to: root.id },
     asSession()
@@ -160,7 +187,7 @@ test("the pane places an anchored thread under its block with the quote lit, kee
     await expect(
       pane.locator(`[data-inbox-pane-early] [data-inbox-thread="${root.id}"]`)
     ).toBeVisible();
-    const early = await turnOffset(pane, root.id);
+    const early = await turnOffset(pane, reply.id);
     release();
 
     const anchored = pane.locator(`[data-dispatch-thread-anchor="${blockId}"]`);
@@ -177,8 +204,17 @@ test("the pane places an anchored thread under its block with the quote lit, kee
       }, blockId)
     ).toBe(true);
     await expect
-      .poll(async () => Math.abs((await turnOffset(pane, root.id)) - early))
-      .toBeLessThan(1);
+      .poll(async () => {
+        const at = await turnAndMark(pane, reply.id, markId ?? "");
+        const moved = at.turn - early;
+        // Where the mark would stand had the reply kept its place.
+        const markIfKept = at.markTop - moved;
+        const inColumn = at.turn >= 0 && at.turn < at.height;
+        return markIfKept >= 0
+          ? `kept ${Math.abs(moved) < 1}, in the column ${inColumn}`
+          : `mark at the top ${Math.abs(at.markTop) < 1}, in the column ${inColumn}`;
+      })
+      .toMatch(/^(kept|mark at the top) true, in the column true$/);
 
     await selectRow(page, replyRowId(next.id));
     // The column is opened at the section the block sits in, with the block itself on screen.

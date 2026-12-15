@@ -405,7 +405,8 @@ function keepTheirTurn(
  * opened at is kept where that scroll put it; once the thread stands under its block, that turn
  * is held in the column instead of the section, with the comment's mark brought into view beside
  * it (`keepTheirTurn`). A thread that falls back to standing alone opens there unless the reader
- * has acted, and then lets the column go.
+ * has acted, and then lets the column go; one whose card would stand wholly outside the column
+ * where the column stood opens all the same, as the base's lone thread does.
  */
 function useDocumentAtBlock({
   artifactId,
@@ -984,14 +985,16 @@ function earlyDecisionOf(
  * early once its block's readiness, its ask and its owner's closed state have all answered: the
  * block's header, its question and the footer the placed card would choose for the same facts,
  * all at once; until then it draws the skeleton, and a readiness read that fails leaves it to
- * the path with no early form. Its document is built once the selection has settled on it and
- * that first content has drawn - or its read gave up, or the open's bound passed - so the build
- * never delays it; a document already built for another item of it stays. Once the editor draws
- * the block, the thread, or the decision's footer, moves into it with no further press: it is
- * drawn once, through a portal into an element this pane owns, and that element is moved into
- * the block's slot, so React keeps every instance in it. A decision's footer has an element of
- * its own, so the footer its block received stays in that block, drawn as the block's own, while
- * the reader selects other decisions or threads of the document.
+ * the path with no early form. Its document is built once the selection has settled on it, but
+ * for first content that has answered and not yet drawn, which the build waits for until it draws
+ * or the open's bound passes, so the build never delays it; a thread whose own read is still out
+ * has nothing drawn to delay, and its document is built as the base builds it. A document already
+ * built for another item of it stays. Once the editor draws the block, the thread, or the
+ * decision's footer, moves into it with no further press: it is drawn once, through a portal into
+ * an element this pane owns, and that element is moved into the block's slot, so React keeps
+ * every instance in it. A decision's footer has an element of its own, so the footer its block
+ * received stays in that block, drawn as the block's own, while the reader selects other
+ * decisions or threads of the document.
  *
  * Memoized: its owner is drawn again with every render of the column above it, and draws it with
  * the pane last handed, which `DocumentPane` keeps while it draws the same.
@@ -1019,6 +1022,8 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   const placedRef = useRef(false);
   // The item whose first content has drawn, given up its read, or outlived the open's bound.
   const [drawnItem, setDrawnItem] = useState<string | undefined>(undefined);
+  // The item whose thread's own read is out with nothing yet drawn (`placement.reading`).
+  const [readingItem, setReadingItem] = useState<string | undefined>(undefined);
   // The document whose editor this pane has built.
   const [builtFor, setBuiltFor] = useState<string | undefined>(undefined);
   // The decision whose early form drew before its block did, and the one whose block the
@@ -1064,6 +1069,12 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // pane shows alone does, and lets the column go only once that opening is made or will never be.
   const openingDone = useRef(false);
   const fellBeforeOpening = useRef(false);
+  // Where the thread said it opens while it stands alone - its first unread reply, or null where
+  // it opens where it stands - and undefined while it stands under its block or has said nothing.
+  const standingOpen = useRef<HTMLElement | null | undefined>(undefined);
+  // A fall-back whose card would stand wholly outside the column, which opens at its first unread
+  // reply once the thread says where that is, even with the column the reader's.
+  const fallenOutside = useRef(false);
   const hasThread = thread !== undefined;
   const hasEarly = hasThread || decision !== undefined;
   // What stands in the element once the item's first content has drawn there.
@@ -1179,6 +1190,14 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     decision !== undefined &&
     (keptFooter !== undefined || (earlyItem === item && earlyForm?.kind === "ready"));
   const fallsBack = !retired && !unreadable && (failed || (hasThread && blockFound === false));
+  // Where the column stood as the fall-back's first render began: its commit takes the document
+  // away, and the browser has clamped the column to what is left before any effect can read it.
+  const fallFrom = useRef<{ readonly item: string; readonly top: number } | undefined>(undefined);
+  if (!fallsBack) {
+    fallFrom.current = undefined;
+  } else if (fallFrom.current?.item !== item && document.scroller.current !== null) {
+    fallFrom.current = { item, top: document.scroller.current.scrollTop };
+  }
   // The question's result is drawn once its early form is, or once the column is on the base's
   // path: the form ended, the block placed with its readiness still out, or the card fallen back.
   useInboxOpenResult(
@@ -1198,7 +1217,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     document.ready &&
     artifact !== undefined &&
     user !== undefined &&
-    (!hasEarly || drawnItem === item || builtFor === artifactId);
+    (!hasEarly || drawnItem === item || readingItem === item || builtFor === artifactId);
   if (builds && builtFor !== artifactId) setBuiltFor(artifactId);
   // The footers the blocks received go with the built document whose blocks hold them.
   const keptFor = builds ? artifactId : undefined;
@@ -1210,6 +1229,8 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     theirTurn.current = undefined;
     openingDone.current = false;
     fellBeforeOpening.current = false;
+    standingOpen.current = undefined;
+    fallenOutside.current = false;
   }, [item]);
 
   // The item's first content has drawn once it stands in the element with no Markdown still
@@ -1256,18 +1277,26 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       },
       opened: (threadId, firstUnread) => {
         // The thread's own rule picks the turn it opens at; the scroll is this column's, and
-        // only while the reader has not taken the column over. A thread under its block is placed
-        // with its section instead, and opens here once it falls back to standing alone.
+        // only while the reader has not taken the column over, or for a fall-back whose card
+        // would stand wholly outside the column. A thread under its block is placed with its
+        // section instead, and opens here once it falls back to standing alone.
         const column = scroller.current;
         if (threadId !== itemRef.current || placedRef.current) return;
         openingDone.current = true;
-        if (firstUnread !== null && column !== null && writes()) {
+        standingOpen.current = firstUnread;
+        if (firstUnread !== null && column !== null && (writes() || fallenOutside.current)) {
           placeInView(firstUnread, { block: "start" });
           // Where that scroll put it, wherever the column's end stopped it: the early stage keeps
           // it there, and so does the placement once the thread stands under its block.
           theirTurn.current = turnAt(firstUnread, column);
         }
+        fallenOutside.current = false;
         if (fellBeforeOpening.current) fellBack(threadId);
+      },
+      reading: (threadId) => {
+        if (threadId !== itemRef.current) return () => {};
+        setReadingItem(threadId);
+        return () => setReadingItem((current) => (current === threadId ? undefined : current));
       },
     }),
     [fellBack, scroller, writes]
@@ -1302,6 +1331,8 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       }
       moveThreadHost(host, target);
       placedRef.current = true;
+      standingOpen.current = undefined;
+      fallenOutside.current = false;
       setPlaced(true);
       return () => {
         placedRef.current = false;
@@ -1324,13 +1355,30 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   }, [placed]);
   // A thread that falls back stands alone for good, with no drawing pass to place it: it lets the
   // column go once it is done opening, and a document that comes back before then leaves the
-  // placement on.
+  // placement on. Its card opens at its first unread reply where it would stand wholly outside the
+  // column where the column stood, as the base's lone thread opens, even once the column is the
+  // reader's; while any part of it is in the column, the column stays where the reader has it.
   useLayoutEffect(() => {
     fellBeforeOpening.current = false;
     if (!hasThread || !fallsBack) return;
-    if (openingDone.current) fellBack(item);
-    else fellBeforeOpening.current = true;
-  }, [fallsBack, fellBack, hasThread, item]);
+    const column = scroller.current;
+    const card = host.closest("[data-inbox-pane-fallback]");
+    const from = fallFrom.current;
+    const outside =
+      column !== null && card !== null && from?.item === item && outsideAt(card, column, from.top);
+    if (!openingDone.current) {
+      fellBeforeOpening.current = true;
+      fallenOutside.current = outside;
+      return;
+    }
+    // A column still held keeps the reply the thread opened at in place (`fellBack`).
+    const held = writes();
+    fellBack(item);
+    if (!outside || held) return;
+    const opensAt = standingOpen.current;
+    if (opensAt === undefined) fallenOutside.current = true;
+    else if (opensAt !== null) placeInView(opensAt, { block: "start" });
+  }, [fallsBack, fellBack, hasThread, host, item, scroller, writes]);
   // The placed result is named for the open's profile timeline (`io-recorder`), on the selected
   // item's element alone.
   useLayoutEffect(() => {
@@ -1584,7 +1632,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       head={head(document)}
       label={label}
       scroller={document.scroller}
-      sectionBar={document.sectionBar}
+      sectionBar={fallsBack ? undefined : document.sectionBar}
     >
       {body}
     </PaneFrame>
@@ -1774,6 +1822,15 @@ function turnInView(host: HTMLElement, column: HTMLElement): TheirTurn | undefin
     [...turns].find((turn) => turn.getBoundingClientRect().bottom > top) ??
     host.querySelector<HTMLElement>("[data-inbox-thread]");
   return element === null ? undefined : turnAt(element, column);
+}
+
+/** Whether `element`, drawn in `column`'s content, would stand wholly outside the column with the
+ *  column scrolled to `top`. */
+function outsideAt(element: Element, column: HTMLElement, top: number): boolean {
+  const box = column.getBoundingClientRect();
+  const rect = element.getBoundingClientRect();
+  const start = rect.top - box.top + column.scrollTop;
+  return start + rect.height <= top || start >= top + box.height;
 }
 
 /** Moves the thread's element into `target`. The browser's own move keeps the focus, the caret

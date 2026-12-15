@@ -562,7 +562,7 @@ test("a thread whose replies are served after the placement opens at its anchore
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     await holdReadMarks(page);
-    const replies = await holdThreadReplies(page, seed.artifactId);
+    const replies = await holdThreadReplies(page, seed.artifactId, seed.threadId);
     const pane = inboxPane(page);
 
     await page.goto(inboxAt(seed.item));
