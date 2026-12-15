@@ -102,6 +102,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/text",
         "@com_github_google_uuid//:uuid",
@@ -441,15 +442,14 @@ filegroup(
     visibility = ["//packages/proof-editor:__pkg__"],
 )
 
-# The files the Bun tests of //packages/dispatch read by relative path or import, named in their
-# data: the block schema the web app imports, the fixture table, and the display corpus
-# e2e/stored-text-reading.e2e.ts and the span escape table e2e/span-escape.e2e.ts read when the
-# harness lane's Playwright listing loads them.
+# The Dispatch harness reads the schema, fixture tables and corpus files by relative path.
+# `e2e/artifacts.e2e.ts` reads the corpus; the stored-text and span-escape tests read the rest.
 # keep
 filegroup(
     name = "reads_dispatch",
     srcs = glob([
         "schema/**",
+        "testdata/corpus/**",
         "testdata/corpus-display/**",
     ]) + [
         "testdata/fixtures.json",

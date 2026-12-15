@@ -202,11 +202,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": [
-        "--test_timeout=900",
-        "--test_env=LEGION_RUN_FUZZ_ITERS",
-        "--test_env=LEGION_E2E_PG_DSN"
-      ],
+      "flags": ["--test_timeout=900", "--test_env=LEGION_RUN_FUZZ_ITERS"],
       "executor": {
         "workflow": ".github/workflows/ci-job-daemon-go.yaml",
         "job": "daemon-go-legs",
@@ -222,6 +218,7 @@
             "//packages/envoy/scripts:forced_order_daemon_test",
             "//packages/envoy/scripts:forced_order_daemon_v2_15_3_test",
             "//scripts:stage1_skeleton_test",
+            "-//packages/daemon/cmd/legion:legion_test",
             "-//packages/daemon/internal/admit:admit_operation_race_test",
             "-//packages/daemon/internal/daemon:all",
             "-//packages/daemon/internal/intake:all",
@@ -283,6 +280,7 @@
             "//packages/daemon/internal/admit:admit_operation_race_test",
             "//packages/daemon/internal/intake:intake_test",
             "//packages/daemon/internal/launcher:launcher_test",
+            "//packages/daemon/internal/rolefile:rolefile_test",
             "//packages/daemon/internal/sessionproxy:sessionproxy_test",
             "//packages/daemon/internal/shimwire:shimwire_test"
           ]
@@ -299,7 +297,7 @@
       "executor": {
         "workflow": ".github/workflows/ci-job-daemon-go.yaml",
         "job": "daemon-go-race-legs",
-        "matrix": [{ "leg": 1 }, { "leg": 2 }, { "leg": 3 }],
+        "matrix": [{ "leg": 1 }, { "leg": 2 }, { "leg": 3 }, { "leg": 4 }],
         "deadline_minutes": 75,
         "runner": "ubuntu-24.04"
       },
@@ -307,6 +305,7 @@
         {
           "from": "daemon-go/race-daemon",
           "patterns": [
+            "//packages/daemon/cmd/legion:legion_test",
             "//packages/daemon/internal/daemon:daemon_group1_test",
             "//packages/daemon/internal/daemon:daemon_group2_test",
             "//packages/daemon/internal/daemon:daemon_test"
@@ -320,7 +319,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
@@ -336,7 +334,7 @@
           { "project": "firefox-alone" },
           { "project": "webkit-alone" }
         ],
-        "deadline_minutes": 18,
+        "deadline_minutes": 22,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
@@ -359,7 +357,6 @@
       "flags": [
         "--test_env=HOME",
         "--test_env=DISPATCH_E2E_PG_IMAGE",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=LC_ALL",
@@ -390,7 +387,6 @@
       "flags": [
         "--test_env=HOME",
         "--test_env=DISPATCH_E2E_PG_IMAGE",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=DISPATCH_E2E_PG_STALL_DIR",
         "--test_env=DISPATCH_E2E_RETENTION_BUILD",
         "--test_env=GITHUB_WORKSPACE",
@@ -418,9 +414,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT",
-        "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
@@ -462,7 +455,6 @@
       "command": "test",
       "flags": [
         "--test_env=HOME",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=LC_ALL",
@@ -472,7 +464,7 @@
         "workflow": ".github/workflows/dispatch-browser.yaml",
         "job": "visual",
         "matrix": [{}],
-        "deadline_minutes": 15,
+        "deadline_minutes": 17,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
@@ -505,7 +497,6 @@
       "flags": [
         "--test_env=HOME",
         "--test_env=DISPATCH_E2E_PG_IMAGE",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=LC_ALL",
@@ -530,58 +521,11 @@
       ]
     },
     {
-      "name": "dispatch-browser-pr-references",
-      "architecture": "x86-64",
-      "execution": "bazel",
-      "command": "test",
-      "flags": [
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT",
-        "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET",
-        "--test_env=GITHUB_WORKSPACE",
-        "--test_env=RUNNER_TEMP",
-        "--test_env=PLAYWRIGHT_BROWSERS_PATH",
-        "--test_env=LC_ALL",
-        "--test_env=LANG"
-      ],
-      "profile": "pull-request",
-      "executor": {
-        "workflow": ".github/workflows/dispatch-browser.yaml",
-        "job": "shard",
-        "matrix": [
-          { "shard": 1 },
-          { "shard": 2 },
-          { "shard": 3 },
-          { "shard": 4 },
-          { "shard": 5 },
-          { "shard": 6 }
-        ],
-        "deadline_minutes": 56,
-        "runner": "ubuntu-24.04"
-      },
-      "pattern_sets": [
-        {
-          "from": "dispatch-browser-pr/references",
-          "patterns": [
-            "//packages/dispatch:e2e_references_shard_1",
-            "//packages/dispatch:e2e_references_shard_2",
-            "//packages/dispatch:e2e_references_shard_3",
-            "//packages/dispatch:e2e_references_shard_4",
-            "//packages/dispatch:e2e_references_shard_5",
-            "//packages/dispatch:e2e_references_shard_6"
-          ]
-        }
-      ]
-    },
-    {
       "name": "dispatch-browser-pr-shard",
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT",
-        "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
@@ -643,12 +587,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": [
-        "--config=memory",
-        "--test_timeout=3600",
-        "--local_test_jobs=1",
-        "--test_env=DISPATCH_TEST_DATABASE_URL"
-      ],
+      "flags": ["--config=memory", "--test_timeout=3600", "--local_test_jobs=1"],
       "tag": "memory",
       "executor": {
         "workflow": ".github/workflows/ci-job-dispatch-memory.yaml",
@@ -700,8 +639,8 @@
         "--test_timeout=1800",
         "--local_test_jobs=1",
         "--test_env=HOME",
+        "--test_env=RUNNER_TEMP",
         "--test_env=DISPATCH_E2E_PG_IMAGE",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
         "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD",
         "--test_env=FIRST_ROLLOUT_COMMIT"
@@ -933,7 +872,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_env=HOME", "--test_env=DATABASE_URL"],
+      "flags": ["--test_env=HOME"],
       "executor": {
         "workflow": ".github/workflows/docs-site.yaml",
         "job": "build",
@@ -1058,7 +997,7 @@
             "//packages/envoy/internal/bus:bus_test",
             "//packages/envoy/internal/cipher/natscallout:natscallout_test",
             "//packages/envoy/natsgrant:natsgrant_test",
-            "//packages/envoy/cmd/listener:listener_test"
+            "//packages/envoy/cmd/listener:listener_natslive_test"
           ]
         }
       ]
@@ -1341,6 +1280,7 @@
           "patterns": [
             "//packages/envoy/cmd/listener:listener_group1_test",
             "//packages/envoy/cmd/listener:listener_test",
+            "//packages/envoy/cmd/listener:listener_source_guards_test",
             "//.github/ci/jobs:envoy-go-race_steps"
           ]
         }
@@ -1400,6 +1340,7 @@
         {
           "from": "envoy-go-race/store",
           "patterns": [
+            "//packages/envoy/internal/dispatch/api:api_no_database_test",
             "//packages/envoy/internal/dispatch/store:store_group1_test",
             "//packages/envoy/internal/dispatch/store:store_test"
           ]
@@ -1804,7 +1745,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_env=LEGION_E2E_DISPATCH_STACK", "--test_env=DISPATCH_TEST_DATABASE_URL"],
+      "flags": ["--test_env=LEGION_E2E_DISPATCH_STACK"],
       "executor": {
         "workflow": ".github/workflows/ci-job-pi-legion.yaml",
         "job": "pi-legion",
@@ -2025,7 +1966,7 @@
         "workflow": ".github/workflows/ci-job-text-checks.yaml",
         "job": "text-checks",
         "matrix": [{}],
-        "deadline_minutes": 15,
+        "deadline_minutes": 20,
         "runner": "ubuntu-24.04-arm"
       },
       "pattern_sets": [
@@ -2036,17 +1977,36 @@
             "//packages/envoy/internal/textcheck:textcheck_go_list_test",
             "//packages/envoy/internal/textcheck:textcheck_packages_walk_test",
             "//packages/envoy/infra/internal/textcheck:textcheck_test",
-            "//packages/daemon/internal/textcheck:textcheck_test",
             "//packages/daemon/internal/textcheck:textcheck_go_list_test",
-            "//packages/daemon/internal/textcheck:textcheck_claims_walk_test",
             "//packages/daemon/internal/textcheck:textcheck_repository_walk_test",
             "//tools/...",
+            "//tools/testservices/sandboxcanary:sandboxcanary_test",
             "//packages/envoy/internal/dispatch/api:api_source_guards_test",
             "//packages/envoy/internal/dispatch/api:api_repository_walk_test",
             "//packages/daemon/internal/supervise:supervise_table_pins_test",
             "//packages/daemon/internal/api:api_census_test",
             "//.github/ci/jobs:text-checks_steps"
           ]
+        }
+      ]
+    },
+    {
+      "name": "text-checks-daemon-textcheck",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-text-checks.yaml",
+        "job": "text-checks-daemon-textcheck",
+        "matrix": [{}],
+        "deadline_minutes": 15,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "text-checks/daemon-textcheck",
+          "patterns": ["//packages/daemon/internal/textcheck:textcheck_test"]
         }
       ]
     },

@@ -15,7 +15,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -112,13 +111,19 @@ func requireBucketMissing(t *testing.T, js natsgo.JetStreamContext, bucket, when
 // gate, which answers 503, and /healthz names the bucket there as 503 "waiting", since that start
 // serves no route.
 //
+// The listener holds its route budget (heldWindowsListenerBinary): sendRequestBudgetBuild at 1000h
+// also scales the bus clients' request wait, the known-session record write bound and the
+// registration call budget through the same build flag. No verdict in this test reads any of these:
+// the missing-bucket 503, the health states, the monitor intervals and the restart gate deadlines
+// are unchanged.
+//
 // At main the self-health monitor terminates the listener after its third interval (a missing
 // stream was terminal) and the restart's store open creates the bucket again, so the write the
 // deleted bucket acknowledged is lost while the listener runs on (Prove4238's case b); the
 // control is run on the real main binary in the PR's evidence.
 func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	t.Parallel()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := heldWindowsListenerBinary(t)
 	uri := testnats.URL(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)

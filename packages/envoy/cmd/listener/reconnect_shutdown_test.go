@@ -293,9 +293,9 @@ func (r *listenerRelay) close() {
 
 // During a deploy, the replacement reconnects while its durable lookup is held. Recovery
 // must leave the bind in flight while the role lane forwards messages. After a recovery
-// attempt leaves the bind alone, SIGTERM and the released lookup let startup shut down in order,
-// with every later durable lookup kept from the server, so no recovery's bind of the durable the
-// old task holds is refused before the drain stops the client.
+// attempt leaves the bind alone, SIGTERM starts an ordered shutdown; the release answers the held
+// lookup while the stop runs. Every later durable lookup is kept from the server, so no recovery's
+// bind of the durable the old task holds is refused before the drain stops the client.
 //
 // The listener holds its request wait (heldRequestWaitListenerBinary), as drain_test.go's lost
 // lookup does, so no bind's lookup the row holds ends at the main client's 10 s JetStream wait
@@ -325,7 +325,7 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 	}
 	t.Cleanup(old.Close)
 	consumer := "listener-" + machineID
-	durable, err := startListenerSubscription(old, consumer, func(*natsgo.Msg) {})
+	durable, err := startListenerSubscription(t.Context(), old, consumer, func(*natsgo.Msg) {})
 	if err != nil {
 		t.Fatalf("bind the durable as the old task: %v", err)
 	}

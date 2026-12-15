@@ -71,27 +71,8 @@ jobs:
       matrix:
         leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['listener'] }}
     timeout-minutes: 50
-    services:
-      postgres:
-        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-        env:
-          POSTGRES_PASSWORD: ci
-        ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
-        options: >-
-          --shm-size=1g
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-          --health-start-period 60s
-          --health-start-interval 1s
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 50 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       CONFIGURED_GROUP: envoy-go-race/listener
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -113,18 +94,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
-      - name: Read the service's settings back
-        timeout-minutes: 2
-        env:
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      - name: Check the service allows this lane's Dispatch processes
-        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      - name: Sample the service's connections while the race tests run
-        run: |
-          # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
-          nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
       - &setup_bazel
         name: Set up Bazel
         uses: ./.github/actions/setup-bazel
@@ -145,19 +114,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: listener
           leg: ${{ matrix.leg }}
-      - name: Report the service's peak connections
-        if: always()
-        timeout-minutes: 1
-        continue-on-error: true
-        run: |
-          allowed=$(timeout -k 5 10 docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "show max_connections" 2>/dev/null) || allowed=""
-          peak=$(sort -n "$RUNNER_TEMP/pg-connections.txt" 2>/dev/null | tail -n 1) || peak=""
-          samples=$(wc -l 2>/dev/null < "$RUNNER_TEMP/pg-connections.txt") || samples=0
-          if [ -n "$peak" ]; then
-            echo "pg connections: the peak of ${peak} over ${samples} samples, max_connections ${allowed:-UNKNOWN}"
-          else
-            echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
-          fi
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -264,9 +220,9 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The Dispatch store's race test groups (2 legs). A leg needs the same 37 minutes as a packages
-  # leg, for the same reason, under the limit of 45. Its two legs, cold: every other step 43 and
-  # 44 s, the race step 519 and 803 s.
+  # The Dispatch store's race test groups (2 legs), and the Dispatch API's tests that need no
+  # database (api_no_database_test; .github/ci-notes/ci-job-envoy-go-race-api.md says why here). A
+  # leg needs the same 37 minutes as a packages leg, for the same reason, under the limit of 45.
   envoy-go-race-store:
     name: envoy-go-race (store share ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['store'] != null
@@ -348,6 +304,29 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: store
           leg: ${{ matrix.leg }}
+      # The Dispatch API's tests that need no database run in this job (api_no_database_test), not
+      # in the race-api legs whose skip count reads only their own logs, so their skips are counted
+      # here: a t.Skip left in one of them, or a skip on a variable this job does not set, would
+      # otherwise pass unseen. A result the remote cache served has its test.log downloaded too
+      # (setup-bazel's --remote_download_regex), so its skips are counted as an executed run's are.
+      # Whether this leg runs the part is read from the leg's own list of targets, which
+      # .github/actions/bazel-test writes beside the logs: a leg that runs it counts its skips, and
+      # a missing log then fails the count (database-skips-targets.py) rather than passing as a leg
+      # that was given no such target.
+      - name: Count database skips of the Dispatch API's no-database tests
+        env:
+          LEG_LOGS: ${{ runner.temp }}/bazel-test/envoy-go-race-store-${{ matrix.leg }}
+          PART: //packages/envoy/internal/dispatch/api:api_no_database_test
+        run: |
+          if [ ! -r "$LEG_LOGS/targets.txt" ]; then
+            echo "::error::$LEG_LOGS/targets.txt is missing or unreadable, so which targets this leg ran is unknown"
+            exit 1
+          fi
+          if grep -qxF -- "$PART" "$LEG_LOGS/targets.txt"; then
+            packages/envoy/scripts/database-skips-targets.py "$LEG_LOGS" internal/dispatch/api
+          else
+            echo "this leg runs no $PART, so it has no skip of its tests to count"
+          fi
       - name: Report the service's peak connections
         if: always()
         timeout-minutes: 1
@@ -370,7 +349,7 @@ jobs:
           job-status: ${{ job.status }}
 
   # The forced-order tests on the hooked nats-server (linked, v2.15.3 and v2.10.29) and
-  # forced-order.sh's own refusal harness. The linked target also runs the Legion rig's two
+  # forced-order.sh's own refusal harness. The linked target also runs the Legion rig's three
   # stream.signal regressions against Postgres. The four targets run at once, in one wave. Each
   # target's 900 s includes the host Go compilation and the package runs, under
   # GO_TEST_TIMEOUT=10m. The 45-minute job ceiling also covers service startup, setup and Bazel

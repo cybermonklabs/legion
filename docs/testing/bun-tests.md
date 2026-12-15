@@ -10,8 +10,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
 - Take a temporary directory from `@legion/test-fixtures/temporary-directories`, never from an `mkdtemp` with a cleanup of your own.
   One directory for a whole file or `describe` is `temporaryDirectory(prefix)`:
   call it at the test file's module scope, or in the body of a `describe`, never inside a test body.
-  It reserves the path at the call and returns it, and registers the `beforeAll` that makes the directory and the `afterAll` that removes it where it is called;
-  with `{ removeInBackground: true }` the `afterAll` hands the directory to a removal in a process of its own and does not wait for it, so no removal runs under Bun's 5 s default hook limit, which a slow disk's removal of a large tree (a stack's built binaries) can outlast.
+  It reserves the path at the call and returns it, and registers the `beforeAll` that makes the directory and the `afterAll` that removes it where it is called.
+  The `afterAll` waits for the removal, so the directory is gone before the `bun test` process ends: nothing runs at that end to wait for a removal still running, and a Bazel target with `tmpdir_left_empty` lists the process's `TMPDIR` as soon as it exits and fails on what is there (`bazel/bun/runner.sh`).
   A directory per test is `temporaryDirectories(prefix)`, registered in those same two places, which returns a maker that makes a directory at each call and removes every one of them in its `afterEach`.
   Call that maker from a test body or a `beforeEach`, never from a `beforeAll`:
   it makes its directory at the call, and its `afterEach` removes it after the scope's first row, so one a `beforeAll` made is gone for every later row.
@@ -147,10 +147,14 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   A URL a server must hold before it binds names a front bound first and pointed at the port the server reports (`dev-airlock-stands front`, as `packages/envoy/scripts/dev-broker.sh` and `lib/project-access-stack.sh` run it).
   A port a process names as closed for its whole life is held bound and never listening (`holdRefusedPort` in `@legion/test-fixtures/refused-port`, which the outside-path-reach tests' `closedPort` takes), and a broker that must refuse and later answer at one address is a listener the row holds from its start, which drops each connection until it relays to the broker (`heldBrokerAddress` in `packages/claude-envoy/tests/channel-nats.test.ts`).
 
-- Give a Bun process the test starts under a HOME of its own `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`, unless the row tests that cache.
+- Give a Bun process the test starts under a HOME of its own `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`, unless the row tests that cache or the process is a `dispatch` command a Playwright run of `packages/dispatch/e2e` starts (below).
   Where neither that variable nor `XDG_CACHE_HOME` names another place, Bun keeps its transpiler cache under HOME, so a child in an empty HOME writes a file and a rename for each module it caches (Bun caches only files above a size floor) before its own code runs: 282 for claude-envoy's channel server.
   Each is a directory-entry operation on the disk the HOME is on, and on a shared disk under load they made such a start take tens of seconds.
   With "0" the child transpiles as before and writes nothing (`NO_TRANSPILER_CACHE` in `packages/claude-envoy/tests/transpiler-cache.ts`).
+  The `dispatch` command processes of one Playwright run share one cache directory instead: `globalSetup` makes it under the temporary directory and names it in `DISPATCH_E2E_CLI_TRANSPILER_CACHE`, `runDispatch` hands it to each command as `BUN_RUNTIME_TRANSPILER_CACHE_PATH`, and the run's end removes it (`packages/dispatch/e2e/cli-transpiler-cache.ts`).
+  The HOME of each row stays private to that row: the command still reads its configuration and its state from there alone.
+  The cache follows the content of each file, since an entry is a module's compiled code found by its source, so it holds no state, and a start after an edit compiles the edited file again and runs no stale code.
+  So a run compiles each module of the command once rather than once for each row, and writes nothing into a row's HOME.
 
 - Two caches stay where their tool puts them, under the user's cache directory, and this is the one rule here that holds only under a condition.
   Oh My Pi's native modules, about 125 MiB a pin, are hardlinked into each test's fresh HOME from one copy per binary at `$XDG_CACHE_HOME/legion/test-omp-natives`, or `$HOME/.cache/legion/test-omp-natives` where `XDG_CACHE_HOME` is unset (`nativesCacheRoot` in `packages/pi-shared/test/omp-natives.ts`);
