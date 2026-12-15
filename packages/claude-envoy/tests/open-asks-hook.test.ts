@@ -1492,9 +1492,8 @@ async function runToItsTimedWaits(
   // A wait made of turns of the event loop or of a loop on the clock arms no timer above zero:
   // the counts show it, far above what the path makes. Each ceiling is the path's own count with
   // room for a few more reads, so no wait of more than a few turns passes.
-  // CPU work arms nothing and may read no clock: the CPU time the hook had used at its exit shows
-  // it, held under a bound far over what the path uses, which a loaded machine barely moves
-  // (`HOOK_CPU_CEILING_MS`).
+  // CPU work arms nothing and may read no clock: the CPU time the hook's own code used shows it
+  // (`Census.cpuMs`), held under a bound far over what the path uses (`HOOK_CPU_CEILING_MS`).
   expect(
     {
       zeroLengthTimers: census.zeroLengthTimers,
@@ -1522,16 +1521,19 @@ const JJ_WAIT: CensusEntry = {
   ms: JJ_BASE_CHAIN_TIMEOUT_MS,
 }
 /**
- * The CPU time a census row lets the hook use, over all its threads, user and system together: far
- * over what any path but the pool's used, 204 to 527 ms in every census row, each run with no load
- * added (box load 960 to 1,770), on 2 CPUs with 8 busy loops, and with only the hook starved, so a
- * hook that does seconds of work no timer or clock read shows (Tester4955's m9, a loop of 8e9
- * turns, about 14 s) fails. CPU time, unlike the time a row takes, a loaded machine barely moves:
- * the same rows used no more pinned or starved than with no load added.
+ * The CPU time a census row lets the hook's own code use (`Census.cpuMs`, from its entry module's
+ * first statement to its exit), over all its threads, user and system together: far over what any
+ * path but the pool's used, 0 to 130 ms in every census row with no load added and at most 360 ms
+ * beside three other processes of this file's rows (gVisor), so a hook that does seconds of work
+ * no timer or clock read shows (Tester4955's m9, a loop of 8e9 turns, about 14 s) fails. Bun's
+ * start and its load of every module the hook imports, which a row's child transpiles with no
+ * cache, come before that statement and are no work of the hook's: they took 0.3 to 0.9 s of each
+ * run's CPU, and whole runs reached 3.6 s on a loaded runner (3,730 ms in one full claude-envoy
+ * run), which failed rows here when that start was counted.
  */
 const HOOK_CPU_CEILING_MS = 2_500
-/** The pool route's: its CPU varied from 358 to 2,305 ms with no tie to load (2,305 with no load
- *  added, 659 pinned, 358 starved), about four times its highest. */
+/** The pool route's: its own code used 1,880 to 2,100 ms in every run measured, with no load added
+ *  and beside three other processes of this file's rows, about a fifth of this. */
 const POOL_CPU_CEILING_MS = 10_000
 
 /** Each census row's ceilings on zero-length timers and clock reads: the path's own counts (no
