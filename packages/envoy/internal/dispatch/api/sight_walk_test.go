@@ -152,17 +152,25 @@ func (f *sightFixture) missingCall(route apiRoute, call sightCall) sightCall {
 	return missing
 }
 
-// sightSameHeaders reports whether two answers carry the same headers but the ones that differ from
-// answer to answer whatever row it names: the date, the request's own id and its timing.
-func sightSameHeaders(a, b http.Header) bool {
-	strip := func(header http.Header) http.Header {
-		kept := header.Clone()
-		for _, name := range []string{"Date", "X-Request-Id", "Server-Timing", "Content-Length"} {
-			kept.Del(name)
+// sightSameHeaders reports whether two answers, to callA and callB, carry the same headers once
+// each value a call sent is one placeholder (sightNormalized), as the successor link echoes the
+// request's path, but the ones that differ from answer to answer whatever row it names: the date,
+// the request's own id and its timing.
+func sightSameHeaders(a http.Header, callA sightCall, b http.Header, callB sightCall) bool {
+	normalized := func(header http.Header, call sightCall) http.Header {
+		kept := http.Header{}
+		for name, values := range header {
+			switch name {
+			case "Date", "X-Request-Id", "Server-Timing", "Content-Length":
+				continue
+			}
+			for _, value := range values {
+				kept.Add(name, sightNormalized(value, call))
+			}
 		}
 		return kept
 	}
-	return reflect.DeepEqual(strip(a), strip(b))
+	return reflect.DeepEqual(normalized(a, callA), normalized(b, callB))
 }
 
 // sightNormalized is body with each value call sent written as a placeholder of its place, so two
@@ -430,7 +438,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)
 					hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall)
-					if response.Code != missing.Code || hidden != absent || !sightSameHeaders(response.Header(), missing.Header()) ||
+					if response.Code != missing.Code || hidden != absent || !sightSameHeaders(response.Header(), call, missing.Header(), missingCall) ||
 						!refusedByTheGate(route, response) {
 						t.Errorf("%s at %s as %s answered %d %v %.600s, and at a row nobody holds (%s) %d %v %.600s; want the gate's 404 for both",
 							name, call.target, login, response.Code, response.Header(), hidden, missingCall.target, missing.Code, missing.Header(), absent)
