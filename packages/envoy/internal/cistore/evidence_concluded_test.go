@@ -38,7 +38,6 @@ func concludedObservation(t *testing.T, id uint64, status, conclusion string) co
 	return concludedObservationOf(t, sharedAppB, id, status, conclusion)
 }
 
-// concludedObservationOf is concludedObservation of the App app.
 func concludedObservationOf(t *testing.T, app [2]string, id uint64, status, conclusion string) contracts.CIObservation {
 	t.Helper()
 	completed := ""
@@ -65,7 +64,6 @@ func mainConcludedRecords(t *testing.T, name string) []State {
 	return records
 }
 
-// mainConcludedSettlement is the settlement main published in testdata/main-build/<file>.
 func mainConcludedSettlement(t *testing.T, file string) Summary {
 	t.Helper()
 	var env contracts.Envelope
@@ -1118,7 +1116,6 @@ func newClaimRig(t *testing.T, verify bool, runs ...contracts.CIObservation) *cl
 	return &claimRig{bridgeRig: r, s: s, z: testSummarizer(s, 0), pub: &recPub{}, key: keyOf(runs[0])}
 }
 
-// peer is another listener's store of the rig's buckets, verify on or off, and its summary loop.
 func (c *claimRig) peer(t *testing.T, verify bool) (*Store, *summarizer) {
 	t.Helper()
 	options := []Option{WithEvidenceBucket(c.handle), WithClock(stampsOn(t, c.fake))}
@@ -1189,7 +1186,6 @@ func (c *claimRig) olderAnswer(t *testing.T, requested uint64) {
 	cachedAt(t, c.s, c.key, revision)
 }
 
-// answer is this build's Dispatch's MarkVerified of the verify request at requested.
 func (c *claimRig) answer(t *testing.T, requested uint64) {
 	t.Helper()
 	if _, err := c.writer.MarkVerified(t.Context(), c.head(), requested, streamOf(t, c.writer)); err != nil {

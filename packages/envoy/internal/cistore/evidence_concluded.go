@@ -264,7 +264,6 @@ func (value *evidenceValue) takeCarried(carried ConcludedRun, seq uint64) bool {
 	return true
 }
 
-// keepsCarried reports whether value kept the carried conclusion of the run id (takeCarried).
 func (value evidenceValue) keepsCarried(id int64, conclusion cievidence.Conclusion) bool {
 	_, found := slices.BinarySearchFunc(value.CarriedConflicts, carriedConflict{ID: id, Conclusion: conclusion}, compareCarriedConflicts)
 	return found
