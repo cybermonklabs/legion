@@ -4,8 +4,8 @@ Read it where the CI settlement's list does not answer, as `skill://legion-pr-st
 
 1. **Read Dispatch's copy first** for the head's check runs: run `legion ci-head --repo <o>/<r> --sha <headRefOid>`.
    - exit 0: its lines are the runs of Dispatch's settled, complete copy of that head. Read them in place of GitHub's check runs.
-   - exit 4: the copy proves no pass yet. Read nothing again: wait for the next CI wake.
-   - any other exit: read GitHub's check runs once, as below.
+   - exit 4: the head has not settled yet, and its settlement brings the next CI wake. Read nothing again: wait for that wake.
+   - any other exit: read GitHub's check runs once, as below. A settled head whose copy is not complete, or holds an unresolved run, exits 3: no further CI wake may come for it.
 
    A run's log or `.output`, and each required commit status, come from GitHub whatever `legion ci-head` answers.
 

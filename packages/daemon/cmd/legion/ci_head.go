@@ -29,11 +29,13 @@ const (
 	// ciHeadAnswered: Dispatch's copy holds the head with settled, complete evidence, and the
 	// lines after the first list each check run it holds. The role reads them in place of GitHub.
 	ciHeadAnswered = 0
-	// ciHeadReadGitHub: the copy cannot answer for the head, so the role reads GitHub once.
+	// ciHeadReadGitHub: the copy cannot answer for the head, so the role reads GitHub once. A
+	// settled head whose evidence is not complete, or holds an unresolved run, is answered so too:
+	// no further CI wake may come for it.
 	ciHeadReadGitHub = 3
-	// ciHeadWait: the copy holds the head, but its evidence is not settled, not complete or holds
-	// an unresolved run, so it proves no pass. The role waits for the next CI wake, which a
-	// settlement of the head brings, and reads nothing again meanwhile.
+	// ciHeadWait: the copy holds the head and the head has not settled, so its evidence proves no
+	// pass yet and its settlement brings the next CI wake. The role waits for that wake and reads
+	// nothing again meanwhile.
 	ciHeadWait = 4
 )
 
@@ -150,12 +152,14 @@ func readCIHead(ctx context.Context, repo, sha string) (ciHead, error) {
 }
 
 // ciHeadAnswer is the answer to head and its text. A head the copy does not hold (held false, or no
-// revision or checks) is ciHeadReadGitHub, with Dispatch's reason (unread). A held head is
-// ciHeadWait where its evidence proves no pass: it is not settled (a check had not finished at its
-// revision), not complete (a partial view may lack a run GitHub has), or holds a run whose
-// completed observations differ (unresolved). Only a held head that is settled and complete, with
-// no unresolved run, is ciHeadAnswered, and its text lists each check run, one a line: the name
-// quoted, its conclusion (its status where it has none), its check-run id and its App.
+// revision or checks) is ciHeadReadGitHub, with Dispatch's reason (unread). A held head that is
+// settled and complete, with no unresolved run, is ciHeadAnswered, and its text lists each check
+// run, one a line: the name quoted, its conclusion (its status where it has none), its check-run id
+// and its App. A held head that has not settled (settled false) is ciHeadWait: a check had not
+// finished at its revision, and the settlement that ends that brings the next CI wake. Every other
+// held head is ciHeadReadGitHub, since no further wake may come for it: a settled head whose
+// evidence is not complete (a partial view may lack a run GitHub has) or holds a run whose
+// completed observations differ (unresolved), and a head whose settlement the copy does not know.
 func ciHeadAnswer(head ciHead) (int, string) {
 	if !head.Held || head.Revision == nil || head.Checks == nil {
 		unread := "no reason given"
@@ -164,9 +168,13 @@ func ciHeadAnswer(head ciHead) (int, string) {
 		}
 		return ciHeadReadGitHub, fmt.Sprintf("%s: Dispatch's copy does not hold %s@%s (%s)\n", ciHeadReadGitHubWord, head.Repo, head.SHA, unread)
 	}
+	if head.Settled != nil && !*head.Settled {
+		return ciHeadWait, fmt.Sprintf("%s: %s@%s revision %d has not settled: a check had not finished at its revision\n",
+			ciHeadWaitWord, head.Repo, head.SHA, *head.Revision)
+	}
 	var unproven []string
-	if head.Settled == nil || !*head.Settled {
-		unproven = append(unproven, "not settled: a check had not finished at its revision")
+	if head.Settled == nil {
+		unproven = append(unproven, "the copy does not know whether it settled")
 	}
 	if head.Complete == nil || !*head.Complete {
 		unproven = append(unproven, "not complete: a partial view may lack a run GitHub has")
@@ -177,7 +185,8 @@ func ciHeadAnswer(head ciHead) (int, string) {
 		}
 	}
 	if len(unproven) > 0 {
-		return ciHeadWait, fmt.Sprintf("%s: %s@%s revision %d proves no pass: %s\n", ciHeadWaitWord, head.Repo, head.SHA, *head.Revision, strings.Join(unproven, "; "))
+		return ciHeadReadGitHub, fmt.Sprintf("%s: %s@%s revision %d proves no pass, and no further CI wake may come for it: %s\n",
+			ciHeadReadGitHubWord, head.Repo, head.SHA, *head.Revision, strings.Join(unproven, "; "))
 	}
 	lines := []string{fmt.Sprintf("%s: %s@%s revision %d, settled and complete", ciHeadAnsweredWord, head.Repo, head.SHA, *head.Revision)}
 	checks := slices.Clone(head.Checks)
