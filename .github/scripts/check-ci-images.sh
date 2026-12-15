@@ -329,6 +329,9 @@ REPOSITORY = "cybermonklabs/legion/ci"
 CI_IMAGES = Path(".github/ci-images.yaml")
 MIRROR_SCRIPT = ".github/scripts/mirror-ci-images.sh"
 MIRROR_JOB = "image-publish.yaml's ci-images job"
+# The build of a `built:` row runs only in image-publish.yaml, on a push to main or a dispatch of
+# a branch: a pull request that changes a recipe dispatches it to get the digest its row pins.
+PUBLISH_DISPATCH = "gh workflow run image-publish.yaml --ref <branch>"
 # The workflow that publishes a row of the second kind, and the Dockerfiles it builds with the
 # label each build writes the hash of its whole build recipe into, are ci_images.py's
 # BUILT_WORKFLOW and BUILT_IMAGES: the build reads the same table. Rule 8 holds every `built`
@@ -942,10 +945,11 @@ if MODE == PACKAGE:
                 problems.append(
                     f"{CI_IMAGES}:{line}: {REGISTRY}@{digest} ({tag}, the image "
                     f"{BUILT_WORKFLOW} builds from {one_line(source)}) is not in the package: a "
-                    f"manifest HEAD answered {read.status}. That build runs in the push that "
-                    f"adds {one_line(source)}, and the row carrying the digest it pushed lands "
-                    f"in a later push, so let that build run, or re-run it, before a job pins "
-                    f"the digest."
+                    f"manifest HEAD answered {read.status}. That build runs on a dispatch of "
+                    f".github/workflows/image-publish.yaml on the branch that adds "
+                    f"{one_line(source)} (`{PUBLISH_DISPATCH}`), and the row carrying the digest "
+                    f"it pushed lands in a later push, so let that build run, or re-run it, "
+                    f"before a job pins the digest."
                 )
             # Rule 10: the published image carries the hash of the build recipe the row's
             # Dockerfile belongs to, because the build writes it there. Every `built` row the
@@ -996,8 +1000,9 @@ if MODE == PACKAGE:
                 f"{BUILT_WORKFLOW} writes that recipe's own sha256 into the image it pushes, "
                 f"as that label, so the two differ when a file of the recipe changed and no "
                 f"build pushed the change: every job pinning this row would keep running the "
-                f"image built before it. Let that build push the image this recipe makes, then "
-                f"move this row's digest onto what it pushed."
+                f"image built before it. Dispatch .github/workflows/image-publish.yaml on this "
+                f"branch (`{PUBLISH_DISPATCH}`), whose build pushes the image this recipe makes, "
+                f"then move this row's digest onto what it pushed."
             )
     verdict(
         f"between {CI_IMAGES} and the package",
