@@ -914,8 +914,10 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 	seedExec(t, database, "the second project made private", `
 		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
 	`)
-	// Production places a session in each project it acts in; the two whose own removals the test
-	// reads back from TEST's events are placed there, so a reader of TEST sees them named.
+	// Production places a session in each project it acts in, and marks the pairs filled; the two
+	// whose own removals the test reads back from TEST's events are placed there, so a reader of TEST
+	// sees them named.
+	seedExec(t, database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	for _, session := range []string{"planner", "watcher"} {
 		seedExec(t, database, "place "+session+" in TEST",
 			`insert into session_projects (session_id, project_key) values ($1, 'TEST') on conflict do nothing`, session)
