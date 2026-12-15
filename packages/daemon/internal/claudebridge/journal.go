@@ -38,16 +38,16 @@ package claudebridge
 // delivery is settled for good when a read of the transcript that succeeded found its row and a
 // sync of the transcript has made that row durable (the predicate answers true), a decided record
 // says not_taken, a decided record says taken with row_found (the take's own row, which the
-// restart's read found, was durable by then), or a withdrawn record names its message. A take
-// settles nothing, even in a sealed turn, since Claude Code can drop a transcript append that
-// fails: the journal keeps it taken but not yet saved until its row is found. Nor does a decided
-// take without row_found, which a restart recorded with the turn incomplete, with only a
-// descendant of the take found, or before a sync covered its row: its handover and output records
-// stay until a read finds and a sync covers that row, or for the next restart to judge. An owed
-// record settles nothing.
+// restart's read found, was durable by then), or a withdrawn record that is not provisional names
+// its message. A take settles nothing, even in a sealed turn, since Claude Code can drop a
+// transcript append that fails: the journal keeps it taken but not yet saved until its row is
+// found. Nor does a decided take without row_found, which a restart recorded with the turn
+// incomplete, with only a descendant of the take found, or before a sync covered its row: its
+// handover and output records stay until a read finds and a sync covers that row, or for the next
+// restart to judge. An owed record settles nothing.
 // A withdrawn record stays. A held record goes with its settled delivery, and once a withdrawn
-// record names its message. Of the sync_failed records of each transcript file, the one that bars
-// the most stays.
+// record that is not provisional names its message. Of the sync_failed records of each transcript
+// file, the one that bars the most stays.
 // A delivery handed over with receipt_required that an owed or undecided record marks stays
 // even once settled: while no take or refused record has answered the mark, and while a settled
 // or refused line it owes (Receipts) has no later ack. The mark may come before or after its
@@ -149,7 +149,12 @@ const (
 	JournalCaptureStart JournalKind = "capture_start"
 	// JournalWithdrawn is a person's Send a stop withdrew: ID, UUID where it has one, Message and
 	// Reason, the words of the stop's refusal. Every later line or card of that message is refused
-	// with them and never handed over. No record settles it, so every rewrite keeps it.
+	// with them and never handed over. No record settles it, so every rewrite keeps it. Provisional
+	// marks one a stop recorded before its outcome was known: a released record of that stop may
+	// yet give the line back, so it settles no record of its Send, and the bridge that made it
+	// withdraws the Send only once a later withdrawn record of the same message, not provisional,
+	// confirms it. A bridge that opens the journal finds such a withdrawal standing, as a crash
+	// before the stop's outcome leaves it.
 	JournalWithdrawn JournalKind = "withdrawn"
 	// JournalReleased undoes, for the attempt ID and UUID, what a stop that did not take recorded
 	// before it: with Message, the withdrawal of that Send, whose line goes back to the queue, and
@@ -245,6 +250,7 @@ type JournalRecord struct {
 	Ino             uint64           `json:"ino,omitempty"`
 	Size            int64            `json:"size,omitempty"`
 	DirectoryFailed bool             `json:"directory_failed,omitempty"`
+	Provisional     bool             `json:"provisional,omitempty"`
 }
 
 // attempts are the deliveries the record belongs to.
@@ -641,12 +647,14 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // keptJournal is entries less every record of a delivery settled for good and every response
 // record recovery does not read, or all of them where holds fails. A delivery is settled for good
 // where a read of the transcript found its row, a decided record says taken or not_taken, or a
-// withdrawn record names its message that no later released record gives back, and no receipt
-// answer it owes waits (receiptsOwed); the withdrawn and released records themselves stay. Of the
-// response records, each unsettled handover keeps the first one of the capture it names after it,
-// which is all that recovery reads of them (ResponseSince); the start of each capture an unsettled
-// handover names, and the newest start, stay. Of the sync_failed records of each transcript file,
-// the one that bars the most stays, the newest of those that bar as much.
+// withdrawn record that is not provisional names its message, and no receipt answer it owes waits
+// (receiptsOwed); the withdrawn and released records themselves stay. A provisional withdrawal
+// settles nothing: its stop may yet give the line back (JournalReleased), which then needs its
+// held and handover records, and a stop that made it confirms it. Of the response records, each
+// unsettled handover keeps the first one of the capture it names after it, which is all that
+// recovery reads of them (ResponseSince); the start of each capture an unsettled handover names,
+// and the newest start, stay. Of the sync_failed records of each transcript file, the one that
+// bars the most stays, the newest of those that bar as much.
 func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
 	if holds == nil {
 		return entries, nil
@@ -675,10 +683,8 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 				message[a] = r.Message
 			}
 		case JournalWithdrawn:
-			withdrawn[r.Message] = true
-		case JournalReleased:
-			if r.Message != "" {
-				delete(withdrawn, r.Message)
+			if !r.Provisional {
+				withdrawn[r.Message] = true
 			}
 		}
 	}

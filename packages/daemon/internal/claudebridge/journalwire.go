@@ -870,7 +870,7 @@ func (b *bridge) journaled(err error) {
 // journalDurable acts on ops, whose records are durable.
 func (b *bridge) journalDurable(ops []*journalOp) {
 	for _, op := range ops {
-		b.indexJournal(op.records)
+		b.indexDurable(op.records)
 		if op.abandoned {
 			op.release()
 			continue
@@ -878,6 +878,20 @@ func (b *bridge) journalDurable(ops []*journalOp) {
 		op.durable()
 	}
 	b.publishReceipts()
+}
+
+// indexDurable indexes records, which this bridge made durable, as an open indexes the journal's
+// (indexJournal), but for each withdrawal a stop recorded before its outcome
+// (JournalRecord.Provisional): this bridge makes that withdrawal only once the stop's outcome is
+// known (withdrawRecorded). Indexed as durable, it would refuse a later line, card or notice of its
+// Send withdrawn while the stop might still give the Send back.
+func (b *bridge) indexDurable(records []JournalRecord) {
+	for i := range records {
+		if r := &records[i]; r.Kind == JournalWithdrawn && r.Provisional {
+			continue
+		}
+		b.indexJournal(records[i : i+1])
+	}
 }
 
 // release ends the capture's pause a handover op holds, where its frame will not be written.
