@@ -94,15 +94,18 @@ export function ConnectionDot({
   const notice = pendingNotice(connection, pending, acknowledgementLate);
   const label = connectionLabel(connection, notice);
   const readOnlyNotice = notice !== undefined && pending?.readOnly === true;
+  const keptLink =
+    pending !== undefined && pending.kept > 0 ? <KeptEditsLink artifactId={artifactId} /> : null;
   // Inside `NoTooltips` the dot is named by `aria-label`, not by a `title`: that surface draws
   // no tooltip (`components/tooltips.tsx`, the new issue page), and the indicator still has to
   // say which state it is in. The socket's state and the count of unacknowledged edits are
-  // readings of the document, not words of the page.
-  return (
+  // readings of the document, not words of the page. The status region holds the reading alone;
+  // the links a reader follows from it sit beside it, so its text stays what it announces.
+  const status = (
     <span
       aria-label={tooltips ? undefined : label}
       className={
-        notice === undefined
+        notice === undefined || readOnlyNotice
           ? "inline-flex shrink-0 items-center"
           : "inline-flex items-center gap-1"
       }
@@ -113,16 +116,7 @@ export function ConnectionDot({
         aria-hidden
         className={`h-2.5 w-2.5 rounded-full ${(tooltips ? DOT_CLASS_BY_STATE : PAGE_DOT_CLASS_BY_STATE)[connection]}`}
       />
-      {notice === undefined ? null : readOnlyNotice ? (
-        // The rows a read-only document holds wait until it is writable again, and only Discard
-        // removes one: the notice opens the panel that shows them.
-        <Link
-          className={`text-xs underline ${linkText} ${linkHoverText}`}
-          to={keptEditsPath(artifactId, { readOnly: true })}
-        >
-          {notice}
-        </Link>
-      ) : (
+      {notice === undefined || readOnlyNotice ? null : (
         // Inside `NoTooltips` the notice is a reading of the document, a value, so it keeps
         // `max-w-full` and breaks anywhere.
         <span
@@ -133,10 +127,28 @@ export function ConnectionDot({
           {notice}
         </span>
       )}
-      {pending !== undefined && pending.kept > 0 ? <KeptEditsLink artifactId={artifactId} /> : null}
       <span className="sr-only" {...page?.authorText}>
         {label}
       </span>
+    </span>
+  );
+  if (!readOnlyNotice && keptLink === null) {
+    return status;
+  }
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {status}
+      {readOnlyNotice ? (
+        // The rows a read-only document holds wait until it is writable again, and only Discard
+        // removes one: the notice opens the panel that shows them.
+        <Link
+          className={`text-xs underline ${linkText} ${linkHoverText}`}
+          to={keptEditsPath(artifactId, { readOnly: true })}
+        >
+          {notice}
+        </Link>
+      ) : null}
+      {keptLink}
     </span>
   );
 }

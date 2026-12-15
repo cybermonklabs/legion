@@ -295,7 +295,7 @@ test("the Inbox line is not shown for rows that wait only on a document that is 
   }
 });
 
-test("a document's connection dot links to its kept rows, and its read-only notice opens the rows that wait", () => {
+test("a document's connection dot links to its kept rows, and its read-only notice opens the rows that wait, each beside its status region", () => {
   const kept = renderSignedIn(
     "alice",
     <ConnectionDot
@@ -305,6 +305,8 @@ test("a document's connection dot links to its kept rows, and its read-only noti
     />
   );
   expect(screen.getByTestId("kept-edits-link").getAttribute("href")).toBe("/unsent-edits/doc-1");
+  // The status region announces the reading alone; the link a reader follows sits beside it.
+  expect(screen.getByRole("status").textContent).toBe("connected");
   kept.view.unmount();
 
   const readOnly = renderSignedIn(
@@ -319,6 +321,7 @@ test("a document's connection dot links to its kept rows, and its read-only noti
     name: "2 edits saved in this browser can't be sent: this document is read-only.",
   });
   expect(notice.getAttribute("href")).toBe("/unsent-edits/doc-1?waiting=read-only");
+  expect(screen.getByRole("status").contains(notice)).toBe(false);
   expect(screen.queryByTestId("kept-edits-link")).toBeNull();
   readOnly.view.unmount();
 });
