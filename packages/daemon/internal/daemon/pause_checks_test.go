@@ -542,12 +542,21 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 
 // runPacing moves the test clock to the turn of each launch the wake pacing holds, earliest first,
 // until want launches have been made since launch number since, and hands each launch to made as
-// it is read and each state it reads to read. Each turn runs one launch, at its own moment: the
-// clock moves to the wake's due time and no further until that launch has reached the runtime.
+// it is read. Each turn runs one launch, at its own moment: the clock moves to the wake's due time
+// and no further until that launch has reached the runtime.
+//
+// A caller that checks the state at each turn passes read, which is handed each state the turn is
+// read from. A caller that checks nothing of it passes nil, and each turn is read from the wakes
+// the daemon's machines hold (pacedLaunches), the list the state route names its launches from:
+// a read of the whole state through the API is a snapshot of every claim and issue, 0.2 to 0.35 s
+// under the race detector, and 85 such reads were half the time of the round's-bound test's case.
+// The first turn of such a run is still read from the state too, and the two must name the same
+// wakes at the same moments, so the run fails if the memory it reads is not the state's.
 func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read func(api.State)) {
 	r.t.Helper()
 	deadline := time.Now().Add(10 * time.Minute)
 	handled := 0
+	compared := read != nil
 	for {
 		launched := r.rt.launches()[since:]
 		for ; handled < len(launched); handled++ {
@@ -559,9 +568,18 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 		if time.Now().After(deadline) {
 			r.t.Fatalf("%d of %d launches made in ten minutes of the wall clock", len(launched), want)
 		}
-		state := r.d.state()
-		read(state)
-		waiting := state.WakesWaiting
+		var waiting []api.WakeWaiting
+		if read != nil {
+			state := r.d.state()
+			read(state)
+			waiting = state.WakesWaiting
+		} else {
+			waiting = r.pacedLaunches()
+			if !compared {
+				r.sameWakesAsTheState(waiting)
+				compared = true
+			}
+		}
 		slices.SortStableFunc(waiting, func(a, b api.WakeWaiting) int { return a.DueAt.Compare(b.DueAt) })
 		if len(waiting) == 0 {
 			time.Sleep(100 * time.Millisecond)
@@ -572,6 +590,36 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 		testwait.Eventually(r.t, fmt.Sprintf("the launch of %s at its turn, %s", waiting[0].Claim, waiting[0].DueAt), func() bool {
 			return len(r.rt.launches()) > before
 		})
+	}
+}
+
+// pacedLaunches is every launch the wake pacing holds, each at the moment the pacer names for it,
+// as the daemon's machines last published them: what the state route names in `wakesWaiting` of
+// the machines (the daemon's waitingWakes, through api.WakesWaitingOf and api.PacedWakes), read
+// from memory alone. It leaves out the paced catch-ups the state reads from the outbox's rows,
+// which wait in no machine.
+func (r *pauseDaemonRig) pacedLaunches() []api.WakeWaiting {
+	var held []supervise.WaitingWake
+	for _, m := range r.supervisor().supervised() {
+		if wake := m.WaitingWake(); wake != nil {
+			held = append(held, *wake)
+		}
+	}
+	return api.PacedWakes(api.WakesWaitingOf(held, nil))
+}
+
+// sameWakesAsTheState fails the test unless the state's `wakesWaiting`, read now, names the wakes
+// of waiting (pacedLaunches) and each at the same moment: a test that takes its turns from the
+// machines' wakes reads what the state would have named.
+func (r *pauseDaemonRig) sameWakesAsTheState(waiting []api.WakeWaiting) {
+	r.t.Helper()
+	state := r.d.state().WakesWaiting
+	byClaim := func(a, b api.WakeWaiting) int { return strings.Compare(string(a.Claim), string(b.Claim)) }
+	mine, theirs := slices.SortedStableFunc(slices.Values(waiting), byClaim), slices.SortedStableFunc(slices.Values(state), byClaim)
+	if !slices.EqualFunc(mine, theirs, func(a, b api.WakeWaiting) bool {
+		return a.Claim == b.Claim && a.Kind == b.Kind && a.DueAt.Equal(b.DueAt)
+	}) {
+		r.t.Fatalf("the machines hold the wakes %+v, the state names %+v: want the same wakes at the same moments", mine, theirs)
 	}
 }
 
