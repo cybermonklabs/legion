@@ -2244,6 +2244,9 @@ go_test_part(
     ],
     data = ["//:tree"],
     deadline = 900,
+    # api_test's env names the cipher-refgen binary its data holds; this part sets its own data and
+    # runs no test that reads that binary, so it takes none of that env.
+    env = {},
     tags = _API_PART_TAGS,
 )
 
@@ -2386,6 +2389,8 @@ go_test_part(
         "//packages/envoy:tree",
     ],
     deadline = 900,
+    # As api_repository_walk_test: its own data, and no test that reads the cipher-refgen binary.
+    env = {},
     tags = _API_PART_TAGS,
 )
 
