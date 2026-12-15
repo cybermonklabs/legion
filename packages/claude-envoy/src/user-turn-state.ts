@@ -169,7 +169,10 @@ interface Withdrawal {
  * release ignores it and writes none, so after a rollback those Sends keep their cannot-tell reply.
  * `given_up` names the reservations whose give-up error reply is owed (`oweGivenUpReply`); a
  * reader of an earlier release ignores it and writes none, so after a rollback those Sends wait
- * as they did before.
+ * as they did before. `card_given_up` names the cards, attempts this session handled and holds no
+ * reservation of, whose give-up error reply is owed (`oweCardGivenUpReply`); a reader of an
+ * earlier release ignores it and writes none, so after a rollback those Sends read sent on
+ * Dispatch as they did before.
  * `row_uuids` names the row id the bridge handed an attempt's line over again under; a reader of an
  * earlier release ignores it and writes none, so after a rollback a restart no longer finds such a
  * row, and only a row recorded in `rows` keeps its tag.
@@ -203,6 +206,9 @@ export const UserTurnStateSchema = z.object({
   /** Reservations whose give-up error reply is owed, with the lasting drop it names
    *  (`UserTurnState.oweGivenUpReply`), as `[attempt key, drop]`. */
   given_up: z.array(z.tuple([z.string(), z.string()])).optional(),
+  /** Cards whose give-up error reply is owed, with the lasting drop it names
+   *  (`UserTurnState.oweCardGivenUpReply`), as `[attempt key, drop]`. */
+  card_given_up: z.array(z.tuple([z.string(), z.string()])).optional(),
   /** Reserved attempts whose transcript row a failed fsync may have dropped (`NativeRowSync`). */
   sync_failed: z.array(z.string()).optional(),
   /** Transcript files whose fsync failed (`RowSyncFailure`). */
@@ -553,6 +559,22 @@ export interface UserTurnState {
    *  (`oweGivenUpReply`), while its reservation is reserved and not counted written; undefined
    *  once any answer settles it, a written receipt, a reply or that error reply. */
   givenUpReply(key: string): InboxDrop | undefined
+  /** Records that the give-up error reply of the attempt `key` names, which names the lasting
+   *  drop `drop`, is owed where this session kept the attempt as its card and holds no
+   *  reservation of it: the read of Dispatch's thread before the post, or the post, failed. In
+   *  memory at once, then on disk (`card_given_up`); a write that fails rejects, and the next
+   *  write saves it. */
+  oweCardGivenUpReply(key: string, drop: InboxDrop): Promise<void>
+  /** The attempts whose card's give-up error reply is owed (`oweCardGivenUpReply`). */
+  cardsGivenUp(): readonly string[]
+  /** The lasting drop the owed give-up error reply of the card of the attempt `key` names
+   *  (`oweCardGivenUpReply`); undefined once Dispatch is recorded holding the attempt's outcome
+   *  (`confirmRefusal`), or the reply is forgone (`forgoCardGivenUpReply`). */
+  cardGivenUpReply(key: string): InboxDrop | undefined
+  /** Drops the owed give-up error reply of the card of the attempt `key` names, which is not to
+   *  be posted. In memory at once, then on disk; a write that fails rejects, and the next write
+   *  saves it. */
+  forgoCardGivenUpReply(key: string): Promise<void>
   /** The row id the Legion bridge handed the line of the attempt `key` names over again under
    *  (`saveRowUuid`), or undefined. */
   rowUuid(key: string): string | undefined
@@ -593,6 +615,16 @@ export function restoredNativeCandidates(
  *  live event. */
 export function lateRowsUnread(restored: UserTurnStateFile): boolean {
   return restored.late_writes?.some(({ row }) => !row) === true
+}
+
+/** The `[attempt key, drop]` pairs of a saved list of owed give-up replies (`given_up`,
+ *  `card_given_up`) whose drop this release knows (`InboxDrop`). */
+function savedDrops(
+  saved: readonly (readonly [string, string])[] | undefined,
+): [string, InboxDrop][] {
+  return (saved ?? []).flatMap(([key, drop]): [string, InboxDrop][] =>
+    drop === "hook" || drop === "prompt_check" ? [[key, drop]] : [],
+  )
 }
 
 /** The restore's read of Claude Code's transcript that failed: `read` makes it again, for the
@@ -772,11 +804,8 @@ export function userTurnState(
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let inboxHolds: readonly InboxHold[] = restored.inbox_holds ?? []
   let lateWrites: readonly LateWrite[] = restored.late_writes ?? []
-  const givenUp = new Map<string, InboxDrop>(
-    (restored.given_up ?? []).flatMap(([key, drop]): [string, InboxDrop][] =>
-      drop === "hook" || drop === "prompt_check" ? [[key, drop]] : [],
-    ),
-  )
+  const givenUp = new Map<string, InboxDrop>(savedDrops(restored.given_up))
+  const cardGivenUp = new Map<string, InboxDrop>(savedDrops(restored.card_given_up))
   const owesGivenUp = (key: string): boolean =>
     givenUp.has(key) && receipts.get(key) === "reserved" && !recoverNative.has(key)
   /** The reservations whose receipt waits for the Legion bridge's take (`takePending`), with
@@ -892,6 +921,7 @@ export function userTurnState(
       ...(lateWrites.length === 0 ? {} : { late_writes: [...lateWrites] }),
       ...(rowUuids.size === 0 ? {} : { row_uuids: [...rowUuids] }),
       ...(givenUpOwed.length === 0 ? {} : { given_up: givenUpOwed }),
+      ...(cardGivenUp.size === 0 ? {} : { card_given_up: [...cardGivenUp] }),
       ...(syncFailedKeys.length === 0 ? {} : { sync_failed: syncFailedKeys }),
       ...(rowSyncFailures.size === 0 ? {} : { row_sync_failures: [...rowSyncFailures.values()] }),
       // Deployed plugins parse only queued|started|answered. Preserve their enum; the optional
@@ -922,9 +952,11 @@ export function userTurnState(
   const confirm = async (key: string): Promise<void> => {
     const previous = receipts.get(key)
     const command = commands.get(key)
+    const owedCardReply = cardGivenUp.get(key)
     // Confirmation settles the withdrawal, including the queued command that never ran.
     if (withdrawals.has(key) && command === "queued") rememberCommand(key, "answered")
     receipts.set(key, "confirmed")
+    cardGivenUp.delete(key)
     if (previous === undefined) pruneReceipts()
     try {
       await write()
@@ -932,6 +964,7 @@ export function userTurnState(
       if (previous === undefined) receipts.delete(key)
       else receipts.set(key, previous)
       if (command !== undefined) commands.set(key, command)
+      if (owedCardReply !== undefined) cardGivenUp.set(key, owedCardReply)
       throw error
     }
   }
@@ -1421,6 +1454,15 @@ export function userTurnState(
       return write()
     },
     givenUpReply: (key) => (owesGivenUp(key) ? givenUp.get(key) : undefined),
+    oweCardGivenUpReply(key, drop) {
+      cardGivenUp.set(key, drop)
+      return write()
+    },
+    cardsGivenUp: () => [...cardGivenUp.keys()],
+    cardGivenUpReply: (key) => cardGivenUp.get(key),
+    forgoCardGivenUpReply(key) {
+      return cardGivenUp.delete(key) ? write() : settled
+    },
     rowUuid: (key) => rowUuids.get(key),
     rowUuidAttempt: (row) => rowUuidAttempts.get(row),
     saveRowUuid(key, row) {

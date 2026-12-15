@@ -90,7 +90,7 @@ interface Line {
  *  bridge answers its line `withdrawn`. A card of an attempt, a line that names its rows and no
  *  message, is taken, or refused with `cardCode` where that is given. `dropEach` has Claude Code
  *  drop every prompt for good, as a hook that blocks each one does: a refusal with no code names
- *  that lasting drop (`drop`), and the failure notice is refused so too. */
+ *  that lasting drop (`drop`), and a card and the failure notice are refused so too. */
 async function bridge(
   path: string,
   code: string | undefined,
@@ -139,9 +139,12 @@ async function bridge(
         const cardRefused =
           cardCode !== undefined && line.message === undefined && line.legacy_uuid !== undefined
         const notice = line.content?.includes("message not shown") === true
+        const card = line.legacy_uuid !== undefined
         const take =
           !cardRefused &&
-          (line.message === undefined ? !(notice && dropping !== undefined) : answering === "ok")
+          (line.message === undefined
+            ? !((notice || card) && dropping !== undefined)
+            : answering === "ok")
         if (take && line.message !== undefined) takes += 1
         const notTaken = {
           ok: false,
@@ -231,10 +234,15 @@ class ReplyPosts {
   held = 0
 }
 
-/** The scratch directories whose Send's attempt an error reply without a reason failed at
- *  Dispatch, as Dispatch's answer to that reply records (`message_delivery.go`), across the panes
- *  of one directory. */
-const failedAtDispatch = new Set<string>()
+/** The error each scratch directory's Send's attempt holds at Dispatch, which an error reply
+ *  without a reason set there, as Dispatch's answer to that reply records
+ *  (`message_delivery.go`), across the panes of one directory: the first such reply fails the
+ *  attempt, and Dispatch leaves a failed attempt as it is. */
+const failedAtDispatch = new Map<string, string>()
+
+/** The scratch directories whose Send's attempt Dispatch holds accepted: a pane's accept of it,
+ *  or an accept a process before it made. */
+const acceptedAtDispatch = new Set<string>()
 
 /** The scratch directories whose Send's attempt Dispatch holds written, which its answer to a
  *  recovery of the attempt then says. */
@@ -282,6 +290,7 @@ async function pane(
   const dispatch = {
     acceptMessageDelivery: async (id: string, attempt: number) => {
       dispatchCalls.push(["accept", id, attempt])
+      acceptedAtDispatch.add(directory)
       return accepted(id)
     },
     recoverMessageDelivery: async (id: string, attempt: number) => {
@@ -299,7 +308,13 @@ async function pane(
       message: {
         id,
         deliveries: [
-          { attempt: 1, state: failedAtDispatch.has(directory) ? "failed" : "accepted" },
+          {
+            attempt: 1,
+            state: failedAtDispatch.has(directory) ? "failed" : "sent",
+            error: failedAtDispatch.get(directory) ?? null,
+            reply_id: null,
+            accepted_at: acceptedAtDispatch.has(directory) ? "2026-12-15T00:00:00Z" : null,
+          },
         ],
       },
     }),
@@ -348,7 +363,9 @@ async function pane(
             }
             replies.push({ target, result })
             posts.push(["reply", result])
-            if ("error" in result && !("reason" in result)) failedAtDispatch.add(directory)
+            if ("error" in result && !("reason" in result) && !failedAtDispatch.has(directory)) {
+              failedAtDispatch.set(directory, result.error)
+            }
             if (replyPosts?.mode === "land, then hang" && "error" in result) {
               return new Promise<undefined>(() => undefined)
             }
@@ -384,6 +401,9 @@ async function pane(
     posts,
     replies,
     takes,
+    /** The Send's attempt as Dispatch's thread of its message holds it. */
+    attemptAtDispatch: async () =>
+      (await dispatch.getMessageThread(MESSAGE, SESSION)).message.deliveries?.[0],
     router: () => {
       if (router === undefined) throw new Error("the session built no router")
       return router
@@ -1743,6 +1763,160 @@ test("a person's Send the bridge answers not taken with a hook's drop at two off
   }
 })
 
+/** Writes the session's turn file as one that handled the Send's attempt and holds no reservation
+ *  of it, as an earlier release's file, or a frame whose accept Dispatch refused for good, leaves
+ *  it: each frame of the attempt is then its card. */
+async function handledWithNoReservation(directory: string): Promise<void> {
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    JSON.stringify({ handled: [KEY], receipt_states: [], commands: [], rows: [] }),
+  )
+}
+
+// A person's Send this session keeps as its card, never accepted as its turn, meets a lasting drop
+// at each offer: the bridge answers each line of the card not taken, naming the drop, and the
+// relay gives the frame up at its third failed delivery. Where Dispatch's thread shows the attempt
+// never accepted and unsettled, the plugin posts the same error reply a turn gets, so Dispatch
+// fails the attempt with its words and the person's card reads Failed, not Sent; the frame is
+// answered done though the hook drops the notice too, and a later frame hands the bridge nothing.
+for (const drop of ["hook", "prompt_check"] as const) {
+  test(`a card of a person's Send the bridge answers not taken with a lasting ${drop} drop at each of three offers gets the error reply that names the drop at the give-up, which fails the attempt at Dispatch`, async () => {
+    const directory = scratch()
+    await handledWithNoReservation(directory)
+    const inbox = await bridge(join(directory, "inbox.sock"), undefined)
+    inbox.dropEach(drop)
+    const session = await pane(directory, new Set<string>())
+    try {
+      expect(await session.deliver(1)).toBe("nak")
+      expect(await session.deliver(2)).toBe("nak")
+      expect(session.posts).toEqual([])
+      expect(await session.deliver(3)).toBe("done")
+      const reply = GIVEN_UP_REPLIES[drop]
+      expect(session.posts).toEqual([["reply", { error: reply, followUp: false }]])
+      expect(await session.attemptAtDispatch()).toMatchObject({
+        state: "failed",
+        error: reply,
+        accepted_at: null,
+      })
+      expect(inbox.cards()).toHaveLength(3)
+      expect(inbox.sends()).toEqual([])
+      expect(inbox.notices()).toHaveLength(1)
+      expect(inbox.lines.filter((line) => line.content?.includes(reply))).toEqual([])
+      const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+      expect(saved.receipt_states).toContainEqual([KEY, "confirmed"])
+
+      expect(await session.deliver(4)).toBe("done")
+      await session.router().recover()
+      expect(inbox.cards()).toHaveLength(3)
+      expect(session.posts).toHaveLength(1)
+      expect(session.dispatchCalls.filter(([call]) => call === "accept")).toEqual([])
+    } finally {
+      await session.close()
+    }
+  })
+}
+
+// Only the relay's give-up posts a card's error reply: a card a hook blocks at two offers and lets
+// through at the third runs once, and Dispatch is told nothing of it.
+test("a card of a person's Send the bridge answers not taken with a hook's drop at two offers and takes at the third gets no error reply", async () => {
+  const directory = scratch()
+  await handledWithNoReservation(directory)
+  const inbox = await bridge(join(directory, "inbox.sock"), undefined)
+  inbox.dropEach("hook")
+  const session = await pane(directory, new Set<string>())
+  try {
+    expect(await session.deliver(1)).toBe("nak")
+    expect(session.posts).toEqual([])
+    expect(await session.deliver(2)).toBe("nak")
+    inbox.dropEach(undefined)
+    expect(await session.deliver(3)).toBe("done")
+    await session.router().recover()
+    expect(inbox.cards()).toHaveLength(3)
+    expect(inbox.notices()).toEqual([])
+    expect(session.posts).toEqual([])
+    expect(await session.attemptAtDispatch()).toMatchObject({ state: "sent", error: null })
+  } finally {
+    await session.close()
+  }
+})
+
+// A card's give-up error reply that Dispatch does not answer past the reply route's retries is
+// owed in the session's turn file, and the frame goes back to the stream, since nobody was told.
+// The next start's recovery pass reads Dispatch's thread again and posts the reply once where the
+// attempt is still never accepted and unsettled, with no recover or accept call, which would take
+// the card's attempt as a turn; a later pass and a later frame of it post nothing more.
+test("a card's give-up error reply Dispatch does not answer is owed in the turn file, and the next start posts it once with no recover or accept call", async () => {
+  const directory = scratch()
+  await handledWithNoReservation(directory)
+  const inbox = await bridge(join(directory, "inbox.sock"), undefined)
+  inbox.dropEach("hook")
+  const replyPosts = new ReplyPosts()
+  let session = await pane(directory, new Set<string>(), { replyPosts })
+  try {
+    expect(await session.deliver(1)).toBe("nak")
+    expect(await session.deliver(2)).toBe("nak")
+    replyPosts.mode = "refuse"
+    expect(await session.deliver(3)).toBe("nak")
+    expect(replyPosts.held).toBe(1)
+    expect(session.posts).toEqual([])
+    expect((await readUserTurnState(userTurnStateFile(directory, SESSION))).card_given_up).toEqual([
+      [KEY, "hook"],
+    ])
+    replyPosts.mode = "pass"
+    await session.close()
+    resetUserTurnAcceptsForTests()
+    session = await pane(directory, new Set<string>(), { replyPosts })
+    await session.router().recover()
+    await session.router().recover()
+    expect(session.posts).toEqual([
+      ["reply", { error: GIVEN_UP_REPLIES.hook, followUp: expect.any(Boolean) }],
+    ])
+    expect(session.dispatchCalls).toEqual([])
+    expect(await session.attemptAtDispatch()).toMatchObject({
+      state: "failed",
+      error: GIVEN_UP_REPLIES.hook,
+    })
+    const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+    expect(saved.card_given_up).toBeUndefined()
+    expect(saved.receipt_states).toContainEqual([KEY, "confirmed"])
+
+    const cards = inbox.cards().length
+    expect(await session.deliver(4)).toBe("done")
+    expect(inbox.cards()).toHaveLength(cards)
+    expect(session.posts).toHaveLength(1)
+  } finally {
+    await session.close()
+  }
+})
+
+// A card of an attempt Dispatch's thread shows accepted is of a Send a process of this session
+// took as its turn, an earlier release's accept that kept no reservation among them, whose turn
+// may have run: its give-up posts no error reply, which would fail that attempt, and owes none.
+test("a card of a person's Send whose attempt Dispatch's thread shows accepted gets no error reply at the give-up, and owes none", async () => {
+  const directory = scratch()
+  await handledWithNoReservation(directory)
+  acceptedAtDispatch.add(directory)
+  const inbox = await bridge(join(directory, "inbox.sock"), undefined)
+  inbox.dropEach("hook")
+  const session = await pane(directory, new Set<string>())
+  try {
+    expect(await session.deliver(1)).toBe("nak")
+    expect(await session.deliver(2)).toBe("nak")
+    expect(await session.deliver(3)).toBe("nak")
+    await session.router().recover()
+    expect(inbox.cards()).toHaveLength(3)
+    expect(session.posts).toEqual([])
+    expect(await session.attemptAtDispatch()).toMatchObject({ state: "sent", error: null })
+    expect(
+      (await readUserTurnState(userTurnStateFile(directory, SESSION))).card_given_up,
+    ).toBeUndefined()
+  } finally {
+    await session.close()
+  }
+})
+
 /** A front to the Dispatch stand-in on `port` that cuts its first connection once a request
  *  arrives on it, so nothing of that request reaches the stand-in, and joins each later connection
  *  to the stand-in. `cut` answers how many it cut. */
@@ -1884,12 +2058,7 @@ for (const transcript of ["holds the Send's row", "holds no row of the Send"] as
 // finds. The card's notice is the Send's frame's, and names the Send without its words.
 test("the give-up of a card of a Send the bridge held back legacy_unknown writes none of the Send's words into the session", async () => {
   const directory = scratch()
-  const file = userTurnStateFile(directory, SESSION)
-  await mkdir(dirname(file), { recursive: true })
-  await writeFile(
-    file,
-    JSON.stringify({ handled: [KEY], receipt_states: [], commands: [], rows: [] }),
-  )
+  await handledWithNoReservation(directory)
   const inbox = await bridge(join(directory, "inbox.sock"), "ok", undefined, "legacy_unknown")
   const session = await pane(directory, new Set<string>())
   try {

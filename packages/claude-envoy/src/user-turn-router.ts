@@ -16,7 +16,7 @@
 // bus holds that token, so a frame saying a person wrote it proves nothing: what makes a turn
 // is Dispatch recording that this session accepted that very attempt, and what it injects is
 // the body Dispatch answers with, never the frame's own text.
-import { comparableLines, type MessageRead } from "@legion/contracts"
+import { comparableLines, type MessageDelivery, type MessageRead } from "@legion/contracts"
 import { mayHaveReachedServer } from "@legion/contracts/http-status"
 import {
   type DeliveryReplyAnswer,
@@ -352,26 +352,31 @@ function threadMessage(thread: MessageRead, messageId: string): MessageRead["mes
     : thread.replies?.find((reply) => reply.id === messageId)
 }
 
-/** Whether Dispatch holds the outcome of attempt `attempt` of message `messageId`, by its read of
- *  the message's conversation as the session `actorId` (`DispatchClient.getMessageThread`): the
- *  attempt is withdrawn there (`withdrawn_at`), which is how Dispatch records a Stop's answer that
- *  names it, or settled by a reply (`reply_id`) or a host failure (`state` failed with no
- *  `write_receipt_expired_at`), as Dispatch's own rule reads a settled attempt
- *  (`messageDeliverySettled`, `packages/envoy/internal/dispatch/api/message_write_receipts.go`).
- *  Nothing else answers the publish of a Stop's answer. A read that fails, or that holds no such
- *  attempt, proves neither and rejects. */
-async function attemptSettledAtDispatch(
+/** Attempt `attempt` of message `messageId`, as Dispatch's read of the message's conversation as
+ *  the session `actorId` holds it (`DispatchClient.getMessageThread`). A read that fails, or that
+ *  holds no such attempt, rejects. */
+async function threadAttempt(
   dispatch: DispatchClient,
   messageId: string,
   attempt: number,
   actorId: string,
-): Promise<boolean> {
+): Promise<MessageDelivery> {
   const thread = await dispatch.getMessageThread(messageId, actorId)
   const message = threadMessage(thread, messageId)
   const delivery = message?.deliveries?.find((each) => each.attempt === attempt)
   if (delivery === undefined) {
     throw new Error(`Dispatch's read of message ${messageId} holds no attempt ${attempt}`)
   }
+  return delivery
+}
+
+/** Whether Dispatch holds the outcome of the attempt `delivery`: it is withdrawn (`withdrawn_at`),
+ *  which is how Dispatch records a Stop's answer that names it, or settled by a reply
+ *  (`reply_id`) or a host failure (`state` failed with no `write_receipt_expired_at`), as
+ *  Dispatch's own rule reads a settled attempt (`messageDeliverySettled`,
+ *  `packages/envoy/internal/dispatch/api/message_write_receipts.go`). Nothing else answers the
+ *  publish of a Stop's answer. */
+function deliverySettled(delivery: MessageDelivery): boolean {
   const present = (value: string | null | undefined): boolean =>
     value !== undefined && value !== null
   return (
@@ -633,11 +638,13 @@ export interface UserTurnRouter {
   /** Posts the error reply of the person's Send `delivery` names (`GIVEN_UP_REPLIES`), whose frame
    *  the relay or the Legion bridge gave up after the bridge's last answer of its line named Claude
    *  Code's lasting drop `drop` of it, and records that Dispatch holds the attempt's outcome. It posts
-   *  nothing where this session holds no unsettled reservation of the attempt, or holds its write,
-   *  a write it cannot tell, a Stop's withdrawal or the Send itself. Answers whether Dispatch holds
-   *  the reply. A post that fails is a warning, and the reply is saved owed
-   *  (`UserTurnState.oweGivenUpReply`), which each recovery pass posts until an answer settles
-   *  the attempt. A host whose Sends never reach a bridge has none. */
+   *  nothing where this session holds its write, a write it cannot tell, a Stop's withdrawal or the
+   *  Send itself, nor where it holds no unsettled reservation of the attempt but where it kept the
+   *  attempt as its card: a card's reply posts only where Dispatch's thread shows the attempt never
+   *  accepted and unsettled. Answers whether Dispatch holds the attempt's outcome. A post that fails
+   *  is a warning, and the reply is saved owed (`UserTurnState.oweGivenUpReply`, and
+   *  `oweCardGivenUpReply` for a card), which each recovery pass posts until an answer settles the
+   *  attempt. A host whose Sends never reach a bridge has none. */
   answerGivenUp?(delivery: DispatchDelivery, drop: InboxDrop): Promise<boolean>
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
@@ -1004,7 +1011,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  once that reply is recorded and the watch's end saved: the inbox acknowledges the line only
    *  then, so a plugin that dies before gets the line again. A restored watch first reads
    *  Dispatch's thread, where a reply posted before the restart shows as the attempt's failure
-   *  (`attemptSettledAtDispatch`: an error reply with no reason fails the attempt, which the
+   *  (`deliverySettled`: an error reply with no reason fails the attempt, which the
    *  cannot-tell reply's reason did not), so a reply that landed and was not recorded is posted
    *  no second time. */
   const lateRefusal = async (
@@ -1021,11 +1028,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (!late.restored) return false
       const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
       if (dispatch === undefined) throw new Error("Dispatch is not configured to read the thread")
-      return attemptSettledAtDispatch(
-        dispatch,
-        attempt.messageId,
-        attempt.attempt,
-        options.sessionId(),
+      return deliverySettled(
+        await threadAttempt(dispatch, attempt.messageId, attempt.attempt, options.sessionId()),
       )
     }
     await actOnAttempt(late.key, async () => {
@@ -1777,7 +1781,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * (`stopAnswerDue`), and the error reply posts only where Dispatch holds no outcome of the
    * attempt: a read of the message, inside the step, that shows it withdrawn or settled settles
    * the refusal with no post, and a read that fails leaves the withdrawal for a later pass
-   * (`attemptSettledAtDispatch`). A failure is a warning, and the next pass tries again.
+   * (`threadAttempt`, `deliverySettled`). A failure is a warning, and the next pass tries again.
    */
   const refuseWithdrawal = async (
     key: string,
@@ -1798,7 +1802,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         async () => {
           const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
           if (dispatch === undefined || options.sessionId() !== actorId) return "stopped"
-          const settledThere = await attemptSettledAtDispatch(dispatch, messageId, attempt, actorId)
+          const settledThere = deliverySettled(
+            await threadAttempt(dispatch, messageId, attempt, actorId),
+          )
           if (options.sessionId() !== actorId) return "stopped"
           if (settledThere) {
             options.log?.(
@@ -1980,6 +1986,102 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
       queued: (step) => logQueuedRecovery(options.log, step),
     })
+  }
+
+  /** Whether this session kept the attempt `key` names as its card: it handled the attempt, holds
+   *  no reservation of it and no record that Dispatch holds its outcome, no Stop withdrew it, and
+   *  the host holds no Send of it unwritten. */
+  const keptAsCard = (key: string): boolean =>
+    state.handled(key) &&
+    !state.canRecover(key) &&
+    !state.receiptConfirmed(key) &&
+    state.withdrawal(key) === undefined &&
+    !holdsAttempt(key)
+
+  /**
+   * Answers the give-up of the attempt `target` names, which this session kept as its card
+   * (`keptAsCard`), with the error reply that names the lasting drop `drop` (`GIVEN_UP_REPLIES`),
+   * as the session `actorId` and as the attempt's action its caller holds: one error reply, then
+   * its record (`UserTurnState.confirmRefusal`), only where Dispatch's thread of the message shows
+   * the attempt never accepted and unsettled. An error reply fails an attempt whatever acceptance
+   * it holds, and an attempt a process of this session accepted, as an earlier release's accept
+   * that kept no reservation, may have run: where the thread does not show it never accepted,
+   * nothing is posted and the reply is owed no more. Where the thread shows the attempt settled,
+   * its outcome is recorded with nothing posted. Dispatch is never asked to recover or accept the
+   * attempt, which could take the card's attempt as a turn. Answers whether Dispatch holds the
+   * attempt's outcome. A read of the thread or a post that fails rejects.
+   */
+  const answerCardGivenUp = async (
+    key: string,
+    target: DeliveryReplyTarget,
+    drop: InboxDrop,
+    actorId: string,
+  ): Promise<boolean> => {
+    let accepted = false
+    let held = false
+    await replyRecorded(
+      key,
+      target.id,
+      async () => {
+        const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+        if (dispatch === undefined || options.sessionId() !== actorId) return "stopped"
+        const delivery = await threadAttempt(dispatch, target.id, target.attempt, actorId)
+        if (options.sessionId() !== actorId) return "stopped"
+        if (deliverySettled(delivery)) return "settled"
+        if (delivery.accepted_at !== null) {
+          accepted = true
+          return "stopped"
+        }
+        await postHeld(target, { error: GIVEN_UP_REPLIES[drop] })
+        return "posted"
+      },
+      async () => {
+        await state.confirmRefusal(key)
+        held = true
+      },
+    )
+    if (accepted) {
+      options.log?.(
+        `Dispatch's thread does not show attempt ${key} never accepted, so the give-up error reply of its card is not posted`,
+      )
+      await state.forgoCardGivenUpReply(key)
+    }
+    return held
+  }
+
+  /** Answers the owed give-up error reply of each card (`UserTurnState.cardsGivenUp`) as the
+   *  session `actorId`, each as one action on its attempt's owner (`recoverOnAttempt`), as the
+   *  give-up answers it (`answerCardGivenUp`): Dispatch's thread is read again, and the reply posts
+   *  once only where it shows the attempt never accepted and unsettled. An attempt this session
+   *  no longer keeps as its card owes nothing more. A reply that fails again stays owed for the
+   *  next pass and the next start. */
+  const recoverCardGivenUpReplies = async (actorId: string): Promise<void> => {
+    for (const key of state.cardsGivenUp()) {
+      const parsed = parseAttemptKey(key)
+      if (parsed === undefined) continue
+      await recoverOnAttempt(
+        key,
+        async () => {
+          const drop = state.cardGivenUpReply(key)
+          if (drop === undefined || options.sessionId() !== actorId) return
+          try {
+            if (keptAsCard(key)) {
+              await answerCardGivenUp(
+                key,
+                messageReplyTarget({ id: parsed.messageId, attempt: parsed.attempt }),
+                drop,
+                actorId,
+              )
+            } else {
+              await state.forgoCardGivenUpReply(key)
+            }
+          } catch (error) {
+            warn(`could not recover Claude message ${key}: ${messageFor(error)}`)
+          }
+        },
+        (step) => logQueuedRecovery(options.log, step),
+      )
+    }
   }
 
   /** The reads of Dispatch's thread under way for an answer `taken` of a bridge without the guard
@@ -2324,6 +2426,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           await recoverCommandReplies(options, undefined, actorId)
           await recoverUnknownWrites(actorId)
           await recoverGivenUpReplies(actorId)
+          await recoverCardGivenUpReplies(actorId)
           if (options.sessionId() !== actorId) return
           const asked = reconciled
             .receiptAttempts()
@@ -2367,23 +2470,29 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     answerGivenUp(delivery, drop) {
       const key = handledAttemptKey(delivery.id, delivery.attempt)
       return actOnAttempt(key, async () => {
+        const card = keptAsCard(key)
         if (
-          !state.canRecover(key) ||
-          state.nativeWritten(key) ||
-          state.nativeUnknown(key) ||
-          state.withdrawal(key) !== undefined ||
-          holdsAttempt(key)
+          !card &&
+          (!state.canRecover(key) ||
+            state.nativeWritten(key) ||
+            state.nativeUnknown(key) ||
+            state.withdrawal(key) !== undefined ||
+            holdsAttempt(key))
         ) {
           return false
         }
         try {
+          if (card) return await answerCardGivenUp(key, delivery, drop, options.sessionId())
           await errorReplyRecorded(delivery, GIVEN_UP_REPLIES[drop], recordReply)
           return true
         } catch (error) {
           warn(replyWarning(delivery.id, error))
           if (error instanceof ReplyNotRecordedError) return true
           // Each recovery pass posts it again while Dispatch holds the attempt unsettled.
-          await state.oweGivenUpReply(key, drop).catch((saveError: unknown) => {
+          await (card
+            ? state.oweCardGivenUpReply(key, drop)
+            : state.oweGivenUpReply(key, drop)
+          ).catch((saveError: unknown) => {
             warn(
               `could not save the owed give-up reply of attempt ${key}: ${messageFor(saveError)}`,
             )
