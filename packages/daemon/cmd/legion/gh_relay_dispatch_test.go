@@ -534,3 +534,57 @@ func TestAnUnkeyedResendAfterAFailedReadHoldsNoKeyedDispatch(t *testing.T) {
 		t.Fatalf("the next dispatch's request_id = %q, want an id of its own, not the refused attempt's %s", id, refused.ID)
 	}
 }
+
+// An identical dispatch made while a refused dispatch's unkeyed resend is in flight finds the
+// workflow's fresh read, which takes no key, and goes out as the agent wrote it with nothing
+// journaled: the relay records no keyed attempt for a send that carried no key, whose run's title
+// no look could find. Its lost answer then leaves no attempt open, and the next identical dispatch
+// goes out at once. A relay that journaled it as keyed would have a later run of it look for a
+// title that cannot exist, for up to 3 minutes.
+func TestADispatchDuringAnUnkeyedResendIsJournaledAsNoKeyedAttempt(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	ghRelayWorkflowAt(proxy, true, false)
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"},"return_run_details":true}`})
+	resending, release := make(chan struct{}, 1), make(chan struct{})
+	proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath,
+		ghRelayReply{Status: 422, Body: `{"message":"Unexpected inputs provided: [\"request_id\"]"}`},
+		ghRelayReply{Status: 200, Body: `{"workflow_run_id":914}`, Arrived: resending, After: release},
+		ghRelayReply{Close: true},
+		ghRelayReply{Status: 200, Body: `{"workflow_run_id":915}`})
+	args := []string{"api", "--method", "POST", ghRelayDispatchPath[1:]}
+
+	first := make(chan ghShimRun, 1)
+	go func() { first <- ghRelayRun(t, env, args...) }()
+	select {
+	case <-resending:
+	case <-time.After(time.Minute):
+		close(release)
+		t.Fatal("the refused dispatch's unkeyed resend did not reach GitHub")
+	}
+	ghRelayRun(t, env, args...)
+	close(release)
+	if run := <-first; run.code != 0 || !strings.Contains(run.stdout, `"workflow_run_id":914`) {
+		t.Fatalf("the refused dispatch = exit %d, stdout %q; want GitHub's answer to its unkeyed resend, run 914", run.code, run.stdout)
+	}
+	attempts := ghRelayJournalAttempts(t, env)
+	next := ghRelayRun(t, env, args...)
+
+	seen := proxy.relayTake()
+	posts := ghRelayPosts(seen, "POST", ghRelayDispatchPath)
+	if len(posts) != 4 {
+		t.Fatalf("the three dispatches sent %d, want four: the keyed one GitHub refused, its unkeyed resend, the one made during it, and the next", len(posts))
+	}
+	if inputs := ghRelayDispatchInputs(t, posts[2]); inputs["request_id"] != "" {
+		t.Fatalf("the dispatch made during the resend carried %v, want the agent's own inputs alone", inputs)
+	}
+	for _, attempt := range attempts {
+		if !attempt.Answered {
+			t.Fatalf("the journal holds open attempt %+v after the sends of no key, want every attempt answered: no look can find a run of no key", attempt)
+		}
+	}
+	lists := ghRelayPosts(seen, "GET", "/repos/acme/widgets/actions/workflows/4242/runs")
+	if len(lists) != 0 || next.code != 0 || !strings.Contains(next.stdout, `"workflow_run_id":915`) {
+		t.Fatalf("the next identical dispatch listed %d times and = exit %d, stdout %q; want no list and run 915", len(lists), next.code, next.stdout)
+	}
+}
