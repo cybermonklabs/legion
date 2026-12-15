@@ -149,7 +149,7 @@ func TestQueueRemovalObservationReadsTheReasonFromTheWholeTimeline(t *testing.T)
 // read of cybermonklabs/legion#9519 recorded ("__typename":"Bot","login":"sjawhar-agent"), while
 // REST spells the identical account with the "[bot]" suffix the App's slug does not carry
 // (delivery/github_prs.go documents both). The bot's own queue events must read as its own in
-// either spelling, and another App's must not.
+// either spelling, and another App's, or a user's whose login equals the slug, must not.
 func TestQueueHistoryReadsTheAppFromGitHubsRecordedActorShapes(t *testing.T) {
 	const recorded = `{"__typename":"Bot","login":"sjawhar-agent"}`
 	for _, tc := range []struct {
@@ -159,6 +159,7 @@ func TestQueueHistoryReadsTheAppFromGitHubsRecordedActorShapes(t *testing.T) {
 		{"REST's suffixed spelling of the same account", "sjawhar-agent", `{"__typename":"Bot","login":"sjawhar-agent[bot]"}`, "added"},
 		{"another App whose login ends in the slug", "sjawhar-agent", `{"__typename":"Bot","login":"not-sjawhar-agent"}`, "ambiguous"},
 		{"another App of the recorded shape", "merge-bot-tests", recorded, "ambiguous"},
+		{"a user whose login equals the slug", "sjawhar-agent", `{"__typename":"User","login":"sjawhar-agent"}`, "ambiguous"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := landClientForApp(t, tc.slug, func(w http.ResponseWriter, r *http.Request) {
