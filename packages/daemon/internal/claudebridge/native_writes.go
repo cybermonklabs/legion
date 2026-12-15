@@ -108,7 +108,9 @@ func (b *bridge) readNative() {
 // waiting in settling with the rest, for a read that succeeds or for its bound. A stop that waits
 // for the first snapshot (awaitsTranscript) keeps waiting in settling where this read failed and
 // none is loaded: an earlier process may have written a delivery it captured, so it withdraws none
-// of them until a read succeeds, and its bound answers it, withdrawing nothing (abandonStop).
+// of them until a read succeeds, and its bound answers it, withdrawing nothing (abandonStop). A
+// stop the read no longer holds that still waits on a frame it targeted (awaitsTarget) keeps
+// waiting in settling for that alone, as it would have at its result (settleOrWait).
 //
 // The next read then starts, where a delivery or a stop still waits for one and none is under way
 // (awaitsRead): at once where this read succeeded or a stop waits that no read has reached, and
@@ -191,6 +193,13 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 			b.settling = append(b.settling, p)
 			continue
 		}
+		if b.awaitsTarget(p) {
+			// The read it waited for has reached it: it waits on its targets alone now
+			// (awaitsTranscript).
+			p.readFrom = 0
+			b.settling = append(b.settling, p)
+			continue
+		}
 		b.settleStop(p)
 	}
 	unreached := slices.ContainsFunc(b.settling, func(p *turnStop) bool { return p.readFrom > snapshot.read })
@@ -207,18 +216,19 @@ func (b *bridge) reconciled(snapshot nativeSnapshot) {
 
 // answerUnechoed answers the deliveries in unechoed that the read just ended covers, those that
 // were there when it started and each redelivery that joined one of them: as taken where the
-// loaded snapshot records its UUID, since Claude Code wrote it, and, where this read succeeded,
-// errNotTaken where it does not, which has Envoy deliver it again once. A read that failed, or one
-// an error cut short (failed), proves nothing by itself and adds nothing to the snapshot, but the
-// snapshot still holds what the reads before it and the echoes proved, so a delivery it records
-// is taken whatever this read found; every other delivery it covers keeps its place and waits for
-// a read that succeeds, no longer than its bound (delivery.readBound, expireUnechoed). A delivery
-// kept past its bound to be written (delivery.rewrite) is owed no answer: where its row is there,
-// Claude Code took it and it is never written again, and where this read succeeded without it,
-// the bridge writes it, once, behind the queued deliveries. A delivery kept past its bound while
-// waiting for the first snapshot (expireQueue) is covered by the read under way too: this bridge
-// never wrote it, so that read cannot have passed a row this bridge wrote later. Each delivery
-// whose step ended once the read was under way waits for the next read.
+// loaded snapshot records its UUID, since Claude Code wrote it, once its take record is durable
+// (answerTaken), and, where this read succeeded, errNotTaken where it does not, which has Envoy
+// deliver it again once. A read that failed, or one an error cut short (failed), proves nothing by
+// itself and adds nothing to the snapshot, but the snapshot still holds what the reads before it
+// and the echoes proved, so a delivery it records is taken whatever this read found; every other
+// delivery it covers keeps its place and waits for a read that succeeds, no longer than its bound
+// (delivery.readBound, expireUnechoed). A delivery kept past its bound to be written
+// (delivery.rewrite) is owed no answer: where its row is there, Claude Code took it and it is
+// never written again, and where this read succeeded without it, the bridge writes it, once,
+// behind the queued deliveries. A delivery kept past its bound while waiting for the first
+// snapshot (expireQueue) is covered by the read under way too: this bridge never wrote it, so that
+// read cannot have passed a row this bridge wrote later. Each delivery whose step ended once the
+// read was under way waits for the next read.
 func (b *bridge) answerUnechoed(failed error) {
 	left := b.unechoed[:0]
 	for i, d := range b.unechoed {
@@ -227,8 +237,8 @@ func (b *bridge) answerUnechoed(failed error) {
 		case i >= b.covered, failed != nil && !written:
 		case written:
 			b.log.Printf("Envoy delivery %s is in the native transcript, so Claude Code took it", d.id)
-			d.respond(nil)
-			b.settleWaiting(d.uuid, func(w delivery) { w.respond(nil) })
+			b.answerTaken(d, JournalEvidenceRow)
+			b.settleWaiting(d.uuid, func(w delivery) { b.answerTaken(w, JournalEvidenceRow) })
 			delete(b.handed, d.uuid)
 			continue
 		case b.stepEnded(d):
@@ -291,10 +301,11 @@ func (b *bridge) readAgain() {
 }
 
 // awaitsRead is whether a delivery or a stop waits for a read of the native transcript: one in
-// unechoed, a stop in settling, a frame that became undecided since the last read started
-// (readWanted), or, while no snapshot is loaded, a queued delivery with a native UUID (deliver).
+// unechoed, a stop in settling that waits for the transcript (awaitsTranscript), a frame that
+// became undecided since the last read started (readWanted), or, while no snapshot is loaded, a
+// queued delivery with a native UUID (deliver).
 func (b *bridge) awaitsRead() bool {
-	return len(b.unechoed) > 0 || len(b.settling) > 0 || b.readWanted ||
+	return len(b.unechoed) > 0 || slices.ContainsFunc(b.settling, b.awaitsTranscript) || b.readWanted ||
 		b.native == nil && slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid != "" })
 }
 

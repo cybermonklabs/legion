@@ -984,12 +984,14 @@ func (s *heldHandoverStore) Append(ctx context.Context, data []byte) error {
 }
 
 // A stop that comes while a Send's handover record is being made durable, before the Send is
-// written, withdraws the Send as a stop withdraws any Send Claude Code was not handed: the Send is
-// answered withdrawn, and the stop stopped, naming it, within the stop's bound, whatever the
-// journal does next. No interrupt reaches Claude Code, which has nothing of the turn, and the Send
-// is never written: not once its record is durable or fails, and not after a restart, from the
-// withdrawal the journal then holds. The record waits for its local sync, for a store that does not
-// answer, or for a store that refuses it.
+// written, withdraws the Send. The record may reach the journal's local file all the same, and a
+// restart would then hand the Send over from it, so the stop names the Send only once its
+// withdrawal is durable (review round 7, 1): within its bound, while the journal records nothing,
+// the stop is answered stopped naming none, and the Send is answered withdrawn once the journal
+// holds the withdrawal. No interrupt reaches Claude Code, which has nothing of the turn, and the
+// Send is never written: not once its record is durable or fails, and not after a restart, from
+// the withdrawal the journal then holds. The record waits for its local sync, for a store that
+// does not answer, or for a store that refuses it. A head that names the Send at once fails here.
 func TestAStopWhileASendsRecordWaitsWithdrawsTheSend(t *testing.T) {
 	for _, hold := range []string{"local sync", "store", "store refusal"} {
 		t.Run(hold, func(t *testing.T) {
@@ -1022,12 +1024,8 @@ func TestAStopWhileASendsRecordWaitsWithdrawsTheSend(t *testing.T) {
 			r.expect("agent_start", nil)
 			stop := r.requestStop("stop", turn)
 			r.stopAnsweredOrBound(clock, "stop")
-			stop.stopAnswer("stop", "stopped", "dispatch-send")
-			if took := r.stopTook("stop"); took >= turnStopTimeout {
-				t.Fatalf("the stop was answered in %v, past its bound of %v", took, turnStopTimeout)
-			}
-			withdrawn := "withdrawn by a stop of turn " + turn
-			inbox.deliveryAnswer("send", withdrawn, "withdrawn")
+			stop.stopAnswer("stop", "stopped")
+			inbox.noAnswer()
 			r.expect("agent_end", nil)
 			w.turnState("watch", false)
 			r.expectInterrupts(0)
@@ -1038,6 +1036,8 @@ func TestAStopWhileASendsRecordWaitsWithdrawsTheSend(t *testing.T) {
 				storeRecordsAgain(files, &sink.journalStore, clock)
 			}
 			r.waitFor("the journal to hold the withdrawal", func() bool { return len(r.journalOf(JournalWithdrawn)) == 1 })
+			withdrawn := "withdrawn by a stop of turn " + turn
+			inbox.deliveryAnswer("send", withdrawn, "withdrawn")
 			inbox.noAnswer()
 			r.quiet()
 			r.expectInterrupts(0)
@@ -1053,6 +1053,68 @@ func TestAStopWhileASendsRecordWaitsWithdrawsTheSend(t *testing.T) {
 				t.Fatalf("after the restart Claude Code read the withdrawn Send %d times:\n%s", n, again.recorded())
 			}
 		})
+	}
+}
+
+// Review round 7, 1: a stop meets a Send whose handover record is in the journal's file while the
+// store refuses it. The journal then writes nothing more until the store confirms that batch, so
+// the withdrawal is in neither the file nor the store, and a restart while the store is down finds
+// the Send's handover with no withdrawal. The stop therefore names the Send nowhere before the
+// withdrawal is durable; once the store returns, a Send the stop did name would have run after the
+// restart. A head that names the Send at once fails here.
+func TestASendAStopNamedNeverRunsAfterARestartWhileTheStoreIsDown(t *testing.T) {
+	files, clock := &journalFiles{}, &stopClock{}
+	sink := &heldHandoverStore{entered: make(chan struct{}), release: make(chan struct{})}
+	files.holdSyncs(t)
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) {
+		cfg.journalFile, cfg.JournalSink = files.open, sink
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { storeRecordsAgain(files, &sink.journalStore, clock) })
+	journalStarts(t, files)
+	w, inbox := r.idleWatch(), r.dialInbox()
+	send := marked("send", dispatchUUID, "say must not run")
+	inbox.writeLine(send)
+	heldSync(t, files, "the Send's handover sync")
+	sink.refuse(errors.New("the store is down"))
+	turn := w.turnState("watch", true)
+	r.expect("agent_start", nil)
+	stop := r.requestStop("stop", turn)
+	r.stopAnsweredOrBound(clock, "stop")
+	answer, answered := stop.answerWithin(time.Second)
+	named := answered && slices.Contains(answer.Withdrawn, "dispatch-send")
+	r.expect("agent_end", nil)
+	freeHeldSyncs(files)
+	r.logged("the journal cannot record")
+	clock.raise(Grace + drainTimeout + inboxFlushTimeout + flushTimeout)
+	r.end()
+	data, err := os.ReadFile(claudelaunch.JournalPath(filepath.Dir(r.record), sessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(dispatchUUID)) || bytes.Contains(data, []byte(`"kind":"withdrawn"`)) {
+		t.Fatalf("the journal's file does not hold the Send's handover alone:\n%s", data)
+	}
+	againFiles, againClock := &journalFiles{}, &stopClock{}
+	again := startRigWith(t, readAhead, againClock, func(cfg *Config) {
+		path := claudelaunch.JournalPath(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), sessionID)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg.journalFile, cfg.JournalSink = againFiles.open, sink
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(againFiles) })
+	offer := again.dialInbox()
+	offer.writeLine(send)
+	storeRecordsAgain(againFiles, &sink.journalStore, againClock)
+	ran := testwait.Holds(2*time.Second, 5*time.Millisecond, func() bool { return again.writes(dispatchUUID) != 0 })
+	if named && ran {
+		t.Fatalf("the stop named the Send withdrawn, and after a restart while the store was down it ran:\n%s", claudeRead(again.recorded()))
+	}
+	if !answered || answer.Outcome != "stopped" || named {
+		t.Fatalf("the stop answered %v (%+v), want stopped naming no Send while its withdrawal was not durable", answered, answer)
 	}
 }
 
@@ -1227,14 +1289,14 @@ func TestALegacySendWithdrawnDurablyIsNeverHandedOverAfterACrash(t *testing.T) {
 }
 
 // F's withdrawn record not durable within the stop's bound: the stop is answered at its bound,
-// stopped and naming nothing, and F's line has no answer. Where the record's sync then fails, F
-// keeps its place and reaches Claude Code once, its exact frame, once the journal records again.
-// Where the sync completes late, the journal holds F withdrawn, so F is withdrawn then, though the
-// stop's answer did not name it, and never reaches Claude Code: claude-envoy 7.3.0 reports a
-// withdrawal its stop's answer did not name to Dispatch itself.
+// stopped and naming nothing, and F's line has no answer. F stays owned, and is never put back in
+// the queue (DR3 1): whether the record's sync completes late, or fails once and the journal
+// records it again, the journal then holds F withdrawn, so F is withdrawn, though the stop's
+// answer did not name it, and never reaches Claude Code: claude-envoy 7.3.0 reports a withdrawal
+// its stop's answer did not name to Dispatch itself.
 func TestALegacySendWhoseRecordMissesTheStopsBoundIsNotNamed(t *testing.T) {
 	for _, late := range []bool{false, true} {
-		t.Run(map[bool]string{false: "the sync fails", true: "the sync completes late"}[late], func(t *testing.T) {
+		t.Run(map[bool]string{false: "the sync fails once", true: "the sync completes late"}[late], func(t *testing.T) {
 			files, clock := &journalFiles{}, &stopClock{}
 			r, stop, chain, withdrawal, reason := stoppedLegacySend(t, files, clock, nil)
 			clock.raise(turnStopTimeout)
@@ -1248,23 +1310,15 @@ func TestALegacySendWhoseRecordMissesTheStopsBoundIsNotNamed(t *testing.T) {
 			}
 			files.mu.Unlock()
 			withdrawal.free()
-			if late {
-				chain.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
-				r.quiet()
-				if n := r.writes(releasedCardMessage); n != 0 {
-					t.Fatalf("Claude Code read F %d times, which the journal holds withdrawn", n)
-				}
-				return
+			if !late {
+				r.logged("the journal cannot record")
+				chain.noAnswer()
+				clock.raise(turnStopTimeout + rereadDelay)
 			}
-			r.logged("the journal cannot record")
-			clock.raise(turnStopTimeout + rereadDelay)
-			r.stepEnds()
-			if got := chain.answer(); got != (InboxAnswer{ID: releasedCardMessage, OK: true}) {
-				t.Fatalf("F, which the stop did not withdraw, got %+v, want taken", got)
-			}
+			chain.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
 			r.quiet()
-			if n := r.writes(releasedCardMessage); n != 1 || !strings.Contains(r.recorded(), releasedFrame(t, "say the stopped Send", releasedCardMessage)) {
-				t.Fatalf("Claude Code read F %d times, want its exact frame once:\n%s", n, claudeRead(r.recorded()))
+			if n := r.writes(releasedCardMessage); n != 0 {
+				t.Fatalf("Claude Code read F %d times, which the journal holds withdrawn:\n%s", n, claudeRead(r.recorded()))
 			}
 		})
 	}

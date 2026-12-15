@@ -68,6 +68,9 @@ type InboxAnswer struct {
 	Code      string    `json:"code,omitempty"`
 	Outcome   string    `json:"outcome,omitempty"`
 	Withdrawn *[]string `json:"withdrawn,omitempty"` // present (possibly empty) for stopped only
+	// InterruptUnanswered marks a stopped answer whose interrupt Claude Code never answered within
+	// the stop's bound: the turn may still run.
+	InterruptUnanswered bool `json:"interrupt_unanswered,omitempty"`
 }
 
 const (

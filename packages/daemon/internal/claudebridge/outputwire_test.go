@@ -442,12 +442,29 @@ func TestOversizedNativeOutputIsBoundedWhileStoreAndStopWait(t *testing.T) {
 		t.Fatal("Claude Code finished a line larger than the cap while its store append was blocked")
 	}
 	r.quiet()
-	stopped := r.requestStop("stop", turn)
-	r.waitFor("a stop bound to be armed", func() bool {
+	armed := func(length time.Duration) func() bool {
+		return func() bool {
+			clock.mu.Lock()
+			defer clock.mu.Unlock()
+			return slices.ContainsFunc(clock.waiting, func(timer stopTimer) bool { return timer.length == length })
+		}
+	}
+	fire := func(length time.Duration) {
 		clock.mu.Lock()
 		defer clock.mu.Unlock()
-		return slices.ContainsFunc(clock.waiting, func(timer stopTimer) bool { return timer.length == turnStopTimeout })
-	})
+		for _, timer := range clock.waiting {
+			if timer.length == length {
+				timer.fires <- time.Unix(0, 0)
+				return
+			}
+		}
+	}
+	stopped := r.requestStop("stop", turn)
+	r.waitFor("a stop bound to be armed", armed(turnStopTimeout))
+	// The store holds the first output, so the stop's records of its turn are not durable: it
+	// sends its interrupt at pressBound with them pending.
+	r.waitFor("the stop's press bound to be armed", armed(pressBound))
+	fire(pressBound)
 	r.waitInterrupts(1)
 	// One spool file for the long line and one for each of the three lines Claude Code writes
 	// after it, each read past the cap: all four lines are read before the Stop's bound.
@@ -456,14 +473,7 @@ func TestOversizedNativeOutputIsBoundedWhileStoreAndStopWait(t *testing.T) {
 		defer storage.mu.Unlock()
 		return len(storage.files) == 4
 	})
-	clock.mu.Lock()
-	for _, timer := range clock.waiting {
-		if timer.length == turnStopTimeout {
-			timer.fires <- time.Unix(0, 0)
-			break
-		}
-	}
-	clock.mu.Unlock()
+	fire(turnStopTimeout)
 	stopped.stopAnswer("stop", "not_taken")
 	r.quiet()
 	var before, after runtime.MemStats

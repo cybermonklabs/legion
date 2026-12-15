@@ -270,6 +270,15 @@ type bridge struct {
 	pendingStop     *turnStop
 	interrupts      uint64
 	watches         map[*turnWatch]struct{}
+	// cancels counts the cancel_async_message requests stops wrote, and cancelling holds each one
+	// Claude Code has not answered, by request id (writeCancel, cancelAnswered).
+	cancels    uint64
+	cancelling map[string]cancelRequest
+	// filed holds each attempt whose handover or held record reached the journal's local file
+	// while no durable answer came of it: the store confirmed none, or a stop abandoned the
+	// handover in flight. A restart may hand such an attempt over from that record, so a stop
+	// names it only once its withdrawal is durable (recordsFirst).
+	filed map[JournalAttempt]struct{}
 	// refusal is what the provider said when it failed the newest completed step of the turn
 	// running (providerFailed), and "" when that step had no provider failure. Each step's result
 	// replaces it, and each turn begins with it empty (beginRun); only the value it holds when the
@@ -686,7 +695,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		case end := <-b.replied:
 			b.replyEnded(end)
 		case <-b.stopBound():
-			b.dropStop("not_taken", nil)
+			b.expireStop()
+		case <-b.pressBoundPassed():
+			b.expirePress()
 		case snapshot := <-b.reading:
 			b.reconciled(snapshot)
 		case <-b.settleBound():
@@ -1074,6 +1085,9 @@ func (b *bridge) sendNext(orElse func()) {
 			return false
 		}
 		b.recording, b.recordingUUID, b.recordingFrame = false, "", nil
+		if errors.Is(err, ErrJournalUnconfirmed) {
+			b.markFiled(d)
+		}
 		if held := d; b.holdUnrecorded(&held, err) {
 			b.queue = slices.Insert(b.queue, 0, held)
 		}
@@ -1081,6 +1095,15 @@ func (b *bridge) sendNext(orElse func()) {
 		return false
 	}
 	b.recordHandover(op)
+}
+
+// markFiled keeps that d's handover or held record reached the journal's local file with no
+// durable answer (filed).
+func (b *bridge) markFiled(d delivery) {
+	if b.filed == nil {
+		b.filed = make(map[JournalAttempt]struct{})
+	}
+	b.filed[JournalAttempt{ID: d.id, UUID: d.uuid}] = struct{}{}
 }
 
 // endTurnWithout ends the turn whose next frame was not handed over: with orElse where the turn
@@ -1166,7 +1189,7 @@ func (b *bridge) saveBehind(d *delivery) {
 	if err != nil {
 		return
 	}
-	id, seq, marked := d.id, d.seq, d.receipts
+	id, uuid, seq, marked := d.id, d.uuid, d.seq, d.receipts
 	records := []JournalRecord{{Kind: JournalHeld, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, Message: d.message, Line: line, ReceiptRequired: marked}}
 	if marked {
 		records = append(records, markRecord(JournalUndecided, *d))
@@ -1192,6 +1215,9 @@ func (b *bridge) saveBehind(d *delivery) {
 		unwritable: func(err error) bool {
 			if q := b.savingAt(seq); q != nil {
 				q.saving = false
+			}
+			if errors.Is(err, ErrJournalUnconfirmed) {
+				b.markFiled(delivery{id: id, uuid: uuid})
 			}
 			b.log.Printf("Envoy delivery %s stays pending behind an input Claude Code has not decided: its frame could not be saved: %v", id, err)
 			return false
@@ -1270,6 +1296,9 @@ func (b *bridge) fromClaude(line []byte) {
 		Response struct {
 			RequestID string `json:"request_id"`
 			Subtype   string `json:"subtype"`
+			// Body is the answer's own response object, read raw: only a cancel's is read
+			// (cancelAnswered), and an answer of another shape must cost nothing else of the line.
+			Body json.RawMessage `json:"response"`
 		} `json:"response"`
 	}
 	if err := json.Unmarshal(line, &head); err != nil {
@@ -1296,7 +1325,7 @@ func (b *bridge) fromClaude(line []byte) {
 		b.writeClaude(map[string]any{"type": "control_response", "response": map[string]string{
 			"subtype": "error", "request_id": head.RequestID, "error": "the Legion Claude Code bridge serves no control request"}})
 	case "control_response":
-		b.controlResponse(head.Response.RequestID, head.Response.Subtype)
+		b.controlResponse(head.Response.RequestID, head.Response.Subtype, head.Response.Body)
 	case "result":
 		inputs := readResultInputs(head.UserMessageUUIDs, head.NumTurns, head.Errors)
 		b.result(resultLine{

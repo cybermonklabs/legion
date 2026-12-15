@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 )
 
 // Output after a hand-over (agreed B, the journal's output records): from a frame's hand-over until
@@ -47,11 +48,14 @@ type heldOutput struct {
 	head            *lineHead
 }
 
-// lineHead is what a pending stop reads of a held line (heldEnd): its type, and a result's
-// terminal reason.
+// lineHead is what a pending stop reads of a held line (heldEnd, heldInterruptAnswer): its type, a
+// result's terminal reason, and a control response's request id.
 type lineHead struct {
 	Type           string `json:"type"`
 	TerminalReason string `json:"terminal_reason"`
+	Response       struct {
+		RequestID string `json:"request_id"`
+	} `json:"response"`
 }
 
 // readClaude takes a line read from Claude Code's stdout: acted on at once where no line is held
@@ -77,8 +81,21 @@ func (b *bridge) readClaude(line *nativeLine) {
 	b.backlog = append(b.backlog, l)
 	b.backlogBytes += line.size
 	b.planBacklog()
+	b.heldInterruptAnswer(l)
 	if b.heldEnd(l) {
 		b.settleHeld(b.pendingStop)
+	}
+}
+
+// heldInterruptAnswer marks the pending stop's interrupt answered where l, held, is Claude Code's
+// answer to it: Claude Code read the interrupt, though the bridge has not acted on that answer, so
+// the stop's bound is no unanswered interrupt (expireStop).
+func (b *bridge) heldInterruptAnswer(l *heldOutput) {
+	if b.pendingStop == nil || l.line.file != nil && l.line.size > nativeReadBuffer {
+		return
+	}
+	if head := l.readHead(); head.Type == "control_response" && strings.HasPrefix(head.Response.RequestID, interruptPrefix) {
+		b.interruptRead(head.Response.RequestID)
 	}
 }
 
