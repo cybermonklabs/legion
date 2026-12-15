@@ -2286,6 +2286,42 @@ describe("the page's own deletes", () => {
       expect(textOf(elementById(result, n))).toBe("NMORE");
       expect(holders(result, xItem)).toBe(1);
     });
+
+    test(`inside that left copy, the copies of items the page deleted, holding nothing unlogged, are deleted, after ${name}`, () => {
+      const list = seed("- A\n- P\n  - X\n    - D\n    - E\n    - N\n");
+      const [p, x, n] = ["P", "X", "N"].map((text) => textblockId(list.doc, text));
+      const [xItem, dItem, eItem, nItem] = ["X", "D", "E", "N"].map((text) =>
+        itemId(list.doc, text)
+      );
+      const { books, page, watch } = bookedPage(list);
+      const alice = new Writer(ALICE, list);
+      page.write(shiftTab(n));
+      page.write(typing(n, "MORE"));
+      page.write(deleteItem(textblockId(list.doc, "D")));
+      page.write(deleteItem(x));
+      for (const item of [xItem, dItem, eItem]) {
+        expect(books.log.element(item)).toEqual({ at: 0, blockId: item });
+      }
+      expect(books.log.element(nItem)).toBeUndefined();
+      alice.write(replace(p));
+      books.time = 30_000;
+      page.receive(alice.flush());
+      const planned = onlyPlan(watch);
+      expect(planned.plan.deletes).toEqual(
+        [dItem, eItem].map((item) => ({
+          id: elementItemId(alice.doc, item),
+          kind: "paste",
+          length: 1,
+        }))
+      );
+      const result = carried(planned);
+      expect(holders(result, xItem)).toBe(1);
+      expect(textOf(elementById(result, x))).toBe("X");
+      expect(holders(result, nItem)).toBe(1);
+      expect(textOf(elementById(result, n))).toBe("NMORE");
+      expect(holders(result, dItem)).toBe(0);
+      expect(holders(result, eItem)).toBe(0);
+    });
   }
 
   test("a seeded body row the page deliberately deleted while another page's header delete promoted it plans nothing, and its text stays the header's (decision D11)", () => {
