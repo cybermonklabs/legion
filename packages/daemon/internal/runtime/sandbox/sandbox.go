@@ -186,8 +186,6 @@ type Runtime struct {
 	// leakCheck is Options.LeakCheckSetting: the deployment's shared public leak check, whose
 	// install and checker every role is told where it is configured (mainEnvironment).
 	leakCheck leakguard.Setting
-	// gitHubSessionRESTBudget is Options.GitHubSessionRESTBudget, rendered by mainEnvironment.
-	gitHubSessionRESTBudget int
 	// contracts is Options.Contracts: the contract each pod this runtime makes records, and the
 	// floor and first floor a pod's record is read against (floorDrift).
 	contracts Contracts
@@ -578,8 +576,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		gitHubSessionRESTBudget: opts.GitHubSessionRESTBudget,
-		launchTakes:             opts.LaunchTakes, launchTook: opts.LaunchTook,
+		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
 		gitHubDirs: opts.GitHubDirs,
@@ -606,6 +603,9 @@ func configureProber(opts Options) (*Runtime, error) {
 	// log what they could not carry or record, so they are built once the runtime's log is settled.
 	r.launchers = newLaunchers(opts.LeakCheckSetting, opts.LeakCheck, opts.KeptPodStart, opts.MemoryGuardKilled,
 		opts.ControllerMemoryGuardKilled, opts.VolumeReported, r.log)
+	// Each launcher state frame queues its claim for the watch (launcherReported), so an exit it
+	// reports is observed when it arrives rather than at the next probe.
+	r.launchers.reported = r.launcherReported
 	// Last, after the logger a failed encoding is reported through: every input is settled above
 	// and none is written again, so each kind's shape in each sandbox is encoded here and only
 	// read afterwards.
