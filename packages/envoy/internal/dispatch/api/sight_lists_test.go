@@ -4,9 +4,9 @@ package api
 // sight_lists.go) answer beyond the mounted walk (sight_walk_test.go): the rows of HIDDEN's
 // session's conversation and the control viewer's own rows the walk reads at HIDDEN's values
 // (seedHiddenConversation); every list answering a viewer who does not see HIDDEN without HIDDEN's
-// rows, and a viewer who sees every project exactly as once no project is private; a direct
-// message of HIDDEN's session answering a viewer who may not read it as a message nobody holds;
-// and the Inbox's counts counting only the asks their viewer sees.
+// rows and with SEEN's, which it sees, and a viewer who sees every project exactly as once no
+// project is private; a direct message of HIDDEN's session answering a viewer who may not read it
+// as a message nobody holds; and the Inbox's counts counting only the asks their viewer sees.
 
 import (
 	"context"
@@ -26,12 +26,22 @@ import (
 )
 
 func init() {
-	sightWalkSeeds = append(sightWalkSeeds, seedHiddenConversation)
+	sightWalkSeeds = append(sightWalkSeeds, seedHiddenConversation, seedHiddenExternalRef)
 }
 
 // countReads are the held reads that answer counts, which name no row: a count holds no marker,
 // so TestTheInboxCountsCountOnlyTheAsksTheirViewerSees holds them to the asks their caller sees.
 var countReads = []string{"GET /api/v2/me/asks/waiting-count", "GET /api/v2/me/asks/by-session"}
+
+// seedHiddenExternalRef links HIDDEN's issue to a GitHub issue, and has the walk send GET
+// /api/v1/issues/resolve at HIDDEN's values the reference to that GitHub issue, which holds nothing
+// of HIDDEN, so the key the read answers is no value the request sent.
+func seedHiddenExternalRef(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	seedExec(t, tour.database, "link HIDDEN's issue to a GitHub issue",
+		`insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/sight/walk/issues/41', 'url')`, f.hidden.issue)
+	f.walkValues["GET /api/v1/issues/resolve ?"] = url.Values{"ref": {"sight/walk#41"}}.Encode()
+}
 
 // seedHiddenConversation writes, before HIDDEN turns private, what the reads of conversations and
 // of the caller's own rows read at HIDDEN's values:
@@ -256,23 +266,143 @@ var heldReads = []string{
 // an event to: the read after it answers the events the read before it did, and more after them.
 var eventLogReads = []string{"GET /api/v1/events/log", "GET /api/v2/events"}
 
+// seenEchoReads are the held reads whose answer at SEEN's values holds nothing of SEEN beyond the
+// values the request sent, each with the reason, so that answer is held to being 2xx alone.
+var seenEchoReads = map[string]string{
+	"GET /api/v1/issues/resolve":         "it answers the key its ref names, which the request sent",
+	"GET /api/v1/issues/{key}":           "an issue's own read names its project by the key the request sent alone",
+	"GET /api/v2/issues/{key}":           "an issue's own read names its project by the key the request sent alone",
+	"GET /api/v2/events/pages":           "it names the issues its query sent, and each of their events by seq, type, time and actor",
+	"GET /api/v1/me/documents/{id}/read": "it names the document the path sent, and the caller's read of it",
+	"GET /api/v1/broadcasts":             "no broadcast reaches a session of SEEN, which holds none",
+	"GET /api/v2/broadcasts":             "no broadcast reaches a session of SEEN, which holds none",
+	"GET /api/v1/me/agents/state":        "SEEN holds no session for the caller to mark",
+}
+
+// seenUnserved are the held reads that name no row of SEEN's at SEEN's values, each with the
+// reason, so no answer of theirs there is held to anything.
+var seenUnserved = map[string]string{
+	"GET /api/v1/agents/{session_id}/messages":                           "the walk names a session nobody holds at SEEN's values",
+	"GET /api/v2/agents/{session_id}/messages":                           "the walk names a session nobody holds at SEEN's values",
+	"GET /api/v1/agents/{session_id}/artifacts":                          "the walk names a session nobody holds at SEEN's values",
+	"GET /api/v2/agents/{session_id}/artifacts":                          "the walk names a session nobody holds at SEEN's values",
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "the walk names a session nobody holds at SEEN's values",
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "the walk names a session nobody holds at SEEN's values",
+	"GET /api/v1/agents/{session_id}/answers":                            "the walk names a session nobody holds at SEEN's values",
+	"GET /api/v2/agents/{session_id}/answers":                            "the walk names a session nobody holds at SEEN's values",
+	"GET /api/v1/broadcasts/{id}":                                        "the walk names a broadcast nobody holds at SEEN's values",
+	"GET /api/v2/broadcasts/{id}":                                        "the walk names a broadcast nobody holds at SEEN's values",
+	"GET /api/v2/me/marks/{kind}/{id}":                                   "the walk names no kind of mark at SEEN's values, whose walkValues are HIDDEN's alone",
+	"GET /api/v1/block-links":                                            "the walk sends no pair of documents at SEEN's values, which the read requires",
+	"GET /api/v2/block-links":                                            "the walk sends no pair of documents at SEEN's values, which the read requires",
+}
+
+// seenMarkers is what of SEEN's fixture an answer can name, as hiddenMarkers is HIDDEN's: SEEN's
+// key, which every key of its issues starts with, and the ids of its rows.
+func (f *sightFixture) seenMarkers() []string {
+	return []string{sightSeen, f.seen.document, f.seen.ask, f.seen.comment, f.seen.message}
+}
+
+// seedSeenOwnRows writes, before HIDDEN turns private, what the reads of the caller's own rows read
+// at SEEN's values, for each of sightOutsider and sightRestricted, as seedHiddenConversation writes
+// the control viewer's in HIDDEN: its comment on SEEN's issue that alice replied to, its answer to
+// an ask of alice's on that issue, a pin of the issue, a read of SEEN's document and a review of the
+// issue's spec; and a sub-issue of SEEN's issue, which the issue's map draws.
+func seedSeenOwnRows(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	createdIssue(t, "file SEEN's sub-issue", dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightSeen, "title": "A SEEN sub-issue", "parent": f.seen.issue}, "alice"))
+	spec := f.lookup(`select id::text from artifacts where issue_key = $1 and is_primary`, f.seen.issue)
+	comments := "/api/v1/issues/" + f.seen.issue + "/comments"
+	for _, login := range []string{sightOutsider, sightRestricted} {
+		remark := seededRowID(t, login+"'s comment on SEEN's issue", http.StatusCreated,
+			dispatchRequest(t, tour.handler, http.MethodPost, comments, map[string]any{"body": "A remark on SEEN by " + login + "."}, login))
+		seededRowID(t, "alice's reply to "+login+"'s comment", http.StatusCreated,
+			dispatchRequest(t, tour.handler, http.MethodPost, comments, map[string]any{"body": "Alice's reply on SEEN.", "reply_to": remark}, "alice"))
+		ask := seededRowID(t, "alice's ask of "+login+" on SEEN's issue", http.StatusCreated,
+			dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+f.seen.issue+"/asks",
+				map[string]any{"question": "Which way for SEEN, " + login + "?"}, "alice"))
+		seededRowID(t, login+"'s answer to alice's ask on SEEN", http.StatusOK,
+			dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
+				map[string]any{"text": "An answer on SEEN by " + login + "."}, login))
+		for path, body := range map[string]map[string]any{
+			"/api/v1/me/issues/" + f.seen.issue + "/state":      {"pinned": true},
+			"/api/v1/me/documents/" + f.seen.document + "/read": {"version": 1},
+		} {
+			if written := dispatchRequest(t, tour.handler, http.MethodPut, path, body, login); written.Code != http.StatusOK {
+				t.Fatalf("PUT %s as %s: %d %s", path, login, written.Code, written.Body.String())
+			}
+		}
+		if reviewed := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews",
+			map[string]any{"state": "approved"}, login); reviewed.Code != http.StatusCreated {
+			t.Fatalf("review SEEN's spec as %s: %d %s", login, reviewed.Code, reviewed.Body.String())
+		}
+	}
+}
+
+// switchNormalized is body, a JSON answer, with HIDDEN's project row's rank_revision left out, and
+// any other body as it is.
+func switchNormalized(body string) string {
+	decoder := json.NewDecoder(strings.NewReader(body))
+	decoder.UseNumber()
+	var decoded any
+	if decoder.Decode(&decoded) != nil || decoder.More() {
+		return body
+	}
+	var leaveOut func(value any)
+	leaveOut = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			if value["key"] == sightHidden {
+				delete(value, "rank_revision")
+			}
+			for _, inner := range value {
+				leaveOut(inner)
+			}
+		case []any:
+			for _, inner := range value {
+				leaveOut(inner)
+			}
+		}
+	}
+	leaveOut(decoded)
+	normalized, err := json.Marshal(decoded)
+	if err != nil {
+		return body
+	}
+	return string(normalized)
+}
+
 // TestEachListAnswersAHiddenViewerWithoutTheHiddenRows sends every held read (heldReads) at
 // HIDDEN's values and at SEEN's, SEEN's issue blocked by HIDDEN's among them, on the walk's
-// fixture with every seed of it:
+// fixture with every seed of it, sightOutsider's and sightRestricted's own rows of SEEN
+// (seedSeenOwnRows), and EMPTY:
 //   - no answer to sightRestricted or sightOutsider names anything of HIDDEN (hiddenMarkers) beyond
 //     the values the request sent;
-//   - sightControl, who sees HIDDEN, reads something of HIDDEN in each read but the counts
-//     (countReads);
+//   - each of sightRestricted and sightOutsider, who see SEEN, is answered 2xx by at least one call
+//     of each read at SEEN's values, and that answer holds something of SEEN (seenMarkers) beyond
+//     the values the request sent, but where the read is a count (countReads) or seenEchoReads
+//     names it; a read seenUnserved names is held to neither;
+//   - sightControl, who sees HIDDEN, reads something of HIDDEN in each read but the counts: at
+//     HIDDEN's values as the walk holds it (controlReadsHidden), a call that names no value by a
+//     marker alone, or in an answer at SEEN's that holds something of HIDDEN;
 //   - each answer to sightControl, read while HIDDEN is private and so held to what sightControl
 //     sees, which is every project, is byte for byte the answer to the same request once no project
-//     is private, which every statement answers as it did before any viewer was held: an event log
-//     read before the switch is the start of the one read after it, which also holds the switch's
-//     own event.
+//     is private, which every statement answers as it did before any viewer was held, but for what
+//     the switch to public changes of itself (switchNormalized): an event log read before the
+//     switch is the start of the one read after it, which also holds the switch's own event.
 func TestEachListAnswersAHiddenViewerWithoutTheHiddenRows(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
-	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
-	markers := f.hiddenMarkers()
+	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
+		seedSeenOwnRows(t, tour, f)
+		seedHiddenReads(t, tour, f)
+	})
+	f.empty = seedEmptyProject(t, f.rig)
+	awaitSettled(t, f.rig.database, f.empty.document,
+		f.lookup(`select id::text from artifacts where issue_key = $1 and is_primary`, f.empty.issue))
+	awaitBackgroundWrites(t, f.rig.served)
+	markers, seenMarkers := f.hiddenMarkers(), f.seenMarkers()
 	waiting := f.seen
 	waiting.issue = f.seenWaiting
 	routes := map[string]apiRoute{}
@@ -290,22 +420,45 @@ func TestEachListAnswersAHiddenViewerWithoutTheHiddenRows(t *testing.T) {
 		if !mounted {
 			t.Fatalf("%s is not mounted", name)
 		}
-		seen := false
+		_, echoes := seenEchoReads[name]
+		holdsNoRow := echoes || slices.Contains(countReads, name)
+		seen, served := false, map[string]bool{}
+		emptyCalls := f.calls(route, f.empty)
 		for _, of := range []projectFixture{f.hidden, f.seen, waiting} {
-			for _, call := range f.calls(route, of) {
+			for i, call := range f.calls(route, of) {
 				for _, login := range []string{sightRestricted, sightOutsider} {
 					response := f.serve(route, call, login)
 					if fields := leakedFields(response.Body.String(), markers, call); len(fields) > 0 {
 						t.Errorf("%s at %s as %s: %v name HIDDEN: %d %.600s", name, call.target, login, fields, response.Code, response.Body.String())
 					}
+					served[login] = served[login] || of.key == sightSeen && response.Code/100 == 2 &&
+						(holdsNoRow || len(heldMarkers(seenMarkers, call, response.Body.String())) > 0)
 				}
 				response := f.serve(route, call, sightControl)
-				seen = seen || len(heldMarkers(markers, call, response.Body.String())) > 0
+				// A call that names no value is held to a marker alone: sightOutsider holds rows of its
+				// own here (seedSeenOwnRows), so its answer differs from sightControl's whatever HIDDEN holds.
+				if of.key == sightHidden && len(call.sent) > 0 {
+					seen = seen || f.controlReadsHidden(route, call, i, emptyCalls, markers, response)
+				} else {
+					seen = seen || len(heldMarkers(markers, call, response.Body.String())) > 0
+				}
 				held = append(held, heldRead{route: route, call: call, body: response.Body.String()})
 			}
 		}
 		if !seen && !slices.Contains(countReads, name) {
-			t.Errorf("%s: no answer to %s holds anything of HIDDEN, which %s sees", name, sightControl, sightControl)
+			t.Errorf("%s: no answer to %s reads anything of HIDDEN, which %s sees", name, sightControl, sightControl)
+		}
+		if _, unserved := seenUnserved[name]; unserved {
+			continue
+		}
+		want := "a 2xx that holds something of SEEN"
+		if holdsNoRow {
+			want = "a 2xx"
+		}
+		for _, login := range []string{sightRestricted, sightOutsider} {
+			if !served[login] {
+				t.Errorf("%s: no answer to %s at SEEN's values is %s, though %s sees SEEN", name, login, want, login)
+			}
 		}
 	}
 	f.hiddenNoLonger(t)
@@ -319,7 +472,8 @@ func TestEachListAnswersAHiddenViewerWithoutTheHiddenRows(t *testing.T) {
 			}
 			continue
 		}
-		if read.body != open {
+		// The switch advances HIDDEN's rank_revision itself (trigger delivery_rank_visibility_revision).
+		if switchNormalized(read.body) != switchNormalized(open) {
 			t.Errorf("%s at %s as %s: held, %.600s; with no project private, %.600s; want one answer",
 				name, read.call.target, sightControl, read.body, open)
 		}

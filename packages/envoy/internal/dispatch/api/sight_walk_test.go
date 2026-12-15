@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,8 +16,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // hiddenMarkers is what of HIDDEN's fixture an answer can name: HIDDEN's key, which every key of
@@ -385,6 +390,28 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 	return fields
 }
 
+// controlReadsHidden reports whether response, sightControl's answer to call, the call of route at
+// HIDDEN's values whose place among them is index, read something of HIDDEN: it holds something of
+// HIDDEN (markers) beyond the values call sent, or differs from the answer to the call of its place
+// at EMPTY's values (emptyCalls) once HIDDEN's values are EMPTY's (asEmpty), which a count does. A
+// call that names no row of either project is the same call at both, so it read HIDDEN where the
+// answer differs from sightOutsider's, who sees none of it.
+func (f *sightFixture) controlReadsHidden(route apiRoute, call sightCall, index int, emptyCalls []sightCall, markers []string,
+	response *httptest.ResponseRecorder) bool {
+	if len(heldMarkers(markers, call, response.Body.String())) > 0 {
+		return true
+	}
+	if len(call.sent) == 0 {
+		other := f.serve(route, call, sightOutsider)
+		return response.Code != other.Code || response.Body.String() != other.Body.String()
+	}
+	if index >= len(emptyCalls) {
+		return false
+	}
+	empty := f.serve(route, emptyCalls[index], sightControl)
+	return response.Code != empty.Code || f.asEmpty(response.Body.String()) != empty.Body.String()
+}
+
 // TestTheMountedServerHoldsAHiddenViewerOnEveryRow walks every row the registered server mounts but
 // its test hooks, through the server whole:
 //
@@ -397,11 +424,11 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //     403 RESTRICTED_MEMBER;
 //   - sightControl, who sees HIDDEN, is sent every read at HIDDEN's values: a sightUntilPrivate row
 //     refuses it, a sightOwn or sightDeployment row answers nothing of HIDDEN, and every other row
-//     but those sightBlindExempt names must read HIDDEN in at least one call: its answer holds
-//     something of HIDDEN, or differs from its answer at EMPTY's values (asEmpty), which a count
-//     does; a call that names no row of either project, the same call at both, reads HIDDEN when
-//     the control's answer differs from sightOutsider's. A row that does none of these is blind
-//     and fails, since a walk that read nothing of HIDDEN there could not have seen a leak of it.
+//     but those sightBlindExempt names must read HIDDEN in at least one call (controlReadsHidden).
+//     A row that does not is blind and fails, since a walk that read nothing of HIDDEN there could
+//     not have seen a leak of it;
+//   - each write of a sightFiltered row that hiddenWrites holds, which the gate passes to every
+//     caller, is sent once every read has been (holdHiddenWrites).
 //
 // The rows walked and the test hooks left out are held to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
@@ -419,6 +446,11 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	markers := f.hiddenMarkers()
 	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
 	walked, hooks, blind := 0, 0, 0
+	writesHeld := map[string]bool{}
+	for _, write := range hiddenWrites {
+		writesHeld[write.name] = true
+	}
+	writes := map[string]apiRoute{}
 	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
 		for _, field := range leakedFields(response.Body.String(), markers, call) {
 			t.Errorf("%s %s (%s) at %s as %s: field %q names HIDDEN: %d %.600s", route.Method, route.Pattern,
@@ -435,6 +467,11 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 		}
 		walked++
 		read := route.Method == http.MethodGet
+		if writesHeld[name] && route.Sight == sightFiltered {
+			// Sent after every read, since sightControl's write changes rows the reads read.
+			writes[name] = route
+			continue
+		}
 		for _, call := range f.calls(route, f.hidden) {
 			for _, login := range []string{sightRestricted, sightOutsider} {
 				refused := sightWalkWant(route, login, true)
@@ -483,21 +520,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 						sightControl, held, route.Sight)
 				}
 			default:
-				if seen || len(held) > 0 {
-					seen = true
-					continue
-				}
-				if len(call.sent) == 0 {
-					// A call that names no row of either project is the same call at both; it read
-					// HIDDEN when the control's answer differs from the outsider's, who sees none of it.
-					other := f.serve(route, call, sightOutsider)
-					seen = response.Code != other.Code || response.Body.String() != other.Body.String()
-					continue
-				}
-				if i < len(emptyCalls) {
-					empty := f.serve(route, emptyCalls[i], sightControl)
-					seen = response.Code != empty.Code || f.asEmpty(response.Body.String()) != empty.Body.String()
-				}
+				seen = seen || f.controlReadsHidden(route, call, i, emptyCalls, markers, response)
 			}
 		}
 		_, exempt := sightBlindExempt[name]
@@ -517,5 +540,155 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	if walked == 0 || walked+hooks != mounted {
 		t.Fatalf("walked %d rows and left out %d test hooks, want every one of the %d the server mounts", walked, hooks, mounted)
 	}
+	f.holdHiddenWrites(t, tour, writes)
 	t.Logf("walked %d rows, left out %d test hooks; %d blind", walked, hooks, blind)
+}
+
+// writeValues are the rows a write of hiddenWrites names: HIDDEN's, with the thread of HIDDEN's that
+// sightOutsider wrote in (seedOutsidersHiddenRows), or rows nobody holds, each of its own shape.
+type writeValues struct {
+	session, ask, document, issue, thread, project string
+}
+
+// hiddenWrites are the writes of the sightFiltered rows whose handlers hold the rows a write names
+// to its caller's viewer, each with the path and body it is sent at values: a message to a session,
+// a broadcast to it, the caller's mark of the session, an ask, a document, an issue and a thread,
+// the Inbox's narrowing to a project, and a Define of an ask's words.
+var hiddenWrites = []struct {
+	name string
+	at   func(v writeValues) (path string, body any)
+}{
+	{"POST /api/v1/agents/{session_id}/messages", func(v writeValues) (string, any) {
+		return "/api/v1/agents/" + v.session + "/messages", map[string]any{"body": "A note for the session.", "delivery": "aside"}
+	}},
+	{"POST /api/v2/agents/{session_id}/messages", func(v writeValues) (string, any) {
+		return "/api/v2/agents/" + v.session + "/messages", map[string]any{"body": "A note for the session.", "delivery": "aside"}
+	}},
+	{"POST /api/v1/broadcasts", func(v writeValues) (string, any) {
+		return "/api/v1/broadcasts", map[string]any{"body": "A broadcast for the session.", "delivery": "btw", "session_ids": []string{v.session}}
+	}},
+	{"POST /api/v2/broadcasts", func(v writeValues) (string, any) {
+		return "/api/v2/broadcasts", map[string]any{"body": "A broadcast for the session.", "delivery": "btw", "session_ids": []string{v.session}}
+	}},
+	{"PUT /api/v1/me/agents/{session_id}/state", func(v writeValues) (string, any) {
+		return "/api/v1/me/agents/" + v.session + "/state", map[string]any{"pinned": true}
+	}},
+	{"PUT /api/v1/me/asks/{id}/snooze", func(v writeValues) (string, any) {
+		return "/api/v1/me/asks/" + v.ask + "/snooze", map[string]any{"snoozed_until": time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)}
+	}},
+	{"DELETE /api/v1/me/asks/{id}/snooze", func(v writeValues) (string, any) {
+		return "/api/v1/me/asks/" + v.ask + "/snooze", nil
+	}},
+	{"PUT /api/v1/me/documents/{id}/read", func(v writeValues) (string, any) {
+		return "/api/v1/me/documents/" + v.document + "/read", map[string]any{"version": 1}
+	}},
+	{"PUT /api/v1/me/issues/{key}/state", func(v writeValues) (string, any) {
+		return "/api/v1/me/issues/" + v.issue + "/state", map[string]any{"pinned": true}
+	}},
+	{"PUT /api/v1/me/threads/{id}/read", func(v writeValues) (string, any) {
+		return "/api/v1/me/threads/" + v.thread + "/read", map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}
+	}},
+	{"POST /api/v1/me/inbox/read", func(v writeValues) (string, any) {
+		return "/api/v1/me/inbox/read", map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano), "project": []string{v.project}}
+	}},
+	{"POST /api/v1/me/inbox/read-by-type", func(v writeValues) (string, any) {
+		return "/api/v1/me/inbox/read-by-type", map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano),
+			"type": []string{"comment"}, "project": []string{v.project}}
+	}},
+	{"POST /api/v1/me/inbox/dismiss", func(v writeValues) (string, any) {
+		return "/api/v1/me/inbox/dismiss", map[string]any{"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano), "project": []string{v.project}}
+	}},
+	{"POST /api/v1/me/inbox/dismiss-by-type", func(v writeValues) (string, any) {
+		return "/api/v1/me/inbox/dismiss-by-type", map[string]any{"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano),
+			"type": []string{"comment"}, "project": []string{v.project}}
+	}},
+	{"PATCH /api/v2/me/marks", func(v writeValues) (string, any) {
+		return "/api/v2/me/marks", map[string]any{"items": []map[string]any{{"kind": "issue", "id": v.issue, "pinned": true}}}
+	}},
+	{"PATCH /api/v2/me/marks/{kind}/{id}", func(v writeValues) (string, any) {
+		return "/api/v2/me/marks/issue/" + v.issue, map[string]any{"pinned": true}
+	}},
+	{"POST /api/v1/definitions", func(v writeValues) (string, any) {
+		return "/api/v1/definitions", map[string]any{"ask_id": v.ask, "words": []string{"tour"}}
+	}},
+	{"POST /api/v2/definitions", func(v writeValues) (string, any) {
+		return "/api/v2/definitions", map[string]any{"ask_id": v.ask, "words": []string{"tour"}}
+	}},
+}
+
+// holdHiddenWrites sends each write of hiddenWrites, its row of routes by name, once
+// seedOutsidersHiddenRows has given sightOutsider rows of HIDDEN's that the write would change:
+//
+//   - as sightRestricted and as sightOutsider at HIDDEN's values, it changes no row of any table
+//     (databaseFingerprint), calls no model, and answers the status and code the same write answers
+//     at rows nobody holds;
+//   - as sightControl, who sees HIDDEN, at HIDDEN's values, it is taken or changes a row, so the
+//     write at those values is one the fingerprint would see.
+func (f *sightFixture) holdHiddenWrites(t *testing.T, tour *routeTour, routes map[string]apiRoute) {
+	t.Helper()
+	hidden := writeValues{session: f.hiddenSession, ask: f.hidden.ask, document: f.hidden.document, issue: f.hidden.issue,
+		thread: f.seedOutsidersHiddenRows(t), project: sightHidden}
+	missing := writeValues{session: "session-nobody-holds-0001", ask: uuid.NewString(), document: uuid.NewString(),
+		issue: sightHidden + "-1999999999", thread: uuid.NewString(), project: "ZNOPE"}
+	for _, write := range hiddenWrites {
+		route, walked := routes[write.name]
+		if !walked {
+			t.Errorf("%s is no sightFiltered write the server mounts", write.name)
+			continue
+		}
+		path, body := write.at(hidden)
+		for _, login := range []string{sightRestricted, sightOutsider} {
+			request := fmt.Sprintf("%s %s at HIDDEN's values as %s", route.Method, path, login)
+			awaitBackgroundWrites(t, f.rig.served)
+			before, calls := databaseFingerprint(t, f.rig.database), len(tour.rewriteModel.Requests())
+			answer := dispatchRequest(t, f.rig.handler, route.Method, path, body, login)
+			awaitBackgroundWrites(t, f.rig.served)
+			assertUnchanged(t, request, before, databaseFingerprint(t, f.rig.database))
+			if made := len(tour.rewriteModel.Requests()) - calls; made != 0 {
+				t.Errorf("%s made %d model calls, want none", request, made)
+			}
+			missingPath, missingBody := write.at(missing)
+			nobody := dispatchRequest(t, f.rig.handler, route.Method, missingPath, missingBody, login)
+			if answer.Code != nobody.Code || gateRefusalOf(answer).Code != gateRefusalOf(nobody).Code {
+				t.Errorf("%s answered %d %.600s, and at rows nobody holds (%s) %d %.600s; want one status and code",
+					request, answer.Code, answer.Body.String(), missingPath, nobody.Code, nobody.Body.String())
+			}
+		}
+		awaitBackgroundWrites(t, f.rig.served)
+		before := databaseFingerprint(t, f.rig.database)
+		taken := dispatchRequest(t, f.rig.handler, route.Method, path, body, sightControl)
+		awaitBackgroundWrites(t, f.rig.served)
+		if taken.Code >= http.StatusMultipleChoices && maps.Equal(before, databaseFingerprint(t, f.rig.database)) {
+			t.Errorf("%s %s at HIDDEN's values as %s, who sees HIDDEN, answered %d %.600s and changed no row; want the write taken",
+				route.Method, path, sightControl, taken.Code, taken.Body.String())
+		}
+	}
+}
+
+// seedOutsidersHiddenRows makes HIDDEN public for a moment, in which sightOutsider comments on
+// HIDDEN's issue and snoozes HIDDEN's ask, as a member who wrote in HIDDEN before it turned private
+// holds rows of it; once HIDDEN is private again, sightControl and alice reply to that comment, so
+// its thread is unread to both viewers. It answers the comment's thread. sightRestricted, whose list
+// names SEEN alone, sees HIDDEN at no moment, so it holds no row of HIDDEN's.
+func (f *sightFixture) seedOutsidersHiddenRows(t *testing.T) string {
+	t.Helper()
+	f.hiddenNoLonger(t)
+	thread := seededRowID(t, sightOutsider+"'s comment on HIDDEN's issue", http.StatusCreated,
+		dispatchRequest(t, f.rig.handler, http.MethodPost, "/api/v1/issues/"+f.hidden.issue+"/comments",
+			map[string]any{"body": "A remark on HIDDEN by " + sightOutsider + "."}, sightOutsider))
+	snooze := map[string]any{"snoozed_until": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)}
+	if snoozed := dispatchRequest(t, f.rig.handler, http.MethodPut, "/api/v1/me/asks/"+f.hidden.ask+"/snooze", snooze, sightOutsider); snoozed.Code != http.StatusOK {
+		t.Fatalf("snooze HIDDEN's ask as %s: %d %s", sightOutsider, snoozed.Code, snoozed.Body.String())
+	}
+	accessWrite(t, f.rig.database, "make HIDDEN private again", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(context.Background(), tx, f.rig.deps.Events, sightHidden, model.ProjectPrivate,
+			model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	for _, login := range []string{sightControl, "alice"} {
+		seededRowID(t, login+"'s reply to "+sightOutsider+"'s comment", http.StatusCreated,
+			dispatchRequest(t, f.rig.handler, http.MethodPost, "/api/v1/issues/"+f.hidden.issue+"/comments",
+				map[string]any{"body": "A reply on HIDDEN by " + login + ".", "reply_to": thread}, login))
+	}
+	return thread
 }
