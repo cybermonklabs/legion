@@ -517,9 +517,9 @@ func TestTheSettlementKeepsItsIdentityFields(t *testing.T) {
 }
 
 // mainClassify is main's classify (testdata/main-build/render.go.txt, captured verbatim from
-// main at the merge base), read with go/parser: the group named by each conclusion word its
-// switch over a completed check's conclusion names and the group of any other word, and the same
-// for its switch over the status of a check that has not completed.
+// main at 843acbaa), read with go/parser: the group named by each conclusion word its switch over a
+// completed check's conclusion names and the group of any other word, and the same for its switch
+// over the status of a check that has not completed.
 type mainClassify struct {
 	conclusions, statuses        map[string]string
 	otherConclusion, otherStatus string

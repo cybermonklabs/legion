@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -287,7 +288,9 @@ func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 // write from it (settlementFrom) changes st where st is a record the build before wrote last
 // (derivedExt nil), or changes st's readiness, groups, snapshot or marker where this build derived
 // st. A write of a derived record that would change only Ext's EvidenceSeq or Listing, or a
-// check's App, restores nothing. With no active evidence the bridge's own guards hold the record
+// check's App, restores nothing. The write is judged as it is written: where value's statuses take
+// the record past its bound, they give way (atBounds), so a record whose statuses gave way there is
+// not written again for them. With no active evidence the bridge's own guards hold the record
 // (Option X), and this restores nothing.
 func (s *Store) restores(value evidenceValue, st State) bool {
 	if value.Seq == 0 {
@@ -299,6 +302,20 @@ func (s *Store) restores(value evidenceValue, st State) bool {
 	}
 	if derivedExt(st.Ext) == nil {
 		return true
+	}
+	for _, way := range []giveWay{newestGiveWay, statusesGiveWay} {
+		if len(derived.Statuses) == 0 && len(derived.Ext.AllStatuses) == 0 {
+			break
+		}
+		probe := derived
+		if _, err := sealRecord(Key(st.Owner, st.Repo, st.Number, st.SHA), &probe, true, st.Hash(), st.Generation); !errors.Is(err, bus.ErrTooLarge) {
+			break
+		}
+		derived, stale = st, false
+		derived.giveWay = way
+		if !s.settlementFrom(value, nil, &stale)(&derived) {
+			return stale
+		}
 	}
 	return settlementReady(st) != settlementReady(derived) || st.Hash() != derived.Hash() ||
 		!maps.Equal(groupsOf(st, settledPlacement(st)), groupsOf(derived, settledPlacement(derived))) ||
@@ -776,7 +793,9 @@ func heldListing(st State) *Listing {
 //     listing-only suite changes and status metadata changes re-arm nothing. A marked merge-window
 //     run replacing no run or a marked window run re-arms only a settled record, keeping SettledHash:
 //     the snapshot excludes it, so a waiting claim keeps its one request and an already-verified
-//     snapshot needs no new request (resettles).
+//     snapshot needs no new request (resettles). Where the write passes the record's bound, value's
+//     statuses give way as State.giveWay says (atBounds): the newest status of each context
+//     first, which the build before's record never holds, then every status.
 //   - On a record the build before wrote last, which holds no Ext, Ext and schema 2 come back with
 //     no change of an entry: the write re-arms nothing and moves no generation (State.restored),
 //     unless the build before last settled the record (marked, SettledEmitted) and this build's
@@ -808,6 +827,12 @@ func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *boo
 		}
 		now := s.clock.Now().UnixMilli()
 		next := value.pullFields(*st, now, s.mergeWindowRun)
+		if st.giveWay >= newestGiveWay {
+			next.ext.AllStatuses = nil
+		}
+		if st.giveWay == statusesGiveWay {
+			next.statuses = nil
+		}
 		if len(next.checks) == 0 && len(next.suites) == 0 && len(next.statuses) == 0 && len(next.ext.AllStatuses) == 0 &&
 			held == nil && len(st.Checks) == 0 && len(st.Suites) == 0 && len(st.Statuses) == 0 {
 			return false

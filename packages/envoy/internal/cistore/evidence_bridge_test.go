@@ -139,12 +139,55 @@ func (r *bridgeRig) verifyingStore(t *testing.T) *Store {
 	return openStore(t, r.conn, WithEvidenceBucket(r.handle), WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(t, r.fake)))
 }
 
-// mainFold is a store of the same CI bucket with no evidence bucket: its writes fold observations
-// by the build before's rules (applyCheckRun, recordSuite and recordStatus, unchanged since the
-// merge base) and drop Ext, as the build before writes a record.
+// mainFold is a listener of the build before on the rig's CI bucket: a store with no evidence
+// bucket whose every write reads the record as main's State reads it, with no ext, and stores it
+// as main's does, with no ext at schema 1. Main's State has no Ext, so main's transitions see
+// neither the publishing mark nor the other runs this build keeps there: stripExt takes ext off the
+// stored record just before each write's compare-and-swap (casHook), which then loses, and the
+// write applies again to the record without it. A write that changes nothing leaves the record as
+// it is, as main's does. Its folds (applyCheckRun, recordSuite and recordStatus) are this build's
+// for a store with no evidence bucket. They store what main's store, and differ in two answers: a
+// commit status in a state that has not ended is no change and no error, where main's recordStatus
+// answers an error, and a workflow run's event alone, which main never maps, is no change.
 func (r *bridgeRig) mainFold(t *testing.T) *Store {
 	t.Helper()
-	return openStore(t, r.conn, WithClock(stampsOn(t, r.fake)))
+	s := openStore(t, r.conn, WithClock(stampsOn(t, r.fake)))
+	s.casHook = func(key string) { stripExt(t, s, key) }
+	return s
+}
+
+// stripExt takes ext off key's record as s's bucket stores it, at schema 1, as main's State reads
+// the record and main's write stores it. A record that holds no ext, or none at all, is left as it
+// is, and a write that lands first leaves the record to the hook's next call, which the write's
+// retry makes.
+func stripExt(t *testing.T, s *Store, key string) {
+	kv := s.watcher.KV().Legacy()
+	entry, err := kv.Get(key)
+	if errors.Is(err, natsgo.ErrKeyNotFound) {
+		return
+	}
+	if err != nil {
+		t.Errorf("read %s to take its ext off: %v", key, err)
+		return
+	}
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(entry.Value(), &wire); err != nil {
+		t.Errorf("decode %s to take its ext off: %v", key, err)
+		return
+	}
+	if _, ok := wire["ext"]; !ok {
+		return
+	}
+	delete(wire, "ext")
+	wire["schema"] = json.RawMessage("1")
+	raw, err := json.Marshal(wire)
+	if err != nil {
+		t.Errorf("encode %s without its ext: %v", key, err)
+		return
+	}
+	if _, err := kv.Update(key, raw, entry.Revision()); err != nil && !bus.IsCASConflict(err) {
+		t.Errorf("take the ext off %s: %v", key, err)
+	}
 }
 
 // expireEvidence removes every value of the evidence bucket with no marker left, as the bucket's
@@ -1468,10 +1511,11 @@ func TestARecordOutOfStepWithItsHeadRecordIsNotSettledHere(t *testing.T) {
 // Each build claims, publishes and marks only its own claim. A claim main holds is neither
 // published nor written here: this build's passes within its window publish nothing and leave the
 // record main stored while its loop held the claim (testdata/main-build/settled-with-claim.json)
-// byte for byte, and once main marks it, they publish nothing of it either. A claim of this build's
-// whose record main's build writes before this build publishes, with a run the head's evidence
-// record lacks, is published nothing of and not marked here, and this build's next write folds
-// main's run into the evidence record.
+// byte for byte, and once main marks it, they publish nothing of it either. Main's claim of a
+// record this build wrote is stored as main stores every record, with no ext at schema 1, while
+// main's loop publishes it. A claim of this build's whose record main's build writes before this
+// build publishes, with a run the head's evidence record lacks, is published nothing of and not
+// marked here, and this build's next write folds main's run into the evidence record.
 func TestAClaimOfTheOtherBuildIsNeitherPublishedNorMarkedHere(t *testing.T) {
 	t.Run("main's claim", func(t *testing.T) {
 		r := newBridgeRig(t)
@@ -1489,6 +1533,22 @@ func TestAClaimOfTheOtherBuildIsNeitherPublishedNorMarkedHere(t *testing.T) {
 		runSummaryTick(r.store, pub, 5*time.Second, logging.New("test"))
 		if stored, _, _ := storedRaw(t, r.store, key); pub.count() != 0 || !bytes.Equal(stored, marked) {
 			t.Fatalf("this build published %d settlements of the record main marked or wrote it", pub.count())
+		}
+	})
+
+	t.Run("main's claim of a record this build wrote", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		observeEvidence(t, r.store, o)
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		main := r.mainFold(t)
+		_, _, revision := storedRaw(t, main, key)
+		cachedAt(t, main, key, revision)
+		runStuck(t, func(pub Publisher) {
+			testSummarizer(main, 0).pass(t.Context(), pub, logging.New("test"), r.fake.Now().UnixMilli())
+		})
+		if _, wire, _ := storedRaw(t, r.store, key); wire["claim"] == nil || wire["ext"] != nil || string(wire["schema"]) != "1" {
+			t.Fatalf("main's claim stored claim %s, ext %s and schema %s; want main's claim with no ext at schema 1", wire["claim"], wire["ext"], wire["schema"])
 		}
 	})
 
