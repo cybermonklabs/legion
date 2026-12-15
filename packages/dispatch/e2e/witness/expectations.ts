@@ -196,6 +196,10 @@ export const doubledHeader: PlacementExpectation = {
  *    main oracle;
  *  - `lost to a limit`: a limit whose result the case names (`WitnessCase.whenOld`): exactly its
  *    losses on every surface, and its placement;
+ *  - `placed as at main`: R5's fourth limit, the API's move on a process of the previous release:
+ *    the document `main` gives on every surface (`WitnessCase.previousApi`), whatever the judge
+ *    reads of its words and boxes;
+ *  - `refused as at main`: the same, where that server refuses the move, as `main`'s does;
  *  - `recorded only`: its verdict is recorded and the row passes;
  *  - `not producible`: the schema result. */
 export type RowClass =
@@ -206,6 +210,8 @@ export type RowClass =
   | "deletion control"
   | "typed-word loss asserted; rest recorded"
   | "lost to a limit"
+  | "placed as at main"
+  | "refused as at main"
   | "recorded only"
   | "not producible";
 
@@ -400,6 +406,16 @@ export function rowExpectation(row: RowPlace): RowExpectation {
         "so the typist's page finds no target"
     );
   }
+  const previousApi = apiPrevious ? witnessCase.previousApi?.[order] : undefined;
+  if (structural && previousApi !== undefined) {
+    return {
+      class: previousApi.refused ? "refused as at main" : "placed as at main",
+      placement: previousApi.placement,
+      why:
+        "R5's fourth limit: a process of the previous release makes the API's move by " +
+        "rewriting the items in place, as main's does",
+    };
+  }
   const atMain = witnessCase.asAtMain?.[order];
   return {
     class: "preserved",
@@ -436,6 +452,8 @@ export function resultFailures(want: RowExpectation, read: Judgement | null): st
   }
   if (read.verdict === "not producible") return ["no content judgement"];
   if (read.surfaces.length === 0) return ["no surface was judged"];
+  // `main`'s document is the assertion, read by placement; the judge counts what it moves as lost.
+  if (want.class === "placed as at main" || want.class === "refused as at main") return [];
   const lost = read.lost.map(({ kind, surface, what }) => `${surface}: ${kind} ${what}`).sort();
   const deleted = want.placement?.deleted ?? [];
   const words = want.class === "lost as at main" ? (want.lost ?? []) : deleted;
