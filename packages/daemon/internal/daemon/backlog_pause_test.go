@@ -271,8 +271,9 @@ func backlogWorkOnRealShim(t *testing.T, pods *podEndingRuntime) (*backlogShimSa
 }
 
 // (a) A child in its run moved to backlog by a person is paused, not taken out: its generation,
-// phase and claims stay, its work is saved through a live role's shim, its agents stop with their
-// sessions kept, its pod goes and its slot is given back.
+// phase and claims stay, its work is saved through a live role's shim, its agents' sessions end
+// with their sessions kept — the planner's running turn cut off at once, since a move to backlog
+// freezes every writer of its issue (RequestEnd.CutsTurn) — its pod goes and its slot is given back.
 func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -296,7 +297,6 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 	rig.apply("waiting-child", intake.DispatchIssue{Key: waiting, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated",
 		Status: "todo", Title: waiting, Parent: doorRoot, Rank: "W"})
 	rig.drain()
-	childToBacklog(rig)
 	var line []record.LineEntry
 	var slots []record.Slot
 	var rankCurrent bool
@@ -335,8 +335,9 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 		len(waitingOn) != 0 || !slices.ContainsFunc(line, func(entry record.LineEntry) bool {
 		return entry.Issue.Key == waiting && entry.Kind == record.LineFirstPhase
 	}) {
-		t.Fatalf("before the close, slots = %+v, line = %+v, rank current = %t, mirrored todo = %t, blockers = %v; want the child holding one of three slots and %s waiting without one", slots, line, rankCurrent, mirrored, waitingOn, waiting)
+		t.Fatalf("before the backlog, slots = %+v, line = %+v, rank current = %t, mirrored todo = %t, blockers = %v; want the child holding one of three slots and %s waiting without one", slots, line, rankCurrent, mirrored, waitingOn, waiting)
 	}
+	childToBacklog(rig)
 	const savedRef = "refs/heads/legion-saved/LEGION-2/legion-2"
 	savedHead := run.Run(filepath.Dir(remote), "git", "--git-dir="+remote, "rev-parse", savedRef)
 	run.Run(filepath.Dir(remote), "git", "--git-dir="+remote, "merge-base", "--is-ancestor", unpushed, savedRef)
@@ -345,16 +346,11 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 			t.Fatalf("%s on the saved ref = %q, want %q", file, got, want)
 		}
 	}
-	if ended := pods.endedPods(); len(ended) != 0 {
-		t.Fatalf("the pods %v ended while the planner was in its turn, want the pod kept until its stop", ended)
+	// The phase task the cut turn held is retired with the session's end, so the start that
+	// brings the child back hands over its step's task; the record keeps the turn it cut off.
+	if cut := rig.machine(doorChild, claim.RolePlanner).Claim(); !cut.EndedWork.Turn || cut.Pending != nil {
+		t.Fatalf("the planner after the backlog = %+v, want its running turn recorded cut off and its phase task retired", cut)
 	}
-	// The planner is in its turn, so its stop waits for the turn to end, and the pod's close for
-	// that stop: the turn ends, and the rows that waited are made due again.
-	handleAll(t, planner, supervise.StreamTurnEnd{Claim: planner.Claim().Token})
-	if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
-		t.Fatal(err)
-	}
-	rig.drain()
 
 	got := readIssue(t, rig.pool, doorChild)
 	if got.Phase != before.Phase || got.Generation != before.Generation || got.Status != record.BacklogStatus {
@@ -391,11 +387,11 @@ func TestABacklogMoveSavesTheChildsWorkStopsItsAgentsAndGivesBackItsSlot(t *test
 	}
 }
 
-// Work an agent makes in the turn it is in when the save runs is not on origin, so once every stop
-// has landed the pod's launcher reads the workspace again before the pod goes, leaving out the
-// commits the save pushed, which origin now holds: a pod that holds other work stays, the pause
-// shows what it holds, the owner is told and the issue keeps its slot; the pod goes and the slot
-// comes back once a read finds nothing unsaved.
+// Work an agent makes in the turn it is in between the save and the end that cuts that turn off is
+// not on origin, so once every stop has landed the pod's launcher reads the workspace again before
+// the pod goes, leaving out the commits the save pushed, which origin now holds: a pod that holds
+// other work stays, the pause shows what it holds, the owner is told and the issue keeps its slot;
+// the pod goes and the slot comes back once a read finds nothing unsaved.
 func TestAPausedPodThatHoldsWorkMadeAfterTheSaveStays(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -407,9 +403,8 @@ func TestAPausedPodThatHoldsWorkMadeAfterTheSaveStays(t *testing.T) {
 	planner := rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
 	handleAll(t, planner, supervise.StreamTurnStart{Claim: planner.Claim().Token})
-	childToBacklog(rig)
 	rig.rt.ScriptWorkspaceWork(doorChild, runtime.WorkspaceWork{Head: "h", Commits: []string{"late1"}, Count: 1})
-	handleAll(t, planner, supervise.StreamTurnEnd{Claim: planner.Claim().Token})
+	childToBacklog(rig)
 	due := func() {
 		if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where issue = $1`, doorChild); err != nil {
 			t.Fatal(err)
