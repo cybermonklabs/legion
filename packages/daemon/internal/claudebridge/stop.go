@@ -773,8 +773,12 @@ type recordedFrame struct {
 // recorded, before it is written: that frame is never handed over, whatever its record does next,
 // so Claude Code has nothing of the step to interrupt. The frame is p's as the frame of a step
 // Claude Code never took is (settleStop): a person's Send is withdrawn, named in p's answer, and any
-// other delivery is answered not taken. It records what a press records of the Sends it holds no
-// frame of (recordUnpressed). The turn the frame was to be a step of then ends.
+// other delivery is answered not taken. A claude-envoy 7.3.0 card is a person's Send there, known
+// by its envelope (handedSendOf), and is withdrawn as a saved line once its withdrawn record is
+// durable, since its handover record may have reached the journal's file (markFiled): answered
+// not taken, the relay would offer it again and the bridge would hand it over. It records what a
+// press records of the Sends it holds no frame of (recordUnpressed). The turn the frame was to be
+// a step of then ends.
 func (b *bridge) stopRecording(p *turnStop) {
 	f := b.recordingFrame
 	b.recording, b.recordingUUID, b.recordingFrame = false, "", nil
