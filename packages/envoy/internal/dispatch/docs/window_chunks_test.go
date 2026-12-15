@@ -281,7 +281,7 @@ func TestAWindowWriteOfManyChangedEmbeddedWindowsCommitsInBoundedTransactions(t 
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("split write = %+v, single statement = %+v", got, want)
 	}
-	trace.requireBounded(t, 11)
+	trace.requireBounded(t, 11*refs.WindowHNSWInserts(refs.DocumentWindowKind))
 	if len(trace.inserts) != 12 {
 		t.Errorf("window transactions = %v, want eleven prewrites of a row each and the last statement", trace.inserts)
 	}
@@ -310,7 +310,7 @@ func TestAWindowWriteStopsWhenAVersionLandsBetweenChunks(t *testing.T) {
 			if when == "before the first chunk" {
 				trace.prepared = func() { landWindowVersion(t, database, id) }
 			} else {
-				wantInserts = 1
+				wantInserts = refs.WindowHNSWInserts(refs.DocumentWindowKind)
 				trace.committed = func(n int) {
 					if n == 1 {
 						landWindowVersion(t, database, id)
@@ -362,7 +362,7 @@ func TestAWindowWriteWritesNoWindowForADocumentRemovedBetweenChunks(t *testing.T
 	if got := windowTextsOf(t, database, refs.DocumentWindowKind, id); !reflect.DeepEqual(got, atRemoval) {
 		t.Errorf("windows changed after removal: %v -> %v", atRemoval, got)
 	}
-	trace.requireBounded(t, 1)
+	trace.requireBounded(t, refs.WindowHNSWInserts(refs.DocumentWindowKind))
 }
 
 func TestAHugeWindowWriteResumesAfterTheTicksChunkBudget(t *testing.T) {
@@ -381,7 +381,7 @@ func TestAHugeWindowWriteResumesAfterTheTicksChunkBudget(t *testing.T) {
 	if written, err := service.windowDocument(context.Background(), id, &budget); err != nil || !written {
 		t.Fatalf("resumed windowDocument = %t, %v", written, err)
 	}
-	trace.requireBounded(t, 11)
+	trace.requireBounded(t, 11*refs.WindowHNSWInserts(refs.DocumentWindowKind))
 }
 
 func itemWindowParagraphs(word string) string {
@@ -474,7 +474,7 @@ func TestAnItemWindowWriteStopsWhenItsTextMovesBetweenChunks(t *testing.T) {
 	if written, err := service.windowItem(context.Background(), refs.ItemMessage, id, &budget); err != nil || written {
 		t.Fatalf("windowItem after edit = %t, %v; want false, nil", written, err)
 	}
-	trace.requireBounded(t, 2)
+	trace.requireBounded(t, refs.WindowHNSWInserts(refs.ItemMessage.WindowKind()))
 	var owed, blocksOwed bool
 	if err := database.Pool.QueryRow(context.Background(), `select windows_owed_at is not null, owed_at is not null
 		from message_block_state where message_id = $1`, id).Scan(&owed, &blocksOwed); err != nil || !owed || !blocksOwed {
@@ -506,7 +506,7 @@ func TestAnItemWindowWriteWritesNoWindowForAnItemRemovedBetweenChunks(t *testing
 	if got := windowTextsOf(t, database, kind.WindowKind(), kind.WindowOwnerKey(id)); !reflect.DeepEqual(got, atRemoval) {
 		t.Errorf("windows changed after item removal: %v -> %v", atRemoval, got)
 	}
-	trace.requireBounded(t, 2)
+	trace.requireBounded(t, refs.WindowHNSWInserts(kind.WindowKind()))
 }
 
 func TestAWindowWriteSplitsVectorsThatLandAfterThePreparatoryRead(t *testing.T) {
@@ -541,7 +541,7 @@ func TestAWindowWriteSplitsVectorsThatLandAfterThePreparatoryRead(t *testing.T) 
 	if written, err := service.windowDocument(context.Background(), id, &budget); err != nil || !written {
 		t.Fatalf("windowDocument on the next tick = %t, %v", written, err)
 	}
-	trace.requireBounded(t, 11)
+	trace.requireBounded(t, 11*refs.WindowHNSWInserts(refs.DocumentWindowKind))
 }
 
 // The window arm's last statement rewrites at most one row holding a vector, of a kind with one

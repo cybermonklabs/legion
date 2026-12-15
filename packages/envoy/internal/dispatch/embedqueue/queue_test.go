@@ -1651,7 +1651,9 @@ func (e *claimLeftEmbedder) Embed(ctx context.Context, texts []string, _ embed.I
 // renewed first: the call reads the claim pushed out claimWindow from the renewal's now(), later
 // than the held scan's start. Dated after the scan, the claim read scanHeld younger, was not
 // renewed, and the call read the scan's own claim: claimWindow past the held scan's start,
-// exactly. The held scan's start is read from pg_stat_activity while it waits.
+// exactly. The held scan's start is read from pg_stat_activity while it waits. The trigger's
+// function waits with no lock_timeout of its own: it stands for a slow scan, which waits for no
+// lock, where the statement's 1 ms lock try (writeBoundSetting) would refuse it and claim nothing.
 func TestAClaimIsDatedBeforeTheScanThatMadeIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1660,7 +1662,7 @@ func TestAClaimIsDatedBeforeTheScanThatMadeIt(t *testing.T) {
 		seedIssue(t, database, "SCAN", id, fmt.Sprintf("Title %d", i))
 	}
 	const scanHeld = 5 * renewClaimInterval / 4
-	mustExec(t, database.Pool, `create function hold_claim() returns trigger language plpgsql as $$
+	mustExec(t, database.Pool, `create function hold_claim() returns trigger language plpgsql set lock_timeout = 0 as $$
 		begin perform pg_advisory_xact_lock(1); return new; end $$`)
 	mustExec(t, database.Pool, `create trigger hold_claim before update of next_attempt_at on embeddings
 		for each row execute function hold_claim()`)

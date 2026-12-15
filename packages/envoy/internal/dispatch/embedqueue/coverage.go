@@ -322,7 +322,9 @@ var insertMissingIssues = coverStatement{
 // newest version of each row (the guard and retainedVectorChange's vector test), so a row a
 // commit changed since the snapshot is skipped rather than written past either, and the issue
 // rows it reads need no lock, since a write of an issue's text with its trigger on rewrites the
-// row's content_hash, and one with its trigger off is the next pass's to repair.
+// row's content_hash, and one with its trigger off is the next pass's to repair. Its update waits
+// for no row lock another transaction holds, a worker's commit or a trigger write: the statement's
+// 1 ms lock try (runBounded) refuses it, and the pass leaves its keys to the next pass (apply).
 var repairStaleIssues = coverStatement{
 	find: coverFind(issuesWindow("$2", "$3", "$4"), `
 		select e.id as key, e.content_hash as seen, e.embedding is not null as vector
@@ -580,10 +582,10 @@ func (step coverStep) run(ctx context.Context, deps Deps, kind string) error {
 // statement changed to step's counter and calling changed after each statement that changed rows.
 // The next window starts after the last key the window before it examined, whatever that window
 // owed or changed, and a window that held fewer keys than its size ends the walk, so each key is
-// read once a walk. A row a change skips (SKIP LOCKED), or finds no longer owed, is left to the
-// next pass. A window's read and a change that writes no row holding a vector each run within
-// statementBound, the queue's work bound for one statement of its own, and a change that keeps
-// vectors runs under the server's bound (apply).
+// read once a walk. A row a change skips (SKIP LOCKED), finds no longer owed, or was refused the
+// lock of (apply), is left to the next pass. A window's read and a change that writes no row
+// holding a vector each run within statementBound, the queue's work bound for one statement of its
+// own, and a change that keeps vectors runs under the server's bound (apply).
 func (step coverStep) walk(ctx context.Context, q querier, changed func(), kind string) error {
 	own, limit := step.args, step.rows
 	var after *string
@@ -678,8 +680,10 @@ func (window coverWindow) changeEnd(start int, kind string) int {
 // apply changes the owed keys of window in [start, end). A change that keeps vectors runs under the
 // server's bound (runBounded) and returns its changed count and the first key past its HNSW insert
 // budget, if any (retainedVectorChange); one PostgreSQL ended at the bound warns of each key it
-// carried (warnRolledBack). Any other change runs within statementBound and consumes all the given
-// keys.
+// carried (warnRolledBack). A change runBounded sends that PostgreSQL refused a lock at its 1 ms
+// try (errLockRefused), such as a row a worker's commit holds, changed nothing: it logs each key it
+// carried (store.MeaningVectorOwnerBusy) and leaves them to the next pass, as a row SKIP LOCKED
+// skips. Any other change runs within statementBound and consumes all the given keys.
 func (s coverStatement) apply(ctx context.Context, q querier, own []any, kind string, window coverWindow, start, end int) (int64, *string, error) {
 	// The largest change has four additional arguments: keys, hashes, budget and weight.
 	args := make([]any, len(own), len(own)+4)
@@ -716,10 +720,11 @@ func (s coverStatement) apply(ctx context.Context, q querier, own []any, kind st
 		cancel()
 		n = tag.RowsAffected()
 	}
-	if errors.Is(err, errLockRefused) {
+	if errors.Is(err, errLockRefused) && ctx.Err() == nil {
 		for _, key := range window.keys[start:end] {
 			slog.Info(store.MeaningVectorOwnerBusy, "site", "coverage", "owner", meaningOwner(kind, key), "error", err)
 		}
+		return 0, nil, nil
 	}
 	if err != nil {
 		return 0, nil, fmt.Errorf("change %d keys from %q: %w", end-start, window.keys[start], err)
