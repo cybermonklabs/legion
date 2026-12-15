@@ -114,7 +114,11 @@ func TestRecordedMarkRefsSkipsAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 func TestRecordedMarkRefsReadsThroughTheAnchorIndexes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	for _, target := range anchorTargets {
+	for _, read := range []struct {
+		target    anchorTarget
+		statement string
+	}{{asksAnchorTarget, recordedAskMarksQuery}, {commentsAnchorTarget, recordedCommentMarksQuery}} {
+		target := read.target
 		t.Run(target.table, func(t *testing.T) {
 			ctx := context.Background()
 			tx, err := database.Pool.Begin(ctx)
@@ -128,7 +132,7 @@ func TestRecordedMarkRefsReadsThroughTheAnchorIndexes(t *testing.T) {
 			if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 				t.Fatalf("force generic plan mode: %v", err)
 			}
-			if _, err := tx.Exec(ctx, "prepare recorded_marks(text) as "+recordedMarksQuery(target)); err != nil {
+			if _, err := tx.Exec(ctx, "prepare recorded_marks(text) as "+read.statement); err != nil {
 				t.Fatalf("prepare recorded %s marks query: %v", target.table, err)
 			}
 			rows, err := tx.Query(ctx, "explain (costs off) execute recorded_marks('00000000-0000-4000-8000-00000000000a')")

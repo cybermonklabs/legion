@@ -1478,16 +1478,20 @@ func (result *agentConversationMessage) shapeFor(message model.Message, sendRequ
 	result.shapedMessage.shape(reader)
 }
 
-func (s *server) loadMessage(ctx context.Context, q queryer, issueKey, id string) (model.Message, error) {
-	query := `
+// messageByIDSQL reads the message $1 names as messageColumns, and issueMessageByIDSQL the one $1
+// names in the issue $2. Each is named so the static guards read its text where it is sent.
+const (
+	messageByIDSQL = `
 		select ` + messageColumns + `
 		from messages where id = $1`
-	args := []any{id}
+	issueMessageByIDSQL = messageByIDSQL + " and issue_key = $2"
+)
+
+func (s *server) loadMessage(ctx context.Context, q queryer, issueKey, id string) (model.Message, error) {
 	if issueKey != "" {
-		query += " and issue_key = $2"
-		args = append(args, issueKey)
+		return scanMessage(q.QueryRow(ctx, issueMessageByIDSQL, id, issueKey))
 	}
-	return scanMessage(q.QueryRow(ctx, query, args...))
+	return scanMessage(q.QueryRow(ctx, messageByIDSQL, id))
 }
 
 // insertedMessage is the message createStoredMessage inserts as messageColumns reads it back: its

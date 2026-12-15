@@ -8,6 +8,7 @@ package api
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"maps"
 	"os"
@@ -115,9 +116,18 @@ type keyedWriteGuard struct {
 	// poolStatements is every bare pool statement a keyed handler reaches, write or not, by the
 	// function that makes it: the guard's proof that it sees them.
 	poolStatements map[string]int
+	// interfaceStatements is every statement a keyed handler reaches sent through an interface that
+	// may hold a pool (interfaceStatement), on a pool or not, by the function that sends it.
+	interfaceStatements map[string]int
 	// carriers is every reached function that runs a statement whose SQL is one of its own
 	// parameters, by that parameter's index: its callers name the SQL, and are read instead.
 	carriers map[*types.Func]int
+	// planted is SQL the self-test sends in place of a statement's own, by the statement's call, so
+	// that the guard's own pass meets a statement it must refuse.
+	planted map[*ast.CallExpr]ast.Expr
+	// assigned is parameters the self-test has the guard read as assigned, by function and index,
+	// so that its own pass meets SQL it must not follow to the callers.
+	assigned map[*lockFunction]map[int]bool
 	// writingCall matches a call of any SQL function the migrations define to write a row
 	// (writingFunctions): a statement that selects one writes as an insert does.
 	writingCall *regexp.Regexp
@@ -185,9 +195,11 @@ func writingCallOf(functions []string) *regexp.Regexp {
 // parameter, and a statement that calls a SQL function a migration defines to write counted as
 // one - run on the shared pool itself or on any other pool or connection is refused, and so is a
 // transaction begun on one of those others, which the commit step never joins, unless it is
-// read-only. A statement whose SQL it cannot read at all is refused too, since it cannot be told
-// from a write. keyedWriteGuardStops and keyedWriteGuardAllowed name, with their reasons, what it
-// leaves.
+// read-only. A statement sent through an interface that may hold a pool, such as queryer, is judged
+// the same way on each keyed path where a pool, or a value the guard cannot place, reaches that
+// interface (throughInterface); a transaction handed down to it runs it inside itself. A statement
+// whose SQL it cannot read at all is refused too, since it cannot be told from a write.
+// keyedWriteGuardStops and keyedWriteGuardAllowed name, with their reasons, what it leaves.
 func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 	t.Parallel()
 	var offences []string
@@ -208,8 +220,9 @@ func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 // TestTheKeyedWriteGuardSeesWhatItGuards holds the guard to what it must see, so it cannot pass by
 // seeing nothing: every keyed write route of the table, the writes behind the comment and send
 // routes, the bare reads those handlers do make, the statement a caller names for a function that
-// takes its SQL as a parameter, the work a handler hands a Go method or starts with a go statement,
-// and a select of a SQL function that writes.
+// takes its SQL as a parameter, a statement sent through queryer on the pool and none sent on a
+// transaction, the work a handler hands a Go method or starts with a go statement, and a select of
+// a SQL function that writes.
 func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	t.Parallel()
 	guard := newKeyedWriteGuard(t)
@@ -247,6 +260,207 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 			t.Error("the guard does not read docs.Service.documentRooms's SQL through its callers")
 		}
 	}
+	// A statement sent through an interface that may hold a pool is judged where a keyed path hands
+	// that interface the pool, and nowhere a transaction reaches it. The keyed delivery writes hand
+	// loadMessage the pool (acceptDeliveryAs, retryMessageDelivery), and every keyed path hands
+	// writeNearCopyCheck a transaction (createIssueFrom's, writeNearCopyCheckApart's): with SQL the
+	// guard cannot read planted in each statement both send through queryer, the guard's own pass
+	// refuses each of loadMessage's and none of writeNearCopyCheck's.
+	if guard.interfaceStatements["api.server.loadMessage"] == 0 {
+		t.Errorf("the guard's own pass reads no statement api.server.loadMessage sends through queryer: %v", guard.interfaceStatements)
+	}
+	planted := newKeyedWriteGuard(t)
+	planted.planted = map[*ast.CallExpr]ast.Expr{}
+	plant := func(name string) []string {
+		fn := planted.graph.named[name]
+		if fn == nil || !planted.reached[fn] {
+			t.Errorf("the guard does not reach %s", name)
+			return nil
+		}
+		var lines []string
+		for _, call := range ownCalls(fn) {
+			if receiver, _ := planted.interfaceStatement(call); receiver != nil {
+				planted.planted[call] = ast.NewIdent("unreadableStatement")
+				lines = append(lines, planted.graph.line(fn.source, call))
+			}
+		}
+		if len(lines) == 0 {
+			t.Errorf("the guard reads no statement %s sends through an interface that may hold the pool", name)
+		}
+		return lines
+	}
+	loads, nears := plant("api.server.loadMessage"), plant("api.server.writeNearCopyCheck")
+	unreadable := map[string]bool{}
+	for _, offence := range planted.offences() {
+		if strings.Contains(offence.why, "cannot read") {
+			unreadable[offence.at] = true
+		}
+	}
+	for _, line := range loads {
+		if !unreadable[line] {
+			t.Errorf("the guard's pass refuses no planted statement at %s, which api.server.loadMessage sends through queryer on the pool", line)
+		}
+	}
+	for _, line := range nears {
+		if unreadable[line] {
+			t.Errorf("the guard's pass refuses the planted statement at %s, which api.server.writeNearCopyCheck sends through queryer on a transaction", line)
+		}
+	}
+	// A receiver handed down runs the statement inside a transaction only where its type holds
+	// Commit: neither the pool nor a struct that embeds it does.
+	if begin := guard.objects[guard.graph.named["store.Pool.Begin"]]; begin == nil {
+		t.Error("the guard reads no store.Pool.Begin, whose types the receiver control takes")
+	} else {
+		pool, tx := begin.Signature().Recv().Type(), begin.Signature().Results().At(0).Type()
+		wrapper := types.NewPointer(types.NewNamed(types.NewTypeName(token.NoPos, nil, "poolWrapper", nil),
+			types.NewStruct([]*types.Var{types.NewField(token.NoPos, nil, "Pool", pool, true)}, nil), nil))
+		if !runsInside(tx) {
+			t.Errorf("the guard does not take %s, a transaction, as running a statement inside itself", tx)
+		}
+		for _, bare := range []types.Type{pool, wrapper} {
+			if runsInside(bare) {
+				t.Errorf("the guard takes %s as running a statement inside a transaction", bare)
+			}
+		}
+	}
+	// A parameter a function assigns no longer holds what its caller passed, so neither a receiver
+	// nor SQL is followed through it: recordNearCopyRefusal assigns its ctx, and loadMessage assigns
+	// none of its parameters.
+	for _, parameter := range []struct {
+		function string
+		index    int
+		assigned bool
+	}{{"api.server.recordNearCopyRefusal", 0, true}, {"api.server.loadMessage", 1, false}} {
+		fn := guard.graph.named[parameter.function]
+		if fn == nil {
+			t.Errorf("the guard reads no %s, which the reassignment control takes", parameter.function)
+			continue
+		}
+		if got := guard.reassigned(fn, parameter.index); got != parameter.assigned {
+			t.Errorf("the guard reads %s's parameter %d as assigned %t, want %t", parameter.function, parameter.index, got, parameter.assigned)
+		}
+	}
+	// SQL a function receives as a parameter is read from its callers, and judged where it is sent
+	// once a function on the way assigns that parameter, in the guard's own pass. The control takes a
+	// reached function that sends through queryer on one of its parameters, with a reached caller that
+	// hands it the pool and passes another of its parameters from a parameter of its own, and plants
+	// that other parameter as the SQL of each such statement. Unassigned, the statements are refused
+	// only upstream of the function and of that caller; with the function's parameter read as
+	// assigned, at the function's sends; with the caller's, at the caller's call.
+	// docs.Service.documentRooms's bare pool statement, with its SQL parameter read as assigned, is
+	// refused where it is sent rather than read from its callers.
+	t.Run("SQL a function assigns is not followed to its callers", func(t *testing.T) {
+		rooms := guard.graph.named["docs.Service.documentRooms"]
+		if rooms == nil || !guard.reached[rooms] {
+			t.Fatal("the guard does not reach docs.Service.documentRooms, which the forwarding control takes")
+		}
+		roomsIndex, carries := guard.carriers[guard.objects[rooms]]
+		if !carries {
+			t.Fatal("the guard reads no SQL parameter of docs.Service.documentRooms, which the forwarding control takes")
+		}
+		sites := guard.callSites()
+		var (
+			sender       *lockFunction
+			sends        []*ast.CallExpr
+			sql          *ast.Ident
+			sqlIndex     int
+			through      callSite
+			throughIndex int
+		)
+		reached := slices.SortedFunc(maps.Keys(guard.reached), func(a, b *lockFunction) int { return strings.Compare(a.name, b.name) })
+	search:
+		for _, fn := range reached {
+			object := guard.objects[fn]
+			if object == nil || fn.body == nil {
+				continue
+			}
+			receiverIndex := -1
+			var calls []*ast.CallExpr
+			for _, call := range ownCalls(fn) {
+				receiver, _ := guard.interfaceStatement(call)
+				if receiver == nil {
+					continue
+				}
+				if index, held := guard.parameter(fn, receiver); held && !guard.reassigned(fn, index) && (receiverIndex < 0 || index == receiverIndex) {
+					receiverIndex, calls = index, append(calls, call)
+				}
+			}
+			if receiverIndex < 0 {
+				continue
+			}
+			params := object.Signature().Params()
+			for p := range params.Len() {
+				if p == receiverIndex || guard.reassigned(fn, p) {
+					continue
+				}
+				var ident *ast.Ident
+				ast.Inspect(fn.body, func(node ast.Node) bool {
+					if id, ok := node.(*ast.Ident); ok && guard.graph.info.Uses[id] == params.At(p) {
+						ident = id
+					}
+					return ident == nil
+				})
+				if ident == nil {
+					continue
+				}
+				for _, site := range sites[fn] {
+					if len(site.call.Args) != params.Len() || len(sites[site.fn]) == 0 {
+						continue
+					}
+					if typ := guard.staticType(site.call.Args[receiverIndex]); typ == nil || runsInside(typ) || mayHoldPool(typ) {
+						continue
+					}
+					if index, held := guard.parameter(site.fn, site.call.Args[p]); held && !guard.reassigned(site.fn, index) {
+						sender, sends, sql, sqlIndex, through, throughIndex = fn, calls, ident, p, site, index
+						break search
+					}
+				}
+			}
+		}
+		if sender == nil {
+			t.Fatal("the forwarding control finds no reached function that sends through queryer on a parameter, with a reached caller that hands it the pool and passes it a parameter of its own")
+		}
+		throughLine := guard.graph.line(through.fn.source, through.call)
+		var lines []string
+		for _, call := range sends {
+			lines = append(lines, guard.graph.line(sender.source, call))
+		}
+		run := func(assigned map[*lockFunction]map[int]bool) []keyedWriteOffence {
+			g := newKeyedWriteGuard(t)
+			g.planted, g.assigned = map[*ast.CallExpr]ast.Expr{}, assigned
+			for _, call := range sends {
+				g.planted[call] = sql
+			}
+			return g.offences()
+		}
+		refusedAt := func(offences []keyedWriteOffence, line string) bool {
+			return slices.ContainsFunc(offences, func(offence keyedWriteOffence) bool { return offence.at == line })
+		}
+		atSends := func(offences []keyedWriteOffence) bool {
+			return slices.ContainsFunc(lines, func(line string) bool { return refusedAt(offences, line) })
+		}
+		atRooms := func(offences []keyedWriteOffence) bool {
+			return slices.ContainsFunc(offences, func(offence keyedWriteOffence) bool { return offence.function == rooms.name })
+		}
+		offences := run(nil)
+		upstream := slices.ContainsFunc(offences, func(offence keyedWriteOffence) bool {
+			return strings.HasPrefix(offence.why, "a bare statement for ") && offence.at != throughLine && !slices.Contains(lines, offence.at)
+		})
+		if !upstream || atSends(offences) || refusedAt(offences, throughLine) || atRooms(offences) {
+			t.Errorf("with %s's parameter %d planted as its SQL and nothing assigned, the guard's pass refuses: %v; want it refused only upstream of %s and of %s (%s)",
+				sender.name, sqlIndex, offences, sender.name, through.fn.name, throughLine)
+		}
+		offences = run(map[*lockFunction]map[int]bool{sender: {sqlIndex: true}, rooms: {roomsIndex: true}})
+		if !atSends(offences) || !atRooms(offences) {
+			t.Errorf("with %s's parameter %d and %s's SQL parameter read as assigned, the guard's pass refuses: %v; want %s's planted statements where it sends them, and %s's",
+				sender.name, sqlIndex, rooms.name, offences, sender.name, rooms.name)
+		}
+		offences = run(map[*lockFunction]map[int]bool{through.fn: {throughIndex: true}})
+		if !refusedAt(offences, throughLine) {
+			t.Errorf("with %s's parameter %d read as assigned, the guard's pass refuses: %v; want %s's planted statement at %s's call, %s",
+				through.fn.name, throughIndex, offences, sender.name, through.fn.name, throughLine)
+		}
+	})
 	// The broadcast's resolution reads each session in an errgroup's Go callback, and a document
 	// room's failure is handled in a go statement: both are followed.
 	for _, function := range []string{"api.server.resolveBroadcastSessions", "docs.Service.failRoomLocked"} {
@@ -298,7 +512,8 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 	graph := copyLockGraph(t)
 	guard := &keyedWriteGuard{
 		graph: graph, objects: map[*lockFunction]*types.Func{}, routes: map[string]*lockFunction{},
-		reached: map[*lockFunction]bool{}, poolStatements: map[string]int{}, carriers: map[*types.Func]int{},
+		reached: map[*lockFunction]bool{}, poolStatements: map[string]int{}, interfaceStatements: map[string]int{},
+		carriers: map[*types.Func]int{},
 	}
 	for object, fn := range graph.declared {
 		guard.objects[fn] = object
@@ -543,26 +758,30 @@ func (g *keyedWriteGuard) writes(statement string) bool {
 }
 
 // offences reads every reached function's own bare pool statements, then the SQL each caller of a
-// carrier names.
+// carrier names. A statement sent through an interface that may hold a pool is judged on each path
+// that reaches it with one (throughInterface).
 func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 	var offences []keyedWriteOffence
 	refuse := func(fn *lockFunction, call ast.Node, why string) {
-		if _, allowed := keyedWriteGuardAllowed[fn.name]; !allowed {
-			offences = append(offences, keyedWriteOffence{g.graph.line(fn.source, call), fn.name, why})
+		if offence, refused := g.refused(fn, call, why); refused {
+			offences = append(offences, offence)
 		}
 	}
 	judge := func(fn *lockFunction, call ast.Node, sql ast.Expr, what string) {
-		text, known := literalText(sql, fn.pkg, g.graph.constants)
-		statement := sqlWhitespace.ReplaceAllString(strings.ToLower(text), " ")
-		switch {
-		case !known:
-			refuse(fn, call, "a bare "+what+" whose SQL the guard cannot read, so cannot tell from a write: name it with a constant")
-		case g.writes(statement):
-			refuse(fn, call, "a bare write: "+statement)
+		if offence, refused := g.judged(fn, call, sql, what); refused {
+			offences = append(offences, offence)
 		}
 	}
+	sites := g.callSites()
 	for fn := range g.reached {
 		for _, call := range ownCalls(fn) {
+			if receiver, what := g.interfaceStatement(call); receiver != nil {
+				g.interfaceStatements[fn.name]++
+				for _, statement := range g.throughInterface(sites, fn, call, receiver, what) {
+					judge(statement.fn, statement.at, statement.sql, statement.what)
+				}
+				continue
+			}
 			receiver, method := g.poolMethod(call)
 			if receiver == "" {
 				continue
@@ -580,7 +799,7 @@ func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 					continue
 				}
 				g.poolStatements[fn.name]++
-				if index, carried := g.parameter(fn, call.Args[1]); carried {
+				if index, carried := g.parameter(fn, call.Args[1]); carried && !g.reassigned(fn, index) {
 					g.carriers[g.objects[fn]] = index
 					continue
 				}
@@ -599,6 +818,272 @@ func (g *keyedWriteGuard) offences() []keyedWriteOffence {
 		}
 	}
 	return offences
+}
+
+func (g *keyedWriteGuard) refused(fn *lockFunction, call ast.Node, why string) (keyedWriteOffence, bool) {
+	if _, allowed := keyedWriteGuardAllowed[fn.name]; allowed {
+		return keyedWriteOffence{}, false
+	}
+	return keyedWriteOffence{g.graph.line(fn.source, call), fn.name, why}, true
+}
+
+func (g *keyedWriteGuard) judged(fn *lockFunction, call ast.Node, sql ast.Expr, what string) (keyedWriteOffence, bool) {
+	text, known := literalText(sql, fn.pkg, g.graph.constants)
+	statement := sqlWhitespace.ReplaceAllString(strings.ToLower(text), " ")
+	switch {
+	case !known:
+		return g.refused(fn, call, "a bare "+what+" whose SQL the guard cannot read, so cannot tell from a write: name it with a constant")
+	case g.writes(statement):
+		return g.refused(fn, call, "a bare write: "+statement)
+	}
+	return keyedWriteOffence{}, false
+}
+
+// statementMethods are the methods that send one statement whose SQL is their second argument.
+var statementMethods = map[string]bool{"Exec": true, "Query": true, "QueryRow": true}
+
+// interfaceStatement is the value call sends a statement on and the statement's kind, where call
+// is a statement method of an interface that may hold a bare pool (mayHoldPool), and nil for any
+// other call: a pool's own statements are poolMethod's, and a transaction's are inside it.
+func (g *keyedWriteGuard) interfaceStatement(call *ast.CallExpr) (ast.Expr, string) {
+	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || len(call.Args) < 2 {
+		return nil, ""
+	}
+	selection, ok := g.graph.info.Selections[selector]
+	if !ok || selection.Kind() != types.MethodVal || !mayHoldPool(selection.Recv()) {
+		return nil, ""
+	}
+	method, ok := selection.Obj().(*types.Func)
+	if !ok || !statementMethods[method.Name()] {
+		return nil, ""
+	}
+	parameters := method.Signature().Params()
+	if parameters.Len() < 2 || !types.Identical(parameters.At(1).Type(), types.Typ[types.String]) {
+		return nil, ""
+	}
+	return selector.X, types.TypeString(selection.Recv(), nil) + "." + method.Name()
+}
+
+func mayHoldPool(t types.Type) bool {
+	return types.IsInterface(t) && !runsInside(t)
+}
+
+// runsInside reports whether a value of type t, handed down as the receiver of a statement, runs
+// the statement inside a transaction: t holds Commit, as pgx.Tx does and neither a pool nor a type
+// that wraps one does.
+func runsInside(t types.Type) bool {
+	commit, _, _ := types.LookupFieldOrMethod(t, true, nil, "Commit")
+	return commit != nil
+}
+
+func (g *keyedWriteGuard) staticType(expr ast.Expr) types.Type {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		if variable, ok := g.graph.info.Uses[e].(*types.Var); ok {
+			return variable.Type()
+		}
+	case *ast.SelectorExpr:
+		if selection, ok := g.graph.info.Selections[e]; ok {
+			if selection.Kind() == types.FieldVal {
+				return selection.Type()
+			}
+			return nil
+		}
+		if variable, ok := g.graph.info.Uses[e.Sel].(*types.Var); ok {
+			return variable.Type()
+		}
+	}
+	return nil
+}
+
+type callSite struct {
+	fn   *lockFunction
+	call *ast.CallExpr
+}
+
+// callSites is every call a reached function makes, by each body it runs as the function it names
+// (called), so each call's arguments are that body's parameters.
+func (g *keyedWriteGuard) callSites() map[*lockFunction][]callSite {
+	sites := map[*lockFunction][]callSite{}
+	for fn := range g.reached {
+		for _, call := range ownCalls(fn) {
+			for _, callee := range g.called(call) {
+				sites[callee] = append(sites[callee], callSite{fn, call})
+			}
+		}
+	}
+	return sites
+}
+
+// called is the bodies call runs as the function it names: a function or a method, through an
+// interface every implementation of it, and the functions a variable or a field it names stores.
+// A function call only passes as an argument is none of them: call's arguments are not its own.
+func (g *keyedWriteGuard) called(call *ast.CallExpr) []*lockFunction {
+	fun := ast.Unparen(call.Fun)
+	switch generic := fun.(type) {
+	case *ast.IndexExpr:
+		fun = generic.X
+	case *ast.IndexListExpr:
+		fun = generic.X
+	}
+	if functions := g.graph.functionValue(fun); len(functions) > 0 {
+		return functions
+	}
+	var named types.Object
+	switch f := fun.(type) {
+	case *ast.Ident:
+		named = g.graph.info.Uses[f]
+	case *ast.SelectorExpr:
+		if selection, ok := g.graph.info.Selections[f]; ok {
+			named = selection.Obj()
+		} else {
+			named = g.graph.info.Uses[f.Sel]
+		}
+	}
+	if variable, ok := named.(*types.Var); ok {
+		return g.graph.stored[variable.Origin()]
+	}
+	return nil
+}
+
+type judgment struct {
+	fn   *lockFunction
+	at   ast.Node
+	sql  ast.Expr
+	what string
+}
+
+// throughInterface is each bare statement the statement call sends in fn on receiver - a value of
+// an interface that may hold a bare pool (interfaceStatement), what its kind - is on a keyed path.
+// A receiver that is one of fn's own parameters, and one fn never assigns (reassigned), is followed
+// up each reached call of fn (callSites). There a value whose type runs the statement inside a
+// transaction (runsInside) leaves that path nothing to judge; an interface value the caller holds as
+// such a parameter of its own is followed further; and any other value - a pool, a type that may
+// wrap one, a field, a local, a call's result, the parameter of a function no reached call names -
+// may be the pool, so the statement is bare there. SQL that is one of fn's own parameters, and one
+// fn never assigns, is read, as a carrier's is (keyedWriteGuard.carriers), from the argument the
+// caller on that path names, and from that caller's callers where it is such a parameter in turn;
+// SQL in a parameter its function assigns is judged where it is sent, so it reads as unreadable.
+func (g *keyedWriteGuard) throughInterface(sites map[*lockFunction][]callSite, fn *lockFunction, call *ast.CallExpr, receiver ast.Expr, what string) []judgment {
+	// sent is the statement as one path names it so far, and carried the parameter of its
+	// function that holds its SQL, -1 where the SQL is read where it is written.
+	type sent struct {
+		judgment
+		carried int
+	}
+	type path struct {
+		fn       *lockFunction
+		receiver int
+		sent
+	}
+	named := func(site callSite, statement sent) sent {
+		sql := site.call.Args[statement.carried]
+		moved := sent{judgment{site.fn, site.call, sql, "statement for " + statement.fn.name}, -1}
+		if index, carried := g.parameter(site.fn, sql); carried && !g.reassigned(site.fn, index) {
+			moved.carried = index
+		}
+		return moved
+	}
+	var judged []judgment
+	followed := map[sent]bool{}
+	var bare func(statement sent)
+	bare = func(statement sent) {
+		callers := sites[statement.fn]
+		if statement.carried < 0 || len(callers) == 0 {
+			judged = append(judged, statement.judgment)
+			return
+		}
+		if followed[statement] {
+			return
+		}
+		followed[statement] = true
+		for _, site := range callers {
+			if statement.carried < len(site.call.Args) {
+				bare(named(site, statement))
+			}
+		}
+	}
+	sql := call.Args[1]
+	if planted, ok := g.planted[call]; ok {
+		sql = planted
+	}
+	start := sent{judgment{fn, call, sql, what}, -1}
+	if index, carried := g.parameter(fn, sql); carried && !g.reassigned(fn, index) {
+		start.carried = index
+	}
+	index, held := g.parameter(fn, receiver)
+	if !held || g.reassigned(fn, index) {
+		bare(start)
+		return judged
+	}
+	queue := []path{{fn, index, start}}
+	seen := map[path]bool{}
+	for len(queue) > 0 {
+		next := queue[0]
+		queue = queue[1:]
+		if seen[next] {
+			continue
+		}
+		seen[next] = true
+		callers := sites[next.fn]
+		if len(callers) == 0 {
+			bare(next.sent)
+			continue
+		}
+		for _, site := range callers {
+			if next.receiver >= len(site.call.Args) {
+				continue
+			}
+			statement := next.sent
+			if statement.carried >= 0 && statement.carried < len(site.call.Args) {
+				statement = named(site, statement)
+			}
+			value := site.call.Args[next.receiver]
+			typ := g.staticType(value)
+			switch {
+			case typ != nil && runsInside(typ):
+				continue
+			case typ != nil && mayHoldPool(typ):
+				if index, held := g.parameter(site.fn, value); held && !g.reassigned(site.fn, index) {
+					queue = append(queue, path{site.fn, index, statement})
+					continue
+				}
+			}
+			bare(statement)
+		}
+	}
+	return judged
+}
+
+// reassigned reports whether fn's body assigns its parameter at index, or takes its address: a
+// statement sent on it there may not go on the value fn's caller passed.
+func (g *keyedWriteGuard) reassigned(fn *lockFunction, index int) bool {
+	if g.assigned[fn][index] {
+		return true
+	}
+	object := g.objects[fn]
+	if object == nil || fn.body == nil {
+		return true
+	}
+	parameter := object.Signature().Params().At(index)
+	names := func(expr ast.Expr) bool {
+		ident, ok := ast.Unparen(expr).(*ast.Ident)
+		return ok && g.graph.info.Uses[ident] == parameter
+	}
+	found := false
+	ast.Inspect(fn.body, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.AssignStmt:
+			found = found || slices.ContainsFunc(n.Lhs, names)
+		case *ast.RangeStmt:
+			found = found || n.Tok == token.ASSIGN && (n.Key != nil && names(n.Key) || n.Value != nil && names(n.Value))
+		case *ast.UnaryExpr:
+			found = found || n.Op == token.AND && names(n.X)
+		}
+		return !found
+	})
+	return found
 }
 
 // parameter reports whether sql is one of fn's own parameters, and which.
