@@ -1122,14 +1122,14 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 
 	var wObs, bObs *r4Observation
 	var bEvents map[string][]int64
-	var bFacts map[string]r4PreparedSourceCatalog
+	var wFacts, bFacts map[string]r4PreparedSourceCatalog
 	if roles.Warning != nil {
-		wObs, _, _, _ = run(*roles.Warning)
+		wObs, _, _, wFacts = run(*roles.Warning)
 	}
 	if roles.Base != nil {
 		bObs, _, bEvents, bFacts = run(*roles.Base)
 	}
-	hObs, hHead, _, _ := run(roles.Head)
+	hObs, hHead, hEvents, _ := run(roles.Head)
 
 	var engineRow, factsRow map[string]any
 	for _, row := range hObs.Tables["components"] {
@@ -1179,12 +1179,16 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		if live, ok := hObs.Answers["live timeline"]; ok && r4PreparedJSONHoldsLoneCR(live.Body) {
 			t.Errorf("architecture-title/%s: P live timeline frame holds a raw lone CR", name)
 		}
-		return
 	}
 
-	baseline := r4PreparedArchTitleView(name, bObs)
-	if err := r4PreparedArchTitleWindowView(name, baseline, bFacts); err != nil {
-		t.Errorf("architecture-title/%s: B's windows as H's contract expects them: %v", name, err)
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left, leftFacts, recipientEvents := bObs, bFacts, bEvents
+	if left == nil {
+		left, leftFacts, recipientEvents = wObs, wFacts, hEvents
+	}
+	baseline := r4PreparedArchTitleView(name, left)
+	if err := r4PreparedArchTitleWindowView(name, baseline, leftFacts); err != nil {
+		t.Errorf("architecture-title/%s: %s's windows as H's contract expects them: %v", name, left.Role, err)
 	}
 	var permitted []r4PermittedTransform
 	for _, title := range r4PreparedArchTitleSources(baseline) {
@@ -1193,16 +1197,20 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	var wToB r4ComparisonConfig
 	if wObs != nil {
 		// The project event reaches no session: compatibility list v1's known-event, no-recipient
-		// pattern, each write naming the events B appended for it.
+		// pattern, each write naming the events W's comparison side appended for it.
 		wToB.AnswerConfigs = map[string]identifierComparisonConfig{}
-		for answer, ids := range bEvents {
+		for answer, ids := range recipientEvents {
 			want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: ids}
 			wToB.AnswerConfigs[answer] = identifierComparisonConfig{CompatRules: []identifierCompatibilityRule{wb1FreshObjectWriteRecipients(want)}}
 		}
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted, TablePermissions: r4PreparedArchTitleDigestPermissions(baseline, hObs)}
 	if err := r4PreparedArchTitleDeclare(&bToH, baseline, hObs); err != nil {
-		t.Errorf("architecture-title/%s: B-to-H generated values do not pair: %v", name, err)
+		t.Errorf("architecture-title/%s: %s-to-H generated values do not pair: %v", name, left.Role, err)
+	}
+	if bObs == nil {
+		r4PreparedCompareWitnessed(t, "architecture-title/"+name, baseline, nil, nil, hObs, wToB, bToH)
+		return
 	}
 	if wObs != nil {
 		if err := r4PreparedArchTitleDeclare(&wToB, wObs, bObs); err != nil {

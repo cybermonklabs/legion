@@ -568,9 +568,9 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 	}
 
 	var wObs, bObs *r4Observation
-	var bRows map[int64]map[string]any
+	var wRows, bRows map[int64]map[string]any
 	if roles.Warning != nil {
-		wObs, _ = run(*roles.Warning)
+		wObs, wRows = run(*roles.Warning)
 	}
 	if roles.Base != nil {
 		bObs, bRows = run(*roles.Base)
@@ -587,14 +587,16 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 			t.Errorf("%s: P refusal words hold a raw lone CR (%s)", label, r4PreparedShape(got))
 		}
 	}
-	if bObs == nil {
-		return
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left, leftRows := bObs, bRows
+	if left == nil {
+		left, leftRows = wObs, wRows
 	}
 	var permitted []r4PermittedTransform
 	for _, spec := range specs {
 		if spec.prepared {
-			reason, _ := bRows[spec.runID]["reason"].(string)
-			permitted = append(permitted, r4PreparedPermitCopies("P14-ci-words", bObs, reason)...)
+			reason, _ := leftRows[spec.runID]["reason"].(string)
+			permitted = append(permitted, r4PreparedPermitCopies("P14-ci-words", left, reason)...)
 		}
 	}
 	r4PreparedCompare(t, fmt.Sprintf("ci-refusal/%s/%s", entry, kind), wObs, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{Permitted: permitted})
@@ -603,11 +605,15 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 // r4PreparedCIHistorical has B record the refused run, read the same key once more itself, and
 // stop; H then reads it on the same database. B's own repeat is the baseline H's read of B's row
 // is compared with: neither rewrites the row nor reads GitHub for it again. W records and reads
-// again on a database of its own, the warning build's baseline of B's repeat.
+// again on a database of its own, the warning build's baseline of B's repeat. Production mode
+// runs no B, and there the historical base seed build, which writes the rows P upgrades, records
+// the row.
 func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry string, specs []r4PreparedCIRunSpec) {
 	roles := r4PreparedRolesOf(h)
-	if roles.Base == nil {
-		t.Fatal("historical CI refusal row requires B producer (complete mode)")
+	producer, _ := r4PreparedHistoricalSeedRoles(h)
+	start := r4PreparedStartHistorical
+	if roles.Base != nil {
+		producer, start = *roles.Base, r4PreparedStart
 	}
 	gh := r4PreparedNewCIGitHub(t)
 	gh.addRun(specs[0])
@@ -615,7 +621,7 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 	recordAndRepeat := func(role r4PreparedRole) (*r4Observation, *r4PreparedStack, natsgo.JetStreamContext, map[int64]map[string]any) {
 		// The observation opens before the first record, whose times the repeat reads back.
 		obs := r4PreparedNewObservation(role.Name)
-		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: env, Label: "ci-hist-" + role.Name, Background: r4PreparedCIBackground(entry)})
+		s := start(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: env, Label: "ci-hist-" + role.Name, Background: r4PreparedCIBackground(entry)})
 		r4PreparedSeedCIProject(t, s, entry)
 		js, err := s.Probes.NATSConn.JetStream()
 		if err != nil {
@@ -641,12 +647,12 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 		wObs, warning, _, _ = recordAndRepeat(*roles.Warning)
 		warning.stop(t)
 	}
-	bObs, base, js, rows := recordAndRepeat(*roles.Base)
+	bObs, base, js, rows := recordAndRepeat(producer)
 	if reason, _ := rows[specs[0].runID]["reason"].(string); !r4PreparedHoldsLoneCR(reason) {
-		t.Fatalf("B historical CI refusal row holds no lone CR (%s)", r4PreparedShape(reason))
+		t.Fatalf("%s historical CI refusal row holds no lone CR (%s)", producer.Name, r4PreparedShape(reason))
 	}
 	base.Process.Terminate(t)
-	base.Process.WaitExit(t, "stop B for historical CI row")
+	base.Process.WaitExit(t, "stop "+producer.Name+" for historical CI row")
 
 	head := r4PreparedStart(t, h, roles.Head, r4PreparedStackOptions{Peer: base, Env: env, Label: "ci-hist-h"})
 	defer head.stop(t)
@@ -655,7 +661,7 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 	r4PreparedCIDrive(t, head, js, entry, specs, 3, hObs, "")
 	headRows, _ := r4PreparedObserveCI(t, hObs, "", head, 0)
 	if !reflect.DeepEqual(rows, headRows) {
-		t.Error("H historical CI refusal: reading B's row changed it")
+		t.Errorf("%s historical CI refusal: reading %s's row changed it", roles.Head.Name, producer.Name)
 	}
 	r4PreparedObserveCIReads(hObs, "", gh, specs, before)
 	r4PreparedRequireNoCIReads(t, roles.Head.Name, gh, specs, before)

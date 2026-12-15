@@ -481,15 +481,18 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 		r4PreparedRosterCheckETags(t, name, obs)
 	}
 
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left, leftMachine := bObs, "B"
+	if left == nil {
+		left, leftMachine = wObs, "W"
+	}
 	var permitted []r4PermittedTransform
-	if bObs != nil {
-		members := []string{"title", "dir", "window_name", "layout"}
-		for _, session := range sessions {
-			for index, value := range session.prepared() {
-				for _, permit := range r4PreparedPermitCopies("P15-"+members[index], bObs, value) {
-					if r4PreparedRosterPrepares(permit.Location) {
-						permitted = append(permitted, permit)
-					}
+	members := []string{"title", "dir", "window_name", "layout"}
+	for _, session := range sessions {
+		for index, value := range session.prepared() {
+			for _, permit := range r4PreparedPermitCopies("P15-"+members[index], left, value) {
+				if r4PreparedRosterPrepares(permit.Location) {
+					permitted = append(permitted, permit)
 				}
 			}
 		}
@@ -506,7 +509,7 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 		leftMachine, rightMachine string
 	}{
 		{&wToB, wObs, bObs, machineOf("W"), machineOf("B")},
-		{&bToH, bObs, hObs, machineOf("B"), machineOf(writer.Name)},
+		{&bToH, left, hObs, machineOf(leftMachine), machineOf(writer.Name)},
 	} {
 		if pair.left == nil || pair.right == nil {
 			continue
@@ -974,25 +977,29 @@ var r4PreparedRosterLines = map[string]string{
 // r4PreparedRosterCheckModels runs the web app's own machine-page and Agents-filter functions over
 // every v1 agents answer: the machine list, each machine's address, Agents link, filter, grouping
 // (sharedName among it), window choices and each layout's parse. H's model must be the model of
-// B's answer with the four prepared members written as the preparation writes them, except where
-// the answer served a row B stored; W's must be B's.
+// B's answer (W's in production mode, which runs no B) with the four prepared members written as
+// the preparation writes them, except where the answer served a row B stored; W's must be B's.
 func r4PreparedRosterCheckModels(t *testing.T, name string, w, b, h *r4Observation) {
 	t.Helper()
+	left := b
+	if left == nil {
+		left = w
+	}
 	for answerName, hAnswer := range h.Answers {
 		// The subscribers list is not an agents list; the machine pages never read it.
 		if !strings.HasSuffix(answerName, "|v1") || strings.HasPrefix(answerName, "subscribers") || hAnswer.Status != http.StatusOK {
 			continue
 		}
-		base := hAnswer.Body
-		if b != nil {
-			bAnswer, ok := b.Answers[answerName]
-			if !ok || bAnswer.Status != http.StatusOK {
+		base, baseRole := hAnswer.Body, h.Role
+		if left != nil {
+			lAnswer, ok := left.Answers[answerName]
+			if !ok || lAnswer.Status != http.StatusOK {
 				continue
 			}
-			base = bAnswer.Body
-			if w != nil {
+			base, baseRole = lAnswer.Body, left.Role
+			if b != nil && w != nil {
 				if wAnswer, ok := w.Answers[answerName]; ok && wAnswer.Status == http.StatusOK {
-					wModel, bModel := r4PreparedMachineModel(t, wAnswer.Body), r4PreparedMachineModel(t, bAnswer.Body)
+					wModel, bModel := r4PreparedMachineModel(t, wAnswer.Body), r4PreparedMachineModel(t, lAnswer.Body)
 					if !bytes.Equal(wModel, bModel) {
 						t.Errorf("roster/%s %s: the machine pages' model of W's agents (sha=%s) is not B's (sha=%s)", name, answerName, r4PreparedDigest(string(wModel))[:16], r4PreparedDigest(string(bModel))[:16])
 					}
@@ -1005,7 +1012,7 @@ func r4PreparedRosterCheckModels(t *testing.T, name string, w, b, h *r4Observati
 		}
 		got, wantModel := r4PreparedMachineModel(t, hAnswer.Body), r4PreparedMachineModel(t, want)
 		if !bytes.Equal(got, wantModel) {
-			t.Errorf("roster/%s %s: the machine pages' model of H's agents (sha=%s) is not the model of B's agents with the prepared members (sha=%s)", name, answerName, r4PreparedDigest(string(got))[:16], r4PreparedDigest(string(wantModel))[:16])
+			t.Errorf("roster/%s %s: the machine pages' model of %s's agents (sha=%s) is not the model of %s's agents with the prepared members (sha=%s)", name, answerName, h.Role, r4PreparedDigest(string(got))[:16], baseRole, r4PreparedDigest(string(wantModel))[:16])
 		}
 		r4PreparedEvidence(t, []string{"D24"}, fmt.Sprintf("case=%s answer=%s machine model", name, answerName), "model_sha="+r4PreparedDigest(string(got)))
 	}

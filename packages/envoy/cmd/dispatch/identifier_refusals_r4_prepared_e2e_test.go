@@ -447,17 +447,34 @@ func r4PreparedJSONHoldsLoneCR(body []byte) bool {
 // compatibility list v1 alone, where W ran, and b to h under the case's permitted R4
 // transformations alone. wBase is b when W ran the same operations as B, or the part of b that
 // matches W's. Each log stream's line time is bound to its observation's window. Production mode
-// runs no B, and there the case holds P to the approved rule itself.
+// runs no B (b nil): there W is compared with h under the list and the case's R4 permissions at
+// once (r4WToHeadConfig), and wBase is unused.
 func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observation, wToB, bToH r4ComparisonConfig) {
 	t.Helper()
-	if b == nil {
-		return
-	}
 	end := time.Now()
 	for _, obs := range []*r4Observation{w, wBase, b, h} {
 		if obs != nil && obs.Window.End.IsZero() {
 			obs.Window.End = end
 		}
+	}
+	if b == nil {
+		cfg := r4WToHeadConfig(wToB, bToH)
+		if w != nil {
+			if err := r4PreparedBindObservations(&cfg, w, h); err != nil {
+				t.Errorf("%s: W-to-%s generated identities do not pair one to one: %v", caseID, h.Role, err)
+			}
+		}
+		c := r4CompareWithHead(w, nil, *h, r4ComparisonConfig{}, cfg)
+		if c.WToHead != nil {
+			for _, binding := range c.WToHead.Bindings {
+				t.Logf("r4-binding case=%s comparison=W-to-%s path=%s kind=%s source=%s", caseID, h.Role, binding.Path, binding.Kind, binding.Source)
+			}
+		}
+		c.log(t, caseID)
+		for _, failure := range c.failures(caseID) {
+			t.Error(failure)
+		}
+		return
 	}
 	if err := r4PreparedBindObservations(&bToH, b, h); err != nil {
 		t.Errorf("%s: B-to-H generated identities do not pair one to one: %v", caseID, err)
@@ -497,8 +514,8 @@ type r4PreparedRole struct {
 	Input identifierRoleInput
 }
 
-// r4PreparedRoles are the programs a producer case runs on. In complete mode it is W, B and H, in
-// production mode P alone, which a case holds to the approved rule directly since no B runs there.
+// r4PreparedRoles are the programs a producer case runs on: W, B and H in complete mode, and in
+// production mode W and P, with no B.
 type r4PreparedRoles struct {
 	Warning *r4PreparedRole
 	Base    *r4PreparedRole
@@ -506,10 +523,12 @@ type r4PreparedRoles struct {
 }
 
 func r4PreparedRolesOf(h *identifierRefusalsHarness) r4PreparedRoles {
-	roles := r4PreparedRoles{Head: r4PreparedRole{Name: h.Inputs.Head.Role, Input: h.Inputs.Head}}
+	roles := r4PreparedRoles{
+		Head:    r4PreparedRole{Name: h.Inputs.Head.Role, Input: h.Inputs.Head},
+		Warning: &r4PreparedRole{Name: "W", Input: h.Inputs.Warning},
+	}
 	if h.Inputs.Mode == idRefModeComplete {
 		roles.Base = &r4PreparedRole{Name: "B", Input: h.Inputs.Base}
-		roles.Warning = &r4PreparedRole{Name: "W", Input: h.Inputs.Warning}
 	}
 	return roles
 }

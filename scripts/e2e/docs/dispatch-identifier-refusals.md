@@ -118,7 +118,17 @@ What needs `B` keeps its complete-mode evidence and does not run at `P`:
 
 - in `client` and `upload-clients`, the steps that run `B`; in `free-text`, its `B` stack; and in `reads`, the `B`-to-`H` comparisons of the read forms and of the legacy readers.
 
-R4 cases hold `P` to the approved rule alone in production mode.
+R4 cases run `W` beside `P` and compare `W`'s observation with `P`'s where complete mode compares `B`'s with `H`'s, under the case's compatibility list v1 rules and R4 permissions at once (`r4CompareWithHead`, `r4WToHeadConfig`); a difference neither names fails the case.
+`W` writes the stored replays, the API-host claims and the ambiguous comment ids that `P` then reads, and the historical base seed build writes the historical CI refusal row.
+Each R4 part that drives code `W` predates compares `P` with nothing at `P`, logs `head-uncompared` with its reason, and keeps its complete-mode `B`-to-`H` evidence:
+
+- `r4/native/slot-d/publish/dispatch-unheld-role-publish`, since `W` has no `PublishToRole` route;
+
+- `r4/target-read/reply-role-holder` and `r4/native/slot-d/role-publish-attempt` where `W` keeps no attempt for the role, since `W` predates `publishForRole` and `keptRoleHolder`;
+
+- `r4/github/unlisted-merge-bot-workflow`, since `W` has no merge-bot shadow route;
+
+- in `r4/client-refusal-log/named-consumers`, each read `W` answers without reaching the listener: the successor read of a direct conversation, the comment-handover predecessor read and `read_pending`.
 
 Collect-all `W`-to-`B` difference inventory (non-proof evidence for amending the compatibility list): the complete before-merge case set with no development selector, `B` built from `H`'s exact incorporated main, and `--artifacts` storing the evidence directory, which holds the copied records.
 This collect mode records the refusal-build `W`-to-`B` and `W`-to-`H` differences in place of failing on them ([Difference inventory records](#difference-inventory-records)); a run without the inventory asserts both.
@@ -269,7 +279,7 @@ For the removed-builder control, run every shard and the union: each record hold
 
 - `PRESTAGE_SEED_BIN` — optional prebuilt pre-first-stage `envoy-dispatch` seeding binary at `02efb736c39624d5fc8333c724dfe20a36082655` (`4dd31079^1`).
   When omitted in complete and production modes, the wrapper fetches that exact commit by SHA if not already local, builds `./cmd/dispatch`, and records it separately under `seeding_builds.pre_first_stage_dispatch` (never as W/B/H/P or a serving proof).
-  In production mode, the wrapper also builds `WARNING_APIHOST_BIN` at `WARNING_COMMIT`, recorded as `roles.W`'s API-host harness and, as the R4 fixture writer, under `seeding_builds.warning_apihost_seeder`.
+  In production mode, the wrapper also builds `WARNING_APIHOST_BIN` at `WARNING_COMMIT`, recorded as `roles.W`'s API-host harness, which the R4 API-host cases compare with `P`'s.
 
 - `HISTORICAL_BASE_SEED_COMMIT`, `HISTORICAL_WARNING_SEED_COMMIT` — explicit historical native fixture-writer pins required in production mode.
   The fixed base is `b5d250267c3126086841c5cf2901874bfeb7a212`; the warning build is `6cece6d2631cdcae657df24b08c873a9acc6e08d`.
@@ -366,7 +376,7 @@ Each run writes `manifest.json` holding:
 
 - `roles.W`, `roles.B`, `roles.H_or_P`: each with `commit`, `archive_source`, `source_tree` (the git tree of `commit`), `dispatch_sha256`, `listener_sha256`, `cli_sha256`, and `apihost_harness` (`label`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, `go_version_m_revision`)
 
-- `seeding_builds.pre_first_stage_dispatch` (and `seeding_builds.warning_apihost_seeder` in production mode): separately identified fixture seeders with `label`, `commit`, `archive_source`, `source_tree`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, and `go_version_m_revision`
+- `seeding_builds.pre_first_stage_dispatch`: a separately identified fixture seeder with `label`, `commit`, `archive_source`, `source_tree`, `source_sha256`, `harness_bytes_sha256`, `executable_path`, `executable_sha256`, and `go_version_m_revision`
 
 - `seeding_builds.historical_base_dispatch`, `seeding_builds.historical_warning_dispatch`: separate native fixture writers with source/archive/tree, package, executable and `go version -m` identities, plus their native listener and CLI identities.
 

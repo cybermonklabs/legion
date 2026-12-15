@@ -289,22 +289,29 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 			t.Errorf("copies/%s: %s on %s holds the value, a persisted copy no owner classifies", name, column, roles.Head.Name)
 		}
 	}
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left := base
+	if left == nil {
+		left = warning
+	}
+	leftObs := copiesObs(left)
+	wObs, bObs := leftObs, (*r4Observation)(nil)
 	if base != nil {
-		bObs := copiesObs(base)
-		var permitted []r4PermittedTransform
-		if name == "last-error-reads" || name == "cause-healthz" {
-			for _, value := range []struct{ rule, text string }{
-				{"P10-last-error", base.stored}, {"P09-cause", base.cause},
-			} {
-				if r4PreparedHoldsLoneCR(value.text) {
-					permitted = append(permitted, r4PreparedPermitCopies(value.rule, bObs, value.text)...)
-				}
+		wObs, bObs = copiesObs(warning), leftObs
+	}
+	var permitted []r4PermittedTransform
+	if name == "last-error-reads" || name == "cause-healthz" {
+		for _, value := range []struct{ rule, text string }{
+			{"P10-last-error", left.stored}, {"P09-cause", left.cause},
+		} {
+			if r4PreparedHoldsLoneCR(value.text) {
+				permitted = append(permitted, r4PreparedPermitCopies(value.rule, leftObs, value.text)...)
 			}
 		}
-		bToH := r4ComparisonConfig{Permitted: identifierUniquePermissions(permitted)}
-		r4PreparedPermitContributionLines(&bToH, bObs, head.obs, "error-log")
-		r4PreparedCompareWitnessed(t, "copies/"+name, copiesObs(warning), nil, bObs, copiesObs(&head), r4ComparisonConfig{}, bToH)
 	}
+	bToH := r4ComparisonConfig{Permitted: identifierUniquePermissions(permitted)}
+	r4PreparedPermitContributionLines(&bToH, leftObs, head.obs, "error-log")
+	r4PreparedCompareWitnessed(t, "copies/"+name, wObs, nil, bObs, copiesObs(&head), r4ComparisonConfig{}, bToH)
 
 	switch name {
 	case "last-error-notification", "last-error-live-frame":
@@ -328,12 +335,10 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 		if r4PreparedHoldsLoneCR(head.stored) {
 			t.Errorf("copies/%s: stored last_error holds a lone CR (%s)", name, r4PreparedShape(head.stored))
 		}
-		if base != nil {
-			// The window's timestamps precede the tag; the diagnostic after it has no clock data.
-			const tag = "R4P17CUT:"
-			r4PreparedRequireSame(t, "copies/"+name+"/stored-crlf",
-				base.stored[strings.Index(base.stored, tag):], head.stored[strings.Index(head.stored, tag):])
-		}
+		// The window's timestamps precede the tag; the diagnostic after it has no clock data.
+		const tag = "R4P17CUT:"
+		r4PreparedRequireSame(t, "copies/"+name+"/stored-crlf",
+			left.stored[strings.Index(left.stored, tag):], head.stored[strings.Index(head.stored, tag):])
 	case "last-error-reads", "cause-healthz":
 		for _, value := range []struct{ name, text string }{
 			{"last_error", head.stored}, {"cause", head.cause}, {"health", head.health},

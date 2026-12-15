@@ -414,6 +414,11 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 	}
 	hObs := run(roles.Head)
 
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left := bObs
+	if left == nil {
+		left = wObs
+	}
 	var permitted []r4PermittedTransform
 	for index, variant := range variants {
 		if !variant.prepared {
@@ -434,7 +439,7 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 		}
 		// Every copy of the title in the answers and stored rows, but the listener's own record,
 		// which no broadcast changes.
-		for _, permit := range r4PreparedPermitCopies("P11-title", bObs, variant.title) {
+		for _, permit := range r4PreparedPermitCopies("P11-title", left, variant.title) {
 			if permit.Location.Kind == r4LocTableColumn && strings.HasSuffix(permit.Location.Table, "|listener") {
 				continue
 			}
