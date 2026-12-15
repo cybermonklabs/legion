@@ -155,6 +155,9 @@ type identifierObservedAnswer struct {
 	Storage                map[string]string
 	Effects                map[string]int64
 	RequestEffects         *identifierRequestEffectDelta
+	// BuiltCommit is the commit the harness built the answering stack's binary from
+	// (identifierRoleInput.DispatchCommit), which BuildCommit, the stack's /healthz commit, must be.
+	BuiltCommit string
 	// Clocks is each mapped clock value of the answer, by JSON path, with this side's witness of
 	// the operation that generated it.
 	Clocks map[string]identifierClockValue
@@ -199,6 +202,9 @@ type identifierEffectSnapshot struct {
 	// ended to be read: a transaction id or snapshot a request's window wrote lies after its before
 	// snapshot's XactEnd and no later than its after snapshot's XactStart (identifierXactWindow).
 	XactStart, XactEnd string `json:"-"`
+	// FillToken is search_text_versions_fill.token, the keyword fill's cursor row's token, read
+	// beside the search_text_versions_spec rows the snapshot reads, "" where it reads none.
+	FillToken string `json:"-"`
 }
 
 type identifierSnapshotTable struct {
@@ -10343,6 +10349,15 @@ type identifierRequestEffectDelta struct {
 	// Transactions is the database's transaction snapshots at the window's two ends, which each
 	// transaction id or snapshot a row holds is held to (identifierXactWindow).
 	Transactions identifierXactWindow
+	// FillTokens is, by image ("before", "after"), the token of the keyword fill's cursor row
+	// (search_text_versions_fill.token) as the snapshot that read the image read it
+	// (identifierEffectSnapshot.FillToken), which each search_text_versions_spec row is held to.
+	FillTokens map[string]string
+	// ReadHolds and PriorReadHolds are, by project, each hand-back of a state message holding the
+	// project's owed read that the stack's own Dispatch log names inside the window and before it
+	// (identifierReadHoldsOf), which each legion_event_cursors read holder is held to
+	// (bindReadHold).
+	ReadHolds, PriorReadHolds map[string][]identifierReadHold
 	// EffectConfig is how the stack this delta was read on signs the calls it sends, and the calls
 	// its request makes at once, for a comparison whose own configuration names neither: an R4
 	// window's (r4WindowFronts), whose case configures no answer's effects. A comparison takes it
@@ -10367,6 +10382,7 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 		Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
 		Window: identifierTimeWindow{Start: before.At, End: after.At}, StreamHead: before.Probes["nats_stream_head"],
 		Transactions: identifierXactWindow{Before: before.XactEnd, After: after.XactStart},
+		FillTokens:   map[string]string{"before": before.FillToken, "after": after.FillToken},
 	}
 	for _, table := range sortedMapKeys(before.Rows, after.Rows) {
 		l, r := before.Rows[table], after.Rows[table]
@@ -10693,6 +10709,101 @@ func identifierRenderStampOwn(image map[string]any, stamp string) bool {
 	return stamp != "" && v == stamp
 }
 
+// identifierFillTokenOwn reports whether image's fill_token is token, the keyword fill's cursor
+// row's token as the snapshot that read the image read it: a mark carries the token of the cursor
+// row the fill pass wrote it under (store/migrations/20261202072449_search_text_versions_spec.up.sql:
+// 39-40, textversions/specvectors.go), each side's own, so every mark of one cursor shares it.
+func identifierFillTokenOwn(image map[string]any, token string) bool {
+	v, _ := image["fill_token"].(string)
+	return token != "" && v == token
+}
+
+// identifierHeldLine is legion intake's heldLine, logged each time a state message goes back to
+// the stream holding its project's owed whole read, naming the message's stream sequence as
+// streamSeq and which of the hold's hand-backs it is as handBack (internal/dispatch/legion/
+// intake.go:169, :609-610, the same at W, B and H). The intake records the same two values as
+// legion_event_cursors.read_holder and read_holds in the transaction before it (legion/cursor.go
+// owe).
+const identifierHeldLine = "legion intake: a state message goes back to the stream until its project's owed whole read is due"
+
+// identifierReadHold is one hand-back identifierHeldLine names.
+type identifierReadHold struct {
+	StreamSeq int64
+	HandBack  int
+}
+
+// identifierReadHoldsOf reads, by project, each hand-back a Dispatch process's log names
+// (identifierHeldLine).
+func identifierReadHoldsOf(output string) map[string][]identifierReadHold {
+	holds := map[string][]identifierReadHold{}
+	for line := range strings.Lines(output) {
+		parts := identifierProcessLogLine.FindStringSubmatch(strings.TrimRight(line, "\n"))
+		if parts == nil || parts[2] != identifierHeldLine {
+			continue
+		}
+		attrs := map[string]string{}
+		for _, attr := range identifierProcessLogAttr.FindAllStringSubmatch(parts[3], -1) {
+			attrs[attr[1]] = strings.Trim(attr[2], `"`)
+		}
+		seq, seqErr := strconv.ParseInt(attrs["streamSeq"], 10, 64)
+		back, backErr := strconv.Atoi(attrs["handBack"])
+		if seqErr == nil && backErr == nil {
+			holds[attrs["project"]] = append(holds[attrs["project"]], identifierReadHold{StreamSeq: seq, HandBack: back})
+		}
+	}
+	return holds
+}
+
+// bindReadHold binds legion_event_cursors.read_holder and read_holds of a paired row to each side's
+// own intake, never across sides: the holder is a stream sequence of the side's own notification
+// stream. In each image a row holds a read on both sides or on neither. On each side no holder
+// holds 0; a holder and count before the window must be a hand-back the side's own Dispatch log
+// names for the row's project before the window (PriorReadHolds); after it, the row's holder and
+// count before the window, or a hand-back that log names inside the window (ReadHolds).
+func (c *identifierEffectContext) bindReadHold(root, table string, lBefore, rBefore, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
+	if table != "legion_event_cursors" {
+		return
+	}
+	named := func(holds map[string][]identifierReadHold, image map[string]any) bool {
+		project, _ := image["project"].(string)
+		seq, seqErr := strconv.ParseInt(fmt.Sprint(image["read_holder"]), 10, 64)
+		back, backErr := strconv.Atoi(fmt.Sprint(image["read_holds"]))
+		return seqErr == nil && backErr == nil && slices.Contains(holds[project], identifierReadHold{StreamSeq: seq, HandBack: back})
+	}
+	own := func(d *identifierRequestEffectDelta, before, image map[string]any, after bool) bool {
+		if image["read_holder"] == nil {
+			return jsonEqualExact(image["read_holds"], json.Number("0"))
+		}
+		if !after {
+			return named(d.PriorReadHolds, image)
+		}
+		if before != nil && jsonEqualExact(before["read_holder"], image["read_holder"]) && jsonEqualExact(before["read_holds"], image["read_holds"]) {
+			return true
+		}
+		return named(d.ReadHolds, image)
+	}
+	for _, image := range []struct {
+		name  string
+		l, r  map[string]any
+		after bool
+	}{{"before", lBefore, rBefore, false}, {"after", lAfter, rAfter, true}} {
+		if image.l == nil || image.r == nil {
+			continue
+		}
+		bound := (image.l["read_holder"] == nil) == (image.r["read_holder"] == nil) &&
+			own(c.left, lBefore, image.l, image.after) && own(c.right, rBefore, image.r, image.after)
+		for _, col := range []string{"read_holder", "read_holds"} {
+			times[root+"."+image.name+"."+col] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+				if bound {
+					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "read-hold", Source: "each side's own intake hand-back, named by its own log"})
+					return
+				}
+				res.differ(path+" is not a read hold its own side's log names", identifierGeneratedFact("read-hold", path, "read hold its own side's log does not name", left, right))
+			}}
+		}
+	}
+}
+
 // identifierEffectDurations names the columns that hold a time the server measured between two
 // samples of its own clock inside the request, the same at W, B and H: api duplicateGate's read_ms,
 // the milliseconds from the near-copy gate's start to its read's end, truncated
@@ -10912,10 +11023,17 @@ func identifierXactOwn(w identifierXactWindow, kind identifierXactKind, v any, f
 }
 
 // identifierEffectBuildColumns names the columns that hold the build of the process that wrote the
-// row: writeNearCopyCheck stores the server's Deps.BuildCommit (near_copy_checks.go:186), the
-// commit /healthz reports, which the harness holds to the commit it built for the stack
-// (verifyDispatchProcessHealth) and gives each answer as BuildCommit.
-var identifierEffectBuildColumns = map[string]bool{"near_copy_checks.build_commit": true}
+// row: writeNearCopyCheck stores the server's Deps.BuildCommit (near_copy_checks.go:186), and the
+// Legion facts consumer stores its Deps.Build as issue_facts_computed.computed_build
+// (internal/dispatch/legionfacts/consumer.go:870 at W, :973 at B and H), which the server gives as
+// processBuild, the commit the build stamped into the binary (cmd/dispatch/build.go:37,
+// startup_late_background.go:34, the same at W, B and H). Each is the commit /healthz reports,
+// which must be the commit the harness built for the stack (BuildCommit, BuiltCommit); a value is
+// never compared across sides.
+var identifierEffectBuildColumns = map[string]bool{
+	"near_copy_checks.build_commit":       true,
+	"issue_facts_computed.computed_build": true,
+}
 
 // epochMillis binds two epoch-millisecond times each inside its own side's capture window.
 func (c *identifierEffectContext) epochMillis(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
@@ -11458,6 +11576,7 @@ func (c *identifierEffectContext) bindRow(root, table, lKey, rKey string, l, r m
 		c.bindTokenUse(root, table, lBefore, rBefore, lAfter, rAfter, times)
 	}
 	c.bindTransactionValues(root, table, lPrior, rPrior, lAfter, rAfter, times)
+	c.bindReadHold(root, table, lPrior, rPrior, lAfter, rAfter, times)
 }
 
 // identifierTokenTables keep the personal tokens a request can present, each row one owner's token
@@ -11843,6 +11962,16 @@ func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey st
 	if cols, ok := identifierRowDays[table]; ok && present(cols.day) {
 		times[at+"."+cols.day] = identifierTimestampBinding{Derived: identifierOwnRowDay(l, r, cols.day, cols.at)}
 	}
+	if table == "search_text_versions_spec" && present("fill_token") {
+		lToken, rToken := c.left.FillTokens[image], c.right.FillTokens[image]
+		times[at+".fill_token"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+			if identifierFillTokenOwn(l, lToken) && identifierFillTokenOwn(r, rToken) {
+				res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "fill-token", Source: "each side's own search_text_versions_fill.token, read by the same snapshot"})
+				return
+			}
+			res.differ(path+" is not its own side's fill cursor token", identifierGeneratedFact("fill-token", path, "fill_token is not its own side's fill cursor token", left, right))
+		}}
+	}
 	if table == "artifact_versions" && present("doc_update_row") {
 		lStamp, rStamp := c.left.RenderStamps[lKey][image], c.right.RenderStamps[rKey][image]
 		times[at+".doc_update_row"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
@@ -11867,7 +11996,7 @@ func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey st
 		case identifierEffectBuildColumns[table+"."+col]:
 			times[at+"."+col] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 				lb, rb := c.lAnswer.BuildCommit, c.rAnswer.BuildCommit
-				if lb != "" && rb != "" && left == any(lb) && right == any(rb) {
+				if lb != "" && rb != "" && lb == c.lAnswer.BuiltCommit && rb == c.rAnswer.BuiltCommit && left == any(lb) && right == any(rb) {
 					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "stack-build", Source: "build commit of each side's own process"})
 					return
 				}
@@ -12556,7 +12685,11 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 // identifierBindKeylessRows binds two rows of a table with no primary key that row pairing proposes
 // one to one by their columns once each generated value is set aside (pairRows): each row's key is
 // the digest of its own image (identifierKeylessRowKey), and the binder then holds the two keys as
-// one row, so the pair resolves (resolveR4RightRowKey) and its columns are compared.
+// one row, so the pair resolves (resolveR4RightRowKey) and its columns are compared. Each sequence
+// or id number the row holds (identifierGeneratedNumberMember) binds pairwise, as a keyed row's
+// key columns do: comment_list_marks.seq, the watermark value its write raised the list to
+// (store/migrations/20261213074229_comment_list_marks.up.sql:36), is such a column of a keyless
+// table.
 func identifierBindKeylessRows(table string, l, r r4TableRow, binder *identifierIDBinder) ([]identifierBindingRecord, bool) {
 	for _, row := range []r4TableRow{l, r} {
 		key, err := identifierKeylessRowKey(identifierRowImage(row))
@@ -12564,10 +12697,38 @@ func identifierBindKeylessRows(table string, l, r r4TableRow, binder *identifier
 			return nil, false
 		}
 	}
-	if err := binder.BindPair(l.Key, r.Key, table+" row"); err != nil {
-		return nil, false
+	type pair struct{ l, r, source string }
+	pairs := []pair{{l.Key, r.Key, table + " row"}}
+	lImage, rImage := identifierRowImage(l), identifierRowImage(r)
+	for _, col := range slices.Sorted(maps.Keys(lImage)) {
+		lv, lok := lImage[col].(json.Number)
+		rv, rok := rImage[col].(json.Number)
+		if lok && rok && lv != rv && identifierGeneratedNumberMember(col, nil) {
+			pairs = append(pairs, pair{lv.String(), rv.String(), table + "." + col})
+		}
 	}
-	return []identifierBindingRecord{{Path: fmt.Sprintf("table:%s[%s]", table, l.Key), Kind: "row-identity", Source: table + " row, by its columns"}}, true
+	probe := newIdentifierIDBinder()
+	maps.Copy(probe.leftToRight, binder.leftToRight)
+	maps.Copy(probe.rightToLeft, binder.rightToLeft)
+	for _, p := range pairs {
+		if err := probe.BindPair(p.l, p.r, p.source); err != nil {
+			return nil, false
+		}
+	}
+	records := make([]identifierBindingRecord, 0, len(pairs))
+	for _, p := range pairs {
+		_ = binder.BindPair(p.l, p.r, p.source)
+		records = append(records, identifierBindingRecord{Path: fmt.Sprintf("table:%s[%s]", table, l.Key), Kind: "row-identity", Source: p.source})
+	}
+	return records, true
+}
+
+// identifierGeneratedNumberMember reports whether a number under member is one a database
+// generates for its own rows, which each side draws for itself: a key column's (keyCols), an id or
+// a sequence.
+func identifierGeneratedNumberMember(member string, keyCols []string) bool {
+	return slices.Contains(keyCols, member) || member == "id" || member == "seq" || member == "source_event" ||
+		strings.HasSuffix(member, "_id") || strings.HasSuffix(member, "_seq")
 }
 
 // rowSignature is a row's columns with each value the binder pairs written as the right side's,
@@ -12579,10 +12740,7 @@ func identifierBindKeylessRows(table string, l, r r4TableRow, binder *identifier
 func (c *identifierEffectContext) rowSignature(table string, row r4TableRow, left bool) string {
 	binder := c.binder
 	keyCols := identifierRowKeyColumns(row.Key)
-	generatedNumber := func(member string) bool {
-		return slices.Contains(keyCols, member) || member == "id" || member == "seq" || member == "source_event" ||
-			strings.HasSuffix(member, "_id") || strings.HasSuffix(member, "_seq")
-	}
+	generatedNumber := func(member string) bool { return identifierGeneratedNumberMember(member, keyCols) }
 	var mask func(member string, v any) any
 	mask = func(member string, v any) any {
 		switch tv := v.(type) {
@@ -12676,6 +12834,9 @@ func (c *identifierEffectContext) ownRowValues(table string, row r4TableRow, lef
 		image = maps.Clone(image)
 		if cols, ok := identifierRowDays[table]; ok && identifierRowDayOwn(image, cols.day, cols.at) {
 			image[cols.day] = "\x00UTC date of the row's own " + cols.at
+		}
+		if table == "search_text_versions_spec" && identifierFillTokenOwn(image, side.FillTokens[name]) {
+			image["fill_token"] = "\x00the side's own fill cursor token"
 		}
 		if table == "artifact_versions" && identifierRenderStampOwn(image, side.RenderStamps[row.Key][name]) {
 			image["doc_update_row"] = "\x00xmin of the side's own head doc_updates row"
@@ -14845,7 +15006,7 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 					"id": id, "outcome": outcome, "build_commit": rowBuild, "read_ms": readMS, "read_stage": "done",
 				}},
 			}}}))
-			a.Window, a.BuildCommit = op, build
+			a.Window, a.BuildCommit, a.BuiltCommit = op, build, build
 			return a
 		}
 		check := func(outcome string, readMS json.Number, rowBuild string, byKey bool) bool {
@@ -15128,6 +15289,159 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if want, err := identifierKeylessRowKey(revision(rRevised, 2, "205")); err != nil || stored != want {
 			t.Fatalf("the snapshot keys a keyless row %q, want the digest the comparison recomputes from its image, %q (%v)", stored, want, err)
+		}
+	})
+
+	t.Run("computed-builds-bind-to-each-stack's-built-commit", func(t *testing.T) {
+		lBuild, rBuild, other := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+		side := func(win identifierTimeWindow, health, built, computed string) identifierObservedAnswer {
+			a := answerOf(delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"issue_facts_computed": {{
+				Key: "project_key=P", Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"project_key": "P", "computed_rows": json.Number("3"), "computed_build": computed,
+				}},
+			}}}))
+			a.BuildCommit, a.BuiltCommit = health, built
+			return a
+		}
+		check := func(r identifierObservedAnswer) bool {
+			return compare(side(lWin, lBuild, lBuild, lBuild), r, identifierComparisonConfig{}).Equal
+		}
+		if !check(side(rWin, rBuild, rBuild, rBuild)) {
+			t.Fatal("each side's computed_build, its own stack's built commit, must bind")
+		}
+		if check(side(rWin, rBuild, rBuild, lBuild)) {
+			t.Fatal("a computed_build equal to the other side's build must fail")
+		}
+		if check(side(rWin, rBuild, rBuild, other)) {
+			t.Fatal("a computed_build of a third build must fail")
+		}
+		if check(side(rWin, rBuild, other, rBuild)) {
+			t.Fatal("a health build that is not the commit the harness built must fail")
+		}
+		if check(side(rWin, rBuild, "", rBuild)) {
+			t.Fatal("a side with no built commit must fail")
+		}
+	})
+
+	t.Run("sequences-and-ids-bind-pairwise", func(t *testing.T) {
+		const lComment, rComment = "0195d1a0-3242-7000-8000-0000000000f6", "0195d1a0-3242-7000-8000-0000000000f7"
+		mark := func(comment, seq string) map[string]any {
+			return map[string]any{"issue_key": "K-1", "artifact_id": nil, "comment_id": comment, "seq": json.Number(seq)}
+		}
+		marks := func(rSeq string, held ...[2]string) bool {
+			binder := newIdentifierIDBinder()
+			for _, p := range append([][2]string{{lComment, rComment}}, held...) {
+				if err := binder.BindPair(p[0], p[1], "comments.id"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return equal(
+				delta(lWin, 0, nil, map[string][]map[string]any{}, keyless(t, "comment_list_marks", mark(lComment, "5"))),
+				delta(rWin, 0, nil, map[string][]map[string]any{}, keyless(t, "comment_list_marks", mark(rComment, rSeq))),
+				identifierComparisonConfig{IDBinder: binder},
+			)
+		}
+		if !marks("9") {
+			t.Fatal("a comment list mark's seq must bind pairwise with the other side's")
+		}
+		if marks("9", [2]string{"5", "7"}) {
+			t.Fatal("a mark's seq the binder pairs with another value must fail")
+		}
+		changes := func(lSeq, rSeq string, held ...[2]string) bool {
+			row := func(win identifierTimeWindow, seq string) map[string][]r4TableRow {
+				return map[string][]r4TableRow{"delivery_changes": {{Key: "seq=" + seq, Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"seq": json.Number(seq), "at": win.Start.Add(time.Second).Format(time.RFC3339Nano), "kind": "settings",
+				}}}}}
+			}
+			binder := newIdentifierIDBinder()
+			for _, p := range held {
+				if err := binder.BindPair(p[0], p[1], "delivery_changes.seq"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return equal(delta(lWin, 0, nil, map[string][]map[string]any{}, row(lWin, lSeq)), delta(rWin, 0, nil, map[string][]map[string]any{}, row(rWin, rSeq)), identifierComparisonConfig{IDBinder: binder})
+		}
+		if !changes("5", "9") {
+			t.Fatal("a delivery change's seq must bind as its row's identity")
+		}
+		if changes("5", "9", [2]string{"5", "8"}) {
+			t.Fatal("a delivery change's seq that does not pair must fail")
+		}
+	})
+
+	t.Run("search-spec-fill-tokens-are-each-side's-cursor-token", func(t *testing.T) {
+		const lToken, rToken = "0195d1a0-3242-7000-8000-0000000000f8", "0195d1a0-3242-7000-8000-0000000000f9"
+		spec := func(win identifierTimeWindow, seq, token, cursor string) *identifierRequestEffectDelta {
+			d := delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"search_text_versions_spec": {{
+				Key: "event_seq=" + seq + ",id=K-1", Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"id": "K-1", "event_seq": json.Number(seq), "spec_vector": "row", "spec_vector_bytes": nil, "fill_token": token,
+				}},
+			}}})
+			d.FillTokens = map[string]string{"after": cursor}
+			return d
+		}
+		check := func(r *identifierRequestEffectDelta) bool {
+			return equal(spec(lWin, "5", lToken, lToken), r, identifierComparisonConfig{})
+		}
+		if !check(spec(rWin, "9", rToken, rToken)) {
+			t.Fatal("spec rows each carrying its own side's cursor token must pair and bind")
+		}
+		if check(spec(rWin, "9", lToken, rToken)) {
+			t.Fatal("a spec row carrying the other side's cursor token must fail")
+		}
+		if check(spec(rWin, "9", "0195d1a0-3242-7000-8000-0000000000fa", rToken)) {
+			t.Fatal("a spec row whose token is not its side's cursor token must fail")
+		}
+		if check(spec(rWin, "9", rToken, "")) {
+			t.Fatal("a spec row of a side whose cursor token was not read must fail")
+		}
+	})
+
+	t.Run("read-holders-bind-to-each-side's-own-log", func(t *testing.T) {
+		line := `time=2026-12-15T05:00:00.000Z level=INFO msg="` + identifierHeldLine + `" project=P streamSeq=77 delivery=1 handBack=1 delay=59s reason=setting run=r firstSeq=1 seq=3`
+		if got := identifierReadHoldsOf(line + "\n"); !slices.Equal(got["P"], []identifierReadHold{{StreamSeq: 77, HandBack: 1}}) {
+			t.Fatalf("the held line must name project P's holder 77, hand-back 1: %v", got)
+		}
+		cursor := func(holder, holds any) map[string]any {
+			return map[string]any{"project": "P", "state_url": "https://legion.example/state", "read_holder": holder, "read_holds": holds}
+		}
+		side := func(win identifierTimeWindow, before, after map[string]any, prior, window []identifierReadHold) *identifierRequestEffectDelta {
+			d := delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"legion_event_cursors": {{
+				Key: "project=P", Columns: map[string]any{"operation": "changed", "before": before, "after": after},
+			}}})
+			d.PriorReadHolds, d.ReadHolds = map[string][]identifierReadHold{"P": prior}, map[string][]identifierReadHold{"P": window}
+			return d
+		}
+		none, held := cursor(nil, json.Number("0")), func(seq, back int) map[string]any {
+			return cursor(json.Number(strconv.Itoa(seq)), json.Number(strconv.Itoa(back)))
+		}
+		left := side(lWin, none, held(41, 1), nil, []identifierReadHold{{StreamSeq: 41, HandBack: 1}})
+		check := func(r *identifierRequestEffectDelta) bool { return equal(left, r, identifierComparisonConfig{}) }
+		rLog := []identifierReadHold{{StreamSeq: 77, HandBack: 1}}
+		if !check(side(rWin, none, held(77, 1), nil, rLog)) {
+			t.Fatal("holders each side's own log names inside its window must bind")
+		}
+		if check(side(rWin, none, held(41, 1), nil, rLog)) {
+			t.Fatal("a holder equal to the other side's, which its own log does not name, must fail")
+		}
+		if check(side(rWin, none, held(77, 2), nil, rLog)) {
+			t.Fatal("a hand-back count its own log does not name must fail")
+		}
+		if check(side(rWin, none, held(77, 1), nil, nil)) {
+			t.Fatal("a holder no line of its own log names must fail")
+		}
+		if check(side(rWin, none, held(77, 1), rLog, nil)) {
+			t.Fatal("a holder its own log named only before the window must fail as one the window wrote")
+		}
+		if check(side(rWin, none, none, nil, rLog)) {
+			t.Fatal("a row that holds a read on one side alone must fail")
+		}
+		found := side(lWin, held(30, 1), held(30, 1), []identifierReadHold{{StreamSeq: 30, HandBack: 1}}, nil)
+		if !equal(found, side(rWin, held(60, 1), held(60, 1), []identifierReadHold{{StreamSeq: 60, HandBack: 1}}, nil), identifierComparisonConfig{}) {
+			t.Fatal("holders each request found, named by its own log before the window, must bind")
+		}
+		if equal(found, side(rWin, held(60, 1), held(60, 1), nil, nil), identifierComparisonConfig{}) {
+			t.Fatal("a holder the request found that its own log never named must fail")
 		}
 	})
 
