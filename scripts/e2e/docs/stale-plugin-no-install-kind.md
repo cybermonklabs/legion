@@ -24,7 +24,8 @@ e2e.yaml runs it on a `workflow_dispatch` at a branch, whose checkout is the bra
 The run takes two worker images.
 The head's is `LEGION_E2E_IMAGE`, by digest, or, where it is unset, the digest the registry gives `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`.
 The older one is the newest first-parent ancestor of the head's merge base with `origin/main` whose `sha-<12 hex>` tag the registry holds, read with an anonymous pull token: not every commit of main publishes an image, so the merge base itself may have none.
-The script fetches the head's history and main's without blobs for that, as `worker-image.yaml` does, and asks at most 30 commits, the merge base first.
+The script fetches the head's history and main's without blobs for that, as `worker-image.yaml` does, and asks at most 200 commits, the merge base first.
+A merge-queue group lands each of its pull requests as one first-parent commit and publishes an image only for the last of them, because its newer pushes cancel the release runs of the older ones, so the newest older image can be a whole group back.
 Each side's contract is what `scripts/daemon-contract.sh <commit>` prints for its commit, the number a build of that tree speaks.
 The step fails where the two contracts are one, since the worker would then be no stale claim, and the driver fails where the head's contract is not the one it speaks itself.
 `images.txt` in the evidence directory names the head, its contract and image, the merge base, each commit asked that has no image, and the chosen commit, its contract and its image by digest.

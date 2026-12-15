@@ -80,7 +80,10 @@ pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a
 test_name=TestStalePluginNoInstallKindLive
 checks=(no-install-register no-install-served no-install-no-relaunch no-install-not-counted)
 # How many first-parent ancestors of the merge base are asked for an image, the merge base first.
-candidates=30
+# Only the last commit of a merge-queue group publishes an image, because the group's newer pushes
+# cancel the release runs of its older commits, so the bound has to reach past the largest group.
+# A commit with no image costs two registry requests.
+candidates=200
 
 cluster=legion-stale-no-install-$$
 work=$(mktemp -d "/tmp/legion-e2e-stale-no-install.$$.XXXXXXXX")
