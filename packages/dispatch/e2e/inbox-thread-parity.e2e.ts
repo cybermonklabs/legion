@@ -2,6 +2,8 @@
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
+import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import type { LiveServerFrame } from "../web/src/api/types";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { anchoredOpenDifferences, type Json } from "./acceptance/inbox-thread-parity-compare";
@@ -28,7 +30,7 @@ import {
   patchIssue,
   replyToMessageDelivery,
 } from "./api";
-import { inboxPane } from "./inbox-pane";
+import { inboxList, inboxPane } from "./inbox-pane";
 import {
   focusedThread,
   PARITY_KINDS,
@@ -40,6 +42,7 @@ import {
   enableOpenMarks,
   expandThread,
   expectNoCandidateFailures,
+  holdConversationEvents,
   normalizedJson,
   openPlacedThread,
   openThreadStages,
@@ -589,43 +592,86 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
           await isolated.close();
         }
       }
+      // The reply's event reaches the page after bob's reopen in the first pass and before it in
+      // the second. The base drew these threads from the owner's list, which holds the reply only
+      // once that event has landed and the list is read again, so each order has one answer, and
+      // the row holds the event at the socket to force it rather than racing its batch window.
+      const events = await holdConversationEvents(page);
       await holdReadMarks(page);
       await enableOpenMarks(page);
-      await page.goto("/?assignee=everyone");
-      records.push(
-        ...setupRecords(
-          `reader/${readerKind}/bob/reused-context`,
-          await openThreadStages(page, seed, thread),
-          `reader/${readerKind}/alice/before-switch`
-        )
-      );
-      expectNoCandidateFailures(records);
-      await signIn(context, "bob");
-      const reusedView = watchReplyView(page, blockReply, seed.aliases);
-      const refresh = await writeReply(thread, "Reader-switch refresh");
-      seed.aliases[refresh.id] = "reader-switch/reply";
-      await navigateInApp(page, `/issues/${seed.press.issue}`);
-      await navigateInApp(page, "/?assignee=everyone");
-      const reused = `reader/${readerKind}/bob/reused-context`;
-      records.push(...setupRecords(reused, await openThreadStages(page, seed, thread)));
-      expectNoCandidateFailures(records);
-      // The page applies the reply's event after its batch window and re-reads an open thread no
-      // sooner than a second after its last read, so the re-read lands after the thread reopens.
-      await expectBody(page, "Reader-switch refresh");
-      await Promise.all(reusedView.pending);
-      expect(reusedView.seen).toBe(true);
-      expect(reusedView.block).toBeNull();
-      records.push({
-        ...placedRecord(reused, await placedThreadSurface(page)),
-        evidence: {
-          focused: normalizedJson(
-            (await getComment(blockReply, { headers: { "Dispatch-Trees": "1" }, login: "bob" }))
-              .comment.reply_block,
-            seed.aliases
-          ),
-          used: reusedView.block,
-        },
-      });
+      for (const order of ["event-after-open", "event-before-open"] as const) {
+        // Each pass starts from alice's own read of the thread, in a page loaded for her.
+        await signIn(context, "alice");
+        await page.goto("/?assignee=everyone");
+        const key = `reader/${readerKind}/bob/${order}`;
+        records.push(
+          ...setupRecords(
+            key,
+            await openThreadStages(page, seed, thread),
+            `reader/${readerKind}/alice/before-switch/${order}`
+          )
+        );
+        expectNoCandidateFailures(records);
+        await signIn(context, "bob");
+        const reusedView = watchReplyView(page, blockReply, seed.aliases);
+        const body = `Reader-switch refresh, ${order}`;
+        events.hold();
+        const refresh = await writeReply(thread, body);
+        seed.aliases[refresh.id] = `reader-switch/${order}`;
+        await expect
+          .poll(() =>
+            events
+              .events()
+              .some(({ message, type }) => type === "comment.created" && message === refresh.id)
+          )
+          .toBe(true);
+        await navigateInApp(page, `/issues/${seed.press.issue}`);
+        let row = thread.row;
+        if (order === "event-before-open") {
+          // The event also marks the Inbox list stale, and the list read on the way back is bob's:
+          // his own row for the thread replaces alice's, so his open is of that row.
+          const listed = page.waitForResponse((response) => {
+            const url = new URL(response.url());
+            return (
+              url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "inbox"
+            );
+          });
+          // Released at once, the event lands within the page's batch window and the reads it
+          // refreshes are read again within one refresh interval, all before the reader goes back.
+          events.release();
+          await pause(BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS);
+          await navigateInApp(page, "/?assignee=everyone");
+          await (await listed).finished();
+          const own = (
+            (await listMyReplies({ state: "inbox", kind: ["reply"] }, { login: "bob" })).rows ?? []
+          ).find((listedRow) => [thread.id, ...thread.members].includes(listedRow.thread_id));
+          if (own === undefined) throw new Error("bob's Inbox lists no row of the thread");
+          row = `reply:${own.thread_id}`;
+        } else {
+          await navigateInApp(page, "/?assignee=everyone");
+        }
+        await expect(inboxList(page).locator(`[data-inbox-row="${row}"]`)).toHaveCount(1);
+        records.push(
+          ...setupRecords(key, await openThreadStages(page, seed, thread, { row, id: thread.id }))
+        );
+        expectNoCandidateFailures(records);
+        events.release();
+        await expectBody(page, body);
+        await Promise.all(reusedView.pending);
+        expect(reusedView.seen).toBe(true);
+        expect(reusedView.block).toBeNull();
+        records.push({
+          ...placedRecord(key, await placedThreadSurface(page)),
+          evidence: {
+            focused: normalizedJson(
+              (await getComment(blockReply, { headers: { "Dispatch-Trees": "1" }, login: "bob" }))
+                .comment.reply_block,
+              seed.aliases
+            ),
+            used: reusedView.block,
+          },
+        });
+      }
       await sql("update projects set visibility = 'private' where key = 'PRESS'");
       const paths = [
         `/api/v1/issues/${seed.press.issue}/comments`,
