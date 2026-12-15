@@ -566,8 +566,17 @@ The test seeds one isolated database (`storetest.Empty`), which it drops at its 
   Preferred responses are negotiated from that stored value.
   The wire-answer migration repairs older canonical rows; that independent migration is not an identifier or R4 exception.
 
-- The recovery container runs `versions` once against that database.
+- Once `H` has stopped, after its background passes settled while it ran, the test reads every row, in primary key order, and the schema (each column's type, not null, default, identity and generation, and each constraint, index and trigger) of each table the exercise reads (`recoveryStartupTables`), `search_items` and `merge_window_post_attempts` among them, and the versions `schema_migrations` records.
+
+- The recovery container runs `versions` once against that database; it reads `schema_migrations` and migrates nothing.
   A nonzero exit, or a `/healthz` commit other than `--recovery-commit`, fails the run.
+  The image's server then applies its migrations at boot.
+
+- Once the image serves and its first background passes have settled, before the first recovery request, the test reads the same again (`recoveryJudgeStartup`).
+  Every row must be the same, and every schema too but for the additions the reviewed expectation of `--recovery-commit` names (`recoveryStartupExpectations`): for `9c05e99992787fef07b1fbe4fa7ebc3bdd2ec948`, the triggers `search_items_bm25_counts_insert` and `search_items_bm25_counts_update` and the referential triggers of the foreign key from `search_items_bm25_counts` on `search_items`, and the nullable column `success_held_until` (`timestamp with time zone`) on `merge_window_post_attempts`, null in every row.
+  `schema_migrations` must gain exactly the expectation's migrations, and a commit that no expectation names fails.
+  A difference fails the run, naming the table and the first differing row by its key's values, hashed where they are text.
+  Tables only the image's schema holds, such as `search_items_bm25_counts`, `search_items_bm25_fill` and each `merge_bot_*` table, are recorded and not compared.
 
 The `W` and `H` processes whose answers the image replays run without `DISPATCH_TEST_HOOKS`.
 Only the second process that each abandoned status change starts, and kills after its first step, runs with it, because only then does `writeIssue` name the transaction that the seed waits to see queued behind its row lock.
@@ -591,6 +600,9 @@ Against the recovery image the test asserts:
 - Historical identity: each request key row that the exercise does not resume, and each stored lone-CR identifier, is byte for byte what it was after `H`, and reads return the exact spellings.
 
 - Negative controls reject changed or missing Date, length and transfer encoding, dropped bytes, leaked private headers, absent or non-null envelope values, unknown members, changed recipient and status-entry values, missing evidence, duplicate effects and a nonzero versions exit.
+  The startup check's controls reject a changed, added or deleted row, an added or redefined column, an added trigger, a dropped table, another trigger on `search_items`, another column on `merge_window_post_attempts`, a named addition missing, present before the startup or holding a value, and a migration more, fewer or other than the expectation's.
+
+- After the exercise, `search_items_bm25_counts` holds no row, so the count triggers wrote nothing; the report keeps the longest `search_items` text, in bytes, before the image starts and after the exercise.
 
 The test holds the idle-duty leases (`identifierIdleDuties`, through `holdIdleDuties`) for the whole run, so `W`, `H` and the recovery image skip those background passes.
 Before each effect snapshot it gives every project its meaning vector partition, where the database has `meaning_vectors`, and waits for live-document settlements to finish (`quiesce`).
@@ -613,10 +625,11 @@ It holds the inputs, image record and index membership, source archive digests, 
 `recovery-raw-exchanges.json` retains original `W`/`H` requests and responses, dynamic `H` references, recovery answers and final historical GETs, with exact body bytes, transfer encoding and operation windows.
 `recovery-request-keys.json` includes complete key rows, digests, leases and step rows.
 `recovery-state-index.jsonl` binds each full before/after row snapshot to its file digest; `recovery-exercise-report.json` binds the asserted records to the raw exchanges.
+`recovery-startup-state.json` keeps both readings around the image's startup, its expectation, the migrations it applied, the tables only its schema holds and each change found; the report binds its digest.
 The launcher uploads `<--out>/<run>/submitter.tar.gz`: the Job, the pod status with the running `imageID`, the followed harness log and the Job's final conditions.
 It follows the harness log again from the last line's timestamp when the stream ends while the harness still runs, and keeps its record in its scratch directory, naming that directory, when the upload fails.
 Neither upload replaces an object.
-The run passes only when both `TestIdentifierRefusalsRecoveryLive` and the no-live-input `TestIdentifierRecoveryOraclesRejectCorruption` print `--- PASS` with no `FAIL` or `SKIP`, all 79 original recovery-record bindings and full state evidence validate, the Job completes, the running image is bound, and both uploads succeed.
+The run passes only when both `TestIdentifierRefusalsRecoveryLive` and the no-live-input `TestIdentifierRecoveryOraclesRejectCorruption` print `--- PASS` with no `FAIL` or `SKIP`, all 79 original recovery-record bindings, full state evidence and the startup state validate, the Job completes, the running image is bound, and both uploads succeed.
 Its last line comes from [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
 With `--role rehearsal`, every line and both archives carry `recovery route rehearsed, not actual future image proved`, and the test labels its target `rehearsal`, never `W`, `R` or `T`.
 

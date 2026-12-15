@@ -184,6 +184,26 @@ harness_main() {
         if (!state.rows?.[table]?.Rows) throw new Error("full assertion state is missing");
       }
     }
+    const startupBytes = Buffer.from(await Bun.file(`${root}/recovery-startup-state.json`).arrayBuffer());
+    const startup = JSON.parse(startupBytes.toString("utf8"));
+    if (digest(startupBytes) !== report.startup_state_sha256 || report.startup_unchanged !== true ||
+        !Array.isArray(startup.changes) || startup.changes.length !== 0 || startup.problems?.length !== 0 ||
+        startup.recovery_commit !== process.env.RECOVERY_COMMIT || !Array.isArray(report.recovery_only_tables)) {
+      throw new Error("the startup state does not bind, or names a change");
+    }
+    for (const table of startup.compared_tables ?? []) {
+      if (!startup.before?.tables?.[table] || !startup.after?.tables?.[table]) throw new Error("the startup state omits a compared table");
+    }
+    const applied = (startup.added_migrations ?? []).map(migration => migration.name);
+    const expected = startup.expectation?.migrations ?? [];
+    if (!applied.length || JSON.stringify(applied) !== JSON.stringify(report.startup_migrations) ||
+        JSON.stringify([...applied].sort()) !== JSON.stringify([...expected].sort())) {
+      throw new Error("the startup applied other migrations than its expectation names");
+    }
+    if (!Number.isInteger(report.search_items_longest_text_before_startup) ||
+        !Number.isInteger(report.search_items_longest_text_after_exercise) || report.bm25_count_rows_after_exercise !== 0) {
+      throw new Error("the search item text evidence is missing or the count triggers wrote rows");
+    }
   '
   say "every recovery assertion passed"
   exercise_passed=1
