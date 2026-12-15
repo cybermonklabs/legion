@@ -598,13 +598,7 @@ func (r *pauseDaemonRig) runPacing(since, want int, made func(waveLaunch), read 
 // from memory alone. It leaves out the paced catch-ups the state reads from the outbox's rows,
 // which wait in no machine.
 func (r *pauseDaemonRig) pacedLaunches() []api.WakeWaiting {
-	var held []supervise.WaitingWake
-	for _, m := range r.supervisor().supervised() {
-		if wake := m.WaitingWake(); wake != nil {
-			held = append(held, *wake)
-		}
-	}
-	return api.PacedWakes(api.WakesWaitingOf(held, nil))
+	return api.PacedWakes(api.WakesWaitingOf((&supervision{supervisor: r.supervisor()}).waitingWakes(), nil))
 }
 
 // sameWakesAsTheState fails the test unless the state's `wakesWaiting`, read now, names the wakes

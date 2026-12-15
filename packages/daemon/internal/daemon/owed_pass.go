@@ -78,7 +78,8 @@ func newOwedPassTimer() *owedPassTimer {
 	return &owedPassTimer{clock: clocks.Real(), floor: owedPassRest, moved: make(chan struct{}, 1)}
 }
 
-// Owe is a fact's owe or a catch-up release's, with the owed count after it.
+// Owe is the owe of a fact, a catch-up release or a tree cleanup's confirmation, with the owed
+// count after it.
 func (o *owedPassTimer) Owe(owed uint64) {
 	o.mu.Lock()
 	o.owed = max(o.owed, owed)

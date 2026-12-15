@@ -3,9 +3,10 @@ body: >-
   A re-admitted root no longer waits up to a minute after its tree's cleanup confirms. The cleanup
   confirms outside any fact, at the outbox's tree close or an operator's `legion claims close`, so
   no fact owed admission the pass that admits the root; both places now tell admission, which owes
-  that pass. The sandbox runtime also checks a claim when its launcher reports a process exit,
-  instead of at its next 30-second probe, so a role process that exits before it is ready is seen
-  at once.
+  that pass. A confirmation whose commit ends with an unknown outcome still leaves the root to the
+  next tick or entry sweep, as before. The sandbox runtime also checks a claim when its launcher
+  reports a process exit, instead of at its next 30-second probe, so a role process that exits
+  before it is ready is seen at once.
 time: 2026-12-15T05:34:15Z
 custom:
     Issue: pr9601

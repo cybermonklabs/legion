@@ -377,8 +377,10 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // that pass and runs none (oweWritten): its commit raises the owed count (endFact), and
 // intake.OwedPass, which the daemon's timer applies once a pass is owed and the rest since the
 // last pass has passed, runs the pass, the block judged with it as the block rule below has it
-// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp). A task confirmation
-// owes a pass because the supervisor wrote its confirmation outside the fact (applyFact).
+// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp), and so does a tree
+// cleanup's confirmation, which commits outside any fact (TreeCleanupConfirmed). A task
+// confirmation owes a pass because the supervisor wrote its confirmation outside the fact
+// (applyFact).
 // These facts run the pass in their own transaction whatever they wrote: the Dispatch consumer's position, whether
 // or not it releases a hold (release), the controller tick, a signal's deadline, a change of the
 // P0 bound and the facts passFact names. These run it in their own transaction where they wrote a
