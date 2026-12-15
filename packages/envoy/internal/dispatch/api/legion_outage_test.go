@@ -144,7 +144,9 @@ func TestLegionOutageOpensCommentsAndClosesOnce(t *testing.T) {
 }
 
 // Two concurrent opens of different items in one project leave one open outage issue: the other is
-// refused and writes nothing, to be retried after the open one ends.
+// refused and writes nothing, to be retried after the open one ends. A later open of another item
+// while one is open is refused 409 KEY_IN_FLIGHT and writes nothing; once the open one ends, that
+// open opens the project's next outage issue.
 func TestLegionOutageKeepsOneOpenOutagePerProject(t *testing.T) {
 	t.Parallel()
 	r := newOutageRig(t)
@@ -172,6 +174,26 @@ func TestLegionOutageKeepsOneOpenOutagePerProject(t *testing.T) {
 	}
 	if got := countRows(t, r.database, "select count(*) from core_outage_items where project=$1 and not ended", brokerTestProject); got != 1 {
 		t.Fatalf("open outage items = %d, want one", got)
+	}
+	var openItem int64
+	if err := r.database.Pool.QueryRow(context.Background(), "select item from core_outage_items where project=$1 and not ended", brokerTestProject).Scan(&openItem); err != nil {
+		t.Fatal(err)
+	}
+	later := outageJoin(3, 30, "T/c", "refused")
+	if refused := r.send(t, "open-c", later); refused.Code != http.StatusConflict || decodeBody[refusalAnswer](t, refused).Code != contracts.IdempotencyKeyInFlight {
+		t.Fatalf("an open of another item while item %d is open: %d %s, want 409 %s", openItem, refused.Code, refused.Body.String(), contracts.IdempotencyKeyInFlight)
+	}
+	if got := countRows(t, r.database, "select count(*) from issues where project_key=$1", brokerTestProject); got != 1 {
+		t.Fatalf("issues after the refused open = %d, want one", got)
+	}
+	if ended := r.send(t, "end-open", map[string]any{"action": "end", "item": openItem, "effect": 40}); ended.Code != http.StatusOK {
+		t.Fatalf("end item %d: %d %s", openItem, ended.Code, ended.Body.String())
+	}
+	if retried := r.send(t, "open-c-again", later); retried.Code != http.StatusOK || decodeBody[legionOutageRecord](t, retried).Item != 3 {
+		t.Fatalf("the open retried after item %d ended: %d %s, want 200 for item 3", openItem, retried.Code, retried.Body.String())
+	}
+	if got := countRows(t, r.database, "select count(*) from issues where project_key=$1", brokerTestProject); got != 2 {
+		t.Fatalf("issues after the retried open = %d, want two", got)
 	}
 }
 
