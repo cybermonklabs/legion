@@ -2141,6 +2141,32 @@ theorem settle_chain (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha :
       (Keeps3.refl _)
   · exact finishAttested_tasks st
 
+/-- Where no task of the input rejoins or moves on by the rule, a chain of the pass's steps leaves every task as the
+rounds left it. -/
+theorem chain_left {st A : Stepping}
+    (hC : ∃ X : Nat → Stepping, Keeps3 st.s (X 0).s ∧ (X 0).s.tasks = finishedTasks st.s ∧
+      X (finishedTasks st.s).length = A ∧
+      ∀ k, k < (finishedTasks st.s).length → SettleStep st k (X k) (X (k + 1)))
+    (hL : ∀ k, k < (finishedTasks st.s).length →
+      ¬ (RejoinsIdle st.s (st.s.tasks.getD k default) ∨ RejoinsWaiting st.s (st.s.tasks.getD k default)) ∧
+        ¬ MovesOn st.s (st.s.tasks.getD k default)) :
+    A.s.tasks = finishedTasks st.s := by
+  obtain ⟨X, -, ht, hend, hs⟩ := hC
+  have hX : ∀ k, k ≤ (finishedTasks st.s).length → X k = X 0 := by
+    intro k
+    induction k with
+    | zero => intro _; rfl
+    | succ k ih =>
+      intro hk
+      have h := hs k (by omega)
+      unfold SettleStep at h
+      dsimp only at h
+      rw [h.2.2 (hL k (by omega)).1 (hL k (by omega)).2, ih (by omega)]
+  rw [← hend, hX _ (Nat.le_refl _), ht]
+
+/-- info: 'Workflow.SettleAttest.chain_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms chain_left
+
 theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
     ∃ m, (settleAttestations st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
