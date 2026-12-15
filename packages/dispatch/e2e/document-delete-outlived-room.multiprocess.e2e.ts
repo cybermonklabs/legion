@@ -21,7 +21,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createIssue, createIssueArtifact, createProject, getArtifactText } from "./api";
 import {
   awaitOpeningWriteSettled,
-  pidOfDispatchA,
+  freezeDispatchAWithoutOwnerLock,
   pinnedUser,
   storedText,
 } from "./document-delete-processes";
@@ -64,8 +64,7 @@ test("keystrokes typed into a room whose process slept through its delete and re
   await awaitOpeningWriteSettled(page, notes.artifact.id, textUrl, created);
   const atDelete = await storedText(page, textUrl, "b");
 
-  const dispatchA = pidOfDispatchA();
-  process.kill(dispatchA, "SIGSTOP");
+  const frozen = await freezeDispatchAWithoutOwnerLock(issue.key);
   let restored = 0;
   try {
     const removed = await page.request.delete(artifactUrl, {
@@ -82,7 +81,7 @@ test("keystrokes typed into a room whose process slept through its delete and re
     });
     restored = answer.status();
   } finally {
-    process.kill(dispatchA, "SIGCONT");
+    await frozen.release();
   }
   expect(restored).toBe(200);
 
