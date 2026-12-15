@@ -1322,6 +1322,20 @@ class HostGo(unittest.TestCase):
         self.assertEqual(self.legs(graph, "test-arm64", fixture), [True] * 3 + [False] * 9)
         self.assertEqual(graph.leg_numbers()["test-arm64"], list(range(1, MOST["test-arm64"] + 1)))
 
+    def test_the_split_adds_no_leg_where_a_long_host_go_test_sets_the_class_length(self):
+        # One tagged test of 3,000 s, three of 600 s and ten other tests of 600 s: together
+        # (10,800 s, legs no shorter than the 3,000 s test) they take four legs. Apart, the other
+        # tests alone would take ten legs of 600 s; sharing the four, each group takes two, so the
+        # class pays for no more legs, each with its own setup, than it did before the split.
+        fixture, rows = self.fixture(10, 3)
+        fixture["//hostgo:long_test"] = {"kind": "go_test", "tags": ["host-go"]}
+        rows["//hostgo:long_test"] = {"uncached_seconds": 3000}
+        graph = Graph(graph=fixture, table={"targets": rows})
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        self.assertEqual(self.legs(graph, "test-arm64", fixture), [True, True, False, False])
+        loads = sorted(entry["predicted_test_seconds"] for entry in graph.selection()["legs"]["test-arm64"].values())
+        self.assertEqual(loads, [1800, 3000, 3000, 3000])
+
     def test_a_class_with_no_tagged_test_has_no_host_go_leg_and_the_tag_alone_places(self):
         # The control: the same tests untagged take legs that restore nothing; one tagged test takes
         # a leg of its own; tagged in the browser class it places nothing and its leg restores nothing.

@@ -62,10 +62,11 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      the image once for them (ci-leg.sh prepare), and the class's other tests to the legs before
      it, so only that leg builds the image and no other waits for it; a selection with no reader
      has no image leg. In test-arm64 and test-x86_64 the tests tagged host-go, which start the
-     host go command, pack into legs of their own before the class's other tests, each group on its
-     own leg count, and where the two counts exceed the class's room the group whose legs would
-     carry the least work each gives one up: only a host-go leg restores the host Go caches, and in
-     every other leg the host go refuses to run (ci-leg.sh hostgo). A class that selects no test
+     host go command, pack into legs of their own before the class's other tests. The two groups
+     share the legs the class's tests would take together, each starting from its own leg count,
+     and while the two counts exceed that number the group whose legs would carry the least work
+     each gives one up: only a host-go leg restores the host Go caches, and in every other leg the
+     host go refuses to run (ci-leg.sh hostgo), and the split adds no leg. A class that selects no test
      still takes one leg, with an empty part: GitHub fails a job whose matrix has no row, and no
      job's `if:` reads a selection, so the job's one leg validates its empty part and skips its
      setup (ci-leg.sh restores' empty=true).
@@ -588,16 +589,20 @@ def select(args):
         others = {label: seconds for label, seconds in times.items() if label not in image}
         # The host-go tests pack into legs of their own, before the class's other tests, so only
         # their legs restore the host Go caches, and test-arm64's leg 1, which runs the graph
-        # checks' `go list`, has them whenever the class has such a test. Where the room holds one
-        # leg alone, it takes both.
+        # checks' `go list`, has them whenever the class has such a test. The two groups share the
+        # legs the class's tests would take together (leg_count over both), so the split adds no
+        # leg, each paying its own setup: each group on its own would be held only to its own
+        # longest test, and the other tests' group, without the longest tests, would take more
+        # legs. Where those legs are one, it takes both groups.
         host = {label: seconds for label, seconds in others.items()
                 if job in HOST_GO_JOBS and HOST_GO_TAG in tests[label]["tags"]}
         plain = {label: seconds for label, seconds in others.items() if label not in host}
         room = most - 1 if image else most
-        counts = group_counts([host, plain], room)
+        together = leg_count(others, room)
+        counts = group_counts([host, plain], together)
         if counts is None:
             host, plain = others, {}
-            counts = [leg_count(others, room), 0]
+            counts = [together, 0]
         parts, predicted = [], []
         for group, count in zip((host, plain), counts):
             packed, loads = pack(group, count)
