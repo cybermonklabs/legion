@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -24,26 +25,34 @@ import (
 // the upgrade is the socket's own (subscribeLive, watchSight).
 const sightWatchView = "sight-watch"
 
+// anyPrivateStatement is the statement access.AnyProjectPrivate sends, the private watch's one
+// read (access.PrivateWatch).
+const anyPrivateStatement = "select exists (select 1 from projects where visibility = 'private')"
+
 // visibleProjectReads counts each read of what a caller sees (access.VisibleProjectsSQL) the
-// server's pool sends, by the person it reads for ($1).
+// server's pool sends, by the person it reads for ($1), and each read of whether any project is
+// private (anyPrivateStatement).
 type visibleProjectReads struct {
-	mu sync.Mutex
-	by map[string]int
+	mu      sync.Mutex
+	by      map[string]int
+	private int
 }
 
 func (r *visibleProjectReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, access.Marker+"VisibleProjectsSQL */") {
-		return ctx
-	}
-	person := ""
-	if len(data.Args) > 0 {
-		if login, ok := data.Args[0].(*string); ok && login != nil {
-			person = *login
-		}
-	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.by[person]++
+	switch {
+	case strings.Contains(data.SQL, anyPrivateStatement):
+		r.private++
+	case strings.Contains(data.SQL, access.Marker+"VisibleProjectsSQL */"):
+		person := ""
+		if len(data.Args) > 0 {
+			if login, ok := data.Args[0].(*string); ok && login != nil {
+				person = *login
+			}
+		}
+		r.by[person]++
+	}
 	return ctx
 }
 
@@ -55,25 +64,38 @@ func (r *visibleProjectReads) of(person string) int {
 	return r.by[person]
 }
 
+func (r *visibleProjectReads) privateReads() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.private
+}
+
 // The open live sockets of one caller share one read of what it sees, and read only where what it
-// sees may have moved. Two callers hold three sockets and two. With no project private each caller
-// sees every row, so its sockets' subscriptions and heartbeats read nothing past the upgrades, and
-// one access change costs each caller one read, not one a socket. Once a project is private, each
-// heartbeat reads each caller once, the backstop for a change no notification told of, and each
+// sees may have moved. Two callers hold three sockets and two. While no project is private each
+// caller sees every row, and nothing reads a caller, whatever access changes come: subscriptions
+// and heartbeats read nothing past the upgrades, and a relayed project.created and an access
+// announcement each cost the process one read of whether any project is private
+// (access.PrivateWatch), shared by every socket, and no read of a caller. Once a project is made
+// private, which the relay announces, each caller is read once, not once a socket; each heartbeat
+// then reads each caller once, the backstop for a change no notification told of, and each
 // subscription reads its caller afresh.
 //
 // The heartbeats run on a fake (liveSocketPingClock) the test moves a heartbeat at a time, and
 // each socket's watcher answers every ask (liveSightRechecked), so a count of no read is taken
 // once every socket has answered the heartbeat. A subscription's read comes before its kind
-// starts it (subscribeLive), so a count is taken once the kind has started each.
+// starts it (subscribeLive), so a count is taken once the kind has started each. The events view
+// resolves its caller at the relayed project.created before it sends that event (live_events.go),
+// so that read is counted once the event has arrived.
 //
-// Controls: refreshSightLocked reading a viewer that sees every row at a heartbeat, or at a
-// subscription (sightAfresh), fails the first count; its reads going around liveViewerCache,
-// straight to access.Resolve, fail the count of the access change (three reads and two);
-// accessChanged not moving the epoch fails it too (no read, and the sockets keep seeing every row
-// once HOME is private); a heartbeat taking any read of its epoch, whatever its age, fails the
-// private heartbeats' count (no read); and a subscription taking a read made within a window, as
-// a heartbeat does (refreshSight with StreamHeartbeat for sightAfresh), fails the last (no read).
+// Controls: refreshSightLocked keying its skip on the epoch alone, reading each caller past every
+// access change as the round before did, fails the count with no project private (the events
+// view's caller reads at the project.created, and each caller at the announcement); the watch
+// reading for every ask fails the count of its reads; refreshSightLocked reading a viewer that
+// sees every row at a heartbeat, or at a subscription (sightAfresh), fails the first count; its
+// reads going around liveViewerCache, straight to access.Resolve, fail the count once HOME is
+// private (three reads and two); a heartbeat taking any read of its epoch, whatever its age, fails
+// the private heartbeats' count (no read); and a subscription taking a read made within a window,
+// as a heartbeat does (refreshSight with StreamHeartbeat for sightAfresh), fails the last (no read).
 func TestLiveSocketsShareOneReadOfWhatTheirCallerSees(t *testing.T) {
 	t.Parallel()
 	const heartbeat = 10 * time.Second
@@ -85,6 +107,8 @@ func TestLiveSocketsShareOneReadOfWhatTheirCallerSees(t *testing.T) {
 		liveSocketPingClock: pings, liveSocketClock: clocktest.Held(),
 		liveKinds: map[string]liveKind{sightWatchView: watch.kind(false)},
 	}, nil)
+	private := access.NewPrivateWatch(rig.served.deps.Store.Pool)
+	rig.served.deps.PrivateWatch = private
 	var rechecks atomic.Int64
 	rig.served.liveSightRechecked = func(*liveSocket) { rechecks.Add(1) }
 	createPlainIssue(t, rig.handler, "HOME")
@@ -146,9 +170,12 @@ func TestLiveSocketsShareOneReadOfWhatTheirCallerSees(t *testing.T) {
 			watch.next(t, "the subscription "+sub)
 		}
 	}
-	accessChange := func(what string) {
+	// announce is what cmd/dispatch's listener does on an access announcement: the watch moves
+	// first, then every socket is asked.
+	announce := func(what string) {
 		t.Helper()
 		want := rechecks.Load() + int64(len(sockets))
+		private.Moved()
 		rig.served.accessChanged()
 		awaitRechecks(what, want)
 	}
@@ -157,18 +184,28 @@ func TestLiveSocketsShareOneReadOfWhatTheirCallerSees(t *testing.T) {
 	subscribeEach("first")
 	heartbeats("the heartbeats with no project private", 3)
 	base = readEach("subscriptions and heartbeats with no project private", base, 0, 0)
+	if got := reads.privateReads(); got != 0 {
+		t.Fatalf("subscriptions and heartbeats with no access change read whether any project is private %d times, want none", got)
+	}
 
-	accessChange("an access change with no project private")
-	base = readEach("one access change with no project private", base, 1, 0)
+	subscribeEvents(t, clients[0], "feed", nil)
+	createPlainIssue(t, rig.handler, "NEWPUB")
+	eventOfType(t, clients[0], "feed", "project.created")
+	announce("an access announcement with no project private")
 	heartbeats("the heartbeats after it", 2)
-	base = readEach("heartbeats after the access change", base, 0, 0)
+	subscribeEach("second")
+	base = readEach("a relayed project.created, an announcement, heartbeats and subscriptions with no project private", base, 0, 0)
+	if got := reads.privateReads(); got != 2 {
+		t.Fatalf("a relayed project.created and an access announcement read whether any project is private %d times, want once each", got)
+	}
 
+	want := rechecks.Load() + int64(len(sockets))
 	accessWrite(t, rig.database, "make HOME private", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
-	accessChange("the access change that made HOME private")
-	base = readEach("the access change that made HOME private", base, 1, 0)
+	awaitRechecks("the relayed project.access_changed that made HOME private", want)
+	base = readEach("the relayed project.access_changed that made HOME private", base, 1, 0)
 	for _, socket := range sockets {
 		if viewer, _ := socket.currentSight(); viewerSeesEveryRow(viewer) {
 			t.Fatalf("a socket of %s holds %+v once HOME is private, want a viewer that does not see every row", socket.caller.ID, viewer)
@@ -208,17 +245,27 @@ func (k sightEndingKind) start(ctx context.Context, stream liveStreamer, sub str
 	}), nil
 }
 
-// A frame read under what the caller saw before its viewer moved never reaches the page, however
-// long it waited for the writer: the writer passes over a frame of an earlier sight generation
-// (liveSocket.stale). The ended frame the move brings still goes out, so the page subscribes again.
-// The writer is held at a look that found nothing waiting (idleWriterHold) while a subscription
-// queues three events, HOME turns private and the access change is heard, which moves the
-// caller's viewer; once the subscription has queued its end behind them and the generation has
-// moved, the writer is let go, and the page's next frame is that end, with nothing after it but
-// the marker's refusal.
+// A frame read under what the caller saw before its viewer moved never reaches the page once the
+// socket holds the new viewer, however long it waited for the writer and on whichever queue: the
+// writer checks and writes each frame under admit, which a move takes to install the viewer and
+// mark the sight generation moving (takeSight), and passes over a frame of an earlier generation,
+// or one the hub sent while the move was ending its views (liveSocket.stale). The ended frames the
+// move brings still go out, so the page subscribes again.
 //
-// Control: the writer writing a frame whatever its generation (stale answering false) sends the
-// three events first, and the end check fails.
+// The socket holds a delivery view (pipe, which the rig answers DELIVERY_NOT_CONFIGURED and keeps)
+// and a subscription that queues three events while the writer is held at a look that found
+// nothing waiting (idleWriterHold). A hub frame of pipe waits on the hub's queue. The test then
+// holds the hub's lock, so the move it brings next, HOME turned private and the access change
+// heard, stops at the hub's end of pipe, having installed the viewer; a second hub frame of pipe
+// comes in that window, as one the hub sent before the move took its lock would. Once the
+// subscription's end has queued behind its events, the writer is let go: the page's next frame is
+// that end, and once the hub's lock is let go, pipe's end, with nothing after them but the
+// marker's refusal.
+//
+// Controls: the generation moving only after the hub's end (installing the viewer with no mark)
+// sends the first hub frame first; the hub's queue written with no stale check sends it too; a
+// frame stamped with the moving generation counted current (stale testing only gen below the
+// generation) sends the second; and the stream written with no stale check sends the three events.
 func TestNoFrameReadBeforeAMoveReachesThePage(t *testing.T) {
 	t.Parallel()
 	const queued = 3
@@ -228,6 +275,7 @@ func TestNoFrameReadBeforeAMoveReachesThePage(t *testing.T) {
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 		liveKinds: map[string]liveKind{sightEndingView: {start: sightEndingKind{frames: queued}.start}},
 	}, nil)
+	recomputes := observeHubRecomputes(rig.served.deliveryHub)
 	createPlainIssue(t, rig.handler, "HOME")
 	writer := newIdleWriterHold(t)
 	rig.served.liveWriterBeforePick = writer.beforePick
@@ -236,22 +284,44 @@ func TestNoFrameReadBeforeAMoveReachesThePage(t *testing.T) {
 	socket := rig.sockets(t, 1)[0]
 	writer.waitHeld(t)
 
+	client.send(t, deliverySubscribe("pipe", livePipelineView(nil)))
+	recomputes.awaitQueued(t, "the hub answers pipe", socket, 1)
+	writer.holdNext()
+	writer.release()
+	writer.waitHeld(t)
+	client.refusal(t, "pipe", "DELIVERY_NOT_CONFIGURED")
+
 	client.send(t, liveSubscribe("held", LiveView{DeliveryLiveView: DeliveryLiveView{Kind: sightEndingView}}, ""))
 	waitUntil(t, fmt.Sprintf("the subscription's %d events queued behind the held writer", queued), func() bool {
 		return len(socket.stream) == queued
 	})
+	pipeFrame := func(seq string) DeliveryLiveSnapshot {
+		return DeliveryLiveSnapshot{Type: "snapshot", Sub: "pipe", Seq: seq, Body: json.RawMessage(`{}`)}
+	}
+	socket.Send(pipeFrame("1"))
+
+	hub := rig.served.deliveryHub
+	hub.mu.Lock()
+	unlockHub := sync.OnceFunc(hub.mu.Unlock)
+	testcleanup.Add(t, unlockHub)
 	accessWrite(t, rig.database, "make HOME private", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
 	rig.served.accessChanged()
-	waitUntil(t, "the move of the viewer: the subscription's end queued behind its events, and the sight generation moved", func() bool {
-		return len(socket.stream) == queued+1 && socket.sightGen.Load() == 1
+	waitUntil(t, "the move of the viewer, stopped at the hub's end of pipe: the new viewer held and the subscription's end queued", func() bool {
+		viewer, _ := socket.currentSight()
+		return !viewerSeesEveryRow(viewer) && len(socket.stream) == queued+1
 	})
+	socket.Send(pipeFrame("2"))
 	writer.release()
 
 	if reason := client.endedAs(t, "held"); reason != liveEndedBehind {
 		t.Fatalf("the subscription ended %s, want %s", reason, liveEndedBehind)
+	}
+	unlockHub()
+	if reason := client.endedAs(t, "pipe"); reason != liveEndedBehind {
+		t.Fatalf("the delivery view ended %s, want %s", reason, liveEndedBehind)
 	}
 	sendMarker(t, client)
 }

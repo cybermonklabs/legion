@@ -32,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -182,6 +183,9 @@ type AppContextOptions struct {
 	// Docs is the document service, which BuildAppContext requires (api.NewDeps refuses none):
 	// its caller builds it and shuts it down once the router is done with it. See api.DepsInput.
 	Docs docs.API
+	// PrivateWatch is the watch of whether any project is private, which cmd/dispatch shares
+	// between the API and the document service. See api.DepsInput.
+	PrivateWatch *access.PrivateWatch
 	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
 	Embedder embed.Embedder
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is configured.
@@ -370,6 +374,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
 		Docs:                     opts.Docs,
+		PrivateWatch:             opts.PrivateWatch,
 		Embedder:                 opts.Embedder,
 		Answerer:                 opts.Answerer,
 		RewriteDefine:            opts.RewriteDefine,

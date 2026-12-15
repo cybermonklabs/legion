@@ -373,16 +373,17 @@ An id written short (the prefix layer) names only rows the caller sees, so a pre
 A kept comment list or event feed is keyed by the projects its caller sees.
 
 The two sockets beside the table hold what they send to the viewer of the caller that opened them, read once at the upgrade and again only as an access change asks: on each access change the process hears (`store.AccessChangedChannel`, `events.SessionAccessChannel`) or relays (a project's access, an access group, a new project), and after each reconnect of the listener that hears them.
-One read serves every open socket of a caller.
+One read serves every open socket of a caller, and each access change costs the process one read of whether any project is private (`access.PrivateWatch`), shared by both sockets: while none is, a caller whose viewer sees every row is not read again.
 While some project is private, a viewer that does not see every row is also read again as a live socket subscribes, and at most once per caller per heartbeat of the live socket and per re-check of the open document sockets (every live window of the server registry), which catch an access change the process did not hear.
 
 - `GET /ws/live`'s events view sends each event its caller sees, with the names of the rows it does not see left out of its payload, as `GET /api/v1/events/log` answers them; its replay reads as its caller under that viewer.
   Its agent view, like `GET /api/v2/agents/{session_id}/stream/history`, answers a session whose conversation the caller may not read (`access.SessionContentClause`) as a session nobody holds, and asks again before the session's replay, before each batch of its frames and at each re-arm: a view of a session it may no longer read ends (`behind`), and a view answered as nobody holds ends once the caller may read the session, so the page subscribes again.
+  The history route asks again, under what the caller sees once the session's page arrives, before it sends the page.
   Each delivery view is shared only by subscribers who see alike and is read as its route answers them: the timeline, the measures and the pipeline answer a restricted member `RESTRICTED_MEMBER`, and a project's Legion board or an issue's Legion view of a project the caller does not see answers as one nobody holds.
   Once the caller sees otherwise, every subscription of the socket ends (`behind`), and the page subscribes each again under what it sees then.
 - `GET /ws/doc/{room}` answers a room whose document its person does not see (`access.DocumentClause`) as a room nobody holds, and closes an open socket whose person no longer reads its room with `4412` (`DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`), on which the provider reconnects and is judged again.
 
-While no project is private and no member is restricted, neither socket reads anything at a heartbeat, a subscribe or a re-check, and none reads a row to judge what it sends.
+While no project is private and no member is restricted, neither socket reads a caller's viewer at a heartbeat, a subscribe, a re-check or an access change, and none reads a row to judge what it sends.
 
 The session check holds the rows classed *the calling session's* whose path names a session
 — the `agents/{session_id}` writes and `PUT /api/v1/me/agents/{session_id}/state` — to the session the caller's credential proved:

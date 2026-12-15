@@ -161,11 +161,14 @@ func (startup *startupState) startStoreLoops() {
 	// each live socket resolves what its caller sees again (api.Background.AccessChanged). The API
 	// server is built after the hub runs (prepareServer), so its half is bound through
 	// liveSocketsAccessChanged. Both also run after each LISTEN, since a change announced while the
-	// hub had no connection reached nobody; each socket's heartbeat is the backstop for one this
-	// process missed all the same. Both only signal their sockets, since a handler runs on the hub's
-	// goroutine and must not block.
-	liveSocketsAccessChanged := &startup.liveSocketsAccessChanged
+	// hub had no connection reached nobody; while some project is private, each socket's heartbeat
+	// and the document sockets' re-check are the backstop for one this process missed all the same.
+	// The process's private watch is moved first, so neither takes an
+	// answer from before the change (access.PrivateWatch). All only signal or forget, since a handler
+	// runs on the hub's goroutine and must not block.
+	liveSocketsAccessChanged, privateWatch := &startup.liveSocketsAccessChanged, startup.privateWatch
 	accessChanged := func() {
+		privateWatch.Moved()
 		documentService.AccessChanged()
 		if recheck := liveSocketsAccessChanged.Load(); recheck != nil {
 			(*recheck)()

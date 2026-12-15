@@ -9,6 +9,7 @@ go_library(
         "header.go",
         "items.go",
         "listed.go",
+        "private_watch.go",
         "provisioned.go",
         "session_projects_fill.go",
         "store.go",

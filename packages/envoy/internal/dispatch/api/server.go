@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -127,6 +128,12 @@ type Deps struct {
 	// request writes is read as the reference its page names.
 	Origins text.Origins
 	Docs    docs.API
+	// PrivateWatch answers whether any project is private, one read for each access change the
+	// process hears of, which a live socket asks before it reads again a caller whose viewer sees
+	// every row (refreshSightLocked): while none is private, it reads no caller. cmd/dispatch
+	// builds it and gives the document service the same one; nil answers that one is, so each
+	// caller is read as with no watch.
+	PrivateWatch *access.PrivateWatch
 	// WhoamiOrigins is the server's origins as GET /api/v1/whoami names them: the router's one
 	// origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names, so the
 	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
@@ -486,6 +493,8 @@ type DepsInput struct {
 	// nothing would hold a service it built to shut it down, and that service's compaction worker
 	// (startCompactionQueue) would run for the rest of the process.
 	Docs docs.API
+	// PrivateWatch is the watch of whether any project is private (Deps.PrivateWatch).
+	PrivateWatch *access.PrivateWatch
 	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
 	Embedder embed.Embedder
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is
@@ -677,6 +686,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Origins:                  origins,
 		WhoamiOrigins:            input.WhoamiOrigins,
 		Docs:                     input.Docs,
+		PrivateWatch:             input.PrivateWatch,
 		Embedder:                 input.Embedder,
 		Answerer:                 input.Answerer,
 		RewriteDefine:            input.RewriteDefine,
@@ -946,8 +956,8 @@ type Background struct {
 	WarmCommentLists func()
 	// AccessChanged asks every open live socket to resolve what its caller sees again now
 	// (accessChanged), as the process hears an access change announced (store.AccessChangedChannel,
-	// events.SessionAccessChannel). It never waits, so the process's shared listener calls it on
-	// its own goroutine.
+	// events.SessionAccessChannel) or its listener connects again. Move Deps.PrivateWatch first. It
+	// never waits, so the process's shared listener calls it on its own goroutine.
 	AccessChanged func()
 }
 
