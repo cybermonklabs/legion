@@ -16,7 +16,8 @@ When every check passes, the task moves to its next step, `reviewing` in the def
 When the checks no longer hold the move and any check does not pass, the task goes back and names each such check.
 
 **Every daemon of one database moves to this release, and back from it, together.**
-Migration `20261207134405_phase_verdict_gone` rewrites every project's queued phase-finished step notices from `verdict` to `step_verdict`, a form the release before refuses (its outbox decoder sets DisallowUnknownFields and has no `step_verdict` field), and its ways back drop `phases.states_serial` and `phases.return_to`, which this release reads for every project. So this is not a rolling upgrade: stop every daemon of the database before the migration, and start the earlier release only after the full set of ways back has run.
+Migration `20261207134405_phase_verdict_gone` rewrites every project's queued phase-finished step notices from `verdict` to `step_verdict`, a form the release before refuses (its outbox decoder sets DisallowUnknownFields and has no `step_verdict` field), and its ways back drop `phases.states_serial` and `phases.return_to`, which this release reads for every project.
+So this is not a rolling upgrade: stop every daemon of the database before the migration, and start the earlier release only after the full set of ways back has run.
 
 **Deploy a Dispatch that publishes check states first, then the daemon.**
 If no `check.state_changed` event reaches the daemon, each tester's completion waits in `testing` and tells the architect once that it waits for Dispatch's states at the tested head, regardless of `TestingLeavesCI`.
