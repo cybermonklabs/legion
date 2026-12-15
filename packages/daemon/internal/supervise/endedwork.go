@@ -44,6 +44,13 @@ import (
 //     running ended (Outlived), which that verdict left told by no delivery and holding no fact of
 //     the death (reportedProcess), so the next process is told nothing of the end, exactly as it
 //     would be had the false death never been; or one an earlier daemon stored without the types.
+//   - A reviewer whose next process reads another head than the one its last footer named: the
+//     relaunch after a turn its process ran at a head the record had left (endReviewTurn), the
+//     let-go of a reviewer holding no task from a head the record has left (leftReviewHead), and
+//     the launch of a reviewer holding no task at another head than the process before it, which
+//     records that process's end at the launch (launchedAtAnotherHead, endReviewHeadAway). Each
+//     record is untold, and the prompt that tells it ends with the footer of the new head
+//     (Delivery.message).
 //
 // Every other let-go that ended nothing worth telling leaves the record as it stood, and the next
 // process is told nothing of that end.
@@ -356,6 +363,10 @@ const (
 	endStopped     = "its claim was stopped"
 	endReviewHead  = "the head it reviews moved, and it was started again at the recorded head"
 	endReviewTurn  = "its last turn ran while the pull request stood at a head other than the one it reads, and it was started again at the recorded head"
+	// endReviewHeadAway is the cause a reviewer's launch records for the process before it where
+	// the head moved while no process ran (launchedAtAnotherHead): the let-go that ended that
+	// process recorded nothing, so the cause says what the launch knows of it.
+	endReviewHeadAway = "it was stopped, and the head it reviews moved before it was started again at the recorded head"
 )
 
 // endDied is a death's cause. Where the runtime read a cause the daemon tells in plain words it is

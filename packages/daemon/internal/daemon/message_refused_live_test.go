@@ -68,9 +68,10 @@ const (
 	// payload by at least this much whatever else the envelope holds.
 	refusedPadMargin = 64 << 10
 	// refusedTextSlack bounds the daemon's own words around a padded field in the message it
-	// publishes (the longest, a merge forward's ask, is under a kilobyte) and the request's other
-	// fields: a role's message rides the request twice, as its message and, encoded, as its
-	// payload (notify.HTTPPublisher.publish).
+	// publishes (the longest, a merge forward's ask to the merger followed by its rules before a
+	// merge, supervise.MergingTask, is under two kilobytes) and the request's other fields: a
+	// role's message rides the request twice, as its message and, encoded, as its payload
+	// (notify.HTTPPublisher.publish).
 	refusedTextSlack = 8 << 10
 	// listenerBodyLimit is the listener's bound on the body of a /v1 request, 4 MiB (apiBodyLimit,
 	// packages/envoy/cmd/listener/body_limit.go at testenvoy.PinnedRevision), past which it answers

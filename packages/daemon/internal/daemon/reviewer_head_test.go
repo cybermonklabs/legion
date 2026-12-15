@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -171,6 +172,85 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 	return spec, err
 }
 
+// A reviewer holding no task whose pod an idle release took at the head its process was launched
+// at, and which a message over Envoy wakes once its pull request's head has moved, is launched at
+// the moved head, and the first prompt that process is sent gives it the Legion footer of that
+// head, as intake reads it off a review that ends with it. Without it the reviewer's newest footer
+// names the head it was released at, and the round refuses each review it ends with it. The
+// control is the same wake at the head it was released at: its newest footer still names that
+// head, and it is sent nothing.
+func TestAReviewerWokenAtAMovedHeadAfterAnIdleReleaseIsGivenItsFooter(t *testing.T) {
+	t.Parallel()
+	const released, moved = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	for _, woken := range []string{moved, released} {
+		t.Run("woken at "+woken, func(t *testing.T) {
+			t.Parallel()
+			recorded := &pullRequestHead{head: released}
+			ctx := context.Background()
+			conns := fake.NewConns()
+			sup := newSupervisor(ctx, nil, "legion", t.TempDir(), quietLogger())
+			sup.deps = supervise.Deps{
+				Runtime: fake.NewRuntime(), Conns: conns, Store: &outboxClaimStore{}, Specs: headSpecs{recorded: recorded}, Clock: stillClock{}, Log: quietLogger(),
+				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+				Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+				PluginContract: api.DaemonAPIVersion(),
+				RefreshGate:    supervise.NewRefreshGate(0),
+				ReviewHead:     recorded.read,
+			}
+			t.Cleanup(sup.stop)
+			token := mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
+			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+				Issue: "LEGION-209", Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
+			if err != nil {
+				t.Fatalf("create the reviewer's claim: %v", err)
+			}
+			conn := fake.NewConn()
+			conns.Register(token, conn)
+			handle := func(ev supervise.Event) {
+				t.Helper()
+				if err := machine.Handle(ctx, ev); err != nil {
+					t.Fatalf("handle %T: %v", ev, err)
+				}
+				machine.Wait()
+			}
+			ready := func() {
+				t.Helper()
+				generation := machine.Claim().Generation
+				handle(supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-reviewer",
+					SessionFile: "/sessions/reviewer.jsonl", PluginContract: api.DaemonAPIVersion()})
+				handle(supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-reviewer"})
+			}
+
+			handle(supervise.RequestSpawn{Claim: token})
+			ready()
+			if prompts := conn.Prompts(); len(prompts) != 0 {
+				t.Fatalf("the reviewer holding no task was sent %+v at its first launch, want nothing", prompts)
+			}
+			handle(supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByReleased, Reason: "the issue's pod was idle"})
+			recorded.set(woken)
+			handle(supervise.RequestRuleResume{Claim: token, Reason: "a message over Envoy reached the released reviewer"})
+			if c := machine.Claim(); c.ReviewLaunchHead != woken || c.Generation != 2 {
+				t.Fatalf("the woken reviewer was launched at %q, generation %d, want %s, generation 2", c.ReviewLaunchHead, c.Generation, woken)
+			}
+			ready()
+			prompts := conn.Prompts()
+			if woken == released {
+				if len(prompts) != 0 {
+					t.Fatalf("the reviewer woken at %s, the head it was released at, was sent %+v, want nothing: the footer it was given names that head", released, prompts)
+				}
+				return
+			}
+			if len(prompts) == 0 {
+				t.Fatalf("the reviewer woken at %s was sent nothing, so the newest footer it was given names %s: want its first prompt to give the footer of %s", moved, released, moved)
+			}
+			if footer := (intake.PullRequestReview{Body: prompts[0].Message}); footer.LegionHead() != moved || footer.LegionSession() != "ses-reviewer" {
+				t.Fatalf("the first prompt to the reviewer woken at %s gives a footer of head %q and session %q, want %s and ses-reviewer: %q",
+					moved, footer.LegionHead(), footer.LegionSession(), moved, prompts[0].Message)
+			}
+		})
+	}
+}
+
 // A message the daemon holds for a reviewer — a merge forward's hold or landed message — reaches
 // the reviewer's session through Envoy, not through a send of the reviewer's machine, so it is held
 // to the same rule as a task: while the process the reviewer runs was launched at another head than
@@ -241,7 +321,7 @@ func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T)
 	if err := attempt(); err != nil {
 		t.Fatalf("the attempt once the reviewer is ready at %s = %v, want the message published", landed, err)
 	}
-	want := held.message + reviewround.Contract(live.Session, landed, live.GivenEntry) + "\n\n" + reviewround.LaunchHeadLabel + ": " + landed + "."
+	want := held.message + reviewround.Contract(live.Session, landed, live.GivenEntry, nil) + "\n\n" + reviewround.LaunchHeadLabel + ": " + landed + "."
 	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != want {
 		t.Fatalf("delivered %+v, want once %q: the message, then the contract filled in for the reviewer's session and %s", delivered, want, landed)
 	}

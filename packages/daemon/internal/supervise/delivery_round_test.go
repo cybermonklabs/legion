@@ -10,14 +10,17 @@ import (
 
 // The one place each prompt of a delivery is composed (Delivery.message) ends each task of the
 // reviewer with the daemon's two sentences of its review round, and puts the round's contract
-// before them, its footer filled in with the claim's session, its launch head and the entry the
-// sentences name, or the newest the claim was given where they name none. A task that says it
-// holds the sentences (RoundNamed), as each the workflow queues for the reviewer does, keeps its
-// own; a task of the reviewer that does not say so is given them naming no commit and no entry,
-// though its own text ends with words of the same shape: a task the release before queued, or an
-// operator's. The relaunch's record, which is no task, gets the contract filled in for the head
-// the process was started again at, and no sentences. Intake's own reader of the footer is held
-// to the contract in intake (TestTheFooterEachReviewerTaskGivesReadsBackAsItWasFilledIn).
+// before them, its own pull request's footer filled in with the claim's session, its launch head
+// and the entry the sentences name, or the newest the claim was given where they name none, and a
+// footer for each pull request the task names beside its own, at the head the send read for it. A
+// task that says it holds the sentences (RoundNamed), as each the workflow queues for the reviewer
+// does, keeps its own; a task of the reviewer that does not say so is given them naming no commit
+// and no entry, though its own text ends with words of the same shape: a task the release before
+// queued, or an operator's. The relaunch's record, which is no task, gets the contract filled in
+// for the head the process was started again at, and no sentences. Intake's own reader of the
+// footer is held to the contract in intake (TestTheFooterEachReviewerTaskGivesReadsBackAsItWasFilledIn),
+// and the workflow's round to the footer given for each pull request
+// (TestTheFooterTheDaemonGivesForEachPullRequestDecidesItsReview).
 func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentences(t *testing.T) {
 	const (
 		reviewed = "5ab0c1d2e3f405162738495a6b7c8d9e0f1a2b3c"
@@ -28,6 +31,7 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentences(t *testing.T) 
 	task := body + reviewround.Sentences(reviewed, 2)
 	reviewer := Claim{Role: claim.RoleReviewer, Session: "ses-review", ReviewLaunchHead: launched, GivenEntry: given}
 	recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + launched + "."
+	linked := []reviewround.Linked{{Name: "acme/deploy#6990", Head: "6990699069906990699069906990699069906990"}}
 	for _, tc := range []struct {
 		name      string
 		delivery  Delivery
@@ -43,16 +47,19 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentences(t *testing.T) 
 			begins: "look again", sentences: reviewround.Sentences("", 0), entry: given},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, _ := tc.delivery.message(reviewer)
-			want := tc.begins + reviewround.Contract(reviewer.Session, launched, tc.entry) + recorded + tc.sentences
-			if got != want {
-				t.Fatalf("the reviewer is sent %q, want %q: its task, the contract for its session, head and entry %d, its head, then the round's sentences", got, want, tc.entry)
+			for _, pulls := range [][]reviewround.Linked{nil, linked} {
+				got, _ := tc.delivery.message(reviewer, pulls)
+				want := tc.begins + reviewround.Contract(reviewer.Session, launched, tc.entry, pulls) + recorded + tc.sentences
+				if got != want {
+					t.Fatalf("the reviewer whose task names %+v beside its own is sent %q, want %q: its task, the contract for its session, its pull requests' heads and entry %d, its head, then the round's sentences",
+						pulls, got, want, tc.entry)
+				}
 			}
 		})
 	}
 	relaunch := Delivery{ID: relaunchTaskID(), Task: "the record"}
-	if got, _ := relaunch.message(reviewer); got != "the record"+reviewround.Contract(reviewer.Session, launched, given)+recorded {
-		t.Fatalf("the reviewer's relaunch record is sent %q, want the record, then the contract for the head it was started again at, then that head", got)
+	if got, _ := relaunch.message(reviewer, linked); got != "the record"+reviewround.Contract(reviewer.Session, launched, given, linked)+recorded {
+		t.Fatalf("the reviewer's relaunch record is sent %q, want the record, then the contract for the head it was started again at and its linked pull request's, then that head", got)
 	}
 	for _, tc := range []struct {
 		name     string
@@ -64,7 +71,7 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentences(t *testing.T) 
 		{name: "the relaunch's record to the merger", role: claim.RoleMerger, delivery: Delivery{ID: relaunchTaskID(), Task: "the record"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, _ := tc.delivery.message(Claim{Role: tc.role, Issue: "LEGION-208"}); got != tc.delivery.Task {
+			if got, _ := tc.delivery.message(Claim{Role: tc.role, Issue: "LEGION-208"}, linked); got != tc.delivery.Task {
 				t.Fatalf("the %s is sent %q, want its task as it stands", tc.role, got)
 			}
 		})
@@ -73,7 +80,7 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentences(t *testing.T) 
 		{ID: "outbox:5", Task: "Continue. Phase: merging.", Phase: phase.Merging},
 		{ID: "outbox:6", Task: "A wake of no phase."},
 	} {
-		if got, _ := d.message(Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}); got != MergingTask(d.Task, "LEGION-208") || got == d.Task {
+		if got, _ := d.message(Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}, nil); got != MergingTask(d.Task, "LEGION-208") || got == d.Task {
 			t.Fatalf("the merger is sent %q for the task %q of phase %q, want the task and then its rules before a merge", got, d.Task, d.Phase)
 		}
 	}

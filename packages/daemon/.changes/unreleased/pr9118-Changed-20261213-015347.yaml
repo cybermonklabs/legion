@@ -1,9 +1,10 @@
 kind: Changed
 body: |-
-  Role prompts use whole-file composition and task-thread decisions.
-  Review guidance avoids unchanged rounds, keeps delivery scope finite and preserves useful parallel work.
-  A new root architect's start task asks for the work divided into tasks or necessary independent children, and for each child's release once its work is ready.
-  Each task the reviewer is sent, and each message the daemon holds for it, carries the rules of a deciding round and its Legion footer filled in with its session, head and entry, and each task of a merger of merging or of no phase its completion before a merge, so a repository role file in `mode: replace` no longer drops them; a reviewer started again at another head with no task is told that head's footer; the refusal of an implementer's completion with no pull request names the empty commit a root with no code of its own needs.
+  Each task the reviewer is sent, and each message the daemon holds for it, carries the rules of a deciding round and a filled-in Legion footer for each pull request the round names, its own and each it links, so a repository role file in `mode: replace` no longer drops them and a review of a linked pull request names that pull request's head.
+  A task that names no entry fills the footer with the newest entry the claim was given, and a reviewer holding no task that the daemon launches at another head of its own pull request, after a restart or a wake, gets that head's footer with its relaunch record.
+  Each task of a merger, and each message the daemon holds for it, in merging or of no phase, carries its completion before a merge, the head it is bound to and the `Dispatch:` line of a `PR_BODY` squash.
+  The refusal of an implementer's completion with no recorded pull request names the empty commit that a root with no code of its own needs.
+  A new root architect's start task asks for the work divided into tasks or necessary independent children, and says that each child's release comes once its work is ready.
 time: 2026-12-13T01:53:47Z
 custom:
   Issue: pr9118

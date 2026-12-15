@@ -25,6 +25,7 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -567,6 +568,21 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string,
 		return "", err
 	}
 	return pr.HeadSHA, nil
+}
+
+// reviewLinked is each pull request issue's reviewer's task names beside its own, at the head the
+// local record holds for it (workflow.Engine.ReviewLinked), read in one read-only transaction: the
+// footers each prompt to the reviewer gives (supervise.Deps.ReviewLinked) and each message the
+// daemon holds for it ends with (deliverHeld). It does not call GitHub.
+func (w *workflowRuntime) reviewLinked(ctx context.Context, issue string) (linked []reviewround.Linked, err error) {
+	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		linked, err = w.engine.ReviewLinked(ctx, tx, issue)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the pull requests %s links: %w", issue, err)
+	}
+	return linked, nil
 }
 
 // reviewCommits is the head issue's reviewer reviews and the base tip GitHub answers for it

@@ -326,8 +326,9 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	ask := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: mergerAcceptedHead,
 		Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 1, bound)
-	if told[0].Message != ask.Message(r.key, record.PullRequest{Repo: liveRepo}) || !strings.Contains(told[0].Message, "The merge and its conflict are yours to resolve") {
-		t.Fatalf("the merger was told %q, want the merge forward's ask to the merger %q", told[0].Message, ask.Message(r.key, record.PullRequest{Repo: liveRepo}))
+	wantAsk := supervise.MergingTask(ask.Message(r.key, record.PullRequest{Repo: liveRepo}), r.key)
+	if told[0].Message != wantAsk || !strings.Contains(told[0].Message, "The merge and its conflict are yours to resolve") {
+		t.Fatalf("the merger was told %q, want the merge forward's ask to the merger, then its rules before a merge: %q", told[0].Message, wantAsk)
 	}
 	r.note("read back: one message on the merger's role topic — %s", told[0].Message)
 	checksRed := func() ([]record.Notice, []record.Notice) {
@@ -392,8 +393,8 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	landed := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: mergerAcceptedHead,
 		Landed: mergerMergeHead, Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 2, bound)
-	if told[1].Message != landed.Message(r.key, record.PullRequest{Repo: liveRepo}) {
-		t.Fatalf("the merger was told %q, want the landing %q", told[1].Message, landed.Message(r.key, record.PullRequest{Repo: liveRepo}))
+	if want := supervise.MergingTask(landed.Message(r.key, record.PullRequest{Repo: liveRepo}), r.key); told[1].Message != want {
+		t.Fatalf("the merger was told %q, want the landing, then its rules before a merge: %q", told[1].Message, want)
 	}
 	r.note("read back: the merger's role topic took the landing — %s", told[1].Message)
 	logged := r.awaitLogged("workflow: the merge forward landed", r.key, bound)

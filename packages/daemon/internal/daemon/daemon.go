@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -805,7 +806,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// Supervision's outbox writes use the workflow's transaction and project scope.
 		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
 		plan.ensureWorkspace = workflow.ensureWorkspace
-		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
+		plan.prepareReview, plan.reviewHead, plan.reviewLinked = workflow.ensureReviewObjects, workflow.reviewHead, workflow.reviewLinked
 		plan.reviewCommits = workflow.reviewCommits
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller
 		plan.controllerRepository, plan.controllerSkills = workflow.roleFiles.controllerRepository, workflow.roleFiles.controllerSkills
@@ -1797,7 +1798,11 @@ type plan struct {
 	// two commits (workflowRuntime.ensureReviewObjects); nil without a workflow.
 	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	// reviewHead fences delivery and held messages to the head in the store.
-	reviewHead    func(ctx context.Context, issue string) (string, error)
+	reviewHead func(ctx context.Context, issue string) (string, error)
+	// reviewLinked is the pull requests a reviewer's task names beside its own, at the heads in the
+	// store, whose footers each prompt to the reviewer gives (workflowRuntime.reviewLinked); nil
+	// without a workflow.
+	reviewLinked  func(ctx context.Context, issue string) ([]reviewround.Linked, error)
 	reviewCommits func(ctx context.Context, issue string, raised time.Time) (head, base string, err error)
 	// roleFile is a repository's role file for a role at a branch, and controllerRoleFile the
 	// controller's, from the project's default repository (workflowRuntime.roleFiles: the reads of
@@ -3333,6 +3338,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
 		ReviewHead:                p.reviewHead,
+		ReviewLinked:              p.reviewLinked,
 		IssueBackgroundWork:       sup.claimBackgroundWork,
 		AdoptionBackgroundLimit:   cfg.WorkerBackground,
 		AdoptionBackgroundStalled: p.adoptionBackgroundStalled,

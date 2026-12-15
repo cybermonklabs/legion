@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -220,13 +221,16 @@ type heldMessage struct {
 // nothing by a process launched for a head other than the one its record holds now: the row waits
 // while its machine starts it again, on its session, for the record's head
 // (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The message it is then told ends with the
-// rules of a deciding round and the footer of that process's head (supervise's
-// Claim.ReviewContract), since a reviewer down while the head moved comes back with no task to
-// carry them. The three
-// other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
-// prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
-// advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's own NATS
-// grant denies (notify.ErrPublishDenied).
+// rules of a deciding round and a footer for each pull request its task names: its own at that
+// process's head, and each it links at the head the record holds for it (reviewLinked,
+// supervise's Claim.ReviewContract), since a reviewer down while the head moved can read this
+// message before any task. A merger's message of merging, or of no phase, ends with its rules
+// before a merge (supervise.MergingTask), as its task of merging does, since a repository role file
+// in `mode: replace` takes the place of the merger's own text. The three other answers of the
+// confirmed publish route keep the ordinary retry, as they do for a hook prompt: a holder that did
+// not confirm in time (notify.ErrNotDelivered), one that does not advertise the delivery mode
+// (notify.ErrRefusedByHolder), and a forward the listener's own NATS grant denies
+// (notify.ErrPublishDenied).
 //
 // Each message is for the session of the role's current launch, and the listener's word is the one
 // evidence of who took it: its 200 names the session it stored the message for
@@ -295,11 +299,20 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		return nil
 	}
 	message := m.message
-	if m.role == claim.RoleReviewer {
+	switch m.role {
+	case claim.RoleReviewer:
 		if err := r.reviewerAtRecordedHead(ctx, m); err != nil {
 			return err
 		}
-		message += r.supervisedClaim(m.token).ReviewContract()
+		linked, err := r.reviewLinked(ctx, m.issue.Key)
+		if err != nil {
+			return err
+		}
+		message += r.supervisedClaim(m.token).ReviewContract(linked)
+	case claim.RoleMerger:
+		if m.phase == phase.Merging || m.phase == "" {
+			message = supervise.MergingTask(message, m.issue.Key)
+		}
 	}
 	holder, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(m.token), message, message, record.OutboxKey(row.ID))
 	switch {
@@ -347,6 +360,21 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 		return wait.Errorf("%s waits for its reviewer to be started again at the head its record holds, the one head that process can read", m.what)
 	}
 	return nil
+}
+
+// reviewLinked is each pull request issue's reviewer's task names beside its own, at the head the
+// record holds for it, read as each send to the reviewer reads it (supervise.Deps.ReviewLinked):
+// a message held for the reviewer ends with a footer for each (deliverHeld). None where the
+// supervisor reads none, a daemon with no workflow or a runner a test builds by hand.
+func (r *outbox) reviewLinked(ctx context.Context, issue string) ([]reviewround.Linked, error) {
+	if r.supervisor == nil || r.supervisor.deps.ReviewLinked == nil {
+		return nil, nil
+	}
+	linked, err := r.supervisor.deps.ReviewLinked(ctx, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the pull requests %s links, whose footers its reviewer's message gives: %w", issue, err)
+	}
+	return linked, nil
 }
 
 // endUndelivered is the end of row, a held message's, undelivered: the test's hook between the read

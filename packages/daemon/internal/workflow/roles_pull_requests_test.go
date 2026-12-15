@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -311,6 +312,56 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 			Snapshot: "head-6990-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: []string{"build"}})
 		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head-6990", "build")
 	})
+}
+
+// footersGiven is each Legion footer text gives, as a review whose body ends with it carries it:
+// the text from the marker that opens each footer to the `-->` that closes it.
+func footersGiven(text string) []string {
+	var footers []string
+	for _, piece := range strings.SplitAfter(text, "-->") {
+		if at := strings.LastIndex(piece, "<!-- legion:"); at >= 0 && strings.HasSuffix(piece, "-->") {
+			footers = append(footers, piece[at:])
+		}
+	}
+	return footers
+}
+
+// The daemon gives the reviewer a Legion footer for each pull request its round names, its own
+// filled in with the head the reviewer's process was launched at, and each the issue links with
+// that pull request's head as the record holds it (supervise's Claim.ReviewContract, over
+// Engine.ReviewLinked, which the daemon reads for each prompt to the reviewer): a review that ends
+// with the footer given for the linked pull request names the linked head, as intake reads it, and
+// decides that pull request's review, and one that ends with the footer given for the issue's own
+// pull request decides its own, so the two approvals end the round.
+func TestTheFooterTheDaemonGivesForEachPullRequestDecidesItsReview(t *testing.T) {
+	t.Parallel()
+	pool, engine, apply, root := reviewingWithLink(t)
+	var linked []reviewround.Linked
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		linked, err = engine.ReviewLinked(t.Context(), tx, root.Key)
+		return err
+	})
+	given := supervise.Claim{Role: claim.RoleReviewer, Session: "ses-reviewer", ReviewLaunchHead: headOne}.ReviewContract(linked)
+	approve := func(repo string, number int, head string, id int64) intake.PullRequestReview {
+		t.Helper()
+		var heads []string
+		for _, footer := range footersGiven(given) {
+			read := intake.PullRequestReview{Body: footer}
+			if read.LegionHead() != head {
+				heads = append(heads, read.LegionHead())
+				continue
+			}
+			review := reviewerReview(repo, number, head, "approved", id)
+			review.Body = "Approved.\n\n" + footer
+			return review
+		}
+		t.Fatalf("the reviewer is given footers naming the heads %q, and none naming %s, the head of %s: %q", heads, head, prName(repo, number), given)
+		return intake.PullRequestReview{}
+	}
+	mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approve(deployLink.Repo, deployLink.Number, reviewLinkedHead, 1)))
+	decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "the approval of "+linkedPR+" that ends with the footer given for it")
+	mustSpend(t, "the approval of "+ownPR, apply("approve-own", approve("sjawhar/legion", 42, headOne, 2)))
+	stillOpen(t, pool, root.Key, phase.Accepting, "the approval of each pull request, each ending with the footer given for it")
 }
 
 // Each merge of the issue's set, a linked one of a second repository included, opens its own

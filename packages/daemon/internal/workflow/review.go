@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -1616,6 +1617,38 @@ func (e *Engine) roundPullsOn(ctx context.Context, tx pgx.Tx, s TaskScope, own *
 	}
 	pulls.others = scoped.scoped
 	return pulls, nil
+}
+
+// ReviewLinked is each pull request the reviewer's task of issue key names beside its own, at the
+// head the record holds for it (reviewround.Linked): the open pull requests the issue links, read
+// on the scope of the task that works them, the task that merges (mergingScope, worksLinks), as a
+// review of one is judged (review, pullRequestScope), and named as the task names them (prName,
+// linkedNames). Each prompt to the reviewer gives a Legion footer for each, filled in with that
+// head (supervise's Deps.ReviewLinked, the daemon's deliverHeld), since the round takes a review of
+// one only where its footer names that pull request's head (refusesRound). None for an issue the
+// record does not hold.
+func (e *Engine) ReviewLinked(ctx context.Context, tx pgx.Tx, key string) ([]reviewround.Linked, error) {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	s, err := e.mergingScope(ctx, tx, *issue)
+	if err != nil {
+		return nil, err
+	}
+	own, err := e.scopePullRequestRow(ctx, tx, s)
+	if err != nil {
+		return nil, err
+	}
+	pulls, err := e.issuePullRequests(ctx, tx, s.issue, own)
+	if err != nil {
+		return nil, err
+	}
+	linked := make([]reviewround.Linked, 0, len(pulls.scoped))
+	for _, pr := range pulls.scoped {
+		linked = append(linked, reviewround.Linked{Name: prName(pr.Repo, pr.Number), Head: pr.HeadSHA})
+	}
+	return linked, nil
 }
 
 // roundPullsAt is roundPullsOn for a fact of pr, a pull request of s's issue as the fact's handler

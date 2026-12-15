@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -1558,6 +1559,16 @@ type Deps struct {
 	// turn while this answered another head (reviewTurnEnded). It is asked only of a reviewer.
 	// nil asks nothing and holds nothing back.
 	ReviewHead func(ctx context.Context, issue string) (string, error)
+	// ReviewLinked is each pull request issue's reviewer's task names beside its own, at the head
+	// the daemon's record holds for it now (internal/daemon's workflowRuntime.reviewLinked): the
+	// open pull requests issue links. Each prompt to a reviewer gives a Legion footer for each of
+	// them, filled in with its head (Delivery.message, reviewround.Contract), since the round takes
+	// a review of one only where its footer names that pull request's head; read at each send, so
+	// the footer names the head the record holds when the prompt goes. A move of one replaces no
+	// process: the reviewer's process reads its own pull request's head alone. It is asked only of
+	// a reviewer, and a record that does not answer holds the prompt, as ReviewHead's does. nil
+	// gives no footer of a linked pull request.
+	ReviewLinked func(ctx context.Context, issue string) ([]reviewround.Linked, error)
 	// IssueBackgroundWork names a live claim holding adoption. nil holds no delivery. A hold that
 	// awaits a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
@@ -5741,6 +5752,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	// a try that never starts leaves the head of a generation no process runs at, which no send
 	// reads, since a send reads it only of the process the claim records (reviewHeadHolds).
 	if m.claim.Role == claim.RoleReviewer {
+		m.launchedAtAnotherHead(spec.ReviewHead)
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 		// A launch that gave the reviewer a head other than the one a relaunch was raised for read
 		// a record that had moved on from that head, and says nothing of it: the refusal of a second

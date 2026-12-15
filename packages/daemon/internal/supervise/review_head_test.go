@@ -393,7 +393,7 @@ func TestAReviewerStartedAgainAtAMovedHeadWithNoTaskIsToldItsFooter(t *testing.T
 				return
 			}
 			said := h.wantPrompts(2)[1].Message
-			want := reviewround.Contract(session, merged, 0) + "\n\n" + reviewround.LaunchHeadLabel + ": " + merged + "."
+			want := reviewround.Contract(session, merged, 0, nil) + "\n\n" + reviewround.LaunchHeadLabel + ": " + merged + "."
 			if !strings.Contains(said, tc.cause) || !strings.HasSuffix(said, want) {
 				t.Fatalf("the relaunched reviewer was sent %q, want why it was started again and then %q", said, want)
 			}

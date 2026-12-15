@@ -1007,9 +1007,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		} else {
 			message = fmt.Sprintf("no open pull request on %s %s; nothing was recorded. Open the pull request and complete again.", issue.GitHubRepo, branch)
 			if recorded == nil {
-				message += fmt.Sprintf(" GitHub opens none for a branch with no commit ahead of its base, such as the branch of a root whose code all lands through its children: "+
-					"give it one empty commit first (`jj -R \"$LEGION_WORKSPACE\" new @- -m '%s: the root of its children; no code of its own'`, then `jj -R \"$LEGION_WORKSPACE\" new`), then push.",
-					issue.Key)
+				message += noCommitAheadRemedy(issue.Key)
 			}
 		}
 		if recorded != nil && recorded.State == record.PullRequestClosed {
@@ -1040,6 +1038,17 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return false, false
 	}
 	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number), false
+}
+
+// noCommitAheadRemedy is what the refusal of an implementer's completion with no open pull request
+// on its branch and none recorded (HANDOFF_NO_PULL_REQUEST) adds for issue: GitHub opens no pull
+// request for a branch with no commit ahead of its base, as a root whose code all lands through its
+// children has, and one empty commit gives the branch one. A refusal that names a recorded pull
+// request adds none: that pull request was opened, so its branch had a commit ahead.
+func noCommitAheadRemedy(issue string) string {
+	return fmt.Sprintf(" GitHub opens none for a branch with no commit ahead of its base, such as the branch of a root whose code all lands through its children: "+
+		"give it one empty commit first (`jj -R \"$LEGION_WORKSPACE\" new @- -m '%s: the root of its children; no code of its own'`, then `jj -R \"$LEGION_WORKSPACE\" new`), then push.",
+		issue)
 }
 
 // taskPullRequest is the task's own pull request among pulls, the open pull requests GitHub lists

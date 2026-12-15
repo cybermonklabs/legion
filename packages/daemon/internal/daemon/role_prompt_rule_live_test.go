@@ -857,11 +857,15 @@ func descendantCarrying(root int, word string) int {
 	return 0
 }
 
-// everyCompositionPrintsItsSize prints each composition's size and fails where a composition the
-// composer gives ran in no process: a role of prompts.ComposedRoles with no seeded claim that ran
-// (an architect needs one at a root and one at a child), or a role ComposeSubOwner takes with no
-// sub-owner composition that ran. Steps 2 to 8 hold each composition the proof names; this step
-// holds the proof's names to the composer's own lists.
+// everyCompositionPrintsItsSize prints the size of each composition a process of this proof ran,
+// and fails where one of the compositions it holds ran in no process. It holds two of the
+// composer's lists: Compose of each role prompts.ComposedRoles lists, where no seeded claim of that
+// role ran it (an architect needs one at a root and one at a child), and ComposeSubOwner of each
+// role it takes, where no sub-owner composition of that role ran. It holds no other composition the
+// composer gives: the controller's two (ControllerPromptPaths) are held by the steps that run them
+// (controllerCarriesItsComposition, operatorControllerRuns), and no step of this proof runs the
+// compositions of a repository role file in `mode: replace` (ComposeReplaced,
+// ControllerReplacedPromptPaths) or of a role the deployment or a plan defines (ComposeStep).
 func (r *rolePromptRuleLive) everyCompositionPrintsItsSize() {
 	r.t.Helper()
 	ran := func(composition string) bool {
