@@ -12,7 +12,9 @@ body: |-
   (a move, a soft or hard delete, a document's deleted mark) writes a row of the logged
   meaning_vectors_dirty (migration 20261215200438) in its own transaction, and no search walks that
   project's graph until a pass has VACUUMed the partition after the owner's repair and read it
-  again. A project without a recorded clean graph keeps the meaning half it had before. The search
+  again. An owner repair copies at most 100 windows a call and keeps its queue row until it copies
+  the rest, so a large owner's move finishes within the repair's statement bound. A project
+  without a recorded clean graph keeps the meaning half it had before. The search
   shape gets the suffix +vectors when the arms ran. pg_prewarm is created where the login may
   (Cloud SQL's dispatch login); elsewhere a superuser creates it, or the arms stay off. Shared
   buffers must hold every named partition and the rows the arms read; the store runbook gives the

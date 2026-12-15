@@ -13,6 +13,10 @@ import (
 // MeaningVectorOwnerRepairBatch bounds each maintenance pass.
 const MeaningVectorOwnerRepairBatch = 100
 
+// meaningVectorOwnerRepairStatementBound is the statement bound of each repair step
+// (meaningVectorOwnerRepairBounds).
+const meaningVectorOwnerRepairStatementBound = 5 * time.Second
+
 const meaningVectorOwnerRepairBounds = `set local lock_timeout = '100ms'; set local statement_timeout = '5s'`
 
 // ErrMeaningVectorOwnerRepairStatisticsUnavailable means an open transaction's
@@ -36,6 +40,11 @@ func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int,
 	var skipped []int64
 	repaired := 0
 	for repaired+len(skipped) < limit {
+		// A step runs one statement of up to its 5-second bound, so none starts that the pass's
+		// own deadline would cut off; the queue keeps what is left for the next pass.
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < meaningVectorOwnerRepairStatementBound {
+			break
+		}
 		done, blockedID, err := repairOneMeaningVectorOwner(ctx, pool, skipped)
 		if err != nil {
 			return repaired, err
@@ -122,14 +131,21 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	if err != nil {
 		return false, 0, fmt.Errorf("claim meaning vector owner repair: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner); err != nil {
+	// A call copies at most 100 of the owner's windows (migration 20261215200438) and answers
+	// whether it copied the rest; the row stays queued until one does, so a large owner's repair
+	// goes on in later transactions, each within the statement bound, and the dirty partition its
+	// move left stays out of search until the last commits.
+	var finished bool
+	if err := tx.QueryRow(ctx, `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner).Scan(&finished); err != nil {
 		if isLockNotAvailable(err) {
 			return false, id, nil
 		}
 		return false, 0, fmt.Errorf("repair meaning vector owner %s/%s: %w", kind, owner, err)
 	}
-	if _, err := tx.Exec(ctx, `delete from public.meaning_vectors_owner_repairs where id = $1`, id); err != nil {
-		return false, 0, fmt.Errorf("delete meaning vector owner repair %d: %w", id, err)
+	if finished {
+		if _, err := tx.Exec(ctx, `delete from public.meaning_vectors_owner_repairs where id = $1`, id); err != nil {
+			return false, 0, fmt.Errorf("delete meaning vector owner repair %d: %w", id, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, 0, fmt.Errorf("commit meaning vector owner repair: %w", err)

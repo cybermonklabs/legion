@@ -50,4 +50,47 @@ language sql stable as $$
    where p_kind = 'ask_part' and o.key = 'ask/' || k.id::text
      and coalesce(i.project_key, a.project_key) is not null
 $$;
+drop function public.meaning_vectors_repair_owner(text, text);
+create function public.meaning_vectors_repair_owner(p_kind text, p_owner text) returns void
+language plpgsql as $$
+declare
+  v_owner text := case when p_kind in ('issue', 'document_block') then p_owner else split_part(p_owner, '/', 2) end;
+  v_probe text := case when p_kind = 'issue' then p_owner else p_owner || '#' end;
+  v_locked_kinds text[];
+  v_locked_ids text[];
+  v_metadata record;
+begin
+  select array_agg(locked.kind order by locked.kind, locked.id),
+         array_agg(locked.id order by locked.kind, locked.id)
+    into v_locked_kinds, v_locked_ids
+    from (
+      select e.kind, e.id from public.embeddings e
+       where e.kind = p_kind and (p_kind = 'issue' and e.id = p_owner
+              or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
+       order by e.kind, e.id for share nowait
+    ) locked;
+  select * into v_metadata from public.meaning_vectors_owner(p_kind, v_probe);
+  if not found then
+    delete from public.meaning_vectors where kind = p_kind and owner_id = v_owner;
+    return;
+  end if;
+  delete from public.meaning_vectors v
+   where v.kind = p_kind and v.owner_id = v_owner
+     and (v.project_key is distinct from v_metadata.project_key or not exists (
+       select 1 from public.embeddings e
+        where e.kind = v.kind and e.id = v.id and e.embedding is not null and e.model is not null
+     ));
+  insert into public.meaning_vectors as v (project_key, kind, id, owner_id, author_kind, model, embedding)
+  select v_metadata.project_key, e.kind, e.id, v_metadata.owner_id, v_metadata.author_kind,
+         e.model, e.embedding::public.halfvec(1536)
+    from unnest(v_locked_kinds, v_locked_ids) as k(kind, id)
+    join public.embeddings e on e.kind = k.kind and e.id = k.id
+   where e.embedding is not null and e.model is not null
+  on conflict (project_key, kind, id) do update
+     set model = excluded.model, embedding = excluded.embedding,
+         owner_id = excluded.owner_id, author_kind = excluded.author_kind
+   where (v.model, v.embedding, v.owner_id, v.author_kind) is distinct from
+         (excluded.model, excluded.embedding, excluded.owner_id, excluded.author_kind);
+end;
+$$;
 drop table public.meaning_vectors_dirty;

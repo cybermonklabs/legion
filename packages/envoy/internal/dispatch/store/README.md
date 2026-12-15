@@ -358,6 +358,7 @@ On an older schema without `meaning_vectors`, it skips the pass.
 A write that hides an owner from the readers of its project leaves the owner's copies in that project's partition until the owner repair removes them, and their graph entries until a VACUUM removes those.
 Those writes are an owner's project change, a document that stops being one or is marked deleted, a comment's or a message's soft delete, and a hard delete of an issue, a document, a comment, a message or an ask.
 Repair normally runs on the next minute's maintenance pass after older transactions end, but a backlog or busy source can delay it, and a moved owner's new project misses its vectors in the meantime.
+A repair copies at most 100 of the owner's windows a call (migration `20261215200438`) and keeps its queue row until a call copies the rest, so an owner of thousands of windows moved into a partition with a graph is repaired over several transactions, each within the repair's 5-second statement bound, where one call over all of them could run past the bound on every pass and never finish; `TestALargeOwnersRepairFinishesInBatches` repairs a comment of 3,100 windows that way.
 A search of the present reads the table for its document and comment arms ("The search arm and its residency precondition", below).
 
 A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass removes it; deleting or replacing the table row does not.
@@ -527,10 +528,12 @@ Read an upper bound of both before the fill is resumed, and compare it with shar
 The second term counts those tables' whole heaps and primary keys, where the prewarm reads only the pages of the document and comment windows' rows: on the production-shaped copy it read 8,189 MB for the 2,725 MB the prewarm held.
 Where shared buffers are too small, a prewarm evicts the pages it read before, and a walk can read from disk within the bound.
 
-So a write that hides an owner takes its project's arms off from its commit until the owner repair has run (the next minute's maintenance pass once older transactions end), the next pass has started (within a minute), and that pass has VACUUMed the partition and read it again; writes that land in one such window share its VACUUM.
-On the production-shaped copy's INFRA partition (149,057 windows, a 399 MB graph), a VACUUM after 100 copies were deleted took 6 min 20 s on a loaded host (load average 1,177 to 1,296 on 288 cores), 366 s of it CPU in the graph's cleanup; a VACUUM with no dead row took 4 ms.
+So a write that hides an owner takes its project's arms off from its commit until the owner repair has run (the next minute's maintenance pass once older transactions end), the next pass has started (within a minute), waited for older snapshots (up to a minute, a search's 15 seconds at most in normal traffic), and VACUUMed the partition and read it again; writes that land in one such window share its VACUUM.
+On 16 guaranteed vCPU, on the production-shaped copy's INFRA partition (149,057 windows, a 399 MB graph), a VACUUM after 100 copies were deleted took 59.1 s, 51.5 s and 50.4 s over 3 runs, nearly all of it CPU in the graph's cleanup; a VACUUM with no dead row took under 1 ms.
+On the same bed, from a document's deleted mark to INFRA walked again took 6.5 s of work with the cadences left out: 1.0 s for the repair and 5.4 s for the pass that VACUUMed the partition's one dead copy, read it and recorded it.
+So one off window is at most about 1 min for the repair's pass, 1 min for the next prewarm pass, 1 min for the snapshot wait and 1 min for a VACUUM of 100 dead copies: about 4 minutes, and nearer 2 when no long transaction is open.
 Production's hiding writes over the 7 days to 2026-12-15 20:28:30Z, read through `legion-dispatch-read@` on release v37.0.0, which writes no document mark: INFRA 18 (17 comments and a message) in 13 of its hours, LINUX 13 in 11, BET 14 in 4, OSSV, SMOKE and SANDBOX 3 each, and VLX 1.
-At 10 minutes off per write, INFRA's 18 would take its arms off for at most 180 minutes a week, 1.8% of it.
+At 4 minutes for each of INFRA's 18 writes, its arms would be off for at most 72 minutes a week, 0.7% of it.
 
 `pg_prewarm` ships with PostgreSQL but is not a trusted extension.
 A pass creates it where it is missing, which Cloud SQL's `dispatch` login, a member of `cloudsqlsuperuser`, may do.

@@ -9,7 +9,9 @@ import (
 )
 
 // A window created after repair locks its source set belongs to its own writer,
-// not to a later owner-wide rescan by the repair.
+// not to a later owner-wide rescan by the repair. Since migration 20261215200438 the
+// repair also skips a window whose current copy already holds its vector, which on its
+// own keeps a rescan off the new window here, so the control takes out both.
 func TestMeaningVectorRepairDoesNotOverwriteNewWindow(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {
@@ -48,10 +50,16 @@ func TestMeaningVectorRepairDoesNotOverwriteNewWindow(t *testing.T) {
           or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
      and e.embedding is not null and e.model is not null`
 			if control {
-				if strings.Count(definition, lockedFrom) != 1 {
-					t.Fatal("control could not replace the locked source set")
+				// The repair's skip of a window already copied with its vector.
+				const copiedFilter = `
+     and not exists (
+       select 1 from public.meaning_vectors c
+        where c.project_key = v_metadata.project_key and c.kind = e.kind and c.id = e.id
+          and c.model = e.model and c.embedding = e.embedding::public.halfvec(1536))`
+				if strings.Count(definition, lockedFrom+copiedFilter) != 1 {
+					t.Fatal("control could not replace the locked source set and its copied-window filter")
 				}
-				definition = strings.Replace(definition, lockedFrom, oldFrom, 1)
+				definition = strings.Replace(definition, lockedFrom+copiedFilter, oldFrom, 1)
 			}
 			if _, err := db.Pool.Exec(ctx, definition); err != nil {
 				t.Fatal(err)

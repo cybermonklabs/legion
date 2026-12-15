@@ -189,6 +189,68 @@ execute function public.meaning_vectors_document_mark_changed();
 create trigger meaning_vectors_document_mark_removed after delete on public.artifact_deletions
 for each row when (old.deleted_at is not null) execute function public.meaning_vectors_document_mark_changed();
 
+-- An owner repair copies at most 100 of the owner's windows a call, so one owner of thousands of
+-- windows moved into a partition with a graph does not run past the repair's statement bound
+-- (store.RepairMeaningVectorOwners) on every pass and never finish: each call locks the owner's
+-- source rows as before (a busy one refuses the call, 55P03), deletes the owner's copies that are
+-- no longer readable where they stand, copies the first 100 locked windows that its current
+-- partition does not yet hold with their current vector, and answers whether it copied them all.
+-- The worker keeps the queue row until a call answers true, so the repair's progress is the
+-- copies already made, and a partition a move left dirty stays out of search until the last call
+-- commits (meaning_vectors_dirty's repair_through). The release before this one runs no owner
+-- repair against a database that holds this function.
+drop function public.meaning_vectors_repair_owner(text, text);
+create function public.meaning_vectors_repair_owner(p_kind text, p_owner text) returns boolean
+language plpgsql as $$
+declare
+  v_owner text := case when p_kind in ('issue', 'document_block') then p_owner else split_part(p_owner, '/', 2) end;
+  v_probe text := case when p_kind = 'issue' then p_owner else p_owner || '#' end;
+  v_locked_kinds text[];
+  v_locked_ids text[];
+  v_metadata record;
+  v_copied bigint;
+begin
+  select array_agg(locked.kind order by locked.kind, locked.id),
+         array_agg(locked.id order by locked.kind, locked.id)
+    into v_locked_kinds, v_locked_ids
+    from (
+      select e.kind, e.id from public.embeddings e
+       where e.kind = p_kind and (p_kind = 'issue' and e.id = p_owner
+              or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
+       order by e.kind, e.id for share nowait
+    ) locked;
+  select * into v_metadata from public.meaning_vectors_owner(p_kind, v_probe);
+  if not found then
+    delete from public.meaning_vectors where kind = p_kind and owner_id = v_owner;
+    return true;
+  end if;
+  delete from public.meaning_vectors v
+   where v.kind = p_kind and v.owner_id = v_owner
+     and (v.project_key is distinct from v_metadata.project_key or not exists (
+       select 1 from public.embeddings e
+        where e.kind = v.kind and e.id = v.id and e.embedding is not null and e.model is not null
+     ));
+  insert into public.meaning_vectors as v (project_key, kind, id, owner_id, author_kind, model, embedding)
+  select v_metadata.project_key, e.kind, e.id, v_metadata.owner_id, v_metadata.author_kind,
+         e.model, e.embedding::public.halfvec(1536)
+    from unnest(v_locked_kinds, v_locked_ids) as k(kind, id)
+    join public.embeddings e on e.kind = k.kind and e.id = k.id
+   where e.embedding is not null and e.model is not null
+     and not exists (
+       select 1 from public.meaning_vectors c
+        where c.project_key = v_metadata.project_key and c.kind = e.kind and c.id = e.id
+          and c.model = e.model and c.embedding = e.embedding::public.halfvec(1536))
+   order by e.kind, e.id limit 100
+  on conflict (project_key, kind, id) do update
+     set model = excluded.model, embedding = excluded.embedding,
+         owner_id = excluded.owner_id, author_kind = excluded.author_kind
+   where (v.model, v.embedding, v.owner_id, v.author_kind) is distinct from
+         (excluded.model, excluded.embedding, excluded.owner_id, excluded.author_kind);
+  get diagnostics v_copied = row_count;
+  return v_copied < 100;
+end;
+$$;
+
 -- The copies an earlier write left unreadable: every copy whose owner is not, as it is now, of the
 -- partition's project. Their partitions are marked dirty, so none is walked before it is vacuumed.
 with gone as (

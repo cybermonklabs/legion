@@ -335,6 +335,7 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 				worded := w.searchAtCutWorld.comment(t, "The "+searchAtCutQuery+" stays aboard.")
 				w.embedPost(t, "comment", worded, angledVector(0.9, 7))
 				processAllPending(t, w.database, w.embedder)
+				createInteractionIssue(t, w.handler, "VSDS", "Another subject", "Its text.")
 				other := createSearchIssue(t, w.handler, project, "Trim the jib", "The sail plan.")
 				ctx := context.Background()
 				var stale, windowKind, windowOwner string
@@ -357,10 +358,9 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 					 select $1, $2 || '#s' || g, 'stale window', 'h' || g, 'h' || g, `+near+`, $3, now()
 					   from generate_series(1, $4::int) g`, windowKind, windowOwner, w.embedder.Identity(), staleCopies)
 				graphs(t, w.database)
-				w.prewarm(t, project)
-				// The moved owner's destination has no graph: its repair copies 3,100 windows
-				// into it, which a graph's inserts would take past the repair's statement bound.
-				createInteractionIssue(t, w.handler, "VSDS", "Another subject", "Its text.")
+				warm := []string{project, "VSDS"}
+				slices.Sort(warm)
+				w.prewarm(t, warm...)
 				// Autovacuum would remove the deleted copies' entries on a timer of its own, so the
 				// pass's VACUUM is the only one.
 				seedExec(t, w.database, "keep autovacuum off the partition",
@@ -450,12 +450,21 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 				}
 
 				// After the repair, its dead entries; after the pass, the exact answer.
-				for deadline := time.Now().Add(time.Minute); copies() != 0; time.Sleep(100 * time.Millisecond) {
+				queued := func() int {
+					t.Helper()
+					var n int
+					if err := w.database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&n); err != nil {
+						t.Fatal(err)
+					}
+					return n
+				}
+				// The moved owner's repair copies its 3,100 windows into VSDS's graph 100 a step.
+				for deadline := time.Now().Add(5 * time.Minute); copies() != 0 || queued() != 0; time.Sleep(100 * time.Millisecond) {
 					if _, err := store.RepairMeaningVectorOwners(ctx, w.database.Pool, store.MeaningVectorOwnerRepairBatch); err != nil {
 						t.Fatal(err)
 					}
 					if time.Now().After(deadline) {
-						t.Fatalf("the owner's repair left %d of its copies in the partition", copies())
+						t.Fatalf("the owner's repair left %d of its copies in the partition and %d repairs queued", copies(), queued())
 					}
 				}
 				truth := readStatementAnswer(t, ctx, w.database, statement, arguments, exact)
@@ -467,7 +476,7 @@ func TestAStaleGraphEntryTakesNoPlaceInTheWalk(t *testing.T) {
 				if dead := readStatementAnswer(t, ctx, w.database, statement, arguments, walk); slices.Equal(dead.rows, truth.rows) {
 					t.Errorf("control: with the copies' dead entries in the graph the walk answered the exact answer %v, so this cannot tell the VACUUM", truth.items)
 				}
-				w.prewarm(t, project)
+				w.prewarm(t, warm...)
 				if cleaned := readStatementAnswer(t, ctx, w.database, statement, arguments, walk); !slices.Equal(cleaned.rows, truth.rows) {
 					t.Errorf("after the pass the walk answered %v (total %d, reachable %d), the exact answer %v (total %d, reachable %d)",
 						cleaned.items, cleaned.total, cleaned.reachable, truth.items, truth.total, truth.reachable)
