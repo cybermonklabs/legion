@@ -82,8 +82,8 @@ no workflow fact.
 
 A dot in an owner, repository, or ref name is written `_` in the subject, so `acme/site.io` is
 `notifications.github.acme.site_io`. A redelivered webhook is recognised and stored once: an event
-is keyed by its `X-GitHub-Delivery` GUID. Copies delivered through separate App webhooks have
-different GUIDs and are stored separately.
+is keyed by its `X-GitHub-Delivery` GUID. The webhook overlap check measures whether copies
+delivered through separate App webhooks share a GUID.
 
 A workflow run's payload names the run's trigger event as `event` (`schedule`, `push`,
 `workflow_dispatch` and GitHub's others), beside its `run_id`, `head_branch`, `status` and
