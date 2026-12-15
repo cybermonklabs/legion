@@ -346,8 +346,6 @@ func githubIdentityValue(body map[string]any, path ...string) (string, bool) {
 			return "", false
 		}
 		return strconv.FormatFloat(value, 'f', -1, 64), true
-	case json.Number:
-		return string(value), value != ""
 	}
 	return "", false
 }
