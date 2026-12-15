@@ -54,9 +54,8 @@ type WorkflowEffect struct {
 //
 //   - An event of the workflow core goes to workflow.Step of its issue; an issue s does not hold
 //     changes nothing. Each Open, Close and Moot the core answers becomes the table's input in the
-//     same step, at the event's time and in the order the core emitted them (C5), but the Open of a
-//     stop's notice, which makes no entry: in this slice today's notice path tells a stop's notice,
-//     and the stop passes on as an effect. Every other effect of the core is an effect of the step.
+//     same step, at the event's time and in the order the core emitted them (C5). Every other
+//     effect of the core is an effect of the step.
 //   - The runner gives the table only point events: an obligation is opened, closed or withdrawn
 //     only by its core's effect, and its owner is checked only after its core's step. Every effect
 //     of the table is an effect of the step, but AtWorkPoint.
