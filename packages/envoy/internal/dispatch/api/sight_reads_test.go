@@ -524,3 +524,38 @@ func TestAWriterThatIsAHiddenSessionAnswersBlankOnTheRecordReads(t *testing.T) {
 		}
 	}
 }
+
+// TestTheDeploymentReadsNameNoHiddenSessionAsAWriter: a deploy recorded by HIDDEN's session and the
+// delivery settings it last wrote, which every caller reads, name that session to sightControl alone.
+func TestTheDeploymentReadsNameNoHiddenSessionAsAWriter(t *testing.T) {
+	t.Parallel()
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
+		writer := `jsonb_build_object('kind', 'session', 'id', $1::text)`
+		seedExec(t, f.rig.database, "record a deploy by HIDDEN's session", `
+			insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by)
+			values ('example-org/widgets', 'renderer', repeat('a', 40), now(), 'route', '', `+writer+`)`, f.hiddenSession)
+		seedExec(t, f.rig.database, "write the delivery settings as HIDDEN's session", `
+			insert into delivery_settings (deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, updated_by)
+			values ('example-org/widgets', '.github/workflows/deploy.yml', array['production / apply'], '.github/workflows/pr-checks.yml', `+
+			writer+`)`, f.hiddenSession)
+	})
+	reads := map[string]string{
+		"/api/v1/deploys?repo=example-org/widgets": "renderer",
+		"/api/v2/deploys?repo=example-org/widgets": "renderer",
+		"/api/v1/settings/delivery":                ".github/workflows/deploy.yml",
+		"/api/v2/settings/delivery":                ".github/workflows/deploy.yml",
+	}
+	for path, row := range reads {
+		for _, viewer := range sightViewers {
+			response := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, viewer.login)
+			body := response.Body.String()
+			if response.Code != http.StatusOK || !strings.Contains(body, row) {
+				t.Fatalf("%s as %s: %d %s, want the record holding %s", path, viewer.login, response.Code, body, row)
+			}
+			if strings.Contains(body, f.hiddenSession) != viewer.seesHidden {
+				t.Errorf("%s as %s names HIDDEN's session %s: %t, want %t: %s", path, viewer.login, f.hiddenSession,
+					!viewer.seesHidden, viewer.seesHidden, body)
+			}
+		}
+	}
+}
