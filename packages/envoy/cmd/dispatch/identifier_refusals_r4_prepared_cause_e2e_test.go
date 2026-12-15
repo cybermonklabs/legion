@@ -482,6 +482,45 @@ func r4PreparedCausePrepared(mode r4PreparedCauseBodyMode) bool {
 	return false
 }
 
+// r4PreparedCauseCopies is the permissions of each copy, in left's windows, of the cause left
+// stored for one mode, which table observed at key once r4PreparedAwaitCause matched it to the
+// stand-in's prepared body: the failed pass's rows in its own window (the read's attempt, a
+// source's or the delivery settings' last_error, a sync_failed event's error) and their images the
+// next window found before it, with each as the source of its notification's copy
+// (r4AddEffectCopies). At each, B's value must be B's stored cause and H's value H's stored cause,
+// which must be B's with its lone CRs written as LF; any other value fails.
+func r4PreparedCauseCopies(left, right r4Observation, table, key string) ([]r4TablePermission, []r4EffectCopySource) {
+	stored := func(obs r4Observation) string {
+		for _, row := range obs.Tables[table] {
+			if row.Key == key {
+				cause, _ := row.Columns["cause"].(string)
+				return cause
+			}
+		}
+		return ""
+	}
+	bStored, hStored := stored(left), stored(right)
+	transform := func(bVal string) (string, error) {
+		if bVal != bStored {
+			return "", fmt.Errorf("B's value is not B's stored cause of %s (b_sha=%s)", table, sha256HexString(bVal)[:16])
+		}
+		if want, err := computeR4Expected(r4PermittedTransform{Kind: r4TransformLoneCRToLF}, bStored); err != nil || want != hStored {
+			return "", fmt.Errorf("H's stored cause of %s is not B's with its lone CRs written as LF (h_sha=%s)", table, sha256HexString(hStored)[:16])
+		}
+		return hStored, nil
+	}
+	var permissions []r4TablePermission
+	var sources []r4EffectCopySource
+	for _, permit := range r4PreparedPermitCopies("P09-cause", &left, bStored) {
+		if permit.Location.Kind != r4LocTableColumn || permit.Location.Answer == "" {
+			continue
+		}
+		permissions = append(permissions, r4TablePermission{RuleID: permit.RuleID, Location: permit.Location, Check: r4NativeExactStringPerm(permit.RuleID, "", transform).Check})
+		sources = append(sources, r4EffectCopySource{RuleID: permit.RuleID, Stored: permit.Location, Transform: transform})
+	}
+	return permissions, sources
+}
+
 func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githubreads.Read, branch string) {
 	roles := r4PreparedRolesOf(h)
 	modes := []r4PreparedCauseBodyMode{
@@ -609,16 +648,26 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 	hObs := r4PreparedNewObservation(roles.Head.Name)
 	hWritten := collectRole(roles.Head, hObs, modes)
 
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left := bObs
+	if left == nil {
+		left = wObs
+	}
 	var permitted []r4PermittedTransform
+	var copied []r4TablePermission
+	var sources []r4EffectCopySource
 	for _, mode := range modes {
 		if r4PreparedCausePrepared(mode) {
 			prefix := string(mode) + "|"
 			permitted = append(permitted,
 				r4PreparedLineFeedsAt("P09-cause", r4TableLocation(prefix+"github_read_attempts", key, "cause")),
 				r4PreparedLineFeedsAt("P09-cause-healthz", r4TableLocation(prefix+"healthz", key, "cause")))
+			permissions, copies := r4PreparedCauseCopies(*left, *hObs, prefix+"github_read_attempts", key)
+			copied, sources = append(copied, permissions...), append(sources, copies...)
 		}
 	}
-	bToH := r4ComparisonConfig{Permitted: permitted}
+	bToH := r4ComparisonConfig{Permitted: permitted, TablePermissions: copied}
+	r4AddEffectCopies(t, &bToH, *left, *hObs, sources, r4EventPayloadError)
 	var wToB r4ComparisonConfig
 	if bObs == nil {
 		// Production mode runs no B: the head is compared with W, as H's contract expects W's
@@ -911,12 +960,16 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		left = wObs
 	}
 	var permitted []r4PermittedTransform
+	var copied []r4TablePermission
+	var sources []r4EffectCopySource
 	for _, row := range left.Tables["github_read_attempts"] {
 		if cause, _ := row.Columns["cause"].(string); r4PreparedHoldsLoneCR(cause) {
 			permitted = append(permitted, r4PreparedLineFeedsAt("P09-cause", r4TableLocation("github_read_attempts", key, "cause")))
+			copied, sources = r4PreparedCauseCopies(*left, *hObs, "github_read_attempts", key)
 		}
 	}
-	bToH := r4ComparisonConfig{Permitted: permitted}
+	bToH := r4ComparisonConfig{Permitted: permitted, TablePermissions: copied}
+	r4AddEffectCopies(t, &bToH, *left, *hObs, sources, r4EventPayloadError)
 	var wToB r4ComparisonConfig
 	r4PreparedCompare(t, "cause/"+string(family)+"/shutdown", wObs, nil, bObs, hObs, wToB, bToH)
 }
@@ -1059,5 +1112,107 @@ func TestPreparedFamilyLogsRejectChangedLines(t *testing.T) {
 				t.Fatal("a changed log stream compared equal")
 			}
 		})
+	}
+}
+
+func TestPreparedCauseCopiesHoldEachSideToItsStoredCause(t *testing.T) {
+	t.Parallel()
+	const (
+		table  = "short-lone-cr|github_read_attempts"
+		key    = "read=architecture_import"
+		source = "project_key=R4ARCH,id=1"
+		failed = "window:short-lone-cr|pass"
+		next   = "window:short-ordinary|pass"
+		prefix = "GET http://127.0.0.1:1/repos/acme/r4arch/installation: status 503: "
+		bCause = prefix + "R4P09CAUSEA\rR4P09CAUSEB"
+		hCause = prefix + "R4P09CAUSEA\nR4P09CAUSEB"
+		other  = prefix + "R4P09CAUSEA R4P09CAUSEB"
+		plain  = prefix + "R4P09PLAINA-clean-R4P09PLAINB"
+	)
+	changed := func(column string, before, after any) map[string]any {
+		return map[string]any{"operation": "changed", "before": map[string]any{column: before}, "after": map[string]any{column: after}}
+	}
+	window := func(rows map[string][]r4TableRow, calls map[string][]map[string]any) identifierObservedAnswer {
+		return identifierObservedAnswer{RequestEffects: &identifierRequestEffectDelta{Tables: rows, Probes: map[string]int64{}, Calls: calls}}
+	}
+	notification := func(text string) map[string]any {
+		event, err := json.Marshal(map[string]any{"type": "architecture.sync_failed", "payload": map[string]any{"error": text}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelope, err := json.Marshal(map[string]any{"payload": string(event)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"subject": "notifications.dispatch.project.R4ARCH.architecture.sync_failed", "data": identifierEffectPayload(envelope)}
+	}
+	// observe is one side's observation: the cause it stored, the failed pass's window rows
+	// holding copied and its notification notified, and the next window's image of the source's
+	// row before it, prior. Only a side with notified carries the notification.
+	observe := func(role, stored, copied, prior, notified string) r4Observation {
+		calls := map[string][]map[string]any{}
+		if notified != "" {
+			calls["nats"] = []map[string]any{notification(notified)}
+		}
+		return r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
+			Tables: map[string][]r4TableRow{table: {{Key: key, Columns: map[string]any{"cause": stored}}}},
+			Answers: map[string]identifierObservedAnswer{
+				failed: window(map[string][]r4TableRow{
+					"architecture_sources": {{Key: source, Columns: changed("last_error", nil, copied)}},
+					"github_read_attempts": {{Key: key, Columns: changed("cause", nil, copied)}},
+				}, calls),
+				next: window(map[string][]r4TableRow{
+					"architecture_sources": {{Key: source, Columns: changed("last_error", prior, plain)}},
+				}, map[string][]map[string]any{}),
+			}}
+	}
+	compare := func(b, h r4Observation) identifierComparisonResult {
+		permissions, _ := r4PreparedCauseCopies(b, h, table, key)
+		return compareR4BToH(b, h, r4ComparisonConfig{
+			Permitted:        []r4PermittedTransform{r4PreparedLineFeedsAt("P09-cause", r4TableLocation(table, key, "cause"))},
+			TablePermissions: permissions,
+		})
+	}
+	b := observe("B", bCause, bCause, bCause, "")
+	if result := compare(b, observe("H", hCause, hCause, hCause, "")); !result.Equal {
+		t.Fatalf("each side's copies of its own stored cause did not compare equal: %s", strings.Join(result.Differences, "; "))
+	}
+	for name, h := range map[string]r4Observation{
+		"another-value-at-a-permitted-row":                 observe("H", hCause, other, hCause, ""),
+		"H's-row-holding-B's-value":                        observe("H", hCause, bCause, hCause, ""),
+		"a-before-image-that-is-not-H's-earlier-write":     observe("H", hCause, hCause, other, ""),
+		"H's-stored-cause-not-B's-with-its-lone-CRs-as-LF": observe("H", other, other, other, ""),
+	} {
+		if compare(b, h).Equal {
+			t.Errorf("%s: compared equal", name)
+		}
+	}
+	if compare(observe("B", bCause, prefix+"R4P09OTHERA\rR4P09OTHERB", bCause, ""), observe("H", hCause, prefix+"R4P09OTHERA\nR4P09OTHERB", hCause, "")).Equal {
+		t.Error("a row whose B value is not B's stored cause took the cause's permission")
+	}
+
+	copiesOf := func(b, h r4Observation) ([]r4EffectCopyPermission, error) {
+		_, sources := r4PreparedCauseCopies(b, h, table, key)
+		sources = slices.DeleteFunc(sources, func(s r4EffectCopySource) bool { return s.Stored.Answer != failed })
+		return r4EffectCopiesOf(b, h, failed, sources, r4EventPayloadError)
+	}
+	bNotified := observe("B", bCause, bCause, bCause, bCause)
+	copies, err := copiesOf(bNotified, observe("H", hCause, hCause, hCause, hCause))
+	if err != nil || len(copies) != 1 {
+		t.Fatalf("the notification's copy of each side's stored cause: %d permissions, %v", len(copies), err)
+	}
+	if err := copies[0].Check(bCause, hCause); err != nil {
+		t.Errorf("each side's stored cause failed its notification's check: %v", err)
+	}
+	if copies[0].Check(bCause, other) == nil || copies[0].Check(prefix+"R4P09OTHERA\rR4P09OTHERB", prefix+"R4P09OTHERA\nR4P09OTHERB") == nil {
+		t.Error("a notification value that is not its side's stored cause passed its check")
+	}
+	for name, h := range map[string]r4Observation{
+		"another-value": observe("H", hCause, hCause, hCause, other),
+		"B's-raw-value": observe("H", hCause, hCause, hCause, bCause),
+	} {
+		if _, err := copiesOf(bNotified, h); err == nil {
+			t.Errorf("H's notification carrying %s took the cause's copy", name)
+		}
 	}
 }
