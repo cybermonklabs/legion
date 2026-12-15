@@ -48,7 +48,7 @@ func asksWaitingOn(rows []inboxCountRow, viewer string, now time.Time) int {
 }
 
 type sessionAskCount struct {
-	SessionID string `json:"session_id"`
+	SessionID string `json:"session_id" sight:"session"`
 	// WaitingOnYou is the session's asks waiting on the caller (asksWaitingOn's rule).
 	WaitingOnYou int `json:"waiting_on_you"`
 	// WaitingOnAgent is the session's asks whose turn is the agent's, whoever they wait on and

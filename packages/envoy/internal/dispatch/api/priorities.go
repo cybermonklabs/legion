@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -500,17 +499,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	s.publish(r.Context(), event)
-	// The write is made; its answer names its priority's maker as the list does (actorsSeenBy).
-	shown := priorityFrom(node)
-	viewer, err := s.callerViewer(r)
-	if err == nil {
-		err = actorsSeenBy(r.Context(), s.deps.Store.Pool, viewer, []*model.Actor{&shown.MadeBy})
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	answer := priorityAnswer(shown, wantsDisplayTrees(r))
+	answer := priorityAnswer(priorityFrom(node), wantsDisplayTrees(r))
 	if input.Description != nil {
 		s.storeDisplayTrees(r.Context(), id, *input.Description)
 	}
@@ -703,11 +692,10 @@ func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 // as both versions' history of one priority answers it, to the caller whose viewer ctx carries
 // (viewerFrom, which the sight gate carried): an act that names an issue of a project that viewer
 // does not see is left out, writer, moment and all, as the act of an issue that does not exist
-// would be, so the history names no such issue and counts none of its acts; and an act a session
-// that viewer does not see wrote keeps its moment with its writer blank (actorsSeenBy). A viewer
-// that sees every row, and a context that carries no viewer, which is the server's own read and
-// no route's, read every act whole.
-func priorityActsOf(ctx context.Context, q queryer, id string) ([]model.PriorityAct, error) {
+// would be, so the history names no such issue and counts none of its acts. A viewer that sees
+// every row, and a context that carries no viewer, which is the server's own read and no route's,
+// read every act.
+func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]model.PriorityAct, error) {
 	tuples, err := prioritystore.Timeline(ctx, q, id)
 	if err != nil {
 		return nil, err
@@ -736,60 +724,7 @@ func priorityActsOf(ctx context.Context, q queryer, id string) ([]model.Priority
 			kept = append(kept, act)
 		}
 	}
-	writers := make([]*model.Actor, len(kept))
-	for index := range kept {
-		writers[index] = &kept[index].Actor
-	}
-	if err := actorsSeenBy(ctx, q, viewer, writers); err != nil {
-		return nil, err
-	}
 	return kept, nil
-}
-
-// actorsSeenBy blanks each of actors that names a session viewer does not see
-// (access.SessionClause, sessionsSeenBy), in one read for all of them: a session's own act becomes
-// model.Actor{}, the field's empty form, and a person's act that a session made for them loses
-// the act's agent (Act); the row that carries the actor stays. A viewer that sees every row, and
-// actors that name no session, read nothing.
-func actorsSeenBy(ctx context.Context, q queryer, viewer model.Viewer, actors []*model.Actor) error {
-	if viewerSeesEveryRow(viewer) {
-		return nil
-	}
-	sessionOf := func(actor *model.Actor) (own, agent string) {
-		if actor.Kind == "session" {
-			own = actor.ID
-		}
-		if actor.Act != nil {
-			agent = actor.Act.Session
-		}
-		return own, agent
-	}
-	named := map[string]bool{}
-	for _, actor := range actors {
-		own, agent := sessionOf(actor)
-		for _, session := range []string{own, agent} {
-			if session != "" {
-				named[session] = true
-			}
-		}
-	}
-	if len(named) == 0 {
-		return nil
-	}
-	seen, err := sessionsSeenBy(ctx, q, viewer, slices.Collect(maps.Keys(named)))
-	if err != nil {
-		return err
-	}
-	for _, actor := range actors {
-		own, agent := sessionOf(actor)
-		switch {
-		case own != "" && !seen[own]:
-			*actor = model.Actor{}
-		case agent != "" && !seen[agent]:
-			actor.Act = nil
-		}
-	}
-	return nil
 }
 
 // issueKeysSeenBy is which of keys name an issue of a project viewer sees, by the access
@@ -815,26 +750,18 @@ func issueKeysSeenBy(ctx context.Context, q store.Queryer, viewer model.Viewer, 
 	return seen, nil
 }
 
-// issueKeysHiddenFrom is which of keys viewer may not read, in one statement: a key of an issue the
-// database holds in a project viewer does not see (access.IssueProjectClause), and a key no issue
-// holds whose project prefix, the text before its last `-` as an issue key reads it, names a
-// project the database holds and viewer does not see (access.ProjectClause), since the key names
-// that project. Any other key no issue holds, which a list a daemon wrote may name, is hidden from
-// no viewer and is kept for every caller alike. It is the one rule of the issue keys a Legion
-// daemon wrote: the board's cards (legionBoardCardsSeen) and the admission blocks
-// (admissionBlocksSeen).
+// issueKeysHiddenFrom is which of keys viewer may not read, in one statement, by issueKeyHiddenSQL.
+// It is the one rule of the issue keys a Legion daemon wrote: the board's cards
+// (legionBoardCardsSeen), the admission blocks (admissionBlocksSeen) and the keys inside the
+// observations' values (legionObservationsSeen), whose own issue keys the observations' statement
+// holds with the same predicate.
 func issueKeysHiddenFrom(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) (map[string]bool, error) {
 	hidden := map[string]bool{}
 	if len(keys) == 0 {
 		return hidden, nil
 	}
-	rows, err := q.Query(ctx, `
-		select distinct asked.key from unnest($1::text[]) as asked (key)
-		left join issues i on i.key = asked.key
-		where case when i.key is not null then not `+access.IssueProjectClause("asked.key", "$2")+`
-			else exists (select 1 from projects named
-				where named.key = substring(asked.key from '^(.*)-[^-]*$') and not `+access.ProjectClause("named.key", "$2")+`) end
-	`, keys, access.VisibilityArgument(viewer))
+	rows, err := q.Query(ctx, `select distinct asked.key from unnest($1::text[]) as asked (key) where `+
+		issueKeyHiddenSQL("asked.key", "$2"), keys, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which issues are hidden from the caller: %w", err)
 	}
@@ -846,6 +773,19 @@ func issueKeysHiddenFrom(ctx context.Context, q store.Queryer, viewer model.View
 		hidden[key] = true
 	}
 	return hidden, nil
+}
+
+// issueKeyHiddenSQL is whether the issue key keyExpr names what the viewer bound at viewerParam
+// may not read: an issue the database holds in a project that viewer does not see
+// (access.IssueProjectClause), or, where no issue holds the key, a project the database holds and
+// that viewer does not see that the key's prefix names, the text before its last `-` as an issue
+// key reads it (access.ProjectClause), since the key names that project. Any other key no issue
+// holds, the empty key of a project's own observation among them, is hidden from no viewer.
+func issueKeyHiddenSQL(keyExpr, viewerParam string) string {
+	return `(case when exists (select 1 from issues held_issue where held_issue.key = ` + keyExpr + `)
+		then not ` + access.IssueProjectClause(keyExpr, viewerParam) + `
+		else exists (select 1 from projects named
+			where named.key = substring(` + keyExpr + ` from '^(.*)-[^-]*$') and not ` + access.ProjectClause("named.key", viewerParam) + `) end)`
 }
 
 // priorityFromSeen is a resolved priority and the issue it comes from (refs.IssuePriorityTerms'

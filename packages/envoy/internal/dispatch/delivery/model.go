@@ -126,7 +126,7 @@ type DeliveryPullRequest struct {
 	Deletions         *int               `json:"deletions"`
 	Rework            bool               `json:"rework"`
 	IssueKey          *string            `json:"issue"`
-	Sessions          []string           `json:"sessions"`
+	Sessions          []string           `json:"sessions" sight:"session"`
 	Partial           bool               `json:"partial"`
 	UnfetchableAt     *time.Time         `json:"unfetchable_at"`
 	UnfetchableReason *string            `json:"unfetchable_reason"`
@@ -315,7 +315,7 @@ type DeliveryPRView struct {
 	Priority          *string        `json:"priority"`
 	PriorityFrom      *string        `json:"priority_from"`
 	Components        []string       `json:"components"`
-	Sessions          []string       `json:"sessions"`
+	Sessions          []string       `json:"sessions" sight:"session"`
 	ParentAgent       *string        `json:"parent_agent"`
 	DeployRun         *int64         `json:"deploy_run"`
 	DeployedAt        *time.Time     `json:"deployed_at"`

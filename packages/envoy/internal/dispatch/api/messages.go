@@ -56,7 +56,7 @@ type messageRead struct {
 	Replies []shapedMessage `json:"replies"`
 	// ReplacedSession is set only when the listener confirmed this reader replaced the root
 	// message's original recipient. Its deliveries still name that original session.
-	ReplacedSession string `json:"replaced_session,omitempty"`
+	ReplacedSession string `json:"replaced_session,omitempty" sight:"session"`
 }
 
 // agentConversationMessage is a stored message with its optional correlation for its author.

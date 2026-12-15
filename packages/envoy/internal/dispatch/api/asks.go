@@ -908,7 +908,7 @@ type openAsk struct {
 }
 
 type openAsksResponse struct {
-	SessionID      string    `json:"session_id"`
+	SessionID      string    `json:"session_id" sight:"session"`
 	AsOf           string    `json:"as_of"`
 	OpenedSince    bool      `json:"opened_since"`
 	Count          int       `json:"count"`
