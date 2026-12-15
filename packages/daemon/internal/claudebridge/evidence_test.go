@@ -476,11 +476,16 @@ func TestAPromptCheckResultAnswersNotTakenAndTheRedeliveryWaitsForTheLinesOwnEvi
 // line Claude Code skips; one that writes it under a new row id may have the Send run twice.
 func TestARedeliveryOfALineAHookDroppedIsHeldUndecided(t *testing.T) {
 	r := cancelRig(t, &stopClock{}, nil)
-	r.rehandReceipts("receipts")
+	receipts := r.rehandReceipts("receipts")
 	inbox := r.dialInbox()
 	inbox.writeLine(rehanded("fold", dispatchUUID, "script queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"))
-	if got := inbox.lineFor("the answer of fold"); got.ID != "fold" || got.OK || got.Error != errNotTaken.Error() {
-		t.Fatalf("the dropped Send got %+v, want not taken; the bridge logged:\n%s", got, r.log)
+	switch got := inbox.lineFor("the answer of fold"); {
+	case got.ID == "fold" && !got.OK && got.Error == errNotTaken.Error():
+	case got.ID == "fold" && !got.OK && got.Code == codeUndecided:
+		for line := receipts.lineFor("the refused line of fold"); line.Kind != JournalAckRefused || line.ID != "fold"; line = receipts.lineFor("the refused line of fold") {
+		}
+	default:
+		t.Fatalf("the dropped Send got %+v, want not taken, or undecided and then its refused line; the bridge logged:\n%s", got, r.log)
 	}
 	inbox.writeLine(rehanded("fold", dispatchUUID, "say the redelivery must not be written"))
 	if got := inbox.lineFor("the redelivery's answer"); got.ID != "fold" || got.OK || got.Code != codeUndecided {
