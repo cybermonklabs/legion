@@ -321,7 +321,7 @@ func TestLean_Acc_C7Closed_case_facts(t *testing.T) {
 
 var accEntryForgetsHeldStart = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.EntryForgetsHeldStart",
 	"AccWf.EntryForgetsHeldStart.refutes", "AccWf.EntryForgetsHeldStart.case_facts",
-	"AccWf.EntryForgetsHeldStart.broken_other", "AccWf.EntryForgetsHeldStart.satisfies_c5",
+	"AccWf.EntryForgetsHeldStart.broken_other", "AccWf.EntryForgetsHeldStart.rejected_c5",
 	"AccWf.EntryForgetsHeldStart.held_start_lost")
 
 func TestLean_Acc_EntryForgetsHeldStart_refutes(t *testing.T) {
@@ -336,8 +336,8 @@ func TestLean_Acc_EntryForgetsHeldStart_broken_other(t *testing.T) {
 	accEntryForgetsHeldStart.Check(t, "AccWf.EntryForgetsHeldStart.broken_other")
 }
 
-func TestLean_Acc_EntryForgetsHeldStart_satisfies_c5(t *testing.T) {
-	accEntryForgetsHeldStart.Check(t, "AccWf.EntryForgetsHeldStart.satisfies_c5")
+func TestLean_Acc_EntryForgetsHeldStart_rejected_c5(t *testing.T) {
+	accEntryForgetsHeldStart.Check(t, "AccWf.EntryForgetsHeldStart.rejected_c5")
 }
 
 func TestLean_Acc_EntryForgetsHeldStart_held_start_lost(t *testing.T) {
@@ -482,7 +482,7 @@ func TestLean_Acc_StuckForgesApproval_forged_approval_moves_on(t *testing.T) {
 
 var accStuckForgetsHeldStart = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
 	"AccWf.StuckForgetsHeldStart.refutes", "AccWf.StuckForgetsHeldStart.case_facts",
-	"AccWf.StuckForgetsHeldStart.broken_other", "AccWf.StuckForgetsHeldStart.satisfies_c5",
+	"AccWf.StuckForgetsHeldStart.broken_other", "AccWf.StuckForgetsHeldStart.rejected_c5",
 	"AccWf.StuckForgetsHeldStart.held_start_lost")
 
 func TestLean_Acc_StuckForgetsHeldStart_refutes(t *testing.T) {
@@ -497,8 +497,8 @@ func TestLean_Acc_StuckForgetsHeldStart_broken_other(t *testing.T) {
 	accStuckForgetsHeldStart.Check(t, "AccWf.StuckForgetsHeldStart.broken_other")
 }
 
-func TestLean_Acc_StuckForgetsHeldStart_satisfies_c5(t *testing.T) {
-	accStuckForgetsHeldStart.Check(t, "AccWf.StuckForgetsHeldStart.satisfies_c5")
+func TestLean_Acc_StuckForgetsHeldStart_rejected_c5(t *testing.T) {
+	accStuckForgetsHeldStart.Check(t, "AccWf.StuckForgetsHeldStart.rejected_c5")
 }
 
 func TestLean_Acc_StuckForgetsHeldStart_held_start_lost(t *testing.T) {
@@ -561,4 +561,80 @@ func TestLean_Acc_AwaitStartStateClosed_refutes_forgets(t *testing.T) {
 
 func TestLean_Acc_AwaitStartStateClosed_facts(t *testing.T) {
 	accAwaitStartStateClosed.Check(t, "AccWf.AwaitStartStateClosed.facts")
+}
+
+var accAwaitAcceptForgetsClosed = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.AwaitAcceptForgetsClosed",
+	"AccWf.AwaitAcceptForgetsClosed.refutes", "AccWf.AwaitAcceptForgetsClosed.case_facts",
+	"AccWf.AwaitAcceptForgetsClosed.held_start_lost", "AccWf.AwaitAcceptForgetsClosed.refutes_rewrite",
+	"AccWf.AwaitAcceptForgetsClosed.rewrite_facts")
+
+func TestLean_Acc_AwaitAcceptForgetsClosed_refutes(t *testing.T) {
+	accAwaitAcceptForgetsClosed.Check(t, "AccWf.AwaitAcceptForgetsClosed.refutes")
+}
+
+func TestLean_Acc_AwaitAcceptForgetsClosed_case_facts(t *testing.T) {
+	accAwaitAcceptForgetsClosed.Check(t, "AccWf.AwaitAcceptForgetsClosed.case_facts")
+}
+
+func TestLean_Acc_AwaitAcceptForgetsClosed_held_start_lost(t *testing.T) {
+	accAwaitAcceptForgetsClosed.Check(t, "AccWf.AwaitAcceptForgetsClosed.held_start_lost")
+}
+
+func TestLean_Acc_AwaitAcceptForgetsClosed_refutes_rewrite(t *testing.T) {
+	accAwaitAcceptForgetsClosed.Check(t, "AccWf.AwaitAcceptForgetsClosed.refutes_rewrite")
+}
+
+func TestLean_Acc_AwaitAcceptForgetsClosed_rewrite_facts(t *testing.T) {
+	accAwaitAcceptForgetsClosed.Check(t, "AccWf.AwaitAcceptForgetsClosed.rewrite_facts")
+}
+
+var accAwaitMoveForgetsClosed = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.AwaitMoveForgetsClosed",
+	"AccWf.AwaitMoveForgetsClosed.refutes_done", "AccWf.AwaitMoveForgetsClosed.done_facts",
+	"AccWf.AwaitMoveForgetsClosed.done_held_start_lost", "AccWf.AwaitMoveForgetsClosed.refutes_retro",
+	"AccWf.AwaitMoveForgetsClosed.retro_facts", "AccWf.AwaitMoveForgetsClosed.retro_held_start_lost")
+
+func TestLean_Acc_AwaitMoveForgetsClosed_refutes_done(t *testing.T) {
+	accAwaitMoveForgetsClosed.Check(t, "AccWf.AwaitMoveForgetsClosed.refutes_done")
+}
+
+func TestLean_Acc_AwaitMoveForgetsClosed_done_facts(t *testing.T) {
+	accAwaitMoveForgetsClosed.Check(t, "AccWf.AwaitMoveForgetsClosed.done_facts")
+}
+
+func TestLean_Acc_AwaitMoveForgetsClosed_done_held_start_lost(t *testing.T) {
+	accAwaitMoveForgetsClosed.Check(t, "AccWf.AwaitMoveForgetsClosed.done_held_start_lost")
+}
+
+func TestLean_Acc_AwaitMoveForgetsClosed_refutes_retro(t *testing.T) {
+	accAwaitMoveForgetsClosed.Check(t, "AccWf.AwaitMoveForgetsClosed.refutes_retro")
+}
+
+func TestLean_Acc_AwaitMoveForgetsClosed_retro_facts(t *testing.T) {
+	accAwaitMoveForgetsClosed.Check(t, "AccWf.AwaitMoveForgetsClosed.retro_facts")
+}
+
+func TestLean_Acc_AwaitMoveForgetsClosed_retro_held_start_lost(t *testing.T) {
+	accAwaitMoveForgetsClosed.Check(t, "AccWf.AwaitMoveForgetsClosed.retro_held_start_lost")
+}
+
+var accAwaitSilentStartPointClosed = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.AwaitSilentStartPointClosed",
+	"AccWf.AwaitSilentStartPointClosed.refutes", "AccWf.AwaitSilentStartPointClosed.case_facts")
+
+func TestLean_Acc_AwaitSilentStartPointClosed_refutes(t *testing.T) {
+	accAwaitSilentStartPointClosed.Check(t, "AccWf.AwaitSilentStartPointClosed.refutes")
+}
+
+func TestLean_Acc_AwaitSilentStartPointClosed_case_facts(t *testing.T) {
+	accAwaitSilentStartPointClosed.Check(t, "AccWf.AwaitSilentStartPointClosed.case_facts")
+}
+
+var accAwaitBusyStartClosed = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.AwaitBusyStartClosed",
+	"AccWf.AwaitBusyStartClosed.refutes", "AccWf.AwaitBusyStartClosed.case_facts")
+
+func TestLean_Acc_AwaitBusyStartClosed_refutes(t *testing.T) {
+	accAwaitBusyStartClosed.Check(t, "AccWf.AwaitBusyStartClosed.refutes")
+}
+
+func TestLean_Acc_AwaitBusyStartClosed_case_facts(t *testing.T) {
+	accAwaitBusyStartClosed.Check(t, "AccWf.AwaitBusyStartClosed.case_facts")
 }
