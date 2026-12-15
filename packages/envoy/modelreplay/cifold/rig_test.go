@@ -201,6 +201,13 @@ func newRig(t *testing.T) *rig {
 	}); err != nil {
 		t.Fatalf("make the revisions stream: %v", err)
 	}
+	// Provisioning makes Dispatch's durable beside the stream, and the revision loop sends nothing
+	// to a revisions stream no consumer reads.
+	if _, err := r.js.CreateOrUpdateConsumer(ctx, cievidence.RevisionsStream, jetstream.ConsumerConfig{
+		Durable: cievidence.DispatchDurable, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: cievidence.RevisionsSubjects,
+	}); err != nil {
+		t.Fatalf("make Dispatch's durable: %v", err)
+	}
 	handle, err := cistore.OpenEvidenceBucket(ctx, r.conn, legacy)
 	if err != nil {
 		t.Fatalf("open the evidence bucket: %v", err)
