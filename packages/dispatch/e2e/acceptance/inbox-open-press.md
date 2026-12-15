@@ -293,6 +293,7 @@ The hook counts each draw it holds in the page's `__dispatchE2EDelays`, and the 
 If the hook's own count shows a chosen pair it did not delay, a chosen pair with no record, or an unchosen pair it delayed, the run is no pass.
 If fewer than three quarters of the chosen pairs (the fixed `exactLagShare`, 0.75) paint exactly one frame later than their partner, the hook did not produce the claimed lag, and the run is no pass.
 The report lists each chosen pair with the hook's count and its frame difference from the base, and the share of chosen pairs that painted exactly one frame later.
+It also counts the chosen pairs that painted two or more frames later; that count decides nothing (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
 If either control does not fail its kind, the run is no pass, and the pair count is not raised to get one.
 Each Job records each bundle's digest, the frozen base server's sha256, each hook's commit, sources and build settings, and which of the hook's marker strings each bundle holds.
 A candidate bundle holding a marker, a control bundle lacking its own, or Jobs that built different bundles make the run no pass.

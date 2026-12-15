@@ -761,35 +761,46 @@ describe("the two-build judge", () => {
     ]);
   });
 
+  /** The seeded launch with the first `other` chosen pairs painting in the base's frame and the
+   *  next `far` two frames later; every other chosen pair paints exactly one frame later. */
+  const offLag = (other: number, far: number) => {
+    const launched = seededLaunch(isChosen);
+    const off = new Map(
+      chosen.slice(0, other + far).map((index, at) => [index, at < other ? 2 : 4])
+    );
+    for (const { block, pairs } of launched.blocks)
+      if (block.arm === "positive-control")
+        for (const pair of pairs)
+          if (pair.kind === REFRESH && pair.frames !== null && off.has(pair.index ?? -1))
+            pair.frames.selected = off.get(pair.index ?? -1) ?? pair.frames.selected;
+    return judgeLaunch(launched.launch, launched.blocks, BUILDS);
+  };
+
   test("reports no pass when fewer than three quarters of the chosen pairs paint exactly one frame later, and lists the share", () => {
-    /** The seeded launch with the first `missed` chosen pairs painting off the claimed lag: the
-     *  first half in the base's frame, the rest two frames later. */
-    const missing = (missed: number) => {
-      const launched = seededLaunch(isChosen);
-      const off = new Map(
-        chosen.slice(0, missed).map((index, at) => [index, at < Math.ceil(missed / 2) ? 2 : 4])
-      );
-      for (const { block, pairs } of launched.blocks)
-        if (block.arm === "positive-control")
-          for (const pair of pairs)
-            if (pair.kind === REFRESH && pair.frames !== null && off.has(pair.index ?? -1))
-              pair.frames.selected = off.get(pair.index ?? -1) ?? pair.frames.selected;
-      return judgeLaunch(launched.launch, launched.blocks, BUILDS);
-    };
-    const within = missing(11);
+    const within = offLag(6, 5);
     expect(within.seeded.exactLag).toBe(34);
     expect(within.seeded.exactLagShare).toBeCloseTo(34 / 45, 15);
     expect(within.verdict).toBe("pass");
-    expect(judgeMarkdown(within)).toContain(
-      "Chosen pairs that painted exactly one frame later than the base: 34 of 45 (0.756); the fixed least share is 0.75."
-    );
-    const under = missing(12);
+    const under = offLag(6, 6);
     expect(under.seeded.exactLag).toBe(33);
     expect(judged(under, "positive-control", REFRESH).later).toBe(true);
     expect(under.verdict).toBe("no pass");
     expect(under.reasons).toEqual([
       "the positive control's hook did not produce the claimed lag: 33 of 45 chosen pairs (0.733) painted exactly one frame later than the base, fewer than 0.75",
     ]);
+  });
+
+  test("records the chosen pairs that painted two or more frames later as their own count, which decides nothing", () => {
+    const far = offLag(8, 3);
+    expect(far.seeded).toMatchObject({ exactLag: 34, laterByTwoOrMore: 3 });
+    expect(judgeMarkdown(far)).toContain(
+      "Of the 45 chosen pairs, 34 (0.756) painted exactly one frame later than the base, 3 two or more frames later, and 8 otherwise; the fixed least share of the first is 0.75."
+    );
+    const near = offLag(8, 0);
+    expect(near.seeded).toMatchObject({ exactLag: 37, laterByTwoOrMore: 0 });
+    expect(far.verdict).toBe("pass");
+    expect(far.verdict).toBe(near.verdict);
+    expect(far.reasons).toEqual(near.reasons);
   });
 
   test("reports no pass when the hook delayed more or fewer pairs than its seed chose, by its own count", () => {

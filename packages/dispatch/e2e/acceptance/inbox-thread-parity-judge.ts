@@ -511,8 +511,10 @@ export interface JudgeReport {
   arms: { arm: Arm; kinds: KindJudgement[] }[];
   position: PositionJudgement[];
   /** The seeded positive control: each pair its seed chose, with the hook's own count of the
-   *  draws it held there and the pair's first paint frames, how many chosen pairs painted
-   *  exactly one frame later than their partner, and the unchosen pairs the hook delayed. */
+   *  draws it held there and the pair's first paint frames; how many chosen pairs painted exactly
+   *  one frame later than their partner, and how many two or more frames later, a count that
+   *  decides nothing (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461); and
+   *  the unchosen pairs the hook delayed. */
   seeded: {
     seed: number;
     oneIn: number;
@@ -523,6 +525,7 @@ export interface JudgeReport {
     }[];
     exactLag: number;
     exactLagShare: number | null;
+    laterByTwoOrMore: number;
     delayedUnchosen: number[];
   };
   builds: JobBuilds[];
@@ -871,6 +874,10 @@ export function judgeLaunch(
       })),
       exactLag,
       exactLagShare: chosen.length === 0 ? null : exactLag / chosen.length,
+      laterByTwoOrMore: chosen.filter((index) => {
+        const frames = seededPairs.get(index)?.frames;
+        return frames !== null && frames !== undefined && frames.selected - frames.control >= 2;
+      }).length,
       delayedUnchosen,
     },
     builds: [...builds].sort((left, right) => left.job - right.job),
@@ -953,7 +960,7 @@ export function judgeMarkdown(report: JudgeReport): string {
         `| ${index} | ${hookDelays ?? "not recorded"} | ${frames?.selected ?? "none"} | ${frames?.control ?? "none"} | ${frames === null ? "none" : frames.selected - frames.control} |`
     ),
     "",
-    `Chosen pairs that painted exactly one frame later than the base: ${seeded.exactLag} of ${seeded.chosen.length}${seeded.exactLagShare === null ? "" : ` (${seeded.exactLagShare.toFixed(3)})`}; the fixed least share is ${fixed.positiveControl.exactLagShare}.`,
+    `Of the ${seeded.chosen.length} chosen pairs, ${seeded.exactLag}${seeded.exactLagShare === null ? "" : ` (${seeded.exactLagShare.toFixed(3)})`} painted exactly one frame later than the base, ${seeded.laterByTwoOrMore} two or more frames later, and ${seeded.chosen.length - seeded.exactLag - seeded.laterByTwoOrMore} otherwise; the fixed least share of the first is ${fixed.positiveControl.exactLagShare}.`,
     "",
     `Unchosen pairs the hook delayed: ${seeded.delayedUnchosen.length === 0 ? "none" : seeded.delayedUnchosen.join(", ")}.`,
     "",
