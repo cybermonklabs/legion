@@ -364,8 +364,162 @@ func seedRuns(seed uint64) []seedRun {
 	start, events := generateSteps(seed)
 	retroStart, retroEvents := generateBusyRetro(seed)
 	waitStart, waitEvents := generateAttestationWait(seed)
+	settleStart, settleEvents := generateSettle(seed)
+	handStart, handEvents := generateAwaitAgent(seed)
 	return []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
-		{"attestation wait", waitStart, waitEvents}}
+		{"attestation wait", waitStart, waitEvents}, {"settle", settleStart, settleEvents},
+		{"await agent", handStart, handEvents}}
+}
+
+// generateSettle draws, on a stream of its own, task a of a line whose retro runs before its merge,
+// standing at its testing step, held for its children before its retro, waiting for its join at its
+// implementing step, or at its merge; the record's open runs of the issue's own (of this generation
+// or an earlier one, of a task gone from the plan, of the retro with its retro of no phase open, of
+// a place the task left); a task still owed for a run; a tree that lingers or waits, a merge that
+// cannot land, an issue out of the workflow, and the children that hold the retro, each by chance.
+// The events are the settle and the settle before a start of task a at one of its places.
+func generateSettle(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6536))
+	claim := genClaim(workflow.Implementer)
+	line := []workflow.LineStep{
+		{Phase: workflow.Planning, Role: workflow.Planner, Claim: genClaim(workflow.Planner)},
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: claim, Implements: true},
+		{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)},
+		{Phase: workflow.Retro, Role: workflow.Implementer, Claim: claim},
+		{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
+	}
+	a := workflow.Task{ID: "a", Line: line, At: 3, State: workflow.TaskRunning}
+	gated := false
+	switch r.IntN(5) {
+	case 1:
+		a.At, a.State = 4, workflow.TaskHeldForChildren
+	case 2:
+		a.At, a.Wait, a.JoinAttempt, a.JoinUnqueued = 2, workflow.WaitJoin, 2, r.IntN(4) != 0
+		a.AgentHeldByChildren = r.IntN(4) == 0
+	case 3:
+		a.At = 5
+	case 4:
+		gated = true
+	}
+	s := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
+		Tasks: []workflow.Task{a},
+		Runs: []workflow.Run{
+			caseRun("a", 1, workflow.Planner, 1), caseRun("a", 2, workflow.Implementer, 1), caseRun("a", 3, workflow.Tester, 1),
+		},
+		Rows: []workflow.Row{casePlanned(), caseImplemented(), caseTested()},
+	}
+	if gated {
+		// LEGION's gated (step_settle_test.go): task c, which implements nothing, waits for attestation at
+		// its review step, approved at the head its pull request stands at; settle's first pass passes it.
+		reviewer := genClaim(workflow.Reviewer)
+		s.Tasks = append(s.Tasks, workflow.Task{ID: "c", Line: []workflow.LineStep{{Phase: workflow.Reviewing,
+			Role: workflow.Reviewer, Claim: reviewer, Attests: true}}, At: 1, State: workflow.TaskRunning,
+			Wait: workflow.WaitAttestation, PullState: workflow.PullRequestOpen, PullHead: "c1"})
+		s.Runs = append(s.Runs, caseRun("c", 1, workflow.Reviewer, 1))
+		s.Rows = append(s.Rows, workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: reviewer, Commit: "c1",
+			Summary: "reviewed", Record: "rec-c-review", Version: 1, Report: `{"head":"c1"}`, Session: "s-reviewer",
+			Completed: 150, Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1"}})
+	}
+	runAt := func(gen, place int64, role string, entry int64) workflow.OpenRun {
+		return workflow.OpenRun{Generation: gen, Task: "a", Place: place, Role: role, Claim: line[place-1].Claim, Entry: entry}
+	}
+	candidates := []workflow.OpenRun{
+		runAt(3, a.At, line[a.At-1].Role, 1), runAt(2, 1, workflow.Planner, 1), runAt(3, 2, workflow.Implementer, 1),
+		{Generation: 3, Task: "gone", Place: 1, Role: workflow.Implementer, Claim: claim},
+		{Generation: 2 + int64(r.IntN(2)), Task: "a", Place: 4, Role: workflow.Implementer, Claim: claim, Entry: 1, RetroOpen: true},
+	}
+	for _, o := range candidates {
+		if r.IntN(2) == 0 {
+			s.OpenRuns = append(s.OpenRuns, o)
+		}
+	}
+	if r.IntN(2) == 0 {
+		s.Owed = []workflow.Owed{{Effect: 5, Claim: line[a.At-1].Claim, Task: "a", Place: a.At, Role: line[a.At-1].Role, Entry: 1}}
+		s.LastEffect = 5
+	}
+	s.Lingers = r.IntN(4) == 0
+	s.Attests = gated || r.IntN(4) == 0
+	s.MergeCannotLand = r.IntN(2) == 0
+	s.TreeWaits = r.IntN(4) == 0
+	s.OutOfWorkflow = r.IntN(8) == 0
+	if r.IntN(2) == 0 {
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-9", Status: "todo"}}
+	}
+	at := core.Time(200)
+	var events []workflow.Event
+	for range 1 + r.IntN(2) {
+		if r.IntN(2) == 0 {
+			events = append(events, workflow.NewSettle(at))
+		} else {
+			events = append(events, workflow.NewSettleStart(at, "a", []int64{a.At, 1, 4}[r.IntN(3)]))
+		}
+		at += core.Time(1 + r.IntN(50))
+	}
+	return s, events
+}
+
+// generateAwaitAgent draws, on a stream of its own, task a at its testing step, whose tester's agent
+// task m holds or not; a task still owed for that place, the stale start the busy agent kept from
+// being made; a wait the engine kept for that place (episode 0), one the core holds (valid, or at
+// another place, or of another generation); and the runner's snapshot of its agents, each by chance.
+// The events are the engine's hand-off of a's start (at its place, or at a place a does not stand
+// at), the same hand-off again, and the runner's word that the agent is free.
+func generateAwaitAgent(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6537))
+	tester := genClaim(workflow.Tester)
+	line := []workflow.LineStep{
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+		{Phase: workflow.Testing, Role: workflow.Tester, Claim: tester},
+	}
+	held := workflow.TaskRunning
+	if r.IntN(3) == 0 {
+		held = workflow.TaskDone
+	}
+	s := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
+		Tasks: []workflow.Task{
+			{ID: "a", Line: line, At: 2, State: workflow.TaskRunning},
+			{ID: "m", At: 1, State: held, Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: tester}}},
+		},
+		Runs: []workflow.Run{caseRun("a", 1, workflow.Implementer, 1), caseRun("m", 1, workflow.Tester, 1)},
+	}
+	if r.IntN(2) == 0 {
+		s.Owed = []workflow.Owed{{Effect: 4, Claim: tester, Task: "a", Place: 2, Role: workflow.Tester, Entry: 1}}
+	}
+	start := workflow.Owe{Claim: tester, Role: workflow.Tester, Task: "a", Place: 2, Phase: workflow.Testing,
+		MovedBack: r.IntN(2) == 0}
+	if r.IntN(3) == 0 {
+		start.Reason = "the tests failed"
+	}
+	switch r.IntN(4) {
+	case 1:
+		s.AgentWaiters = []workflow.AgentWaiter{{Generation: 3, Task: "a", Place: 2, Role: workflow.Tester, Claim: tester,
+			ClaimAgent: tester, Since: 120, Start: start}}
+	case 2:
+		s.AgentWaiters = []workflow.AgentWaiter{{Generation: 3, Task: "a", Place: 2, Role: workflow.Tester, Claim: tester,
+			ClaimAgent: tester, Since: 120, Episode: 7, Start: start}}
+	case 3:
+		s.AgentWaiters = []workflow.AgentWaiter{{Generation: 2 + int64(r.IntN(2)), Task: "a", Place: 1, Role: workflow.Implementer,
+			Claim: line[0].Claim, ClaimAgent: line[0].Claim, Since: 110, Episode: 7,
+			Start: workflow.Owe{Claim: line[0].Claim, Role: workflow.Implementer, Task: "a", Place: 1, Phase: workflow.Implementing}}}
+	}
+	s.LastEffect = 7
+	if r.IntN(2) == 0 {
+		s = withRunningAgents(s)
+	}
+	handed := start
+	if r.IntN(5) == 0 {
+		handed.Place = 1
+	}
+	events := []workflow.Event{workflow.NewAwaitAgent(200, handed)}
+	if r.IntN(2) == 0 {
+		events = append(events, workflow.NewAwaitAgent(210, handed))
+	}
+	if r.IntN(2) == 0 {
+		events = append(events, workflow.NewAgentAvailable(220, 3))
+	}
+	return s, events
 }
 
 // generateAttestationWait draws, on a stream of its own, an attesting issue whose task a waits for
@@ -1950,6 +2104,12 @@ var stepRules = []string{
 	"Recorded by the receipt of a merger's repeat", "Recorded not by a receipt for a merger's report that serves a run",
 	"busy entry into a retro with a nonempty told record", "agent available while a child of the waiting task is open",
 	"taken failing report for a task waiting for attestation",
+	"settle moves a task waiting for attestation on", "settle ends a run that is over",
+	"settle releases a retro held for children", "settle carries an unqueued join",
+	"settle before a start ends an earlier generation's run at its place",
+	"settle before a start ends an open retro's run at its place",
+	"lingering settle keeps a merge run that can still land", "lingering settle ends a merge run that cannot land",
+	"hand-off withdraws a stale owed task", "hand-off the core already waits on opens nothing",
 }
 
 func isStartedClose(f workflow.Effect) bool {
@@ -2014,6 +2174,69 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 		if (e.Kind == workflow.EventAgentAvailable || e.Kind == workflow.EventWorkPoint && e.Point.Kind == "start") &&
 			len(before.OpenChildren) > 0 && slices.ContainsFunc(effects, isStartedClose) {
 			seen["agent available while a child of the waiting task is open"] = true
+		}
+		ended := func(task string, place int64, gen func(int64) bool) bool {
+			return slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+				return f.Kind == workflow.EffectEndStep && f.Step.Result == workflow.ResultStopped &&
+					f.Step.Task == task && f.Step.Place == place && gen(f.Step.Generation)
+			})
+		}
+		switch e.Kind {
+		case workflow.EventSettle:
+			if slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+				return f.Kind == workflow.EffectEndStep && f.Step.Result == workflow.ResultStopped
+			}) {
+				seen["settle ends a run that is over"] = true
+			}
+			if slices.ContainsFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectJoin && f.Join.Carried }) {
+				seen["settle carries an unqueued join"] = true
+			}
+			for _, o := range before.OpenRuns {
+				i := slices.IndexFunc(before.Tasks, func(t workflow.Task) bool { return t.ID == o.Task })
+				if !before.Lingers || i < 0 || o.Generation != before.Generation || before.Tasks[i].At != o.Place ||
+					before.Tasks[i].Wait != "" || before.Tasks[i].Line[o.Place-1].Phase != workflow.Merging {
+					continue
+				}
+				if !before.MergeCannotLand && slices.Contains(after.OpenRuns, o) {
+					seen["lingering settle keeps a merge run that can still land"] = true
+				}
+				if before.MergeCannotLand && ended(o.Task, o.Place, func(g int64) bool { return g == o.Generation }) {
+					seen["lingering settle ends a merge run that cannot land"] = true
+				}
+			}
+		case workflow.EventSettleStart:
+			for _, o := range before.OpenRuns {
+				if o.Task != e.Starting.Task || o.Place != e.Starting.Place ||
+					!ended(o.Task, o.Place, func(g int64) bool { return g == o.Generation }) {
+					continue
+				}
+				if o.RetroOpen {
+					seen["settle before a start ends an open retro's run at its place"] = true
+				} else if o.Generation < before.Generation {
+					seen["settle before a start ends an earlier generation's run at its place"] = true
+				}
+			}
+		case workflow.EventAwaitAgent:
+			if len(after.Owed) < len(before.Owed) {
+				seen["hand-off withdraws a stale owed task"] = true
+			}
+			if len(effects) == 0 && slices.ContainsFunc(before.AgentWaiters, func(w workflow.AgentWaiter) bool {
+				return w.Generation == before.Generation && w.Task == e.AgentStart.Task && w.Place == e.AgentStart.Place && w.Episode != 0
+			}) {
+				seen["hand-off the core already waits on opens nothing"] = true
+			}
+		}
+		for i, t := range before.Tasks {
+			if e.Kind != workflow.EventSettle || i >= len(after.Tasks) {
+				break
+			}
+			u := after.Tasks[i]
+			if t.Wait == workflow.WaitAttestation && (u.At != t.At || u.Wait != t.Wait || u.State != t.State) {
+				seen["settle moves a task waiting for attestation on"] = true
+			}
+			if t.State == workflow.TaskHeldForChildren && u.State == workflow.TaskRunning {
+				seen["settle releases a retro held for children"] = true
+			}
 		}
 		for i, t := range before.Tasks {
 			u := after.Tasks[i]
