@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  A search of the present finds comments and documents by meaning again. Their meaning arms walk
+  the HNSW graph of each searched project's meaning_vectors partition, 3,000 windows deep, and
+  re-rank by each window's full half-precision vector. A search walks only the graphs its process
+  has read into shared buffers with pg_prewarm: a startup pass bounded at 10 minutes, then every
+  minute, held to each graph's OID and the server's start time. A project without a warm graph
+  keeps the meaning half it had before. The search shape gets the suffix +vectors when the arms ran.
+  pg_prewarm is created where the login may (Cloud SQL's dispatch login); elsewhere a superuser
+  creates it, or the arms stay off. Shared buffers must hold every named partition; the store
+  runbook gives the check. Do not deploy to production before INFRA-8789's graph rebuilder, the
+  embeddings cleanup and the 104 GiB database tier.
+time: 2026-12-13T02:54:42Z
+custom:
+    Issue: INFRA-8556

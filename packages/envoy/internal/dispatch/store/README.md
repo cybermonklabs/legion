@@ -357,7 +357,7 @@ A background pass creates missing project partitions and moves their rows from t
 On an older schema without `meaning_vectors`, it skips the pass.
 A project move leaves its vectors in the previous partition until repair, so the new project misses them in the meantime.
 Moves are rare; repair normally runs on the next minute's maintenance pass after older transactions end, but a backlog or busy source can delay it.
-No search reads this table yet.
+A search of the present reads the table for its document and comment arms ("The search arm and its residency precondition", below).
 
 A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass removes it; deleting or replacing the table row does not.
 The delete trigger's removal of a deleted source's copy (a soft-deleted comment or message removes its windows' source rows, and the trigger takes their copies from the partition the rows' `project_key` names), an owner repair's move, and a re-embed's replacement of an older vector each leave the old entry in the graph.
@@ -366,14 +366,12 @@ PostgreSQL returns no dead row from the index scan, but the walk still visits ea
 A moved row also stays live in its old partition until repair.
 The final review's probe showed the effect: with `hnsw.ef_search = 10` and the iterative scan off, a walk returned 10 rows, then 0 once the 10 nearest rows were deleted, and 10 again after VACUUM.
 
-Before the search arm (#9339) counts, ranks or re-ranks a graph hit, it must check the hit against its live table row: the row's owner's current `project_key` (`meaning_vectors_owner`) must be the walked partition's key, its source `embeddings` row must have `embedded_hash = content_hash`, and the arm's existing access and delete rules must admit it.
-These checks bound only what the arm returns: no row the reader may not read comes back.
-They do not stop a stale entry, such as a soft-deleted row's, a row moved to a project the reader cannot read, or a re-embedded row's older vector, from taking a candidate place in the walk and so changing which rows a reader sees and in what order.
-INFRA-6722's spec (v4, R5) requires that a hidden row change no count and no rank a reader sees.
-So #9339 must also keep walking past the entries its checks drop, so that a dropped entry takes no candidate place (pgvector's iterative index scan, `hnsw.iterative_scan`, with the checks inside the scan, is one way), and prove it with a test in which stale or hidden entries are nearest the query and the reader's results equal those without them; or bring the case to Sami for a ruling.
-Whether the walk's path through those entries alone changes which readable rows it finds is for that test to show; this pull request does not.
+The search arm checks each graph hit against its live rows inside its walk, before the walk's limit counts it: the owner's current project must be the walked partition's key, the owner must not be deleted, the source `embeddings` row must exist with `embedded_hash = content_hash` under the query embedder's model, and the arm's existing access and visibility rules must admit it.
+The walk is an iterative index scan (`hnsw.iterative_scan = relaxed_order`), so a hit the checks drop takes none of the walk's 3,000 places, and the walk reads on past it, within pgvector's `hnsw.max_scan_tuples` of 20,000 visited entries.
+So a stale or hidden entry changes no count and no rank a reader sees, as INFRA-6722's spec (v4, R5) requires: `TestAStaleGraphEntryTakesNoPlaceInTheWalk` puts 3,100 live but stale copies nearer the query than any readable window, left by an owner's move and by an owner's deletion, and holds the search's answer, its hits in order and its totals, equal to its answer once those copies are deleted.
+A dead entry the scan returns no row for still costs a visit.
 
-The default partition can hold multiple projects and has no HNSW index; a search routed there must use an exact project-filtered scan.
+The default partition can hold multiple projects and has no HNSW index; the search arm never walks it, and a project whose rows are there keeps the meaning half it had before the arm.
 The searchable document, comment, message and ask block kinds are registered as resolved kinds in `refs/visibility.go`; `graphstore/author.go`'s `CheckVisibilityAdmitted` does not admit author-only visibility for them.
 
 The background fill walks existing embeddings in key order and records its cursor in `meaning_vectors_fill`.
@@ -458,11 +456,69 @@ The production-count prototype measured 59 ms a vector on the INFRA graph, about
 Before any graph exists, the 32 statements of a batch of 96 took 1.02 s in all against 0.84 s for one statement.
 
 This release builds first indexes only; it runs no graph rebuild or index-cleanup tuning.
-The meaning arm must not read the graphs before a rebuilder exists.
+The meaning arm must not read the graphs before a rebuilder exists: the arm reads a project's graph only once the fill is done and the graph is built, so the fill stays paused in production, and no graph is built for the arm to read, until a rebuilder exists (INFRA-8789).
 The builder logs partitions awaiting their first indexes and warns when the default partition contains rows.
 Neither the fill nor initial index builds block server startup.
 
 Do not ship the meaning arm until the embeddings cleanup, 104 GiB database tier and startup prewarming are in place.
 Its pull request must demonstrate that the cold path meets the search bound, or keep the meaning half answering by keyword when that path would exceed it.
 In the one-graph measurement, two fully cold meaning-arm queries took 59.2 and 21.8 seconds after a preceding query hit its 60-second statement timeout; warm runs alone do not establish the bound.
+The startup prewarm and the cold path it gives are in "The search arm and its residency precondition", below.
+
+### The search arm and its residency precondition
+
+The document and comment meaning arms of a search of the present (`api/search_meaning_vectors.go`) walk the HNSW graphs of the partitions of the projects the search reads, ordered by `embedding_prefix <=>` the query's first 1,024 dimensions and merged across partitions, 3,000 windows deep, with the owner, access, current-project, source-hash, model and filter tests inside the walk.
+They keep the 1,000 of those windows nearest by each window's full `halfvec(1536)` in the partition, so the re-rank reads no vector from `embeddings`.
+The issue, ask and message arms are unchanged.
+A search's record and access-log line name the shape followed by `+vectors` when its statement ran the arms.
+
+Both arms walk the partition's one graph of every window kind, so a document walk passes over the other kinds' entries: on the production-shaped INFRA partition (synthetic vectors) it visited about 21,000 entries to keep 2,324 documents, stopping at pgvector's `hnsw.max_scan_tuples` of 20,000 before it reached its depth of 3,000.
+A graph of each kind alone (a partial index on `kind`) walked 3,000 for 3,000 kept, in 108 ms against 175, at the same recall, but its build carries a predicate, so PostgreSQL no longer marks it safe and every other concurrent index build in the database would wait for it (`TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish`).
+So the graph stays one of every kind, and its recall was measured as the other kinds grow.
+On copies of INFRA's windows grown with synthetic windows of the same kinds (each an existing vector with noise, at cosine 0.9 to it), 20 queries, recall@100 of the walk and re-rank against an exact sort of the kind:
+
+| Windows | Documents kept, mean (min) | Entries visited, mean | Document recall@100 mean / p5 | Comment recall@100 mean / p5 |
+|---|---|---:|---|---|
+| INFRA as it is (149,057) | 2,324 (2,036) | 20,977 | 1.0000 / 1.0000 | 1.0000 / 1.0000 |
+| other kinds 2x (280,874) | 1,512 (1,109) | 21,339 | 1.0000 / 1.0000 | 1.0000 / 1.0000 |
+| other kinds 4x (544,508) | 1,029 (688) | 22,164 | 1.0000 / 1.0000 | 1.0000 / 1.0000 |
+| other kinds 4x, documents 2x (561,748) | 1,670 (1,238) | 23,226 | 1.0000 / 1.0000 | 1.0000 / 1.0000 |
+
+The walk keeps fewer documents as the other kinds grow, but the nearest 100 come first, so recall held at 4x, above the 0.939 fifth percentile #9277 accepted at a depth of 3,000.
+The instrument can read a fall: with `hnsw.max_scan_tuples` cut to 1,500, the walk kept about 340 documents and document recall fell to a p5 of 0.97 on INFRA as it is and 0.96 at 4x.
+These vectors are synthetic and nearly orthogonal to each other (cosine about 0.016 between two windows); real windows that share a document's topic would crowd its walk more, so the curve is to be measured again on real embeddings before the other kinds grow past 4x.
+
+A fully cold walk of the largest partition took 59 seconds on a production-shaped copy, four times the statement's 15-second bound.
+So the arms walk a project's graph only where the serving process holds it warm:
+
+- At start, and every minute after, each process with an embedder reads every named partition whose `<partition>_hnsw` index is valid, ready and live into shared buffers with `pg_prewarm`: the partition's heap, its TOAST table and that table's index, then the graph, smallest partition first.
+  It then reads every row a walk of the partition reads beside it: for each document and comment window, the window's source `embeddings` row, the owner's comment or artifact, the owner's issue, its document's search row and its `graph_nodes` row, each through the index a walk probes (the read runs with hash and merge joins off), and the owner item's `search_items` row and a document's artifact by its text key, which the page's count and visibility reads take.
+  A partition is held warm only once both reads finish.
+  A pass is bounded at 10 minutes.
+  It logs `dispatch: prewarming meaning vector partitions` with the partitions and bytes it reads, and `dispatch: prewarmed meaning vector partitions; a search walks their graphs` with the projects warmed, those left cold, the blocks and windows read and how long it took.
+  A pass also reads every warm partition and its rows again at most every 10 minutes, so an evicted page comes back.
+- The process holds each partition warm by its graph's OID and the server's start time (`pg_postmaster_start_time()`).
+  A search reads both from the catalog in its own transaction and walks only the graphs whose OID and start time still match.
+  A graph rebuilt since its prewarm (`REINDEX CONCURRENTLY` gives it another OID), one dropped or made invalid, and every graph after a server restart drop out until the next pass reads them.
+- A project whose graph is missing or not warm keeps the meaning half it had before the arms: its documents and comments are ranked by their keyword arms and the meaning of their own windows.
+  A search none of whose projects is warm runs the statement of before the arms unchanged, with no degraded mark, as that statement answered before.
+
+The precondition is that shared buffers hold every named partition, heap, TOAST and graph, and the rows the prewarm reads beside them, with the rest of the working set.
+On the production-shaped copy (350,809 windows, 22 named partitions) the partitions took 2,963 MB of shared buffers and the rows another 2,725 MB (`search_items` 748, `embeddings` and its key 755, `comments` 686, `graph_nodes` and its key 428, the rest 108).
+After a restart with the copy's files evicted from the page cache, a pass read both in 2 min 26 s to 2 min 36 s over 7 restarts on 16 guaranteed vCPU, and in 3 to 4 minutes on a loaded host.
+Production's estimated 4.25 million windows extrapolate to about 12 times as much.
+Read the partitions' size with `select sum(pg_total_relation_size(inhrelid)) from pg_inherits where inhparent = 'meaning_vectors'::regclass;` and compare it with `show shared_buffers;` before the fill is resumed.
+Where shared buffers are too small, a prewarm evicts the pages it read before, and a walk can read from disk within the bound.
+
+`pg_prewarm` ships with PostgreSQL but is not a trusted extension.
+A pass creates it where it is missing, which Cloud SQL's `dispatch` login, a member of `cloudsqlsuperuser`, may do.
+Where the login may not, the pass logs `dispatch: meaning vector partitions cannot be prewarmed` once, no graph is warm, and every search runs the statement of before the arms; a superuser's `create extension pg_prewarm;` in the Dispatch database turns them on at the next pass.
+
+Before the prewarm read the rows, the first search after a restart read them from disk: 20 INFRA queries took 9.4 s on average and up to 17.7 s, past the 15-second bound.
+With them read, the walks of the first search after a restart read 2 blocks from disk.
+On 16 guaranteed vCPU (CPU request equal to its limit, on an AMD EPYC 9B45 node at load average 1.1 to 2.1, a `select 1` round trip of 0.009 to 0.011 ms at the median), with the copy's files evicted from the page cache before each restart, 20 INFRA queries' first runs with the arms had a p95 of 1.31 to 1.33 s and a maximum of 4.9 to 5.2 s over 5 restarts.
+The maximum is each pass's first query, which pays the statement's own cold reads: the statement without the arms took 4.5 to 4.7 s on its first query and had a p95 of 0.94 to 0.95 s over 2 restarts.
+Warm, the arms took 656 ms against 382 ms for INFRA and 1,053 ms against 607 ms for every project.
+On the loaded dev box the same first runs had reached 15.1 s; that excess was the host's CPU contention, not cold pages: it does not appear on guaranteed CPU.
+The embeddings cleanup and the 104 GiB tier remain preconditions of the release that turns the arms on in production.
 

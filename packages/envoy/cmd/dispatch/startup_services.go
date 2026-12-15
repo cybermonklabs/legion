@@ -179,6 +179,9 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
+		// The meaning vector partitions this process reads into shared buffers, which
+		// startStoreLoops prewarms (api.RunMeaningVectorPrewarm) and a search reads.
+		MeaningVectors: api.NewMeaningVectorResidency(),
 	}
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps

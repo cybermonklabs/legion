@@ -224,6 +224,12 @@ type Deps struct {
 	// drains search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every
 	// write committed before it.
 	SearchItemsWorkerRuns bool
+	// MeaningVectors is which meaning_vectors partitions this process has read into the database's
+	// shared buffers (cmd/dispatch runs RunMeaningVectorPrewarm on it). A search of the present walks
+	// the graphs of the warm partitions of the projects it reads for its document and comment arms
+	// (meaningVectorProjects); nil, as every server a test builds leaves it unless it says
+	// otherwise, walks none, and documents and comments are ranked as before those arms.
+	MeaningVectors *MeaningVectorResidency
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -521,6 +527,8 @@ type DepsInput struct {
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
+	// MeaningVectors is the process's meaning vector residency. See Deps.MeaningVectors.
+	MeaningVectors *MeaningVectorResidency
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
@@ -669,6 +677,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		IssueCreateScope:         input.IssueCreateScope,
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
+		MeaningVectors:           input.MeaningVectors,
 		Files:                    input.Files,
 		TestHooksEnabled:         input.TestHooksEnabled,
 		StreamHeartbeat:          heartbeat,

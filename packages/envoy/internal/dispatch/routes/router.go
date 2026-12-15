@@ -223,6 +223,9 @@ type AppContextOptions struct {
 	// SearchItemsWorkerRuns says the process runs the search items worker. See
 	// api.Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
+	// MeaningVectors is the meaning vector residency main prewarms (api.RunMeaningVectorPrewarm).
+	// See api.Deps.MeaningVectors.
+	MeaningVectors *api.MeaningVectorResidency
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store
@@ -368,6 +371,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		IssueCreateScope:         opts.IssueCreateScope,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
+		MeaningVectors:           opts.MeaningVectors,
 		Files:                    opts.Files,
 		TestHooksEnabled:         opts.TestHooksEnabled,
 		RouteRosterTTL:           opts.RouteRosterTTL,
