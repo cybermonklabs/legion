@@ -202,11 +202,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": [
-        "--test_timeout=900",
-        "--test_env=LEGION_RUN_FUZZ_ITERS",
-        "--test_env=LEGION_E2E_PG_DSN"
-      ],
+      "flags": ["--test_timeout=900", "--test_env=LEGION_RUN_FUZZ_ITERS"],
       "executor": {
         "workflow": ".github/workflows/ci-job-daemon-go.yaml",
         "job": "daemon-go-legs",
@@ -629,12 +625,7 @@
       "architecture": "arm64",
       "execution": "bazel",
       "command": "test",
-      "flags": [
-        "--config=memory",
-        "--test_timeout=3600",
-        "--local_test_jobs=1",
-        "--test_env=DISPATCH_TEST_DATABASE_URL"
-      ],
+      "flags": ["--config=memory", "--test_timeout=3600", "--local_test_jobs=1"],
       "tag": "memory",
       "executor": {
         "workflow": ".github/workflows/ci-job-dispatch-memory.yaml",
@@ -919,7 +910,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_env=HOME", "--test_env=DATABASE_URL"],
+      "flags": ["--test_env=HOME"],
       "executor": {
         "workflow": ".github/workflows/docs-site.yaml",
         "job": "build",
@@ -1791,7 +1782,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_env=LEGION_E2E_DISPATCH_STACK", "--test_env=DISPATCH_TEST_DATABASE_URL"],
+      "flags": ["--test_env=LEGION_E2E_DISPATCH_STACK"],
       "executor": {
         "workflow": ".github/workflows/ci-job-pi-legion.yaml",
         "job": "pi-legion",
@@ -2012,7 +2003,7 @@
         "workflow": ".github/workflows/ci-job-text-checks.yaml",
         "job": "text-checks",
         "matrix": [{}],
-        "deadline_minutes": 15,
+        "deadline_minutes": 20,
         "runner": "ubuntu-24.04-arm"
       },
       "pattern_sets": [
@@ -2023,17 +2014,37 @@
             "//packages/envoy/internal/textcheck:textcheck_go_list_test",
             "//packages/envoy/internal/textcheck:textcheck_packages_walk_test",
             "//packages/envoy/infra/internal/textcheck:textcheck_test",
-            "//packages/daemon/internal/textcheck:textcheck_test",
             "//packages/daemon/internal/textcheck:textcheck_go_list_test",
             "//packages/daemon/internal/textcheck:textcheck_claims_walk_test",
             "//packages/daemon/internal/textcheck:textcheck_repository_walk_test",
             "//tools/...",
+            "//tools/testservices/sandboxcanary:sandboxcanary_test",
             "//packages/envoy/internal/dispatch/api:api_source_guards_test",
             "//packages/envoy/internal/dispatch/api:api_repository_walk_test",
             "//packages/daemon/internal/supervise:supervise_table_pins_test",
             "//packages/daemon/internal/api:api_census_test",
             "//.github/ci/jobs:text-checks_steps"
           ]
+        }
+      ]
+    },
+    {
+      "name": "text-checks-daemon-textcheck",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-text-checks.yaml",
+        "job": "text-checks-daemon-textcheck",
+        "matrix": [{}],
+        "deadline_minutes": 15,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "text-checks/daemon-textcheck",
+          "patterns": ["//packages/daemon/internal/textcheck:textcheck_test"]
         }
       ]
     },

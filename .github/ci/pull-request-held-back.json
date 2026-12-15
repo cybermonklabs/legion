@@ -30,7 +30,9 @@
   "dispatch-ui": {
     "dispatch-ui": null
   },
-  "text-checks": null,
+  "text-checks": {
+    "text-checks": null
+  },
   "envoy-session-stall": null,
   "envoy-refill": null,
   "lint": {
