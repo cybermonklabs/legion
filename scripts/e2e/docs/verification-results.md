@@ -36,7 +36,7 @@ Each item below names an input and its default, then what it means.
 
   a fresh empty scratch PostgreSQL database with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
   Create a new database for every head or control invocation; do not reuse a database from an earlier run.
-  The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, routine and type goes, and the extensions stay.
+  The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, sequence, routine and type goes, and the extensions stay.
   In a Legion pod, a database that `createdb` makes on the server `LEGION_TEST_PG_DSN` names holds `vector`, so it serves.
   The run leaves what it wrote there for inspection.
   The driver also uses it as `VERIFICATION_RESULTS_E2E_DATABASE_URL` for isolated SQL fixtures and reads.
@@ -363,9 +363,9 @@ The driver exercises three distinct inputs to that canonical writer, with the fo
 
 | Driver trigger | Production call path | What forces this path |
 | --- | --- | --- |
-| `envelope-intake` | `Intake.handlePullRequestEnvelope` → `recordPullRequestHead` → `upsertHeadUnderCanonicalName` | Complete normalized body, state and head repository; the delivery reconcile lease is held and the fake's single-PR read count must be zero. |
-| `complete-github-refresh` | `Reconcile.reconcilePullRequestHeads` → `refreshPullRequestHead` → `freshPullRequestHead` → `upsertHeadUnderCanonicalName` | Set `checked_at` null, seed the complete changed GitHub answer, wait for the checked stamp and require a single-PR endpoint read. |
-| `post-result-read-through` | `api.readThroughPullRequests` in `results.go` → `Attributor.ReadThroughCommitPulls` → `StoreCommitPulls` → `upsertHeadUnderCanonicalName` | Keep the real head fixed, change only its stored SHA, seed its commit-pulls mapping, then POST a result before any result read. |
+| `envelope-intake` | `Intake.handlePullRequestEnvelope` → `recordPullRequestHead` → `upsertHeadKeepingOneRow` | Complete normalized body, state and head repository; the delivery reconcile lease is held and the fake's single-PR read count must be zero. |
+| `complete-github-refresh` | `Reconcile.reconcilePullRequestHeads` → `refreshPullRequestHead` → `freshPullRequestHead` → `upsertHeadKeepingOneRow` | Set `checked_at` null, seed the complete changed GitHub answer, wait for the checked stamp and require a single-PR endpoint read. |
+| `post-result-read-through` | `api.readThroughPullRequests` in `results.go` → `Attributor.ReadThroughCommitPulls` → `StoreCommitPulls` → `upsertHeadKeepingOneRow` | Keep the real head fixed, change only its stored SHA, seed its commit-pulls mapping, then POST a result before any result read. |
 | `get-result-api-read-through` | `comparisonReader.readThroughHead` → `storeCommitPulls` in `results_comparison.go` → `ReadThroughCommitPulls` → `StoreCommitPulls` | The same absent stored SHA, with an existing result and a writer credential; GET results is the first read. |
 | `get-result-cli-read-through` | The same writer GET path, entered by actual `dispatch results` | The command is the first results read after arming the absent stored SHA. |
 | `get-merged-time-refresh` | `fillMergeTimes` → `refreshMerge` in `api/results_merge.go` → `RefreshPullRequestHead` → `freshPullRequestHead` | Two old merged rows lack `merged_at`; hold the delivery lease, GET results and require complete reads of both PRs. |
@@ -387,7 +387,7 @@ These additional production callers use the complete-refresh writer already cove
   That flag changes linked-read retry bookkeeping, not the reason-bearing head, broker or head/event transaction.
   `startupState.startGitHubLoops` in `packages/envoy/cmd/dispatch/startup_github_loops.go` wires both through `WindowReconcile.WithHeads(attributor, broker)` in `packages/envoy/internal/dispatch/delivery/window_reconcile.go`.
 
-All three callers retain `headRow`'s `AttributionReason` through `freshPullRequestHead` and `upsertHeadUnderCanonicalName`, all in `packages/envoy/internal/dispatch/delivery/pull_request_heads.go`, to the same transaction.
+All three callers retain `headRow`'s `AttributionReason` through `freshPullRequestHead` and `upsertHeadKeepingOneRow`, all in `packages/envoy/internal/dispatch/delivery/pull_request_heads.go`, to the same transaction.
 The harness does not enable close or merge-window subsystems solely to repeat this writer.
 Read-only results use `ReadCommitPulls` or `ReadPullRequestHead` and request-local answers; they do not write canonical heads or attribution events.
 

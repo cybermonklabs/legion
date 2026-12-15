@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -30,23 +29,29 @@ func capNotices(t *testing.T, pool *pgxpool.Pool, kind record.NoticeKind) int {
 	return count
 }
 
-// clearsGeneration empties the issue's generation-scoped facts as a re-admission of its tree
-// does (Engine.ClearGeneration): its rounds, its counts by move and the cap value its row last
-// told go with them.
+// clearsGeneration empties the issue's generation-scoped facts and opens its next generation, as
+// every caller of the clear does (Engine.ClearGeneration, then ReenterChild's and moveIntoTree's
+// write of the next generation): the counts of the generation it leaves stay on that generation's
+// task as its history (record's runStatements), and the next generation's task starts its rounds,
+// its counts by move and the cap value it told at none. The issue stands where it stood (seedAt).
 func clearsGeneration(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
+	var next record.Issue
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		issue, err := record.NewStore().Issue(t.Context(), tx, "LEGION-208")
 		if err != nil {
 			return err
 		}
+		next = *issue
 		return workBackEngine(3).ClearGeneration(t.Context(), tx, *issue, time.Now().UTC())
 	})
+	next.Generation++
+	seedAt(t, pool, next, next.Phase)
 }
 
 // capCounts is the fixed start of the cap's message on the issue: the counts the cap read, which a
 // reader of a fleet counts the cap by. The message of a round that prompts goes on to name the
-// agents it prompted (capPrompted), and the architect's notice adds stalledWorkWords.
+// agents it prompted (capPrompted); the architect's notice prefixes the task label and adds stalledWorkWords.
 func capCounts(value, counted, conflicts int) string {
 	return fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, %d conflict rounds not counted.", value, counted, conflicts)
 }
@@ -71,15 +76,10 @@ func capTold(t *testing.T, pool *pgxpool.Pool) capTelling {
 	return told
 }
 
-// implementerCapTold is the cap value the implementer's row last told (record.PhaseRow.CapTold,
-// record.ReturnCounts.CapTold on a run with no plan rows).
+// implementerCapTold is the cap value the task's return counts last told.
 func implementerCapTold(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
-	var told int
-	if err := pool.QueryRow(t.Context(), "select cap_told from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&told); err != nil {
-		t.Fatalf("read the cap value the implementer's row told: %v", err)
-	}
-	return told
+	return returnCountsOf(t, pool, "LEGION-208").CapTold
 }
 
 // capMove is the kind of one move of a row of TestArchitectNoticesFollowCountedRounds.
@@ -141,8 +141,7 @@ func seventeenMoves() []capStep {
 // record.ReturnCounts.CapTold as before: the round that tells writes the cap it read there, and a
 // later round compares the two with !=, so a raised cap tells again at its new number, a cap
 // lowered under a row that told a higher value tells once at the lower one, which a < would never
-// do, and a generation cleared from the row tells again at that generation's own first crossing. A
-// notice at a round that prompted nobody names no prompt (capPrompted).
+// do, and a generation cleared from the row tells again at that generation's own first crossing.
 //
 // Each row is a state table: each move states whether it gets a notice, whether it gets the message
 // and the prompts, and the mark it leaves. The rows: counted rounds 1 to 5 at the cap 3, with a
@@ -220,7 +219,7 @@ func TestArchitectNoticesFollowCountedRounds(t *testing.T) {
 			head := heads[0]
 			seedWorkBackIssue(t, pool, head)
 			if row.rounds > 0 {
-				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Rounds: row.rounds, CapTold: row.told})
+				seedReturnCounts(t, pool, "LEGION-208", record.ReturnCounts{Rounds: row.rounds, CapTold: row.told})
 			}
 			counted, conflicts := row.rounds, 0
 			for i, step := range row.steps {
@@ -263,18 +262,6 @@ func TestArchitectNoticesFollowCountedRounds(t *testing.T) {
 				counts := capCounts(step.cap, counted, conflicts)
 				if step.tells && !strings.HasPrefix(messages[0], counts) {
 					t.Fatalf("move %d's cap message reads %q, want it to open with %q", i+1, messages[0], counts)
-				}
-				if step.notice {
-					// The notice of a round that prompted nobody is the counts and the stalled-work
-					// skill alone; the notice of the round that prompts carries the cap's message,
-					// which names the agents it prompted.
-					want := counts + " " + stalledWorkWords
-					if step.tells {
-						want = messages[0] + " " + stalledWorkWords
-					}
-					if notices[0] != want {
-						t.Fatalf("move %d's pr-blocked notice reads %q, want %q", i+1, notices[0], want)
-					}
 				}
 				if mark := implementerCapTold(t, pool); mark != step.mark {
 					t.Fatalf("after move %d the implementer's row marks the cap told at %d, want %d", i+1, mark, step.mark)

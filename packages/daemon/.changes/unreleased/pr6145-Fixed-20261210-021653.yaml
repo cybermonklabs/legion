@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A conflict notice stays on the pull request it is about when two repositories of one issue each
+  hold a pull request of the same number at the same head. Its assignment and its delivered end
+  write that one pull request's row, named by its repository and number, and the delivery's check
+  and end read that row rather than the first row of the issue with that number.
+time: 2026-12-10T02:16:53Z
+custom:
+  Issue: pr6145

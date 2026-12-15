@@ -46,7 +46,8 @@
 // packages/envoy/scripts/dev-postgres.sh runs holds the local Dispatch's), and a change to them
 // outlives the run. It sets one setting of each database it makes, which goes with the database:
 // JIT is off (testdb.WithoutJIT), as on production's database. Open's template also turns
-// autovacuum off for one table, embeddings, which each clone copies (embeddingsStatistics).
+// autovacuum off for two tables, embeddings and search_items, which each clone copies
+// (embeddingsStatistics, searchItemsStatistics).
 //
 // A test's database is dropped in the background once the test ends, and Main waits for the
 // drops, up to a bound (Run). Dropping a database forces a checkpoint and waits for it, and every
@@ -372,11 +373,27 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 // analyzes the table itself (search_index_test.go, docs' block_index_test.go).
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
+// searchItemsStatistics turns autovacuum off for search_items in each template migrateWith builds
+// (Open's, which OpenFilled and OpenBuilt copy, OpenAtSendRequestKeyColumn's and the two question
+// revision templates), and so in each clone of them, for the reason embeddingsStatistics turns it
+// off for embeddings: the table's statistics are then only the template's and any analyze the
+// test runs itself. A template whose OpenFrom migrate does not call migrateWith,
+// Built{From: Template1} and Empty keep autovacuum on.
+//
+// A test fills search_items by draining search_items_queue, a batch at a time, oldest first. An
+// autovacuum pass that analyzes the clone part way through that drain records the kinds not yet
+// drained as almost absent, and until its next pass a plan prices them so: the generic plan of a
+// search of comments alone reads search_items through a hashed scan of every comment's row in
+// search_items_kind_written_at, not one row by its key. A fixture that analyzes for a plan check
+// drains the queue first (api's drainThenAnalyze).
+const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
+
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each
-// template it builds, after the migrations. It builds Open's template and the two question revision
-// templates (question_map_revisions.go). The list also names Open's template alone (templateForm,
-// server_template.go), so a step added here changes that template's name.
-var templateSteps = []string{embeddingsStatistics}
+// template it builds, after the migrations. It builds Open's template, OpenAtSendRequestKeyColumn's
+// (send_request_key_column.go) and the two question revision templates (question_map_revisions.go).
+// The list also names Open's template alone (templateForm, server_template.go), so a step added
+// here changes that template's name.
+var templateSteps = []string{embeddingsStatistics, searchItemsStatistics}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's
