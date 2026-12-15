@@ -104,7 +104,8 @@ func (w *workflowRuntime) readNumberedPullRequest(ctx context.Context, pull pull
 // (readIssuesAtStart, ladderAtStart), which a handoff's read does not.
 // A read whose reviews read must stop - ctx ended, or GitHub's rate limit, which the ladder's reads
 // would meet as well - answers false. It answers too what GitHub's answers held that pr lacked
-// (readFinds), and readUnfinished for a read that did not finish.
+// (readFinds), and readUnfinished for a read that did not finish or whose answer the record did
+// not take, which still answers whether GitHub is computing the merge, as a read applied does.
 func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record.PullRequest) (bool, readFinds, error) {
 	read, cancel := context.WithTimeout(ctx, issueRead)
 	github, pull, err := w.readPullRequest(read, pr)
@@ -112,9 +113,21 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 	if err != nil {
 		return false, 0, fmt.Errorf("read pull request %s#%d and its mergeability: %w", pr.Repo, pr.Number, err)
 	}
+	// What GitHub answers of an open pull request beside the record the read started from, as the
+	// workflow compares a mergeability answer with the record (workflow's mergeability): its head,
+	// its base by name, which a retarget moves with no other change, and its count of open review
+	// requests where the answer counts them.
 	var found readFinds
-	if head := storetext.Text(pull.Head.SHA); pull.State == "open" && head != "" && head != pr.HeadSHA {
-		found |= foundHead
+	if pull.State == "open" {
+		if head := storetext.Text(pull.Head.SHA); head != "" && head != pr.HeadSHA {
+			found |= foundHead
+		}
+		if pull.Base.Ref != "" && pull.Base.Ref != pr.Base {
+			found |= foundBase
+		}
+		if count := pull.reviewsRequested(); count != nil && !classify.SameCount(pr.ReviewsRequested, count) {
+			found |= foundReviewRequests
+		}
 	}
 	// The moment GitHub's answer was in hand, taken before the head follow below: that follow can
 	// make more GitHub calls and wait on the fact lock, and the stamp is the age of this answer, not
@@ -123,8 +136,9 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 	readAt := answeredAt
 	if !pull.Merged {
 		if pr, err = w.followHead(ctx, github, pr, pull); err != nil {
+			found |= readUnfinished
 			if ctx.Err() != nil {
-				return false, found | readUnfinished, nil
+				return false, found, nil
 			}
 			// The reads below go on against the record as it stands when a comparison GitHub keeps
 			// failing stops this one following the head: the next read of the issue follows it.
@@ -140,9 +154,12 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 		return false, found | foundClosed, err
 	}
 	fact, err := w.applyMergeabilityAnswer(ctx, github, pr, pull, readAt, w.mergeabilityEventID(pr, answeredAt))
-	if err != nil && ctx.Err() == nil {
-		w.log.Warn("apply whether a pull request's head can be merged into its base; the issue's next read applies it again",
-			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pull.Head.SHA, "error", err)
+	if err != nil {
+		found |= readUnfinished
+		if ctx.Err() == nil {
+			w.log.Warn("apply whether a pull request's head can be merged into its base; the issue's next read applies it again",
+				"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pull.Head.SHA, "error", err)
+		}
 	}
 	// A merge-state apply can wait on the fact lock too. Give the review GET its own bound
 	// only after that apply returns.
@@ -746,8 +763,10 @@ func (read startRead) name() string {
 // readFinds is what one read of a pull request saw on GitHub that the record it started from
 // lacked, a bit for each kind of fact: a head (followHead's move), a deciding review
 // (readReviews), an open pull request (issuePullRequest), a merge or an unmerged close
-// (recordReadEnd). readUnfinished marks a missing comparison, including a row
-// that disappeared between selecting it and starting its read.
+// (recordReadEnd), a base and a count of open review requests (applyMergeabilityAnswer).
+// readUnfinished marks a missing comparison, including a row that disappeared between selecting
+// it and starting its read, and a read whose head follow or apply failed, which saw what its other
+// bits say and did not record it.
 type readFinds uint8
 
 const (
@@ -756,6 +775,8 @@ const (
 	foundOpened
 	foundMerged
 	foundClosed
+	foundBase
+	foundReviewRequests
 	readUnfinished
 )
 
@@ -773,24 +794,27 @@ const startReadComparedLine = "github: the start read compared what GitHub holds
 type startReadComparison struct {
 	read, matched                          int
 	heads, reviews, opened, merged, closed []string
+	bases, reviewRequests                  []string
 	unread                                 []string
 }
 
 // add counts the start read named name: one that failed or did not finish as unread, any other
-// as read, matched where it found nothing, and under each kind of fact it found.
+// as read, matched where it found nothing; and each under every kind of fact it found, so a find
+// the read saw and did not record is listed beside its unread.
 func (c *startReadComparison) add(name string, found readFinds, err error) {
 	if err != nil || found&readUnfinished != 0 {
 		c.unread = append(c.unread, name)
-		return
-	}
-	c.read++
-	if found == 0 {
-		c.matched++
+	} else {
+		c.read++
+		if found == 0 {
+			c.matched++
+		}
 	}
 	for _, kind := range [...]struct {
 		bit   readFinds
 		names *[]string
-	}{{foundHead, &c.heads}, {foundReview, &c.reviews}, {foundOpened, &c.opened}, {foundMerged, &c.merged}, {foundClosed, &c.closed}} {
+	}{{foundHead, &c.heads}, {foundReview, &c.reviews}, {foundOpened, &c.opened}, {foundMerged, &c.merged}, {foundClosed, &c.closed},
+		{foundBase, &c.bases}, {foundReviewRequests, &c.reviewRequests}} {
 		if found&kind.bit != 0 {
 			*kind.names = append(*kind.names, name)
 		}
@@ -814,7 +838,8 @@ func (c *startReadComparison) report(ctx context.Context, log *slog.Logger) {
 		level = slog.LevelWarn
 	}
 	log.Log(ctx, level, startReadComparedLine, "complete", c.read > 0 && len(c.unread) == 0, "read", c.read, "matched", c.matched,
-		"heads", c.heads, "reviews", c.reviews, "opened", c.opened, "merged", c.merged, "closed", c.closed, "unread", c.unread)
+		"heads", c.heads, "reviews", c.reviews, "opened", c.opened, "merged", c.merged, "closed", c.closed,
+		"bases", c.bases, "reviewRequests", c.reviewRequests, "unread", c.unread)
 }
 
 // taskRead is one read of the pull request of one task of an issue: one a completion asks for

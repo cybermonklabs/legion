@@ -191,7 +191,8 @@ A daemon that gets its tokens from the secrets broker through `token_command`, a
 A daemon that mints with its own App key counts every installation and keeps no list of owners.
 There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of every role that acts as that App (the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of an issue's plan of the type implementation), and an install of the review App gives every other role that App's token the same way and the controller its read-only one.
 A plan cannot define a name the deployment already defines; where the deployment defines that name later, the issue keeps its plan's role, and that role's App, until a version of its plan changes it.
-The daemon reads the installations at every bundle it builds, so a running pane holds the new directory within a minute, and loses it within a minute of an uninstall.
+During each refresh the daemon lists an App's installations once and shares the successful answer across bundles.
+The next refresh reads the installations again, so a running pane gains or loses an account's directory within a minute.
 The one exception is the account that holds the pane's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for the pane succeeds and the refresh keeps writing all of its directories, that one holding a token GitHub would no longer mint.
 The first build that mints that owner for real fails, naming the owner; from then every bundle built for the pane fails, no refresh writes any of its directories, and the pane keeps its last tokens until they expire.

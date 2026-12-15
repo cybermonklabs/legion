@@ -64,7 +64,8 @@ type githubReview struct {
 // ended, or GitHub answered the reviews read with its rate limit, which every later read on the
 // same installation meets. Any other failure is logged and applies nothing, and the next read of
 // the issue asks again. It says too what it found that pr lacked (readFinds): foundReview for a
-// deciding review the record had not seen, and readUnfinished for a read that failed or stopped.
+// deciding review the record had not seen, and readUnfinished for a read that failed or stopped,
+// or whose review the record did not take.
 func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubrest.Client, pr record.PullRequest) (bool, readFinds) {
 	path := fmt.Sprintf("/pulls/%d/reviews", pr.Number)
 	reviews, err := githubrest.GetPages[githubReview](read, github.WithETags(w.etags), path)
@@ -105,6 +106,7 @@ func (w *workflowRuntime) readReviews(ctx, read context.Context, github githubre
 		"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "review", review.ID, "author", review.Author, "state", review.State, "submitted_at", review.SubmittedAt)
 	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, review, w.handlers...); err != nil {
 		w.log.Warn("apply a review read from GitHub", "repo", pr.Repo, "pullRequest", pr.Number, "review", review.ID, "error", err)
+		return false, foundReview | readUnfinished
 	}
 	return false, foundReview
 }

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -312,12 +313,14 @@ func TestTheReadStampIsWhenGitHubAnsweredNotWhenTheHeadFollowEnded(t *testing.T)
 // startComparison is the start read's comparison as its line logs it (startReadComparedLine):
 // whether GitHub answered every read it made, of one read at least; how many reads GitHub
 // answered, and how many of those found nothing the record lacked; each pull request whose head,
-// deciding review, opening, merge or close only the read found; and each read GitHub did not
-// answer. A pull request is named `<repository>#<number>`.
+// deciding review, opening, merge, close, base or count of open review requests only the read
+// found; and each read GitHub did not answer, or whose answer the record did not take. A pull
+// request is named `<repository>#<number>`.
 type startComparison struct {
 	complete                               bool
 	read, matched                          int
 	heads, reviews, opened, merged, closed []string
+	bases, reviewRequests                  []string
 	unread                                 []string
 }
 
@@ -354,7 +357,7 @@ func loggedComparison(t *testing.T, line map[string]any) startComparison {
 	}
 	return startComparison{complete: complete, read: count("read"), matched: count("matched"),
 		heads: names("heads"), reviews: names("reviews"), opened: names("opened"), merged: names("merged"), closed: names("closed"),
-		unread: names("unread")}
+		bases: names("bases"), reviewRequests: names("reviewRequests"), unread: names("unread")}
 }
 
 // replayedSecondHead puts CAPTURE-2's pull request 87 where the replay of every delivery GitHub
@@ -364,6 +367,50 @@ func replayedSecondHead(t *testing.T, pool *store.Pool) {
 	if _, err := pool.Exec(context.Background(), "update pull_requests set head_sha = 'pushed', checked_head = 'pushed', mergeability = $1 where issue = 'CAPTURE-2'",
 		string(record.MergeabilityMergeable)); err != nil {
 		t.Fatalf("record CAPTURE-2's pull request as the replay leaves it: %v", err)
+	}
+}
+
+// recordedOnMain records every pull request on base main, the base newIssueReadStandIn answers.
+func recordedOnMain(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), "update pull_requests set base = 'main'"); err != nil {
+		t.Fatalf("record the pull requests on main: %v", err)
+	}
+}
+
+// comparedCapture is a runtime over CAPTURE-1 in testing, its pull request 86 recorded at head code
+// on base main with one review request open, whose GitHub answers 86 open at head code on base,
+// at the same base commit whatever base it names, with requested review requests open and no
+// reviews, counting each path it is asked.
+func comparedCapture(t *testing.T, log *slog.Logger, base string, requested int) (*workflowRuntime, func() map[string]int) {
+	t.Helper()
+	pool := isolatedOutboxPool(t)
+	seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
+	if _, err := pool.Exec(context.Background(), "update pull_requests set base = 'main', reviews_requested = 1 where issue = 'CAPTURE-1'"); err != nil {
+		t.Fatalf("record CAPTURE-1's base and review requests: %v", err)
+	}
+	reviewers := strings.TrimSuffix(strings.Repeat(`{},`, requested), ",")
+	pull := `{"number":86,"state":"open","base":{"ref":"` + base + `","sha":"` + answeredBase + `"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},` +
+		`"mergeable":true,"mergeable_state":"clean","requested_reviewers":[` + reviewers + `],"requested_teams":[]}`
+	var mu sync.Mutex
+	asked := map[string]int{}
+	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked[r.URL.Path]++
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/repos/acme/widgets/pulls/86":
+			_, _ = w.Write([]byte(pull))
+		case "/repos/acme/widgets/pulls/86/reviews":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}})
+	return readRuntime(pool, api, log), func() map[string]int {
+		mu.Lock()
+		defer mu.Unlock()
+		return maps.Clone(asked)
 	}
 }
 
@@ -379,7 +426,9 @@ func replayedSecondHead(t *testing.T, pool *store.Pool) {
 // The fault it catches is a start read whose finds cannot be told from a boot that found nothing,
 // a find put under the wrong pull request or kind, and a failed or empty start read that reads as
 // a clean comparison. Its controls are pull request 87, which the replay left complete and which
-// must count as matched and under no kind, and the two rows that must read as incomplete.
+// must count as matched and under no kind, the pull request whose base and review requests the
+// record holds, and the rows that must read as incomplete. A base is compared by its name, since a
+// retarget can leave the base commit and the head where they were.
 func TestTheStartReadComparesWhatGitHubHoldsWithTheReplayedRecord(t *testing.T) {
 	t.Parallel()
 	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -398,6 +447,7 @@ func TestTheStartReadComparesWhatGitHubHoldsWithTheReplayedRecord(t *testing.T) 
 				seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
 				seedSecondIssue(t, pool)
 				replayedSecondHead(t, pool)
+				recordedOnMain(t, pool)
 				github := newIssueReadStandIn(t, read)
 				return readRuntime(pool, github.URL, log), github.counts
 			},
@@ -430,6 +480,7 @@ func TestTheStartReadComparesWhatGitHubHoldsWithTheReplayedRecord(t *testing.T) 
 				seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
 				seedSecondIssue(t, pool)
 				replayedSecondHead(t, pool)
+				recordedOnMain(t, pool)
 				github := newIssueReadStandIn(t, read)
 				api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/repos/acme/widgets/pulls/87" {
@@ -452,6 +503,40 @@ func TestTheStartReadComparesWhatGitHubHoldsWithTheReplayedRecord(t *testing.T) 
 				return readRuntime(isolatedOutboxPool(t), github.URL, log), github.counts
 			},
 			want: startComparison{},
+		},
+		{
+			name: "a base retargeted at the same commit",
+			setup: func(t *testing.T, log *slog.Logger) (*workflowRuntime, func() map[string]int) {
+				return comparedCapture(t, log, "release", 1)
+			},
+			want:  startComparison{complete: true, read: 1, bases: []string{"acme/widgets#86"}},
+			calls: map[string]int{"/repos/acme/widgets/pulls/86": 1, "/repos/acme/widgets/pulls/86/reviews": 1},
+		},
+		{
+			name: "a count of review requests the record does not hold",
+			setup: func(t *testing.T, log *slog.Logger) (*workflowRuntime, func() map[string]int) {
+				return comparedCapture(t, log, "main", 2)
+			},
+			want:  startComparison{complete: true, read: 1, reviewRequests: []string{"acme/widgets#86"}},
+			calls: map[string]int{"/repos/acme/widgets/pulls/86": 1, "/repos/acme/widgets/pulls/86/reviews": 1},
+		},
+		{
+			name: "a base and review requests the record holds",
+			setup: func(t *testing.T, log *slog.Logger) (*workflowRuntime, func() map[string]int) {
+				return comparedCapture(t, log, "main", 1)
+			},
+			want:  startComparison{complete: true, read: 1, matched: 1},
+			calls: map[string]int{"/repos/acme/widgets/pulls/86": 1, "/repos/acme/widgets/pulls/86/reviews": 1},
+		},
+		{
+			name: "a find the record did not take",
+			setup: func(t *testing.T, log *slog.Logger) (*workflowRuntime, func() map[string]int) {
+				w, counts := comparedCapture(t, log, "release", 1)
+				w.handlers = append(w.handlers, &failingOnceHandler{})
+				return w, counts
+			},
+			want:  startComparison{bases: []string{"acme/widgets#86"}, unread: []string{"acme/widgets#86"}},
+			calls: map[string]int{"/repos/acme/widgets/pulls/86": 1, "/repos/acme/widgets/pulls/86/reviews": 1},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

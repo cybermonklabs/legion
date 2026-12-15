@@ -260,8 +260,10 @@ func githubTrouble(err error) bool {
 	return appTransient(err) || errors.As(err, &transport)
 }
 
-// etagBytes bounds the answer bodies the runtime keeps for its conditional reads (etags): about a
-// thousand pull requests of the size GitHub usually answers, and every base's rules beside them.
+// etagBytes bounds the answer bodies the runtime keeps for its conditional reads (etags): pull
+// requests, the pages of their reviews (readReviews) and bases' rules. It holds about a thousand
+// pull requests of the size GitHub usually answers, fewer where their reviews' pages are kept
+// beside them; past it the answer read least recently is dropped, and read whole the next time.
 const etagBytes = 16 << 20
 
 // implementClient is the client for repository's REST API on the implement App's installation

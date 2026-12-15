@@ -45,9 +45,9 @@ const (
 // answers the repository with defaultBranch. GET
 // /repos/acme/widgets/git/trees/<sha> answers trees[sha], or a tree holding nothing for a sha it
 // holds no tree of, and GET /repos/acme/widgets/git/blobs/<sha> answers blobs[sha] raw, or 404;
-// blobStatus stands in place of a blob's answer while it is not 200. It records the branch of every
-// head read and the commit of every head it answered whole, every contents read, with its ref and
-// how it was asked, every tree read and every blob read.
+// blobStatus[sha] stands in place of that blob's answer while it holds one. It records the branch
+// of every head read and the commit of every head it answered whole, every contents read, with its
+// ref and how it was asked, every tree read and every blob read.
 type roleFileGitHub struct {
 	url string
 
@@ -56,7 +56,7 @@ type roleFileGitHub struct {
 	heads                 map[string]string
 	trees, blobs          map[string]string
 	refStatus, fileStatus int
-	blobStatus            int
+	blobStatus            map[string]int
 	defaultBranch         string
 	headReads, wholeHeads []string
 	reads                 []roleFileRead
@@ -71,7 +71,7 @@ type roleFileRead struct{ path, ref, accept, authorization string }
 
 func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 	t.Helper()
-	g := &roleFileGitHub{files: files, refStatus: http.StatusOK, fileStatus: http.StatusOK, blobStatus: http.StatusOK, defaultBranch: "trunk",
+	g := &roleFileGitHub{files: files, refStatus: http.StatusOK, fileStatus: http.StatusOK, blobStatus: map[string]int{}, defaultBranch: "trunk",
 		heads: map[string]string{"trunk": trunkHead, "release/v7.1": releaseHead, "main": mainHead}}
 	const (
 		headsPath     = "/repos/acme/widgets/git/ref/heads/"
@@ -121,8 +121,8 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 			g.blobReads = append(g.blobReads, sha)
 			blob, held := g.blobs[sha]
 			switch {
-			case g.blobStatus != http.StatusOK:
-				w.WriteHeader(g.blobStatus)
+			case g.blobStatus[sha] != 0:
+				w.WriteHeader(g.blobStatus[sha])
 				_, _ = io.WriteString(w, `{"message":"Server Error"}`)
 			case !held:
 				w.WriteHeader(http.StatusNotFound)
@@ -215,11 +215,15 @@ func (g *roleFileGitHub) headsAnsweredWhole() []string {
 	return append([]string(nil), g.wholeHeads...)
 }
 
-// answerBlobs has GitHub answer status to every blob read that follows.
-func (g *roleFileGitHub) answerBlobs(status int) {
+// answerBlob has GitHub answer status to every read of the blob sha that follows.
+func (g *roleFileGitHub) answerBlob(sha string, status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.blobStatus = status
+	if status == http.StatusOK {
+		delete(g.blobStatus, sha)
+		return
+	}
+	g.blobStatus[sha] = status
 }
 
 // treesAndBlobsRead are the shas of every tree read and every blob read GitHub answered, in order.
@@ -643,7 +647,8 @@ func (g *roleFileGitHub) hold(trees, blobs map[string]string) {
 // file nor any tree or blob, and is given the same role file and skills. A blob read before is not
 // read again. A read that fails is answered from the last good copy, skills and all, and with none
 // kept fails, naming the repository and the role; a read at a commit whose skills GitHub refused
-// asks again for the skills alone, its role file being the one read there.
+// asks again for the skills alone, its role file being the one read there, and of their blobs for
+// the one whose read failed alone, those GitHub answered before it being in hand.
 func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 	t.Parallel()
 	const file = "---\nmode: replace\n---\n# Controller\n"
@@ -655,6 +660,7 @@ func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 		"review-skill":       "---\nname: review\n---\nFollow references/checklist.md.\n",
 		"checklist":          "The checklist's marker.\n",
 		"filing-skill-moved": "---\nname: filing\n---\nThe moved skill.\n",
+		"steps-moved":        "The moved steps.\n",
 	}
 	github.hold(map[string]string{
 		trunkHead: `{"tree":[{"path":".claude","mode":"040000","type":"tree","sha":"claude"},` +
@@ -669,9 +675,10 @@ func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 		"claude": `{"tree":[{"path":"skills","mode":"040000","type":"tree","sha":"claude-skills"}]}`,
 		"claude-skills": `{"tree":[{"path":"review/SKILL.md","mode":"100644","type":"blob","sha":"review-skill"},` +
 			`{"path":"review/references/checklist.md","mode":"100644","type":"blob","sha":"checklist"}]}`,
-		movedHead:          `{"tree":[{"path":".omp","mode":"040000","type":"tree","sha":"omp-moved"}]}`,
-		"omp-moved":        `{"tree":[{"path":"skills","mode":"040000","type":"tree","sha":"omp-skills-moved"}]}`,
-		"omp-skills-moved": `{"tree":[{"path":"filing/SKILL.md","mode":"100644","type":"blob","sha":"filing-skill-moved"}]}`,
+		movedHead:   `{"tree":[{"path":".omp","mode":"040000","type":"tree","sha":"omp-moved"}]}`,
+		"omp-moved": `{"tree":[{"path":"skills","mode":"040000","type":"tree","sha":"omp-skills-moved"}]}`,
+		"omp-skills-moved": `{"tree":[{"path":"filing/SKILL.md","mode":"100644","type":"blob","sha":"filing-skill-moved"},` +
+			`{"path":"filing/references/steps.md","mode":"100644","type":"blob","sha":"steps-moved"}]}`,
 	}, blobs)
 	want := []api.RepositorySkillFile{
 		{Path: ".omp/skills/filing/SKILL.md", Content: []byte(blobs["filing-skill"])},
@@ -712,7 +719,7 @@ func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 	}
 
 	github.moveBranch("trunk", movedHead)
-	github.answerBlobs(http.StatusBadGateway)
+	github.answerBlob("steps-moved", http.StatusBadGateway)
 	if read, err := files.controllerRepository(ctx); err != nil || read.Role != file || !reflect.DeepEqual(read.Skills, want) {
 		t.Fatalf("controllerRepository while GitHub refuses a blob = %q, %+v, %v; want the last good copy", read.Role, read.Skills, err)
 	}
@@ -722,13 +729,20 @@ func TestTheControllerIsGivenItsDefaultRepositorysSkills(t *testing.T) {
 		!strings.Contains(err.Error(), "controller") || !strings.Contains(err.Error(), "502") {
 		t.Fatalf("controllerRepository with no earlier copy while GitHub refuses a blob = %v, want a failure naming the repository, the role and GitHub's answer", err)
 	}
-	github.answerBlobs(http.StatusOK)
-	moved := []api.RepositorySkillFile{{Path: ".omp/skills/filing/SKILL.md", Content: []byte(blobs["filing-skill-moved"])}}
+	github.answerBlob("steps-moved", http.StatusOK)
+	moved := []api.RepositorySkillFile{
+		{Path: ".omp/skills/filing/SKILL.md", Content: []byte(blobs["filing-skill-moved"])},
+		{Path: ".omp/skills/filing/references/steps.md", Content: []byte(blobs["steps-moved"])},
+	}
 	asked := len(github.contentsReads())
+	_, before := github.treesAndBlobsRead()
 	if read, err := files.controllerRepository(ctx); err != nil || read.Role != file || !reflect.DeepEqual(read.Skills, moved) {
 		t.Fatalf("controllerRepository once GitHub answers blobs again = %q, %+v, %v; want the file and the skills at %s", read.Role, read.Skills, err, movedHead)
 	}
 	if again := github.contentsReads()[asked:]; len(again) != 0 {
 		t.Fatalf("the read after a failed skill read at %s asked GitHub for controller.md again, %+v; want the answer read there", movedHead, again)
+	}
+	if _, after := github.treesAndBlobsRead(); !slices.Equal(after[len(before):], []string{"steps-moved"}) {
+		t.Fatalf("the read after a failed skill read at %s asked GitHub for the blobs %q, want only steps-moved, whose read failed", movedHead, after[len(before):])
 	}
 }
