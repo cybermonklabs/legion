@@ -648,7 +648,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +623,285 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +623,286 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -895,14 +895,15 @@
 +    // engine reads it. `remarkCtx`, the processor behind the shared `parserCtx` and the editor's
 +    // serializer, holds them, and `stringify` runs none of their transforms. A soft break reads
 +    // as the commonmark preset's `remarkLineBreak` read it, a hard break drawn as a space, which a
-+    // text/plain paste makes a visible one (./clipboard-paste.ts).
++    // text/plain paste makes a visible one (./clipboard-paste.ts). Each of its parses is a write,
++    // so its typed-block step takes only a value a write may set (`written`).
 +    .use(
 +      milkdownRemarkPlugins({
 +        math: mathCreatable(opts.blockSchema),
 +        rawHtml: "refuse",
 +        softBreaks: "inline",
 +        typedBlocks: opts.blockSchema
-+          ? { mode: "live", blockSchema: opts.blockSchema }
++          ? { mode: "live", blockSchema: opts.blockSchema, written: true }
 +          : { mode: "none" },
 +      })
 +    )
@@ -953,7 +954,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +911,132 @@ export async function createProofEditor(
+@@ -304,49 +912,132 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1097,7 +1098,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1044,206 @@ export async function createProofEditor(
+@@ -354,91 +1045,206 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1349,7 +1350,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1253,147 @@ export async function createProofEditor(
+@@ -448,16 +1254,147 @@ export async function createProofEditor(
        }
        return null;
      },

@@ -273,7 +273,7 @@ func (a *CheckApproval) NeedsGrammarRead() bool {
 	}
 	for _, blocks := range [][]dispatch.DocumentBlock{a.Approved, a.Current} {
 		for _, block := range blocks {
-			if block.Type == checkBlockType && !dispatchblocks.ReadsAlikeInEitherGrammar(block.Text) {
+			if block.Type == CheckBlockType && !dispatchblocks.ReadsAlikeInEitherGrammar(block.Text) {
 				return true
 			}
 		}
@@ -281,8 +281,9 @@ func (a *CheckApproval) NeedsGrammarRead() bool {
 	return false
 }
 
-// checkBlockType is the block type of a check in a document version's blocks.
-const checkBlockType = "check"
+// CheckBlockType is the block type of a check in a document version's blocks, as Dispatch's block
+// schema spells it (pmdoc/schema/blocks.json, block `check`).
+const CheckBlockType = "check"
 
 // The two attributes a check block may gain after approval where it lacked that mark: what the
 // check reads, and the program it reads. Its text, other attributes and approved marks must stay
@@ -698,13 +699,13 @@ func UnapprovedChecks(approval *CheckApproval) []string {
 	}
 	current := make(map[string]dispatch.DocumentBlock, len(approval.Current))
 	for _, block := range approval.Current {
-		if block.Type == checkBlockType {
+		if block.Type == CheckBlockType {
 			current[block.ID] = block
 		}
 	}
 	var unapproved []string
 	for _, approved := range approval.Approved {
-		if approved.Type != checkBlockType {
+		if approved.Type != CheckBlockType {
 			continue
 		}
 		if now, kept := current[approved.ID]; !kept || !sameCheckBlock(approved, now) {

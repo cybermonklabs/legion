@@ -13,15 +13,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// afterLeaderKV is a legacy handle whose reads from the stream's leader (bus.LeaderReads) go
-// through leader, the bucket's own handle, and run after once each read has answered.
+// afterLeaderKV is a legacy handle that answers the reads from the stream's leader itself
+// (bus.LeaderReads), through leader, the bucket's own handle, so a test can act at either side of
+// one.
 type afterLeaderKV struct {
 	natsgo.KeyValue
-	leader bus.KeyValue
-	after  func(key string)
+	leader        bus.KeyValue
+	before, after func(key string)
 }
 
 func (kv *afterLeaderKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if kv.before != nil {
+		kv.before(key)
+	}
 	entry, err := kv.leader.NewestFromLeader(ctx, key)
 	if kv.after != nil {
 		kv.after(key)

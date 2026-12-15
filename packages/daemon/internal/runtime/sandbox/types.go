@@ -199,9 +199,12 @@ type Store interface {
 	// session guards the controller's volume.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
-	// in), with the role of its first step: every step of the issue's generation but the owner's,
-	// whose agent holds no name on the issue. An issue with no plan rows, and one of another
-	// project's record, have none.
+	// in), with its own role: the role its stored claim records once that claim exists, else the
+	// role of its first step in the plan in force by task and place, so a plan edit that removes a
+	// claimed agent's first place does not move its App. Every step of the issue's generation counts
+	// but the owner's, whose agent holds no name on the issue. A name that is a role of the runtime
+	// keeps that role's own slot whether or not it is answered here (agentSlots). An issue with no
+	// plan rows, and one of another project's record, have none.
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
 }
 
@@ -535,7 +538,7 @@ type Options struct {
 	LeakCheckSetting leakguard.Setting
 	// Contracts are the daemon API contracts a pod's record of its maker is read against: the
 	// daemon's own, which each pod it makes records, and the floor below which a pod's drift
-	// carries the floor kind (Contracts, floorDrift). checkSupervision refuses a runtime without
+	// carries the floor kind (Contracts.Below). checkSupervision refuses a runtime without
 	// them.
 	Contracts Contracts
 	// VolumeReported takes one sweep of an issue pod's volume as that pod's launcher reported it

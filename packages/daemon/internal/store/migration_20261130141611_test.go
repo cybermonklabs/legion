@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // observedStepRoleVersion is the version of the migration this file tests, so the test can migrate
@@ -42,10 +43,11 @@ func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing
 	}
 	// Each plan is `implementer <role>`, its one task at step 2: the checker's for LEGION-1, LEGION-2
 	// (stopped there, as a hold from step keeps it) and LEGION-4 (at generation 1, which LEGION-4 has
-	// left), the tester's for LEGION-3.
-	// The rows are written by the columns the schema before this migration holds, as the release
-	// before writes them: record's PutPlan names columns that a later migration adds, block_math among
-	// them. Each column left out takes its default, the value PutPlan writes for these plans.
+	// left), the tester's for the issue in testing. Each is written with plain SQL in the columns the plan tables
+	// hold below this migration, as the release before's PutPlan writes them, and not through
+	// today's record.Store.PutPlan, which names columns later migrations add (plan_steps.together
+	// among them).
+	given := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	for _, plan := range []struct {
 		key   string
 		role  string
@@ -57,17 +59,17 @@ func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing
 		{"LEGION-4", "checker", "running"},
 	} {
 		for _, seed := range []struct {
-			sql  string
-			args []any
+			statement string
+			args      []any
 		}{
 			{`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-				values ($1, 1, 1, 'owner', 'artifact-plan', 'legion-legion-legion-1-architect', '2026-11-27 09:00:00+00')`, []any{plan.key}},
+				values ($1, 1, 1, 'owner', 'artifact-plan', 'legion-legion-legion-1-architect', $2)`, []any{plan.key, given}},
 			{`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
 				values ($1, 1, 'a', 1, 'Check the widget.', $2, 'step', 2)`, []any{plan.key, plan.state}},
-			{`insert into plan_steps (issue, generation, task, position, role, type)
-				values ($1, 1, 'a', 1, 'implementer', 'implementation'), ($1, 1, 'a', 2, $2, 'testing')`, []any{plan.key, plan.role}},
+			{`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+				values ($1, 1, 'a', 1, 'implementer', 'implementation', '', ''), ($1, 1, 'a', 2, $2, 'testing', '', '')`, []any{plan.key, plan.role}},
 		} {
-			if _, err := store.Pool().Exec(ctx, seed.sql, seed.args...); err != nil {
+			if _, err := store.Pool().Exec(ctx, seed.statement, seed.args...); err != nil {
 				t.Fatalf("seed the release before's plan of %s: %v", plan.key, err)
 			}
 		}
