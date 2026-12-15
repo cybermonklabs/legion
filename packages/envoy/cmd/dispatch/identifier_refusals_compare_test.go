@@ -13,8 +13,10 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"math/big"
 	"mime"
@@ -25,6 +27,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/metrics"
 	"slices"
 	"strconv"
 	"strings"
@@ -651,6 +654,7 @@ func identifierUnexaminedDifferences(res *identifierComparisonResult) {
 // compareIdentifierAnswersUnrecorded is the comparison itself; a nested comparison (a paired GET,
 // an R4 observation's answer) is recorded by the comparison that holds it.
 func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonResult {
+	defer identifierMarkCompare()()
 	res := identifierComparisonResult{
 		Mode:            cfg.Mode,
 		uncomparedAreas: identifierAnswerUncomparedAreas(left, right),
@@ -7433,7 +7437,7 @@ func r4StoredCopies(left, right r4Observation, copies r4Location, binder *identi
 	if !ok {
 		return nil, nil, fmt.Errorf("%s holds no left row", copies.canonicalPath())
 	}
-	rKey, ok := resolveR4RightRowKey(copies.PrimaryKey, rByKey, binder)
+	rKey, ok := resolveR4RightRowKey(copies.Table, copies.PrimaryKey, rByKey, binder)
 	if !ok {
 		return nil, nil, fmt.Errorf("%s pairs with no right row", copies.canonicalPath())
 	}
@@ -7575,7 +7579,7 @@ func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePer
 
 		for _, lKey := range lKeys {
 			lRow := lByKey[lKey]
-			rKey, ok := resolveR4RightRowKey(lKey, rByKey, cfg.IDBinder)
+			rKey, ok := resolveR4RightRowKey(table, lKey, rByKey, cfg.IDBinder)
 			if !ok {
 				res.differ(fmt.Sprintf("table:%s[%s] missing on right", table, lKey), identifierDifferenceFact{
 					Kind: "table-row", Location: fmt.Sprintf("table:%s[%s]", table, lKey), Detail: "row missing on right",
@@ -7647,7 +7651,7 @@ func indexR4TableRows(rows []r4TableRow) (map[string]r4TableRow, string) {
 	return byKey, ""
 }
 
-func resolveR4RightRowKey(leftKey string, rightByKey map[string]r4TableRow, binder *identifierIDBinder) (string, bool) {
+func resolveR4RightRowKey(table, leftKey string, rightByKey map[string]r4TableRow, binder *identifierIDBinder) (string, bool) {
 	if _, ok := rightByKey[leftKey]; ok {
 		return leftKey, true
 	}
@@ -7659,25 +7663,43 @@ func resolveR4RightRowKey(leftKey string, rightByKey map[string]r4TableRow, bind
 			return mapped, true
 		}
 	}
-	parts := strings.Split(leftKey, ",")
-	changed := false
-	for i, part := range parts {
-		k, v, hasEq := strings.Cut(part, "=")
-		if !hasEq {
-			continue
-		}
-		if mapped, ok := binder.leftToRight[v]; ok {
-			parts[i] = k + "=" + mapped
-			changed = true
-		}
-	}
-	if changed {
-		candidate := strings.Join(parts, ",")
+	if candidate, rewrites := r4BoundRowKey(table, leftKey, binder); len(rewrites) > 0 {
 		if _, exists := rightByKey[candidate]; exists {
 			return candidate, true
 		}
 	}
 	return "", false
+}
+
+// r4KeyRewrite is one column=value part of a row key that r4BoundRowKey writes as the right side's
+// value, with the source of the pair it writes it by.
+type r4KeyRewrite struct{ column, left, right, source string }
+
+// r4BoundRowKey is leftKey, a row key of table, with each column=value part whose value the binder
+// pairs written as the right side's value, and each part it wrote. An integer is written so only
+// under a column that holds an id of its pair's kind (identifierMemberHoldsIDKind), as rowSignature
+// writes one: a small integer of one kind is often the value of an unrelated key column too, as an
+// events.id pair 1/2 meets message_deliveries.attempt 1.
+func r4BoundRowKey(table, leftKey string, binder *identifierIDBinder) (string, []r4KeyRewrite) {
+	parts := strings.Split(leftKey, ",")
+	var rewrites []r4KeyRewrite
+	for i, part := range parts {
+		column, value, hasEq := strings.Cut(part, "=")
+		if !hasEq {
+			continue
+		}
+		mapped, ok := binder.leftToRight[value]
+		if !ok {
+			continue
+		}
+		source := binder.leftSource[value]
+		if identifierDecimalInteger(value) && !identifierMemberHoldsIDKind(table, column, source) {
+			continue
+		}
+		parts[i] = column + "=" + mapped
+		rewrites = append(rewrites, r4KeyRewrite{column: column, left: value, right: mapped, source: source})
+	}
+	return strings.Join(parts, ","), rewrites
 }
 
 // r4BindWindowEvents binds, in binder, each events row a window of left wrote to the row right's
@@ -9363,12 +9385,299 @@ func identifierInventoryStart(t *testing.T, run map[string]string) {
 }
 
 // identifierInventoryPhase binds t's case to this goroutine and names the step it is in, so a
-// case that ends before any W-to-B comparison names its start, migration, sign-in or harness step.
+// case that ends before any W-to-B comparison names its start, migration, sign-in or harness step,
+// and marks both for the mem line (identifierMarkCase).
 func identifierInventoryPhase(t identifierInventoryT, phase string) {
 	identifierPrivateAnswersBind(t)
+	identifierMarkCase(t.Name(), phase)
 	if inv, _ := identifierInventoryGlobal(); inv != nil {
 		inv.bind(t, phase)
 	}
+}
+
+// identifierCaseMark is the case a run is in and the step it is at, as the mem line names them
+// (identifierMemLine): the case and step identifierInventoryPhase last named on any goroutine, and
+// compare while a comparison runs (identifierMarkCompare). The inventory binds each goroutine to its
+// case, which only that goroutine can read, and a tick is written from a goroutine no case runs on,
+// so the mark is one value for the process.
+type identifierCaseMark struct{ caseID, phase string }
+
+var idRefCaseMark atomic.Pointer[identifierCaseMark]
+
+// identifierMarkCase marks name's test as the case and phase as its step, or keeps the marked step
+// where phase is empty. A name above the marked case keeps that case, as the inventory keeps it for
+// a helper handed the parent test while a case runs.
+func identifierMarkCase(name, phase string) {
+	for {
+		cur := idRefCaseMark.Load()
+		next := &identifierCaseMark{caseID: name, phase: phase}
+		if cur != nil && (cur.caseID == name || strings.HasPrefix(cur.caseID, name+"/")) {
+			next.caseID = cur.caseID
+			if phase == "" {
+				next.phase = cur.phase
+			}
+		}
+		if idRefCaseMark.CompareAndSwap(cur, next) {
+			return
+		}
+	}
+}
+
+// identifierMarkCompare marks compare as the marked case's step until the func it returns puts the
+// earlier mark back, which that func does only where no other mark came between.
+func identifierMarkCompare() func() {
+	for {
+		cur := idRefCaseMark.Load()
+		next := &identifierCaseMark{phase: "compare"}
+		if cur != nil {
+			next.caseID = cur.caseID
+		}
+		if idRefCaseMark.CompareAndSwap(cur, next) {
+			return func() { idRefCaseMark.CompareAndSwap(next, cur) }
+		}
+	}
+}
+
+// identifierMemCase marks t's case (identifierMarkCase) and, once t and every cleanup t registers
+// later have ended, writes its case-end mem line and marks its parent test, so a tick between two
+// cases names neither.
+func identifierMemCase(t identifierInventoryT) {
+	name := t.Name()
+	identifierMarkCase(name, "")
+	t.Cleanup(func() {
+		phase := ""
+		if cur := idRefCaseMark.Load(); cur != nil && (cur.caseID == name || strings.HasPrefix(cur.caseID, name+"/")) {
+			phase = cur.phase
+			idRefCaseMark.CompareAndSwap(cur, &identifierCaseMark{caseID: name[:max(strings.LastIndexByte(name, '/'), 0)]})
+		}
+		identifierWriteMem("case-end", name, phase)
+	})
+}
+
+// identifierMemTicker writes a tick mem line every 30 s until t and every cleanup t registers later
+// have ended, so a case that never ends still names itself and the memory it holds: the remote test
+// launcher summarizes its own samples only after the test command exits, and an OOM kill discards
+// them.
+func identifierMemTicker(t identifierInventoryT) {
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		tick := time.NewTicker(30 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-tick.C:
+				var mark identifierCaseMark
+				if cur := idRefCaseMark.Load(); cur != nil {
+					mark = *cur
+				}
+				identifierWriteMem("tick", mark.caseID, mark.phase)
+			case <-stop:
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		<-stopped
+	})
+}
+
+// identifierWriteMem writes one mem line to the process's standard output rather than a test's log:
+// a tick is written from a goroutine that belongs to no case.
+func identifierWriteMem(at, caseID, phase string) {
+	_, _ = os.Stdout.WriteString(identifierMemLine(at, caseID, phase, identifierMemLive) + "\n")
+}
+
+// identifierMemSources is what each value of a mem line is read from; a value whose read fails is
+// written as unread.
+type identifierMemSources struct {
+	goMetric   func(name string) (uint64, error)
+	goroutines func() int
+	rss        func() (uint64, error)
+	children   func() (count int, rss uint64, err error)
+	sandbox    func() (uint64, error)
+	pgdata     func() (uint64, error)
+}
+
+// identifierMemLive reads the test process's runtime, its own VmRSS and its descendants', which are
+// the Dispatch, listener and API-host processes it starts, its cgroup's memory as the remote test
+// launcher's sampler reads it (the deployment repository's legion/remote-test/legion-remote-test.sh),
+// which under gVisor is the whole sandbox's, PostgreSQL's and NATS's included, and the size of
+// PostgreSQL's memory-backed data directory, which that launcher mounts read-only at /pgdata.
+// PostgreSQL runs in another container, outside this process's /proc.
+var identifierMemLive = identifierMemSources{
+	goMetric:   identifierGoMetric,
+	goroutines: runtime.NumGoroutine,
+	rss:        func() (uint64, error) { return identifierProcRSS("/proc/self/status") },
+	children:   func() (int, uint64, error) { return identifierProcChildren("/proc", os.Getpid()) },
+	sandbox:    func() (uint64, error) { return identifierCgroupMemory("/sys/fs/cgroup") },
+	pgdata:     func() (uint64, error) { return identifierTreeBytes("/pgdata") },
+}
+
+// identifierMemLine is one mem line: mem: at=<case-end|tick> case=<case> phase=<phase>
+// go_heap=<B> go_goal=<B> go_total=<B> goroutines=<n> rss=<B> children=<n> children_rss=<B>
+// sandbox=<B> pgdata=<B>, each value as src reads it, and unread where its read fails.
+func identifierMemLine(at, caseID, phase string, src identifierMemSources) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "mem: at=%s case=%s phase=%s", at, caseID, phase)
+	value := func(name string, v uint64, err error) {
+		if err != nil {
+			fmt.Fprintf(&b, " %s=unread", name)
+			return
+		}
+		fmt.Fprintf(&b, " %s=%d", name, v)
+	}
+	for _, m := range [][2]string{
+		{"go_heap", "/memory/classes/heap/objects:bytes"},
+		{"go_goal", "/gc/heap/goal:bytes"},
+		{"go_total", "/memory/classes/total:bytes"},
+	} {
+		v, err := src.goMetric(m[1])
+		value(m[0], v, err)
+	}
+	fmt.Fprintf(&b, " goroutines=%d", src.goroutines())
+	rss, err := src.rss()
+	value("rss", rss, err)
+	count, childRSS, err := src.children()
+	value("children", uint64(count), err)
+	value("children_rss", childRSS, err)
+	sandbox, err := src.sandbox()
+	value("sandbox", sandbox, err)
+	pgdata, err := src.pgdata()
+	value("pgdata", pgdata, err)
+	return b.String()
+}
+
+// identifierGoMetric is the runtime/metrics count of name.
+func identifierGoMetric(name string) (uint64, error) {
+	sample := []metrics.Sample{{Name: name}}
+	metrics.Read(sample)
+	if sample[0].Value.Kind() != metrics.KindUint64 {
+		return 0, fmt.Errorf("this runtime keeps no count %s", name)
+	}
+	return sample[0].Value.Uint64(), nil
+}
+
+// identifierProcRSS is the VmRSS a /proc/<pid>/status file names, in bytes.
+func identifierProcRSS(path string) (uint64, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if rest, ok := strings.CutPrefix(line, "VmRSS:"); ok {
+			kb, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimSpace(rest), " kB"), 10, 64)
+			if err != nil {
+				return 0, fmt.Errorf("%s: VmRSS %q: %w", path, rest, err)
+			}
+			return kb * 1024, nil
+		}
+	}
+	return 0, fmt.Errorf("%s names no VmRSS", path)
+}
+
+// identifierProcChildren is how many processes of proc, a /proc, descend from root by the parent
+// each one's stat names, and the sum of their VmRSS. A process whose status names no VmRSS, one that
+// ended while the walk read it or a zombie, is not counted.
+func identifierProcChildren(proc string, root int) (int, uint64, error) {
+	entries, err := os.ReadDir(proc)
+	if err != nil {
+		return 0, 0, err
+	}
+	children := map[int][]int{}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join(proc, entry.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		// The parent follows the command name, which is in parentheses and may hold either.
+		end := bytes.LastIndexByte(stat, ')')
+		if end < 0 {
+			continue
+		}
+		fields := strings.Fields(string(stat[end+1:]))
+		if len(fields) < 2 {
+			continue
+		}
+		if parent, err := strconv.Atoi(fields[1]); err == nil {
+			children[parent] = append(children[parent], pid)
+		}
+	}
+	count, total := 0, uint64(0)
+	for queue := slices.Clone(children[root]); len(queue) > 0; queue = queue[1:] {
+		pid := queue[0]
+		queue = append(queue, children[pid]...)
+		rss, err := identifierProcRSS(filepath.Join(proc, strconv.Itoa(pid), "status"))
+		if err != nil {
+			continue
+		}
+		count++
+		total += rss
+	}
+	return count, total, nil
+}
+
+// identifierCgroupMemory is the memory of the cgroup under root, a /sys/fs/cgroup, as the remote
+// test launcher's sampler reads it: on cgroup v2 memory.current less memory.stat's inactive_file,
+// the working set as Kubernetes counts it, and on cgroup v1 memory/memory.usage_in_bytes.
+func identifierCgroupMemory(root string) (uint64, error) {
+	current, err := identifierFileUint(filepath.Join(root, "memory.current"))
+	if err != nil {
+		return identifierFileUint(filepath.Join(root, "memory", "memory.usage_in_bytes"))
+	}
+	statPath := filepath.Join(root, "memory.stat")
+	stat, err := os.ReadFile(statPath)
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.SplitSeq(string(stat), "\n") {
+		if rest, ok := strings.CutPrefix(line, "inactive_file "); ok {
+			inactive, err := strconv.ParseUint(strings.TrimSpace(rest), 10, 64)
+			if err != nil {
+				return 0, fmt.Errorf("%s: inactive_file %q: %w", statPath, rest, err)
+			}
+			return current - min(inactive, current), nil
+		}
+	}
+	return 0, fmt.Errorf("%s names no inactive_file", statPath)
+}
+
+func identifierFileUint(path string) (uint64, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 64)
+}
+
+// identifierTreeBytes is the apparent size of every file and directory under root, root included,
+// as du -sb sums it. An entry that goes while the walk reads it, as PostgreSQL removes its files,
+// is left out.
+func identifierTreeBytes(root string) (uint64, error) {
+	var total uint64
+	err := filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			if entry != nil && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		info, err := entry.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		total += uint64(info.Size())
+		return nil
+	})
+	return total, err
 }
 
 // identifierInventoryNoWToB records that t's case makes no W-to-B comparison by design.
@@ -12743,14 +13052,14 @@ func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierCompariso
 	}
 	left, right := *c.left, *c.right
 	left.Tables, right.Tables = maps.Clone(c.left.Tables), maps.Clone(c.right.Tables)
-	reverse := &identifierIDBinder{leftToRight: c.binder.rightToLeft}
+	reverse := &identifierIDBinder{leftToRight: c.binder.rightToLeft, leftSource: c.binder.rightSource}
 	for _, table := range identifierTokenTables {
 		lByKey, _ := indexR4TableRows(c.left.Tables[table])
 		rByKey, _ := indexR4TableRows(c.right.Tables[table])
 		keep := func(side string, rows []r4TableRow, other map[string]r4TableRow, binder *identifierIDBinder) []r4TableRow {
 			kept := []r4TableRow{}
 			for _, row := range rows {
-				if _, counterpart := resolveR4RightRowKey(row.Key, other, binder); onlyUse(row) && !counterpart {
+				if _, counterpart := resolveR4RightRowKey(table, row.Key, other, binder); onlyUse(row) && !counterpart {
 					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: fmt.Sprintf("table:%s[%s]", table, row.Key), Kind: "token-use-" + side, Source: "identifierTokenUseOwed"})
 					continue
 				}
@@ -13944,13 +14253,15 @@ func identifierEffectBindings(path, member string, left, right any, cfg identifi
 // generated value is set aside (rowSignature), and only one-to-one; a group of rows alike pairs in
 // each side's own order (identifierSortAlike) and is left unpaired where none orders it strictly.
 // Pairing only proposes rows: every column of a pair is then compared exactly, under the bindings
-// it may use. Binding one table's identities can pair another table's rows, so it repeats until no
-// row pairs. A dpop_proofs row pairs only as its own request's proof (pairOwnProofs): its key holds
-// the request's URL, whose generated ids the signature sets aside, so a signature would pair the
-// proofs of two requests to different paths.
-func (c *identifierEffectContext) pairRows() []identifierBindingRecord {
+// it may use. Binding one table's identities can pair another table's rows, so it repeats while a
+// pass pairs a row by a pair the binder did not hold: each such pass binds a new pair of the rows' own
+// values, of which there are finitely many, so it ends. A bind after which the left row's key still
+// resolves to no key of the right row (resolveR4RightRowKey) pairs nothing and is a difference
+// (identifierUnresolvedRowPair). A dpop_proofs row pairs only as its own request's proof
+// (pairOwnProofs): its key holds the request's URL, whose generated ids the signature sets aside, so
+// a signature would pair the proofs of two requests to different paths.
+func (c *identifierEffectContext) pairRows(res *identifierComparisonResult) {
 	left, right, binder := c.left.Tables, c.right.Tables, c.binder
-	var records []identifierBindingRecord
 	for progress := true; progress; {
 		progress = false
 		for _, table := range sortedMapKeys(left, right) {
@@ -13964,7 +14275,7 @@ func (c *identifierEffectContext) pairRows() []identifierBindingRecord {
 			matched := map[string]bool{}
 			var lFree []r4TableRow
 			for _, row := range left[table] {
-				if key, ok := resolveR4RightRowKey(row.Key, rByKey, binder); ok {
+				if key, ok := resolveR4RightRowKey(table, row.Key, rByKey, binder); ok {
 					matched[key] = true
 					continue
 				}
@@ -13991,15 +14302,47 @@ func (c *identifierEffectContext) pairRows() []identifierBindingRecord {
 					continue
 				}
 				for i := range ls {
-					if record, ok := identifierBindRowIdentity(table, ls[i], rs[i], binder); ok {
-						records = append(records, record...)
-						progress = true
+					records, fresh := identifierBindRowIdentity(table, ls[i], rs[i], binder)
+					if !fresh {
+						continue
 					}
+					if key, ok := resolveR4RightRowKey(table, ls[i].Key, rByKey, binder); !ok || key != rs[i].Key {
+						identifierUnresolvedRowPair(table, ls[i].Key, rs[i].Key, binder, res)
+						continue
+					}
+					res.Bindings = append(res.Bindings, records...)
+					progress = true
 				}
 			}
 		}
 	}
-	return records
+}
+
+// identifierUnresolvedRowPair records two rows pairRows proposed and bound whose left key the binder
+// still writes as no key of the right row: it names the table, both keys and each key part the
+// binder rewrote away from the right row's, with the source of the pair it rewrote it by.
+func identifierUnresolvedRowPair(table, lKey, rKey string, binder *identifierIDBinder, res *identifierComparisonResult) {
+	candidate, rewrites := r4BoundRowKey(table, lKey, binder)
+	right := map[string]string{}
+	for part := range strings.SplitSeq(rKey, ",") {
+		column, value, _ := strings.Cut(part, "=")
+		right[column] = value
+	}
+	var parts []string
+	for _, w := range rewrites {
+		if right[w.column] != w.right {
+			parts = append(parts, fmt.Sprintf("%s=%s as %s=%s (%s)", w.column, w.left, w.column, w.right, w.source))
+		}
+	}
+	why := "the binder rewrote no key part away from the right row's"
+	if len(parts) > 0 {
+		why = "the binder rewrote " + strings.Join(parts, ", ")
+	}
+	at := fmt.Sprintf("table:%s[%s]", table, lKey)
+	res.differ(fmt.Sprintf("%s pairs by its columns with the right row [%s], but its key resolves to [%s]: %s", at, rKey, candidate, why), identifierDifferenceFact{
+		Kind: "row-pairing", Location: at, Detail: "the row's key resolves to no key of the row it pairs with",
+		Left: identifierFactOf(lKey), Right: identifierFactOf(rKey),
+	})
 }
 
 // identifierSortAlike orders a group of one side's rows that are alike once their generated values
@@ -14111,6 +14454,11 @@ func identifierSortRowsBy(rows []r4TableRow, keys []int64) {
 	copy(rows, sorted)
 }
 
+// identifierBindRowIdentity binds each key column whose values differ between two rows pairRows
+// proposes, as its own table and column's pair, and refuses the rows where a pair breaks the
+// binder's one-to-one rule. It reports true only where it bound a pair the binder did not hold:
+// pairRows repeats while a pass binds a new pair, and a pair it held already would repeat it without
+// end.
 func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifierIDBinder) ([]identifierBindingRecord, bool) {
 	cols := identifierRowKeyColumns(l.Key)
 	if len(cols) == 0 {
@@ -14141,11 +14489,15 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 		}
 	}
 	var records []identifierBindingRecord
+	fresh := false
 	for _, p := range pairs {
+		if _, held := binder.match(p.l, p.r); !held {
+			fresh = true
+		}
 		_ = binder.BindPair(p.l, p.r, p.source)
 		records = append(records, identifierBindingRecord{Path: fmt.Sprintf("table:%s[%s]", table, l.Key), Kind: "row-identity", Source: p.source})
 	}
-	return records, len(pairs) > 0
+	return records, fresh
 }
 
 // identifierBindKeylessRows binds two rows of a table with no primary key that row pairing proposes
@@ -14155,7 +14507,8 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 // or id number the row holds (identifierGeneratedNumberMember) binds pairwise, as a keyed row's
 // key columns do: comment_list_marks.seq, the watermark value its write raised the list to
 // (store/migrations/20261213074229_comment_list_marks.up.sql:36), is such a column of a keyless
-// table.
+// table. It reports, as identifierBindRowIdentity does, whether it bound a pair the binder did not
+// hold.
 func identifierBindKeylessRows(table string, l, r r4TableRow, binder *identifierIDBinder) ([]identifierBindingRecord, bool) {
 	for _, row := range []r4TableRow{l, r} {
 		key, err := identifierKeylessRowKey(identifierRowImage(row))
@@ -14182,11 +14535,15 @@ func identifierBindKeylessRows(table string, l, r r4TableRow, binder *identifier
 		}
 	}
 	records := make([]identifierBindingRecord, 0, len(pairs))
+	fresh := false
 	for _, p := range pairs {
+		if _, held := binder.match(p.l, p.r); !held {
+			fresh = true
+		}
 		_ = binder.BindPair(p.l, p.r, p.source)
 		records = append(records, identifierBindingRecord{Path: fmt.Sprintf("table:%s[%s]", table, l.Key), Kind: "row-identity", Source: p.source})
 	}
-	return records, true
+	return records, fresh
 }
 
 // identifierGeneratedNumberMember reports whether a number under member is one a database
@@ -14222,25 +14579,29 @@ var identifierIDKindHolders = map[string][]string{
 	"yjs client id": {"client"},
 }
 
-var identifierIDKindPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*`)
+var identifierIDKindPattern = regexp.MustCompile(`^([a-z][a-z0-9_]*)(?:\[[^\]]*\])?\.([a-z][a-z0-9_]*)`)
 
 // identifierIDKind is the kind of id a bound pair's source names: the table and column it starts
 // with ("events.id of <key>"; an IDPaths source after its comparison's mode, "b-to-h events.id"),
-// or the whole source where it starts with none ("yjs client id").
+// with the selector of the row between them where a prepared case's source catalog names one
+// ("events[architecture-source-sha256=<hex>].id", r4PreparedSourceCatalog.identity), or the whole
+// source where it starts with none ("yjs client id").
 func identifierIDKind(source string) string {
 	for _, mode := range []identifierComparisonMode{compareWToB, compareBToH, compareWToH} {
 		source = strings.TrimPrefix(source, string(mode)+" ")
 	}
-	if kind := identifierIDKindPattern.FindString(source); kind != "" {
-		return kind
+	if m := identifierIDKindPattern.FindStringSubmatch(source); m != nil {
+		return m[1] + "." + m[2]
 	}
 	return source
 }
 
 // identifierMemberHoldsIDKind reports whether member, a column of a row of table or a member of a
 // JSON value such a row holds, holds an id of the kind source binds: that kind's own column, or a
-// member identifierIDKindHolders names for it.
+// member identifierIDKindHolders names for it. An R4 observation names a table it read at an earlier
+// step of its case after that step ("first|events"), and the table is the part after the last "|".
 func identifierMemberHoldsIDKind(table, member, source string) bool {
+	table = table[strings.LastIndexByte(table, '|')+1:]
 	kind := identifierIDKind(source)
 	if own, column, ok := strings.Cut(kind, "."); ok && own == table && column == member {
 		return true
@@ -14789,13 +15150,13 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	ctx.leaveOutSignInRefreshes(res)
 	ctx.judgeOwedSeqs(res)
 	left, right = ctx.left, ctx.right
-	res.Bindings = append(res.Bindings, ctx.pairRows()...)
+	ctx.pairRows(res)
 	ctx.pairOwnProofs(res)
 	tableCfg := r4ComparisonConfig{Mode: cfg.Mode, IDBinder: binder, TableIDPaths: map[string]string{}, TableTimestamps: map[string]identifierTimestampBinding{}, effect: ctx}
 	for table, lrows := range left.Tables {
 		rrows, _ := indexR4TableRows(right.Tables[table])
 		for _, row := range lrows {
-			if key, ok := resolveR4RightRowKey(row.Key, rrows, binder); ok {
+			if key, ok := resolveR4RightRowKey(table, row.Key, rrows, binder); ok {
 				root := fmt.Sprintf("table:%s[%s]", table, row.Key)
 				ctx.bindRow(root, table, row.Key, key, row.Columns, rrows[key].Columns, tableCfg.TableIDPaths, tableCfg.TableTimestamps)
 				ctx.bindPassRow(root, table, row.Columns, rrows[key].Columns, tableCfg.TableTimestamps)
@@ -17190,6 +17551,86 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 	})
 
+	// within is compare, failing the test where the comparison has not returned in 10 s: row pairing
+	// that repeats without end would otherwise hold it to the binary's deadline.
+	within := func(t *testing.T, l, r identifierObservedAnswer, cfg identifierComparisonConfig) identifierComparisonResult {
+		t.Helper()
+		answered := make(chan identifierComparisonResult, 1)
+		go func() { answered <- compare(l, r, cfg) }()
+		select {
+		case res := <-answered:
+			return res
+		case <-time.After(10 * time.Second):
+			t.Fatal("the comparison did not return in 10 s: row pairing repeats without end")
+			return identifierComparisonResult{}
+		}
+	}
+	bindPairs := func(t *testing.T, pairs ...[3]string) identifierComparisonConfig {
+		t.Helper()
+		binder := newIdentifierIDBinder()
+		for _, p := range pairs {
+			if err := binder.BindPair(p[0], p[1], p[2]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return identifierComparisonConfig{IDBinder: binder}
+	}
+	oneRow := func(win identifierTimeWindow, table, key string, after map[string]any) identifierObservedAnswer {
+		return answerOf(delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{table: {{Key: key, Columns: map[string]any{"operation": "added", "after": after}}}}))
+	}
+	delivery := func(win identifierTimeWindow, message, attempt string) identifierObservedAnswer {
+		return oneRow(win, "message_deliveries", "message_id="+message+",attempt="+attempt, map[string]any{
+			"message_id": message, "attempt": json.Number(attempt), "delivery": "btw", "session_id": "s", "state": "sent",
+		})
+	}
+
+	t.Run("a-row-key-takes-a-bound-integer-only-in-a-column-of-its-kind", func(t *testing.T) {
+		const lMsg, rMsg = "0195d1a0-3242-7000-8000-0000000000f1", "0195d1a0-3242-7000-8000-0000000000f2"
+		// Each side's request appended events of its own, and an events.id pair 1/2 meets the attempt
+		// both deliveries number 1.
+		if res := within(t, delivery(lWin, lMsg, "1"), delivery(rWin, rMsg, "1"), bindPairs(t, [3]string{"1", "2", "events.id"})); !res.Equal || rowUnpaired(res, "message_deliveries") {
+			t.Fatalf("deliveries of one attempt must pair whatever events.id pair their attempt's number meets: %v", res.Differences)
+		}
+		undelivered := func(win identifierTimeWindow, event string) identifierObservedAnswer {
+			return oneRow(win, "outbox_role_undelivered_notes", "event_id="+event+",role=reviewer", map[string]any{
+				"event_id": json.Number(event), "role": "reviewer", "issue_key": "K-1", "event_type": "issue.updated", "keeps": json.Number("1"), "reason": "expired",
+			})
+		}
+		if res := within(t, undelivered(lWin, "10"), undelivered(rWin, "7"), bindPairs(t, [3]string{"10", "7", "events.id"})); !res.Equal || rowUnpaired(res, "outbox_role_undelivered_notes") {
+			t.Fatalf("an event_id key part, which holds an events.id, must take the bound pair and pair: %v", res.Differences)
+		}
+		// A prepared case's source catalog names the row of a source between its table and column
+		// (r4PreparedSourceCatalog.identity), and an R4 observation names a table it read at an
+		// earlier step after that step: B's event 2 and H's event 1 of one architecture source.
+		catalogued := bindPairs(t, [3]string{"2", "1", "events[architecture-source-sha256=0a1b2c].id"}).IDBinder
+		for _, table := range []string{"events", "first|events"} {
+			if key, ok := resolveR4RightRowKey(table, "id=2", map[string]r4TableRow{"id=1": {Key: "id=1"}}, catalogued); !ok || key != "id=1" {
+				t.Errorf("%s: an id bound by its catalogued events row must take the pair, got %q (%v)", table, key, ok)
+			}
+		}
+		if key, ok := resolveR4RightRowKey("first|published", "event_id=2", map[string]r4TableRow{"event_id=1": {Key: "event_id=1"}}, catalogued); !ok || key != "event_id=1" {
+			t.Errorf("an event_id bound by its catalogued events row must take the pair, got %q (%v)", key, ok)
+		}
+		if key, ok := resolveR4RightRowKey("message_deliveries", "message_id=m,attempt=2", map[string]r4TableRow{"message_id=m,attempt=1": {Key: "message_id=m,attempt=1"}}, catalogued); ok {
+			t.Errorf("an attempt must not take a catalogued events id's pair, got %q", key)
+		}
+	})
+
+	t.Run("row-pairing-ends-where-a-bind-leaves-the-left-key-on-no-right-row", func(t *testing.T) {
+		// One message stands on both sides and the binder pairs it with another message, so once the
+		// rows' attempts bind, the left key resolves to a delivery of that other message.
+		const shared, other = "0195d1a0-3242-7000-8000-0000000000f3", "0195d1a0-3242-7000-8000-0000000000f4"
+		res := within(t, delivery(lWin, shared, "1"), delivery(rWin, shared, "2"), bindPairs(t, [3]string{shared, other, "messages.id"}))
+		lKey, rKey := "message_id="+shared+",attempt=1", "message_id="+shared+",attempt=2"
+		named := slices.ContainsFunc(res.Differences, func(d string) bool {
+			return strings.HasPrefix(d, "table:message_deliveries["+lKey+"] ") && strings.Contains(d, "right row ["+rKey+"]") &&
+				strings.Contains(d, "message_id="+shared+" as message_id="+other+" (messages.id)")
+		})
+		if res.Equal || !named || !rowUnpaired(res, "message_deliveries") {
+			t.Fatalf("a bind that leaves the left key on no right row must end pairing with a difference naming the table, both keys, the key part the binder rewrote and its pair's source: %v", res.Differences)
+		}
+	})
+
 	t.Run("nested-json-times-are-set-aside-for-pairing", func(t *testing.T) {
 		resolution := func(win identifierTimeWindow, seq int, kind string, at time.Time) identifierObservedAnswer {
 			to, err := json.Marshal(map[string]string{"kind": kind, "at": at.Format(time.RFC3339Nano)})
@@ -18892,4 +19333,117 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestIdentifierMemLineNamesEachReadingAndEachItCannotRead holds a mem line (identifierMemLine) to
+// its form, each value as its source reads it and each value whose read fails as unread, and each
+// reader a live run uses to what its files name: VmRSS, the processes that descend from a pid by
+// the parents their stat files name, the cgroup v2 working set or the cgroup v1 usage, and a tree's
+// apparent size.
+func TestIdentifierMemLineNamesEachReadingAndEachItCannotRead(t *testing.T) {
+	t.Parallel()
+	unreadable := errors.New("unreadable")
+	src := identifierMemSources{
+		goMetric: func(name string) (uint64, error) {
+			switch name {
+			case "/memory/classes/heap/objects:bytes":
+				return 100, nil
+			case "/gc/heap/goal:bytes":
+				return 200, nil
+			case "/memory/classes/total:bytes":
+				return 300, nil
+			}
+			return 0, unreadable
+		},
+		goroutines: func() int { return 7 },
+		rss:        func() (uint64, error) { return 4096, nil },
+		children:   func() (int, uint64, error) { return 3, 12288, nil },
+		sandbox:    func() (uint64, error) { return 0, unreadable },
+		pgdata:     func() (uint64, error) { return 2048, nil },
+	}
+	if got, want := identifierMemLine("tick", "TestIdentifierRefusalsLive/r4/a", "compare", src),
+		"mem: at=tick case=TestIdentifierRefusalsLive/r4/a phase=compare go_heap=100 go_goal=200 go_total=300 goroutines=7 rss=4096 children=3 children_rss=12288 sandbox=unread pgdata=2048"; got != want {
+		t.Fatalf("mem line:\n got %s\nwant %s", got, want)
+	}
+	src.goMetric = func(string) (uint64, error) { return 0, unreadable }
+	src.children = func() (int, uint64, error) { return 0, 0, unreadable }
+	if got, want := identifierMemLine("case-end", "TestIdentifierRefusalsLive/r4/a", "", src),
+		"mem: at=case-end case=TestIdentifierRefusalsLive/r4/a phase= go_heap=unread go_goal=unread go_total=unread goroutines=7 rss=4096 children=unread children_rss=unread sandbox=unread pgdata=2048"; got != want {
+		t.Fatalf("mem line with unreadable values:\n got %s\nwant %s", got, want)
+	}
+	for _, name := range []string{"/memory/classes/heap/objects:bytes", "/gc/heap/goal:bytes", "/memory/classes/total:bytes"} {
+		if _, err := identifierGoMetric(name); err != nil {
+			t.Errorf("this runtime must keep %s: %v", name, err)
+		}
+	}
+
+	dir := t.TempDir()
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proc := filepath.Join(dir, "proc")
+	// 100 is the test binary, 101 and 102 its children and 103 a child of 102; 104, a zombie child of
+	// 102, names no VmRSS, and 200 descends from none of them, though its command name holds a
+	// parenthesis and the number 100.
+	for pid, files := range map[string][2]string{
+		"100": {"100 (dispatch.test) S 1 100 100", "Name:\tdispatch.test\nVmRSS:\t    1000 kB\n"},
+		"101": {"101 (envoy-dispatch) S 100 100 100", "VmRSS:\t2 kB\n"},
+		"102": {"102 (sh) S 100 100 100", "VmRSS:\t3 kB\n"},
+		"103": {"103 (nats-server) S 102 100 100", "VmRSS:\t5 kB\n"},
+		"104": {"104 (sh) Z 102 100 100", "Name:\tsh\nState:\tZ (zombie)\n"},
+		"200": {"200 (a) S 100 (b) S 1 200 200", "VmRSS:\t50 kB\n"},
+	} {
+		write(filepath.Join(proc, pid, "stat"), files[0])
+		write(filepath.Join(proc, pid, "status"), files[1])
+	}
+	write(filepath.Join(proc, "meminfo"), "MemTotal: 1 kB\n")
+	if rss, err := identifierProcRSS(filepath.Join(proc, "100", "status")); err != nil || rss != 1000*1024 {
+		t.Errorf("a VmRSS of 1000 kB reads as %d bytes (%v), want %d", rss, err, 1000*1024)
+	}
+	if _, err := identifierProcRSS(filepath.Join(proc, "104", "status")); err == nil {
+		t.Error("a status that names no VmRSS must read as unread")
+	}
+	if n, rss, err := identifierProcChildren(proc, 100); err != nil || n != 3 || rss != 10*1024 {
+		t.Errorf("the descendants of 100 read as %d processes of %d bytes (%v), want 3 of %d", n, rss, err, 10*1024)
+	}
+	if _, _, err := identifierProcChildren(filepath.Join(dir, "absent"), 100); err == nil {
+		t.Error("a /proc that cannot be listed must read as unread")
+	}
+
+	v2, v1 := filepath.Join(dir, "cgroup-v2"), filepath.Join(dir, "cgroup-v1")
+	write(filepath.Join(v2, "memory.current"), "5000\n")
+	write(filepath.Join(v2, "memory.stat"), "anon 3000\nactive_file 800\ninactive_file 1200\n")
+	write(filepath.Join(v1, "memory", "memory.usage_in_bytes"), "7000\n")
+	for root, want := range map[string]uint64{v2: 3800, v1: 7000} {
+		if got, err := identifierCgroupMemory(root); err != nil || got != want {
+			t.Errorf("the cgroup memory under %s reads as %d (%v), want %d", root, got, err, want)
+		}
+	}
+	if _, err := identifierCgroupMemory(filepath.Join(dir, "absent")); err == nil {
+		t.Error("a cgroup with no memory file must read as unread")
+	}
+
+	pgdata := filepath.Join(dir, "pgdata")
+	write(filepath.Join(pgdata, "PG_VERSION"), "17\n")
+	write(filepath.Join(pgdata, "base", "1", "1259"), strings.Repeat("x", 8192))
+	var want uint64
+	for _, path := range []string{pgdata, filepath.Join(pgdata, "PG_VERSION"), filepath.Join(pgdata, "base"), filepath.Join(pgdata, "base", "1"), filepath.Join(pgdata, "base", "1", "1259")} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want += uint64(info.Size())
+	}
+	if got, err := identifierTreeBytes(pgdata); err != nil || got != want {
+		t.Errorf("the apparent size of %s reads as %d (%v), want %d", pgdata, got, err, want)
+	}
+	if _, err := identifierTreeBytes(filepath.Join(dir, "absent")); err == nil {
+		t.Error("a tree that does not stand must read as unread")
+	}
 }
