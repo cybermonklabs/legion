@@ -762,8 +762,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 // does, no member answers a read of the consumer (jsConsumerInfoRequest: the storing member holds
 // no assignment of it any more, and the meta leader holds the assignment of a group it is no member
 // of), and the registration's read of its current, which consumernames sends once, waits out the
-// whole request bound (storedMessageWait): run 49507241416 failed the row so, "register again:
-// context deadline exceeded". Here the meta leader is held before it applies a decoy consumer's
+// whole request bound (storedMessageWait). Here the meta leader is held before it applies a decoy consumer's
 // assignment, committed before the removal, and let go once its API worker has taken a second read
 // of the removed consumer, which only a removal that reads the consumer again sends
 // (removeFromOutside). The registration after the removal must be answered with a new consumer.
