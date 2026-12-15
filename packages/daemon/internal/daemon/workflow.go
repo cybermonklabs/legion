@@ -1007,10 +1007,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.issueLocks = &issuelock.Locks{}
 	engineCfg.IssueLocks = w.issueLocks
 	w.engine = workflow.New(w.records, engineCfg, log)
-	adapter := workflowcore.New(w.records, w.engine)
-	w.coreRearm, w.coreBooted = make(chan struct{}, 1), make(chan struct{})
-	w.runner = w.coreRunner(adapter)
-	w.engine.UseCoreEvents(workflowcore.NewEvents(w.runner, adapter))
+	w.wireCore()
 	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
@@ -3322,7 +3319,7 @@ func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, i
 }
 
 // restartCore tells the workflow core's state of each issue the runner holds, which are this
-// project's (coreRunner), that the runner started again, under key, the boot's. The restart changes
+// project's (wireCore), that the runner started again, under key, the boot's. The restart changes
 // no state, so an issue whose apply fails is logged and holds up neither the other issues nor the
 // boot.
 func (w *workflowRuntime) restartCore(ctx context.Context, key string) error {
@@ -3338,11 +3335,18 @@ func (w *workflowRuntime) restartCore(ctx context.Context, key string) error {
 	return nil
 }
 
-// coreRunner is the daemon's runner of the workflow core over adapter (workflowcore.Runner), on the
-// daemon's clock, the engine's, and owning the issues of this daemon's project alone
-// (ownsCoreSubject): the issues its boot restarts and every sweep delivers.
-func (w *workflowRuntime) coreRunner(adapter workflowcore.Core) *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect] {
-	return workflowcore.Runner(w.pool, adapter).WithClock(w.engine).Owning(w.ownsCoreSubject).OnApplied(w.rearmCore)
+// wireCore gives the runtime the workflow core as the daemon runs it: the adapter over the runtime's
+// records and engine, the core timer's channels (coreRearm, coreBooted), the core's runner on the
+// daemon's clock, the engine's, owning the issues of this daemon's project alone (ownsCoreSubject)
+// and re-arming the timer after each apply (rearmCore), and the engine's door to that runner
+// (UseCoreEvents). openWorkflow wires it once the engine stands, and so does every runtime a test
+// builds by hand that boots, sweeps or delivers an owed start: the core is never absent where the
+// daemon has one.
+func (w *workflowRuntime) wireCore() {
+	adapter := workflowcore.New(w.records, w.engine)
+	w.coreRearm, w.coreBooted = make(chan struct{}, 1), make(chan struct{})
+	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(w.engine).Owning(w.ownsCoreSubject).OnApplied(w.rearmCore)
+	w.engine.UseCoreEvents(workflowcore.NewEvents(w.runner, adapter))
 }
 
 // ownsCoreSubject says whether subject, a subject of the workflow core's runner, is an issue of this
@@ -3354,7 +3358,7 @@ func (w *workflowRuntime) ownsCoreSubject(subject string) bool {
 }
 
 // sweepCore delivers what is due of this project's issues in the workflow core's runner
-// (corerun.Runner.Sweep, coreRunner): its kept deadlines and the work, controller and outage points
+// (corerun.Runner.Sweep, wireCore): its kept deadlines and the work, controller and outage points
 // of its obligations, which fire nowhere else. The boot sweeps after its restart (booted), the
 // entry sweep's tick sweeps every period after (tickEntrySweep), and the core's timer sweeps at each
 // due time between (wakeAtCorePoints), which each sweep re-arms. A sweep that fails is logged, and
@@ -3368,7 +3372,7 @@ func (w *workflowRuntime) sweepCore(ctx context.Context) {
 }
 
 // rearmCore asks the core's timer to read the next due time again (wakeAtCorePoints): after each
-// apply of the core's runner commits (coreRunner's OnApplied) and after each sweep. It never
+// apply of the core's runner commits (wireCore's OnApplied) and after each sweep. It never
 // blocks, and in a runtime with no timer it does nothing.
 func (w *workflowRuntime) rearmCore() {
 	select {

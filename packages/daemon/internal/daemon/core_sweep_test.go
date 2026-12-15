@@ -49,7 +49,7 @@ func (r *movingCoreRunner) set(next time.Duration) {
 }
 
 // The core's timer (wakeAtCorePoints) is armed for the runner's next due time and re-armed when an
-// apply commits (rearmCore, which coreRunner's OnApplied calls): an apply that keeps a point earlier
+// apply commits (rearmCore, which wireCore's OnApplied calls): an apply that keeps a point earlier
 // than the one the timer is armed for has it swept at that point, not at the later one. The
 // control, in the same shape, is the same earlier point with no re-arm: the timer stays armed an
 // hour out and sweeps nothing. Both timers stop with their daemon.
