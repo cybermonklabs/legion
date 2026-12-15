@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -960,6 +961,56 @@ func TestAConfirmationAfterARestartNamesTheEarlierDaemonsSend(t *testing.T) {
 	}
 	if r := sendReading(got, first.SendID); r != readDelivered {
 		t.Fatalf("the earlier daemon's send the worker ran reads %q, want %q", r, readDelivered)
+	}
+}
+
+// A worker event whose write the daemon's own stop cut short is logged at Info: the stop cancelled
+// the machine's context, and the database refused nothing. A write that ran out its bound while
+// the daemon stops waited on the database, and a cancellation the stop did not make is no stop's,
+// so both stay at Error, as every other failed write does (writeWorkerEvent). The write here is the
+// confirmation of an earlier daemon's send, which a result that ran a turn records first.
+func TestALaneWriteTheDaemonsStopCutShortIsLoggedAtInfo(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		stopping bool
+		err      error
+		want     slog.Level
+	}{
+		{name: "cancelled by the stop", stopping: true, err: context.Canceled, want: slog.LevelInfo},
+		{name: "out of its bound while the daemon stops", stopping: true, err: context.DeadlineExceeded, want: slog.LevelError},
+		{name: "cancelled while the daemon runs", stopping: false, err: context.Canceled, want: slog.LevelError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			c := queuedClaim()
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			h.reach(StateReady)
+			h.m.Wait()
+			h.m.deps.WorkerEvent = func(context.Context, WorkerEvent) error {
+				return fmt.Errorf("queue the worker event: %w", tc.err)
+			}
+			if tc.stopping {
+				h.shutdown()
+			}
+
+			_ = h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: "delivery-1",
+				SendID: "delivery-1.EARLIERDAEMON", AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
+			h.m.Wait()
+
+			lines := h.records.of(workerEventWriteLine)
+			if len(lines) != 1 {
+				t.Fatalf("the failed lane write is logged %d times, want once", len(lines))
+			}
+			if kind, _ := lines[0].attr("kind"); kind.String() != string(WorkerEventPromptConfirmed) {
+				t.Fatalf("the failed lane write is of kind %s, want %s", kind, WorkerEventPromptConfirmed)
+			}
+			if lines[0].level != tc.want {
+				t.Fatalf("the failed lane write is logged at %s, want %s", lines[0].level, tc.want)
+			}
+		})
 	}
 }
 

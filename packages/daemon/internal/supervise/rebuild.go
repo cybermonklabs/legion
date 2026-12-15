@@ -318,6 +318,7 @@ func (m *Machine) giveBackHeld() {
 // Kept as they are, each for its reason:
 //
 //   - mu, idle, decidingMu, deciding: the lock the decision holds, and its waiters.
+//   - section: the name of the section outside Handle that holds the lock.
 //   - ctx, deps, log: the values NewMachine was given.
 //   - onDurableState: the daemon installs it after NewMachine (internal/daemon's supervisor.add).
 //   - keptPlace: the position a suspension or stop kept for the claim's next launch
@@ -327,8 +328,9 @@ func (m *Machine) giveBackHeld() {
 //   - turnsEnded: a count the daemon reads across decisions (internal/daemon's supervisor.add).
 //   - seq: a timer armed before the rebuild must stay fenced out by its sequence.
 //   - goroutines: sends and revocations still running report to it, and Wait waits on it.
+//   - registrationEvents: the Taken callbacks of a registration still running report to it.
 //   - startMu, cancelStart, startStopped: a start's cancel belongs to the decision that holds mu.
-//   - turnOutcomeDecided: a test's hook.
+//   - turnOutcomeDecided, sendAsked: a test's hooks.
 //   - launchWritten: the channel of the decision HandleStart runs, set and cleared by that
 //     decision's handle, so it belongs to the decision and not to the claim.
 //   - turnOutcomeFailed: HandleTurnOutcome reads it, and clears it, after the rebuild.
@@ -347,6 +349,10 @@ func (m *Machine) giveBackHeld() {
 //     refused (PublishUpdateAsk), which the row read again does not hold.
 //   - bootRelaunchOwed: whether the boot's relaunch of a launch it released is still to be
 //     decided, which the row read again does not hold; that relaunch's decision clears it.
+//   - launchProfiles: a launch this machine started may still send its final totals, whose row
+//     names the profile it ran.
+//   - sends: the worker lane recorded these sends, and a refusal after the rebuild still reads
+//     what each was answered (recordPromptRefused).
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and

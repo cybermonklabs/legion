@@ -3,7 +3,9 @@ package supervise
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -2255,12 +2257,20 @@ func wantAsTheRebuildLeftIt(t *testing.T, h *harness, rebuilt Delivery) {
 // (heldLaneWrite).
 var laneWriteRefused = errors.New("the store could not take the prompt")
 
-// wantLaneWriteLogged fails t unless the refused write of the resend's prompt was logged once,
-// where it failed (writeWorkerEvent), with the store's error.
+// wantLaneWriteLogged fails t unless the refused write of the resend's prompt was logged once at
+// Error, where it failed (writeWorkerEvent), with the store's error.
 func wantLaneWriteLogged(t *testing.T, h *harness) {
 	t.Helper()
-	if lines := h.logs.lines("supervise: recording a worker event", "kind=prompt", laneWriteRefused.Error()); len(lines) != 1 {
-		t.Fatalf("lines of the refused lane write = %v, want one naming the store's error", lines)
+	var refused []loggedRecord
+	for _, r := range h.records.of(workerEventWriteLine) {
+		kind, _ := r.attr("kind")
+		failure, _ := r.attr("error")
+		if kind.String() == string(WorkerEventPrompt) && strings.Contains(failure.String(), laneWriteRefused.Error()) {
+			refused = append(refused, r)
+		}
+	}
+	if len(refused) != 1 || refused[0].level != slog.LevelError {
+		t.Fatalf("lines of the refused lane write = %+v, want one at Error naming the store's error", refused)
 	}
 }
 
@@ -2269,8 +2279,7 @@ func wantLaneWriteLogged(t *testing.T, h *harness) {
 // The send asks again once the write ends, so its outcome is the answer (errSendAnswered) and not
 // the store's failure, which the fence would pass for a send the rebuild forgot and read as a lost
 // prompt, sending the task again (refused). It writes no prompt, records no send failure, and
-// leaves the task as the rebuild left it. The write's failure is logged where it happened, though
-// the outcome no longer names it.
+// leaves the task as the rebuild left it. The write's failure is logged where it happened.
 func TestAnAnswerDuringAFailedLaneWriteLeavesTheForgottenResendUnsent(t *testing.T) {
 	t.Parallel()
 	h, gated, handle := adoptionGatedReady(t)
