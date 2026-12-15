@@ -3,14 +3,19 @@ package mergebotgithub_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 type queueReader interface {
@@ -185,5 +190,31 @@ func TestQueueHistoryReadsTheAppFromGitHubsRecordedActorShapes(t *testing.T) {
 				t.Fatalf("history = %q, %v; want %q", state, err, tc.want)
 			}
 		})
+	}
+}
+
+// A queue timeline that cannot tell which App writes the queue says why: the writer's own answer
+// to GET /app stays on the error, so a rate limit or a refused key reads as itself.
+func TestQueueHistoryKeepsWhyItCouldNotIdentifyTheWriter(t *testing.T) {
+	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+		githubtest.Unexpected(t, w, r)
+	})
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = fmt.Fprint(w, `{"message":"A JSON web token could not be decoded"}`)
+	}})
+	_, pem := githubapptest.Key(t)
+	writer, err := githubapp.NewRepositoryWriter(&auth.AppConfig{ID: 99, ClientID: "Iv1.writer", PEM: pem}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, ok := any(mergebotgithub.New(client).WrittenBy(writer)).(queueReader)
+	if !ok {
+		t.Fatal("queue reads are unavailable")
+	}
+	_, _, err = reader.QueueHistory(t.Context(), repo, 7, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+	var status *githubapp.StatusError
+	if !errors.As(err, &status) || status.Status != http.StatusUnauthorized {
+		t.Fatalf("history error = %v, want it to carry GitHub's 401 to the writer's GET /app", err)
 	}
 }

@@ -126,8 +126,8 @@ func (r Reads) QueueRemovalHistory(ctx context.Context, repo string, number int,
 func (r Reads) queueHistory(ctx context.Context, repo string, number int, since time.Time, removal bool) (string, time.Time, error) {
 	const query = `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){timelineItems(first:100,after:$cursor,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){pageInfo{hasNextPage endCursor} nodes{__typename ... on AddedToMergeQueueEvent{id createdAt actor{__typename login}} ... on RemovedFromMergeQueueEvent{id createdAt actor{__typename login}}}}}}}`
 	_, slug, err := r.writer.AppIdentity(ctx)
-	if err != nil || slug == "" {
-		return "", time.Time{}, errors.New("cannot identify the queue-writing App")
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("cannot identify the queue-writing App: %w", err)
 	}
 	var cursor *string
 	seen := map[string]bool{}
