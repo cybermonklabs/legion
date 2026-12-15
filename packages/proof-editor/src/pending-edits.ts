@@ -24,6 +24,7 @@
  */
 
 import { committed, settled } from "./indexed-db";
+import { PendingCount } from "./pending-count";
 
 const DATABASE = "dispatch-pending-edits";
 const STORE = "edits";
@@ -121,8 +122,17 @@ export interface PendingEdits {
   /** Marks each row `keys` names that is still stored as one that parks, in one transaction, and
    * moves each such row of the old form to the new form in it. */
   park(keys: readonly PendingKey[]): Promise<void>;
-  /** The rows this document holds for this store's reader, from every client (`PendingTally`). */
+  /** The rows this document holds for this store's reader, from every client (`PendingTally`).
+   * The first tally reads them; the store then keeps the count, changed by its own records and
+   * clears, until something it does not follow changes the rows - its drop or park, a write it
+   * refused, a write of another store of this tab or of another tab, or `refresh`. */
   tally(): Promise<PendingTally>;
+  /** Reads the document's rows again at the next tally: an admission's, where another tab, or a
+   * build that announces nothing, may have changed them. */
+  refresh(): void;
+  /** Calls `listener` when another store of this tab, or another tab, changed the document's
+   * rows, whose count the next tally reads again; answers the call that stops it. */
+  onChangedElsewhere(listener: () => void): () => void;
   close(): void;
 }
 
@@ -210,6 +220,71 @@ async function withDatabase<T>(none: T, use: (database: IDBDatabase) => Promise<
   }
 }
 
+/** A row's key as one string, for the count's map. */
+function keyText([storedId, clientId, seq]: PendingKey): string {
+  return `${storedId}\u0000${clientId}\u0000${seq}`;
+}
+
+/** The channel a tab's stores tell every other tab's on that a document's rows changed. */
+const CHANNEL = "dispatch-pending-edits";
+
+/** This tab's stores of each document: what each does when another writer changes its rows. */
+const listening = new Map<string, Set<() => void>>();
+
+/** This tab's end of `CHANNEL`, open while a store listens. A channel delivers nothing it posts
+ *  to itself, so this tab hears each change of another tab once. */
+let channel: BroadcastChannel | undefined;
+
+/** Calls `changed` when another store of this tab, or another tab, changes `artifactId`'s rows;
+ *  answers the call that stops it. */
+function listen(artifactId: string, changed: () => void): () => void {
+  let stores = listening.get(artifactId);
+  if (stores === undefined) {
+    stores = new Set();
+    listening.set(artifactId, stores);
+  }
+  stores.add(changed);
+  if (channel === undefined && typeof BroadcastChannel === "function") {
+    channel = new BroadcastChannel(CHANNEL);
+    channel.onmessage = (event: MessageEvent) => {
+      const told = (event.data as { artifactId?: unknown } | null)?.artifactId;
+      if (typeof told !== "string") return;
+      for (const tell of listening.get(told) ?? []) tell();
+    };
+    // A test process, or a page, ends whether or not this channel is open.
+    (channel as { unref?: () => void }).unref?.();
+  }
+  const held = stores;
+  return () => {
+    held.delete(changed);
+    if (held.size === 0) listening.delete(artifactId);
+    if (listening.size === 0 && channel !== undefined) {
+      channel.close();
+      channel = undefined;
+    }
+  };
+}
+
+/** Tells this tab's other stores of `artifactId` at once that its rows change - each reads them
+ *  again with a transaction created after the change's - and every other tab once `done`
+ *  settles, whether or not the change was made. `except` is the writing store's own listener. */
+function announce(artifactId: string, except: (() => void) | undefined, done: Promise<void>): void {
+  for (const tell of listening.get(artifactId) ?? []) {
+    if (tell !== except) tell();
+  }
+  const tellOtherTabs = (): void => {
+    if (typeof BroadcastChannel !== "function") return;
+    if (channel !== undefined) {
+      channel.postMessage({ artifactId });
+      return;
+    }
+    const once = new BroadcastChannel(CHANNEL);
+    once.postMessage({ artifactId });
+    once.close();
+  };
+  done.then(tellOtherTabs, tellOtherTabs);
+}
+
 /**
  * Opens the store of one document's rows for the tab whose Yjs client is `clientId`. Each row it
  * records names `deleteCount`, the count of the document's deletes the tab's connection carries
@@ -247,6 +322,71 @@ export async function openPendingEdits(
   const readable = async (): Promise<PendingRow[]> =>
     (await readDocumentRows(database, artifactId)).filter((row) => visibleTo(row, writer.login));
 
+  // The tally's count, kept in memory from one read of the document's rows (`PendingCount`) and
+  // changed by this store's own records and clears as each is asked for, the order IndexedDB runs
+  // their transactions in. Undefined where the next tally reads the document again: before the
+  // first, and once something this store does not follow changed the rows - a drop or a park, a
+  // write the store refused, another store's write (`announce`), or an admission (`refresh`).
+  let count: PendingCount | undefined;
+  let reading: Promise<PendingCount> | undefined;
+  // A change met while a read is in flight: the read's answer is stale, and it reads again.
+  let readStale = false;
+  // This store's own changes asked for after an in-flight read's transaction was created, which
+  // that read does not see: each is made on the read's answer.
+  let sinceRead: ((counted: PendingCount) => void)[] | undefined;
+  // The lowest sequence number of this client a row of the count may still hold.
+  let lowestOwn = 1;
+  const changedElsewhere = new Set<() => void>();
+  const forget = (): void => {
+    count = undefined;
+    if (reading !== undefined) readStale = true;
+  };
+  const change = (apply: (counted: PendingCount) => void): void => {
+    if (count !== undefined) apply(count);
+    else sinceRead?.push(apply);
+  };
+  const told = (): void => {
+    forget();
+    for (const listener of changedElsewhere) listener();
+  };
+  const stopListening = listen(artifactId, told);
+  // Tells the document's other stores of this write, and reads the document again where the
+  // write fails, since the count may hold a change the store never made.
+  const written = (done: Promise<void>): Promise<void> => {
+    announce(artifactId, told, done);
+    return done.catch((error: unknown) => {
+      forget();
+      throw error;
+    });
+  };
+  const read = (): Promise<PendingCount> => {
+    reading ??= (async () => {
+      for (;;) {
+        readStale = false;
+        sinceRead = [];
+        // Its transaction is created here, before the first await: every change asked for after
+        // this line is one the read does not see, and goes to `sinceRead`.
+        const rows = readable();
+        const fresh = new PendingCount();
+        for (const row of await rows) {
+          fresh.add(keyText([row.artifactId, row.clientId, row.seq]), {
+            at: row.at,
+            kept: keptUnsent(row, deleteCount),
+          });
+        }
+        for (const apply of sinceRead) apply(fresh);
+        sinceRead = undefined;
+        if (!readStale) {
+          count = fresh;
+          return fresh;
+        }
+      }
+    })().finally(() => {
+      reading = undefined;
+    });
+    return reading;
+  };
+
   return {
     record(update) {
       seq += 1;
@@ -260,14 +400,26 @@ export async function openPendingEdits(
         ...(writer.login === undefined ? {} : { login: writer.login }),
         ...(writer.document === undefined ? {} : { document: writer.document }),
       };
-      return { seq, written: write((store) => store.add(row)) };
+      const key = keyText([storedId, clientId, seq]);
+      change((counted) => counted.add(key, { at: row.at, kept: keptUnsent(row, deleteCount) }));
+      return { seq, written: written(write((store) => store.add(row))) };
     },
     clear(at) {
-      return write((store) => store.delete([storedId, clientId, at]));
+      change((counted) => counted.remove(keyText([storedId, clientId, at])));
+      return written(write((store) => store.delete([storedId, clientId, at])));
     },
     clearThrough(through) {
-      return write((store) =>
-        store.delete(IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, through]))
+      const from = lowestOwn;
+      lowestOwn = Math.max(lowestOwn, through + 1);
+      change((counted) => {
+        for (let at = from; at <= through; at += 1) {
+          counted.remove(keyText([storedId, clientId, at]));
+        }
+      });
+      return written(
+        write((store) =>
+          store.delete(IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, through]))
+        )
       );
     },
     async restoreRows() {
@@ -286,48 +438,52 @@ export async function openPendingEdits(
         );
     },
     drop(keys) {
-      return write((store) => {
-        for (const key of keys) {
-          store.delete(key);
-        }
-      });
+      forget();
+      return written(
+        write((store) => {
+          for (const key of keys) {
+            store.delete(key);
+          }
+        })
+      );
     },
     park(keys) {
-      return write((store) => {
-        for (const key of keys) {
-          const read = store.get(key);
-          read.onsuccess = () => {
-            const row = read.result as PendingRow | undefined;
-            if (row === undefined) {
-              return;
-            }
-            if (row.artifactId.startsWith(NEW_FORM)) {
-              store.put({ ...row, parked: true });
-              return;
-            }
-            store.delete(key);
-            // `add`, never `put`: a key of the new form already taken aborts the move and leaves
-            // the row where it was, rather than overwrite another row.
-            store.add({ ...row, artifactId: NEW_FORM + row.artifactId, parked: true });
-          };
-        }
-      });
+      forget();
+      return written(
+        write((store) => {
+          for (const key of keys) {
+            const found = store.get(key);
+            found.onsuccess = () => {
+              const row = found.result as PendingRow | undefined;
+              if (row === undefined) {
+                return;
+              }
+              if (row.artifactId.startsWith(NEW_FORM)) {
+                store.put({ ...row, parked: true });
+                return;
+              }
+              store.delete(key);
+              // `add`, never `put`: a key of the new form already taken aborts the move and leaves
+              // the row where it was, rather than overwrite another row.
+              store.add({ ...row, artifactId: NEW_FORM + row.artifactId, parked: true });
+            };
+          }
+        })
+      );
     },
     async tally() {
-      let count = 0;
-      let kept = 0;
-      let oldestAt: number | undefined;
-      for (const row of await readable()) {
-        if (keptUnsent(row, deleteCount)) {
-          kept += 1;
-        } else {
-          count += 1;
-          oldestAt = oldestAt === undefined ? row.at : Math.min(oldestAt, row.at);
-        }
-      }
-      return { count, kept, oldestAt };
+      const counted = count ?? (await read());
+      return { count: counted.count, kept: counted.kept, oldestAt: counted.oldestAt() };
+    },
+    refresh: forget,
+    onChangedElsewhere(listener) {
+      changedElsewhere.add(listener);
+      return () => {
+        changedElsewhere.delete(listener);
+      };
     },
     close() {
+      stopListening();
       database.close();
     },
   };
@@ -378,6 +534,15 @@ export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> 
     for (const key of keys) {
       store.delete(key);
     }
-    await committed(transaction);
+    const done = committed(transaction);
+    const documents = new Set(
+      keys.map(([storedId]) =>
+        storedId.startsWith(NEW_FORM) ? storedId.slice(NEW_FORM.length) : storedId
+      )
+    );
+    for (const artifactId of documents) {
+      announce(artifactId, undefined, done);
+    }
+    await done;
   });
 }

@@ -196,6 +196,11 @@ export function startPendingSync({
         sent = [];
         derived = [];
       }
+      // A row another tab of this document writes or clears changes the count this tab shows,
+      // and the store reads it again for the report that follows.
+      edits?.onChangedElsewhere(() => {
+        if (!destroyed) void report();
+      });
       return edits;
     });
   const report = (): Promise<void> => {
@@ -408,6 +413,9 @@ export function startPendingSync({
     const admittedReadOnly = readOnly;
     syncedReadOnly = admittedReadOnly;
     const edits = await ready;
+    // Another tab, or a build that tells no tab of its writes, may have changed the rows since
+    // this store last read them: the admission's count reads them again.
+    edits?.refresh();
     if (destroyed || edits === undefined || admittedReadOnly) {
       await report();
       return;

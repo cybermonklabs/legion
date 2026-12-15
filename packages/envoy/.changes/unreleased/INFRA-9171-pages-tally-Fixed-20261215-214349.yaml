@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Typing in a document for a long time without a connection no longer slows each keystroke. A
+  page counted the edits saved in the browser by reading every saved edit of the document after
+  each keystroke, so each keystroke cost more than the one before. The page now keeps the count as
+  it saves and clears edits, and reads the saved edits again only at an admission or when another
+  tab of the browser tells it that it changed them.
+time: 2026-12-15T21:43:49.000000000Z
+custom:
+    Issue: INFRA-9171

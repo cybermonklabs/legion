@@ -48,6 +48,9 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 - No path deletes an unsent edit the page cannot send: such a row is parked, and only the person's Discard, an acknowledgement or an applied restore deletes a row (`src/pending-edits.ts`).
   Rows are keyed by the document's id behind `"\u0001"`, out of the reach of an older build's tab, which deletes rows in `[id] .. [id, []]`; this build reads both forms.
   A row records the count of the document's deletes and the signed-in login, and a row of another login is neither restored nor counted.
+  A store keeps the count it reports after every stored and acknowledged row in memory (`src/pending-count.ts`), from one read of the document's rows, and changes it with its own records and clears, so a keystroke reads no row.
+  It reads the rows again where it cannot follow a change: its drop or park, a write it refused, an admission, and a write another store makes, which tells this tab's other stores at once and other tabs on the `dispatch-pending-edits` broadcast channel.
+  A build before this one tells no tab of its writes, so its rows are counted from the next admission.
 
 ## Build and deploy
 

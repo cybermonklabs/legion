@@ -1,4 +1,5 @@
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import { IDBObjectStore } from "fake-indexeddb";
 import * as Y from "yjs";
 
 import {
@@ -425,4 +426,103 @@ test("discarding deletes exactly the keys it is given, in either form", async ()
     [false, 2],
     [true, 1],
   ]);
+});
+
+// A page reports its count after every row it stores and every row the server acknowledges, so a
+// tally that read the whole document each time cost every keystroke of a long offline session a
+// read of every row before it. After its first count, a store keeps the count in memory and reads
+// no row again until something it cannot follow changes the document.
+test("a store reads the document's rows for its first tally and for none after its own records and clears", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 101);
+  const getAll = spyOn(IDBObjectStore.prototype, "getAll");
+  try {
+    await store.tally();
+    const firstReads = getAll.mock.calls.length;
+    expect(firstReads).toBeGreaterThan(0);
+    const updates = edits(
+      101,
+      Array.from({ length: 20 }, (_, index) => `${index}`)
+    );
+    for (const update of updates) {
+      await store.record(update).written;
+      await store.tally();
+    }
+    await store.clearThrough(10);
+    await store.tally();
+    await store.clear(15);
+    expect(await store.tally()).toMatchObject({ count: 9, kept: 0 });
+    expect(getAll.mock.calls.length).toBe(firstReads);
+  } finally {
+    getAll.mockRestore();
+  }
+});
+
+// What the store keeps in memory must stay what a read of the store would count. Each step is
+// checked against a store opened afresh, whose first tally reads every row.
+test("a store's count after records, clears and another store's rows equals a fresh read at every step", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 111);
+  const other = await open(artifact, 112);
+  const fresh = async () => (await open(artifact, 113)).tally();
+  const updates = edits(
+    111,
+    Array.from({ length: 12 }, (_, index) => `${index}`)
+  );
+  const steps: (() => Promise<unknown>)[] = [
+    ...updates.slice(0, 6).map((update) => () => store.record(update).written),
+    () => store.clear(2),
+    () => other.record(edit(112, "elsewhere")).written,
+    () => store.clearThrough(4),
+    ...updates.slice(6).map((update) => () => store.record(update).written),
+    () => store.clearThrough(9),
+    () => other.clearThrough(1),
+  ];
+  await store.tally();
+  for (const step of steps) {
+    await step();
+    expect(await store.tally()).toEqual(await fresh());
+  }
+});
+
+// A row another store of this browser writes - another tab's, or a write this store did not make
+// - is counted at the next tally: the writer tells this tab's stores of the document at once, and
+// the stores of every other tab through the channel `dispatch-pending-edits`, and a store told so
+// reads the document again.
+test("a store counts a row another tab announces, and tells its listener", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 121);
+  expect((await store.tally()).count).toBe(0);
+  const told = Promise.withResolvers<void>();
+  const stop = store.onChangedElsewhere(() => told.resolve());
+  try {
+    // Another tab's write: the row put below the store, and the tab's word on the channel.
+    await putOldFormRow({
+      artifactId: artifact,
+      at: 1,
+      clientId: 122,
+      seq: 1,
+      update: edit(122, "x"),
+    });
+    const elsewhere = new BroadcastChannel("dispatch-pending-edits");
+    elsewhere.postMessage({ artifactId: artifact });
+    elsewhere.close();
+    await told.promise;
+    expect((await store.tally()).count).toBe(1);
+  } finally {
+    stop();
+  }
+});
+
+// A row whose write the store refuses is not counted: here another store of the same client took
+// the sequence number first, so the add meets a key already stored.
+test("a store does not count a row whose write failed", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 131);
+  const twin = await open(artifact, 131);
+  await store.tally();
+  await twin.record(edit(131, "first")).written;
+  const refused = store.record(edit(131, "second"));
+  await expect(refused.written).rejects.toBeDefined();
+  expect((await store.tally()).count).toBe(1);
 });
