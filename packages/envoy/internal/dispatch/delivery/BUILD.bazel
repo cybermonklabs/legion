@@ -247,7 +247,6 @@ go_test(
         "xid_window_test.go",
     ],
     data = glob(["testdata/**"]) + [
-
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":delivery"],
