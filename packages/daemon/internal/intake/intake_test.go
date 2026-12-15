@@ -499,7 +499,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			want:    DispatchClaim{Key: "CAPTURE-4", Seq: 12},
 		},
 		// The update Dispatch appends on an issue whose resolved priority a write to an issue
-		// above it changed, which wakes no session (J3 of dispatch://INFRA-5793). Its payload is
+		// above it changed, which wakes no session. Its payload is
 		// the event a Dispatch stack of that change appended on CAPTURE-12 when OTHER-5's priority
 		// was set to 0, captured from the issue's event log; the envelope around it is written in
 		// the shape of the other files here (testdata/dispatch-resolved/README). The consumer
@@ -680,9 +680,10 @@ func TestASynchronizeFromAListenerWithoutBeforeNamesNoMove(t *testing.T) {
 
 // GitHub sends the pull_request action `dequeued` when a pull request leaves the merge queue, and
 // the listener publishes it with the keys it writes for every pull_request action (Envoy's
-// normalizer, packages/envoy/internal/contracts/normalize.go): GitHub's reason for the removal is
-// not one of them. On an issue's branch the event is the pull request and the head it left the
-// queue at. One with no head names no head, so it is no fact, as a synchronize with none is no fact.
+// normalizer, packages/envoy/internal/contracts/normalize.go) and GitHub's reason for the removal,
+// which the fact leaves out. On an issue's branch the event is the pull request and the head it
+// left the queue at. One with no head names no head, so it is no fact, as a synchronize with none
+// is no fact.
 // One on a branch that is no issue's is no fact either, as every pull request event there is
 // (decodePullRequest), so it is acknowledged without a transaction.
 func TestDecodeADequeuedPullRequest(t *testing.T) {
@@ -695,7 +696,7 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 			"author": "author", "url": "https://github.com/sjawhar/legion/pull/42", "head_sha": head, "before": "",
 			"sender": "github-merge-queue[bot]", "head_ref": branch, "head_repo": "sjawhar/legion", "base_ref": "main",
 			"merged": "false", "merge_commit_sha": "", "merged_by": "", "updated_at": "2026-09-23T00:00:00Z",
-			"body": "Dispatch: LEGION-208",
+			"body": "Dispatch: LEGION-208", "reason": "MANUAL",
 		})
 		if err != nil {
 			t.Fatalf("marshal the dequeued payload: %v", err)
@@ -2593,8 +2594,8 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 			// only one that never answers fails the row, by name, before the binary's own timeout.
 			// The window is also what makes the count of two sound: a third read needs the whole
 			// window to pass before a handling's nak or acknowledgement reaches the server. The
-			// campaign of dispatch://INFRA-1113 measured that trip at
-			// 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the handler's own work and
+			// measured trip was 516.8 ms at its largest, under 16 busy loops on 2 CPUs, and the
+			// handler's own work and
 			// that trip together, about 717 ms, are far below this window. The progress keeper
 			// reports nothing here: it ticks at a third of the window (spec.AckWait/3 in
 			// consume.go), and each handling of this row ends, in a nak or in an acknowledgement, in
