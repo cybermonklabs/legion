@@ -6430,6 +6430,41 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				t.Fatal("a comparison whose answers the store could not keep must fail")
 			}
 		})
+		t.Run("private-store-keeps-each-w-process's-whole-stderr", func(t *testing.T) {
+			store, err := newIdentifierPrivateAnswerStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := `time=2026-12-15T09:19:37.861Z level=INFO msg="dispatch: registered this server process" instance=91ab2579-8c79-4d61-8d51-846af89cf2c0` + "\n"
+			second := "a line holding a lone CR \r and a byte \xff as written\n"
+			for _, raw := range []string{first, second} {
+				if err := store.retainStderr("W-reply", raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.retainStderr("W/r4 seed", first); err != nil {
+				t.Fatal(err)
+			}
+			for name, want := range map[string]string{"private-stderr-W-reply-1.log": first, "private-stderr-W-reply-2.log": second, "private-stderr-W_r4_seed-1.log": first} {
+				path := filepath.Join(store.dir, name)
+				if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+					t.Fatalf("%s: each W process's stderr must be kept in a private file of its own: %v", name, err)
+				}
+				if got, err := os.ReadFile(path); err != nil || string(got) != want {
+					t.Fatalf("%s: the kept stderr must be every byte the process wrote: %v", name, err)
+				}
+			}
+			taken, err := newIdentifierPrivateAnswerStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(taken.dir, "private-stderr-W-1.log"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := taken.retainStderr("W", first); err == nil {
+				t.Fatal("a stderr the store could not keep in a file of its own must be refused")
+			}
+		})
 		t.Run("request-effect-bindings-use-only-verified-answer-sources", func(t *testing.T) {
 			const wID, bID = "0195d1a0-3242-7000-8000-0000000000c1", "0195d1a0-3242-7000-8000-0000000000c2"
 			wCreated, bCreated := leftTime.UTC().Format(time.RFC3339Nano), rightTime.UTC().Format(time.RFC3339Nano)
@@ -9398,6 +9433,31 @@ func (s *identifierPrivateAnswerStore) retain(caseID, comparator string, res *id
 	return f.Close()
 }
 
+// retainStderr keeps raw, the whole stderr of one process of the stack label names, every byte as
+// the process wrote it, in a private-stderr-<label>-<n>.log file, mode 0600, where n counts that
+// label's processes and the label keeps only letters, digits, '.', '_' and '-'.
+func (s *identifierPrivateAnswerStore) retainStderr(label, raw string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := "stderr\x00" + label
+	s.counts[key]++
+	safe := strings.Map(func(r rune) rune {
+		if r == '.' || r == '_' || r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
+			return r
+		}
+		return '_'
+	}, label)
+	f, err := os.OpenFile(filepath.Join(s.dir, fmt.Sprintf("private-stderr-%s-%d.log", safe, s.counts[key])), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(raw); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 func (inv *identifierDifferenceInventory) protect(values ...string) {
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
@@ -10714,6 +10774,10 @@ type identifierRequestEffectDelta struct {
 	// owner's last_seq as the window's after snapshot holds it or read beside it
 	// (identifierEffectSnapshot.OwnerSeqs), which the row's owed_seq is held to (judgeOwedSeqs).
 	OwnerSeqs map[string]int64
+	// DeliveryChangesSeqBefore is the highest delivery_changes.seq the snapshot before the window
+	// held, which each change row a window judged on its own logs must pass
+	// (identifierDeliveryChangesOwn).
+	DeliveryChangesSeqBefore int64 `json:",omitempty"`
 	// EffectConfig is how the stack this delta was read on signs the calls it sends, and the calls
 	// its request makes at once, for a comparison whose own configuration names neither: an R4
 	// window's (r4WindowFronts), whose case configures no answer's effects. A comparison takes it
@@ -10739,6 +10803,11 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 		Window: identifierTimeWindow{Start: before.At, End: after.At}, StreamHead: before.Probes["nats_stream_head"],
 		Transactions: identifierXactWindow{Before: before.XactEnd, After: after.XactStart},
 		FillTokens:   map[string]string{"before": before.FillToken, "after": after.FillToken},
+	}
+	for _, row := range before.Rows["delivery_changes"].Rows {
+		if seq, err := strconv.ParseInt(string(row["seq"]), 10, 64); err == nil && seq > d.DeliveryChangesSeqBefore {
+			d.DeliveryChangesSeqBefore = seq
+		}
 	}
 	for _, table := range sortedMapKeys(before.Rows, after.Rows) {
 		l, r := before.Rows[table], after.Rows[table]

@@ -193,6 +193,10 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
 
 - `main-control`: the family `main-control`, the R4 group `historical`, and every unit no rule above names, such as an entry whose ID has no `rNN-` prefix.
   The family `main-control` sends every registered entry's forms to `B` alone inside a whole-schema window and holds each to the tables its request may change and to rows of the request's own, a row that carries an identifier of the request or its answer, or one whose whole primary key, as `B`'s own catalog gives it, a row of the request's own holds as resource names, while `refusal-build` compares the values of those rows with `W`'s, column by column (`TestIdentifierMainControlFormsAreComparedInRefusalBuild` holds that every such form is compared).
+  A resource name holding whitespace joins only where it is byte for byte a value the request sent in one of its route's identifier slots, its line ending included (`identifierSlotValues`).
+  An `embedding_window_states` key joins by a kind its build's insert writes and an owner an own row holds or its build forms as `<kind>/<uuid>` from an own row's id (`identifierKeyHeld`).
+  A `text_trees` row the request added joins where its key and tree are the ones its build computes for a text an own row holds (`identifierOwnTextTree`).
+  A `delivery_changes` row names no row, so it is judged on its own table: one insert for each change the session-group triggers log for the request's own rows, past the highest seq before the window (`identifierDeliveryChangesOwn`, `TestIdentifierOwnRowsJoinAsTheirWritersFormThem`).
 
 Before the first shard starts, choose the tested main every shard will use, `main`'s tip at that moment (`git ls-remote https://github.com/cybermonklabs/legion refs/heads/main`), and the recovery image `R` that the recovery exercise runs (`--recovery-image` and `--recovery-index-digest` of `dispatch-identifier-refusals-recovery.sh`).
 The proof command for one shard (complete mode with no development selector; `--pr-base main` supplies `H`'s exact incorporated main as `B`; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling) names the shard, the chosen main and `R`, and stores its evidence directory; run it once for each shard at the same pushed head:
@@ -390,6 +394,7 @@ Every Dispatch process and API-host harness of an enforcement build (`H`, or `P`
 Each request `sendBuiltWitnessed` sends with a lone CR in its percent-decoded target, raw in its body or as a `\r` escape in a JSON body records its `SideTokens`, and a case records what it seeds another way, a stored row, listener state or a request it sends itself (`identifierSharedRig.protectTokens`).
 An ordinary, LF or CRLF request records none: its tokens are its own, and `H` logs that accepted value as it logs any other.
 So the scan also reads every line logged after a request's own log slice ends, such as outbox, delivery and settlement work.
+The one access line of a lone-CR probe's own seeding write that names the probe's replier as its caller, the reply family's definition writer's ask, is set aside for that probe's tokens on the stack the write ran on, by its method, path and User-Agent and logged before the probe; any other line holding them, and a CR spelling of them in that line, raw or escaped, still fails (`identifierStderrLeaks`, `TestIdentifierStopScanSetsAsideOnlyTheSeedingWritesLine`).
 Each run keeps every pair it recorded in `private-protected-tokens.json` beside its record, mode `0600`, and the union scans every file of every shard's evidence directory but the `private-` ones for the pairs of every shard, since a shard's `go-test.log` and record are whole only after its run.
 
 Each run writes `manifest.json` holding:
@@ -502,7 +507,8 @@ The case is the one the difference inventory attributes the comparison to, so a 
 A file holds `case_id`, `mode`, `comparison`, `comparator` (`answers` or `r4-observations`), and for `left` and `right` the side's `role` and its `answers` by name (`answer`, or each R4 answer's own name): `method`, `status`, every header with each name's values in order, `transfer_encoding`, the `body` bytes in base64, so a lone CR, a line feed and a byte that is not UTF-8 survive, `window`, `build_commit`, the request the side sent (`sent`) where the harness kept it, a `HEAD`'s `paired_get` in the same form, and where the answer carries request effects (an R4 window's included), its `calls` by call log as captured, each byte member (a payload's `raw`, `raw_query`, `request_uri`) in base64.
 A comparison whose answers the store cannot write differs (`kind=private-answers`), so a run never lacks the record of a comparison it made.
 The files hold fixture values and synthetic credentials, and stay in the evidence directory, never in a public record.
-`TestIdentifierComparisonsRejectUnexplainedValues/difference-inventory-records-without-protected-values/private-answers-keep-every-comparison's-answers-byte-for-byte` reads them back.
+Each `W` stack's stop keeps the whole stderr of each of its processes, a relaunch's replaced ones and the legacy `W` seeding's among them, in `private-stderr-<role>-<n>.log`, mode `0600`, so a registry row a later window prunes names the process that registered it.
+`TestIdentifierComparisonsRejectUnexplainedValues/difference-inventory-records-without-protected-values/private-answers-keep-every-comparison's-answers-byte-for-byte` and `.../private-store-keeps-each-w-process's-whole-stderr` read them back.
 
 ## Recovery exercise
 

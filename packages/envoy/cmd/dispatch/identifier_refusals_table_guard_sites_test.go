@@ -17,6 +17,8 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -36,6 +38,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // identifierGuardWindow is the table guard (identifierTableGuard) of one request whose case
@@ -1428,13 +1431,14 @@ func identifierMayChange(req identifierBuiltRequest, ans httpAnswer, storesRefus
 // reads its rows against: identifiers, each resource segment of the request's path, its
 // Idempotency-Key and each answer value that names a resource (identifierNamesResource); input,
 // each value of the request's body, query, path and headers and each identity its credential
-// carries; and answered, each value of the answer's status, body and headers.
+// carries; answered, each value of the answer's status, body and headers; and slots, each value the
+// request sent in one of its route's identifier slots (identifierSlotValues).
 type identifierRequestFacts struct {
-	identifiers, input, answered map[string]bool
+	identifiers, input, answered, slots map[string]bool
 }
 
 func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, ans httpAnswer) (identifierRequestFacts, error) {
-	facts := identifierRequestFacts{identifiers: map[string]bool{}, input: map[string]bool{}, answered: map[string]bool{}}
+	facts := identifierRequestFacts{identifiers: map[string]bool{}, input: map[string]bool{}, answered: map[string]bool{}, slots: identifierSlotValues(req, actorRowLoadInventory())}
 	target, err := url.Parse(req.Path)
 	if err != nil {
 		return facts, fmt.Errorf("parse the request's path: %w", err)
@@ -1483,6 +1487,133 @@ func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, a
 	return facts, nil
 }
 
+// identifierSlotValues is each value req sends in one of its route's identifier slots: the fields
+// entries name for the route whose method is req's and whose pattern its path matches with the most
+// literal segments. A field is a JSON body member path (actor.id, items[].actor.id, labels[]), a
+// query parameter (?session), a path parameter (path:session_id) or a multipart field (form:actor).
+func identifierSlotValues(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) map[string]bool {
+	values := map[string]bool{}
+	target, err := url.Parse(req.Path)
+	if err != nil {
+		return values
+	}
+	var segments []string
+	for _, segment := range strings.Split(target.EscapedPath(), "/") {
+		unescaped, err := url.PathUnescape(segment)
+		if err != nil {
+			return values
+		}
+		segments = append(segments, unescaped)
+	}
+	best := -1
+	var route []identifierInventoryEntry
+	for _, entry := range entries {
+		literal, ok := identifierPatternMatch(entry.Pattern, segments)
+		if !strings.EqualFold(entry.Method, req.Method) || !ok || literal < best {
+			continue
+		}
+		if literal > best {
+			best, route = literal, nil
+		}
+		route = append(route, entry)
+	}
+	var body any
+	decoded := false
+	for _, entry := range route {
+		switch field := entry.Field; {
+		case strings.HasPrefix(field, "?"):
+			for _, value := range target.Query()[field[1:]] {
+				values[value] = true
+			}
+		case strings.HasPrefix(field, "path:"):
+			for i, part := range strings.Split(entry.Pattern, "/") {
+				if part == "{"+field[len("path:"):]+"}" {
+					values[segments[i]] = true
+				}
+			}
+		case strings.HasPrefix(field, "form:"):
+			for _, value := range identifierMultipartValues(req, field[len("form:"):]) {
+				values[value] = true
+			}
+		default:
+			if !decoded {
+				body, _ = decodeStrictJSON([]byte(req.Body))
+				decoded = true
+			}
+			identifierJSONFieldValues(body, strings.Split(field, "."), func(value string) { values[value] = true })
+		}
+	}
+	return values
+}
+
+// identifierPatternMatch reports whether segments, a path's unescaped segments, match pattern's,
+// a {name} segment matching any one that is not empty, and how many of pattern's segments are
+// literal.
+func identifierPatternMatch(pattern string, segments []string) (literal int, ok bool) {
+	parts := strings.Split(pattern, "/")
+	if len(parts) != len(segments) {
+		return 0, false
+	}
+	for i, part := range parts {
+		switch {
+		case strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}"):
+			if segments[i] == "" {
+				return 0, false
+			}
+		case part != segments[i]:
+			return 0, false
+		default:
+			literal++
+		}
+	}
+	return literal, true
+}
+
+// identifierJSONFieldValues calls found with each string node holds at the member path steps, a
+// step ending in [] stepping into each element of that member's array.
+func identifierJSONFieldValues(node any, steps []string, found func(string)) {
+	if len(steps) == 0 {
+		if text, ok := node.(string); ok {
+			found(text)
+		}
+		return
+	}
+	object, ok := node.(map[string]any)
+	if !ok {
+		return
+	}
+	name, each := strings.CutSuffix(steps[0], "[]")
+	if !each {
+		identifierJSONFieldValues(object[name], steps[1:], found)
+		return
+	}
+	items, _ := object[name].([]any)
+	for _, item := range items {
+		identifierJSONFieldValues(item, steps[1:], found)
+	}
+}
+
+// identifierMultipartValues is the value of each part of req's multipart body named name.
+func identifierMultipartValues(req identifierBuiltRequest, name string) []string {
+	_, params, err := mime.ParseMediaType(req.Headers.Get("Content-Type"))
+	if err != nil || params["boundary"] == "" {
+		return nil
+	}
+	reader := multipart.NewReader(strings.NewReader(req.Body), params["boundary"])
+	var values []string
+	for {
+		part, err := reader.NextPart()
+		if err != nil {
+			return values
+		}
+		if part.FormName() == name {
+			if value, err := io.ReadAll(part); err == nil {
+				values = append(values, string(value))
+			}
+		}
+	}
+}
+
 // identifierJudgeOwnRows applies the table rule and the own-row rule to the rows of delta: a table
 // outside may changes no row, and each changed row is the request's own
 // (identifierRequestOwnRows); a row that is not holds no identifier of the request or its answer
@@ -1522,8 +1653,12 @@ func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta 
 			})
 		}
 	}
-	for i, own := range identifierRequestOwnRows(facts, rows) {
-		if !own {
+	for i, own := range identifierRequestOwnRows(facts, rows, delta.DeliveryChangesSeqBefore) {
+		switch {
+		case own:
+		case rows[i].table == identifierDeliveryChangesTable:
+			problems = append(problems, rows[i].name+": is no change row the delivery triggers log, one inserted for each change of the request's own session-group rows past the window's first seq")
+		default:
 			problems = append(problems, rows[i].name+": holds no identifier of the request or its answer, and no own row names its primary key (an extra row, or a row on another resource)")
 		}
 		if each != nil {
@@ -1559,49 +1694,68 @@ type identifierChangedRow struct {
 
 // identifierRequestOwnRows marks each of rows, the changed rows of one window, that is the request's
 // own: a row that holds, at any depth, an identifier of the request or its answer; then, to a fixed
-// point, a row each column of whose primary key holds a value that one own row holds as a resource
-// name (identifierJoinValues). A row joins from the own row that names it and never the other way,
-// so a row that only names an own row stays apart, and only this window's rows take part.
-func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierChangedRow) []bool {
+// point, a row each column of whose primary key holds a value one own row holds as a resource name
+// (identifierJoinValues), or the key its build forms from such a value (identifierKeyHeld), and a
+// text_trees row that stores the tree of a text an own row holds (identifierOwnTextTree). A row
+// joins from the own row that names it and never the other way, so a row that only names an own
+// row stays apart, and only this window's rows take part. A delivery_changes row names no row, so
+// it is judged last and on its own table (identifierDeliveryChangesOwn).
+func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierChangedRow, deliverySeqBefore int64) []bool {
 	own := make([]bool, len(rows))
 	var named []map[string]bool
-	for i, row := range rows {
-		for _, image := range []map[string]any{row.before, row.after} {
-			identifierLeaves("", image, func(_, leaf string) { own[i] = own[i] || facts.identifiers[leaf] })
+	texts := map[string]bool{}
+	take := func(i int) {
+		own[i] = true
+		named = append(named, identifierJoinValues(rows[i], facts.slots))
+		for _, image := range []map[string]any{rows[i].before, rows[i].after} {
+			identifierLeaves("", image, func(_, leaf string) { texts[leaf] = true })
 		}
-		if own[i] {
-			named = append(named, identifierJoinValues(row))
+	}
+	for i, row := range rows {
+		if row.table == identifierDeliveryChangesTable {
+			continue
+		}
+		holds := false
+		for _, image := range []map[string]any{row.before, row.after} {
+			identifierLeaves("", image, func(_, leaf string) { holds = holds || facts.identifiers[leaf] })
+		}
+		if holds {
+			take(i)
 		}
 	}
 	for joined := true; joined; {
 		joined = false
 		for i, row := range rows {
-			if own[i] {
+			if own[i] || row.table == identifierDeliveryChangesTable {
+				continue
+			}
+			if identifierOwnTextTree(row, texts) {
+				take(i)
+				joined = true
 				continue
 			}
 			key, ok := identifierPrimaryKeyValues(row)
-			if !ok {
-				continue
-			}
-			if slices.ContainsFunc(named, func(held map[string]bool) bool {
-				return !slices.ContainsFunc(key, func(value string) bool { return !held[value] })
-			}) {
-				own[i], joined = true, true
-				named = append(named, identifierJoinValues(row))
+			if ok && slices.ContainsFunc(named, func(held map[string]bool) bool { return identifierKeyHeld(row.table, key, held) }) {
+				take(i)
+				joined = true
 			}
 		}
 	}
+	identifierDeliveryChangesOwn(rows, own, deliverySeqBefore)
 	return own
 }
 
 // identifierJoinValues is each value a row holds in either image that names a resource
 // (identifierNamesResource), and so can be another row's primary key. A number under a sequence
-// member counts a log's events and a string holding whitespace is free text, so neither joins a row.
-func identifierJoinValues(row identifierChangedRow) map[string]bool {
+// member counts a log's events, so it joins no row. A string holding whitespace is free text and
+// joins none either, unless it is byte for byte a value the request sent in one of its identifier
+// slots (slots), line ending included: a session a body named with its form's CR or LF, which the
+// rows naming that session keep as sent.
+func identifierJoinValues(row identifierChangedRow, slots map[string]bool) map[string]bool {
 	held := map[string]bool{}
 	for _, image := range []map[string]any{row.before, row.after} {
 		identifierLeaves("", image, func(member, leaf string) {
-			if !identifierNamesResource(member, leaf) || strings.ContainsFunc(leaf, unicode.IsSpace) {
+			if !identifierNamesResource(member, leaf) || (strings.ContainsFunc(leaf, unicode.IsSpace) && !slots[leaf]) {
 				return
 			}
 			if _, err := strconv.ParseInt(leaf, 10, 64); err == nil && (member == "seq" || strings.HasSuffix(member, "_seq")) {
@@ -1613,12 +1767,15 @@ func identifierJoinValues(row identifierChangedRow) map[string]bool {
 	return held
 }
 
-// identifierPrimaryKeyValues is the value of each column of row's primary key, as the row's own
+// identifierKeyPart is one column of a row's primary key and the value the row's image holds there.
+type identifierKeyPart struct{ column, value string }
+
+// identifierPrimaryKeyValues is each column of row's primary key with its value, as the row's own
 // image holds it. The window wrote the key as column=value for each column of the primary key the
 // stack's own catalog gives the table (captureSchemaRows, identifierRequestEffectsDelta), so the
 // columns are the ones whose parts, joined by commas in some order, give exactly the key; a key no
 // columns of the image give is a table with no primary key, whose row joins nothing.
-func identifierPrimaryKeyValues(row identifierChangedRow) ([]string, bool) {
+func identifierPrimaryKeyValues(row identifierChangedRow) ([]identifierKeyPart, bool) {
 	image := row.after
 	if image == nil {
 		image = row.before
@@ -1626,8 +1783,8 @@ func identifierPrimaryKeyValues(row identifierChangedRow) ([]string, bool) {
 	if row.key == "" || image == nil {
 		return nil, false
 	}
-	var match func(rest string, used map[string]bool) ([]string, bool)
-	match = func(rest string, used map[string]bool) ([]string, bool) {
+	var match func(rest string, used map[string]bool) ([]identifierKeyPart, bool)
+	match = func(rest string, used map[string]bool) ([]identifierKeyPart, bool) {
 		for _, column := range slices.Sorted(maps.Keys(image)) {
 			value, ok := identifierLeafText(image[column])
 			if used[column] || !ok {
@@ -1635,12 +1792,12 @@ func identifierPrimaryKeyValues(row identifierChangedRow) ([]string, bool) {
 			}
 			part := fmt.Sprintf("%s=%v", column, image[column])
 			if rest == part {
-				return []string{value}, true
+				return []identifierKeyPart{{column, value}}, true
 			}
 			if strings.HasPrefix(rest, part+",") {
 				used[column] = true
 				if tail, ok := match(rest[len(part)+1:], used); ok {
-					return append([]string{value}, tail...), true
+					return append([]identifierKeyPart{{column, value}}, tail...), true
 				}
 				delete(used, column)
 			}
@@ -1648,6 +1805,127 @@ func identifierPrimaryKeyValues(row identifierChangedRow) ([]string, bool) {
 		return nil, false
 	}
 	return match(row.key, map[string]bool{})
+}
+
+// identifierEmbeddingWindowKinds is each kind refs.writeWindows writes into
+// embedding_window_states.kind, with the item kind whose id that build forms its owner_key from, or
+// "" for a document's, whose owner_key is its artifact id. At W 6cece6d2, B d4ead431 and H the
+// insert writes $1 (refs/blocks.go:1351): DocumentWindowKind (:1118, written with the artifact id at
+// :1201), or ItemKind.WindowKind (refs/item_blocks.go:114-119, written at :332, and at :1352 at W,
+// :1493 at B and H) with ItemKind.WindowOwnerKey's `<kind>/<uuid>` (:135-137).
+var identifierEmbeddingWindowKinds = map[string]string{
+	"document_block": "",
+	"comment_block":  "comment",
+	"message_block":  "message",
+	"ask_part":       "ask",
+}
+
+// identifierKeyHeld reports whether key, a row of table's primary key, is one held, the values of
+// one own row, names: each column's value held, or, for an embedding_window_states row whose kind
+// is one its build's insert writes (identifierEmbeddingWindowKinds), an owner_key held or formed as
+// that build forms it from that kind and a held id.
+func identifierKeyHeld(table string, key []identifierKeyPart, held map[string]bool) bool {
+	if table == "embedding_window_states" && len(key) == 2 {
+		values := map[string]string{key[0].column: key[0].value, key[1].column: key[1].value}
+		if item, written := identifierEmbeddingWindowKinds[values["kind"]]; written {
+			owner := values["owner_key"]
+			id, formed := strings.CutPrefix(owner, item+"/")
+			return held[owner] || (item != "" && formed && held[id])
+		}
+	}
+	return !slices.ContainsFunc(key, func(part identifierKeyPart) bool { return !held[part.value] })
+}
+
+// identifierOwnTextTree reports whether row is a text_trees row the request added for a text an own
+// row holds (texts): its key is the text's address as that build computes it, the sum
+// pmdoc.TextSum, the mode, and pmdoc.DisplayTreeVersion, and its tree is pmdoc.DisplayTreeToStore of
+// the text in that mode (texttrees/texttrees.go:149-153 and the insert at :201-206 at B d4ead431
+// and H, :158-162 and :210-215 at W 6cece6d2). B's and H's pmdoc differ only in a move of the
+// lone-CR helpers and both stand at DisplayTreeVersion 9 (pmdoc/display_tree_version.go:30), so
+// this package's reading is theirs; W's version 8 is not, and no row of it is own here.
+func identifierOwnTextTree(row identifierChangedRow, texts map[string]bool) bool {
+	if row.table != "text_trees" || row.before != nil || row.after == nil {
+		return false
+	}
+	sumText, _ := row.after["sum"].(string)
+	treeText, _ := row.after["tree"].(string)
+	sum, sumOK := identifierByteaHex(sumText)
+	tree, treeOK := identifierByteaHex(treeText)
+	mode, modeErr := strconv.Atoi(fmt.Sprint(row.after["mode"]))
+	version, versionErr := strconv.Atoi(fmt.Sprint(row.after["version"]))
+	if !sumOK || !treeOK || modeErr != nil || versionErr != nil || version != pmdoc.DisplayTreeVersion {
+		return false
+	}
+	for text := range texts {
+		if address := pmdoc.TextSum(text); bytes.Equal(address[:], sum) && bytes.Equal(pmdoc.DisplayTreeToStore(text, pmdoc.DisplayMode(mode)), tree) {
+			return true
+		}
+	}
+	return false
+}
+
+const identifierDeliveryChangesTable = "delivery_changes"
+
+// identifierDeliveryChangesOwn marks the delivery_changes rows the request's own rows logged. The
+// table holds no id of the row a change names (0100_delivery_changes.up.sql:19-28, the same at W
+// 6cece6d2, B d4ead431 and H), so its rows are judged on their own table: an insert of the one row
+// delivery_change_log writes for delivery_session_groups_changed, kind session_group and every
+// other column null (0100:31-37, :88-95), for each own change of a delivery_session_groups row (its
+// trigger, 0104:3-4) or of a delivery_session_group_members row (0105:4-5; a group's delete deletes
+// its members by cascade, 0093:27), each with a seq past seqBefore, the highest the snapshot before
+// the window held. Where those inserts are not exactly one for each such change, none is own.
+func identifierDeliveryChangesOwn(rows []identifierChangedRow, own []bool, seqBefore int64) {
+	changes := 0
+	for i, row := range rows {
+		if own[i] && identifierSessionGroupChangeLogged(row) {
+			changes++
+		}
+	}
+	var logged []int
+	for i, row := range rows {
+		if row.table == identifierDeliveryChangesTable && identifierSessionGroupChangeRow(row, seqBefore) {
+			logged = append(logged, i)
+		}
+	}
+	if len(logged) != changes {
+		return
+	}
+	for _, i := range logged {
+		own[i] = true
+	}
+}
+
+// identifierSessionGroupChangeLogged reports whether delivery_session_groups_changed logs row's
+// change: every insert and delete, and an update that moves a column other than updated_at
+// (0100_delivery_changes.up.sql:88-92).
+func identifierSessionGroupChangeLogged(row identifierChangedRow) bool {
+	if row.table != "delivery_session_groups" && row.table != "delivery_session_group_members" {
+		return false
+	}
+	if row.before == nil || row.after == nil {
+		return true
+	}
+	for _, column := range sortedMapKeys(row.before, row.after) {
+		if column != "updated_at" && !jsonEqualExact(row.before[column], row.after[column]) {
+			return true
+		}
+	}
+	return false
+}
+
+// identifierSessionGroupChangeRow reports whether row is an insert of the change row
+// delivery_session_groups_changed logs, with a seq past seqBefore.
+func identifierSessionGroupChangeRow(row identifierChangedRow, seqBefore int64) bool {
+	if row.before != nil || row.after == nil || row.after["kind"] != "session_group" {
+		return false
+	}
+	for _, column := range []string{"run_kind", "repo", "ref", "t_old", "t_new"} {
+		if row.after[column] != nil {
+			return false
+		}
+	}
+	seq, err := strconv.ParseInt(fmt.Sprint(row.after["seq"]), 10, 64)
+	return err == nil && seq > seqBefore
 }
 
 // identifierOwnRowProblems is main-control's judgment of the rows one request changed in its
@@ -2012,6 +2290,160 @@ func TestIdentifierOwnRowsJoinTheRowsTheyName(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestIdentifierOwnRowsJoinAsTheirWritersFormThem holds the own-row rule's joins that read a value
+// as its writer wrote it: a key holding a session the request's body sent with its form's line
+// ending, but not one it never sent; an embedding_window_states key of a kind its build writes, its
+// owner the artifact an own row holds or the `<kind>/<uuid>` its build forms from an own row's id,
+// but not another kind's, nor one formed from another item kind or another id; a text_trees row of
+// a text an own row holds, but not of another text, nor a tree that is not the text's, nor one of
+// another parser version; and the delivery change rows logged for the request's own session-group
+// rows, but not an update, a delete, an extra row or a seq at or below the window's first.
+func TestIdentifierOwnRowsJoinAsTheirWritersFormThem(t *testing.T) {
+	t.Parallel()
+	row := func(key string, before, after map[string]any) r4TableRow {
+		operation := "changed"
+		switch {
+		case before == nil:
+			operation = "added"
+		case after == nil:
+			operation = "deleted"
+		}
+		return r4TableRow{Key: key, Columns: map[string]any{"operation": operation, "before": before, "after": after}}
+	}
+	ans := httpAnswer{status: http.StatusOK, header: http.Header{}}
+	judge := func(req identifierBuiltRequest, seqBefore int64, tables map[string][]r4TableRow) []string {
+		return identifierOwnRowProblems(req, ans, &identifierRequestEffectDelta{Tables: tables, DeliveryChangesSeqBefore: seqBefore}, identifierMayChange(req, ans, false))
+	}
+	named := func(table, key string) string {
+		return fmt.Sprintf("table %s row #%s ", table, sha256HexString(key)[:12])
+	}
+	failsOnly := func(t *testing.T, name string, problems []string, want ...string) {
+		t.Helper()
+		if len(problems) != len(want) {
+			t.Errorf("%s: want %d problems naming %q, got %v", name, len(want), want, problems)
+			return
+		}
+		for _, prefix := range want {
+			if !slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, prefix) }) {
+				t.Errorf("%s: no problem names %q: %v", name, prefix, problems)
+			}
+		}
+	}
+
+	t.Run("a-session-the-body-sent-with-its-line-ending", func(t *testing.T) {
+		sessions := func(sent, held string) []string {
+			body, err := json.Marshal(map[string]any{"actor": map[string]string{"kind": "session", "id": sent}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/artifacts/a-1", Body: string(body), ExtraTables: []string{"issue_sessions"}}
+			key := "issue_key=IDRF-9,session_id=" + held
+			return judge(req, 0, map[string][]r4TableRow{
+				"events": {row("id=7", nil, map[string]any{"id": json.Number("7"), "type": "artifact.removed", "issue_key": "IDRF-9",
+					"actor": map[string]any{"kind": "session", "id": held}, "payload": map[string]any{"artifact_id": "a-1"}})},
+				"issue_sessions": {row(key, nil, map[string]any{"issue_key": "IDRF-9", "session_id": held, "first_seen_at": "2026-12-14T12:00:00Z"})},
+			})
+		}
+		for _, sent := range []string{"s-1\n", "s-1\r\n", "\rs-1", "s-\r1", "s-1\r"} {
+			if problems := sessions(sent, sent); len(problems) != 0 {
+				t.Errorf("%q: the issue_sessions row of the session the body sent must join the event naming it: %v", sent, problems)
+			}
+		}
+		failsOnly(t, "a session holding whitespace the request did not send", sessions("s-1\n", "s-2\n"), named("issue_sessions", "issue_key=IDRF-9,session_id=s-2\n"))
+	})
+
+	t.Run("a-window-state-keyed-by-the-kind-its-build-writes", func(t *testing.T) {
+		const comment, other, artifact = "0195d1a0-3242-7000-8000-0000000000a1", "0195d1a0-3242-7000-8000-0000000000a2", "0195d1a0-3242-7000-8000-0000000000a3"
+		req := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/comments/" + comment, ExtraTables: []string{"comments", "embedding_window_states"}}
+		window := func(kind, owner string) []string {
+			key := "kind=" + kind + ",owner_key=" + owner
+			return judge(req, 0, map[string][]r4TableRow{
+				"comments":                {row("id="+comment, map[string]any{"id": comment, "artifact_id": artifact, "body": "hi"}, map[string]any{"id": comment, "artifact_id": artifact, "body": ""})},
+				"embedding_window_states": {row(key, nil, map[string]any{"kind": kind, "owner_key": owner, "block_state": "", "written_at": "2026-12-14T12:00:00Z"})},
+			})
+		}
+		for _, c := range []struct{ kind, owner string }{{"comment_block", "comment/" + comment}, {"document_block", artifact}} {
+			if problems := window(c.kind, c.owner); len(problems) != 0 {
+				t.Errorf("%s %s: a window state its build keys by its kind and an own row's id must join: %v", c.kind, c.owner, problems)
+			}
+		}
+		for _, c := range []struct{ name, kind, owner string }{
+			{"another kind", "issue_block", "comment/" + comment},
+			{"a kind whose item is another", "message_block", "comment/" + comment},
+			{"another id", "comment_block", "comment/" + other},
+		} {
+			failsOnly(t, c.name, window(c.kind, c.owner), named("embedding_window_states", "kind="+c.kind+",owner_key="+c.owner))
+		}
+	})
+
+	t.Run("a-text-tree-of-an-own-text", func(t *testing.T) {
+		const comment, text = "0195d1a0-3242-7000-8000-0000000000b1", "A reply that *matters*.\n"
+		req := identifierBuiltRequest{Method: http.MethodPatch, Path: "/api/v1/comments/" + comment, ExtraTables: []string{"comments", "text_trees"}}
+		bytea := func(b []byte) string { return `\x` + hex.EncodeToString(b) }
+		trees := func(of, treeOf string, version int) []string {
+			sum := pmdoc.TextSum(of)
+			key := fmt.Sprintf("sum=%s,mode=%d,version=%d", bytea(sum[:]), pmdoc.DisplayBody, version)
+			return judge(req, 0, map[string][]r4TableRow{
+				"comments": {row("id="+comment, map[string]any{"id": comment, "body": "before"}, map[string]any{"id": comment, "body": text})},
+				"text_trees": {row(key, nil, map[string]any{"sum": bytea(sum[:]), "mode": json.Number(strconv.Itoa(int(pmdoc.DisplayBody))),
+					"version": json.Number(strconv.Itoa(version)), "tree": bytea(pmdoc.DisplayTreeToStore(treeOf, pmdoc.DisplayBody)), "created_at": "2026-12-14T12:00:00Z"})},
+			})
+		}
+		if problems := trees(text, text, pmdoc.DisplayTreeVersion); len(problems) != 0 {
+			t.Fatalf("the stored tree of the text the request wrote must join its row: %v", problems)
+		}
+		for _, c := range []struct {
+			name, of, treeOf string
+			version          int
+		}{
+			{"a tree of a text no own row holds", "Another text.\n", "Another text.\n", pmdoc.DisplayTreeVersion},
+			{"a tree that is not the text's", text, "Another text.\n", pmdoc.DisplayTreeVersion},
+			{"a tree of another parser version", text, text, pmdoc.DisplayTreeVersion - 1},
+		} {
+			problems := trees(c.of, c.treeOf, c.version)
+			if len(problems) != 1 || !strings.HasPrefix(problems[0], "table text_trees row #") {
+				t.Errorf("%s must fail main-control at its text_trees row: %v", c.name, problems)
+			}
+		}
+	})
+
+	t.Run("delivery-changes-of-the-request's-own-session-group-rows", func(t *testing.T) {
+		const group = "0195d1a0-3242-7000-8000-0000000000d1"
+		req := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/delivery/session-groups/" + group,
+			ExtraTables: []string{"delivery_session_groups", "delivery_session_group_members", "delivery_changes"}}
+		change := func(seq int) map[string]any {
+			return map[string]any{"seq": json.Number(strconv.Itoa(seq)), "at": "2026-12-14T12:00:00Z", "kind": "session_group",
+				"run_kind": nil, "repo": nil, "ref": nil, "t_old": nil, "t_new": nil}
+		}
+		changes := func(seqBefore int64, logged ...r4TableRow) []string {
+			return judge(req, seqBefore, map[string][]r4TableRow{
+				"delivery_session_groups":        {row("id="+group, map[string]any{"id": group, "name": "reviewers"}, nil)},
+				"delivery_session_group_members": {row("session_id=s-1", map[string]any{"session_id": "s-1", "group_id": group}, nil)},
+				"delivery_changes":               logged,
+			})
+		}
+		if problems := changes(40, row("seq=41", nil, change(41)), row("seq=42", nil, change(42))); len(problems) != 0 {
+			t.Fatalf("one change row for the group's delete and one for its member's cascade must pass: %v", problems)
+		}
+		for _, c := range []struct {
+			name   string
+			logged []r4TableRow
+			fails  []string
+		}{
+			{"an update", []r4TableRow{row("seq=41", change(41), change(41)), row("seq=42", nil, change(42))}, []string{"seq=41", "seq=42"}},
+			{"a delete", []r4TableRow{row("seq=40", change(40), nil), row("seq=41", nil, change(41)), row("seq=42", nil, change(42))}, []string{"seq=40"}},
+			{"an extra row", []r4TableRow{row("seq=41", nil, change(41)), row("seq=42", nil, change(42)), row("seq=43", nil, change(43))}, []string{"seq=41", "seq=42", "seq=43"}},
+			{"a seq at the window's first", []r4TableRow{row("seq=40", nil, change(40)), row("seq=42", nil, change(42))}, []string{"seq=40", "seq=42"}},
+		} {
+			var want []string
+			for _, key := range c.fails {
+				want = append(want, named("delivery_changes", key))
+			}
+			failsOnly(t, c.name, changes(40, c.logged...), want...)
+		}
+	})
 }
 
 // identifierRefusalBuildComparesWToB reports whether refusal-build sends a form of class to B and
