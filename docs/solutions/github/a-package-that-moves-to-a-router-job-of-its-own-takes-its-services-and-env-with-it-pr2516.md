@@ -19,7 +19,7 @@ related_issues:
 
 Extends docs/solutions/testing/the-envoy-brokers-postgres-tests-skip-without-broker-test-database-url-so-a-proof-counts-zero-skips-INFRA-379.md.
 
-`docs/solutions/github/join-a-job-to-the-ci-router.md` lists six places a job joins the router.
+The router guide that `docs/solutions/github/join-a-job-to-the-ci-router.md` held before the Bazel graph chose CI's work listed six places a job joined the router.
 A job that takes a package away from another job has a seventh: the `services:` and `env:` that
 package's tests need. Nothing in the router checks it, because a Go package whose tests skip
 still reports `ok`, a skipped test is a pass, and a passing job satisfies both gates — the

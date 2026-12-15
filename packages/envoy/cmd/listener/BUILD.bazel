@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load(":test_groups.bzl", "GROUPS")  # keep
 
 # These host-Go tests are compiled only by listener_source_guards_test.
@@ -672,12 +672,17 @@ go_test(
         # the callers of bus.WithCredentialWait.
         "//packages/envoy:tree",  # keep
     ],
+    deadline = 1800,  # keep
     embed = [":listener_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "envoy-listener",
         "binaries": _LISTENER_BINARIES,
     })},  # keep
+    race = "on",  # keep
     services = ["postgres"],  # keep
+    # resources:memory: its race binary's resident memory reached 4.7 GB in a test-arm64 leg, so
+    # Bazel reserves that much of the runner's memory while it runs.
+    tags = ["resources:memory:5000"],  # keep
     # forced-order.sh's run of this package compiles its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -758,6 +763,39 @@ go_test(
     ],
 )
 
+# The tests of listener_test's //go:build natslive files, in its build with that tag. They test
+# the deployed NATS image through the host Docker daemon, so they run outside the sandbox and start
+# no server of listener_test's: they read the job's Postgres, and cmdtest builds the listener with
+# the host go (no ENVOY_TEST_BINARIES).
+# keep
+go_tagged_test(
+    name = "listener_natslive_test",
+    of = "listener_test",
+    deadline = 600,
+    env = {},
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    services = [],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The tests of listener_test's //go:build serverchange files, in its build with that tag. They
+# start their NATS servers in the process, take the listener from ENVOY_TEST_BINARIES and read no
+# database, so they run in the sandbox and start none of listener_test's servers. The empty tags
+# keep listener_test's race-build memory reservation off this plain build.
+# keep
+go_tagged_test(
+    name = "listener_serverchange_test",
+    of = "listener_test",
+    deadline = 900,
+    services = [],
+    tag = "serverchange",
+    tags = [],
+)
+
 # The first race group; listener_test runs the rest except the separate host-Go guards.
 # keep
 go_test_part(
@@ -767,11 +805,14 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+    deadline = 1800,
+    race = "on",
     services = ["postgres"],
 )
 
 # These guards inspect the host Go dependency graph and remain external until that graph is a
-# declared Bazel input. The race unit runs them separately from listener_test.
+# declared Bazel input. They run apart from listener_test, outside the sandbox, under race as
+# main's race unit ran them (#9561).
 # keep
 go_test(
     name = "listener_source_guards_test",
@@ -781,27 +822,10 @@ go_test(
     ],
     data = ["//packages/envoy:tree"],
     embed = [":listener_lib"],
+    race = "on",
     tags = [
         "no-sandbox",
         "requires-network",
     ],
     deps = ["//packages/envoy/testcheckout"],
-)
-
-# The natslive unit tests the deployed NATS image through the host Docker daemon. Manual keeps
-# wildcard runs from duplicating listener_test outside the sandbox; the unit selects it by label.
-go_test_part(
-    name = "listener_natslive_test",
-    of = "listener_test",
-    args = [
-        "-test.skip",
-        anchored(GROUPS[0]),
-    ],
-    env = {},
-    services = [],
-    tags = [
-        "manual",
-        "no-sandbox",
-        "requires-network",
-    ],
 )
