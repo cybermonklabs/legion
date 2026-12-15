@@ -751,8 +751,14 @@ func TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects(t *testing.T) 
 // access.DocumentClause, which reads its session's parties): sightControl, whose own person
 // proved that session, reads the file in SEEN's issue's linked_from and in the document's
 // referenced_by, in both versions, and sightOutsider, who sees no project the session wrote in,
-// reads neither. The count and the list judge that source alike, so the file's edge raises SEEN's
-// issue's referenced_by_count for the same reader its linked_from names it to.
+// reads neither. The count and the list judge that source alike: the file's edge raises SEEN's
+// issue's referenced_by_count and its linked_from for the same reader, and neither for the other.
+// The two are read before the file mentions anything and again after it, because they count
+// different things besides: the count holds the structural arms of an issue too, HIDDEN's child
+// of SEEN's issue among them (sight_test.go's hiddenChild, counted by the child_of arm of
+// refs/backlink_counts.go's backlinkArms), while the references read lists a mention and a typed
+// block's pointer alone (refs/closure.go's blockRefLinked), so the two differ by more than this
+// file and only their movement under it can be compared.
 //
 // The seeds are the rows a write leaves. The two mentions are the indexer's, because no route
 // writes a mention from a row of no project: a conversation file takes no comment and no ask (400
@@ -772,7 +778,7 @@ func TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects(t *testing.T) 
 //   - in seenReferences, drop every link of no project (write `return true`): the control reads
 //     none, failing at "the control reads /api/v1/issues/SEEN-1/references without HIDDEN's
 //     session's file", and its list no longer moves with its count, failing at "the file's edge
-//     raises SEEN's issue's referenced_by_count by 1 and its linked_from by 0";
+//     raises control@example.com's linked_from of SEEN's issue by 0, want 1";
 //   - in seenReferencedBy, address the nodes by ref_key (pass true to seenNodes, as the outgoing
 //     edges are addressed): the file's uuid matches no row, so the control loses it from the two
 //     document reads, failing at "the control reads /api/v1/artifacts/<SEEN's document>/references
@@ -782,14 +788,6 @@ func TestARestrictedReaderReadsNoLoginOfAPersonOutsideItsProjects(t *testing.T) 
 func TestAReferenceRowOfNoProjectIsJudgedByItsOwnKind(t *testing.T) {
 	t.Parallel()
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
-		for _, target := range [][2]string{
-			{"issue", f.seen.issue},
-			{"artifact", f.lookup(`select ref_key from artifacts where id::text = $1`, f.seen.document)},
-		} {
-			seedExec(t, f.rig.database, "the file's mention of "+target[1], `
-				insert into refs (from_kind, from_id, to_kind, to_id, kind)
-				values ('artifact', $1, $2, $3, 'mentions')`, f.hiddenFile, target[0], target[1])
-		}
 		seedExec(t, f.rig.database, "tie HIDDEN's session to its person", `
 			insert into session_owners (session_id, login) values ($1, $2)`, f.hiddenSession, sightControl)
 	})
@@ -801,6 +799,42 @@ func TestAReferenceRowOfNoProjectIsJudgedByItsOwnKind(t *testing.T) {
 	// (dispatch://agent/<session>/artifact/<slug>), a backlink by its ref_key
 	// (agent/<session>/<slug>) - and both hold its conversation's address.
 	file := "agent/" + f.hiddenSession
+	counted := func(login string) int {
+		t.Helper()
+		count := decodeBody[struct {
+			Count *int `json:"referenced_by_count"`
+		}](t, dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/issues/"+f.seen.issue, nil, login)).Count
+		if count == nil {
+			t.Fatalf("SEEN's issue answers %s no referenced_by_count", login)
+		}
+		return *count
+	}
+	listed := func(login string) int {
+		t.Helper()
+		return len(decodeBody[struct {
+			LinkedFrom []struct {
+				Node struct {
+					ID string `json:"id"`
+				} `json:"node"`
+			} `json:"linked_from"`
+		}](t, dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/issues/"+f.seen.issue+"/references", nil, login)).LinkedFrom)
+	}
+	readers := []string{sightControl, sightOutsider}
+	countedBefore, listedBefore := map[string]int{}, map[string]int{}
+	for _, login := range readers {
+		countedBefore[login], listedBefore[login] = counted(login), listed(login)
+	}
+	// The file's two mentions, written as the indexer writes them, after each reader's count and
+	// list have been read: what each answers beside them is what the fixture holds, and what this
+	// test measures is the move.
+	for _, target := range [][2]string{
+		{"issue", f.seen.issue},
+		{"artifact", f.lookup(`select ref_key from artifacts where id::text = $1`, f.seen.document)},
+	} {
+		seedExec(t, f.rig.database, "the file's mention of "+target[1], `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			values ('artifact', $1, $2, $3, 'mentions')`, f.hiddenFile, target[0], target[1])
+	}
 
 	read := func(target, login string) string {
 		t.Helper()
@@ -825,30 +859,17 @@ func TestAReferenceRowOfNoProjectIsJudgedByItsOwnKind(t *testing.T) {
 	}
 
 	// The count and the list judge the file's edge alike: it raises each by one for the reader
-	// that reads it, whatever else either holds, which the outsider's reads do not.
-	counted := func(login string) int {
-		t.Helper()
-		count := decodeBody[struct {
-			Count *int `json:"referenced_by_count"`
-		}](t, dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/issues/"+f.seen.issue, nil, login)).Count
-		if count == nil {
-			t.Fatalf("SEEN's issue answers %s no referenced_by_count", login)
+	// that reads the file, and neither for the reader that does not.
+	for _, login := range readers {
+		moved := 0
+		if login == sightControl {
+			moved = 1
 		}
-		return *count
-	}
-	listed := func(login string) int {
-		t.Helper()
-		return len(decodeBody[struct {
-			LinkedFrom []struct {
-				Node struct {
-					ID string `json:"id"`
-				} `json:"node"`
-			} `json:"linked_from"`
-		}](t, dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/issues/"+f.seen.issue+"/references", nil, login)).LinkedFrom)
-	}
-	byCount, byList := counted(sightControl)-counted(sightOutsider), listed(sightControl)-listed(sightOutsider)
-	if byCount != 1 || byList != 1 {
-		t.Errorf("the file's edge raises SEEN's issue's referenced_by_count by %d and its linked_from by %d, want 1 and 1",
-			byCount, byList)
+		if byCount := counted(login) - countedBefore[login]; byCount != moved {
+			t.Errorf("the file's edge raises %s's referenced_by_count of SEEN's issue by %d, want %d", login, byCount, moved)
+		}
+		if byList := listed(login) - listedBefore[login]; byList != moved {
+			t.Errorf("the file's edge raises %s's linked_from of SEEN's issue by %d, want %d", login, byList, moved)
+		}
 	}
 }
