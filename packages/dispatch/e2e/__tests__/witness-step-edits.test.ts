@@ -458,6 +458,46 @@ test("the API's move of a top-level paragraph qualifies only with the paragraph 
   expect(apiEditShown(step, bullet, bullet)).toContain("where");
 });
 
+/** `tree` with each text node reading `from` reading `to`. */
+function retext(tree: DocumentJSON, from: string, to: string): DocumentJSON {
+  return rewrite(tree, (node) =>
+    node.type === "text" && node.text === from ? { ...node, text: to } : node
+  );
+}
+
+test("an API move's read-back may hold a page's word typed after the moved paragraph, never the paragraph unmoved", () => {
+  const step = caseStep("K-api-move-paragraph", "api");
+  const before = fixture("witness-P-paragraphs").pm_json;
+  const typed = retext(before, "PTARGET", "PTARGETKEPT");
+  const [first, target, last] = typed.content ?? [];
+  if (first === undefined || target === undefined || last === undefined) {
+    throw new Error("witness-P-paragraphs holds no three paragraphs");
+  }
+  expect(apiEditShown(step, before, { ...typed, content: [first, last, target] })).toBeUndefined();
+  expect(apiEditShown(step, before, typed)).toContain("where");
+});
+
+test("the API's typed word qualifies beside a page's Tab of its item, never at another word", () => {
+  const step = caseStep("K-tab-api-word", "api");
+  const before = fixture("witness-K-drop").pm_json;
+  const typed = retext(before, "KTARGET KDROP", "KTARGET KDROPKAPI");
+  const tabbed = (tree: DocumentJSON): DocumentJSON => {
+    const [intro, outer] = tree.content ?? [];
+    const [first, target, last] = outer?.content ?? [];
+    if (intro === undefined || outer === undefined) throw new Error("the drop seed changed");
+    if (first === undefined || target === undefined || last === undefined) {
+      throw new Error("the drop seed's list holds no three items");
+    }
+    const sunk = { ...first, content: [...(first.content ?? []), { ...outer, content: [target] }] };
+    return { ...tree, content: [intro, { ...outer, content: [sunk, last] }] };
+  };
+  expect(apiEditShown(step, before, typed)).toBeUndefined();
+  expect(apiEditShown(step, before, tabbed(typed))).toBeUndefined();
+  expect(apiEditShown(step, before, tabbed(before))).toContain("holds no KAPI");
+  const elsewhere = retext(before, "KTARGET KDROP", "KTARGETKAPI KDROP");
+  expect(apiEditShown(step, before, elsewhere)).toContain("where");
+});
+
 test("a task toggle qualifies only when that task's checked attribute alone flips", () => {
   const step = caseStep("K-tab-toggle", "B");
   const before = fixture("witness-K-task-unchecked").pm_json;

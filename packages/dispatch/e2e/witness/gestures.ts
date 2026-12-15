@@ -684,6 +684,15 @@ const gestures: Readonly<Record<ProducerName, Gesture>> = {
       { as: "agent", process: place.process }
     );
   },
+  "api-replace-text": async ({ place, step }) => {
+    const { edge, quote, text } = editOf(step, "typed");
+    const replaced = edge === "after" ? `${quote}${text}` : `${text}${quote}`;
+    await editArtifact(
+      place.artifactId,
+      { ops: [{ find: quote, op: "replace", with: replaced }] },
+      { as: "agent", process: place.process }
+    );
+  },
   "cell-selection-cut": async ({ place, step }) => {
     const { from, to } = editOf(step, "cells-cut");
     const page = pageOf(place);

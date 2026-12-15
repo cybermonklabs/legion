@@ -413,6 +413,26 @@ function wordsShown(
   return lost.length > 0 ? `the tree lost ${lost.join(", ")}` : undefined;
 }
 
+/** Why `after` does not read `before`'s words with `edit`'s text typed against the first word
+ *  holding its quote, or undefined. */
+function typedWordsShown(
+  edit: Extract<StepEdit, { kind: "typed" }>,
+  before: DocumentJSON,
+  after: DocumentJSON
+): string | undefined {
+  const had = expectationOf(before).words;
+  const at = had.findIndex((token) => token.includes(edit.quote));
+  if (at < 0) return `the tree before holds no ${edit.quote}`;
+  const wanted = had.map((token, index) => {
+    if (index !== at) return token;
+    return edit.edge === "after" ? `${token}${edit.text}` : `${edit.text}${token}`;
+  });
+  const has = expectationOf(after).words;
+  return JSON.stringify(has) === JSON.stringify(wanted)
+    ? undefined
+    : `the tree reads ${has.join(" ")} where ${wanted.join(" ")} was wanted`;
+}
+
 /** Why `after` does not show the shape of `step`'s edit over `before`, or undefined. */
 function editShapeShown(
   step: WitnessStep,
@@ -440,8 +460,12 @@ function editShapeShown(
       const anchor = rest.findIndex((text) => text.includes(edit.after));
       if (anchor < 0) return `the tree before holds no top-level block holding ${edit.after}`;
       const wanted = [...rest.slice(0, anchor + 1), edit.text, ...rest.slice(anchor + 1)];
+      // An agent's read-back may hold text a page typed after a block's words since.
       const has = (after.content ?? []).map(textOf);
-      return JSON.stringify(has) === JSON.stringify(wanted)
+      const same =
+        has.length === wanted.length &&
+        has.every((text, index) => text.startsWith(wanted[index] ?? ""));
+      return same
         ? undefined
         : `the top-level blocks read ${has.join(" | ")} where ${wanted.join(" | ")} was wanted`;
     }
@@ -479,17 +503,8 @@ function editShapeShown(
         : `the header row reads ${textOf(first)}, not ${textOf(body)}, the first body row's text`;
     }
     case "typed": {
-      const had = expectationOf(before).words;
-      const at = had.findIndex((token) => token.includes(edit.quote));
-      if (at < 0) return `the tree before holds no ${edit.quote}`;
-      const wanted = had.map((token, index) => {
-        if (index !== at) return token;
-        return edit.edge === "after" ? `${token}${edit.text}` : `${edit.text}${token}`;
-      });
-      const has = expectationOf(after).words;
-      if (JSON.stringify(has) !== JSON.stringify(wanted)) {
-        return `the tree reads ${has.join(" ")} where ${wanted.join(" ")} was wanted`;
-      }
+      const why = typedWordsShown(edit, before, after);
+      if (why !== undefined) return why;
       const difference = firstDifference(shapeOf(after, false), shapeOf(before, false));
       return difference === undefined
         ? undefined
@@ -719,6 +734,8 @@ export function apiEditShown(
 ): string | undefined {
   const why = stepWordsShown(step, expectationOf(after).words);
   if (why !== undefined) return why;
+  // An agent's read-back may hold a page's replacement of the element it typed into, made since.
+  if (step.edit.kind === "typed") return typedWordsShown(step.edit, before, after);
   if (step.edit.kind !== "paragraph-removed") return editShapeShown(step, before, after);
   const { text } = step.edit;
   const id = blockIdOf(paragraphReading(before, text), text);

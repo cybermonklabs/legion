@@ -610,6 +610,9 @@ const SCENARIOS = [
   "K-move-down",
   "K-api-move",
   "K-list-order",
+  "K-api-move-nested",
+  "K-api-move-paragraph",
+  "K-tab-api-word",
   "K-delete-last-item",
   "K-api-delete-last-item",
 ];

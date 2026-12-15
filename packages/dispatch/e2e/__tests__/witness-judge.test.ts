@@ -571,6 +571,38 @@ test("a placement whose words do not make up its target's text, or whose list na
   expect(() => placementOf(nestedTyped, nowhere)).toThrow("items starting with");
 });
 
+test("a moved paragraph holds the typist's word only in its own place among the document's blocks", () => {
+  const placement = placementFor("K-api-move-paragraph", "api-while-held");
+  const paragraph = (text: string): DocumentJSON => ({
+    content: [{ text, type: "text" }],
+    type: "paragraph",
+  });
+  const doc = (...texts: string[]): DocumentJSON => ({
+    content: texts.map(paragraph),
+    type: "doc",
+  });
+  expect(placementOf(doc("PFIRST", "PLAST", "PTARGETKEPT"), placement)).toEqual([]);
+  expect(placementOf(doc("PFIRST", "PTARGETKEPT", "PLAST"), placement)).toEqual([
+    {
+      detail:
+        'the document\'s top-level blocks read "PFIRST" | ‹target› | "PLAST" where "PFIRST" | "PLAST" | ‹target› was wanted',
+      kind: "document shape",
+    },
+  ]);
+  expect(failureKinds(doc("PFIRST", "PLASTKEPT", "PTARGET"), placement)).toEqual([
+    "wrong target",
+    "document shape",
+  ]);
+  expect(failureKinds(doc("PFIRST", "PLAST", "PTARGET"), placement)).toEqual(["text"]);
+  expect(failureKinds(doc("PTARGET", "PLAST", "PTARGETKEPT"), placement)).toEqual([
+    "duplicated target",
+  ]);
+  const nowhere = { ...placement, paragraph: "PNONE" };
+  expect(() => placementOf(doc("PFIRST", "PLAST", "PTARGETKEPT"), nowhere)).toThrow(
+    "blocks starting with"
+  );
+});
+
 /** `tree` as a Yjs document holds it: y-prosemirror writes no node attribute whose value is null
  *  (`createTypeFromElementNode`, `y-prosemirror/src/plugins/sync-plugin.js:878`); it reads a mark
  *  it stored with no attribute as one whose attributes are empty, which `Node.toJSON()` writes as

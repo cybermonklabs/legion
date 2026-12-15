@@ -282,6 +282,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"witness-L-unchecked-quote-only", "witness-L-unchecked-quote-siblings",
 		"witness-L-unchecked-rule-only", "witness-L-unchecked-rule-siblings",
 		"witness-L-unchecked-table-only", "witness-L-unchecked-table-siblings",
+		"witness-P-paragraphs",
 		"witness-R-azb", "witness-R-fallback",
 		"witness-T-header-delete-type", "witness-T-strong-run",
 		"witness-control-observer", "witness-control-store-gate",

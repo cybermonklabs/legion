@@ -1,7 +1,7 @@
-/** Where the witness requires text to stand once a structural edit replaced the block it was
- *  typed in, read from one surface's tree: the cell or list item that must hold it, that block's
- *  exact text, the marks of each of its words, an item's box, and the shape of the table or list
- *  around it (`PlacementExpectation`).
+/** Where the witness requires text to stand once a structural edit replaced or moved the block it
+ *  was typed in, read from one surface's tree: the cell, list item or top-level paragraph that
+ *  must hold it, that block's exact text, the marks of each of its words, an item's box, and the
+ *  shape of the table, list or document around it (`PlacementExpectation`).
  *
  *  The judge (`judge.ts`) holds a surface to every word, mark and box state wherever it stands, so
  *  a word carried into the wrong cell, text whose words changed places, or the header two
@@ -75,14 +75,22 @@ export interface ItemPlacement extends PlacedText {
   readonly list: ListShape;
 }
 
+/** The top-level paragraph whose text starts with `paragraph`, text of it that no step changes.
+ *  Its exact text is the one entry of `blocks` that starts so, and `blocks` is the text of each
+ *  top-level block of the document, in order. */
+export interface ParagraphPlacement extends PlacedText {
+  readonly paragraph: string;
+  readonly blocks: readonly string[];
+}
+
 /** Where a case's text must stand on every surface once its run in one order has ended. */
-export type PlacementExpectation = CellPlacement | ItemPlacement;
+export type PlacementExpectation = CellPlacement | ItemPlacement | ParagraphPlacement;
 
 /** How a tree misplaces what a placement names:
  *
  *  - `missing target`: no block the target names (no table, no cell at its place, no item whose
- *    first paragraph starts with its words);
- *  - `duplicated target`: more than one (two tables, two such items);
+ *    first paragraph starts with its words, no top-level paragraph that starts so);
+ *  - `duplicated target`: more than one (two tables, two such items or paragraphs);
  *  - `wrong target`: a word of the target's text stands in another block and not in the target;
  *  - `order`: the target holds the words of its text in another order;
  *  - `text`: the target's text differs otherwise;
@@ -92,6 +100,8 @@ export type PlacementExpectation = CellPlacement | ItemPlacement;
  *  - `table shape`: another cell reads other text, or the table has other rows or cells;
  *  - `list shape`: the list around the item differs in its type, its items' text, boxes or
  *    nesting, or the item's place in it;
+ *  - `document shape`: another top-level block reads other text, or the document has other
+ *    top-level blocks, or the paragraph stands elsewhere among them;
  *  - `duplicate`: a word the placement names stands in the tree more often than in its table or
  *    list;
  *  - `deleted word kept`: a word the order deletes on purpose stands in the tree. */
@@ -106,6 +116,7 @@ export type PlacementFailureKind =
   | "header rows"
   | "table shape"
   | "list shape"
+  | "document shape"
   | "duplicate"
   | "deleted word kept";
 
@@ -209,11 +220,12 @@ function whereIs({ above, node }: Placed): string {
 
 /** The block a placement names, found in a tree. */
 interface Target {
-  /** The cell, or the item. */
+  /** The cell, the item, or the paragraph. */
   readonly node: DocumentJSON;
-  /** The table, or the outermost list that holds the item. */
+  /** The table, the outermost list that holds the item, or the document. */
   readonly container: DocumentJSON;
-  /** The text blocks that hold the target's text: the cell's, or the item's first paragraph. */
+  /** The text blocks that hold the target's text: the cell's, the item's first paragraph, or the
+   *  paragraph itself. */
   readonly blocks: ReadonlySet<DocumentJSON>;
   readonly text: TextBlock;
   readonly name: string;
@@ -270,6 +282,34 @@ function itemTarget(tree: DocumentJSON, placement: ItemPlacement): Target | Plac
   };
 }
 
+function paragraphTarget(
+  tree: DocumentJSON,
+  placement: ParagraphPlacement
+): Target | PlacementFailure {
+  const all = (tree.content ?? []).filter((node) => node.type === "paragraph");
+  const paragraphs = all.filter((node) => textWithin(node).text.startsWith(placement.paragraph));
+  const [only] = paragraphs;
+  const read = (found: readonly DocumentJSON[]) =>
+    found.map((node) => JSON.stringify(textWithin(node).text)).join(", ") || "none";
+  const start = JSON.stringify(placement.paragraph);
+  if (only === undefined) {
+    const detail = `no top-level paragraph starts with ${start}; the paragraphs read ${read(all)}`;
+    return failure("missing target", detail);
+  }
+  if (paragraphs.length > 1) {
+    const detail = `${paragraphs.length} top-level paragraphs start with ${start} where one was wanted: ${read(paragraphs)}`;
+    return failure("duplicated target", detail);
+  }
+  const text = textWithin(only);
+  return {
+    blocks: new Set([only]),
+    container: tree,
+    name: `the paragraph ${JSON.stringify(text.text)}`,
+    node: only,
+    text,
+  };
+}
+
 /** Every item of `list`, the items nested in each after it. */
 function itemsOf(list: ListShape): ItemShape[] {
   return list.items.flatMap((item) => [
@@ -290,10 +330,25 @@ function wantedItem(list: ListShape, start: string): ItemShape {
   return only;
 }
 
+/** The one entry of `blocks` that starts with `start`. A placement whose blocks hold none, or more
+ *  than one, names no target and is refused. */
+function wantedBlock(blocks: readonly string[], start: string): number {
+  const found = blocks.flatMap((text, index) => (text.startsWith(start) ? [index] : []));
+  const [only] = found;
+  if (only === undefined || found.length > 1) {
+    const count = `${found.length} blocks starting with ${JSON.stringify(start)}`;
+    throw new Error(`the placement's document holds ${count}, not one`);
+  }
+  return only;
+}
+
 /** The exact text the placement's target must read. A placement whose table has no cell at its
  *  place names no target and is refused. */
 function wantedText(placement: PlacementExpectation): string {
   if ("item" in placement) return wantedItem(placement.list, placement.item).text;
+  if ("paragraph" in placement) {
+    return placement.blocks[wantedBlock(placement.blocks, placement.paragraph)] ?? "";
+  }
   const { column, row } = placement.cell;
   const text = placement.table.rows[row]?.[column];
   if (text === undefined) {
@@ -467,6 +522,21 @@ function itemFailures(target: Target, placement: ItemPlacement): PlacementFailur
   return failures;
 }
 
+/** The document's top-level blocks, each read as the text of its text blocks (`textWithin`), the
+ *  target written `‹target›`, against the placement's `blocks`. */
+function documentFailures(target: Target, placement: ParagraphPlacement): PlacementFailure[] {
+  const at = wantedBlock(placement.blocks, placement.paragraph);
+  const wanted = placement.blocks.map((text, index) =>
+    index === at ? TARGET : JSON.stringify(text)
+  );
+  const actual = (target.container.content ?? []).map((node) =>
+    node === target.node ? TARGET : JSON.stringify(textWithin(node).text)
+  );
+  if (JSON.stringify(actual) === JSON.stringify(wanted)) return [];
+  const detail = `the document's top-level blocks read ${actual.join(" | ")} where ${wanted.join(" | ")} was wanted`;
+  return [failure("document shape", detail)];
+}
+
 function occurrences(text: string, word: string): number {
   let count = 0;
   for (let at = text.indexOf(word); at >= 0; at = text.indexOf(word, at + word.length)) count += 1;
@@ -543,6 +613,9 @@ export function placementOf(
   if ("item" in placement) {
     const texts = itemsOf(placement.list).map((item) => item.text);
     return placementFailures(tree, placement, texts, itemTarget, itemFailures);
+  }
+  if ("paragraph" in placement) {
+    return placementFailures(tree, placement, placement.blocks, paragraphTarget, documentFailures);
   }
   const texts = placement.table.rows.flat();
   return placementFailures(tree, placement, texts, cellTarget, tableFailures);

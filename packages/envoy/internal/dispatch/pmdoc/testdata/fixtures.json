@@ -124122,6 +124122,76 @@
     }
   },
   {
+    "name": "witness-P-paragraphs",
+    "markdown": "PFIRST\n\nPTARGET\n\nPLAST\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "PFIRST"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "PTARGET"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "PLAST"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQwBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEGUEZJUlNUKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAAQkGBAABCgdQVEFSR0VUKAABCQdibG9ja0lkAXcIYi0wMDAwMDKHAQkDCXBhcmFncmFwaAcAARMGBAABFAVQTEFTVCgAARMHYmxvY2tJZAF3CGItMDAwMDAzAA==",
+    "rendered_by_milkdown": "PFIRST\n\nPTARGET\n\nPLAST\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "PFIRST"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "PTARGET"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "PLAST"
+        }
+      ]
+    }
+  },
+  {
     "name": "witness-R-azb",
     "markdown": "Intro\n\n- RFIRST\n- azb\n",
     "pm_json": {

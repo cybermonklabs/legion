@@ -215,6 +215,7 @@ export const producers = {
   "api-markdown-replace": { by: "api", makes: ["document-replaced"], programmatic: false },
   "api-move": { by: "api", makes: ["item-moved"], programmatic: false },
   "api-move-block": { by: "api", makes: ["paragraph-moved"], programmatic: false },
+  "api-replace-text": { by: "api", makes: ["typed"], programmatic: false },
   "cell-selection-cut": { by: "page", makes: ["cells-cut"], programmatic: false },
   "clipboard-paste": { by: "page", makes: ["pasted"], programmatic: false },
   "drag-across-cells-backspace": { by: "page", makes: ["cells-cut"], programmatic: false },
@@ -1026,6 +1027,13 @@ function movedDown(target: string, boxes: Boxes = PLAIN): ListShape {
   };
 }
 
+/** The nested seed's list once item 1, KFIRST, holding the nested item reading `target`, is moved
+ *  after KLAST. */
+function nestingMovedDown(target: string): ListShape {
+  const nested: ListShape = { items: [item(target)], type: "bullet_list" };
+  return { items: [item("KLAST"), item("KFIRST", null, nested)], type: "bullet_list" };
+}
+
 /** The bullet list once its last item, KLAST, is gone, item 2 reading `target`. */
 function withoutLast(target: string): ListShape {
   return { items: [item("KFIRST"), item(target)], type: "bullet_list" };
@@ -1191,6 +1199,70 @@ const dropSeed: Seed = {
   fixture: { boxes: [], marks: [], words: ["Intro", "KFIRST", "KTARGET", "KDROP", "KLAST"] },
   name: "witness-K-drop",
 };
+
+/** The list seed whose item 1, KFIRST, holds a nested list of item KTARGET. */
+const nestedSeed: Seed = { fixture: listFixture, name: "witness-K-nested" };
+
+/** The seed of three top-level paragraphs, PFIRST, PTARGET and PLAST. */
+const paragraphSeed: Seed = {
+  fixture: { boxes: [], marks: [], words: ["PFIRST", "PTARGET", "PLAST"] },
+  name: "witness-P-paragraphs",
+};
+
+/** The paragraph seed's top-level blocks reading `blocks`, the paragraph PTARGET holding `words`. */
+function targetParagraph(
+  blocks: readonly string[],
+  words: readonly PlacedWord[]
+): PlacementExpectation {
+  return { blocks, paragraph: "PTARGET", words };
+}
+
+/** The API's move of item 1, KFIRST, which holds the nested KTARGET, after KLAST: an item
+ *  holding a nested list moved past one holding none. */
+const apiMoveNestingItem: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: 'moves item 1, KFIRST, which holds the nested KTARGET, after KLAST with {"op":"move","block":…,"after":"block:…"} as an agent',
+  edit: { edge: "after", kind: "item-moved", of: "KLAST", text: "KFIRST" },
+  producers: ["api-move"],
+  writer: "api",
+};
+
+/** The API's move of the top-level paragraph PTARGET after its sibling paragraph PLAST. */
+const apiMoveTargetParagraph: WitnessStep = {
+  adds: [],
+  deletes: deleting([]),
+  does: 'moves the paragraph PTARGET after PLAST with {"op":"move","block":…,"after":"block:…"} as an agent',
+  edit: { after: "PLAST", kind: "paragraph-moved", text: "PTARGET" },
+  producers: ["api-move-block"],
+  writer: "api",
+};
+
+const typeKeptInParagraph: WitnessStep = {
+  adds: [KEPT],
+  deletes: deleting([]),
+  does: `types ${KEPT} at the end of the paragraph PTARGET`,
+  edit: { edge: "after", kind: "typed", quote: "PTARGET", text: KEPT },
+  producers: ["keyboard-type"],
+  writer: "B",
+};
+
+/** The API's write of `KAPI` right after KDROP in item 2, `KTARGET KDROP`, away from the place a
+ *  page types `KEPT`, so the two words' order depends on no client ID. */
+const apiWordAfterDrop: WitnessStep = {
+  adds: ["KAPI"],
+  deletes: deleting([]),
+  does: 'writes KAPI right after KDROP in item 2 with {"op":"replace","find":"KDROP","with":"KDROPKAPI"} as an agent',
+  edit: { edge: "after", kind: "typed", quote: "KDROP", text: "KAPI" },
+  producers: ["api-replace-text"],
+  writer: "api",
+};
+
+/** Tab and typing with the writers swapped: an API order releases B's frames before the API's
+ *  write in `page-before-api`, so B makes the replacement, and A's typing, released last in both
+ *  orders, is unseen by B and carried once A takes B's Tab. */
+const tabTargetByB: WitnessStep = { ...tabTarget, writer: "B" };
+const typeKeptInTargetByA: WitnessStep = { ...typeKeptInTarget, writer: "A" };
 
 const typeKeptInsideStrongItem: WitnessStep = {
   adds: [KEPT],
@@ -1617,6 +1689,52 @@ const listScenarios: readonly Scenario[] = [
     id: "K-list-order",
     placement: itemTwo(orderedList, typedTarget),
     steps: [listOrderRetype, typeKeptInTarget],
+  }),
+  listScenario({
+    alone: {
+      api: itemTwo(nestingMovedDown, untouchedTarget),
+      B: itemTwo(nestedList, typedTarget),
+    },
+    id: "K-api-move-nested",
+    placement: itemTwo(nestingMovedDown, typedTarget),
+    seed: nestedSeed,
+    steps: [apiMoveNestingItem, typeKeptInTarget],
+  }),
+  listScenario({
+    alone: {
+      api: targetParagraph(["PFIRST", "PLAST", "PTARGET"], [placed("PTARGET")]),
+      B: targetParagraph(["PFIRST", "PTARGETKEPT", "PLAST"], [placed("PTARGET"), placed(KEPT)]),
+    },
+    id: "K-api-move-paragraph",
+    placement: targetParagraph(
+      ["PFIRST", "PLAST", "PTARGETKEPT"],
+      [placed("PTARGET"), placed(KEPT)]
+    ),
+    seed: paragraphSeed,
+    steps: [apiMoveTargetParagraph, typeKeptInParagraph],
+  }),
+  listScenario({
+    alone: {
+      A: itemTwo(
+        bulletList,
+        [placed("KTARGET"), placed(KEPT), placed("KDROP")],
+        "KTARGETKEPT KDROP"
+      ),
+      api: itemTwo(
+        bulletList,
+        [placed("KTARGET"), placed("KDROP"), placed("KAPI")],
+        "KTARGET KDROPKAPI"
+      ),
+      B: itemTwo(nestedList, [placed("KTARGET"), placed("KDROP")], "KTARGET KDROP"),
+    },
+    id: "K-tab-api-word",
+    placement: itemTwo(
+      nestedList,
+      [placed("KTARGET"), placed(KEPT), placed("KDROP"), placed("KAPI")],
+      "KTARGETKEPT KDROPKAPI"
+    ),
+    seed: dropSeed,
+    steps: [tabTargetByB, typeKeptInTargetByA, apiWordAfterDrop],
   }),
   ...[deleteLastItem, apiDeleteLastItem].map((remove) =>
     listScenario({
