@@ -715,8 +715,8 @@ structure Effect where
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"
-/-- Go's workflow core no longer has `ObligationNotice` (NoStop, `cc1283c4`); the daemon copy still names
-it, as `core/daemon/workflow.go:106` does, until LEGION's co-cutover merge of NoStop removes that use. -/
+/-- Go no longer has `ObligationNotice`: the workflow core lost it with NoStop (`cc1283c4`), and `core/daemon` with
+LEGION's no-stop daemon side (`7f107042`). The copy keeps the word only for `C5.lean:510` (`MootOK.not_notice`). -/
 def ObligationNotice : String := "notice"
 
 end Workflow

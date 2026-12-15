@@ -501,12 +501,14 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                 planted |= {fault[k] for k in ("test", "valid_test") if k in fault}
             every |= planted
 
-            def run_check(names):
+            def run_check(names, extra=()):
                 with tempfile.TemporaryDirectory() as tmp:
                     events = Path(tmp) / "go-test-events" / f"lean-cores-{entry['id']}.jsonl"
                     events.parent.mkdir()
                     events.write_text("".join(json.dumps({"Action": "pass", "Test": name}) + "\n"
-                                              for name in sorted(names)))
+                                              for name in sorted(names)) +
+                                      "".join(json.dumps({"Action": action, "Test": name}) + "\n"
+                                              for action, name in extra))
                     env = os.environ | {"RUNNER_TEMP": tmp, "ID": entry["id"], "ENTRY": json.dumps(entry)}
                     return subprocess.run(["bash", "-e", "-u", "-o", "pipefail", "-c", check["run"]],
                                           cwd=REPO, env=env, capture_output=True, text=True)
@@ -517,11 +519,78 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertEqual(whole.returncode, 0, whole.stdout[-400:] + whole.stderr[-400:])
             first = entry["theorems"][0]["test"]
             self.assertNotEqual(run_check(every - {first}).returncode, 0, first)
+            # A fail or a skip of a test beside its pass is no pass; an output line of it changes nothing.
+            for action in ("fail", "skip"):
+                self.assertNotEqual(run_check(every, [(action, first)]).returncode, 0, f"{first} {action}")
+            self.assertEqual(run_check(every, [("output", first)]).returncode, 0, f"{first} output")
             for missing in sorted(planted - {first}):
                 with self.subTest(entry=entry["id"], missing=missing):
                     result = run_check(every - {missing})
                     self.assertNotEqual(result.returncode, 0,
                                         f"{entry['id']}: no event for planted fault test {missing}, and the check passed")
+
+    def test_lean_models_build_each_model_and_refuse_none(self):
+        # A Lean model with no Go comparison (entries/models/<id>.json: id and lean.modules) is built by
+        # lean-cores-models, beside the legs: a broken proof or #guard_msgs line fails its lake build,
+        # and no model entry at all is UNKNOWN, never a pass.
+        workflow = yaml.safe_load((REPO / ".github/workflows/ci-job-lean-cores.yaml").read_text())
+        job = workflow["jobs"]["lean-cores-models"]
+        self.assertNotIn("needs", job, "the models job waits for nothing, so it adds no wait to the legs")
+        steps = {step.get("name"): step for step in job["steps"]}
+        read = steps["Read the model entries"]
+        build = steps["Build each model entry's modules"]
+
+        def run(step, root, env=None):
+            return subprocess.run(["bash", "-e", "-u", "-o", "pipefail", "-c", step["run"]], cwd=root,
+                                  env=os.environ | (env or {}), capture_output=True, text=True)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            models = root / "packages/daemon/internal/core/lean/entries/models"
+            models.mkdir(parents=True)
+            out = root / "out"
+            env = {"GITHUB_OUTPUT": str(out)}
+            empty = run(read, root, env)
+            self.assertNotEqual(empty.returncode, 0, "no model entry passed the read")
+            self.assertIn("UNKNOWN", empty.stdout + empty.stderr)
+            (models / "m.json").write_text(json.dumps({"id": "other", "lean": {"modules": ["Cores.M"]}}))
+            self.assertNotEqual(run(read, root, env).returncode, 0, "an entry naming another id passed")
+            (models / "m.json").write_text(json.dumps({"id": "m", "lean": {"modules": []}}))
+            self.assertNotEqual(run(read, root, env).returncode, 0, "an entry with no module passed")
+            (models / "m.json").write_text(json.dumps({"id": "m", "lean": {"modules": ["Cores.M", "Cores.N"]}}))
+            out.write_text("")
+            good = run(read, root, env)
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            self.assertIn("modules=Cores.M Cores.N", out.read_text())
+
+            # The build runs lake on every module and fails when lake fails.
+            lean_dir = root / "packages/daemon/internal/core/lean"
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            calls = root / "calls"
+            for label, code in (("broken lake", 1), ("working lake", 0)):
+                with self.subTest(label=label):
+                    (bin_dir / "lake").write_text(f'#!/usr/bin/env bash\necho "$@" >> "{calls}"\nexit {code}\n')
+                    (bin_dir / "lake").chmod(0o755)
+                    calls.write_text("")
+                    result = run(build, lean_dir, {"MODULES": "Cores.M Cores.N",
+                                                   "PATH": f"{bin_dir}:{os.environ['PATH']}"})
+                    self.assertEqual(result.returncode == 0, code == 0, result.stdout + result.stderr)
+                    self.assertEqual(calls.read_text(), "build Cores.M Cores.N\n")
+
+        # The repository's own model entries read, and each module they name is a file of the project.
+        out_file = Path(tempfile.mkstemp()[1])
+        try:
+            real = run(read, REPO, {"GITHUB_OUTPUT": str(out_file)})
+            self.assertEqual(real.returncode, 0, real.stdout + real.stderr)
+            modules = next(line.split("=", 1)[1] for line in out_file.read_text().splitlines()
+                           if line.startswith("modules=")).split()
+        finally:
+            out_file.unlink()
+        self.assertTrue(modules, "the repository has no model module")
+        for module in modules:
+            path = REPO / "packages/daemon/internal/core/lean" / (module.replace(".", "/") + ".lean")
+            self.assertTrue(path.is_file(), f"{module}: no {path}")
 
     def test_comparison_base_and_real_migration_base_handoff(self):
         # Every non-deep event runs base before select and hands steps.base.outputs.sha to select's BASE

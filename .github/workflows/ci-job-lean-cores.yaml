@@ -3,7 +3,8 @@ name: CI job lean-cores
 # The Lean copies of the daemon's pure cores (packages/daemon/internal/core/lean/README.md). Job
 # lean-cores builds and tests the harness every copy links, and reads one entry file per step entry
 # (packages/daemon/internal/core/lean/entries/<id>.json) as the matrix of lean-cores-legs, so a
-# core adds its entry file and no line here.
+# core adds its entry file and no line here. A Lean model with no Go copy to compare
+# (entries/models/<id>.json: its id and lean.modules) is built by lean-cores-models, beside them.
 
 on:
   workflow_call:
@@ -116,6 +117,63 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: lean-cores
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # A model's proofs and its #guard_msgs axioms lines run in its lake build, so a broken one fails this
+  # job. It needs nothing and nothing needs it, so it adds no wait to the harness or the legs.
+  lean-cores-models:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the model entries
+        id: models
+        run: |
+          shopt -s nullglob
+          files=(packages/daemon/internal/core/lean/entries/models/*.json)
+          # No model entry means no model was built: that is no pass.
+          ((${#files[@]})) || { echo "::error::UNKNOWN: no model entry under packages/daemon/internal/core/lean/entries/models"; exit 1; }
+          modules=()
+          for file in "${files[@]}"; do
+            id=$(basename "$file" .json)
+            jq -e --arg id "$id" '.id == $id and (.lean.modules | type == "array" and length > 0 and all(type == "string"))' "$file" > /dev/null ||
+              { echo "::error file=$file::a model entry names its own file's id and has lean.modules, at least one module"; exit 1; }
+            mapfile -t -O "${#modules[@]}" modules < <(jq -r '.lean.modules[]' "$file")
+          done
+          echo "${#files[@]} model entries: ${modules[*]}"
+          printf 'modules=%s\n' "${modules[*]}" >> "$GITHUB_OUTPUT"
+      # why: .github/ci-notes/ci-caches.md#the-elan-home
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/elan
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/daemon/internal/core/lean/lean-toolchain') }}
+      # why: .github/ci-notes/ci-caches.md#the-lake-build-of-the-daemon-cores
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/daemon/internal/core/lean/.lake/build
+          key: lean-cores-lake-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/daemon/internal/core/lean/lean-toolchain') }}-${{ hashFiles('packages/daemon/internal/core/lean/**/*.lean', 'packages/daemon/internal/core/lean/entries/*.json') }}
+          restore-keys: lean-cores-lake-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/daemon/internal/core/lean/lean-toolchain') }}-
+      - uses: ./.github/actions/install-elan
+      - name: Install the Lean toolchain the Lake project pins
+        working-directory: packages/daemon/internal/core/lean
+        run: lake --version
+      - name: Build each model entry's modules
+        working-directory: packages/daemon/internal/core/lean
+        env:
+          MODULES: ${{ steps.models.outputs.modules }}
+        run: |
+          read -r -a modules <<< "$MODULES"
+          lake build "${modules[@]}"
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -303,13 +361,17 @@ jobs:
           # witness test with its unchanged-copy control, which the entry names as `valid_test`.
           mapfile -t names < <(jq -r '[.theorems[].test, (.faults // [] | .[] | .test, .valid_test)] | map(select(. != null)) | unique | .[]' <<< "$ENTRY")
           ((${#names[@]})) || { echo "::error::entry $ID names no test, so nothing shows its theorems hold"; exit 1; }
+          # One pass over the events gives each test its set of pass, fail and skip actions.
+          declare -A results=()
+          while IFS=$'\t' read -r test actions; do results[$test]=$actions; done < <(
+            jq -rs 'map(select(.Test != null and (.Action == "pass" or .Action == "fail" or .Action == "skip")))
+              | group_by(.Test) | .[] | [.[0].Test, (map(.Action) | unique | join(","))] | @tsv' "$events")
           failed=0
           for name in "${names[@]}"; do
-            results=$(jq -r --arg test "$name" 'select(.Test == $test and (.Action == "pass" or .Action == "fail" or .Action == "skip")) | .Action' "$events" | sort -u | paste -sd, -)
-            if [[ $results == pass ]]; then
+            if [[ ${results[$name]:-} == pass ]]; then
               echo "$name passed"
             else
-              echo "::error::$name did not pass in entry $ID's go test events (${results:-no pass, fail or skip event})"
+              echo "::error::$name did not pass in entry $ID's go test events (${results[$name]:-no pass, fail or skip event})"
               failed=1
             fi
           done

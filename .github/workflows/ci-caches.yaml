@@ -1057,7 +1057,7 @@ jobs:
 
   # The elan home ci-job-formal-models.yaml's Lean legs and ci-results.yaml's job formal-models
   # restore, keyed on the airlock model's Lean toolchain pin, and the one ci-job-lean-cores.yaml's
-  # two jobs restore, keyed on the daemon cores' pin.
+  # three jobs restore, keyed on the daemon cores' pin.
   # why: .github/ci-notes/ci-caches.md#the-elan-home
   elan:
     if: (inputs.only || 'all') == 'all'
@@ -1117,7 +1117,7 @@ jobs:
           path: ${{ runner.temp }}/elan
           key: ${{ steps.elan-cores-cache.outputs.cache-primary-key }}
 
-  # The daemon cores' Lake build, which ci-job-lean-cores.yaml's two jobs restore.
+  # The daemon cores' Lake build, which ci-job-lean-cores.yaml's three jobs restore.
   # why: .github/ci-notes/ci-caches.md#the-lake-build-of-the-daemon-cores
   lean-cores-lake:
     if: (inputs.only || 'all') == 'all' || inputs.only == 'lean-cores'
@@ -1138,7 +1138,7 @@ jobs:
       - if: steps.lake-cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-elan
 
-      - name: Build the harness's targets and each entry's modules and archive
+      - name: Build the harness's targets, each entry's modules and archive, and each model's modules
         if: steps.lake-cache.outputs.cache-hit != 'true'
         working-directory: packages/daemon/internal/core/lean
         run: |
@@ -1146,6 +1146,10 @@ jobs:
           targets=(Cores.Codec Cores.Core.Link:archive)
           for entry in entries/*.json; do
             more=$(jq -er '.lean.modules[], "\(.lean.archive):archive"' "$entry")
+            mapfile -t -O "${#targets[@]}" targets <<< "$more"
+          done
+          for model in entries/models/*.json; do
+            more=$(jq -er '.lean.modules[]' "$model")
             mapfile -t -O "${#targets[@]}" targets <<< "$more"
           done
           lake build "${targets[@]}"
