@@ -882,8 +882,8 @@ func TestAnInboxLineOfAnUnknownKindIsRefused(t *testing.T) {
 }
 
 // A stop or turns line that lacks what its kind needs is refused naming that line and what it
-// lacks, and so is a stop line whose wait leaves the stop no time before its answer; the bridge
-// writes no interrupt for either, though the turn it names runs.
+// lacks, and so is a stop line whose wait leaves the stop no time before its answer, or states
+// more than 60 s; the bridge writes no interrupt for any, though the turn it names runs.
 func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 	r := newRig(t, "--resume", sessionID)
 	turn := r.beginStopPrompt("wait finish")
@@ -896,6 +896,8 @@ func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 		{map[string]any{"id": "no-turn", "kind": "stop"}, "an inbox stop line has no turn"},
 		{map[string]any{"id": "no-wait", "kind": "stop", "turn": turn, "wait_ms": stopAnswerRoom.Milliseconds()},
 			"an inbox stop line's wait_ms must be above the 500 ms the bridge keeps for its answer"},
+		{map[string]any{"id": "long-wait", "kind": "stop", "turn": turn, "wait_ms": 60_001},
+			"an inbox stop line's wait_ms must be 60000 ms at most"},
 		{map[string]any{"kind": "turns"}, "an inbox turns line has no id"},
 	} {
 		c.writeLine(tc.line)
