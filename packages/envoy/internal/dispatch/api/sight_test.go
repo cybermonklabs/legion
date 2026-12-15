@@ -38,12 +38,14 @@ const (
 // from SEEN into HIDDEN: hiddenChild, an issue of HIDDEN whose parent is SEEN's issue, and
 // seenWaiting, an issue of SEEN blocked by HIDDEN's issue. hiddenSession acted in HIDDEN
 // (session_projects) and holds hiddenFile, a file of its conversation. empty is EMPTY's fixture,
-// which the mounted walk alone builds (seedEmptyProject).
+// which the mounted walk alone builds (seedEmptyProject), and hiddenHandoff the handoff its seeds
+// write on HIDDEN's issue (seedHiddenReads).
 type sightFixture struct {
 	rig                       *brokerTokenRig
 	seen, hidden, empty       projectFixture
 	hiddenChild, seenWaiting  string
 	hiddenSession, hiddenFile string
+	hiddenHandoff             string
 	hiddenNoLonger            func(t *testing.T)
 }
 

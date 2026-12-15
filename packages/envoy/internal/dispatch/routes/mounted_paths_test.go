@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // anonymousCensus is the status each route that answers before the route table's credential checks

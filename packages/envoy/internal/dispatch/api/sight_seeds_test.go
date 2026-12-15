@@ -2,10 +2,19 @@ package api
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 )
+
+// sightHiddenDaemon is the address of a Legion daemon HIDDEN names, which samples nothing.
+func sightHiddenDaemon(t *testing.T) string {
+	daemon := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(daemon.Close)
+	return daemon.URL
+}
 
 // sightTourRig is the route tour's server as the sight fixture drives it: the tour's fakes (the
 // Envoy listener a subscription reads, GitHub, the secrets broker) stand behind it, so each row the
@@ -35,7 +44,7 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	}, ""); reviewed.Code != http.StatusCreated {
 		t.Fatalf("review HIDDEN's spec: %d %s", reviewed.Code, reviewed.Body.String())
 	}
-	tour.handoff(t, issue)
+	f.hiddenHandoff = tour.handoff(t, issue)
 	tour.subscribeToIssue(t, issue.Key)
 	tour.subscribeToDocument(t, f.hidden.document)
 	tour.documentAsk(t, f.hidden.document)
@@ -60,6 +69,38 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 		map[string]any{"branch": "main"}, "alice"); saved.Code != http.StatusOK {
 		t.Fatalf("save HIDDEN's architecture source %s: %d %s", repo, saved.Code, saved.Body.String())
 	}
+	// The rest of what a project's and an issue's rows read: a spec source, a Legion daemon, a
+	// controller session, an ask that waits on the control viewer, whom the issue is assigned to,
+	// a sub-issue on the issue's map, and the search coverage counts.
+	for path, body := range map[string]map[string]any{
+		"/api/v1/projects/" + sightHidden + "/spec-sources/" + driveSpecRepo: {"branch": "main"},
+		"/api/v1/projects/" + sightHidden + "/legion/daemon":                 {"state_url": sightHiddenDaemon(t)},
+		"/api/v1/issues/" + issue.Key:                                        {"assignee": sightControl},
+	} {
+		method := http.MethodPut
+		if strings.HasPrefix(path, "/api/v1/issues/") {
+			method = http.MethodPatch
+		}
+		if written := dispatchRequest(t, tour.handler, method, path, body, "alice"); written.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", method, path, written.Code, written.Body.String())
+		}
+	}
+	if controlled := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/projects/{key}/controller"}), tourRequest{
+		Path: map[string]string{"key": sightHidden}, Body: map[string]any{"session": sightHiddenSession}, As: tourPerson("alice"),
+	}, ""); controlled.Code != http.StatusOK {
+		t.Fatalf("name HIDDEN's controller: %d %s", controlled.Code, controlled.Body.String())
+	}
+	if asked := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Which way for HIDDEN's work?", "options": []map[string]string{{"label": "North"}, {"label": "South"}},
+	}, "alice"); asked.Code != http.StatusCreated {
+		t.Fatalf("ask on HIDDEN's issue: %d %s", asked.Code, asked.Body.String())
+	}
+	if sub := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": sightHidden, "title": "A HIDDEN sub-issue", "parent": issue.Key,
+	}, "alice"); sub.Code != http.StatusCreated {
+		t.Fatalf("file HIDDEN's sub-issue: %d %s", sub.Code, sub.Body.String())
+	}
+	fillCoverageCounts(t, tour.database)
 	for path, body := range map[string]string{
 		"/api/v1/comments/" + f.hidden.comment: "A remark on HIDDEN, corrected.",
 		"/api/v1/messages/" + f.hidden.message: "A note on HIDDEN, corrected.",

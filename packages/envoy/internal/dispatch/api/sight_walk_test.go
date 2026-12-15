@@ -16,10 +16,15 @@ import (
 )
 
 // hiddenMarkers is what of HIDDEN's fixture an answer can name: HIDDEN's key, which every key of
-// its issues starts with, the ids of its rows, its session and that session's file.
+// its issues starts with, the ids of its rows, its session and that session's file, and the
+// handoff the seeds write where they ran.
 func (f *sightFixture) hiddenMarkers() []string {
-	return []string{sightHidden, f.hidden.document, f.hidden.ask, f.hidden.comment, f.hidden.message, f.hidden.result,
+	markers := []string{sightHidden, f.hidden.document, f.hidden.ask, f.hidden.comment, f.hidden.message, f.hidden.result,
 		f.hiddenSession, f.hiddenFile}
+	if f.hiddenHandoff != "" {
+		markers = append(markers, f.hiddenHandoff)
+	}
+	return markers
 }
 
 // sightCall is one request of the mounted walk: its target, the values it sent, which an answer
@@ -90,15 +95,40 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 			calls = append(calls, sightCall{target: path + "?" + url.Values{key: {value}}.Encode(), sent: append(sent(path), value)})
 		}
 	}
-	if strings.HasSuffix(route.Pattern, "/changes") {
-		// A document's changes are read between two versions, which the seeds write.
-		calls = append(calls, sightCall{target: path + "?version_from=1&version_to=2", sent: sent(path)})
+	for _, query := range f.rowQueries(route, of) {
+		calls = append(calls, sightCall{target: path + "?" + query, sent: sent(path)})
 	}
 	return calls
 }
 
 // sightV1QueryKeys are the query keys a /api/v1 row is sent.
 var sightV1QueryKeys = []string{"q", "project", "issue", "session"}
+
+// rowQueries are the queries some rows read their rows by, filled from of's fixture: the two
+// versions a document's changes lie between, the handoff whose body is read, the commit a
+// project's results are read at, the title a project's related work is read by, and the window of
+// a daemon's observations and of the search records. The read-class drive sends the same
+// (read_class_drive_test.go).
+func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
+	const window = "from=2026-01-01T00:00:00Z&to=2100-01-01T00:00:00Z"
+	switch pattern := route.Pattern; {
+	case strings.HasSuffix(pattern, "/changes"):
+		return []string{"version_from=1&version_to=2"}
+	case strings.HasSuffix(pattern, "/handoffs/bodies"):
+		handoff := uuid.NewString()
+		if of.key == sightHidden {
+			handoff = f.hiddenHandoff
+		}
+		return []string{"ids=" + handoff}
+	case strings.HasSuffix(pattern, "/projects/{key}/results"):
+		return []string{"commit=" + headCommit}
+	case strings.HasSuffix(pattern, "/projects/{key}/related"):
+		return []string{url.Values{"title": {f.lookup(`select name from projects where key = $1`, of.key) + " work"}, "text": {"A passage."}}.Encode()}
+	case strings.HasSuffix(pattern, "/legion/observations"), strings.HasSuffix(pattern, "/search-records"):
+		return []string{window}
+	}
+	return nil
+}
 
 // serve is call sent as login at a browser: a read with no body, and a write with its route's probe
 // body and a key of its own.
@@ -252,8 +282,9 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //     refuses it, a sightOwn or sightDeployment row answers nothing of HIDDEN, and every other row
 //     but those sightBlindExempt names must read HIDDEN in at least one call: its answer holds
 //     something of HIDDEN, or differs from its answer at EMPTY's values (asEmpty), which a count
-//     does. A row that does neither is blind and fails, since a walk that read nothing of HIDDEN
-//     there could not have seen a leak of it.
+//     does; a call that names no row of either project, the same call at both, reads HIDDEN when
+//     the control's answer differs from sightOutsider's. A row that does none of these is blind
+//     and fails, since a walk that read nothing of HIDDEN there could not have seen a leak of it.
 //
 // The rows walked and the test hooks left out are held to the rows the server mounts.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
@@ -265,6 +296,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	if searched := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/search-results?q="+sightHidden, nil, sightControl); searched.Code != http.StatusOK {
 		t.Fatalf("search HIDDEN as %s: %d %s", sightControl, searched.Code, searched.Body.String())
 	}
+	awaitBackgroundWrites(t, f.rig.served)
 	markers := f.hiddenMarkers()
 	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
 	leaked := map[string]map[string]bool{}
@@ -328,6 +360,13 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			default:
 				if seen || len(held) > 0 {
 					seen = true
+					continue
+				}
+				if len(call.sent) == 0 {
+					// A call that names no row of either project is the same call at both; it read
+					// HIDDEN when the control's answer differs from the outsider's, who sees none of it.
+					other := f.serve(route, call, sightOutsider)
+					seen = response.Code != other.Code || response.Body.String() != other.Body.String()
 					continue
 				}
 				if i < len(emptyCalls) {
