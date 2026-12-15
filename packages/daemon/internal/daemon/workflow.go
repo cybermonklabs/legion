@@ -161,8 +161,8 @@ type workflowRuntime struct {
 	outboxWake atomic.Pointer[outbox]
 	catchUps   *catchUpPacing
 	// totalsClock is the clock of each fact's reads of its agents' totals and its waits for their
-	// final totals (readTotals, awaitFinals): plan.totalsClock, which run sets before any fact
-	// applies. nil, in a runtime a test builds by hand, is the wall clock.
+	// final totals (readTotals): plan.totalsClock, which run sets before any fact applies. nil, in
+	// a runtime a test builds by hand, is the wall clock.
 	totalsClock supervise.Clock
 	// totalsRead is overrides.totalsRead, a test's seam after each fact's reads (readTotals). nil
 	// runs nothing.
@@ -1551,11 +1551,14 @@ const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 // A read answered by a launch other than the one the machine records is dropped. Each read that
 // gives no totals writes one line at once, with its reason and how long it waited on the read's
 // clock, and so does each write of final totals the bound left under way (awaitKept). Each answer
-// is stamped with that clock's time. It answers the reads that gave totals.
-func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) workflow.FactReads {
+// is stamped with that clock's time. It answers the reads that gave totals (FactReads), and marks
+// in FactPendingFinals every launch whose final totals are still on the way: each write already
+// under way, each read the shim refused because its harness exited, and each gone launch the pump
+// passed. The step end awaits those marks.
+func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
-		return nil
+		return nil, nil
 	}
 	sup := r.supervisor
 	clock := w.readClock()
@@ -1589,6 +1592,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 	}
 	under := sup.finals.underWay(agents)
 	reads := workflow.FactReads{}
+	var pending workflow.FactPendingFinals
 	if len(launches) > 0 || len(gone) > 0 || len(under) > 0 {
 		bounded, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
@@ -1604,6 +1608,10 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		w.awaitKept(bounded, under, clock, started)
 		read.Wait()
 		var follow []keptWrite
+		pending = workflow.FactPendingFinals{}
+		for _, write := range under {
+			pending[write.key] = true
+		}
 		for _, launch := range launches {
 			key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
 			switch {
@@ -1611,7 +1619,10 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 				reason := totalsFailure(launch.err)
 				w.logNoTotals(launch.token, launch.generation, reason, launch.at.Sub(started))
 				if finalsFollow(launch.err) {
-					follow = append(follow, sup.finals.expect(key))
+					if !pending[key] {
+						follow = append(follow, sup.finals.expect(key))
+					}
+					pending[key] = true
 				} else if reason == "no connection" {
 					gone = append(gone, launch.token)
 				}
@@ -1624,16 +1635,24 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		if len(gone) > 0 && sup.streamPassed != nil && sup.pumping.Load() {
 			select {
 			case <-sup.streamPassed():
-				follow = append(follow, sup.finals.underWay(gone)...)
 			case <-bounded.Done():
 			}
+			for _, write := range sup.finals.underWay(gone) {
+				if !pending[write.key] {
+					follow = append(follow, write)
+				}
+				pending[write.key] = true
+			}
+		}
+		if len(pending) == 0 {
+			pending = nil
 		}
 		w.awaitKept(bounded, follow, clock, started)
 	}
 	if w.totalsRead != nil {
 		w.totalsRead(agents, reads)
 	}
-	return reads
+	return reads, pending
 }
 
 // readClock is the clock of each read of an agent's totals and each wait for final totals:
@@ -1654,10 +1673,10 @@ func finalsFollow(err error) bool {
 
 // finalsWaitLine is the message of the log line of a write of a launch's final totals that was
 // still under way, or not yet begun, when a fact's bound ended its wait for it.
-const finalsWaitLine = "workflow: a fact goes on before a launch's final totals were kept, so a step it ends does not know that launch's calls"
+const finalsWaitLine = "workflow: a fact goes on before a launch's final totals were kept, so a step it ends may not know that launch's calls yet"
 
-// awaitKept waits for each of writes to end, or for ctx: a fact's one bound (readTotals,
-// awaitFinals). Where ctx ends first it writes one line for each write still not ended, naming its
+// awaitKept waits for each of writes to end, or for ctx: a fact's one bound (readTotals). Where
+// ctx ends first it writes one line for each write still not ended, naming its
 // claim and generation and how long the fact had waited on clock since started. With writes to
 // wait for, it first runs the test's seam (finalsWaitBegan) with their claims.
 func (w *workflowRuntime) awaitKept(ctx context.Context, writes []keptWrite, clock supervise.Clock, started time.Time) {
@@ -1685,28 +1704,6 @@ func (w *workflowRuntime) awaitKept(ctx context.Context, writes []keptWrite, clo
 			return
 		}
 	}
-}
-
-// awaitFinals is the wait of an actual launch's fact (applyLaunch), before its transaction, for
-// each write of its claim's final totals already under way, at most streamDrainBound on the read's
-// clock: the fact can end the step its claim's last launch ran in (workflow's splitAtProfile),
-// which reads that launch's final totals. A fact with no such write under way arms no bound.
-func (w *workflowRuntime) awaitFinals(ctx context.Context, token claim.Token) {
-	r := w.outboxWake.Load()
-	if r == nil || r.supervisor == nil {
-		return
-	}
-	under := r.supervisor.finals.underWay([]claim.Token{token})
-	if len(under) == 0 {
-		return
-	}
-	clock := w.readClock()
-	started := clock.Now()
-	bounded, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
-	defer bound.Stop()
-	w.awaitKept(bounded, under, clock, started)
 }
 
 // totalsFailure is the reason a read of a launch's totals that failed with err gave none. A shim
@@ -3090,6 +3087,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.engine = w.engine
 	if w.engine != nil {
 		w.outbox.deployment = w.engine.Deployment()
+		supervision.finalKept = w.engine.CountLateFinal
 	}
 	w.outbox.catchUps = w.catchUps
 	w.outboxWake.Store(w.outbox)

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -79,12 +80,19 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 	if err := json.Unmarshal(payloadJSON, &payload); err != nil {
 		t.Fatalf("decode the event's payload %s: %v", payloadJSON, err)
 	}
-	// The owner itself is projects.owner's, read above; the event names the project and the change
-	// alone, since every reader of the project's events reads it.
+	// The owner itself is projects.owner's, read above; the event names the project, the change
+	// and the delivery-rank revision the project holds, since every reader of the project's events
+	// reads it.
+	var revision int64
+	if err := database.Pool.QueryRow(ctx, `select `+store.ProjectRankRevisionOf("'WID'")).Scan(&revision); err != nil {
+		t.Fatalf("read WID's rank revision: %v", err)
+	}
+	carried := payload.RankRevision
+	payload.RankRevision = nil
 	if want := (model.ProjectAccessEventPayload{Project: "WID", Change: model.AccessOwnerChanged}); eventType != "project.access_changed" ||
-		actor.Kind != "system" || actor.ID != "envoy-dispatch project-owner" || payload != want {
-		t.Fatalf("WID's last event = %s by %s, payload %s; want project.access_changed by the system actor envoy-dispatch project-owner, carrying %+v",
-			eventType, actorJSON, payloadJSON, want)
+		actor.Kind != "system" || actor.ID != "envoy-dispatch project-owner" || payload != want || carried == nil || *carried != revision {
+		t.Fatalf("WID's last event = %s by %s, payload %s; want project.access_changed by the system actor envoy-dispatch project-owner, carrying %+v and the rank revision %d WID holds",
+			eventType, actorJSON, payloadJSON, want, revision)
 	}
 
 	for _, refused := range []struct {
