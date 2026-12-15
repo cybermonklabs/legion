@@ -59,6 +59,10 @@ return adds; the run is again where the work goes back to `T`'s own place.
   `H` and the owner does not work the step;
 - the controller: told once (`rerun-controller`, to no one, naming `T` and its place) exactly where the count
   reaches `2H`, or reaches `H` where the owner works the step;
+- each such notice whole: the rule's words fix its kind, its recipient, the task and the place; the rest follows
+  the copy's `rerunTells`: the role of the step at that place, the text (`rerunFreshWords` where the count reaches
+  `H`, the owner's notice and the controller's alike, and `rerunControllerWords` at `2H`, each with the count the
+  run again reaches), and every other field of the notice and of the effect left at its default;
 - the order: such a notice is the last effect before the run's `end_step`, after every other effect added. -/
 def RerunRule (rw : ReturnFn) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (round : Bool) (ended : Notice)
@@ -90,11 +94,25 @@ def RerunRule (rw : ReturnFn) : Prop :=
         out.s.childrenWait.owner = T.id ∧ (out.s.childrenWait.fresh = true ↔ fresh)) ∧
       m.countP (isNoticeOf NoticeRerunFresh) = (if fresh ∧ ¬ owner then 1 else 0) ∧
       (∀ e ∈ m, isNoticeOf NoticeRerunFresh e = true →
-        e.notice.to = st.s.owner ∧ e.notice.task = T.id ∧ e.notice.place = T.«at») ∧
+        e = { (default : Effect) with
+          id := e.id
+          kind := EffectNotice
+          notice := { (default : Notice) with
+            to := st.s.owner, kind := NoticeRerunFresh, task := T.id, place := T.«at»
+            role := (stepAt T T.«at»).1.role
+            why := rerunFreshWords st.s.issue T.id T.«at» (stepAt T T.«at»).1.role (T.reruns + 1) } }) ∧
       m.countP (isNoticeOf NoticeRerunController) =
         (if 0 < H ∧ again ∧ (T.reruns + 1 = 2 * H ∨ (T.reruns + 1 = H ∧ owner)) then 1 else 0) ∧
       (∀ e ∈ m, isNoticeOf NoticeRerunController e = true →
-        e.notice.to = "" ∧ e.notice.task = T.id ∧ e.notice.place = T.«at») ∧
+        e = { (default : Effect) with
+          id := e.id
+          kind := EffectNotice
+          notice := { (default : Notice) with
+            to := "", kind := NoticeRerunController, task := T.id, place := T.«at»
+            role := (stepAt T T.«at»).1.role
+            why := if T.reruns + 1 = H then
+                rerunFreshWords st.s.issue T.id T.«at» (stepAt T T.«at»).1.role (T.reruns + 1)
+              else rerunControllerWords st.s.issue T.id T.«at» (stepAt T T.«at»).1.role (T.reruns + 1) } }) ∧
       (∀ e ∈ m, isRerunNotice e = true → ∃ pre x, m = pre ++ [e, x] ∧ x.kind = EffectEndStep)
 
 /-! ## What an entry adds -/
@@ -1140,6 +1158,113 @@ theorem enter_reruns (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
           exact reruns_put_same _ _ _ (by exact hu) j
       · exact enterReady_reruns _ _ _ _ _ _ _ _ _ _ hu j
 
+/-! ## What an entry keeps of the state: its issue -/
+
+theorem tellEnded_issue (st : Stepping) (n : Notice) : (tellEnded st n).s.issue = st.s.issue := by
+  unfold tellEnded
+  split <;> rfl
+
+theorem mootOwed_issue (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
+    (mootOwed st m by_).s.issue = st.s.issue := by
+  unfold mootOwed
+  simp only [Id.run_bind]
+  split
+  all_goals
+    exact forIn_inv (β := Stepping × List Owed) _ _ _ (fun p => p.1.s.issue = st.s.issue) rfl
+      (fun o p hp => by split <;> exact hp)
+
+theorem mootAgentTask_issue (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    (mootAgentTask st task by_).s.issue = st.s.issue := by
+  unfold mootAgentTask
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_inv (β := Stepping × Nat) _ _ _ (fun p => p.1.s.issue = st.s.issue) rfl ?_
+  intro _ p hp
+  split
+  · exact hp
+  · split
+    · exact hp
+    · exact hp
+
+theorem forgetRunningAgent_issue (st : Stepping) (task : String) :
+    (forgetRunningAgent st task).s.issue = st.s.issue := by
+  unfold forgetRunningAgent
+  split
+  · rfl
+  · dsimp only
+    split <;> rfl
+
+theorem rememberRunningAgent_issue (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
+    (rememberRunningAgent st t step claim).s.issue = st.s.issue := by
+  unfold rememberRunningAgent
+  split <;> rfl
+
+theorem rememberHeldRetroAgent_issue (st : Stepping) (task : String) :
+    (rememberHeldRetroAgent st task).s.issue = st.s.issue := by
+  unfold rememberHeldRetroAgent
+  simp only [Id.run_bind, Id.run_pure]
+  repeat' split
+  all_goals first | rfl | exact rememberRunningAgent_issue _ _ _ _
+
+theorem emit_issue (st : Stepping) (e : Effect) : (emit st e).2.s.issue = st.s.issue := rfl
+
+theorem owe_issue (st : Stepping) (kind : EffectKind) (o : Owe) : (owe st kind o).s.issue = st.s.issue := rfl
+
+theorem ite_s_issue {c : Prop} [Decidable c] (a b : Stepping) :
+    (if c then a else b).s.issue = if c then a.s.issue else b.s.issue := by
+  split <;> rfl
+
+theorem ite_id_s_issue {c : Prop} [Decidable c] (a b : Id Stepping) :
+    (Stepping.s (@ite (Id Stepping) c _ a b)).issue = if c then (Stepping.s a).issue else (Stepping.s b).issue := by
+  split <;> rfl
+
+/-- Rewrites a goal's `.s.issue` through every function above, splitting each `if` it meets on the way. -/
+macro "issue_kept" : tactic =>
+  `(tactic| (repeat' (first
+    | simp only [emit_issue, owe_issue, tellEnded_issue, mootOwed_issue, mootAgentTask_issue,
+        forgetRunningAgent_issue, rememberRunningAgent_issue, rememberHeldRetroAgent_issue, ite_s_issue,
+        ite_id_s_issue, ite_self, id_pure, id_run, id_bind]
+    | split)))
+
+theorem takeMerge_issue (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) :
+    (takeMerge st t step claim ended).s.issue = st.s.issue := by
+  unfold takeMerge
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  issue_kept
+
+theorem waitAgent_issue (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
+    (waitAgent st t step start since).s.issue = st.s.issue := by
+  unfold waitAgent
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  issue_kept
+
+theorem holdsStart_issue (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
+    (holdsStart st t mb c n).2.s.issue = st.s.issue := by
+  unfold holdsStart holdRetro awaitChildren
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  issue_kept
+
+theorem enterReady_issue (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
+    (enterReady st t step claim mb c reason ended fromAgent failed).s.issue = st.s.issue := by
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  repeat' (first | simp only [takeMerge_issue] | issue_kept)
+
+theorem enter_issue (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+    (enter st t mb c reason n).s.issue = st.s.issue := by
+  have h1 := holdsStart_issue (forgetRunningAgent st t.id) t mb c n
+  rw [forgetRunningAgent_issue] at h1
+  unfold enter
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = p at h1 ⊢
+  obtain ⟨holds, st2⟩ := p
+  dsimp only at h1 ⊢
+  rw [← h1]
+  repeat' (first
+    | simp only [waitAgent_issue, enterReady_issue, tellEnded_issue, mootOwed_issue, rememberHeldRetroAgent_issue,
+        id_pure, id_run, id_bind]
+    | split)
+
 /-! ## Row 4 of the copy -/
 
 theorem countRound_reruns (s : State) (t : Task) (pr : PullRequest) (p : Int64) :
@@ -1190,7 +1315,7 @@ theorem two_ne (h : Int64) (hp : 0 < h) : h ≠ 2 * h := by
 
 /-- `rerunTells` read as row 4's words: the run again starts fresh where the count reaches a positive limit; the
 owner is told there unless the owner works the step; the controller is told at twice the limit, or at the limit
-where the owner works the step; each tell names the task and its place, and there is at most one. -/
+where the owner works the step; each tell is the whole notice the copy writes, and there is at most one. -/
 theorem rerunTells_spec (s : State) (t : Task) (again : Bool) :
     ((rerunTells s t again).1 = true ↔ 0 < s.rerunFreshAfter ∧ again = true ∧ t.reruns = s.rerunFreshAfter) ∧
     (rerunTells s t again).2.countP (isNoticeOf NoticeRerunFresh) =
@@ -1199,9 +1324,23 @@ theorem rerunTells_spec (s : State) (t : Task) (again : Bool) :
     (rerunTells s t again).2.countP (isNoticeOf NoticeRerunController) =
       (if 0 < s.rerunFreshAfter ∧ again = true ∧ (t.reruns = 2 * s.rerunFreshAfter ∨
           (t.reruns = s.rerunFreshAfter ∧ (stepAt t t.«at»).1.owner = true)) then 1 else 0) ∧
-    (∀ e ∈ (rerunTells s t again).2, isRerunNotice e = true ∧ again = true ∧ e.notice.task = t.id ∧
-      e.notice.place = t.«at» ∧ (isNoticeOf NoticeRerunFresh e = true → e.notice.to = s.owner) ∧
-      (isNoticeOf NoticeRerunController e = true → e.notice.to = "")) ∧
+    (∀ e ∈ (rerunTells s t again).2, isRerunNotice e = true ∧ again = true ∧
+      (isNoticeOf NoticeRerunFresh e = true →
+        e = { (default : Effect) with
+          kind := EffectNotice
+          notice := { (default : Notice) with
+            to := s.owner, kind := NoticeRerunFresh, task := t.id, place := t.«at»
+            role := (stepAt t t.«at»).1.role
+            why := rerunFreshWords s.issue t.id t.«at» (stepAt t t.«at»).1.role t.reruns } }) ∧
+      (isNoticeOf NoticeRerunController e = true →
+        e = { (default : Effect) with
+          kind := EffectNotice
+          notice := { (default : Notice) with
+            to := "", kind := NoticeRerunController, task := t.id, place := t.«at»
+            role := (stepAt t t.«at»).1.role
+            why := if t.reruns = s.rerunFreshAfter then
+                rerunFreshWords s.issue t.id t.«at» (stepAt t t.«at»).1.role t.reruns
+              else rerunControllerWords s.issue t.id t.«at» (stepAt t t.«at»).1.role t.reruns } })) ∧
     ((rerunTells s t again).2 = [] ∨ ∃ r, (rerunTells s t again).2 = [r]) := by
   unfold rerunTells
   dsimp only
@@ -1316,7 +1455,7 @@ theorem rerun_rule : RerunRule returnWork := by
       Nat.zero_add]
   -- what a notice of row 4's kinds among the effects added is
   have hnotice : ∀ e ∈ m ++ [ee], isRerunNotice e = true →
-      ∃ f ∈ (rerunTells E.s ct.1 (P.1 == T.«at»)).2, e.notice = f.notice := by
+      ∃ f ∈ (rerunTells E.s ct.1 (P.1 == T.«at»)).2, ∃ i, e = { f with id := i } := by
     intro e he hr
     rcases List.mem_append.mp he with he | he
     · rcases hmem e he with h | h | ⟨f, hf, i, rfl⟩
@@ -1328,7 +1467,7 @@ theorem rerun_rule : RerunRule returnWork := by
         · have := cap_not_rerun (hqc f hf)
           change isRerunNotice f = true at hr
           rw [this] at hr; cases hr
-        · exact ⟨f, hf, rfl⟩
+        · exact ⟨f, hf, i, rfl⟩
     · rw [List.mem_singleton.mp he, heeR] at hr; cases hr
   refine ⟨fun ha => ?_, fun ha => ?_, fun j hj => ?_, m ++ [ee], heff, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · rw [hrr, hcrr]; simp only [T2, hag.mp ha, ↓reduceIte]
@@ -1402,18 +1541,13 @@ theorem rerun_rule : RerunRule returnWork := by
       obtain ⟨hr1, ho⟩ := hagain h1'
       exact ⟨h0, h1', by rw [hr1]; exact h2, by rw [ho]; exact h3⟩
   · intro e he hn
-    obtain ⟨f, hf, hef'⟩ := hnotice e he (hRN _ (Or.inl rfl) e hn)
-    obtain ⟨-, hA, htask, hplace, hto, -⟩ := hRe f hf
-    have hnf : isNoticeOf NoticeRerunFresh f = true := by
-      have hke : e.kind = EffectNotice := by simp only [isNoticeOf, Bool.and_eq_true, beq_iff_eq] at hn; exact hn.1
-      have hkf : f.kind = EffectNotice := by
-        have := (hRe f hf).1
-        simp only [isRerunNotice, isNoticeOf, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at this
-        rcases this with h | h <;> exact h.1
-      simp only [isNoticeOf, Bool.and_eq_true, beq_iff_eq] at hn ⊢
-      exact ⟨hkf, hef' ▸ hn.2⟩
-    rw [hef']
-    exact ⟨(hto hnf).trans hEo, htask.trans hcid, hplace.trans (hcat.trans (beq_iff_eq.mp hA))⟩
+    obtain ⟨f, hf, i, rfl⟩ := hnotice e he (hRN _ (Or.inl rfl) e hn)
+    obtain ⟨-, hA, hff, -⟩ := hRe f hf
+    have hPT : P.1 = T.«at» := beq_iff_eq.mp hA
+    have hs' : stepAt ct.1 ct.1.«at» = stepAt T T.«at» := hs.trans (by rw [hPT])
+    have hEi : E.s.issue = st.s.issue := enter_issue _ _ _ _ _ _
+    rw [hff hn, hs', hEo, hEi, hcid, hcat, hPT, (hagain hA).1]
+    all_goals rfl
   · rw [hcntN _ (Or.inr rfl), hRc]
     refine ite_iff ⟨fun ⟨h0, h1, h2⟩ => ?_, fun ⟨h0, h1, h2⟩ => ?_⟩ 1 0
     · obtain ⟨hr1, ho⟩ := hagain h1
@@ -1424,17 +1558,13 @@ theorem rerun_rule : RerunRule returnWork := by
       refine ⟨h0, h1', ?_⟩
       rw [hr1, ho]; exact h2
   · intro e he hn
-    obtain ⟨f, hf, hef'⟩ := hnotice e he (hRN _ (Or.inr rfl) e hn)
-    obtain ⟨-, hA, htask, hplace, -, hto⟩ := hRe f hf
-    have hnf : isNoticeOf NoticeRerunController f = true := by
-      have hkf : f.kind = EffectNotice := by
-        have := (hRe f hf).1
-        simp only [isRerunNotice, isNoticeOf, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at this
-        rcases this with h | h <;> exact h.1
-      simp only [isNoticeOf, Bool.and_eq_true, beq_iff_eq] at hn ⊢
-      exact ⟨hkf, hef' ▸ hn.2⟩
-    rw [hef']
-    exact ⟨hto hnf, htask.trans hcid, hplace.trans (hcat.trans (beq_iff_eq.mp hA))⟩
+    obtain ⟨f, hf, i, rfl⟩ := hnotice e he (hRN _ (Or.inr rfl) e hn)
+    obtain ⟨-, hA, -, hfc⟩ := hRe f hf
+    have hPT : P.1 = T.«at» := beq_iff_eq.mp hA
+    have hs' : stepAt ct.1 ct.1.«at» = stepAt T T.«at» := hs.trans (by rw [hPT])
+    have hEi : E.s.issue = st.s.issue := enter_issue _ _ _ _ _ _
+    rw [hfc hn, hs', hEi, hEr, hcid, hcat, hPT, (hagain hA).1]
+    all_goals rfl
   · intro e he hr
     have hcntR : m.countP isRerunNotice = (rerunTells E.s ct.1 (P.1 == T.«at»)).2.countP isRerunNotice := by
       rw [hcnt isRerunNotice (fun _ => rfl) (fun _ _ => rfl) (fun e he => enter_not_rerun hef hec he),
