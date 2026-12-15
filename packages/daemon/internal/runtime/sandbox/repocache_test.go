@@ -1227,9 +1227,11 @@ func TestTheSweepKeepsNoCacheWhileTheProjectIsPaused(t *testing.T) {
 // repository its workspace-init names: a pod whose launch passed the pause's gate just before the
 // pause, whose workspace-init waits for the cache to become ready and so reads no tar from it yet.
 // The paused sweep logs that it keeps the cache, naming the pod, and deletes the cache at the first
-// sweep after the pod's workspace-init has ended 0, as it deletes at once the cache whose only
-// issue pod has set up already. An issue pod of another repository, still setting up, keeps no
-// cache.
+// sweep after the pod's workspace-init has ended 0, as it deletes at once the cache whose issue
+// pods have set up already or are stuck before they start: one placed on a node two days ago that
+// has not made it ready to start its containers since (neverStarted), which runs no workspace-init
+// and which nothing replaces while the project is paused. An issue pod of another repository,
+// still setting up, keeps no cache.
 func TestThePausedSweepKeepsTheCacheAnIssuePodStillSetsUpFrom(t *testing.T) {
 	t.Parallel()
 	const pauseID = 7
@@ -1263,6 +1265,7 @@ func TestThePausedSweepKeepsTheCacheAnIssuePodStillSetsUpFrom(t *testing.T) {
 	pods := []*corev1.Pod{
 		issuePod("legion-legion-widgets-1", cacheRepo, corev1.PodPending, waitsForTheCache),
 		issuePod("legion-legion-gadgets-1", gadgets, corev1.PodRunning, setUp),
+		stuckBeforeItStarts(issuePod("legion-legion-gadgets-2", gadgets, corev1.PodPending, corev1.ContainerState{})),
 		issuePod("legion-legion-sprockets-1", sprockets, corev1.PodPending, waitsForTheCache),
 	}
 	for _, pod := range pods {
@@ -1292,7 +1295,7 @@ func TestThePausedSweepKeepsTheCacheAnIssuePodStillSetsUpFrom(t *testing.T) {
 		t.Errorf("the sweep did not log that it keeps the cache of %s for the pod %s:\n%s", cacheRepo, pods[0].Name, logs)
 	}
 	if g.sandbox(gadgetsCache) != nil {
-		t.Errorf("the cache of %s, whose only issue pod has set up, is %+v, want it deleted while the project is paused", gadgets, g.sandbox(gadgetsCache))
+		t.Errorf("the cache of %s, whose issue pods have set up or are stuck before they start, is %+v, want it deleted while the project is paused", gadgets, g.sandbox(gadgetsCache))
 	}
 
 	g.update(g.pod(pods[0].Name), func(p *corev1.Pod) {
@@ -1307,6 +1310,20 @@ func TestThePausedSweepKeepsTheCacheAnIssuePodStillSetsUpFrom(t *testing.T) {
 	if g.sandbox(widgetsCache) != nil {
 		t.Fatalf("the cache of %s is %+v once its issue pod has set up, want it deleted while the project is paused", cacheRepo, g.sandbox(widgetsCache))
 	}
+}
+
+// stuckBeforeItStarts is pod, made and placed on a node two days before the rig's time, that the
+// node has not made ready to start its containers since, so its init containers have no status:
+// the pod neverStarted reads as stuck, whatever the start bound.
+func stuckBeforeItStarts(pod *corev1.Pod) *corev1.Pod {
+	placed := metav1.NewTime(rigNow.Add(-48 * time.Hour))
+	pod.CreationTimestamp = placed
+	pod.Status.InitContainerStatuses = nil
+	pod.Status.Conditions = []corev1.PodCondition{
+		{Type: corev1.PodScheduled, Status: corev1.ConditionTrue, LastTransitionTime: placed},
+		{Type: corev1.PodReadyToStartContainers, Status: corev1.ConditionFalse, LastTransitionTime: placed},
+	}
+	return pod
 }
 
 // collected is the end of name's foreground deletion, which the fake API leaves to the test, since

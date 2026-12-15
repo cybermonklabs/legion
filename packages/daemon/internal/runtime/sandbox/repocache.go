@@ -1038,10 +1038,11 @@ func (r *Runtime) sweepCache(ctx context.Context, u *unstructured.Unstructured, 
 // (deleteFenced, in the foreground, so its volume and Secret go with it), logged with the
 // repository and the pause. Two readers a launch that passed the pause's gate just before the pause
 // can leave keep it to a later sweep, the first sweep that finds neither: an issue pod of repo that
-// has not finished setting up (settingUpFrom), whose workspace-init waits for the cache and then
-// fills the clone from it, so it would wait out its whole cache wait for a cache that is gone; and
-// a pod of the cache still sending or queueing a tar, as reconcileCachePod keeps a pod it would
-// replace, since deleting it would end the tar and fail that fill.
+// has not finished setting up and is not stuck before it starts (settingUpFrom), whose
+// workspace-init waits for the cache and then fills the clone from it, so it would wait out its
+// whole cache wait for a cache that is gone; and a pod of the cache still sending or queueing a
+// tar, as reconcileCachePod keeps a pod it would replace, since deleting it would end the tar and
+// fail that fill.
 func (r *Runtime) retirePausedCache(ctx context.Context, s *sandbox, repo ghrepo.Repository, pause int64) error {
 	if pod, setting := r.settingUpFrom(repo); setting {
 		r.log.Info("sandbox runtime: repository cache of a paused project is retired once no issue pod sets up from it",
@@ -1061,14 +1062,24 @@ func (r *Runtime) retirePausedCache(ctx context.Context, s *sandbox, repo ghrepo
 
 // settingUpFrom is the name of a pod of the store that still sets up from repo's cache, and whether
 // there is one: a pod whose workspace-init names repo (fetchRepository), which only an issue pod's
-// does, and that has not finished setting up (settingUp). Of several, it names the first by name.
+// does, that has not finished setting up (settingUp), and that its node has not left unstarted past
+// its start bound (neverStarted, against the bound a launch reads for its Sandbox, startBoundFor).
+// A pod so stuck runs no workspace-init, and while the project is paused no launch replaces it, so
+// it would otherwise keep the cache for the whole pause. Of several, it names the first by name.
 func (r *Runtime) settingUpFrom(repo ghrepo.Repository) (string, bool) {
+	now := r.now()
 	var names []string
 	for _, obj := range r.pods.GetStore().List() {
 		pod := obj.(*corev1.Pod)
-		if fetched, named := fetchRepository(pod); named && sameRepository(fetched, repo) && settingUp(pod) {
-			names = append(names, pod.Name)
+		if fetched, named := fetchRepository(pod); !named || !sameRepository(fetched, repo) || !settingUp(pod) {
+			continue
 		}
+		u, err := r.storedObject(pod.Name)
+		keptVolume := err == nil && u != nil && storedOwnsKeptVolume(u)
+		if _, _, stuck := neverStarted(pod, now, r.startBoundFor(keptVolume)); stuck {
+			continue
+		}
+		names = append(names, pod.Name)
 	}
 	if len(names) == 0 {
 		return "", false
