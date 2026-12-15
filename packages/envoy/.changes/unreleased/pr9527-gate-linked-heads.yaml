@@ -1,0 +1,26 @@
+kind: Changed
+body: |-
+  On an issue whose checks name branches, the merge bot's gate uses the ordinary results read's
+  rule for a part: an open pull request is a part when a check of any `when` names its branch.
+  The gate identifies the requested open pull request by repository and number, and matches a
+  check's subjects by repository, pull request number and commit. Another pull request at the
+  same commit cannot make the requested pull request a part or supply its check subject.
+  If the requested commit is no longer that pull request's stored open head, the gate fails its
+  branch checks and a not-yet-due whole-issue check, including at a part's pull request. At a
+  known part's head, a branch check whose branches match no pull request and a whole-issue check
+  that is not yet due are not required. A check fails if the gate cannot tell whether a subject
+  at that commit and number is the requested pull request because its repository is unknown.
+  A check whose ordinary answer is unknown for `read_failed` fails at every head.
+  The results read keeps heads from different repositories even when their pull request number,
+  commit and observation times are the same; a duplicate linked and attributed row is kept once.
+
+  Dispatch recognizes a linked GitHub pull request URL whose scheme and host use any letter case,
+  such as `HTTPS://GitHub.com/<owner>/<repo>/pull/<n>`; the path still matches as written.
+  `POST /api/v1/issues/{key}/results` can record a commit held by that linked repository, and
+  the results read compares checks with its pull request head. Earlier releases missed such a
+  link. Where no other repository established that it held the commit, GitHub saying the issue's
+  own repository did not hold it led to `400 RESULT_COMMIT_UNKNOWN`; a failed read of that
+  repository left the result stored as a commit of the issue's own repository.
+time: 2026-12-15T00:59:21Z
+custom:
+  Issue: pr9527

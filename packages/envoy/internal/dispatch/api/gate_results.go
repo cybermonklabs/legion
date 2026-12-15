@@ -49,7 +49,8 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // or at an earlier head with a clean-base-merge-only suffix proved by the conflict worker at
 // base, the judged head of its own base branch in repo. An absent end commit proves no head.
 // No plan or no acceptance:owner step requires none; a default plan can require it.
-// Failing contains only before_merge block ids. After-merge checks are not read.
+// Failing contains only before_merge block ids. After-merge checks are never required; their
+// branches name parts.
 // A missing issue, invalid head or failed plan, step, carry or check read returns an error,
 // which the bot takes as facts not read.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {

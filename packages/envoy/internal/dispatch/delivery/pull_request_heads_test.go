@@ -537,6 +537,52 @@ func TestLinkedHeadReadAcceptsSchemeAndHostCaseOnly(t *testing.T) {
 	}
 }
 
+// Two repositories can have the same pull request number, commit and observation times.
+// A stale attribution of the linked row must still be deduplicated across the two arms.
+func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 319)
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const number = 719
+	if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1`, issue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		issue, "https://github.com/acme/gadgets/pull/719"); err != nil {
+		t.Fatal(err)
+	}
+	for _, head := range []PullRequestHead{
+		{Repo: "acme/widgets", Number: number, HeadSHA: sha, HeadRef: "whole", BaseRef: "main", State: "open", IssueKey: &issue, AttributionSource: "title", AttributionComplete: true},
+		{Repo: "acme/gadgets", Number: number, HeadSHA: sha, HeadRef: "part", BaseRef: "main", State: "open", AttributionSource: string(sourceNone)},
+	} {
+		head.URL = fmt.Sprintf("https://github.com/%s/pull/%d", head.Repo, head.Number)
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertHeads := func() {
+		t.Helper()
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make(map[string]string)
+		for _, head := range heads {
+			got[head.Repo] = head.LinkedRepo
+		}
+		want := map[string]string{"acme/widgets": "", "acme/gadgets": "acme/gadgets"}
+		if len(heads) != 2 || !maps.Equal(got, want) {
+			t.Fatalf("heads = %+v; want both repositories, with only gadgets marked linked", heads)
+		}
+	}
+	assertHeads()
+	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1 where repo = 'acme/gadgets' and number = $2`, issue, number); err != nil {
+		t.Fatal(err)
+	}
+	assertHeads()
+}
+
 // NewestPullRequestHead answers the head of an issue's open pull request of the highest number,
 // and only where none is open the head of its merged pull request of the highest number. An open
 // pull request of a lower number wins over a merged one of a higher, a closed-unmerged pull

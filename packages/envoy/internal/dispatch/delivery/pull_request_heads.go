@@ -1296,7 +1296,7 @@ func (a HeadAnswers) args() []any {
 var headsAttributedQuery = `
 	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
 		row_number() over (partition by is_open order by ` + newestMergeFirst + `) as merge_rank from (
-		select distinct on (number, head_sha, checked_at, event_at)
+		select distinct on (repo, number, head_sha, checked_at, event_at)
 			repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
 		from (
 			select repo, number, head_sha, head_ref, state = 'open' as is_open, checked_at, event_at, '' as linked_repo,
@@ -1310,7 +1310,7 @@ var headsAttributedQuery = `
 			` + linkedHeadJoin + `
 			where h.state in ('open', 'merged')
 		) arms
-		order by number, head_sha, checked_at, event_at, linked_repo desc
+		order by repo, number, head_sha, checked_at, event_at, linked_repo desc
 	) heads
 	order by greatest(checked_at, event_at) desc nulls last, number desc`
 
