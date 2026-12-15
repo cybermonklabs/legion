@@ -198,8 +198,10 @@ reads `AgentBusy`) is closed `started`, its wait dropped and its task's wait cle
 then (`StartFrom`) either the retro's hold holds the task (held for children, the retro-held notice
 once per hold, nothing owed) or the task's place is entered from the wait's owe as in clause 7's
 ready cases, with the task's told record reset where a retro hold could apply and the owe marked
-`fromAgentWait`; every other held start is passed over. `start_point_coverage` starts one and
-passes over it while its agent is busy.
+`fromAgentWait`; every other held start is passed over. Each start's effects take the next ids, so the effect
+counter ends past each of them (`StartOutput`), and where the state knows its running agents the started step's agent
+is put in (`startedAgents`), or, for a hold, the held retro's implementer (`heldRetroAgents`). `start_point_coverage`
+starts one and passes over it while its agent is busy.
 
 In clauses 18 to 21, where the tasks' ids are distinct, the settle of the attestations (`settle_moves_frame`,
 `ProofsSettle.lean`) is stated too (`SettleFacts`): it only appends effects, and each task is as the
@@ -777,10 +779,33 @@ def Counts (s : State) (T T' : Task) (p : Int64) (tells : List Effect) : Prop :=
         f.notice.place = p) ∧
     (¬ (s.roundCap > 0 ∧ T'.rounds - T'.conflictRounds ≥ s.roundCap) → T'.capTold = T.capTold ∧ tells = []))
 
-/-- The state after a held start's start is `next` but for the allocator and the cache of running agents, and its
-effects are exactly `before`. -/
-def StartOutput (next : State) (before : List Effect) (s' : State) (effs : List Effect) : Prop :=
-  (∃ last ra, s' = { next with lastEffect := last, runningAgents := ra }) ∧ effs = before
+/-- The running agents once the step `step` of `t` starts under `claim` (doc.go "State": RunningAgents is the
+running-step snapshot, by task, with each step's planned agent and actual claim agent, which each move updates inside
+the step): where `s` knows its running agents and the step is one that waits for its own agent (doc.go "A step or retro
+place, not the owner's and not the merge, of a task of a plan", read as `AgentBusy` reads it: a task with an id, and a
+claim), `t`'s occupant, not held by children, is put in by task; otherwise they are `s`'s. -/
+def startedAgents (s : State) (t : Task) (step : LineStep) (claim : String) : List AgentOccupant :=
+  if s.runningAgentsKnown = true ∧ t.id ≠ "" ∧ claim ≠ "" ∧ step.owner = false ∧ step.phase ≠ Merging then
+    put s.runningAgents
+      { task := t.id, agent := (agentOfStep step claim).planned, claimAgent := (agentOfStep step claim).claim,
+        childrenHeld := false }
+      (fun a b => compare a.task b.task)
+  else s.runningAgents
+
+/-- The running agents once the retro's hold holds `t` (doc.go "State": the snapshot holds held steps too; "a retro's
+agent is the implementer (R13)"; "OwnersRetro, no step of the task implements, so its owner does its retro"): where its
+owner does not do its retro, its step at its last implementing place holds the agent, under that place's claim, as
+`startedAgents` puts it; otherwise they are `s`'s. -/
+def heldRetroAgents (s : State) (t : Task) : List AgentOccupant :=
+  if t.ownersRetro = false ∧ (stepAt t (lastImplementation t)).2 = true then
+    startedAgents s t (stepAt t (lastImplementation t)).1 (claimOf s t (lastImplementation t))
+  else s.runningAgents
+
+/-- The state after a held start's start is `next` with the effect counter past `added`, the effects the start emits
+(doc.go "Conventions": LastEffect is the id of the last effect minted, and the next effect takes LastEffect+1), and its
+effects are `before` followed by `added`. -/
+def StartOutput (next : State) (before added : List Effect) (s' : State) (effs : List Effect) : Prop :=
+  s' = { next with lastEffect := next.lastEffect + Int64.ofNat added.length } ∧ effs = before ++ added
 
 /-- The rows once a held start's entry clears the reviewer's decision at its place, where one stands that no person
 made. -/
@@ -813,7 +838,8 @@ entered from the wait's owe: the reviewer's decision there that no person made c
 withdrawn as `entry superseded`, then the merge taken, or nothing more where the merge is in the issue's base, or the
 task owed to the wait's claim with the wait's report, reason and failure (`fromAgentWait`), and where the pull request
 merged outside the issue's base, the close's hold told. The ready task is `waiting`: its told record reset where a
-retro hold could apply.
+retro hold could apply. The effect counter ends past the start's effects (`StartOutput`); the running agents gain the
+held retro's implementer (`heldRetroAgents`) or the owed step's agent (`startedAgents`), and are kept at a merge.
 -/
 def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop :=
   let w := B.s.agentWaiters.getD j default
@@ -844,23 +870,24 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
         tasks := B.s.tasks.set ti { T₀ with
           state := TaskHeldForChildren,
           retroHeldTold := if fresh = true then sortStrings (T₀.retroHeldTold ++ [hold.1.code]) else T₀.retroHeldTold },
-        agentWaiters := waiters }
-      (B.effects ++ [closed] ++
-        (if fresh = true then [{ retroHeldOf B.s T₀ hold.1 with id := B.s.lastEffect + 1 + 1 }] else []))
+        agentWaiters := waiters, runningAgents := heldRetroAgents B.s T }
+      B.effects
+      ([closed] ++ (if fresh = true then [{ retroHeldOf B.s T₀ hold.1 with id := B.s.lastEffect + 1 + 1 }] else []))
       s' effs) ∧
   (hold.2 = false → take = true →
     let entry := entryRun B.s.runs T.id T.«at» step.role
     StartOutput { B.s with
         tasks := B.s.tasks.set ti { waiting with state := TaskVerifying }, agentWaiters := waiters, rows, owed,
         mergerOwed := entry.2 && entry.1.given }
-      (B.effects ++ [closed] ++ moots ++
+      B.effects
+      ([closed] ++ moots ++
         [{ (default : Effect) with
           id := last + 1, kind := EffectTakeMerge
           step := { (default : StepRecord) with task := T.id, place := T.«at», role := step.role, claim := w.claim }
           merge := { repo := B.s.pullRequest.repo, number := B.s.pullRequest.number } }]) s' effs) ∧
   (hold.2 = false → take = false → mergedBase = true →
     StartOutput { B.s with tasks := B.s.tasks.set ti waiting, agentWaiters := waiters, rows, owed }
-      (B.effects ++ [closed] ++ moots) s' effs) ∧
+      B.effects ([closed] ++ moots) s' effs) ∧
   (hold.2 = false → take = false → mergedBase = false →
     let entry := max (highestEntry B.s.runs step.role) (roleEntry B.s.entries step.role) + 1
     let owe : Owe := { (default : Owe) with
@@ -877,8 +904,9 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
           task := T.id, place := T.«at», role := step.role, claim := w.claim, entry, movedBack := w.start.movedBack,
           given := true }
         linked := if step.role == Reviewer then withoutLinkedDecisions B.s.linked else B.s.linked
-        owed := owed ++ [{ effect := last + 1, claim := w.claim, task := T.id, place := T.«at», role := step.role, entry }] }
-      (B.effects ++ [closed] ++ moots ++ owedEffects B.s EffectOweTask (last + 1) owe ++ tellClose) s' effs)
+        owed := owed ++ [{ effect := last + 1, claim := w.claim, task := T.id, place := T.«at», role := step.role, entry }]
+        runningAgents := startedAgents B.s T step w.claim }
+      B.effects ([closed] ++ moots ++ owedEffects B.s EffectOweTask (last + 1) owe ++ tellClose) s' effs)
 
 /-- The starting pass of an event that can start held starts, from the stepping `B` at the waiter `j` with `n`
 passes left, ending at `R`: in turn, each held start the event names whose agent is free is started (`StartFrom`) and
@@ -7920,6 +7948,70 @@ theorem childrenHold_default (st : Stepping) (t : Task) : childrenHold st t (def
 
 theorem default_notice_kind : (default : Notice).kind = "" := rfl
 
+/-- Closes a start's effect counter equation: the copy's counter, one past the input's for each effect it emits,
+against the input's counter plus the number of the start's effects. -/
+macro "start_count" : tactic => `(tactic|
+  (simp only [emit_eq, lastAfter_eq, List.length_append, List.length_cons, List.length_nil, List.length_singleton,
+      Nat.zero_add, Nat.add_zero, emitted_length, owedEffects, Int64.ofNat_add, Int64.add_assoc,
+      show Int64.ofNat 1 = 1 from rfl, show Int64.ofNat 2 = 1 + 1 from rfl,
+      show Int64.ofNat 3 = 1 + 1 + 1 from rfl] <;>
+    rfl))
+
+/-- Closes one conjunct `StartOutput.intro` leaves, once `rw` has put the start's result in. -/
+macro "start_out" h:term : tactic => `(tactic| first | start_close $h | rfl | start_count)
+
+/-- `rememberRunningAgent` puts in the running agents `startedAgents` states. -/
+theorem rememberRunningAgent_agents (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
+    (rememberRunningAgent st t step claim).s.runningAgents = startedAgents st.s t step claim := by
+  unfold rememberRunningAgent startedAgents
+  cases hk : st.s.runningAgentsKnown <;> cases ho : step.owner <;>
+    by_cases hi : t.id = "" <;> by_cases hc : claim = "" <;> by_cases hm : step.phase = Merging <;>
+    simp [hk, hi, hc, hm]
+
+/-- `rememberRunningAgent` changes only the running agents, to what `startedAgents` states. -/
+theorem rememberRunningAgent_started (q : Stepping) (t : Task) (step : LineStep) (claim : String) :
+    rememberRunningAgent q t step claim = { q with s.runningAgents := startedAgents q.s t step claim } := by
+  rw [rememberRunningAgent_spec q t step claim, rememberRunningAgent_agents]
+
+/-- `rememberHeldRetroAgent` of a task held for its children, the first with its id, puts in the running agents
+`heldRetroAgents` states. -/
+theorem rememberHeldRetroAgent_agents (st : Stepping) (id : String) (t : Task)
+    (hf : (taskIndex st.s.tasks id).2 = true) (ht : st.s.tasks.getD (taskIndex st.s.tasks id).1 default = t)
+    (hs : t.state = TaskHeldForChildren) :
+    (rememberHeldRetroAgent st id).s.runningAgents = heldRetroAgents st.s t := by
+  unfold rememberHeldRetroAgent heldRetroAgents
+  rcases hti : taskIndex st.s.tasks id with ⟨i, ok⟩
+  rw [hti] at hf ht
+  simp only at hf ht
+  subst hf ht
+  cases hk : st.s.runningAgentsKnown
+  · simp only [hk, Bool.not_false, ↓reduceIte, Id.run_pure, startedAgents, Bool.false_eq_true, false_and, ite_self]
+  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hs, bne_self_eq_false, Bool.false_or]
+    cases ho : (st.s.tasks.getD i default).ownersRetro <;> simp only [↓reduceIte, Id.run_pure]
+    · rcases hst : stepAt (st.s.tasks.getD i default) (lastImplementation (st.s.tasks.getD i default)) with ⟨step, ok⟩
+      cases ok <;> simp only [Id.run_pure, ↓reduceIte, Bool.false_eq_true, and_false, and_true]
+      exact rememberRunningAgent_agents _ _ _ _
+    · simp
+
+/-- `heldRetroAgents` reads only the running agents, whether they are known and the issue's own architect, and the
+task's id, line and whether its owner does its retro. -/
+theorem heldRetroAgents_congr {s s' : State} {t t' : Task} (hk : s'.runningAgentsKnown = s.runningAgentsKnown)
+    (hr : s'.runningAgents = s.runningAgents) (ho : s'.ownArchitect = s.ownArchitect) (hi : t'.id = t.id)
+    (hl : t'.line = t.line) (hor : t'.ownersRetro = t.ownersRetro) : heldRetroAgents s' t' = heldRetroAgents s t := by
+  unfold heldRetroAgents startedAgents claimOf stepAt lastImplementation
+  rw [hk, hr, ho, hi, hl, hor]
+
+/-- A start's output state is `next` with its counter past `added` where it is `next` but for its counter and running
+agents, its counter is past `added`, and its running agents are `next`'s. -/
+theorem StartOutput.intro {next s' : State} {before added effs : List Effect}
+    (hf : ∃ last ra, s' = { next with lastEffect := last, runningAgents := ra })
+    (hl : s'.lastEffect = next.lastEffect + Int64.ofNat added.length) (hr : s'.runningAgents = next.runningAgents)
+    (he : effs = before ++ added) : StartOutput next before added s' effs := by
+  obtain ⟨l, r, rfl⟩ := hf
+  simp only at hl hr
+  subst hl hr
+  exact ⟨rfl, he⟩
+
 /-- A start leaves the waits but its own, the issue and the generation. -/
 theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effect} (h : StartFrom B j s' effs) :
     s'.agentWaiters = B.s.agentWaiters.take j ++ B.s.agentWaiters.drop (j + 1) ∧ s'.issue = B.s.issue ∧
@@ -7935,16 +8027,16 @@ theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effec
     · rcases hm : ((stepAt (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
           (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
           Merging && B.s.pullRequest.state == PullRequestMerged && B.s.pullRequest.mergedIntoIssueBase) with _ | _
-      · obtain ⟨⟨_, _, hs⟩, -⟩ := h4 hr ht hm
+      · obtain ⟨hs, -⟩ := h4 hr ht hm
         rw [hs]
         exact ⟨rfl, rfl, rfl⟩
-      · obtain ⟨⟨_, _, hs⟩, -⟩ := h3 hr ht hm
+      · obtain ⟨hs, -⟩ := h3 hr ht hm
         rw [hs]
         exact ⟨rfl, rfl, rfl⟩
-    · obtain ⟨⟨_, _, hs⟩, -⟩ := h2 hr ht
+    · obtain ⟨hs, -⟩ := h2 hr ht
       rw [hs]
       exact ⟨rfl, rfl, rfl⟩
-  · obtain ⟨⟨_, _, hs⟩, -⟩ := h1 hr
+  · obtain ⟨hs, -⟩ := h1 hr
     rw [hs]
     exact ⟨rfl, rfl, rfl⟩
 
@@ -8018,19 +8110,19 @@ theorem starts (B : Stepping) (j : Nat)
       by_cases hHP : HoldPoint { T with wait := "" }
       all_goals simp only [hHP, ↓reduceIte] at hW
       all_goals subst hW
-      all_goals refine ⟨?_, ?_⟩ <;> rw [hS] <;>
-        simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, st2, st1, removeAgentWait] <;> start_close hYti
+      all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;>
+        simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, st2, st1, removeAgentWait] <;> start_out hYti
     · -- The merge is already in the issue's base.
       rw [enterReady_agent_mergedBase { st2 with s.tasks := B.s.tasks.set ti W } W step w.claim _ _ _ _ _ ht hm,
         tellEnded_spec] at hS
       by_cases hHP : HoldPoint { T with wait := "" }
       all_goals simp only [hHP, ↓reduceIte] at hW
       all_goals subst hW
-      all_goals refine ⟨?_, ?_⟩ <;> rw [hS] <;>
-        simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, st2, st1, removeAgentWait] <;> start_close hYti
+      all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;>
+        simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, st2, st1, removeAgentWait] <;> start_out hYti
     · -- The task is owed from the wait.
       rw [enterReady_agent_owe { st2 with s.tasks := B.s.tasks.set ti W } W step w.claim _ _ _ _ _ ht hm] at hS
-      rw [rememberRunningAgent_spec, tellEnded_spec] at hS
+      rw [rememberRunningAgent_started, tellEnded_spec] at hS
       by_cases hHP : HoldPoint { T with wait := "" }
       all_goals simp only [hHP, ↓reduceIte] at hW
       all_goals subst hW
@@ -8040,17 +8132,51 @@ theorem starts (B : Stepping) (j : Nat)
           (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default).«at»).1.phase ==
           Merging && B.s.pullRequest.state == PullRequestMerged && !B.s.pullRequest.mergedIntoIssueBase)
       all_goals simp only [hch, Bool.false_eq_true, ↓reduceIte] at hS ⊢
-      all_goals refine ⟨?_, ?_⟩ <;> rw [hS] <;>
-        simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte] <;> start_close hYti
+      all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;>
+        simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte] <;> start_out hYti
   · -- The retro's hold.
     have hH : H = (true, holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default) := by
       show holdsStart st2 _ _ _ _ = _
       rw [holdsStart_retro hti2 (by rw [hrh, hr]), hrh]
+    -- The task the hold writes at its index, and the running agents the start reads from it.
+    have hX : ∃ t₁ : Task, t₁.id = T.id ∧ t₁.state = TaskHeldForChildren ∧
+        (holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default).s.tasks =
+          (B.s.tasks.set ti { T with wait := "" }).set ti t₁ ∧
+        heldRetroAgents
+          (holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default).s t₁ =
+          heldRetroAgents B.s T := by
+      refine ⟨{ T with
+        wait := "", state := TaskHeldForChildren,
+        retroHeldTold := if (!({ T with wait := "" } : Task).retroHeldTold.contains
+            (retroHoldOf B.s { T with wait := "" }).1.code) = true
+          then sortStrings (({ T with wait := "" } : Task).retroHeldTold ++
+            [(retroHoldOf B.s { T with wait := "" }).1.code])
+          else ({ T with wait := "" } : Task).retroHeldTold }, rfl, rfl, ?_⟩
+      rw [holdRetro_eq]
+      split <;> refine ⟨rfl, heldRetroAgents_congr ?_ ?_ ?_ rfl rfl rfl⟩ <;>
+        simp only [emit_eq, tellEnded_spec, st2, st1, removeAgentWait]
+    have hidx : ∀ x : Task, x.id = T.id →
+        taskIndex ((B.s.tasks.set ti { T with wait := "" }).set ti x) T.id = taskIndex B.s.tasks w.task := by
+      intro x hx
+      have e1 := taskIndex_set (l := B.s.tasks.set ti { T with wait := "" }) (i := ti) (x := x)
+        (by rw [getD_set_self_proof hlt, hx])
+      have e2 := taskIndex_set (l := B.s.tasks) (i := ti) (x := { T with wait := "" }) rfl
+      rw [hx] at e1
+      exact e1.trans (e2.trans (congrArg (taskIndex B.s.tasks) hid))
+    have hra : (rememberHeldRetroAgent
+        (holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default)
+        ({ T with wait := "" } : Task).id).s.runningAgents = heldRetroAgents B.s T := by
+      obtain ⟨t₁, hid₁, hs₁, hXt, hXh⟩ := hX
+      have hlt' : ti < (B.s.tasks.set ti { T with wait := "" }).length := by rw [List.length_set]; exact hlt
+      rw [rememberHeldRetroAgent_agents _ _ t₁ (by rw [hXt, hidx t₁ hid₁]; exact hf)
+        (by rw [hXt, hidx t₁ hid₁]; exact getD_set_self_proof hlt') hs₁, hXh]
     obtain ⟨ra', hra'⟩ := rememberHeldRetroAgent_eq
       (holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default)
       ({ T with wait := "" } : Task).id
+    have hra'' : ra' = heldRetroAgents B.s T := by rw [← hra, hra']
+    subst hra''
     have hS : S = { holdRetro st2 ti { T with wait := "" } (retroHoldOf B.s { T with wait := "" }).1 default with
-        s.runningAgents := ra' } := by
+        s.runningAgents := heldRetroAgents B.s T } := by
       show (if H.1 = true then _ else _) = _
       rw [hH]
       exact hra'
@@ -8062,12 +8188,14 @@ theorem starts (B : Stepping) (j : Nat)
           (retroHoldOf B.s { T with wait := "" }).1.code) = true := hfr
       simp only [hf', ↓reduceIte, afterTold, toldAt, default_notice_kind] at hS
       try simp only [hfr, ↓reduceIte]
-      refine ⟨?_, ?_⟩ <;> rw [hS] <;> simp only [st2, st1, removeAgentWait, putTask] <;> start_close hti2
+      refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;> simp only [st2, st1, removeAgentWait, putTask] <;>
+        start_out hti2
     · rename_i hfr
       have hf' : (!({ T with wait := "" } : Task).retroHeldTold.contains
           (retroHoldOf B.s { T with wait := "" }).1.code) = false := Bool.eq_false_iff.mpr hfr
       simp only [hf', Bool.false_eq_true, ↓reduceIte, afterTold, toldAt, default_notice_kind] at hS
-      refine ⟨?_, ?_⟩ <;> rw [hS] <;> simp only [st2, st1, removeAgentWait, putTask] <;> start_close hti2
+      refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;> simp only [st2, st1, removeAgentWait, putTask] <;>
+        start_out hti2
 
 /-- The copy's test for passing over the held start `j` fails exactly where the event names a held start that may
 start. -/
@@ -8537,6 +8665,16 @@ info: 'Workflow.valid_report_advances_coverage_27' depends on axioms: [propext, 
 #guard_msgs in #print axioms agent_available
 /-- info: 'Workflow.start_point_coverage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms start_point_coverage
+/-- info: 'Workflow.rememberRunningAgent_agents' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rememberRunningAgent_agents
+/-- info: 'Workflow.rememberRunningAgent_started' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rememberRunningAgent_started
+/-- info: 'Workflow.rememberHeldRetroAgent_agents' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rememberHeldRetroAgent_agents
+/-- info: 'Workflow.heldRetroAgents_congr' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms heldRetroAgents_congr
+/-- info: 'Workflow.StartOutput.intro' does not depend on any axioms -/
+#guard_msgs in #print axioms StartOutput.intro
 /-- info: 'Workflow.stale_reads_the_first_task' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stale_reads_the_first_task
 
