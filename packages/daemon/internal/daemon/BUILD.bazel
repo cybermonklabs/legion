@@ -1412,6 +1412,14 @@ go_test_part(
     ],
     deadline = 1800,
     race = "on",
+    # daemon_test's tags without slow: this part is at or under 600 s uncached in
+    # .github/ci/test-times.json, and slow is only for a test above 600 s.
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
 )
 
 # keep

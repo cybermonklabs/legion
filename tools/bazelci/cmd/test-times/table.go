@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,20 +16,21 @@ import (
 )
 
 type table struct {
-	Head    string            `json:"head"`
 	Runs    tableRuns         `json:"runs"`
 	Targets map[string]*row   `json:"targets"`
 	Limits  map[string]*limit `json:"limits"`
 }
 
 type tableRuns struct {
-	Pack     []string `json:"pack"`
+	Group    []string `json:"group"`
+	Fresh    []string `json:"fresh"`
 	Ordinary []string `json:"ordinary"`
 	Pair     []string `json:"pair"`
 }
 
 type row struct {
 	UncachedSeconds float64  `json:"uncached_seconds"`
+	LeadSeconds     *float64 `json:"lead_seconds,omitempty"`
 	UncachedRuns    []string `json:"uncached_runs"`
 }
 
@@ -39,20 +41,16 @@ type limit struct {
 }
 
 type options struct {
-	pack, ordinary, pair []string
-	artifacts, popFile   string
-}
-
-type packed struct {
-	seconds float64
-	runs    []string
+	group, fresh, ordinary, pair []string
+	artifacts, popFile           string
 }
 
 func runTable(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("test-times table", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	var pack, ordinary, pair runIDs
-	flags.Var(&pack, "pack-runs", "fresh named-job dispatches at one head; executed test times pack the legs")
+	var group, fresh, ordinary, pair runIDs
+	flags.Var(&group, "group-runs", "completed merge-group runs and train dispatches of ci.yaml; the median of their executed test times packs the legs")
+	flags.Var(&fresh, "fresh-runs", "full named-job dispatches whose legs ran every test; they measure a test fewer than 3 group runs executed")
 	flags.Var(&ordinary, "ordinary-runs", "named-job dispatches whose successful legs set ordinary limits")
 	flags.Var(&pair, "pair-runs", "named-job dispatches whose successful legs set scheduled pair limits")
 	artifacts := flags.String("artifacts", "", "directory containing each run's run.json, jobs.json and BEP artifacts")
@@ -62,15 +60,15 @@ func runTable(args []string, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || len(pack) == 0 || *artifacts == "" {
-		fmt.Fprint(stderr, "test-times table: requires --pack-runs and --artifacts\n"+usage)
+	if flags.NArg() != 0 || len(group)+len(fresh) == 0 || *artifacts == "" {
+		fmt.Fprint(stderr, "test-times table: requires --group-runs or --fresh-runs, and --artifacts\n"+usage)
 		return 2
 	}
 	target := fromWorkingDirectory(*out)
 	if target == "" {
 		target = filepath.Join(*root, ".github", "ci", "test-times.json")
 	}
-	t, err := buildTable(options{pack: pack, ordinary: ordinary, pair: pair, artifacts: fromWorkingDirectory(*artifacts), popFile: fromWorkingDirectory(*population)}, stderr)
+	t, err := buildTable(options{group: group, fresh: fresh, ordinary: ordinary, pair: pair, artifacts: fromWorkingDirectory(*artifacts), popFile: fromWorkingDirectory(*population)}, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, "test-times table:", err)
 		return 1
@@ -83,7 +81,7 @@ func runTable(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "test-times table:", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "test-times: %d measured targets at %s; wrote %s\n", len(t.Targets), t.Head, target)
+	fmt.Fprintf(stdout, "test-times: %d measured targets from %d group runs; wrote %s\n", len(t.Targets), len(t.Runs.Group), target)
 	for _, family := range families {
 		l := t.Limits[family]
 		fmt.Fprintf(stdout, "test-times: %s: ordinary %s, pair %s, setup %s minutes\n", family, minutes(l.OrdinaryMinutes), minutes(l.PairMinutes), minutes(l.SetupMinutes))
@@ -138,10 +136,10 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 	for _, list := range []struct {
 		name string
 		ids  []string
-	}{{"--pack-runs", o.pack}, {"--ordinary-runs", o.ordinary}, {"--pair-runs", o.pair}} {
+	}{{"--group-runs", o.group}, {"--fresh-runs", o.fresh}, {"--ordinary-runs", o.ordinary}, {"--pair-runs", o.pair}} {
 		for _, id := range list.ids {
 			if other, ok := named[id]; ok {
-				if other == "--pack-runs" && list.name == "--pair-runs" {
+				if (other == "--group-runs" || other == "--fresh-runs") && list.name == "--pair-runs" {
 					continue
 				}
 				return nil, fmt.Errorf("run %s is in %s and in %s", id, other, list.name)
@@ -149,33 +147,28 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 			named[id] = list.name
 		}
 	}
-	pack := map[string]*packed{}
 	reached := map[string]bool{}
-	head := ""
-	for _, id := range o.pack {
-		r, err := readRun(o.artifacts, id, "workflow_dispatch")
-		if err != nil {
-			return nil, err
+	samples, err := readRuns(o.artifacts, o.group, reached, groupEvents...)
+	if err != nil {
+		return nil, err
+	}
+	fresh, err := readRuns(o.artifacts, o.fresh, reached, "workflow_dispatch")
+	if err != nil {
+		return nil, err
+	}
+	// A fresh run's legs hold hundreds of uncached tests, so an attempt's start there includes its
+	// wait for one of Bazel's action slots, not only its build: a fresh run gives no lead.
+	for label, runs := range fresh {
+		if len(samples[label]) >= minRuns {
+			continue
 		}
-		if head != "" && r.info.HeadSHA != head {
-			return nil, fmt.Errorf("pack run %s tested %s and an earlier pack run %s: the pack runs measure one candidate head", id, r.info.HeadSHA, head)
-		}
-		head = r.info.HeadSHA
-		for label := range r.reached {
-			reached[label] = true
-		}
-		for label, sample := range r.samples {
-			p := pack[label]
-			if p == nil {
-				p = &packed{}
-				pack[label] = p
-			}
-			p.seconds = max(p.seconds, sample.pack)
-			p.runs = append(p.runs, id)
+		for _, s := range runs {
+			s.lead, s.hasLead = 0, false
+			samples[label] = append(samples[label], s)
 		}
 	}
-	if len(pack) == 0 {
-		return nil, fmt.Errorf("the pack runs executed no tests; their measurements are unavailable")
+	if len(samples) == 0 {
+		return nil, fmt.Errorf("the group and fresh runs executed no tests; their measurements are unavailable")
 	}
 	if o.popFile != "" {
 		population, err := readLabels(o.popFile)
@@ -186,13 +179,13 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 			return nil, fmt.Errorf("%s holds no test labels", o.popFile)
 		}
 		var extra []string
-		for label := range pack {
+		for label := range samples {
 			if !population[label] {
 				extra = append(extra, label)
 			}
 		}
 		if len(extra) > 0 {
-			return nil, fmt.Errorf("the pack runs executed %s, which the population does not hold", sample10(extra))
+			return nil, fmt.Errorf("the group and fresh runs executed %s, which the population does not hold", sample10(extra))
 		}
 		for label := range population {
 			reached[label] = true
@@ -200,16 +193,24 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 	}
 	var unmeasured []string
 	for label := range reached {
-		if pack[label] == nil {
+		if samples[label] == nil {
 			unmeasured = append(unmeasured, label)
 		}
 	}
 	if len(unmeasured) > 0 {
 		fmt.Fprintf(warn, "test-times: %d targets have no executed measurement and use the selector's default: %s\n", len(unmeasured), sample10(unmeasured))
 	}
-	t := &table{Head: head, Runs: tableRuns{Pack: nonNil(o.pack), Ordinary: nonNil(o.ordinary), Pair: nonNil(o.pair)}, Targets: map[string]*row{}, Limits: map[string]*limit{}}
-	for label, p := range pack {
-		t.Targets[label] = &row{UncachedSeconds: math.Round(p.seconds*10) / 10, UncachedRuns: sortedRuns(p.runs)}
+	t := &table{Runs: tableRuns{Group: nonNil(o.group), Fresh: nonNil(o.fresh), Ordinary: nonNil(o.ordinary), Pair: nonNil(o.pair)}, Targets: map[string]*row{}, Limits: map[string]*limit{}}
+	var few []string
+	for _, label := range slices.Sorted(maps.Keys(samples)) {
+		r := medianRow(label, samples[label], warn)
+		if len(r.UncachedRuns) < minRuns {
+			few = append(few, label)
+		}
+		t.Targets[label] = r
+	}
+	if len(few) > 0 {
+		fmt.Fprintf(warn, "test-times: %d targets have fewer than %d kept runs: %s\n", len(few), minRuns, sample10(few))
 	}
 	ordinaryLongest, setup, err := legTimes(o.artifacts, o.ordinary)
 	if err != nil {
@@ -234,6 +235,62 @@ func buildTable(o options, warn io.Writer) (*table, error) {
 	}
 	return t, nil
 }
+
+// minRuns is the number of group runs that measure a target without its fresh runs, and the number
+// of kept runs below which a row is named on stderr.
+const minRuns = 3
+
+// medianRow makes a target's row from its group runs' samples. A sample more than 1.5 times above
+// or below the median of all of them is named on warn and left out, so that one slow runner does
+// not set the row; the row is the median of the rest, and its lead the median of their leads.
+// Where every sample is that far off the median, as two samples 3 times apart are, it keeps them
+// all and says so.
+func medianRow(label string, samples []sample, warn io.Writer) *row {
+	all := make([]float64, 0, len(samples))
+	for _, s := range samples {
+		all = append(all, s.seconds)
+	}
+	m := median(all)
+	off := func(s sample) bool { return s.seconds > 1.5*m || s.seconds < m/1.5 }
+	kept := slices.DeleteFunc(slices.Clone(samples), off)
+	if len(kept) == 0 {
+		fmt.Fprintf(warn, "test-times: %s: no run within 1.5x of the median %.1f s; all %d kept\n", label, m, len(samples))
+		kept = samples
+	} else {
+		for _, s := range samples {
+			if off(s) {
+				fmt.Fprintf(warn, "test-times: %s: run %s measured %.1f s, more than 1.5x off the median %.1f s; left out\n", label, s.run, s.seconds, m)
+			}
+		}
+	}
+	var seconds, leads []float64
+	var runs []string
+	for _, s := range kept {
+		seconds = append(seconds, s.seconds)
+		runs = append(runs, s.run)
+		if s.hasLead {
+			leads = append(leads, s.lead)
+		}
+	}
+	r := &row{UncachedSeconds: tenth(median(seconds)), UncachedRuns: sortedRuns(runs)}
+	if len(leads) > 0 {
+		r.LeadSeconds = new(tenth(median(leads)))
+	}
+	return r
+}
+
+// median is the middle value, or the mean of the middle two of an even count.
+func median(values []float64) float64 {
+	values = slices.Sorted(slices.Values(values))
+	n := len(values)
+	if n%2 == 1 {
+		return values[n/2]
+	}
+	return (values[n/2-1] + values[n/2]) / 2
+}
+
+// tenth rounds to 0.1.
+func tenth(value float64) float64 { return math.Round(value*10) / 10 }
 
 func nonNil[T any](values []T) []T {
 	if values == nil {

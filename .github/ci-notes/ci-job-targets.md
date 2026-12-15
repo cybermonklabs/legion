@@ -75,12 +75,22 @@ Bazel's test cache still decides whether a selected test executes.
 Tags choose machine classes: `browser` first, then `x86_64` without `browser`, otherwise arm64.
 Class selection precedes partitioning, which changes where a test runs, never whether it runs.
 One placement precedes the packing: where the selection holds a reader of the listener image, every reader goes to `test-x86_64`'s last leg, the image leg, which builds the image for them, and the class's other tests pack into the legs before it; with no reader there is no image leg ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
-With `.github/ci/test-times.json`, longest-processing-time packing uses each test's `uncached_seconds`, the measured sum of its uncached test-attempt times.
+With `.github/ci/test-times.json`, each test's estimate is its row's `uncached_seconds` and its build lead, `lead_seconds` (0 where the row names none).
 A selected test with no row still runs: its estimate is the selected job's nearest-rank 90th percentile, or the whole table's where the job has no measured test, or 60 seconds where the table has no measurements.
 The `targets` job names every such test in a notice.
-Without the table, each test is estimated at 60 seconds and named in a notice, so the packing deals the sorted labels to the legs in turn.
-The table records each row's measurement runs; `head` names its original runs and `supplemental_heads` names later runs used for replacement rows. `bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from leg artifacts. It is committed deliberately; there is no scheduled writer.
-Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately. Cached attempts contribute no executed work, and tests may run in parallel, so neither number is a prediction of wall time.
+Without the table, each test is estimated at 60 seconds and named in a notice.
+The table records the runs it read: `runs.group` names the group runs, merge-group runs and the train's dispatches, and `runs.fresh` the fresh runs, full named-job dispatches whose legs ran every test; any of them may test a different head.
+A run's sample of a test is the sum of its executed attempts across shards, from the run's leg with the largest sum.
+A test's samples are its group-run samples where there are 3 or more, and otherwise those and its fresh-run samples, since the cache answers many tests in every merge group.
+A row's `uncached_seconds` is the median of its samples, not the largest: a sample more than 1.5 times above or below the median is left out and named on stderr, so one slow runner does not set the row.
+Where no sample lies within 1.5 times of the median, the row keeps them all and the writer names it.
+A row's `lead_seconds` is the median, over the kept group runs, of the seconds from the leg's Bazel command start to the test's earliest executed attempt, when its inputs were built and it was queued; an `exclusive` test, which Bazel runs after all other tests and build work, has none.
+A fresh run gives no lead, because its legs hold hundreds of uncached tests and an attempt there also waits for one of Bazel's action slots.
+`uncached_runs` names the kept runs, and the writer names in one stderr line each row with fewer than 3.
+`bazel run //tools/bazelci/cmd/test-times -- table` writes a fresh table from leg artifacts.
+It is committed deliberately; there is no scheduled writer.
+Each test leg logs its predicted serial test work, its actual uncached test-attempt work from the build-event file, and the ordinary Bazel command's wall time separately.
+Cached attempts contribute no executed work, and tests run in parallel, so the serial work is no prediction of wall time; the manifest's `predicted_wall_seconds` is the leg's modeled wall ([legs from the selection](#legs-from-the-selection)).
 
 The selector writes `parts/<job>-<leg>.txt`, `selection.json`, `browser-expected.json` and `base.txt` into `ci-targets`.
 The manifest records the run, attempt, head, route, completeness and each leg's exact labels.
@@ -93,8 +103,16 @@ A measured family limit includes setup, and a longer target deadline plus setup 
 ## Legs from the selection
 
 Each test job's matrix is the leg numbers `targets` writes for it, 1 to the count its selection needs, so a run starts no leg beyond what its tests fill.
-A class takes one leg for each 600 seconds of estimated work (`LEG_SECONDS`, developing-ci's ten-minute bar), or for each of its longest test's where that is longer, since no leg ends before its longest test.
-It takes at least one leg, no more legs than tests, and no more than its job's maximum, 12, 15 and 7, the fixed counts every run took before.
+A leg's wall time is modeled as Bazel 8.9.0's scheduler runs its part on a runner of 4 CPUs, with the memory `.bazelrc#build:ci --local_resources=memory=8000` gives it (`targets.py#wall`).
+A test reserves one CPU and at most 800 MB unless a tag names more (`cpu:<n>`, `resources:cpu:<n>`, `resources:memory:<MB>`), and Bazel starts it only once its reservation fits beside the ones already running.
+No test starts before its lead, which holds the compiles it waited for, the whole-runner compiles of the largest packages (`patches/rules_go-action-memory.patch`, 8,500 MB from 1,140 sources) among them.
+Tests whose reservations cannot share the runner, more than half its memory (the `resources:memory:7500` API test parts) or every CPU (`cpu:4` and `cpu:8`), run one after another, and each one's run delays the build of every such test queued after it.
+The `exclusive` tests run one at a time after every other test has ended, and the rest share the 4 CPUs.
+On group 246's `test-arm64` leg 6 that model gives 1,740 s against 1,743 s measured: 536 s of compiles, then `api_pg_stat_test` (288 s) and `api_group2_test` (891 s) one after the other, then a 23 s exclusive tail.
+A class's target is its longest test's own wall, its lead and run, and at least 600 seconds (`LEG_SECONDS`, developing-ci's ten-minute bar), since no leg ends before its longest test.
+Its tests pack the longest first, each onto the leg whose wall stays within the target and is least after it, and onto a new leg where none does; a second packing then deals them over that many legs from the start, and the one whose longest leg is shorter stands.
+So a class takes as few legs as keep every leg within its target, at least one and no more than its job's maximum, 12, 15 and 7, the fixed counts every run took before; where the maximum cannot hold the target, `targets` warns with the longest leg's modeled wall.
+`targets` logs each class's target, longest leg and runner-minutes, counting each leg's time outside its test step, 336, 327 and 172 seconds, the medians over every leg of groups 245 and 246.
 A class that selected nothing still takes one leg: GitHub fails a job whose matrix has no row ("Matrix vector 'leg' does not contain any values", `actions/runner`'s `WorkflowTemplateConverter.cs`), and no job's `if:` may read a selection, so the job cannot skip itself.
 That leg's part is empty: `ci-leg.sh restores`, its first step after the download, writes `empty=true`, and every restore, install and setup step of the leg skips on that step output, so the leg runs only its checkout, its download, `ci-leg.sh`'s validate and verdict, which pass a validated empty part, and its upload.
 On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph checks, which run there.

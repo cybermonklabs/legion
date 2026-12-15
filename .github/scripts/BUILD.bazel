@@ -1411,8 +1411,8 @@ harness_test(
 )
 
 # ShellCheck runs in the pinned image (shellcheck-changed.sh says which), through the runner's
-# Docker, which pulls it from the package: requires-network. slow: it measures above 600 s
-# uncached in .github/ci/test-times.json, so pull requests leave it out.
+# Docker, which pulls it from the package: requires-network. It checks the shell files the change
+# touches, at or under 600 s uncached in .github/ci/test-times.json, so pull requests run it.
 harness_test(
     name = "shellcheck_changed",
     timeout = "long",
@@ -1431,7 +1431,6 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 
