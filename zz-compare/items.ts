@@ -166,6 +166,17 @@ function terminalRunsWritten(
   return changed && JSON.stringify(items) === JSON.stringify(stored.items);
 }
 
+/** LINUX-3425 R1's one-marker shapes (plan v250): the document holds an item whose first
+ *  paragraph is empty and that is a task whose words were deleted, or that holds a sublist or a
+ *  block of its own after that paragraph. An empty item followed only by its sibling is neither. */
+export function emptyItemHoldsMore(document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] }): boolean {
+  return document.items.some(([words, , depth, checked]) => words.trim() === "" && (
+    checked !== null ||
+    document.items.some(([, parent, itemDepth]) => parent === words && itemDepth === depth + 1) ||
+    document.blocks.some(([, , holder, blockDepth]) => holder === words && blockDepth === depth)
+  ));
+}
+
 /** R4's exact terminal-run loss identifies the writer path without normalizing a textarea's
  *  missing native breaks into equality. Every other item value and block must remain exact. */
 export function terminalItemRunsDropped(

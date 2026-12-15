@@ -40,6 +40,7 @@ import {
   type CheckedHtml,
   type GfmItem,
   checkedHtmlBlocks,
+  emptyItemHoldsMore,
   type HtmlReading,
   type HtmlTail,
   joinLinksSplitAtBreaks,
@@ -1138,6 +1139,7 @@ async function compare(args: Args) {
     terminalBreakRun: ["LINUX-3425", "R4 final hard-break run not written"],
     terminalBreakBackslash: ["LINUX-3425", "R4 final hard-break run written with a literal backslash at its end"],
     htmlPrefix: ["LINUX-3831", "R1: a multiline HTML value's later lines written without its container's prefix"],
+    emptyItemBlocks: ["LINUX-3425", "R1: an empty item's later blocks, or a deleted task's box, not written to read back inside it"],
   } as const;
   const terminalLinkBreakTexts = new Set<string>();
   // Plan v98 item 31's checked HTML reading, tallied over every comparison it met.
@@ -1165,6 +1167,11 @@ async function compare(args: Args) {
   // Comparisons whose stored Markdown read as the document only with LINUX-3831 R1's loss undone,
   // by class: editor-defect where the textarea reads as the document, else its own class.
   const htmlPrefixRestored = new Map<string, number>();
+  // Failing comparisons that pass once judged against the editor's own document (plan v248), by
+  // the class that judgment gives; and editor defects no writer path or requirement carries, by
+  // key, stage and family, which come to the architect.
+  const againstDocumentClasses = new Map<string, number>();
+  const uncarried = new Map<string, number>();
   const countV129 = (wordsBefore: boolean, leadingBreaks: number, current: string, carried: readonly (readonly [string, string])[]) => {
     if (wordsBefore) countUp(v129.wordsBeforeHtml, current);
     if (leadingBreaks > 0) countUp(v129.leadingBreaks, current);
@@ -1323,11 +1330,29 @@ async function compare(args: Args) {
       record.editor.taken
     );
     const classified = classifiedOf({ blocks: document.stored, document: { blocks: docBlocks, items: docItems }, items, markdown: storedMarkdown });
+    // The editor's own document as GFM reads it, an HTML-only paragraph as the block it faces, with
+    // the textarea's and the stored Markdown's readings beside it (plan v248).
+    const own = wordsBeforeHtml({ blocks: document.asGfm, items: document.items ?? state.docItems }, state.docHtmlTails, { blocks: textareaBlocks, items: textareaItems });
+    const ownDocument = { items: normalize(own.items), blocks: own.blocks };
+    const textareaReading = { items: normalize(textareaItems), blocks: textareaBlocks };
+    const storedReading = items === null || blocks === null ? null : { items: normalize(items), blocks };
+    // Plan v248 and v250: c-list-continue judges the textarea against the editor's own document.
+    // Where the comparison fails and the stored Markdown reads otherwise than that document, it is
+    // judged again with the document in the stored Markdown's place, the HTML round trip being the
+    // writer's: a pass there is the writer's defect, the same as editor-defect and a named
+    // difference as its class, counted apart (`JUDGED AGAINST THE DOCUMENT`).
+    const againstDocument = !FAILING.includes(classified) || storedReading === null || sameReading(storedReading, ownDocument)
+      ? classified
+      : classifiedOf({ blocks: ownDocument.blocks, document: { blocks: docBlocks, items: docItems }, items: ownDocument.items, markdown: storedMarkdown }, { ...document.reading, roundTripDiffers: 0 });
+    const judgedAgainstDocument = FAILING.includes(classified) && !FAILING.includes(againstDocument);
     // Plan v248: a textarea that reads as the document whose stored Markdown read so only with
     // LINUX-3831 R1's loss undone is an editor defect, counted apart with that carrier.
     const restored = document.prefixesRestored > 0;
-    const current = restored && classified === "same" ? EDITOR_DEFECT : classified;
+    const current = (restored && classified === "same") || (judgedAgainstDocument && againstDocument === "same")
+      ? EDITOR_DEFECT
+      : judgedAgainstDocument ? againstDocument : classified;
     if (restored) countUp(htmlPrefixRestored, current);
+    if (judgedAgainstDocument) countUp(againstDocumentClasses, current);
     // Before: plain gfmItems and blocks on both sides, and the editor over the text as it parses it,
     // with that editor's own document.
     const beforeAt = asParsedAt ?? at;
@@ -1388,33 +1413,25 @@ async function compare(args: Args) {
               ? [WRITER_PATHS.terminalBreakBackslash]
               : []),
           ];
+    // LINUX-3425 R1 (plan v250) carries what no named path above does, where the document holds an
+    // item whose first paragraph is empty, a task whose words were deleted or one followed by a
+    // block of its own or a sublist, and the stored Markdown does not read back as the document.
+    if (current === EDITOR_DEFECT && carriedPaths.length === 0 && storedReading !== null && !sameReading(storedReading, ownDocument) &&
+      emptyItemHoldsMore(ownDocument))
+      carriedPaths.push(WRITER_PATHS.emptyItemBlocks);
+    if (current === EDITOR_DEFECT && carriedPaths.length === 0) countUp(uncarried, `${record.key} ${record.scope}${stage.typing === undefined ? "" : " typed"} | ${record.textId.includes("/dimensions/") ? record.textId.split("/").slice(0, 3).join("/") : record.textId}`);
     if (carriedPaths.includes(WRITER_PATHS.terminalLinkBreak)) terminalLinkBreakTexts.add(record.textId);
     countV129(typedBeforeHtml.read.length > 0, document.reading.leadingBreaks, current, carriedPaths);
     const ownership = paragraphOwnership({ blocks: textareaBlocks, items: textareaItems }, { blocks: docBlocks, items: docItems });
     let split: Split | undefined;
-    if (FAILING.includes(current)) {
-      const own = wordsBeforeHtml({ blocks: document.asGfm, items: document.items ?? state.docItems }, state.docHtmlTails, { blocks: textareaBlocks, items: textareaItems });
-      const ownDocument = { items: normalize(own.items), blocks: own.blocks };
-      const textarea = { items: normalize(textareaItems), blocks: textareaBlocks };
-      const stored = items === null || blocks === null ? null : { items: normalize(items), blocks };
-      // Where the stored Markdown reads otherwise than the document, the comparison is judged again
-      // with the document in its place, the HTML round trip being the writer's: the textarea's
-      // where that judgment still fails, else the writer's, with the class that judgment gives.
-      const againstDocument = stored === null || sameReading(stored, ownDocument)
-        ? current
-        : classifiedOf({ blocks: ownDocument.blocks, document: { blocks: docBlocks, items: docItems }, items: ownDocument.items, markdown: storedMarkdown }, { ...document.reading, roundTripDiffers: 0 });
-      const textareaSide = stored !== null && FAILING.includes(againstDocument);
-      const covered = againstDocument === "same" || stored === null ? "" : ` (the textarea against the document: ${againstDocument})`;
-      split = textareaSide
-        ? {
+    if (FAILING.includes(current))
+      split = storedReading === null
+        ? { side: "writer", difference: "the writer refused the document", document: ownDocument }
+        : {
             side: "textarea",
-            difference: sameReading(textarea, ownDocument) ? `${againstDocument} where both read as the document` : readingDifference(textarea, ownDocument),
+            difference: sameReading(textareaReading, ownDocument) ? `${current} where both read as the document` : readingDifference(textareaReading, ownDocument),
             document: ownDocument,
-          }
-        : stored === null
-          ? { side: "writer", difference: "the writer refused the document", document: ownDocument }
-          : { side: "writer", difference: `${readingDifference(stored, ownDocument)}${covered}`, document: ownDocument };
-    }
+          };
     return {
       class: current,
       classAsParsed,
@@ -1657,6 +1674,9 @@ async function compare(args: Args) {
   );
   say(`EDITOR DEFECT CARRIERS: carried editor-defect comparisons by recorded carrier and writer path: ${classCounts(v129.carried)}`);
   say(`HTML PREFIXES RESTORED (plan v248, LINUX-3831 R1): comparisons whose stored Markdown read as the editor's document only with a multiline HTML value's later lines given back their container's prefix, by class: ${classCounts(htmlPrefixRestored)}`);
+  say(`JUDGED AGAINST THE DOCUMENT (plan v248): failing comparisons whose stored Markdown reads otherwise than the editor's own document and that pass judged against that document, by the class that gives: ${classCounts(againstDocumentClasses)}`);
+  const uncarriedTotal = [...uncarried.values()].reduce((sum, count) => sum + count, 0);
+  say(`EDITOR DEFECT UNCARRIED: ${uncarriedTotal} editor-defect comparisons no writer path or requirement carries, by key, stage and family: ${[...uncarried].sort(([, a], [, b]) => b - a).map(([group, count]) => `${group} ${count}`).join("; ") || "none"}`);
   say(`TERMINAL LINK BREAK (plan v138): the writer wrote no hard break that ends a link's words, counted under LINUX-3425 R4 final break, in ${terminalLinkBreakTexts.size} texts: ${[...terminalLinkBreakTexts].sort().join(", ") || "none"}`);
   // Plan item 37, L3: a paragraph that changes owner between the boxes is named on each such
   // comparison, whatever its class; difference (3)'s key-stage state, the one reading plan v126
@@ -1683,7 +1703,7 @@ async function compare(args: Args) {
   const textareaSide = sideOf("textarea");
   const writerSide = sideOf("writer");
   say(
-    `SPLIT (plan v248): ${textareaSide.length + writerSide.length} failing comparisons; the textarea's text reads otherwise than the editor's own document, or fails where both read alike, in ${textareaSide.length} (${casesOf(textareaSide)} cases); it reads as the document and only the stored Markdown reads otherwise in ${writerSide.length} (${casesOf(writerSide)} cases)`
+    `SPLIT (plan v248): ${textareaSide.length + writerSide.length} failing comparisons, each judged against the editor's own document; the textarea's text reads otherwise than that document, or fails where both read alike, in ${textareaSide.length} (${casesOf(textareaSide)} cases); the writer refused the document in ${writerSide.length} (${casesOf(writerSide)} cases)`
   );
   const ranked = [...splitGroups].sort(([left, a], [right, b]) => b.length - a.length || left.localeCompare(right));
   for (const [group, views] of ranked)

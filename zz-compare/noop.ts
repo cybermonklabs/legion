@@ -1133,7 +1133,9 @@ export function newItemLineAt(
  *  it, with words after it (`wordsAfter`), and `caret` the caret after the key on the new item's
  *  marker line in `after`. Undefined where that line holds no words after the caret (an empty new
  *  item, item 34's one space), at the end of the item's words, where the new item holds no words
- *  of the split item, or where no item holds either place. */
+ *  of the split item, or where no item holds either place; and where the caret's line is the
+ *  split item's own marker line with its bytes kept, as at the start of its words, where the key
+ *  writes a new empty item above it (plan v140), so no padding was written there. */
 export function splitColumnKept(
   before: string,
   offset: number,
@@ -1154,6 +1156,8 @@ export function splitColumnKept(
       offset <= (words.position?.end?.offset ?? -1) && wordsAfter(before, words, definitions, offset))
   ).at(-1);
   if (made === undefined || split === undefined || caret < made.markerAt + made.token.length) return undefined;
+  const lineOf = (text: string, at: number) => text.slice(text.lastIndexOf("\n", at - 1) + 1, (text.indexOf("\n", at) + 1 || text.length + 1) - 1);
+  if (lineOf(after, made.markerAt) === lineOf(before, split.markerAt)) return undefined;
   // The padding is the blank run that opens the line after the marker, up to the caret: the box
   // may leave its caret past it, inside the words (after a link's `[`), whose bytes are no padding.
   const padding = /^[ \t]*/.exec(after.slice(made.markerAt + made.token.length, caret))?.[0] ?? "";

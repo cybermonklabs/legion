@@ -10,6 +10,7 @@ import {
   asTasks,
   type Block,
   checkedHtmlBlocks,
+  emptyItemHoldsMore,
   HARD_BREAK,
   HTML_PARAGRAPH,
   blocksAsTasks,
@@ -3623,6 +3624,23 @@ want("P v128 a lost split column fails even when items and blocks otherwise read
 want("P v128 the end-of-words key of case 296348, whose new line holds the moved empty item `-\\t`, is no split", splitColumnKept(
   "- z\n- a\n\n  -\t\n    <pre>\n    code\n    </pre>", 7, "- z\n- a\n- -\t\n    <pre>\n    code\n    </pre>", 10, parse
 ), undefined);
+// Plan v140: at the start of an item's words the key writes a new empty item above and the split
+// item's own line keeps its bytes, a tab after its marker included, with the caret before its
+// words; no padding was written there, so the column rule does not apply. A line the key did
+// rewrite is still held to it.
+for (const [text, caret, after] of [
+  ["9. a\n   -\t[ ] b\n\n        kid", 8, "9. a\n   - [ ] \n   -\t[ ] b\n\n        kid"],
+  ["-   a\n    -\tb\n\n        kid", 10, "-   a\n\n    - \n    -\tb\n\n        kid"],
+] as const) {
+  const edit = helper.listNewlineEdit(text, caret);
+  const actual = edit === undefined ? undefined : text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+  const rewritten = after.replace("-\t", "-  ");
+  want(`P v140 the split item's kept line is no written padding: ${JSON.stringify(text)}`, [
+    actual,
+    splitColumnKept(text, caret, after, edit?.caret ?? -1, parse),
+    typeof splitColumnKept(text, caret, rewritten, (edit?.caret ?? -1) + 1, parse),
+  ], [after, undefined, "boolean"]);
+}
 for (const [name, text, caret] of [
   ["I-code-blank", "- a ```x\n   y``` z", 11],
   ["I-code-blank-indent", "- a ```x\n   y``` z", 9],
@@ -4502,6 +4520,16 @@ for (const [name, text, goStored] of prefixCases) {
     restoredOf(goStored.replace("\nliteral\n", "\n  literal\n")),
   ], [[1, 1, 0, true], [0, 0, 1, false], [0, 0, 1, false], [0, 0, 1, false]]);
 }
+// Plan v250: LINUX-3425 R1 carries an editor defect where the document holds an item whose first
+// paragraph is empty and that holds a block of its own or a sublist, or a task whose words were
+// deleted; an empty item followed only by its sibling, or one with nothing after it, is no R1 shape.
+want("R1 shape: an empty item that holds more, or a deleted task", [
+  emptyItemHoldsMore({ items: [["a", null, 1, null], ["", null, 1, null]], blocks: [["html", "<pre>\nx\n</pre>", "", 1, 0, 2]] }),
+  emptyItemHoldsMore({ items: [["a", null, 1, null], ["", "a", 2, false]], blocks: [] }),
+  emptyItemHoldsMore({ items: read("- a\n-\n  - b"), blocks: readBlocks("- a\n-\n  - b") }),
+  emptyItemHoldsMore({ items: read("> - \n> - b"), blocks: readBlocks("> - \n> - b") }),
+  emptyItemHoldsMore({ items: read("- a\n- "), blocks: readBlocks("- a\n- ") }),
+], [true, true, true, false, false]);
 // Plan item 37: the ejection's evidence, each changed alone while the writer pattern stays in the
 // stored Markdown: its ejected bytes, its box state, and its place (more items before it, or a
 // block between the box and the HTML). None is the carried path.
