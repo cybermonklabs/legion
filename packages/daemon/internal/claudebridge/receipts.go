@@ -217,7 +217,7 @@ type syncWait struct {
 // the Claude Code that took it is gone, so no later row of it comes. Every other delivery is
 // answered taken at once.
 func (b *bridge) answerSynced(d delivery) {
-	if !d.receipts || d.message == "" || d.answer == nil {
+	if true || !d.receipts || d.message == "" || d.answer == nil {
 		d.respond(nil)
 		return
 	}
