@@ -2008,17 +2008,23 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 	if err != nil || !ok {
 		return state, ok, err
 	}
-	written := cachedOf(state, revision)
+	s.putWritten(epoch, key, state, revision)
+	return state, true, nil
+}
+
+// putWritten puts st, which a write through the handle of epoch stored under key at revision, into
+// the cache, and marks the key changed where the cache held another revision of it.
+func (s *Store) putWritten(epoch uint64, key string, st State, revision uint64) {
+	written := cachedOf(st, revision)
 	// Stored a moment ago: the update returns no time, so this clock's stands in for it.
 	written.stored = time.Now().UnixMilli()
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	moved := s.movedLocked(epoch, key, revision)
 	s.cache.Put(s.watcher, epoch, key, written, revision)
 	if moved {
 		s.markChangedLocked(key)
 	}
-	s.mu.Unlock()
-	return state, true, nil
 }
 
 // casRecord reads key's record through kv, has apply change it, and writes it back with update at
@@ -2440,15 +2446,22 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // Every other publication clears it. A merge-window run that arrived after the authorization
 // read moved no generation, so the mark re-arms the record to include that run in another
 // settlement. Only an already-verified snapshot can settle again without a verify request.
-// It also clears the claim's publishing mark (markPublishing).
+// It also clears the claim's publishing mark (markPublishing). A record an older writer wrote over
+// the claim between the publication and the mark, dropping values it does not know, is first
+// restored inside the compare-and-swap where restoring only those values returns it to the published
+// snapshot (restoreDroppedAt), so the mark settles it at the hash it published.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
 		return false, nil
 	}
+	var value *evidenceValue
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {
 		if !state.Claim.sameHolder(published.Claim.ID, generation, published.Claim.ClaimedAt) {
 			return false, nil
+		}
+		if err := s.restoreDroppedAt(state, published, &value); err != nil {
+			return false, err
 		}
 		state.EmittedCount++
 		if state.Generation == generation && state.Claim.Hash == state.Hash() {

@@ -7,12 +7,14 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -682,11 +684,22 @@ func carry(t *testing.T, s *Store, key, conclusion string) {
 	putRaw(t, s, key, written)
 }
 
-// frozenStrip rewrites key's record in the shape the frozen 843acbaa writer stores it, as the
-// replay's frozenMainState builds it: every field 843acbaa's State knows (each check's app_id and
-// merge_window, the claim and settled_hash among them) kept, each check's concluded and ext dropped,
-// schema 1. It is a conditional write at the revision it read, and answers the revision written.
+// frozenStrip rewrites key's record in the shape the frozen 843acbaa writer stores it (frozenWrite)
+// and waits for s's copy to hold it, and answers the revision written.
 func frozenStrip(t *testing.T, s *Store, key string) uint64 {
+	t.Helper()
+	revision := frozenWrite(t, s, key, nil)
+	cachedAt(t, s, key, revision)
+	return revision
+}
+
+// frozenWrite rewrites key's record in the shape the frozen 843acbaa writer stores it, as the
+// replay's frozenMainState builds it: every field 843acbaa's State knows (each check's app_id and
+// merge_window, the claim, settled_hash and the verify fields among them) kept, each check's
+// concluded and ext dropped, schema 1, and then edit, where set, changes the record as that writer's
+// own write would. It is a conditional write at the revision it read, waits for no copy, and
+// answers the revision written.
+func frozenWrite(t *testing.T, s *Store, key string, edit func(wire map[string]json.RawMessage, checks map[string]map[string]json.RawMessage)) uint64 {
 	t.Helper()
 	kv := s.watcher.KV().WatchHandle()
 	entry, err := kv.Get(testnats.Context(t), key)
@@ -704,11 +717,14 @@ func frozenStrip(t *testing.T, s *Store, key string) uint64 {
 	for _, check := range checks {
 		delete(check, "concluded")
 	}
+	delete(wire, "ext")
+	wire["schema"] = json.RawMessage("1")
+	if edit != nil {
+		edit(wire, checks)
+	}
 	if wire["checks"], err = json.Marshal(checks); err != nil {
 		t.Fatal(err)
 	}
-	delete(wire, "ext")
-	wire["schema"] = json.RawMessage("1")
 	raw, err := json.Marshal(wire)
 	if err != nil {
 		t.Fatal(err)
@@ -717,7 +733,6 @@ func frozenStrip(t *testing.T, s *Store, key string) uint64 {
 	if err != nil {
 		t.Fatalf("the frozen 843acbaa rewrite: %v", err)
 	}
-	cachedAt(t, s, key, revision)
 	return revision
 }
 
@@ -790,4 +805,448 @@ func TestARegainedConcludedRunRestoresOnlyAtTheSettledSnapshot(t *testing.T) {
 		s, before := settled(t, passed, concludedObservation(t, 250, "completed", "failure"), skipped)
 		regain(t, s, before, skipped, 250, true, "concluded-read-100s-250f-300k")
 	})
+}
+
+// The 843acbaa-shape row through summarizer.pass: an older writer's write under this build's
+// claim drops values that writer does not know (Concluded, schema 2 and Ext). Where restoring only
+// those values from live evidence returns the record to the claim's snapshot, the one store-owned
+// repair keeps the claim at its generation on every path that would otherwise refuse it; any other
+// difference keeps the refusal and the existing re-arm, at the exact generation R6 gives.
+func TestADroppedValueRepairKeepsTheStandingClaim(t *testing.T) {
+	passed, failed := concludedObservation(t, 100, "completed", "success"), concludedObservation(t, 200, "completed", "failure")
+	skipped := concludedObservation(t, 300, "completed", "skipped")
+	const captured = "concluded-read-100s-200f-300k.envelope.json"
+	other := concludedObservationOf(t, sharedAppA, 200, "completed", "success")
+	own := concludedObservation(t, 300, "completed", "success")
+
+	t.Run("an older Dispatch's answer under the claim", func(t *testing.T) {
+		c := newClaimRig(t, true, passed, failed, skipped)
+		claimed, wait := c.claimed(t)
+		c.olderAnswer(t, wait.requested)
+		stripped := c.record(t)
+		if stripped.Checks["lint"].Concluded != (ConcludedRun{}) || stripped.Ext != nil || stripped.Schema != recordSchema ||
+			!reflect.DeepEqual(stripped.Claim, claimed.Claim) || stripped.Generation != claimed.Generation {
+			t.Fatalf("the older answer left %+v, want no concluded run, no Ext, schema 1 and the claim", stripped)
+		}
+		c.pass(t)
+		c.settledAt(t, claimed, captured)
+	})
+
+	t.Run("(1a) a copy still holding the stripped row after the repair", func(t *testing.T) {
+		c := newClaimRig(t, true, passed, failed, skipped)
+		claimed, wait := c.claimed(t)
+		c.olderAnswer(t, wait.requested)
+		stripped := c.record(t)
+		if _, _, repaired, err := c.s.repairDropped(c.key); err != nil || !repaired {
+			t.Fatalf("the repair of the stripped record: repaired %t, %v", repaired, err)
+		}
+		plantRow(t, c.s, c.key, stripped)
+		c.z.pass(t.Context(), c.pub, logging.New("test"), c.fake.Now().UnixMilli())
+		c.settledAt(t, claimed, captured)
+	})
+
+	t.Run("(1b) a second listener takes the claim over from its stripped row", func(t *testing.T) {
+		c := newClaimRig(t, true, passed, failed, skipped)
+		claimed, wait := c.claimed(t)
+		c.olderAnswer(t, wait.requested)
+		c.fake.Advance(claimWindow(claimed.Claim, 0) + time.Second)
+		s2, z2 := c.peer(t, true)
+		c.passOf(t, s2, z2)
+		taken := c.record(t)
+		if taken.Claim == nil || taken.Claim.ID != claimed.Claim.ID || taken.Generation != claimed.Generation || taken.Claim.ClaimedAt <= claimed.Claim.ClaimedAt {
+			t.Fatalf("the second listener did not take the claim over at generation %d: %+v", claimed.Generation, taken.Claim)
+		}
+		if adopted, ok := z2.waitOf(c.key); !ok || adopted.requested != wait.requested {
+			t.Fatalf("the takeover did not adopt request %d: %+v", wait.requested, adopted)
+		}
+		c.pass(t)
+		if c.pub.count() != 0 || !reflect.DeepEqual(c.record(t).Claim, taken.Claim) {
+			t.Fatalf("the first holder's old wait published %d or changed the claim to %+v", c.pub.count(), c.record(t).Claim)
+		}
+		if _, ok := c.z.waitOf(c.key); ok {
+			t.Fatal("the first holder kept its old wait")
+		}
+		c.passOf(t, s2, z2)
+		c.settledAt(t, claimed, captured)
+	})
+
+	t.Run("(1e) a second listener renews a claim taken with verify off from its stripped row", func(t *testing.T) {
+		c := newClaimRig(t, false, passed, failed, skipped)
+		claimed := c.claimOnly(t)
+		frozenStrip(t, c.s, c.key)
+		c.fake.Advance(claimWindow(claimed.Claim, 0) + time.Second)
+		s2, z2 := c.peer(t, false)
+		c.passOf(t, s2, z2)
+		c.settledAt(t, claimed, captured)
+	})
+
+	t.Run("(1c) a strip after the copy's check and before publish's first claim check", func(t *testing.T) {
+		c := newClaimRig(t, true, passed, failed, skipped)
+		claimed, wait := c.claimed(t)
+		c.answer(t, wait.requested)
+		answered := c.record(t)
+		frozenStrip(t, c.s, c.key)
+		plantRow(t, c.s, c.key, answered)
+		c.z.pass(t.Context(), c.pub, logging.New("test"), c.fake.Now().UnixMilli())
+		c.settledAt(t, claimed, captured)
+	})
+
+	t.Run("(1d) a named equal observation before the loop", func(t *testing.T) {
+		c := newClaimRig(t, true, passed, failed, skipped)
+		claimed, wait := c.claimed(t)
+		c.olderAnswer(t, wait.requested)
+		observeEvidence(t, c.s, skipped)
+		regained := c.record(t)
+		if regained.Checks["lint"].Concluded.CheckRunID != 200 || regained.Generation != claimed.Generation ||
+			!reflect.DeepEqual(regained.Claim, claimed.Claim) || regained.Hash() != claimed.Claim.Hash || regained.Schema != derivedSchema {
+			t.Fatalf("the projection write did not restore the concluded run under the claim at generation %d: %+v", claimed.Generation, regained)
+		}
+		c.pass(t)
+		c.settledAt(t, claimed, captured)
+	})
+
+	for _, tc := range []struct {
+		name string
+		runs []contracts.CIObservation
+		file string
+	}{{"dropping the concluded run", []contracts.CIObservation{passed, failed, skipped}, captured}, {"dropping Ext on a shared-name head", []contracts.CIObservation{other, own}, ""}} {
+		t.Run("(1f) a strip between publish's last claim check and its mark, "+tc.name, func(t *testing.T) {
+			c := newClaimRig(t, true, tc.runs...)
+			claimed, wait := c.claimed(t)
+			c.answer(t, wait.requested)
+			c.pub.beforePublish = func() {
+				c.pub.beforePublish = nil
+				frozenWrite(t, c.s, c.key, nil)
+			}
+			c.pass(t)
+			c.settledAt(t, claimed, tc.file)
+			c.fake.Advance(time.Minute)
+			c.pass(t)
+			if c.pub.count() != 1 {
+				t.Fatalf("the settled record published again: %d settlements", c.pub.count())
+			}
+		})
+	}
+
+	t.Run("(1g) a strip before the renewal's compare-and-swap, verify off", func(t *testing.T) {
+		c := newClaimRig(t, false, passed, failed, skipped)
+		claimed := c.claimOnly(t)
+		c.fake.Advance(claimWindow(claimed.Claim, 0) + time.Second)
+		s2, z2 := c.peer(t, false)
+		c.stripAtFirstSwap(t, s2)
+		c.passOf(t, s2, z2)
+		c.notReclaimed(t, claimed)
+		c.passOf(t, s2, z2)
+		c.settledAt(t, claimed, captured)
+	})
+
+	t.Run("(1g) a strip before a verify-on renewal of a claim taken with verify off", func(t *testing.T) {
+		c := newClaimRig(t, false, passed, failed, skipped)
+		claimed := c.claimOnly(t)
+		c.fake.Advance(claimWindow(claimed.Claim, 0) + time.Second)
+		s2, z2 := c.peer(t, true)
+		c.stripAtFirstSwap(t, s2)
+		c.passOf(t, s2, z2)
+		c.notReclaimed(t, claimed)
+		c.passOf(t, s2, z2)
+		renewed := c.record(t)
+		wait, ok := z2.waitOf(c.key)
+		if renewed.Claim == nil || !renewed.Claim.Verify || !renewed.publishingMarked() || renewed.Generation != claimed.Generation || !ok || wait.requested == 0 {
+			t.Fatalf("the verify-on renewal did not mark and ask at generation %d: %+v", claimed.Generation, renewed)
+		}
+		c.answer(t, wait.requested)
+		c.passOf(t, s2, z2)
+		c.settledAt(t, claimed, captured)
+	})
+
+	t.Run("(1h) a bare answer moves the concluded run before the strip", func(t *testing.T) {
+		c := newClaimRig(t, true, passed, failed, skipped)
+		claimed, wait := c.claimed(t)
+		later := concludedObservation(t, 250, "completed", "failure")
+		c.bareAnswer(t, passed, failed, later, skipped)
+		c.olderAnswer(t, wait.requested)
+		c.pass(t)
+		if c.pub.count() != 0 {
+			t.Fatal("the claim published over a snapshot evidence moved")
+		}
+		observeEvidence(t, c.s, skipped)
+		rearmed := c.record(t)
+		if rearmed.Generation != claimed.Generation+1 || rearmed.Claim == nil || rearmed.Claim.Generation != claimed.Generation ||
+			rearmed.Checks["lint"].Concluded.CheckRunID != 250 {
+			t.Fatalf("the regain did not re-arm under the held claim at %d: %+v", claimed.Generation+1, rearmed)
+		}
+		c.settleAgainAt(t, claimed.Generation+2, "concluded-read-100s-200f-250f-300k.envelope.json")
+	})
+
+	t.Run("(1i) an older answer drops Ext on a shared-name head", func(t *testing.T) {
+		c := newClaimRig(t, true, other, own)
+		claimed, wait := c.claimed(t)
+		c.olderAnswer(t, wait.requested)
+		if stripped := c.record(t); stripped.Hash() == claimed.Claim.Hash {
+			t.Fatal("dropping Ext left the snapshot unchanged: the row would not test the repair")
+		}
+		c.pass(t)
+		c.settledAt(t, claimed, "")
+	})
+
+	t.Run("(1j) the other App's run moves before the drop", func(t *testing.T) {
+		c := newClaimRig(t, true, other, own)
+		claimed, wait := c.claimed(t)
+		c.bareAnswer(t, concludedObservationOf(t, sharedAppA, 250, "completed", "success"), own)
+		c.olderAnswer(t, wait.requested)
+		c.pass(t)
+		c.settleAgainAt(t, claimed.Generation+1, "")
+	})
+
+	t.Run("(1j) the older writer's write changes a check's status", func(t *testing.T) {
+		c := newClaimRig(t, true, other, own)
+		claimed, wait := c.claimed(t)
+		requested, stream := strconv.FormatUint(wait.requested, 10), strconv.FormatInt(streamOf(t, c.writer), 10)
+		revision := frozenWrite(t, c.s, c.key, func(wire map[string]json.RawMessage, checks map[string]map[string]json.RawMessage) {
+			wire["verified_rev"], wire["verified_stream"] = json.RawMessage(requested), json.RawMessage(stream)
+			checks["lint"]["status"], checks["lint"]["conclusion"] = json.RawMessage(`"queued"`), json.RawMessage(`""`)
+		})
+		cachedAt(t, c.s, c.key, revision)
+		c.pass(t)
+		if c.pub.count() != 0 {
+			t.Fatal("the claim published over a status the older writer changed")
+		}
+		observeEvidence(t, c.s, own)
+		if rearmed := c.record(t); rearmed.Generation != claimed.Generation+1 || rearmed.Claim == nil || rearmed.Claim.Generation != claimed.Generation {
+			t.Fatalf("the write after the status change did not re-arm under the held claim at %d: %+v", claimed.Generation+1, rearmed)
+		}
+		c.settleAgainAt(t, claimed.Generation+2, "")
+	})
+
+	t.Run("(1k) an answer that drops Ext over a run evidence holds unresolved", func(t *testing.T) {
+		ran := concludedObservation(t, 100, "completed", "success")
+		r := newBridgeRig(t)
+		head := evidenceHeadOf(ran)
+		before := boundaryOf(t, r.writer, head)
+		s := r.verifyingStore(t)
+		recordAll(t, s, ran)
+		c := &claimRig{bridgeRig: r, s: s, z: testSummarizer(s, 0), pub: &recPub{}, key: keyOf(ran)}
+		claimed, wait := c.claimed(t)
+		late := ran
+		late.Conclusion = "failure"
+		// A read that began before run 100's first observation proves nothing of it: its other
+		// conclusion leaves the run unresolved.
+		(&guardRig{bridgeRig: r}).answer(t, head, before, late)
+		if !runIn(t, evidenceOf(t, c.s, ran), ran).Unresolved {
+			t.Fatal("the bare answer left run 100 resolved")
+		}
+		c.olderAnswer(t, wait.requested)
+		if stripped := c.record(t); stripped.Hash() != claimed.Claim.Hash {
+			t.Fatal("the drop moved the snapshot: the row would not test projection agreement")
+		}
+		c.pass(t)
+		held := c.record(t)
+		if c.pub.count() != 0 || held.Generation != claimed.Generation+1 || held.Claim == nil || held.Claim.Generation != claimed.Generation ||
+			held.Checks["lint"].Status != "in_progress" || held.Ext == nil || !slices.Contains(held.Ext.UnresolvedRuns, checkRunID(100)) {
+			t.Fatalf("the drop did not re-arm to %d under the held claim with run 100 unresolved: %d published, %+v", claimed.Generation+1, c.pub.count(), held)
+		}
+		c.fake.Advance(claimWindow(claimed.Claim, 0) + time.Second)
+		c.pass(t)
+		if st := c.record(t); c.pub.count() != 0 || st.Generation != claimed.Generation+1 {
+			t.Fatalf("a pass over the record that is not ready reclaimed or published: generation %d, %d published", st.Generation, c.pub.count())
+		}
+		c.bareAnswer(t, late)
+		observeEvidence(t, c.s, late)
+		if st := c.record(t); st.Generation != claimed.Generation+2 || st.Checks["lint"].Conclusion != "failure" {
+			t.Fatalf("the named completion after the covering read is %+v, want generation %d failed", st, claimed.Generation+2)
+		}
+		c.settleAgainAt(t, claimed.Generation+3, "")
+		if got := onlySettlement(t, settlementsOf(t, c.pub.all()), "the failure"); !slices.Contains(got.Failed.Checks, "lint") {
+			t.Fatalf("the settlement at %d did not fail lint: %+v", claimed.Generation+3, got)
+		}
+	})
+}
+
+// claimRig is one listener store of a bridge rig's buckets, verify on or off, with its summary loop
+// and publisher, over the record of the head its runs were recorded for.
+type claimRig struct {
+	*bridgeRig
+	s   *Store
+	z   *summarizer
+	pub *recPub
+	key string
+}
+
+func newClaimRig(t *testing.T, verify bool, runs ...contracts.CIObservation) *claimRig {
+	t.Helper()
+	r := newBridgeRig(t)
+	s := r.store
+	if verify {
+		s = r.verifyingStore(t)
+	}
+	recordAll(t, s, runs...)
+	return &claimRig{bridgeRig: r, s: s, z: testSummarizer(s, 0), pub: &recPub{}, key: keyOf(runs[0])}
+}
+
+// peer is another listener's store of the rig's buckets, verify on or off, and its summary loop.
+func (c *claimRig) peer(t *testing.T, verify bool) (*Store, *summarizer) {
+	t.Helper()
+	options := []Option{WithEvidenceBucket(c.handle), WithClock(stampsOn(t, c.fake))}
+	if verify {
+		options = append(options, WithVerify(true))
+	}
+	s := openStore(t, c.conn, options...)
+	return s, testSummarizer(s, 0)
+}
+
+// passOf runs one summary pass of z over s's copy once it holds the record as stored, at the rig's
+// moment.
+func (c *claimRig) passOf(t *testing.T, s *Store, z *summarizer) {
+	t.Helper()
+	_, _, revision := storedRaw(t, s, c.key)
+	cachedAt(t, s, c.key, revision)
+	z.pass(t.Context(), c.pub, logging.New("test"), c.fake.Now().UnixMilli())
+}
+
+func (c *claimRig) pass(t *testing.T) {
+	t.Helper()
+	c.passOf(t, c.s, c.z)
+}
+
+func (c *claimRig) record(t *testing.T) State {
+	t.Helper()
+	return getState(t, c.s, mainBuildHead.owner, mainBuildHead.repo, mainBuildHead.number, mainBuildHead.sha)
+}
+
+func (c *claimRig) head() contracts.CIHead {
+	return contracts.CIHead{Owner: mainBuildHead.owner, Repo: mainBuildHead.repo, Number: mainBuildHead.number, SHA: mainBuildHead.sha}
+}
+
+// claimed runs the pass that claims the record and asks its verify request, and answers the
+// claimed record and the wait.
+func (c *claimRig) claimed(t *testing.T) (State, verifyWait) {
+	t.Helper()
+	c.pass(t)
+	st := c.record(t)
+	wait, ok := c.z.waitOf(c.key)
+	if st.Claim == nil || !st.Claim.Verify || !ok || wait.requested == 0 {
+		t.Fatalf("the pass did not claim the record and ask: %+v, wait %+v", st.Claim, wait)
+	}
+	return st, wait
+}
+
+// claimOnly claims the record as a holder that dies before it publishes (ClaimSettlement alone),
+// and answers the claimed record.
+func (c *claimRig) claimOnly(t *testing.T) State {
+	t.Helper()
+	st := c.record(t)
+	claimed, ok, err := c.s.ClaimSettlement(c.key, st.Hash(), st.Generation, c.fake.Now().UnixMilli(), 0)
+	if err != nil || !ok {
+		t.Fatalf("claim: %t, %v", ok, err)
+	}
+	return claimed
+}
+
+// olderAnswer is an older Dispatch's MarkVerified of the verify request at requested: the record
+// written in the frozen 843acbaa shape (frozenWrite) with verified_rev at requested and
+// verified_stream the stream the bucket is held in now, waited for in the rig's copy.
+func (c *claimRig) olderAnswer(t *testing.T, requested uint64) {
+	t.Helper()
+	rev, stream := strconv.FormatUint(requested, 10), strconv.FormatInt(streamOf(t, c.writer), 10)
+	revision := frozenWrite(t, c.s, c.key, func(wire map[string]json.RawMessage, _ map[string]map[string]json.RawMessage) {
+		wire["verified_rev"], wire["verified_stream"] = json.RawMessage(rev), json.RawMessage(stream)
+	})
+	cachedAt(t, c.s, c.key, revision)
+}
+
+// answer is this build's Dispatch's MarkVerified of the verify request at requested.
+func (c *claimRig) answer(t *testing.T, requested uint64) {
+	t.Helper()
+	if _, err := c.writer.MarkVerified(t.Context(), c.head(), requested, streamOf(t, c.writer)); err != nil {
+		t.Fatalf("mark verified at %d: %v", requested, err)
+	}
+}
+
+// bareAnswer is Dispatch's read of the head that returned runs, at a boundary covering every
+// constraint so far: it names no pull request, so it writes no record.
+func (c *claimRig) bareAnswer(t *testing.T, runs ...contracts.CIObservation) {
+	t.Helper()
+	g := &guardRig{bridgeRig: c.bridgeRig}
+	head := evidenceHeadOf(runs[0])
+	g.answer(t, head, boundaryOf(t, c.writer, head), runs...)
+}
+
+// stripAtFirstSwap has s's first compare-and-swap of the rig's record find it stripped
+// (frozenWrite) after its read and before its write.
+func (c *claimRig) stripAtFirstSwap(t *testing.T, s *Store) {
+	t.Helper()
+	s.casHook = func(key string) {
+		if key == c.key {
+			s.casHook = nil
+			frozenWrite(t, s, key, nil)
+		}
+	}
+}
+
+// notReclaimed fails t unless the record still carries claimed's claim at its generation, nothing
+// published.
+func (c *claimRig) notReclaimed(t *testing.T, claimed State) {
+	t.Helper()
+	st := c.record(t)
+	if c.pub.count() != 0 || st.Generation != claimed.Generation || st.Claim == nil || !sameClaim(*st.Claim, *claimed.Claim) {
+		t.Fatalf("the refused renewal reclaimed or published: %d published, generation %d, claim %+v", c.pub.count(), st.Generation, st.Claim)
+	}
+}
+
+// settledAt fails t unless the rig published exactly one settlement, of claimed's generation and
+// snapshot, the same as main's settlement of the same runs in testdata/main-build/<file> but for
+// its generation where file is set, and the record holds it settled at that generation with no
+// claim and no verify give-up.
+func (c *claimRig) settledAt(t *testing.T, claimed State, file string) {
+	t.Helper()
+	got := onlySettlement(t, settlementsOf(t, c.pub.all()), "the row")
+	if got.Generation != claimed.Generation || got.Snapshot != claimed.Claim.Hash {
+		t.Fatalf("settled generation %d snapshot %s, want the claim's %d %s", got.Generation, got.Snapshot, claimed.Generation, claimed.Claim.Hash)
+	}
+	if file != "" {
+		assertSettledAsMain(t, "the row", got, mainConcludedSettlement(t, file), false)
+	}
+	st := c.record(t)
+	if !st.SettledEmitted || st.Generation != claimed.Generation || st.Claim != nil || st.Hash() != claimed.Claim.Hash || st.VerifyStopped != "" ||
+		(claimed.Claim.Verify && st.SettledHash != claimed.Claim.Hash) {
+		t.Fatalf("the record after the settlement is %+v, want it settled at %d with snapshot %s", st, claimed.Generation, claimed.Claim.Hash)
+	}
+}
+
+// settleAgainAt runs the loop on past the claim's window until the record is claimed again, asked
+// and answered, and fails t unless that publishes exactly one settlement, at exactly generation,
+// the same as main's of testdata/main-build/<file> but for its generation where file is set.
+func (c *claimRig) settleAgainAt(t *testing.T, generation uint64, file string) {
+	t.Helper()
+	for range 4 {
+		c.fake.Advance(verifyClaimWindow + time.Second)
+		c.pass(t)
+		if wait, ok := c.z.waitOf(c.key); ok && wait.requested != 0 {
+			c.answer(t, wait.requested)
+			c.pass(t)
+			break
+		}
+	}
+	got := onlySettlement(t, settlementsOf(t, c.pub.all()), "the settlement after the refusal")
+	if got.Generation != generation {
+		t.Fatalf("settled at generation %d, want exactly %d", got.Generation, generation)
+	}
+	if file != "" {
+		assertSettledAsMain(t, "the settlement after the refusal", got, mainConcludedSettlement(t, file), false)
+	}
+}
+
+// plantRow puts st into s's copy as the row of the revision the bucket holds key at now, so the copy
+// holds st while the bucket holds another record: a copy behind its bucket.
+func plantRow(t *testing.T, s *Store, key string, st State) {
+	t.Helper()
+	_, _, revision := storedRaw(t, s, key)
+	cachedAt(t, s, key, revision)
+	_, epoch := s.watcher.Handle()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cache.Put(s.watcher, epoch, key, cachedOf(st, revision), revision) != kvwatch.Applied {
+		t.Fatal("the copy refused the planted row")
+	}
+	s.markChangedLocked(key)
 }

@@ -1,6 +1,8 @@
 package cistore
 
 import (
+	"context"
+	"encoding/json"
 	"maps"
 	"slices"
 
@@ -55,35 +57,150 @@ func (value evidenceValue) carriable(carried ConcludedRun, newest cievidence.Che
 }
 
 // regainsOnlyDropped reports whether next, the record a write derives from live evidence over
-// published, a record an older writer wrote last, differs from it only in values that writer drops
-// -- a check's concluded run published lacks, beside schema 2 and Ext, which every such write
-// restores -- and returns it to the snapshot published stands at: its claim's where it holds a claim
-// of its generation, else its SettledHash. Such a write restores and re-arms nothing, as one that
-// restores Ext alone; any other regain, one whose snapshot moved through evidence no write carried
-// among them, re-arms as main's does.
+// published, a record an older writer wrote last, only restores what that writer drops: it differs
+// from published in no field the writer still writes (onlyDroppedDiffer), and its whole snapshot,
+// Concluded included, is the one published stands at (standsAt). Such a write restores and re-arms
+// nothing, as one that restores Ext alone; any other regain, one whose snapshot moved through
+// evidence no write carried among them, re-arms as main's does.
 func regainsOnlyDropped(published, next State) bool {
-	stands := published.SettledHash
-	if published.Claim != nil && published.Claim.Generation == published.Generation {
-		stands = published.Claim.Hash
+	stands := standsAt(published)
+	return stands != "" && next.Hash() == stands && onlyDroppedDiffer(published, next)
+}
+
+// standsAt is the snapshot st stands at: its claim's where it holds a claim of its generation, else
+// its SettledHash; the 843acbaa writer keeps both. It is empty where st stands at none.
+func standsAt(st State) string {
+	if st.Claim != nil && st.Claim.Generation == st.Generation {
+		return st.Claim.Hash
 	}
-	if stands == "" || next.Hash() != stands || len(next.Checks) != len(published.Checks) ||
-		!maps.Equal(next.Suites, published.Suites) || !maps.Equal(next.Statuses, published.Statuses) {
+	return st.SettledHash
+}
+
+// onlyDroppedDiffer reports whether next differs from published, a record an older writer wrote
+// last, in no field that writer still writes: its suites and statuses are published's, and each of
+// its checks is published's but for a concluded run published lacks. Schema and Ext, which such a
+// writer drops too, are not compared.
+func onlyDroppedDiffer(published, next State) bool {
+	if len(next.Checks) != len(published.Checks) || !maps.Equal(next.Suites, published.Suites) || !maps.Equal(next.Statuses, published.Statuses) {
 		return false
 	}
 	for name, check := range next.Checks {
 		held, ok := published.Checks[name]
-		if !ok || held.Concluded != (ConcludedRun{}) {
-			if !ok || held != check {
-				return false
-			}
-			continue
+		if !ok {
+			return false
 		}
-		held.Concluded = check.Concluded
+		if held.Concluded == (ConcludedRun{}) {
+			held.Concluded = check.Concluded
+		}
 		if held != check {
 			return false
 		}
 	}
 	return true
+}
+
+// droppedUnderClaim reports whether a record of generation and snapshot hash holds claim at its
+// generation and stands apart from the claim's snapshot: the mark of a write that moved the
+// snapshot and not the generation, as an older writer's write that drops values it does not know
+// leaves it (repairDropped).
+func droppedUnderClaim(claim *SettlementClaim, generation uint64, hash string) bool {
+	return claim != nil && claim.Generation == generation && claim.Hash != hash
+}
+
+// droppedRestore is st, a record an older writer wrote last over a claim of its generation, with
+// the values that writer drops (Concluded, schema 2 and Ext) restored from value, the head's live
+// evidence, and whether that restore keeps the claim: value is active (Seq above 0) and accounts
+// for st; the write from value (settlementFrom) re-arms nothing, changes no field an older writer
+// still writes (onlyDroppedDiffer) and makes st's whole snapshot the claim's as the claim stores it;
+// and value gates none of its completed entries (gatesPublish), so its UnresolvedRuns hold every run
+// the evidence requires and no unresolved or guarded run passes. The restore keeps st's claim,
+// generation, times, settled and verify fields and any publishing mark st holds, and makes no mark
+// st lacks.
+func (s *Store) droppedRestore(value evidenceValue, st State) (State, bool) {
+	if value.Seq == 0 || st.Claim == nil || st.Claim.Generation != st.Generation || derivedExt(st.Ext) != nil || !value.accountsFor(st) {
+		return State{}, false
+	}
+	restored, stale := st, false
+	if !s.settlementFrom(value, nil, &stale)(&restored) || stale || !restored.restored ||
+		restored.Hash() != st.Claim.Hash || !onlyDroppedDiffer(st, restored) || value.gatesPublish(restored) {
+		return State{}, false
+	}
+	restored.Ext.Publishing = nil
+	if st.Ext != nil {
+		restored.Ext.Publishing = st.Ext.Publishing
+	}
+	return restored, true
+}
+
+// repairDropped is the one store-owned repair of values an older writer dropped from key's record
+// under a claim of its generation (droppedRestore), which the verify wait (checkVerify), takeover,
+// renewal and reclaim (settle) and publish (publish) apply before they refuse the claim, and
+// MarkSettled inside its compare-and-swap. It reads the record and the head's evidence from the
+// streams' leaders within RecordWait, commits no evidence version and writes through no bridge.
+// Where the restore holds it writes the restored record at the revision it read, moving no
+// generation (State.restored), and puts it in the cache. It answers the record the leader holds
+// after it -- the one it wrote, or the one it read where it wrote nothing -- with its revision, and
+// whether it wrote: the caller rebuilds its view of the record from that answer, not from its copy,
+// and applies its own exact predicates to it. A write that lost its race is an error, so the caller
+// looks again later without dropping or reclaiming the claim.
+func (s *Store) repairDropped(key string) (State, uint64, bool, error) {
+	ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
+	defer cancel()
+	kv, epoch := s.watcher.Handle()
+	entry, err := kv.GetFromLeader(ctx, key)
+	if err != nil {
+		return State{}, 0, false, err
+	}
+	var st State
+	if err := json.Unmarshal(entry.Value(), &st); err != nil {
+		return State{}, 0, false, err
+	}
+	if !droppedUnderClaim(st.Claim, st.Generation, st.Hash()) || derivedExt(st.Ext) != nil {
+		return st, entry.Revision(), false, nil
+	}
+	value, _, err := s.readEvidence(ctx, cievidence.Head{Owner: st.Owner, Repo: st.Repo, SHA: st.SHA})
+	if err != nil {
+		return State{}, 0, false, err
+	}
+	restored, ok := s.droppedRestore(value, st)
+	if !ok {
+		return st, entry.Revision(), false, nil
+	}
+	buf, err := sealRecord(key, &restored, true, st.Hash(), st.Generation)
+	if err != nil {
+		// Past its bound the restored record is not written: the claim keeps its refusal.
+		return st, entry.Revision(), false, nil
+	}
+	revision, err := kv.UpdateWithin(ctx, key, buf, entry.Revision())
+	if err != nil {
+		return State{}, 0, false, err
+	}
+	s.putWritten(epoch, key, restored, revision)
+	return restored, revision, true, nil
+}
+
+// restoreDroppedAt is MarkSettled's restore (droppedRestore) of *state, the record its
+// compare-and-swap read, which holds the claim published was settled under at its generation and
+// stands apart from its snapshot: where restoring only the values an older writer dropped returns it
+// to published's snapshot, *state becomes the restored record, so the mark settles it at the hash it
+// published. value holds the head's evidence once read, across the swap's retries.
+func (s *Store) restoreDroppedAt(state *State, published State, value **evidenceValue) error {
+	if !s.evidence.Opened() || !droppedUnderClaim(state.Claim, state.Generation, state.Hash()) || state.Claim.Hash != published.Claim.Hash {
+		return nil
+	}
+	if *value == nil {
+		ctx, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
+		defer cancel()
+		read, _, err := s.readEvidence(ctx, cievidence.Head{Owner: state.Owner, Repo: state.Repo, SHA: state.SHA})
+		if err != nil {
+			return err
+		}
+		*value = &read
+	}
+	if restored, ok := s.droppedRestore(**value, *state); ok {
+		*state = restored
+	}
+	return nil
 }
 
 // takeCarriedFrom takes the concluded run each check of each record of records carries

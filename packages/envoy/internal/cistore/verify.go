@@ -743,7 +743,11 @@ func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string
 	z.keepWait(key, wait)
 }
 
-// checkVerify looks at one wait at now. A wait whose claim the record no longer carries as the
+// checkVerify looks at one wait at now. Where the cached row stands apart from the claim's
+// snapshot at the claim's generation, as an older writer's write leaves it (droppedUnderClaim), the
+// repair of the values that writer dropped (repairDropped) runs first, and the wait goes by the
+// record it answers, not by the row; a repair that fails keeps the wait, due again after
+// authorizationRetry with its claim held. A wait whose claim the record no longer carries as the
 // wait last wrote it is dropped: the answer to it authorizes nothing. Where the change that took
 // the claim moved the record on, it files the record afresh, whose next claim, of a new episode,
 // asks again; where another listener took the claim over (TakeOverClaim), that listener waits on
@@ -771,6 +775,16 @@ func (z *summarizer) ask(ctx context.Context, logger *logging.Logger, key string
 // request held, and the next timeout reads it again.
 func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *logging.Logger, key string, wait verifyWait, now int64) {
 	st, cached := z.store.cached(key)
+	if cached && !claimHeldFor(st, wait) && z.store.evidence.Opened() && droppedUnderClaim(st.Claim, st.Generation, st.Hash()) {
+		repaired, revision, _, err := z.store.repairDropped(key)
+		if err != nil {
+			logger.Warn("checks dropped values not repaired", slog.String("sha", st.SHA), slog.String("error", err.Error()))
+			wait.retryAt = now + authorizationRetry.Milliseconds()
+			z.keepWait(key, wait)
+			return
+		}
+		st = cachedOf(repaired, revision)
+	}
 	if !cached || !claimHeldFor(st, wait) {
 		z.dropWait(ctx, key, wait)
 		return

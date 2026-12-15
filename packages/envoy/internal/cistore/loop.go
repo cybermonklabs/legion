@@ -700,8 +700,22 @@ func logHeld(logger *logging.Logger, line owedLine, st State) {
 // identity through renewal (RenewSettlement); a reclaimed claim moves to a new generation.
 // New verify claims wait for Dispatch's answer (ask, checkVerify), except that an already-verified
 // snapshot can settle again without a request after a marked merge-window run (resettles).
+//
+// Where the cached row stands apart from its claim's snapshot at the claim's generation, as an
+// older writer's write leaves it (droppedUnderClaim), the repair of the values that writer dropped
+// (repairDropped) runs before takeover, renewal and reclaim judge the claim, and they judge the
+// record it answers rather than the row. A renewal that refuses where the repair then restores the
+// record never reclaims: a later pass renews it. A repair that fails reclaims nothing either.
 func (z *summarizer) settle(ctx context.Context, pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
 	store, debounce := z.store, z.debounce
+	if store.evidence.Opened() && droppedUnderClaim(cached.Claim, cached.Generation, cached.Hash()) {
+		repaired, revision, _, err := store.repairDropped(key)
+		if err != nil {
+			logger.Warn("checks dropped values not repaired", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
+			return
+		}
+		cached = cachedOf(repaired, revision)
+	}
 	hash := cached.Hash()
 	if cached.Claim != nil {
 		staleBefore := now - claimWindow(cached.Claim, debounce).Milliseconds()
@@ -726,6 +740,16 @@ func (z *summarizer) settle(ctx context.Context, pub Publisher, logger *logging.
 			if renewed {
 				z.publishClaim(ctx, pub, logger, key, state, now)
 				return
+			}
+			if store.evidence.Opened() {
+				_, _, restored, err := store.repairDropped(key)
+				if err != nil {
+					logger.Warn("checks dropped values not repaired", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
+					return
+				}
+				if restored {
+					return
+				}
 			}
 		}
 		reclaimed, err := store.ReclaimSettlement(key, claimGeneration, staleBefore)
@@ -776,10 +800,13 @@ const (
 // fences out another incarnation of the record. Every publication needs a ready record; only a
 // requested one needs an answer at or past the request.
 //
-// With an evidence bucket the bridge first restores any evidence an older writer dropped, and the
-// authorization point reads the record again. A verify claim is then marked publishing and checked
-// once more on the store's clock: a stale or replaced holder publishes nothing, and a publishing
-// mark keeps the delivery identity across a crash before MarkSettled.
+// With an evidence bucket, an authorization point that refuses a record standing apart from the
+// claim's snapshot at the claim's generation (droppedUnderClaim) first has the values an older
+// writer dropped repaired (repairDropped) and reads the record again; the bridge then restores any
+// evidence an older writer dropped, and the authorization point reads the record again. A verify
+// claim is then marked publishing and checked once more on the store's clock: a stale or replaced
+// holder publishes nothing, and a publishing mark keeps the delivery identity across a crash before
+// MarkSettled.
 //
 // The success line includes record_seq so a reader can match the settlement to its evidence
 // revision. An unmarked successful publication is logged separately because a later pass can
@@ -796,6 +823,12 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	}
 	own := SettlementClaim{ID: claimID, Generation: generation, Hash: snapshot, ClaimedAt: claimedAt}
 	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, now, z.debounce)
+	if err == nil && !held && store.evidence.Opened() && droppedUnderClaim(state.Claim, state.Generation, state.Hash()) {
+		var restored bool
+		if _, _, restored, err = store.repairDropped(key); err == nil && restored {
+			state, held, err = store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, now, z.debounce)
+		}
+	}
 	if err == nil && held && store.evidence.Opened() {
 		var bridged bool
 		if bridged, err = store.bridgeBeforePublish(state); err == nil && bridged {
