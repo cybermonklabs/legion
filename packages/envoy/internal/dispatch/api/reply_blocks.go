@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // replyBlockOwner is the kind of item the block a reply names belongs to, read from the node id
@@ -237,6 +238,14 @@ func replyQuoteRefusal(code apicode.Code, field string, block, quote *string, oc
 // markdown spelled one as &#13;, and kept with line feeds alone (pmdoc.LineFeeds), as every text
 // a write stores is: every reply's row, answer and event take the quote from here, and nothing
 // matches a stored quote against the block again.
+//
+// A part of an ask whose text starts with U+FEFF is read without that mark, where the build before
+// this one read it as the part's first character and so held a quote that starts with it. Both
+// builds store and serve the part's text with the mark, so a writer that copies the part's words
+// from that read copies it too. A quote the text holds nowhere is therefore tried again without
+// the one mark such a part and the quote both start with (unmarkedPartQuote), and the block keeps
+// the words that answer, or that retry's refusal where they match more than once or the
+// occurrence is past their last match; a quote the retry finds nowhere either is refused as sent.
 func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) error {
 	if itemBodyBlock(block.kind) {
 		text = pmdoc.PieceMarkdown(text)
@@ -245,9 +254,17 @@ func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) e
 	if err != nil {
 		return fmt.Errorf("read the text of block %s of %s %s: %w", block.id, block.kind, block.item, err)
 	}
-	_, err = pmdoc.NewQuoteFinder(doc).FindPlain(*quote, occurrence)
+	finder := pmdoc.NewQuoteFinder(doc)
+	_, err = finder.FindPlain(*quote, occurrence)
 	var ambiguous *pmdoc.ErrTargetAmbiguous
 	var missing *pmdoc.ErrQuoteNotFound
+	if errors.As(err, &missing) && missing.Matches == 0 {
+		if unmarked, retry := unmarkedPartQuote(block.kind, text, *quote); retry {
+			if _, retried := finder.FindPlain(unmarked, occurrence); !errors.As(retried, &missing) || missing.Matches > 0 {
+				quote, err = &unmarked, retried
+			}
+		}
+	}
 	switch {
 	case err == nil:
 		if occurrence == nil {
@@ -267,6 +284,22 @@ func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) e
 		return errorf(apicode.TargetNotFound, "quote %q is not in the text of block %s of %s %s", *quote, block.id, block.kind, block.item)
 	}
 	return fmt.Errorf("find the quote in block %s of %s %s: %w", block.id, block.kind, block.item, err)
+}
+
+// unmarkedPartQuote is quote without the U+FEFF it starts with, and true, where markdown is the
+// text of a part of an ask, a block of no item body (itemBodyBlock) of kind, and starts with that
+// mark too: the one mark a read of the part drops (pmdoc.Parse) and the build before this one read
+// as the part's first character. Every other quote answers false: a block of a comment's or a
+// message's body keeps the mark it starts with as text (pmdoc.PieceMarkdown), so a quote from it
+// matches as sent, and a mark before the words of a part that starts with none is no character of
+// that part for either build. A quote of the mark alone answers false too, since without it
+// nothing is left to quote.
+func unmarkedPartQuote(kind refs.ItemKind, markdown, quote string) (string, bool) {
+	if _, marked := text.WithoutLeadingMark(markdown); itemBodyBlock(kind) || marked == 0 {
+		return "", false
+	}
+	unmarked, mark := text.WithoutLeadingMark(quote)
+	return unmarked, mark > 0 && unmarked != ""
 }
 
 // nodeID is the block's node id for replies_to_block, null for a reply naming no block.

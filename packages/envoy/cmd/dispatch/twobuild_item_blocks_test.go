@@ -1,8 +1,9 @@
 //go:build twobuild
 
-// The comment and message block index half of the two-build suite: the rows each build writes for
-// a body that starts with U+FEFF (comment_blocks, message_blocks), and what each build answers for
-// the items the other wrote, on the database both share (twobuild_harness_test.go holds the
+// The item block half of the two-build suite: the rows each build writes for a comment's or a
+// message's body that starts with U+FEFF (comment_blocks, message_blocks), what each build answers
+// for the items the other wrote, and what each answers a reply that quotes a part of an ask whose
+// text starts with the mark, on the database both share (twobuild_harness_test.go holds the
 // harness both builds start with).
 
 package main
@@ -419,4 +420,149 @@ func TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark(t *t
 		requireBothBuildsReadTheBlocks(t, builds, ofPrevious, previousRows)
 		requireBothBuildsReadTheBlocks(t, builds, ofCurrent, currentRows)
 	}
+}
+
+// markedAskQuestion and markedAskOption are the question and the first option of the ask the quote
+// row writes through each build. Each starts with U+FEFF, so the ask's question part, b1, and its
+// first option's part, b2, are texts that start with the mark (refs.AskParts), and an agent that
+// copies either from the ask's read copies the mark with it. Its second option, plainAskOption,
+// part b3, starts with no mark.
+const (
+	markedAskQuestion = "\ufeffWhich one ships?"
+	markedAskOption   = "\ufeffShip it"
+	plainAskOption    = "Hold it"
+)
+
+// askPartQuote is one reply the quote row sends through each build to a part of the marked ask:
+// the part it names (reply_to_block), the words it quotes, the status both builds answer it with,
+// and, for a reply they take, the quote each build stores, the previous build's first.
+type askPartQuote struct {
+	name, block, quote string
+	status             int
+	code               string
+	stored             [2]string
+}
+
+var askPartQuotes = []askPartQuote{
+	{name: "the question's words from the mark it starts with", block: "b1", quote: "\ufeffWhich one",
+		status: http.StatusCreated, stored: [2]string{"\ufeffWhich one", "Which one"}},
+	{name: "the first option's whole text, the mark first", block: "b2", quote: markedAskOption,
+		status: http.StatusCreated, stored: [2]string{markedAskOption, "Ship it"}},
+	{name: "the question's words without the mark", block: "b1", quote: "Which one",
+		status: http.StatusCreated, stored: [2]string{"Which one", "Which one"}},
+	{name: "words the question does not hold, behind the mark", block: "b1", quote: "\ufeffWhich two",
+		status: http.StatusNotFound, code: "TARGET_NOT_FOUND"},
+	{name: "the question's words behind two marks", block: "b1", quote: "\ufeff\ufeffWhich one",
+		status: http.StatusNotFound, code: "TARGET_NOT_FOUND"},
+	{name: "the unmarked option's words behind the mark", block: "b3", quote: "\ufeffHold it",
+		status: http.StatusNotFound, code: "TARGET_NOT_FOUND"},
+}
+
+// TestTwoBuildsTakeAReplyQuoteThatCopiesTheMarkAnAskPartStartsWith proves that a reply quoting a
+// part of an ask from the U+FEFF the part's text starts with is taken by both builds while a
+// release rolls and after a rollback. Both builds store an ask's question and options as written,
+// mark and all, and both serve them so (GET /api/v1/asks/{id}), so an agent that copies a part's
+// words from that read copies the mark, and sends the same reply to whichever build serves it.
+// The previous build reads the part's text with the mark as its first character, so the quote
+// matches there; this tree reads a part as the whole text it is and drops the mark as a byte order
+// mark (pmdoc.Parse), so it tries such a quote again with that one mark dropped
+// (namedBlock.setQuote) and stores the words it matched.
+//
+// Through each build the row writes an ask whose question and first option start with the mark,
+// requires both builds to serve both texts with it, and then sends each reply of askPartQuotes to
+// each build: both builds answer each with the same status, and a reply they take stores the quote
+// that build matched, at occurrence 0.
+//
+// Controls, in the same run: a quote without the mark is taken by both builds, as it was before;
+// words the question does not hold, behind the mark, are refused 404 by both; a quote behind two
+// marks is refused by both, since only the one mark the part starts with is dropped; and a quote
+// behind the mark of an option that starts with none is refused by both, since that mark is no
+// part of what the option holds for either build. Without the retry, this tree answers the first
+// two rows 404 TARGET_NOT_FOUND, where the previous build answers 201.
+func TestTwoBuildsTakeAReplyQuoteThatCopiesTheMarkAnAskPartStartsWith(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	previous := builds.startPrevious(t, nil)
+	current := builds.startCurrent(t, nil)
+	project := uniqueProjectKey(t, "MQT")
+	current.createProject(t, project, "Quotes of marked asks")
+	issue, _ := current.createIssueIn(t, project, "Asks whose parts start with a byte order mark", "A spec.")
+	processes := []*dispatchProcess{previous, current}
+
+	for _, writer := range processes {
+		created := writer.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", jsonBody(t, map[string]any{
+			"question": markedAskQuestion,
+			"options":  []map[string]string{{"label": markedAskOption}, {"label": plainAskOption}},
+		}), http.StatusCreated)
+		var ask struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal(created, &ask); err != nil || ask.ID == "" {
+			t.Fatalf("decode the ask the %s wrote: %v: %s", builds.buildName(writer), err, created)
+		}
+		written := fmt.Sprintf("the ask %s the %s wrote", ask.ID, builds.buildName(writer))
+		for _, reader := range processes {
+			var read struct {
+				Ask struct {
+					Question string `json:"question"`
+					Options  []struct {
+						Label string `json:"label"`
+					} `json:"options"`
+				} `json:"ask"`
+			}
+			getJSON(t, reader, "/api/v1/asks/"+ask.ID, &read)
+			if read.Ask.Question != markedAskQuestion || len(read.Ask.Options) != 2 || read.Ask.Options[0].Label != markedAskOption {
+				t.Fatalf("the %s serves %s as %+v, want the question %q and the first option %q, each with its mark",
+					builds.buildName(reader), written, read.Ask, markedAskQuestion, markedAskOption)
+			}
+		}
+		for index, reply := range askPartQuotes {
+			for side, replier := range processes {
+				body := fmt.Sprintf("Reply %d of the %s on %s.", index, builds.buildName(replier), written)
+				answer := replier.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", jsonBody(t, map[string]any{
+					"body": body, "ask_id": ask.ID, "reply_to_block": reply.block, "quote": reply.quote,
+				}), asUser(dispatchTestLogin))
+				label := fmt.Sprintf("%s: the %s's answer to a reply on part %s quoting %s (%q)",
+					written, builds.buildName(replier), reply.block, reply.name, reply.quote)
+				if answer.status != reply.status {
+					t.Errorf("%s is %s, want %d", label, answer, reply.status)
+					continue
+				}
+				if reply.status != http.StatusCreated {
+					var refused struct {
+						Code string `json:"code"`
+					}
+					if err := json.Unmarshal(answer.body, &refused); err != nil || refused.Code != reply.code {
+						t.Errorf("%s is %s, want the code %s", label, answer, reply.code)
+					}
+					continue
+				}
+				var taken struct {
+					ID string `json:"id"`
+				}
+				if err := json.Unmarshal(answer.body, &taken); err != nil || taken.ID == "" {
+					t.Fatalf("%s: decode its reply: %v: %s", label, err, answer.body)
+				}
+				var quote *string
+				var occurrence *int
+				if err := builds.database.Pool.QueryRow(context.Background(),
+					`select replies_to_quote, replies_to_occurrence from comments where id = $1`, taken.ID).Scan(&quote, &occurrence); err != nil {
+					t.Fatalf("%s: read the stored reply %s: %v", label, taken.ID, err)
+				}
+				if quote == nil || *quote != reply.stored[side] || occurrence == nil || *occurrence != 0 {
+					t.Errorf("%s stored the quote %s at occurrence %s, want %q at 0",
+						label, describeStored(quote), describeStored(occurrence), reply.stored[side])
+				}
+			}
+		}
+	}
+}
+
+// describeStored is a nullable stored column as a failure names it: its value quoted, or null.
+func describeStored[T any](value *T) string {
+	if value == nil {
+		return "null"
+	}
+	return fmt.Sprintf("%q", fmt.Sprint(*value))
 }
