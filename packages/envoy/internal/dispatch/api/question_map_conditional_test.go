@@ -823,15 +823,19 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("PutGroup remove bob: %v", err)
 		}
-		// Taking bob out of the group takes STAY1 from what he sees, and his tag binds that sight
-		// (questionMapSightAAD), so the tag he holds is answered the map anew rather than 304.
-		// The map itself is unchanged, which the tagless read below reads.
-		if invalidated, _ := srv.poll(t, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag); invalidated.Code != http.StatusOK {
-			t.Fatalf("PutGroup removes reader from private project's group: status=%d body=%s, want 200", invalidated.Code, invalidated.Body.String())
+		if len(bobBefore.Questions) == 0 {
+			t.Fatalf("bob read no question while his group was listed, so his removal from it proves nothing: %+v", bobBefore)
 		}
-		_, bobAfter := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob tagless after PutGroup")
-		if bobBefore.Document != bobAfter.Document || !slices.Equal(bobBefore.Questions, bobAfter.Questions) {
-			t.Fatalf("PutGroup changed tagless map: before=%+v after=%+v", bobBefore, bobAfter)
+		// Taking bob out of the group takes STAY1 from what he sees, so this is no non-input
+		// write for him: the tag he holds is answered the map anew, and that answer carries no
+		// validator and no question, which is what the route answers for a map its reader may not
+		// see (questionMapTag seals a tag only for one it may). The status is 200: requireFreshTag
+		// read this answer here before, and reported its empty ETag rather than its status, which
+		// it refuses first.
+		invalidated, _ := srv.poll(t, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag)
+		requireNoETag(invalidated, http.StatusOK, "bob's tag once he is out of the group STAY1 lists")
+		if after := decodeBody[questionMapAnswer](t, invalidated); len(after.Questions) != 0 {
+			t.Fatalf("bob reads %+v once he is out of the group STAY1 lists, want no question of a document he no longer sees", after)
 		}
 
 		// 3d. Non-primary doc of issueStayA moved to issueStayB: unrelated docs & messages of both stay 304, moved doc answers 200.
