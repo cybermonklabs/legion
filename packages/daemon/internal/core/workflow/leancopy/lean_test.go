@@ -273,7 +273,7 @@ func TestLean_Faults_L15_other_events_kept(t *testing.T) {
 
 var c5Answers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Answers",
 	"Workflow.await_agent_holds_start", "Workflow.delivered_closes", "Workflow.await_agent_holds_coverage",
-	"Workflow.delivered_closes_coverage")
+	"Workflow.delivered_closes_coverage", "Workflow.withdrawal_moots_starts", "Workflow.stale_agent_available_is_quiet")
 
 func TestLean_await_agent_holds_start(t *testing.T) {
 	c5Answers.Check(t, "Workflow.await_agent_holds_start")
@@ -284,6 +284,26 @@ func TestLean_await_agent_holds_coverage(t *testing.T) {
 }
 func TestLean_delivered_closes_coverage(t *testing.T) {
 	c5Answers.Check(t, "Workflow.delivered_closes_coverage")
+}
+func TestLean_withdrawal_moots_starts(t *testing.T) {
+	c5Answers.Check(t, "Workflow.withdrawal_moots_starts")
+}
+func TestLean_stale_agent_available_is_quiet(t *testing.T) {
+	c5Answers.Check(t, "Workflow.stale_agent_available_is_quiet")
+}
+
+var withdrawalSilent = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.WithdrawalSilent",
+	"Workflow.Faults.WithdrawalSilent.refutes_withdrawal", "Workflow.Faults.WithdrawalSilent.refutes_stale",
+	"Workflow.Faults.WithdrawalSilent.unchanged")
+
+func TestLean_Faults_WithdrawalSilent_refutes_withdrawal(t *testing.T) {
+	withdrawalSilent.Check(t, "Workflow.Faults.WithdrawalSilent.refutes_withdrawal")
+}
+func TestLean_Faults_WithdrawalSilent_refutes_stale(t *testing.T) {
+	withdrawalSilent.Check(t, "Workflow.Faults.WithdrawalSilent.refutes_stale")
+}
+func TestLean_Faults_WithdrawalSilent_unchanged(t *testing.T) {
+	withdrawalSilent.Check(t, "Workflow.Faults.WithdrawalSilent.unchanged")
 }
 
 var silentAnswers = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SilentAnswers",
