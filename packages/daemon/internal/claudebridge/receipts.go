@@ -23,7 +23,9 @@ import (
 // owed mark (markUnread), as one a restart whose read failed keeps (recoverAttempt). The later
 // take that decides it owes its client a settled line, and a later non-take a refused line: a read
 // that finds its row (decideLate), Claude Code's drop of it unrun at a stop's own cancel
-// (lateDropped), a restart's read, or a replay's own evidence.
+// (lateDropped), a restart's read, or a replay's own evidence. While such a mark waits, the bridge
+// reads the transcript again on its clock (rereadOwed), so a session that reads it for nothing
+// else still decides the Send.
 
 // receiptLine is one settled or refused line.
 type receiptLine struct {
@@ -175,8 +177,9 @@ func (b *bridge) acknowledged(a receiptAck) {
 
 // markUnread keeps d, a person's Send marked take_receipts that the bridge wrote and has just
 // answered codeTranscriptUnread, owed: its owed mark makes the take or refusal that later decides
-// its attempt owe a settled or refused line (Journal.Receipts). Only an attempt whose handover the
-// journal holds gets one, since only such an attempt owes a line.
+// its attempt owe a settled or refused line (Journal.Receipts), and once durable has the transcript
+// read again until one does (rereadOwed). Only an attempt whose handover the journal holds gets
+// one, since only such an attempt owes a line.
 func (b *bridge) markUnread(d delivery) {
 	if !d.receipts || d.message == "" {
 		return
@@ -184,7 +187,7 @@ func (b *bridge) markUnread(d delivery) {
 	if s := b.attempts[JournalAttempt{ID: d.id, UUID: d.uuid}]; s == nil || s.handover == nil {
 		return
 	}
-	b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: func() {}, unwritable: keepTrying})
+	b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: b.rereadOwed, unwritable: keepTrying})
 }
 
 // decideLate takes each person's Send an owed mark keeps that no take or refused record answers
@@ -197,7 +200,7 @@ func (b *bridge) markUnread(d delivery) {
 // since a live Claude Code may still hold the frame queued, and it needs the sidechain files no
 // read here reads (absenceUnproved). So the bridge, which may refuse by the witness but need not,
 // never does: such a Send stays owed until its row, a stop's cancel drop (lateDropped) or the next
-// restart decides it (recoverAttempt).
+// restart decides it (recoverAttempt), however many reads find no row (rereadOwed).
 func (b *bridge) decideLate() {
 	if b.journal == nil {
 		return
