@@ -247,18 +247,28 @@ func TestHistoryRefusesToStartWhileACutSourceHasNoStoredMessage(t *testing.T) {
 			t.Errorf("run on an empty bus = %v, want it to name %s", err, source.name)
 		}
 	}
-	// The control: with a message of every source stored, the copy goes on to Postgres, each cut
-	// the oldest message's publish time plus the margin, rounded up to the microsecond.
+	// The control: with a message of every source stored, the copy goes on to Postgres. Each source
+	// that cuts gives the oldest message's publish time plus the margin, rounded up to the
+	// microsecond; the sources that only gate the start give no cut.
 	store.sources = every
 	cuts, err := h.cuts(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, source := range cutSources {
-		want := microsecondAfter(time.Unix(0, every[source.name]).Add(10 * time.Minute))
-		if got, _ := cuts[source.name].(time.Time); !got.Equal(want) {
+		got, bound := cuts[source.name].(time.Time)
+		if !source.cuts {
+			if bound {
+				t.Errorf("%s only gates the start, and gives the cut %s", source.name, got)
+			}
+			continue
+		}
+		if want := microsecondAfter(time.Unix(0, every[source.name]).Add(10 * time.Minute)); !got.Equal(want) {
 			t.Errorf("cut of %s %s, want the oldest stored message's publish time plus 10 minutes, %s", source.name, got, want)
 		}
+	}
+	if want := []string{dispatchLanesCut, stepRecordedCut, planRecordedCut}; !slices.Equal(slices.Sorted(maps.Keys(cuts)), slices.Sorted(slices.Values(want))) {
+		t.Errorf("the cuts given are %v, want those of %v alone", slices.Sorted(maps.Keys(cuts)), want)
 	}
 	err = h.run(context.Background(), unreachable)
 	if err == nil || !strings.Contains(err.Error(), "connect to Dispatch's database") {

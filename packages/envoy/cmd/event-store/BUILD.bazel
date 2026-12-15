@@ -5,6 +5,9 @@ go_library(
     srcs = [
         "checkpoint.go",
         "history.go",
+        "history_cuts.go",
+        "history_observations.go",
+        "history_tables.go",
         "main.go",
         "writer.go",
     ],
@@ -16,6 +19,7 @@ go_library(
         "//packages/envoy/natsgrant",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
@@ -39,6 +43,7 @@ go_test(
         "forced_order_test.go",
         "grant_test.go",
         "harness_test.go",
+        "history_acceptance_rows_test.go",  # keep: selected only with the eventstorelive Go build tag
         "history_acceptance_test.go",  # keep: selected only with the eventstorelive Go build tag
         "history_test.go",
         "historydoor_test.go",

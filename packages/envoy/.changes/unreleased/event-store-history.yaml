@@ -8,13 +8,14 @@ body: |-
   applied first. A table's cut is the publish time of the oldest stored message on the subjects that
   carry its writes, plus a 10-minute clock margin: Dispatch's issue, document and project lanes for
   its tables, the first stored `step.recorded` and `plan.recorded` for steps and plans. The daemon's
-  field changes are cut per project at its first good whole read after its oldest stored state
-  message, plus the margin, and each run records the state lane's largest commit-to-publish lag,
-  the tail of the window a reader matches a copied observation in. Rows Dispatch keeps for their
-  parties alone are not copied; the three kinds of event with no owner it keeps are copied up to
-  the copy's start; an event's outbox delivery state is left out. Each pull request's credited issue
-  is copied as it stands at every run. It refuses to start while a lane that carries a table's
-  writes holds no message, while the stream's clock and Dispatch's disagree by more than half the
-  margin, or while its login cannot read a table; it rereads its projected token before every
-  request, halves an insert the history profile's limits stop, connects again when Postgres ends an
-  idle session, and resumes after the last row it stored.
+  field changes are cut per project at its first good whole read (`kind = 'read'`) after its oldest
+  stored state message, plus the margin, and each row a whole read wrote carries that read's time and
+  the time of the project's whole read before it. Rows Dispatch keeps for their parties alone are not
+  copied; the three kinds of event with no owner it keeps are copied up to the copy's start; an
+  event's outbox delivery state is left out. Each pull request's credited issue is copied as it
+  stands at every run. It refuses to start while a lane that carries a table's writes holds no
+  message, while the stream's clock and Dispatch's disagree by more than half the margin, or while
+  its login cannot read a table, and stops on a node attribute's text that is not JSON where
+  Dispatch writes JSON; it rereads its projected token before every request, halves an insert the
+  history profile's limits stop, connects again when Postgres ends an idle session, and resumes
+  after the last row it stored.

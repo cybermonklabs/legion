@@ -133,11 +133,14 @@ func (d *standInDoor) setHooks(intercept func(http.ResponseWriter, *http.Request
 }
 
 // kubelet keeps a projected token file: it writes a token when it starts, and a new one once the
-// held token has lived 80% of its lifetime, as the kubelet refreshes a projected token.
+// held token has lived 80% of its lifetime, as the kubelet refreshes a projected token. The door's
+// request goroutines refresh it while a test writes it, so one write runs at a time.
 type kubelet struct {
-	t      *testing.T
-	door   *standInDoor
-	path   string
+	t    *testing.T
+	door *standInDoor
+	path string
+
+	mu     sync.Mutex
 	issued time.Time
 	writes int
 }
@@ -150,6 +153,12 @@ func newKubelet(t *testing.T, door *standInDoor) *kubelet {
 }
 
 func (k *kubelet) write(now time.Time) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.writeLocked(now)
+}
+
+func (k *kubelet) writeLocked(now time.Time) {
 	k.issued = now
 	k.writes++
 	// The kubelet replaces the file whole, so a reader sees the old token or the new one.
@@ -164,9 +173,18 @@ func (k *kubelet) write(now time.Time) {
 }
 
 func (k *kubelet) refresh(now time.Time) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
 	if now.Sub(k.issued) >= tokenLifetime*8/10 {
-		k.write(now)
+		k.writeLocked(now)
 	}
+}
+
+// written is how many tokens the kubelet has written.
+func (k *kubelet) written() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.writes
 }
 
 func (d *standInDoor) verify(r *http.Request) (string, bool) {

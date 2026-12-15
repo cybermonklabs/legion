@@ -87,30 +87,15 @@ SELECT 'HIST-' || (n % 50 + 1), 'plan', n / 50 + 1, '{"summary":"handoff ' || n 
        :'base'::timestamptz + n * interval '71 minutes 3.5 seconds'
 FROM generate_series(0, 599) n;
 
+-- HIST's field changes before day 19, as the intake wrote them. The rest of the daemons' field
+-- changes, the whole reads and the intake's transactions after it are written by the acceptance
+-- (seedLegion), each in a transaction of its own, as Dispatch writes them: a whole read's rows and
+-- its legion_reads row share their transaction, which is how the copy finds them.
 INSERT INTO legion_observations (project, issue_key, field, value, observed_at)
-SELECT 'HIST', CASE WHEN n % 10 = 0 THEN '' ELSE 'HIST-' || (n % 50 + 1) END, 'phase', to_jsonb('phase-' || n),
-       :'base'::timestamptz + n * interval '14 minutes 23.333333 seconds'
-FROM generate_series(0, 2999) n;
--- HIST's oldest stored state message commits at day 20 (HIST-1's phase to implement) and is
--- published 30 s later; another commits 20 minutes in (HIST-2's phase to review) and is published 15
--- minutes after its commit. The state intake stamps each observation with its message's commit
--- time. Dispatch's whole read fails 5 minutes after that oldest message and reads well 30 minutes
--- after it, writing HIST-1's phase again: HIST is cut 10 minutes after that read. HOLD's oldest
--- state message is on day 22, after its only good read, so HOLD is cut at the copy's start.
-INSERT INTO legion_observations (project, issue_key, field, value, observed_at) VALUES
-  ('HIST', 'HIST-1', 'phase', '"implement"', :'base'::timestamptz + interval '20 days'),
-  ('HIST', 'HIST-2', 'phase', '"review"', :'base'::timestamptz + interval '20 days 20 minutes'),
-  ('HIST', 'HIST-1', 'phase', '"implement"', :'base'::timestamptz + interval '20 days 30 minutes'),
-  ('HOLD', 'HOLD-1', 'phase', '"planning"', :'base'::timestamptz + interval '21 days'),
-  ('HOLD', 'HOLD-1', 'phase', '"implementing"', :'base'::timestamptz + interval '22 days 12 hours'),
-  ('HOLD', 'HOLD-1', 'phase', '"testing"', :'base'::timestamptz + interval '23 days'),
-  ('HOLD', 'HOLD-1', 'phase', '"reviewing"', :'base'::timestamptz + interval '28 days'),
-  ('HOLD', 'HOLD-1', 'phase', '"merging"', :'base'::timestamptz + interval '29 days');
-INSERT INTO legion_reads (project, read_at, ok, error, bytes) VALUES
-  ('HIST', :'base'::timestamptz + interval '19 days', true, NULL, 100),
-  ('HIST', :'base'::timestamptz + interval '20 days 5 minutes', false, 'timeout', 0),
-  ('HIST', :'base'::timestamptz + interval '20 days 30 minutes', true, NULL, 100),
-  ('HOLD', :'base'::timestamptz + interval '21 days', true, NULL, 100);
+SELECT 'HIST', CASE WHEN n % 10 = 0 THEN '' ELSE 'HIST-' || (n % 50 + 1) END, 'phase', to_jsonb('phase-' || n), at
+FROM (SELECT n, :'base'::timestamptz + n * interval '14 minutes 23.333333 seconds' AS at FROM generate_series(0, 2999) n) series
+WHERE at < :'base'::timestamptz + interval '19 days'
+ORDER BY at;
 
 -- 300 step nodes and 20 plan nodes, each part of its issue, with an attribute or two, and 40
 -- tuples of a node that no row holds.

@@ -213,24 +213,45 @@ The subjects:
   the copy's own start, on Dispatch's clock, and one written after it reaches no store.
 
 `legion_observations` is the reverse: Dispatch writes each row after the daemon publishes, from
-its state intake or its once-a-minute whole read of the daemon's state, and the row keeps no id of
-the message it came from.
-So each project is cut at its first good whole read (`legion_reads`) after its oldest stored state
-message (`notifications.legion.*.state`, the filter Dispatch's intake reads), plus the margin; a
-project with no such read, or no stored state message, is cut at the copy's start.
-A reader takes a copied observation once when a stored state item of its project with the same
-issue, field and value was published from that project's oldest stored state message to the
-observation's `observed_at` plus the window's tail.
-The tail is the larger of the margin and the largest lag between a stored state message's commit
-(`at`) and its publish, which each run measures and records as a `copy_runs` row
-(`state_publish_lag_ms`, `window_tail_ms`), before it copies anything else.
-An intake observation is stamped with its message's commit time, before the publish, and a whole
-read's with Dispatch's read time, after it; an intake row is stamped 1 µs after the field's newest
-observation when Dispatch's clock is ahead of the daemon's, so it can fall after its publish, and
-the match still holds.
-The residual: two changes of one field to the same value inside that window read as one.
-A change whose observation lags its message does not lose the change, since the whole read's state
-covers it.
+its state intake or from a whole read of the daemon's state, which it makes when a project owes
+one and which is rare while the intake runs, and the row keeps no id of the message it came from.
+So each project is cut at its first good whole read after its oldest stored state message
+(`notifications.legion.*.state`, the filter Dispatch's intake reads), plus the margin: a
+`legion_reads` row with `ok` and `kind = 'read'`, never the `ok` row of `kind = 'events'` the
+intake writes for every transaction it applies.
+A project with no such read, or no stored state message, is cut at the copy's start.
+A reader takes a copied observation once when a stored state item S of its project carries the
+same issue, field and value, and the observation's `observed_at` falls between S's own `at`, the
+daemon's commit time, and S's publish time plus the margin: the intake stamps an observation with
+its message's `at`, or 1 µs after the field's newest observation when Dispatch's clock is ahead of
+the daemon's, so it can fall after its publish and the match still holds.
+Each stored item carries its own window, and the copy records none.
+
+A whole read stamps every row it writes with the greater of the read's `read_at` and the project's
+newest observation before the read plus 1 µs (`recordObservations`), and can record a change its
+stored message carried long before, when the intake was down.
+So the copy marks each row a good whole read wrote with `whole_read_at`, that read's `read_at`, and
+`previous_whole_read_at`, the project's good whole read before it (null where Dispatch holds none:
+`legion_reads` keeps a week and each project's newest); a reader matches such a row against the
+state items stored between those two reads instead.
+Dispatch keeps no link from a read to its rows but the transaction they share: the copy takes a
+read's rows as the project's newest run, in id order, of rows with the read's `xmin`, whose rows
+no other transaction interleaves (every writer draws its ids under the observations' lock), and
+marks a row only when it also lies at or above that run's first id, and so above the project's
+newest observation before the read: `xmin` is a 32-bit transaction id that wraps, and another
+transaction with the same `xmin` counts for no read.
+The stamp check decides: a read marks its rows only when the run's first row carries the stamp
+the rule gives from the rows before it, so a read that wrote nothing, or wrote nothing while
+Dispatch's clock was behind the project's newest observation, never claims another's rows.
+The reader role reads `xmin` through its table `SELECT` on `legion_observations` and
+`legion_reads`; a `SELECT` on columns alone would not read it.
+A database restored from a dump loses the link, since the restore writes every row again in its
+own transactions: its rows then carry no marker, which only brings back the duplicate the plan
+names, a whole read's row read a second time beside the change its message carried.
+
+The residual: two changes of one field to the same value inside one item's window read as one.
+No change is lost at the cut: a whole read records every field's current value, and a read's
+`StateSeq` covers every event at or below it.
 
 A write in both the copy and the bus (published after the oldest stored message, inside the margin,
 or from a late outbox backlog stored only after the copy ran) is read once, from the bus, matched
@@ -265,6 +286,8 @@ attributes from its value tuples, each attribute the newest value set before the
 attribute's text as it is, another's text read as JSON, as Dispatch's writer makes the text) and
 none where every setting is at or after it; and an event without its `published_at` when that is
 at or after the cut.
+A text that is not JSON for an attribute that is no string is no value Dispatch's writer makes:
+the copy stops on that node, naming it, the attribute and the text, rather than guess.
 A step's or a plan's write after its cut reaches the store through the bus alone.
 An event's outbox delivery state (`attempt_count`, `next_attempt_at`, `published_destinations`,
 `refused_destinations`, `publish_error`, `owed_keys`, `owed_seq`) is left out: Dispatch sets it
