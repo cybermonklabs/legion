@@ -87,8 +87,7 @@ func sessionPairs(t *testing.T, database *store.Store) map[string]time.Time {
 // nothing. The events here are stored with the trigger in place, so the fill's reset shows its
 // own work: it empties the pairs the trigger wrote before it records them again.
 //
-// Control: a first fill that drops the pairs it recorded in private projects, and ses_issue loses
-// its PRIV pair.
+// Control: a fill that reads no act's session_proven mark, and ses_person loses its OTHER pair.
 func TestAFillPlacesEverySessionInTheProjectsItActedIn(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -167,8 +166,7 @@ func TestAFillPlacesEverySessionInTheProjectsItActedIn(t *testing.T) {
 // through the release before, a plain insert with no word of session_projects, and with no boot
 // between, the session rule keeps ses_pub from her too: the trigger on events placed it.
 //
-// Controls: a first fill that drops the pairs it recorded in private projects, and ses_priv
-// shows; drop the trigger, and ses_pub still shows after its private act.
+// Control: drop the trigger, and ses_pub still shows after its private act.
 func TestWithAPrivateProjectTheSessionRuleShowsOtherPublicSessionsAfterTheFill(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
