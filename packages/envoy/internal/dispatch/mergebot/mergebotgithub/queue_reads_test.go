@@ -146,8 +146,8 @@ func TestQueueRemovalObservationReadsTheReasonFromTheWholeTimeline(t *testing.T)
 }
 
 // GitHub's GraphQL names a queue event's App actor by its bare account login, the form a live
-// read of cybermonklabs/legion#9519 recorded ("__typename":"Bot","login":"sjawhar-agent"), while
-// REST spells the identical account with the "[bot]" suffix the App's slug does not carry
+// read of a pull request's queue timeline recorded ("__typename":"Bot","login":"sjawhar-agent"),
+// while REST spells the identical account with the "[bot]" suffix the App's slug does not carry
 // (delivery/github_prs.go documents both). The bot's own queue events must read as its own in
 // either spelling, and another App's, or a user's whose login equals the slug, must not.
 func TestQueueHistoryReadsTheAppFromGitHubsRecordedActorShapes(t *testing.T) {
