@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/related-check-stats", Auth: authAny, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/related-checks"),
 		Description: "Count the related-item checks recorded when an issue, an ask or a new decision block was " +
 			"written: those within from and to on created_at, RFC3339, from inclusive and to exclusive (400 INVALID_QUERY " +
@@ -25,7 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"write_suggestions over the same window and filters, and zero for a source kind no such row carries; the two " +
 			"records are written at different moments and only the check's own row is retried, so near a window's " +
 			"edge the count can name a write more or fewer than the window's checks show, and a write whose offer rows " +
-			"could not be recorded is not counted.",
+			"could not be recorded is not counted. Only the checks and writes of projects the caller sees are counted.",
 		Handler:  s.getRelatedCheckStatsV2,
 		Resource: "related-check-stats", Kind: kindReport,
 		TimeFields: []string{"created_at"}, CrossProject: true,

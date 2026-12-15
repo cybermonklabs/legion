@@ -38,8 +38,8 @@ type deliveryMeasuresResponse struct {
 
 // getDeliveryMeasures answers GET /api/v1/delivery/measures and GET /api/v2/delivery/measures,
 // computed from stored facts on request: the window's population read once
-// (readDeliveryPopulation) and measured by deliveryMeasuresCompute, the two halves the live hub
-// calls too.
+// (readDeliveryPopulation), held to what the caller sees (deliveryPopulationSeen), and measured by
+// deliveryMeasuresCompute; the live hub calls the read and the compute too.
 func (s *server) getDeliveryMeasures(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -55,6 +55,9 @@ func (s *server) getDeliveryMeasures(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	population, err := s.readDeliveryPopulation(r.Context(), settings, from, to, query, false)
+	if err == nil {
+		population, err = s.deliveryPopulationSeen(r, population)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

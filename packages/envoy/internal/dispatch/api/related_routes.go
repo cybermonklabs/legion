@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -203,10 +204,11 @@ func (s *server) requireProjectIssues(r *http.Request, project string, keys []st
 }
 
 // relatedChecksReportQuery counts the related_checks rows the filters select ($1 projects, $2
-// from, $3 to, $4 source kind; each null for no filter). The percentiles are percentile_disc,
-// which ignores nulls like every aggregate here, so each is a time some check took rather than
-// one interpolated between two checks.
-const relatedChecksReportQuery = `
+// from, $3 to, $4 source kind; each null for no filter) of the projects the reader bound at $5
+// sees (access.ProjectClause). The percentiles are percentile_disc, which ignores nulls like every
+// aggregate here, so each is a time some check took rather than one interpolated between two
+// checks.
+var relatedChecksReportQuery = `
 with checks as (
   select source_kind, outcome, search, reason, keyword_ms, total_ms
     from related_checks
@@ -214,6 +216,7 @@ with checks as (
      and ($2::timestamptz is null or created_at >= $2)
      and ($3::timestamptz is null or created_at < $3)
      and ($4::text is null or source_kind = $4)
+     and ` + access.ProjectClause("project_key", "$5") + `
 )
 select
   (select count(*) from checks),
@@ -231,7 +234,7 @@ from checks`
 
 // relatedChecksOffersQuery counts the writes whose check offered an answered question of another
 // project, under the filters relatedChecksReportQuery applies to related_checks ($1 projects, $2
-// from, $3 to, $4 source kind; each null for no filter).
+// from, $3 to, $4 source kind; each null for no filter, and $5 the reader).
 //
 // It counts the writes, not the items: a check that offered two questions wrote two rows of the
 // role and is one write, so the count is over the distinct ask each row names. Every row of the
@@ -239,10 +242,10 @@ from checks`
 // count(distinct) passes over a null, so a source kind no row of the role carries counts zero.
 //
 // A row names its source by the issue or the project document it sits on, never by a project, so
-// the project filter reads the project of that owner: issues.project_key for a row with a
-// source_issue_key, artifacts.project_key for one with a source_artifact_id. The row's own
-// created_at is when it was recorded, which is the window the report's other counts read too.
-const relatedChecksOffersQuery = `
+// the project filter, and the reader's, read the project of that owner: issues.project_key for a
+// row with a source_issue_key, artifacts.project_key for one with a source_artifact_id. The row's
+// own created_at is when it was recorded, which is the window the report's other counts read too.
+var relatedChecksOffersQuery = `
 select count(distinct ws.source_ask_id)
   from write_suggestions ws
   left join issues i on i.key = ws.source_issue_key
@@ -251,7 +254,8 @@ select count(distinct ws.source_ask_id)
    and ($1::text[] is null or coalesce(i.project_key, a.project_key) = any($1))
    and ($2::timestamptz is null or ws.created_at >= $2)
    and ($3::timestamptz is null or ws.created_at < $3)
-   and ($4::text is null or ws.source_kind = $4)`
+   and ($4::text is null or ws.source_kind = $4)
+   and ` + access.ProjectClause("coalesce(i.project_key, a.project_key)", "$5")
 
 // relatedSourceKinds are related_checks.source_kind's values, the records route's source_kind
 // filter.
@@ -271,10 +275,11 @@ var RelatedCheckReasons = []string{
 }
 
 // getRelatedChecks answers GET /api/v1/related-checks: model.RelatedChecksReport over the checks
-// recorded within [from, to), of one project and one source kind when given
-// (relatedChecksReportOf).
+// recorded within [from, to), of one project and one source kind when given, of the projects the
+// caller sees (relatedChecksReportOf).
 func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	query := r.URL.Query()
@@ -301,7 +306,7 @@ func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report.From, report.To = from, to
-	if err := s.relatedChecksReportOf(r.Context(), &report, projects); err != nil {
+	if err := s.relatedChecksReportOf(r.Context(), viewer, &report, projects); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -310,14 +315,16 @@ func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 
 // relatedChecksReportOf counts into report the checks recorded within [report.From, report.To),
 // of the projects named (every project for none) and of report.SourceKind, each filter left out
-// where it is nil: the counts of related_checks in one statement and OtherProjectOffers, which
-// write_suggestions holds, in a second one over the same window and filters
+// where it is nil, and of the projects viewer sees, so a project the caller does not see counts as
+// one that holds no check: the counts of related_checks in one statement and OtherProjectOffers,
+// which write_suggestions holds, in a second one over the same window and filters
 // (relatedChecksOffersQuery). GET /api/v1/related-checks and GET /api/v2/related-check-stats both
 // count through it.
-func (s *server) relatedChecksReportOf(ctx context.Context, report *model.RelatedChecksReport, projects []string) error {
+func (s *server) relatedChecksReportOf(ctx context.Context, viewer model.Viewer, report *model.RelatedChecksReport, projects []string) error {
 	keyword, total := &report.KeywordMS, &report.TotalMS
+	seen := access.VisibilityArgument(viewer)
 	if err := s.deps.Store.Pool.QueryRow(ctx, relatedChecksReportQuery,
-		projects, report.From, report.To, report.SourceKind,
+		projects, report.From, report.To, report.SourceKind, seen,
 	).Scan(
 		&report.Total, &report.BySourceKind, &report.ByOutcome, &report.BySearch, &report.ByReason,
 		&report.Completed, &report.SkippedForTime,
@@ -327,6 +334,6 @@ func (s *server) relatedChecksReportOf(ctx context.Context, report *model.Relate
 		return err
 	}
 	return s.deps.Store.Pool.QueryRow(ctx, relatedChecksOffersQuery,
-		projects, report.From, report.To, report.SourceKind,
+		projects, report.From, report.To, report.SourceKind, seen,
 	).Scan(&report.OtherProjectOffers)
 }

@@ -9,7 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/handoffs/{id}", Auth: authAny, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/handoffs/{id}"),
 		Description: "One handoff by id with its body, the text as stored; " +
 			"a closed issue's too. A caller that sent Dispatch-Trees: 1 is also given field_trees: " +

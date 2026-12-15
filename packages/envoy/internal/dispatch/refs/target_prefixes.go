@@ -7,6 +7,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -34,9 +35,11 @@ type ShortID struct {
 //
 // It answers for who, as ResolvePrefix does: an item who may not see is no candidate, its
 // kind's own predicate bound into the statement of that kind ahead of its limit (VisibleKind,
-// through queryArgs.andVisible). So an id that such an item alone carries names nothing, and an
-// id that it shares with one item who may see names that item and is not ambiguous. A nil who
-// is no person and reads every item.
+// through queryArgs.andVisible). Under a context that holds a viewer (WithViewer), an item that
+// viewer does not see is no candidate either, by the clause ResolvePrefix binds for its Viewer's
+// Sees. So an id that such an item alone carries names nothing, and an id that it shares with one
+// item who may see names that item and is not ambiguous. A nil who is no person and reads every
+// item.
 //
 // The first answer, whole, holds the one item that each id names, under that id. An id that
 // nothing carries has no entry. Nor has an id that ResolvePrefix answers as no match without a
@@ -126,6 +129,9 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		documents[index] = id.Scope.Document
 	}
 	args := queryArgs{values: []any{lows, highs, issues, documents}}
+	held := args.andVisible(who, kind, `item.id::text`) + args.andHeldTo(heldViewerOf(ctx, who), func(bound string) string {
+		return access.ItemOwnerClause("item.issue_key", "item.artifact_id", bound)
+	})
 	rows, err := q.Query(ctx, `select p.n, item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
 		       item.edited_at, item.deleted_at, item.deleted_by
 		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, document, n)
@@ -134,8 +140,7 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 			from `+table+` item
 			where item.id >= p.low::uuid and item.id <= p.high::uuid
 			  and (p.issue_key = '' or item.issue_key = p.issue_key)
-			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+
-		args.andVisible(who, kind, `item.id::text`)+`
+			  and (p.document = '' or item.artifact_id = (select id from artifacts where ref_key = p.document))`+held+`
 			order by item.id limit `+prefixLimit+`
 		) item (id, issue_key, artifact_id, `+column+`, edited_at, deleted_at, deleted_by)
 		left join issues issue on issue.key = item.issue_key
@@ -169,14 +174,16 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 	}
 	lows, highs, issues := shortIDRanges(ids)
 	args := queryArgs{values: []any{lows, highs, issues}}
+	held := args.andVisible(who, "message", `m.id::text`) + args.andHeldTo(heldViewerOf(ctx, who), func(bound string) string {
+		return access.MessageClause("m", bound)
+	})
 	rows, err := q.Query(ctx, `select p.n, m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body,
 		       m.edited_at, m.deleted_at, m.deleted_by
 		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
 		cross join lateral (
 			select m.id, m.issue_key, m.body, `+ItemMessage.postMarkColumns("m")+`
 			from messages m
-			where m.id >= p.low::uuid and m.id <= p.high::uuid and m.issue_key = p.issue_key`+
-		args.andVisible(who, "message", `m.id::text`)+`
+			where m.id >= p.low::uuid and m.id <= p.high::uuid and m.issue_key = p.issue_key`+held+`
 			order by m.id limit `+prefixLimit+`
 		) m (id, issue_key, body, edited_at, deleted_at, deleted_by)
 		left join issues i on i.key = m.issue_key
@@ -209,13 +216,15 @@ func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.
 	}
 	lows, highs, issues := shortIDRanges(ids)
 	args := queryArgs{values: []any{lows, highs, issues}}
+	held := args.andVisible(who, "artifact", `a.ref_key`) + args.andHeldTo(heldViewerOf(ctx, who), func(bound string) string {
+		return access.DocumentClause("a", bound)
+	})
 	rows, err := q.Query(ctx, `select p.n, `+documentColumns("a")+`, a.name
 		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
 		cross join lateral (
 			select a.id
 			from artifacts a
-			where a.id >= p.low::uuid and a.id <= p.high::uuid and (p.issue_key = '' or a.issue_key = p.issue_key)`+
-		args.andVisible(who, "artifact", `a.ref_key`)+`
+			where a.id >= p.low::uuid and a.id <= p.high::uuid and (p.issue_key = '' or a.issue_key = p.issue_key)`+held+`
 			order by a.id limit `+prefixLimit+`
 		) hit
 		join artifacts a on a.id = hit.id
@@ -244,7 +253,8 @@ func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.
 // blocks are the ids that document_block_texts records a text of at or before that version, the
 // latest of those texts each, and none at all unless a block-aware build indexed that version.
 // A block who may not see is none of them, at its node's id, the document's ref_key, '#' and the
-// block id, whichever version names it.
+// block id, whichever version names it, and, under a context that holds a viewer (WithViewer), nor
+// is a block of a document that viewer does not see.
 func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Actor, ids []ShortID, pinned bool, origins text.Origins, found map[ShortID][]Candidate) error {
 	if len(ids) == 0 {
 		return nil
@@ -254,16 +264,17 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 		documents[index], prefixes[index] = id.Scope.Document, strings.ToLower(id.Prefix)
 	}
 	args := queryArgs{values: []any{documents, prefixes}}
+	document := args.andHeldTo(heldViewerOf(ctx, who), func(bound string) string { return access.DocumentClause("a", bound) })
 	var query string
 	if !pinned {
+		latest := args.andVisible(who, "block", `d.node_id`)
 		query = `select p.n, d.block_id, d.excerpt, ` + documentColumns("a") + `
 		from unnest($1::text[], $2::text[]) with ordinality as p (document, prefix, n)
 		join artifacts a on a.ref_key = p.document
 		cross join lateral (
 			select d.block_id, d.excerpt
 			from document_blocks d
-			where d.artifact_id = a.id and starts_with(lower(d.block_id), p.prefix)` +
-			args.andVisible(who, "block", `d.node_id`) + `
+			where d.artifact_id = a.id and starts_with(lower(d.block_id), p.prefix)` + document + latest + `
 			order by d.block_id limit ` + prefixLimit + `
 		) d
 		order by p.n, d.block_id`
@@ -272,9 +283,10 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 		for index, id := range ids {
 			pins[index] = int64(id.Scope.Version)
 		}
-		args.values = append(args.values, pins)
+		pin := args.param(pins)
+		recorded := args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`)
 		query = `select p.n, t.block_id, t.text, ` + documentColumns("a") + `
-			from unnest($1::text[], $2::text[], $3::bigint[]) with ordinality as p (document, prefix, pin, n)
+			from unnest($1::text[], $2::text[], ` + pin + `::bigint[]) with ordinality as p (document, prefix, pin, n)
 			join artifacts a on a.ref_key = p.document
 			cross join lateral (
 				select t.block_id, t.text
@@ -284,8 +296,7 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 					where b.artifact_id = a.id and b.version <= p.pin and starts_with(lower(b.block_id), p.prefix)
 					order by b.block_id, b.version desc
 				) t
-				where t.text is not null` +
-			args.andVisible(who, "block", `a.ref_key || '#' || t.block_id`) + `
+				where t.text is not null` + document + recorded + `
 				order by t.block_id limit ` + prefixLimit + `
 			) t
 			where exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = p.pin)

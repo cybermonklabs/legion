@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Everyone who has signed in, by lowercase email, each login: the assignee picker's options. Every authenticated caller reads it: it belongs to no project. limit 1 to 200 (default 50) and offset.",
+    "description": "Everyone who has signed in, by lowercase email, each login: the assignee picker's options. Every authenticated caller reads it: it belongs to no project. A restricted member reads only its own login and those of the people of its projects. limit 1 to 200 (default 50) and offset.",
     "operationId": "getApiV2Users",
     "parameters": [
       {
@@ -99,7 +99,6 @@
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "QUERY_KEY_UNKNOWN": 400,
-      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_REVOKED": 401,

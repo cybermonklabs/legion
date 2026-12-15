@@ -7,7 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/agents", Auth: authAny, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/agents"),
 		Description: "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each " +
 			"session as the listener describes it (its state, live or unresponsive" +
@@ -15,7 +15,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"last_activity, the time of its newest event, null for none. The newest heartbeat first, then by session " +
 			"id. limit 1 to 200 (default 50) and offset. 503 ENVOY_UNAVAILABLE where " +
 			"Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills " +
-			"its list, and 503 for as long as the listener has not answered.",
+			"its list, and 503 for as long as the listener has not answered. Only the sessions the caller sees are " +
+			"listed: none that acted in a private project the caller is not on.",
 		Handler:  s.listAgentsV2,
 		Resource: "agents", Kind: kindCollection, Key: "{session_id}",
 		Query:    agentsV2Query{},
