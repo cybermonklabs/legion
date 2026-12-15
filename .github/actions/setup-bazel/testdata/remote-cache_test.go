@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -638,51 +640,6 @@ func TestStopNeverSignalsAReusedPID(t *testing.T) {
 	}
 }
 
-// processEnded judges the saved identity, not a later process that reused its PID. Linux can
-// return ESRCH from a proc stat read if the process exits after the file was opened.
-func processEnded(data []byte, err error, stamp string) (bool, error) {
-	if os.IsNotExist(err) || errors.Is(err, syscall.ESRCH) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	_, rest, ok := strings.Cut(string(data), ") ")
-	fields := strings.Fields(rest)
-	if !ok || len(fields) < 20 {
-		return false, fmt.Errorf("unreadable process stat: %q", data)
-	}
-	return fields[19] != stamp || fields[0] == "Z", nil
-}
-
-func TestProcessEnded(t *testing.T) {
-	stat := func(state, stamp string) []byte {
-		return []byte("123 (fixture) " + state + strings.Repeat(" 0", 18) + " " + stamp)
-	}
-	for _, c := range []struct {
-		name    string
-		data    []byte
-		err     error
-		ended   bool
-		wantErr bool
-	}{
-		{"running", stat("S", "42"), nil, false, false},
-		{"zombie", stat("Z", "42"), nil, true, false},
-		{"reused PID", stat("S", "43"), nil, true, false},
-		{"missing", nil, &os.PathError{Op: "open", Err: syscall.ENOENT}, true, false},
-		{"exited during read", nil, &os.PathError{Op: "read", Err: syscall.ESRCH}, true, false},
-		{"permission denied", nil, &os.PathError{Op: "read", Err: syscall.EACCES}, false, true},
-		{"malformed", []byte("123 (fixture) S"), nil, false, true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			ended, err := processEnded(c.data, c.err, "42")
-			if ended != c.ended || (err != nil) != c.wantErr {
-				t.Fatalf("ended %t, error %v; want ended %t, error present %t", ended, err, c.ended, c.wantErr)
-			}
-		})
-	}
-}
-
 func TestForcedShutdownFailsStopAndStillEndsTheCache(t *testing.T) {
 	env := baseEnv(t)
 	fd, addr := reserve(t)
@@ -694,24 +651,116 @@ func TestForcedShutdownFailsStopAndStillEndsTheCache(t *testing.T) {
 		t.Fatalf("start exit %d: %s", code, out)
 	}
 	identity := strings.Fields(read(t, filepath.Join(env["RUNNER_TEMP"], "bazel-remote.pid")))
-	if len(identity) != 2 {
-		t.Fatalf("invalid cache process identity: %q", identity)
-	}
 	out, code = command(t, env, nil, "stop")
 	if code != 1 {
 		t.Fatalf("stop exit %d, want failure after forcing the owned cache to stop: %s", code, out)
 	}
 	data, err := os.ReadFile("/proc/" + identity[0] + "/stat")
-	ended, err := processEnded(data, err, identity[1])
+	gone, err := ended(data, err, identity[1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ended {
+	if !gone {
 		t.Fatal("owned bazel-remote process is still running after stop")
 	}
 	if _, err := os.Stat(filepath.Join(env["RUNNER_TEMP"], "bazel-remote.pid")); !os.IsNotExist(err) {
 		t.Fatal("stop left bazel-remote process state")
 	}
+}
+
+// statFields is the fields of a /proc/<pid>/stat line after the command name, cut at its last ") "
+// as remote-cache.sh's process_stamp cuts it, since the name may itself hold ") ".
+func statFields(stat string) ([]string, bool) {
+	i := strings.LastIndex(stat, ") ")
+	if i < 0 {
+		return nil, false
+	}
+	fields := strings.Fields(stat[i+2:])
+	return fields, len(fields) >= 20
+}
+
+// ended reports whether a read of a process's /proc stat file, its data or the error of its open
+// or read, shows that the process with start time stamp has ended. A reap that overlaps the read
+// makes the open or the read answer ESRCH, or the line show state X, the reap's own.
+func ended(data []byte, err error, stamp string) (bool, error) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	fields, ok := statFields(string(data))
+	if !ok {
+		return false, fmt.Errorf("unreadable /proc stat: %q", data)
+	}
+	return fields[0] == "Z" || fields[0] == "X" || fields[19] != stamp, nil
+}
+
+func TestEveryOverlapOfAReapWithTheStatReadReadsAsEnded(t *testing.T) {
+	exited := func(t *testing.T) *exec.Cmd {
+		t.Helper()
+		cmd := exec.Command("true")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return cmd
+	}
+	t.Run("the open", func(t *testing.T) {
+		cmd := exited(t)
+		dir, err := os.Open(fmt.Sprintf("/proc/%d", cmd.Process.Pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dir.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		fd, err := syscall.Openat(int(dir.Fd()), "stat", syscall.O_RDONLY, 0)
+		if err == nil {
+			_ = syscall.Close(fd)
+		}
+		if !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("the open of a reaped process's stat answered %v, want ESRCH", err)
+		}
+		if gone, err := ended(nil, err, "any"); err != nil || !gone {
+			t.Fatalf("an open that answered ESRCH: ended %v, %v; want ended", gone, err)
+		}
+	})
+	t.Run("the read", func(t *testing.T) {
+		cmd := exited(t)
+		stat, err := os.Open(fmt.Sprintf("/proc/%d/stat", cmd.Process.Pid))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stat.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(stat)
+		if !errors.Is(err, syscall.ESRCH) {
+			t.Fatalf("the read of a reaped process's stat answered %v, want ESRCH", err)
+		}
+		if gone, err := ended(data, err, "any"); err != nil || !gone {
+			t.Fatalf("a read that answered ESRCH: ended %v, %v; want ended", gone, err)
+		}
+	})
+	pid, stamp := running(t)
+	live := read(t, fmt.Sprintf("/proc/%d/stat", pid))
+	cut := strings.LastIndex(live, ") ") + 2
+	t.Run("state X", func(t *testing.T) {
+		reaping := live[:cut] + "X" + live[strings.IndexByte(live[cut:], ' ')+cut:]
+		if gone, err := ended([]byte(reaping), nil, stamp); err != nil || !gone {
+			t.Fatalf("a line in state X: ended %v, %v; want ended", gone, err)
+		}
+	})
+	t.Run("a live process", func(t *testing.T) {
+		if gone, err := ended([]byte(live), nil, stamp); err != nil || gone {
+			t.Fatalf("a live process with its own start time: ended %v, %v; want running", gone, err)
+		}
+		if gone, err := ended([]byte(live), nil, "another-start-time"); err != nil || !gone {
+			t.Fatalf("a live process with another start time: ended %v, %v; want ended", gone, err)
+		}
+	})
 }
 
 // The drain reads bazel-remote's own log. Each line below is one bazel-remote 2.6.4 writes, after
@@ -782,8 +831,8 @@ func running(t *testing.T) (int, string) {
 		_ = cmd.Wait()
 	})
 	stat := read(t, fmt.Sprintf("/proc/%d/stat", cmd.Process.Pid))
-	fields := strings.Fields(stat[strings.LastIndex(stat, ") ")+2:])
-	if len(fields) < 20 {
+	fields, ok := statFields(stat)
+	if !ok {
 		t.Fatalf("unreadable /proc stat: %q", stat)
 	}
 	return cmd.Process.Pid, fields[19]

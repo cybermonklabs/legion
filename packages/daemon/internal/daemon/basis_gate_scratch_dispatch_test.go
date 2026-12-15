@@ -1278,11 +1278,34 @@ func TestBasisGateRefusals(t *testing.T) {
 	// The daemon's record of P in merging, written as mergeClosesTheIssue writes one, once the
 	// daemon has applied every event of P made so far: a close of P applied after the write
 	// (the "P set done" case's) leaves the tree and writes P's record at done (workflow's leave),
-	// so the case would read a P the daemon no longer records as accepted.
+	// so the case would read a P the daemon no longer records as accepted. P's tree is opened in
+	// the same transaction, as it stands open while the daemon merges P: an admission pass
+	// releases a root at a running status that no live tree holds (admit's releaseUnslotted).
 	r.quiet(parent.Key)
-	putOutboxIssue(t, r.pool, record.NewStore(), record.Issue{Key: parent.Key, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Tree: parent.Key, Project: r.cfg.Project, Title: parent.Key, Phase: phase.Merging, Generation: 1,
-		Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"})
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := record.NewStore().PutIssue(ctx, tx, record.Issue{Key: parent.Key, Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Tree: parent.Key, Project: r.cfg.Project, Title: parent.Key, Phase: phase.Merging, Generation: 1,
+			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}); err != nil {
+			return err
+		}
+		return openTreeTx(ctx, tx, r.cfg.Project, parent.Key)
+	}); err != nil {
+		t.Fatalf("write %s's record in merging and open its tree: %v", parent.Key, err)
+	}
+	written := time.Now()
+	// The daemon runs passes on its own wakes, so one can land between the write and the
+	// registration; the person's edit of P owes one, and the registration waits until a pass that
+	// began after the write has ended.
+	r.patch(parent.Key, asPerson, map[string]any{"title": parent.Key + " in merging"})
+	r.quiet(parent.Key)
+	testwait.Eventually(t, "an admission pass that began after P's record in merging was written", func() bool {
+		for _, line := range loggedLines(t, r.logs.String(), "admission: pass") {
+			if began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["began"])); err == nil && !began.Before(written) {
+				return true
+			}
+		}
+		return false
+	})
 	cases.refused("P recorded by the daemon in merging", call(), http.StatusConflict, "BASIS_ACCEPTED", "the daemon records "+parent.Key+" in merging")
 }
 
