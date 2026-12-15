@@ -10,6 +10,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -612,6 +613,37 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	}
 	if !seenByControl {
 		t.Fatal("no references read named HIDDEN's document or issue to a member who sees HIDDEN, so the reads above could not have shown a leak")
+	}
+}
+
+// TestAKeyCheckTellsNoHiddenIssueFromAMissingOne: on SEEN's issue and project, a rank neighbour and
+// an exclude_issue naming HIDDEN's issue answer sightOutsider exactly as the same key of an issue
+// nobody holds, while sightControl, who sees HIDDEN, is told that issue is of another project.
+func TestAKeyCheckTellsNoHiddenIssueFromAMissingOne(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	handler := f.rig.handler
+	missingKey := sightHidden + "-1999999999"
+	rank := func(neighbour, login string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+f.seen.issue, map[string]any{"rank": map[string]any{"after": neighbour}}, login)
+	}
+	exclude := func(key, login string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+sightSeen+"/related?"+url.Values{
+			"title": {"Seen work"}, "exclude_issue": {key},
+		}.Encode(), nil, login)
+	}
+	for name, ask := range map[string]func(key, login string) *httptest.ResponseRecorder{"rank neighbour": rank, "exclude_issue": exclude} {
+		hidden, missing := ask(f.hidden.issue, sightOutsider), ask(missingKey, sightOutsider)
+		normalized := strings.ReplaceAll(hidden.Body.String(), f.hidden.issue, "<key>")
+		if hidden.Code != http.StatusBadRequest || hidden.Code != missing.Code || normalized != strings.ReplaceAll(missing.Body.String(), missingKey, "<key>") {
+			t.Errorf("a %s naming HIDDEN's issue as %s: %d %s, and an issue nobody holds %d %s; want one 400",
+				name, sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+		}
+		// Control: a viewer that sees HIDDEN is told the issue is of another project.
+		if seen := ask(f.hidden.issue, sightControl); !strings.Contains(seen.Body.String(), "project") || strings.Contains(seen.Body.String(), "not found") ||
+			strings.Contains(seen.Body.String(), "does not exist") {
+			t.Errorf("a %s naming HIDDEN's issue as %s, who sees HIDDEN: %d %s, want the other project's refusal", name, sightControl, seen.Code, seen.Body.String())
+		}
 	}
 }
 
