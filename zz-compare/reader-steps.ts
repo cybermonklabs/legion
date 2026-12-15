@@ -305,14 +305,24 @@ function instrument(source: CopySource): boolean {
     ),
     "form(name, failed)"
   );
-  source.seam(checked, `if (refusal(intent, failed, plain, first.raw, empty) !== undefined) {
+  source.seam(checked, `if (refusal(intent, sublistSplit, failed, plain, first.raw, empty) !== undefined) {
     return { caret, end: caret, start: caret, text: "" };
   }`, "named refusal output");
-  const refusal = source.fn("refusal", 4);
+  const refusal = source.fn("refusal", 5);
   for (const [guard, path] of [
     ['if (failed.some(({ failure }) => failure.check === 4)) return "X3";', "X3"],
     ['if (empty !== undefined && holdsCodeOpen(plain, raw, empty)) return "X4";', "X4"],
     ['if (emptyOrBare && failed.every(({ failure }) => failure.later)) return "X1";', "X1"],
+    [
+      `if (
+        sublistSplit &&
+        failed.every(({ failure }) => failure.later || failure.check <= 2) &&
+        failed.some(({ failure }) => failure.later)
+      ) {
+        return "X1";
+      }`,
+      "X1",
+    ],
   ]) {
     source.markReturn(source.seam(refusal, guard, path), `note("${path}", failed)`);
   }
