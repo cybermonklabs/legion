@@ -62,6 +62,10 @@ var (
 // GitHub's path (the workflow file the run is of, .github/workflows/<file>), its status (queued,
 // in_progress, completed, ...), repository.full_name, and every reusable workflow the run called,
 // in GitHub's order.
+//
+// AttemptStartedAt is GitHub's run_started_at where the answer sent one and RunAttempt has started
+// (in_progress or completed), nil otherwise: a requested or queued re-run's answer can carry the
+// start of the attempt before it.
 type FetchedRun struct {
 	RunID               int64
 	RunAttempt          *int
@@ -69,6 +73,7 @@ type FetchedRun struct {
 	HeadCommitAt        time.Time
 	StartedAt           time.Time // GitHub's run_started_at (created_at when it sends none): a re-run's start
 	CreatedAt           time.Time // GitHub's created_at, which a re-run keeps
+	AttemptStartedAt    *time.Time
 	CompletedAt         *time.Time
 	Conclusion          *string
 	PRNumber            *int // non-nil only when GitHub associates the run with exactly one pull request
@@ -212,6 +217,9 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 	}
 	if item.RunStartedAt != nil {
 		run.StartedAt = *item.RunStartedAt
+		if item.Status == "in_progress" || item.Status == "completed" {
+			run.AttemptStartedAt = item.RunStartedAt
+		}
 	}
 	if item.Status == "completed" {
 		completedAt := item.UpdatedAt
@@ -704,7 +712,7 @@ func StoredRun(repo string, kind DeliveryRunKind, run FetchedRun) DeliveryRun {
 		Repo: repo, RunID: run.RunID, Kind: kind, PRNumber: run.PRNumber, HeadSHA: run.HeadSHA,
 		HeadCommitAt: run.HeadCommitAt, StartedAt: run.StartedAt, CreatedAt: &createdAt, CompletedAt: run.CompletedAt,
 		Conclusion: mapRunConclusionPtr(run.Conclusion), URL: run.URL,
-		HeadBranch: run.HeadBranch, Event: run.Event, RunAttempt: run.RunAttempt,
+		HeadBranch: run.HeadBranch, Event: run.Event, RunAttempt: run.RunAttempt, AttemptStartedAt: run.AttemptStartedAt,
 	}
 }
 

@@ -614,11 +614,12 @@ func TestTheShippingSQLUsesTheConclusionTable(t *testing.T) {
 		}
 		recorded, err := pgx.CollectRows(candidates, func(row pgx.CollectableRow) (int64, error) {
 			var id int64
-			var head, url string
+			var head, url, name, action string
 			var attempt *int
-			var completed time.Time
-			var renamed *time.Time
-			err := row.Scan(&id, &head, &attempt, &url, &completed, &renamed)
+			var started, completed time.Time
+			var deployedAt, runCompleted, namedStarted *time.Time
+			var namedJob *string
+			err := row.Scan(&id, &head, &url, &name, &started, &completed, &attempt, &action, &deployedAt, &runCompleted, &namedJob, &namedStarted)
 			return id, err
 		})
 		if err != nil {

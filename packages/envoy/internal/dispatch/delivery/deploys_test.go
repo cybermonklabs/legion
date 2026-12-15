@@ -110,8 +110,9 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 // its deploy the attempt that ran the production job that passed, each unknown where GitHub names
 // none. A re-run of a run's failed jobs alone runs its passed production job no more: GitHub lists
 // that job under the re-run's attempt with the times of the attempt that ran it, which started
-// before the re-run did. Where GitHub gives a re-run no run_started_at, its start is unknown, so a
-// job listed under it may be one it kept, and the deploy's attempt is unknown.
+// before the re-run did. Where GitHub gives a re-run no run_started_at, or answers for it before it
+// starts, when its run_started_at can still be that of the attempt before it, its start is unknown,
+// so a job listed under it may be one it kept, and the deploy's attempt is unknown.
 func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -119,10 +120,12 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 		wantRun, wantDeploy          *int
 	}{
 		{"absent", "", "", nil, nil},
-		{"second attempt", `,"run_attempt":2,"run_started_at":"2026-11-20T00:20:00Z"`, `,"run_attempt":2`, new(2), new(2)},
-		{"a second attempt that did not run the production job again", `,"run_attempt":2,"run_started_at":"2026-11-20T02:00:00Z"`,
+		{"second attempt", `,"run_attempt":2,"status":"in_progress","run_started_at":"2026-11-20T00:20:00Z"`, `,"run_attempt":2`, new(2), new(2)},
+		{"a second attempt that did not run the production job again", `,"run_attempt":2,"status":"in_progress","run_started_at":"2026-11-20T02:00:00Z"`,
 			`,"run_attempt":2`, new(2), new(1)},
-		{"a second attempt with no start", `,"run_attempt":2`, `,"run_attempt":2`, new(2), nil},
+		{"a second attempt with no start", `,"run_attempt":2,"status":"in_progress"`, `,"run_attempt":2`, new(2), nil},
+		{"a queued second attempt with the first attempt's start", `,"run_attempt":2,"status":"queued","run_started_at":"2026-11-20T00:10:00Z"`,
+			`,"run_attempt":2`, new(2), nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
@@ -361,17 +364,19 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 			r.record(1)
 			r.deployOf(1700, 1600, new(1), otherDone, firstDone)
 		}},
-		// A re-run of the failed jobs alone lists the production job attempt 2 ran under attempt 3,
-		// with attempt 2's times: every earlier attempt's start is known, so the job ran in the
-		// latest attempt that started before it.
-		{"a production job kept under attempt 3 names the attempt that ran it", func(r deployAttemptRig) {
-			jobStart, third := rerun.Add(5*time.Minute), rerun.Add(time.Hour)
+		// A re-run of the failed jobs alone lists the production job attempt 3 ran under attempt 4,
+		// with attempt 3's times: every earlier attempt's start is known, so the job ran in the
+		// latest attempt that started before it, not the first.
+		{"a production job kept under attempt 4 names the attempt that ran it", func(r deployAttemptRig) {
+			third, fourth := rerun.Add(time.Hour), rerun.Add(2*time.Hour)
+			jobStart, jobDone := third.Add(5*time.Minute), third.Add(10*time.Minute)
 			r.run(1900, 1, created, &firstDone, "failure")
 			r.run(1900, 2, rerun, &rerunDone, "failure")
-			r.run(1900, 3, third, nil, "")
-			r.job(1900, 3, jobStart, &rerunDone, "success")
+			r.run(1900, 3, third, &jobDone, "failure")
+			r.run(1900, 4, fourth, nil, "")
+			r.job(1900, 4, jobStart, &jobDone, "success")
 			r.record(1)
-			r.deploy(1900, 2, rerunDone, rerunDone)
+			r.deploy(1900, 3, jobDone, jobDone)
 		}},
 		// GitHub names a re-run's attempt on its run once the re-run is requested, before the attempt
 		// starts or lists a job, whichever run_started_at it then reports.
@@ -385,6 +390,20 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 				r.record(0)
 				r.deploy(2000, 1, firstDone, firstDone)
 			}
+		}},
+		// The requested re-run's answer still carries attempt 1's start, and the first listing of the
+		// production job is the re-run's, which kept it: attempt 2's own start, once it runs, names
+		// the job attempt 1's.
+		{"a kept job first listed under a requested re-run that carries attempt 1's start", func(r deployAttemptRig) {
+			first := created.Add(time.Minute)
+			r.run(2100, 1, first, &firstDone, "success")
+			r.run(2100, 2, first, nil, "queued")
+			r.job(2100, 2, first.Add(time.Minute), &firstDone, "success")
+			r.record(1)
+			r.deployOf(2100, 2100, nil, firstDone, firstDone)
+			r.run(2100, 2, rerun, nil, "")
+			r.record(1)
+			r.deploy(2100, 1, firstDone, firstDone)
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -806,6 +825,196 @@ func TestADeployNeverMovesBackToAnEarlierAttempt(t *testing.T) {
 	r.deploy(100, 2, at(25), at(5))
 }
 
+// TestADeployCorrectsToAnEarlierPassOfItsAttemptThatALaterListingShows: where the settings name two
+// production jobs, a short listing shows only the second of them passed, and the deploy names it; a
+// newer build deploys, and a later whole listing of the same attempt shows the first passed
+// earlier. The deploy names the first then, at its completion, as a correction that owes no
+// deploy.recorded event, and the pass after it changes nothing.
+func TestADeployCorrectsToAnEarlierPassOfItsAttemptThatALaterListingShows(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	at := func(minutes int) time.Time { return created.Add(time.Duration(minutes) * time.Minute) }
+	done := func(minutes int) *time.Time { return new(at(minutes)) }
+	r, us, eu := twoProductionJobsRig(t, created)
+	r.run(100, 1, created, done(10), "success")
+	storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 100, 1, listedJob{name: eu, started: at(1), done: done(6), conclusion: "success"})
+	r.record(1)
+	r.deploy(100, 1, at(6), at(6))
+	r.run(200, 1, at(40), done(50), "success")
+	storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 200, 1, listedJob{name: us, started: at(41), done: done(45), conclusion: "success"})
+	r.record(1)
+	storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 100, 1,
+		listedJob{name: us, started: at(1), done: done(5), conclusion: "success"},
+		listedJob{name: eu, started: at(1), done: done(6), conclusion: "success"})
+	r.record(1)
+	r.deploy(100, 1, at(5), at(5))
+	r.record(0)
+}
+
+// TestADeployCorrectsToTheNextPassOfItsAttemptWhereItsOwnNoLongerPasses: both production jobs of
+// one listing passed, read under a rule that named no apply step, and the deploy names the first.
+// The current rule's listing then finds the first job's apply step skipped and the second's passed:
+// the deploy names the second, at its completion, owing no event.
+func TestADeployCorrectsToTheNextPassOfItsAttemptWhereItsOwnNoLongerPasses(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	at := func(minutes int) time.Time { return created.Add(time.Duration(minutes) * time.Minute) }
+	done := func(minutes int) *time.Time { return new(at(minutes)) }
+	r, us, eu := twoProductionJobsRig(t, created)
+	const step = "Run ./.github/actions/apply"
+	r.settings.ProductionApplyStepName = new(step)
+	settings, err := PutSettings(r.ctx, r.pool, r.settings, model.Actor{Kind: "system", ID: "delivery-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.settings = settings
+	older := settings.Production()
+	older.ApplyStep = nil
+	listing := func(rule Production) {
+		storeRunListing(t, r.ctx, r.pool, rule, 100, 1,
+			listedJob{name: us, started: at(1), done: done(5), conclusion: "success", step: step, stepConclusion: "skipped"},
+			listedJob{name: eu, started: at(1), done: done(6), conclusion: "success", step: step, stepConclusion: "success"})
+	}
+	r.run(100, 1, created, done(10), "success")
+	listing(older)
+	r.record(1)
+	r.deploy(100, 1, at(5), at(5))
+	listing(settings.Production())
+	r.record(1)
+	r.deploy(100, 1, at(6), at(6))
+}
+
+// TestAConcludedJobWithNoCompletionKeepsTheApplyStepItRead: the current rule's listing shows the
+// production job concluded, with no completion time and the apply step unconcluded; a listing
+// under a rule that named no step then gives its completion. The step the first read stays a fact
+// of the job, which did not apply, so no deploy is recorded.
+func TestAConcludedJobWithNoCompletionKeepsTheApplyStepItRead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings, _ := applyStepRun(t, ctx, pool)
+	older := settings.Production()
+	older.ApplyStep = nil
+	started := time.Date(2026, 12, 15, 12, 5, 0, 0, time.UTC)
+	completed := started.Add(5 * time.Minute)
+	step := *settings.ProductionApplyStepName
+	storeRunListing(t, ctx, pool, settings.Production(), 100, 1,
+		listedJob{name: settings.ProductionJobNames[0], started: started, conclusion: "success", step: step})
+	storeRunListing(t, ctx, pool, older, 100, 1,
+		listedJob{name: settings.ProductionJobNames[0], started: started, done: &completed, conclusion: "success", step: step, stepConclusion: "success"})
+	deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings}.record(0)
+}
+
+// TestTwoJobsOfOneNameAreTwoExecutions: GitHub's job name is a display name, which two jobs of one
+// run can share. A listing that holds the production job's name twice, the first passed and the
+// second failed after it, deploys the run from the first.
+func TestTwoJobsOfOneNameAreTwoExecutions(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	at := func(minutes int) time.Time { return created.Add(time.Duration(minutes) * time.Minute) }
+	done := func(minutes int) *time.Time { return new(at(minutes)) }
+	pool, ctx := deliveryTestPool(t)
+	r := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: seedDeliverySettings(t, ctx, pool), created: created}
+	name := r.settings.ProductionJobNames[0]
+	r.run(100, 1, created, done(10), "failure")
+	storeRunListing(t, ctx, pool, r.settings.Production(), 100, 1,
+		listedJob{name: name, started: at(1), done: done(5), conclusion: "success"},
+		listedJob{name: name, started: at(2), done: done(6), conclusion: "failure"})
+	r.record(1)
+	r.deploy(100, 1, at(5), at(5))
+}
+
+// TestADeployRecordedBeforeItNamedAnExecutionKeepsItsHistory: run 100's attempt 2 re-ran its
+// failed jobs alone, keeping attempt 1's first production job and passing the second later, and the
+// release before recorded its deploy at the first one's completion, naming attempt 2. The upgrade
+// copies both jobs as executions with no attempt; a newer build then deploys, and a listing of
+// attempt 2 names both executions' attempts. Neither the first pass after the upgrade nor the one
+// after that listing changes run 100's deploy or owes its deploy.recorded events again: that
+// history is no new deploy of its build.
+func TestADeployRecordedBeforeItNamedAnExecutionKeepsItsHistory(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	at := func(minutes int) time.Time { return created.Add(time.Duration(minutes) * time.Minute) }
+	done := func(minutes int) *time.Time { return new(at(minutes)) }
+	r, us, eu := twoProductionJobsRig(t, created)
+	r.run(100, 2, at(20), done(30), "success")
+	success := DeliveryJobConclusionSuccess
+	if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", 100, []DeliveryRunJob{
+		{Repo: "acme/widgets", RunID: 100, Name: us, StartedAt: new(at(1)), CompletedAt: done(5), Conclusion: &success},
+		{Repo: "acme/widgets", RunID: 100, Name: eu, StartedAt: new(at(21)), CompletedAt: done(25), Conclusion: &success},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	actor, err := json.Marshal(DeployedEventActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(r.ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url,
+		recorded_by, run_completed_at, fanned_out_at)
+		values ('acme/widgets', 'delivery', $1, $2, 'delivery_run', 100, 2, 'https://github.com/acme/widgets/actions/runs/100', $3, $2, now())`,
+		fmt.Sprintf("%040d", 100), at(5), actor); err != nil {
+		t.Fatal(err)
+	}
+	r.record(0)
+	r.run(200, 1, at(40), done(50), "success")
+	storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 200, 1, listedJob{name: us, started: at(41), done: done(45), conclusion: "success"})
+	r.record(1)
+	storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 100, 2,
+		listedJob{name: us, started: at(1), done: done(5), conclusion: "success"},
+		listedJob{name: eu, started: at(21), done: done(25), conclusion: "success"})
+	r.record(0)
+	r.deploy(100, 2, at(5), at(5))
+}
+
+// TestAnUnlistedExecutionOfALaterAttemptDeploysOnceItsAttemptStarted: the release before reads run
+// 100's attempt 2 and writes its passing production job, which this release keeps with no attempt.
+// While attempt 2's start is unknown the job ranks with attempt 1, whose pass came first; once this
+// release reads attempt 2 started before the job, the deploy moves to it, and a listing then names
+// its attempt.
+func TestAnUnlistedExecutionOfALaterAttemptDeploysOnceItsAttemptStarted(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	at := func(minutes int) time.Time { return created.Add(time.Duration(minutes) * time.Minute) }
+	done := func(minutes int) *time.Time { return new(at(minutes)) }
+	pool, ctx := deliveryTestPool(t)
+	r := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: seedDeliverySettings(t, ctx, pool), created: created}
+	r.run(100, 1, created, done(10), "success")
+	r.job(100, 1, at(1), done(5), "success")
+	r.record(1)
+	r.deploy(100, 1, at(5), at(5))
+	if _, err := pool.Exec(ctx, `update delivery_runs set run_attempt = 2, started_at = $1 where repo = 'acme/widgets' and run_id = 100`, at(20)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
+		values ('acme/widgets', 100, $1, $2, $3, 'success')
+		on conflict (repo, run_id, name) do update set
+			started_at = excluded.started_at, completed_at = excluded.completed_at, conclusion = excluded.conclusion`,
+		r.settings.ProductionJobNames[0], at(21), at(25)); err != nil {
+		t.Fatal(err)
+	}
+	r.record(0)
+	r.deploy(100, 1, at(5), at(5))
+	r.run(100, 2, at(20), done(30), "success")
+	r.record(1)
+	r.deployOf(100, 100, nil, at(25), at(5))
+	r.job(100, 2, at(21), done(25), "success")
+	r.record(1)
+	r.deploy(100, 2, at(25), at(5))
+}
+
+// twoProductionJobsRig is a deployAttemptRig whose settings name two production jobs, us and eu.
+func twoProductionJobsRig(t *testing.T, created time.Time) (r deployAttemptRig, us, eu string) {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	us, eu = "widgets-release / us", "widgets-release / eu"
+	settings := seedDeliverySettings(t, ctx, pool)
+	settings.ProductionJobNames = []string{us, eu}
+	settings, err := PutSettings(ctx, pool, settings, model.Actor{Kind: "system", ID: "delivery-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings, created: created}, us, eu
+}
+
 // TestARunningJobsUnconcludedApplyStepIsNoFactOnceTheJobFinished: a listing of the production job
 // while it runs reads the apply step with no conclusion yet. Whether the listing that finishes the
 // job lands first under a rule that named no step, or that running listing lands after it, the
@@ -869,8 +1078,9 @@ func applyStepRun(t *testing.T, ctx context.Context, pool *store.Pool) (Delivery
 }
 
 // listedJob is one job of a GitHub jobs listing: started at started, and finished with conclusion
-// at done, or running where done is nil, with one step named step where step is set, concluded with
-// stepConclusion or running where it is empty.
+// at done; concluded with no completion time where done is nil and conclusion is set, and running
+// where both are unset. Its one step, named step where step is set, concluded with stepConclusion,
+// or runs where that is empty.
 type listedJob struct {
 	name                 string
 	started              time.Time
@@ -889,6 +1099,8 @@ func storeRunListing(t *testing.T, ctx context.Context, pool *store.Pool, rule P
 			"conclusion": nil, "started_at": job.started.Format(time.RFC3339), "completed_at": nil, "steps": []map[string]any{}}
 		if job.done != nil {
 			item["status"], item["conclusion"], item["completed_at"] = "completed", job.conclusion, job.done.Format(time.RFC3339)
+		} else if job.conclusion != "" {
+			item["status"], item["conclusion"] = "completed", job.conclusion
 		}
 		if job.step != "" {
 			step := map[string]any{"name": job.step, "status": "in_progress", "conclusion": nil, "number": 1}

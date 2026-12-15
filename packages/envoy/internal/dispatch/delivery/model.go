@@ -232,6 +232,10 @@ type DeliveryRun struct {
 	URL          string                 `json:"url"`
 	HeadBranch   *string                `json:"head_branch"`
 	Event        *string                `json:"event"`
+	// AttemptStartedAt is the start of the attempt RunAttempt names, where GitHub gave it once that
+	// attempt started (FetchedRun.AttemptStartedAt), nil otherwise. UpsertRun records it
+	// (delivery_run_attempts); no read returns it.
+	AttemptStartedAt *time.Time `json:"-"`
 }
 
 // Created is when GitHub created the run, which bounds the runs a window reads (windowApplyRunsCreated,
