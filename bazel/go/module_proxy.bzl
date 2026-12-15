@@ -2,7 +2,8 @@
 
 The one Go module mechanism of the tests that run a go command (bazel/tools/defs.bzl's go tool):
 every module a go command of such a test downloads comes from this tree, which Bazel keys on the
-workspace and module files that name the modules, and on nothing else.
+workspace and module files that name the modules and on the SDK (the host programs it also runs
+are named below).
 
 The tree is a build action's output, not a repository rule's. A repository is fetched while its
 BUILD file is loaded, so every CI leg that analyzes a test holding it would run `go mod download`

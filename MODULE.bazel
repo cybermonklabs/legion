@@ -352,14 +352,21 @@ npm_pinned_tarball(
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
 
-# The modules go.work and its modules' go.sum files name, as the GOPROXY=file:// tree a test's go
-# tool reads (bazel/go/module_proxy.bzl): a build action, keyed on those files, in a repository of
-# its own.
+# The modules go.work and its modules' go.sum files name, and those of the nats-server releases
+# forced-order.sh builds a hooked copy of (bazel/tools/nats-server-modules), as the
+# GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): a build action, keyed on
+# those files, in a repository of its own.
 go_module_proxy_repository = use_repo_rule("//bazel/go:module_proxy.bzl", "go_module_proxy_repository")
 
 go_module_proxy_repository(
     name = "go_module_proxy",
-    srcs = ["@@//:go_work"],
+    srcs = [
+        "@@//:go_work",
+        "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
+        "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
+        "@@//bazel/tools:nats-server-modules/v2.15.3/go.mod",
+        "@@//bazel/tools:nats-server-modules/v2.15.3/go.sum",
+    ],
 )
 
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")

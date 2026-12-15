@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tools.test.sh <tool> [<row file>]: the control of one tool of bazel/tools/defs.bzl, run by
+# tools.test.sh <tool> [<row file>...]: the control of one tool of bazel/tools/defs.bzl, run by
 # //bazel/tools:tool_<tool>_test under with-tools.sh (tool_harness_test), from the harness's copy
 # of the runfiles' main tree.
 #
@@ -8,14 +8,18 @@
 #   this test: a program of that name first on the PATH the test was given (a host go, a planted
 #   one that exits 1) answers nothing;
 # - the program runs, and prints the release its row file (the repository's ci_tools_row.txt,
-#   `<name> <version> <digest>`) names: its version up to the first `-`, since a fork prints its
-#   upstream release (omp/18.18.6 for 18.18.6-sami.<date>);
+#   `<name> <version> <digest>`) names, exactly: a version that is a prefix of the printed one
+#   (3.20.2 of 3.20.20, or of 3.20.2-rc.1) does not match. Oh My Pi alone is compared by its
+#   release up to the first `-`, since the fork prints its upstream release (omp/18.18.6 for
+#   18.18.6-sami.<date>);
 # - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
 # - for go: go is the release go.work's go line names, its modules come from the declared tree
-#   (GOPROXY=file://...), every module of the workspace downloads from that tree, and a module
-#   the tree lacks fails to download, so no network source stands behind it; its caches are this
-#   test's own;
-# - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version.
+#   (GOPROXY=file://...), every module of the workspace and the nats-server releases
+#   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
+#   download, so no network source stands behind it; its caches are this test's own;
+# - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
+# - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
+#   Rust backend runs on it.
 set -euo pipefail
 
 tool=${1:?usage: tools.test.sh <tool> [<row file>]}
@@ -41,13 +45,21 @@ declared() {
   esac
 }
 
-# prints <wanted> <command...>: the command exits 0 and its output names <wanted> as a whole
-# version: not followed or preceded by another digit or dot, so 3.20.2 does not match 3.20.20.
+# prints [--commit] <wanted> <command...>: the command exits 0 and its output names <wanted> as a
+# whole version. Before it stands no digit or dot; after it, the end, a space, `,`, `)` or a `+` of
+# build metadata (helm's v3.20.2+g8fb76d6): so 3.20.2 matches neither 3.20.20 nor 3.20.2-rc.1.
+# With --commit (jj alone), after it stand a `-` and a commit hash of 40 hex digits, then the end
+# or a space: jj prints 0.46.0-sami.20261209-063922-<commit>.
 prints() {
-  local wanted=$1 out pattern
+  local after='($|[[:space:],)+])' wanted out pattern
+  if [ "$1" = --commit ]; then
+    after='-[0-9a-f]{40}($|[[:space:]])'
+    shift
+  fi
+  wanted=$1
   shift
   out=$("$@" 2>&1) || fail "$* exited $?: $out"
-  pattern="(^|[^0-9.])${wanted//./\\.}([^0-9.]|$)"
+  pattern="(^|[^0-9.])${wanted//./\\.}${after}"
   if [[ $out =~ $pattern ]]; then
     echo "tools.test.sh $tool: $* printed: $out"
   else
@@ -88,7 +100,7 @@ case $tool in
     prints "$release" codex --version
     ;;
   helm) declared helm >/dev/null && prints "v$release" helm version --short ;;
-  jj) declared jj >/dev/null && prints "$release" jj --version ;;
+  jj) declared jj >/dev/null && prints --commit "$release" jj --version ;;
   omp)
     names LEGION_TEST_OMP omp
     # The fork prints the upstream release it is built from: omp/18.18.6 for 18.18.6-sami.<date>.
@@ -127,7 +139,7 @@ case $tool in
   go)
     declared go >/dev/null
     pinned=$(sed -n 's/^go //p' go.work)
-    prints "go$pinned " go version
+    prints "go$pinned" go version
     [ "$(go env GOPROXY)" = "file://${LEGION_GO_PROXY:-}" ] || fail "go env GOPROXY is $(go env GOPROXY), not the declared tree file://${LEGION_GO_PROXY:-}"
     case $LEGION_GO_PROXY in "$runfiles"/*) ;; *) fail "LEGION_GO_PROXY is $LEGION_GO_PROXY, which is no runfile" ;; esac
     for variable in GOMODCACHE GOCACHE GOPATH; do
@@ -138,6 +150,12 @@ case $tool in
     # Every module of the workspace, and of one module built alone, comes from the tree.
     go mod download || fail "go mod download of the workspace failed against the declared tree"
     (cd packages/envoy && GOWORK=off go mod download) || fail "go mod download of packages/envoy alone failed against the declared tree"
+    # The releases forced-order.sh builds a hooked copy of, downloaded as it downloads them: from
+    # a directory with no go.mod, with no workspace.
+    for release in v2.15.3 v2.10.29; do
+      (cd "$TEST_TMPDIR" && GOWORK=off go mod download "github.com/nats-io/nats-server/v2@$release") ||
+        fail "nats-server $release did not download from the declared tree"
+    done
     zips=$(find "$(go env GOMODCACHE)/cache/download" -name '*.zip' | wc -l)
     [ "$zips" -gt 0 ] || fail "go mod download left no module zip in $(go env GOMODCACHE): it read nothing"
     echo "tools.test.sh $tool: the workspace's modules downloaded from the declared tree: $zips zips"

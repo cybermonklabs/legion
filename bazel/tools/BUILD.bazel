@@ -12,6 +12,13 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+# The go.mod and go.sum of each nats-server release forced-order.sh builds a hooked copy of, which
+# MODULE.bazel's @go_module_proxy reads beside //:go_work, so the go tool's tree holds them.
+exports_files(
+    glob(["nats-server-modules/**"]),
+    visibility = ["//visibility:public"],
+)
+
 # `bazel run //bazel/tools:publish_bun_checkout` publishes @bun_checkout into the checkout it is
 # run from, before a workflow's other steps read node_modules.
 sh_binary(
