@@ -43,6 +43,7 @@ go_library(
         "redeliver.go",
         "registry.go",
         "reviewer.go",
+        "session_projects_fill.go",
         "settings.go",
         "settings_answerer.go",
         "settings_auth.go",

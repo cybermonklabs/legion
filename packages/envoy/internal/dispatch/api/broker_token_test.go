@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -2050,5 +2051,69 @@ func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
 				t.Errorf("the act records scopes %q, want %q", actor.Act.Scopes, c.scopes)
 			}
 		})
+	}
+}
+
+// TestABrokerTokenTiesItsSessionToItsPerson: the first request a broker-issued token makes records
+// its session's tie to the person it acts for (session_owners) and each private project of its
+// list as one the session reached (session_reached_projects), and a public project of the list as
+// none. A token that names a service and no person ties its session to nobody. A project of the
+// list made private since is recorded from the session's next request once the process has
+// dropped what it remembers (forgetSessionReach), as an access change makes it.
+//
+// Control: take recordSessionToken out of brokerTokenActor, and no tie and no reach is recorded.
+func TestABrokerTokenTiesItsSessionToItsPerson(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	seedExec(t, rig.database, "a public and a private project", `
+		insert into projects (key, name, default_assignee, visibility) values
+			('TIEPRIV', 'Private', 'alice', 'private'), ('TIEPUB', 'Public', 'alice', 'public')`)
+	const acting, machine = "a-token-acting-for-its-person", "a-token-of-a-machine-nobody-signed-in-on"
+	actingAnswer := personScopedTokenAnswer(caller.jkt)
+	actingAnswer.Projects = []string{"TIEPRIV", "TIEPUB"}
+	rig.broker.Says(acting, actingAnswer)
+	machineAnswer := serviceOnlyToken(caller.jkt)
+	machineAnswer.Session = "ses_machine"
+	rig.broker.Says(machine, machineAnswer)
+	whoami := func(token string) {
+		t.Helper()
+		if response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); response.Code != http.StatusOK {
+			t.Fatalf("whoami under %s: status=%d body=%s", token, response.Code, response.Body.String())
+		}
+	}
+	recorded := func(query string) []string {
+		t.Helper()
+		rows, err := rig.database.Pool.Query(context.Background(), query)
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		pairs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		return pairs
+	}
+	ties := func() []string {
+		return recorded(`select session_id || ' ' || login from session_owners order by 1`)
+	}
+	reached := func() []string {
+		return recorded(`select session_id || ' ' || project_key from session_reached_projects order by 1`)
+	}
+
+	whoami(acting)
+	whoami(machine)
+	if got, want := ties(), []string{brokerTestSession + " " + brokerTestPerson}; !slices.Equal(got, want) {
+		t.Fatalf("session_owners holds %v, want %v: the session tied to its person, and the machine's to nobody", got, want)
+	}
+	if got, want := reached(), []string{brokerTestSession + " TIEPRIV"}; !slices.Equal(got, want) {
+		t.Fatalf("session_reached_projects holds %v, want %v: the private project of the token's list alone", got, want)
+	}
+
+	seedExec(t, rig.database, "TIEPUB made private", `update projects set visibility = 'private' where key = 'TIEPUB'`)
+	rig.served.forgetSessionReach()
+	whoami(acting)
+	if got, want := reached(), []string{brokerTestSession + " TIEPRIV", brokerTestSession + " TIEPUB"}; !slices.Equal(got, want) {
+		t.Fatalf("after TIEPUB turned private and the process forgot its sessions' reach, session_reached_projects holds %v, want %v", got, want)
 	}
 }

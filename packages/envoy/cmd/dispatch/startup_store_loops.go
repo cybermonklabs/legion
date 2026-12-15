@@ -135,6 +135,13 @@ func (startup *startupState) startStoreLoops() {
 	// from, are filled the same way, by a fill with a progress row of its own; the listing reads them
 	// once `priority_members_order_fill.done` reads true (api.RunPriorityMembersOrderFill).
 	go api.RunPriorityMembersOrderFill(ctx, database)
+	// session_projects holds the projects each session acted in once its fill has written
+	// session_projects_filled's row (access.FillSessionProjects); the append of each new act
+	// records its own pair (events' queueSessionProject). The fill runs once, in one transaction
+	// under its own lock, beside the boot and the serving, which it never holds up: until it
+	// commits, a viewer of a deployment that holds a private project reads no session but its own
+	// (access.SessionClause), which fails closed.
+	go fillSessionProjects(store.WithTransactionTracking(ctx), database.Pool, sessionProjectsFillRetry)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)

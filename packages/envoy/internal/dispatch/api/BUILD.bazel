@@ -753,6 +753,7 @@ go_library(
         "server_results_state.go",
         "server_routes_state.go",
         "server_search_state.go",
+        "server_sessions_state.go",
         "server_source_maps_state.go",
         "server_writes_state.go",
         "session_answers.go",

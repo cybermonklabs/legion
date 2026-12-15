@@ -13,10 +13,13 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -174,6 +177,9 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // ResultsScope (routeDecl.ResultsScope) nor CallerIntrospection, ahead of everything else the
 // route does.
 //
+// A verified token's session is recorded before the request does anything else
+// (recordSessionToken).
+//
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
 //   - 401 BROKER_TOKEN_NOT_ACTIVE — the broker answered that the token is not live (unknown,
@@ -246,6 +252,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
 		return model.Actor{}, false, refusal
+	}
+	if err := s.recordSessionToken(r.Context(), caller); err != nil {
+		return model.Actor{}, false, err
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
 	// own agent acting for them, so it reads, writes and answers their questions as they do.
@@ -410,3 +419,112 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 // ci-results:<repository>/<workflow> (cipher's exchange.ResultSession). With serviceLoginPrefix it
 // is how a broker token's writer that names no person is told from a person's login.
 const brokerResultsWriterPrefix = "ci-results:"
+
+// sessionRecords is what recordSessionToken has written in this process for each session a
+// broker-issued token proved (serverSessionsState): in tied, the person of the last tie it wrote,
+// and in reached, the projects it passed to access.RecordListedReach since the last
+// forgetSessionReach, a set of its own for each session so a forget drops them all. Maps under an
+// RWMutex, not a sync.Map, so the lookup each broker-token request makes boxes no key; the mutex
+// guards both maps and each set. forgets counts forgetSessionReach calls, so a request whose
+// writes raced with a forget puts no project of before the forget back into reached.
+type sessionRecords struct {
+	mu      sync.RWMutex
+	forgets uint64
+	tied    map[string]string
+	reached map[string]map[string]struct{}
+}
+
+// forgetSessionReach drops every session's reached projects in this process and keeps each
+// session's tie. cmd/dispatch calls it on each notification of store.AccessChangedChannel and
+// after each LISTEN of its shared listener (Background.ForgetSessionReach), so a project that was
+// public when a session's token first listed it and is private since is recorded as reached from
+// that session's next request: RecordListedReach records private projects alone.
+func (s *server) forgetSessionReach() {
+	s.sessionRecords.mu.Lock()
+	s.sessionRecords.reached = nil
+	s.sessionRecords.forgets++
+	s.sessionRecords.mu.Unlock()
+}
+
+// recordSessionToken records what caller, a verified broker-issued token, says of the session it
+// names, before the request does anything else, as the server's own record of a credential it
+// verified, whatever the caller sees:
+//
+//   - the tie of the session to the token's person (access.TieSession, session_owners), where the
+//     token names a person: a token that names a service and no person - a machine's, a read
+//     entry's, an account entry's naming no person, a job's - ties its session to nobody;
+//   - each private project of the token's list as one the session reached
+//     (access.RecordListedReach, session_reached_projects), for every such token but an
+//     approve-only one, whose grant drops the session's list.
+//
+// access.SessionContentClause reads both. What this process wrote is remembered for each session
+// (sessionRecords), so it writes the tie where the token names a person other than the one it
+// last tied the session to, and the reach for each project of the list it has not passed for the
+// session since the last forgetSessionReach. It is remembered only once every write returned, so
+// a write that failed is made again by the session's next request, and two concurrent first
+// requests of one session may both write. A server with no store has no database to record them
+// in.
+//
+// A write that fails refuses the request, which every layer answers 500 as a caller that did not
+// resolve for a fault of the server's (writeAuthenticationError), sound as the token is: a request
+// that went on without its tie or its reach would leave what its session read unbounded by the
+// person it acts for, or by a private project its token lists.
+func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
+	if s.deps.Store == nil {
+		return nil
+	}
+	// The verifier reads the person in its canonical form already (ciphertoken's introspect), the
+	// login TieSession records.
+	session, person := caller.Session, caller.Person
+	records := &s.sessionRecords
+	records.mu.RLock()
+	forgets := records.forgets
+	tie := person != "" && records.tied[session] != person
+	var reach []string
+	if !caller.ApproveOnly {
+		reached := records.reached[session]
+		for _, project := range caller.Projects {
+			if _, ok := reached[project]; !ok {
+				reach = append(reach, project)
+			}
+		}
+	}
+	records.mu.RUnlock()
+	if !tie && len(reach) == 0 {
+		return nil
+	}
+	pool := s.deps.Store.Pool
+	if tie {
+		if err := access.TieSession(ctx, pool, session, person); err != nil {
+			return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+		}
+	}
+	if len(reach) > 0 {
+		if err := access.RecordListedReach(ctx, pool, session, reach); err != nil {
+			return fmt.Errorf("record the private projects the broker-issued token that proved a session lists: %w", err)
+		}
+	}
+	records.mu.Lock()
+	defer records.mu.Unlock()
+	if tie {
+		if records.tied == nil {
+			records.tied = map[string]string{}
+		}
+		records.tied[session] = person
+	}
+	if len(reach) == 0 || records.forgets != forgets {
+		return nil
+	}
+	if records.reached == nil {
+		records.reached = map[string]map[string]struct{}{}
+	}
+	reached := records.reached[session]
+	if reached == nil {
+		reached = make(map[string]struct{}, len(reach))
+		records.reached[session] = reached
+	}
+	for _, project := range reach {
+		reached[project] = struct{}{}
+	}
+	return nil
+}

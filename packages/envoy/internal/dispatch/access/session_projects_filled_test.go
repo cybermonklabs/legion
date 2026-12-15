@@ -16,13 +16,13 @@ import (
 )
 
 // TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished: session_projects places every
-// session in the projects it acted in only once the backfill a later slice adds has written
+// session in the projects it acted in only once the start fill (FillSessionProjects) has written
 // session_projects_filled's row. Before that - after migration
-// 20261116081157_session_projects_proven, and while that backfill's reset refills a
-// deployment that already holds a private project - a session that acted in a private project may
-// have no row placing it there, and the open arm, which refuses only a session a row places in a
-// project the viewer does not see, would show it. So while the marker is absent and a project is
-// private, an open viewer reads no session but its own, and no conversation that names another;
+// 20261116081157_session_projects_proven, and while the fill's transaction is open - a session
+// that acted in a private project may have no row placing it there, and the open arm, which
+// refuses only a session a row places in a project the viewer does not see, would show it. So
+// while the marker is absent and a project is private, an open viewer reads no session but its
+// own, and no conversation that names another;
 // once the marker is written it reads every session no row places in a project it does not see,
 // one with no row by its listener record (SessionClause). With no private project nothing changes
 // (R9).
@@ -117,17 +117,17 @@ func TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing.T) {
 	}
 }
 
-// TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished: the reset of the backfill a
-// later slice adds empties session_projects and its marker and refills the pairs one by one, so in the
-// middle of a refill a session can hold its pair in a project the viewer sees and not yet its pair
-// in a private project the viewer does not see. The arm of a viewer that is not open trusted the
-// pairs as the open arm, before it waited for the marker, did not: so while a project is private
-// and the marker is absent, bob, a restricted member who sees PRIV alone, and bob's token that
-// lists PRIV each read no session but bob's own - not ses_refilled, whose PRIV pair is back and
-// whose OTHER pair is not, nor ses_listed, which has no pair and a listener record naming PRIV (the
-// arm of a restricted viewer that reads a listed record). Once the marker is written both read
-// them again, and with no private project both read them by their pairs and records alone, marker
-// or none (R9).
+// TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished: before the start fill
+// (FillSessionProjects) commits, the append of each act has recorded its pair already (events'
+// queueSessionProject), so a session can hold the pair of a later act in a project the viewer
+// sees and not yet its pair in a private project the viewer does not see. The arm of a viewer
+// that is not open trusted the pairs as the open arm, before it waited for the marker, did not:
+// so while a project is private and the marker is absent, bob, a restricted member who sees PRIV
+// alone, and bob's token that lists PRIV each read no session but bob's own - not ses_refilled,
+// whose PRIV pair is back and whose OTHER pair is not, nor ses_listed, which has no pair and a
+// listener record naming PRIV (the arm of a restricted viewer that reads a listed record). Once
+// the marker is written both read them again, and with no private project both read them by
+// their pairs and records alone, marker or none (R9).
 //
 // Control: SessionClause passing the marker for an open viewer alone, as it did, and bob reads
 // ses_refilled and ses_listed while the refill is unfinished.
