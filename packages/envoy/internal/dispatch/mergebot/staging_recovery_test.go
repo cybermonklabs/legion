@@ -202,8 +202,8 @@ func TestMergeBotRecoveryTheThirdCancelNamesItsCause(t *testing.T) {
 	}
 }
 
-// The run a staging's dispatch answered is the push's only while GitHub lists it on the push's
-// ref: listed on any other branch, it neither completes the push nor is judged.
+// A staging push's run is the push run GitHub lists on the push's own ref: a run at the staged
+// commit on any other branch is never bound, never completes the push and is never judged.
 func TestMergeBotRecoveryAdmitsNoRunOutsideItsRef(t *testing.T) {
 	t.Parallel()
 	for _, branch := range []string{"scratch/x", "main", "gh-readonly-queue/main/pr-1-parent", "automation/merge-bot/" + uuid.Must(uuid.NewV7()).String() + "/1"} {
@@ -212,13 +212,18 @@ func TestMergeBotRecoveryAdmitsNoRunOutsideItsRef(t *testing.T) {
 			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "success"}, Branch: branch}}
 			r.step(t)
 			s := r.first(t)
-			if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || !s.Pushes[0].CompletedAt.IsZero() || len(s.Cancels) != 0 || s.Verdict != "" {
-				t.Fatalf("a run listed outside its ref completed the push: %+v", s)
+			if len(s.Pushes) != 1 || s.Pushes[0].Run != 0 || !s.Pushes[0].CompletedAt.IsZero() || len(s.Cancels) != 0 || s.Verdict != "" {
+				t.Fatalf("a run listed outside its ref was bound or completed the push: %+v", s)
 			}
-			// The same listing surface completes the push once it lists the run on the push's ref.
+			// The same listing binds and passes the run once it lists it on the push's ref.
 			r.g.runs[0].Branch = s.Pushes[0].Ref
-			r.step(t)
-			if got := r.first(t); got.Verdict != mergebot.StagingPassed {
+			for range 3 {
+				if r.first(t).Verdict != "" {
+					break
+				}
+				r.step(t)
+			}
+			if got := r.first(t); got.Verdict != mergebot.StagingPassed || got.Pushes[0].Run != 100 {
 				t.Fatalf("own-ref control did not pass: %+v", got)
 			}
 		})
@@ -297,9 +302,9 @@ func TestMergeBotRecoveryNoRunWithinTheGraceIsAStartCancel(t *testing.T) {
 	if len(leftRows) != 4 {
 		t.Fatalf("third missing run has %d departures; want four", len(leftRows))
 	}
-	// The third push's dispatch answered run 300, which GitHub never listed on its ref.
+	// GitHub never listed the third push's run on its ref, so no run was bound to it.
 	for _, left := range leftRows {
-		if left.Run != 300 || left.Test != "start" || left.Reason != mergebot.LeftCancelledThrice {
+		if left.Run != 0 || left.Test != "start" || left.Reason != mergebot.LeftCancelledThrice {
 			t.Fatalf("missing run has no start cause: %+v", left)
 		}
 	}
