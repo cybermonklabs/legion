@@ -70,6 +70,7 @@ type State struct {
 	CheckpointPending  bool           `json:"checkpoint_pending"`
 	RestorePending     bool           `json:"restore_pending"`
 	RequestCounts      map[string]int `json:"request_counts,omitempty"`
+	ActionsStateCounts map[string]int `json:"actions_state_counts,omitempty"`
 	Reread             *RereadScope   `json:"reread,omitempty"`
 	charges            *requestCharges
 }
@@ -186,18 +187,19 @@ type UploadOptions struct {
 	Flush, Restore    bool
 }
 type Batch struct {
-	Installation string    `json:"installation"`
-	BatchStart   time.Time `json:"batch_start"`
-	BatchEnd     time.Time `json:"batch_end"`
-	Calls        int       `json:"calls"`
-	Exit         int       `json:"exit"`
-	NextAt       time.Time `json:"next_at"`
-	DoneRepos    int       `json:"done_repos"`
-	Repos        int       `json:"repos"`
-	PendingRuns  int       `json:"pending_runs"`
-	ReadRuns     int       `json:"read_runs"`
-	Remaining    int       `json:"x-ratelimit-remaining"`
-	Limit        int       `json:"x-ratelimit-limit"`
+	Installation        string    `json:"installation"`
+	BatchStart          time.Time `json:"batch_start"`
+	BatchEnd            time.Time `json:"batch_end"`
+	Calls               int       `json:"calls"`
+	ActionsStateAnswers int       `json:"actions_state_answers"`
+	Exit                int       `json:"exit"`
+	NextAt              time.Time `json:"next_at"`
+	DoneRepos           int       `json:"done_repos"`
+	Repos               int       `json:"repos"`
+	PendingRuns         int       `json:"pending_runs"`
+	ReadRuns            int       `json:"read_runs"`
+	Remaining           int       `json:"x-ratelimit-remaining"`
+	Limit               int       `json:"x-ratelimit-limit"`
 }
 type Uploader interface {
 	Put(context.Context, string, string, bool) error
@@ -205,12 +207,14 @@ type Uploader interface {
 }
 type Engine struct {
 	Transport Transport
-	Uploader  Uploader
-	Now       func() time.Time
-	Sleep     func(context.Context, time.Duration) error
-	PodID     string
-	Log       func(Batch)
-	Save      func(string, any) error
+	// ActionsState, when set, answers the reads it holds in place of Transport.
+	ActionsState *ActionsState
+	Uploader     Uploader
+	Now          func() time.Time
+	Sleep        func(context.Context, time.Duration) error
+	PodID        string
+	Log          func(Batch)
+	Save         func(string, any) error
 }
 
 func StateName(installation string) string { return "ci-collection-state-" + installation + ".json" }

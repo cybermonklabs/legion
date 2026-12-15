@@ -100,6 +100,7 @@ Standard output is JSON and standard error is a short table.
 Measured request counts are separate from estimates for discovery pages, jobs, missing attempts, earlier attempt records, environments, deployments/statuses, approvals, commits, pulls, branches, retained history, check-suite pages and per-suite check-run pages.
 The JSON records the assumptions behind the estimates and the hours at 20% of the observed installation limit.
 Observed collection page counts update the estimates when a saved collection exists.
+They are GitHub requests alone: an answer from an Actions-history directory is not one.
 The estimates are planning inputs, never observed job counts or a completeness proof.
 
 Census answers use the same appendable gzip/tar records and 20 MiB closure rule as population.
@@ -123,6 +124,7 @@ A later invocation with another window end exits 2.
 The installation's state is `ci-collection-state-<installation>.json`.
 This command only saves local parts and progress; it never calls Dispatch.
 `-max-calls <n>` is an optional additional batch bound for a smoke run; zero leaves admission to the pacer.
+`-actions-state <dir>` answers some Actions reads from a directory instead of GitHub; see the next section.
 `-batch-seconds` is an admission cutoff, not a deadline that cancels an admitted read.
 The default is 110 seconds, and the existing range of 1 through 170 seconds remains accepted.
 The actual cutoff is the earlier of the requested cutoff and 110 seconds from batch start, including setup.
@@ -164,7 +166,8 @@ A 422 or another missing required read stays an incompleteness cause even when a
 The retained frame cannot reconstruct unobservable deleted or force-replaced history; the later inventory must state that model boundary.
 
 Each batch logs its start and final budget reading as JSON and writes one final JSON line to standard output.
-The final line includes installation, start/end, calls, exit, `next_at`, repository/run progress and the last `x-ratelimit-remaining` and `x-ratelimit-limit`.
+The final line includes installation, start/end, calls, `actions_state_answers`, exit, `next_at`, repository/run progress and the last `x-ratelimit-remaining` and `x-ratelimit-limit`.
+`calls` counts GitHub requests alone.
 
 | Exit | Meaning |
 | --- | --- |
@@ -174,9 +177,63 @@ The final line includes installation, start/end, calls, exit, `next_at`, reposit
 | 1 | A state or part write failed; no unsaved progress is durable |
 | 2 | Invalid flags or a different fixed window |
 
+## Answers from an Actions-history directory
+
+`collect -actions-state <dir>` names a directory in the Actions-history cache format: runs.tsv and jobs/DAY.tsv.
+For the repositories of the directory's owner, the collector takes three kinds of read from the directory and sends them to GitHub no more:
+
+- a run list (`actions/runs?created=<from>..<to>`) whose range lies inside the repository's span and holds no run of it;
+
+- a jobs read (`actions/runs/<run>/jobs?filter=all`) of a run whose `run_attempt` in runs.tsv equals the one the run list gave and whose conclusion in runs.tsv is not `action_required`, when the directory holds every one of those attempts as having no job;
+
+- an attempt's jobs read (`actions/runs/<run>/attempts/<n>/jobs`) of an attempt the directory holds as having no job.
+
+Every other read goes to GitHub as before: another owner's repository, a range that reaches past the span, a run or attempt the directory does not hold, the current attempt of a run still going, the jobs read of a run held for approval, a page after the first, and every other purpose.
+GitHub holds a fork's run for a maintainer's approval as a completed attempt with the conclusion `action_required` and no job, and approval gives the same run its next attempt.
+So the held attempt's marker still answers that attempt's jobs read, but the run's jobs read goes to GitHub.
+A read whose answer holds a run or job record goes to GitHub even when the directory holds that run or job.
+The counting rules read fields the directory lacks: a run's `run_started_at` and `repository` object, a job's `created_at` and `steps`, and the whole compact bytes of each record, from which the inventory takes its sizes and the projection its encoder input.
+So the inventory, its verification and the projection of a collection read through the directory are those of the same collection read from GitHub alone.
+
+The directory holds these files, each line tab-separated:
+
+- `owner`: the organization whose runs it holds.
+
+- `listed.tsv`: a repository's bare name, then the start and the end of its last listing in epoch seconds.
+  runs.tsv holds every run of the repository created in that span, apart from the days the loader has cut from runs.tsv since.
+
+- `runs.tsv`: one line per run, of 19 or 21 columns.
+  The collector reads the first 11: repository bare name, run id, workflow id, workflow path, status, `created_at`, `updated_at`, conclusion of the latest attempt, `run_attempt`, `head_sha` and event.
+  The later columns are the head branch, the pull request's number, base ref and base SHA, the head repository's owner, the called workflows, the run name, the merge commit, and optionally the actor and the triggering actor.
+
+- `jobs/YYYY-MM-DD.tsv`: the job lines of each finished attempt of the runs created on that UTC day: run id, attempt, job id, status, `started_at`, `completed_at`, labels joined by commas, runner name, runner group name, conclusion and job name.
+  An attempt with no job has the one marker line `<run id>`, `<attempt>`, `-`, `none`.
+  The current attempt of a run still going has no line.
+  The loader writes no empty job file, so an empty one is outside the format: it would say nothing of its day.
+
+A repository's span starts at the later of its listing's start and a day the job files give, and ends at its listing's end.
+That day is the first day of the newest unbroken run of job-file days, or the day after the newest job file of that run that holds a run runs.tsv lacks.
+The loader cuts runs.tsv at 00:00Z of a day, and deletes the job files of the days before it only when its run finishes.
+A loader run with a past window adds job files of days before the cut and deletes none, so a day with no job file ends the run.
+The first run list the directory could answer reads the job files of that run of days to find that day.
+The command reads `owner`, listed.tsv and runs.tsv when it starts, and a job file when the collection first needs it.
+A line outside the format, or an empty job file, stops it: exit 2 at the start, exit 1 for a job file.
+
+An answer from the directory is saved with the other answers, with `"source": "actions-state"`, status 200, no headers and the empty list GitHub sends.
+The collector neither admits, charges nor paces it: it adds nothing to `calls`, `own_calls`, the request-charge ledger or the rate-limit reading.
+The pacer's checks before each read still run, so a pause or the batch cutoff also defers a read the directory would answer.
+The batch line counts these answers in `actions_state_answers`, the state by purpose in `actions_state_counts` beside `request_counts`, and the inventory in each installation's `actions_state_answers` beside its `request_counts`.
+Replay applies such an answer through the same cursor without the pacer, and refuses an answer that names another source.
+
+`testdata/actions-state/` is a small directory in this format over the synthetic world.
+`go test ./loadtest/cijobs/ -run '^TestActionsStateRequestCountsOnARecordedDirectory$' -v` prints the collection's GitHub requests by purpose without and with it.
+With `CI_JOBS_ACTIONS_STATE=<dir>` and `CI_JOBS_ACTIONS_STATE_DAY=<YYYY-MM-DD>`, the test does so for the runs that directory records as created on that day.
+Each answer is synced to disk in the test's directory under `GOTMPDIR`, so for a day of some 25,000 runs point `GOTMPDIR` at a memory file system; it then takes about a minute and a half.
+
 ## Parts, uploads and recovery
 
 An answer has a unique increasing installation sequence, timestamp, exact API call, purpose, relevant repository/run/attempt/range/head/suite/deployment identifiers, response status/headers and raw JSON body.
+An answer from an Actions-history directory also names its `source`; a GitHub answer names none.
 A non-JSON body uses `body_text`, and a transport failure uses `error` and `error_kind`.
 The same shape supports resume evidence, the later summary, verification and one-day comparison.
 `EncodeAnswer` writes one JSON object per line; streaming readers retain their `json.Decoder`.
@@ -643,6 +700,7 @@ The other-App check-run estimate is a sample of all retained history and is not 
 `go test ./loadtest/cijobs/ -run '^TestTheSyntheticCollectionFixtureIsTheCollectorsOwnRun$' -update` rewrites it.
 Without `-update`, the test fails when the files no longer summarize to what a fresh run does.
 The command-line tests summarize it, verify the result and refuse a corrupted count.
+Biome does not read `testdata/captured/` or `testdata/synthetic-collection/` (`biome.json`): most captures are HTTP responses, a status line and headers before the JSON body, and both keep the bytes they were captured or written with.
 
 ## Scrubbing fixtures
 

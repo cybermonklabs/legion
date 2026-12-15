@@ -363,26 +363,43 @@ func (e *Engine) Collect(ctx context.Context, o Options) (batch Batch, err error
 			s.Done = true
 			return finish(0, e.clock(), nil)
 		}
-		if e.Transport == nil {
-			return finish(1, e.clock(), errors.New("set a GitHub transport"))
-		}
 		req := s.Pending[0]
-		call := requestCall(s.Repositories[s.RepoIndex].Name, req, s.WindowStart, s.WindowEnd)
-		if !s.Unclean {
-			s.Unclean = true
-			s.Pace = p.State
-			if err = e.saveState(o, &s); err != nil {
+		repo := &s.Repositories[s.RepoIndex]
+		call := requestCall(repo.Name, req, s.WindowStart, s.WindowEnd)
+		var a Answer
+		var readErr error
+		stored := false
+		if e.ActionsState != nil {
+			attempts := 0
+			if req.Purpose == "jobs" {
+				if run := repo.run(req.RunID); run != nil {
+					attempts = run.Attempt
+				}
+			}
+			if a, stored, err = e.ActionsState.answer(repo.Name, req, attempts); err != nil {
 				return finish(1, e.clock(), err)
 			}
 		}
-		if err = e.admit(o.Dir, o.Installation, s.charges, p); err != nil {
-			return finish(1, e.clock(), err)
+		if !stored {
+			if e.Transport == nil {
+				return finish(1, e.clock(), errors.New("set a GitHub transport"))
+			}
+			if !s.Unclean {
+				s.Unclean = true
+				s.Pace = p.State
+				if err = e.saveState(o, &s); err != nil {
+					return finish(1, e.clock(), err)
+				}
+			}
+			if err = e.admit(o.Dir, o.Installation, s.charges, p); err != nil {
+				return finish(1, e.clock(), err)
+			}
+			a, readErr = e.Transport.Get(ctx, call)
 		}
-		a, readErr := e.Transport.Get(ctx, call)
 		a.Seq = s.charges.Seq + 1
 		a.Installation = s.Installation
 		a.Purpose = req.Purpose
-		a.Repo = s.Repositories[s.RepoIndex].Name
+		a.Repo = repo.Name
 		a.RunID = req.RunID
 		a.Attempt = req.Attempt
 		a.Page = req.Page
@@ -396,24 +413,26 @@ func (e *Engine) Collect(ctx context.Context, o Options) (batch Batch, err error
 		if a.At.IsZero() {
 			a.At = e.clock()
 		}
-		d = p.Observe(a, readErr)
-		if failedRead(a, d) {
-			a.RequestFailures = req.TransientFailures + 1
-		}
-		batch.Calls++
 		s.charges.Seq = a.Seq
-		if err = e.accounted(o.Dir, o.Installation, s.charges, p); err != nil {
-			return finish(1, e.clock(), err)
+		d = Decision{Action: Continue, Commit: true}
+		if stored {
+			batch.ActionsStateAnswers++
+		} else {
+			d = p.Observe(a, readErr)
+			if failedRead(a, d) {
+				a.RequestFailures = req.TransientFailures + 1
+			}
+			batch.Calls++
+			if err = e.accounted(o.Dir, o.Installation, s.charges, p); err != nil {
+				return finish(1, e.clock(), err)
+			}
 		}
 		if err = e.appendAnswer(ctx, o, &s, a); err != nil {
 			return finish(1, e.clock(), err)
 		}
 		s.Seq = a.Seq
 		s.Pace = p.State
-		if s.RequestCounts == nil {
-			s.RequestCounts = map[string]int{}
-		}
-		s.RequestCounts[req.Purpose]++
+		s.count(req.Purpose, stored)
 		success := readErr == nil && a.Status >= 200 && a.Status < 300
 		s.advance(req, a, d, success)
 		if err = e.saveState(o, &s); err != nil {
@@ -558,20 +577,34 @@ func (s *State) replayAnswer(a Answer) (ReplayStep, error) {
 	if a.Call != call || a.Purpose != q.Purpose {
 		return step, &cursorError{Seq: a.Seq, Want: q, Call: call, GotCall: a.Call}
 	}
-	p := NewPacer(func() time.Time { return a.At }, s.Pace)
+	stored := a.Source == ActionsStateSource
+	if a.Source != "" && !stored {
+		return step, fmt.Errorf("raw answer %d names the unknown source %q", a.Seq, a.Source)
+	}
 	var readErr error
 	if a.Error != "" {
 		readErr = &ReadError{Kind: a.ErrorKind, Detail: a.Error}
 	}
-	step.Decision = p.Observe(a, readErr)
-	success := readErr == nil && a.Status >= 200 && a.Status < 300
-	d := step.Decision
-	step.Accepted = s.advance(q, a, d, success)
-	s.Seq = a.Seq
-	s.Pace = p.State
-	if s.RequestCounts == nil {
-		s.RequestCounts = map[string]int{}
+	step.Decision = Decision{Action: Continue, Commit: true}
+	if !stored {
+		p := NewPacer(func() time.Time { return a.At }, s.Pace)
+		step.Decision = p.Observe(a, readErr)
+		s.Pace = p.State
 	}
-	s.RequestCounts[q.Purpose]++
+	success := readErr == nil && a.Status >= 200 && a.Status < 300
+	step.Accepted = s.advance(q, a, step.Decision, success)
+	s.Seq = a.Seq
+	s.count(q.Purpose, stored)
 	return step, nil
+}
+
+func (s *State) count(purpose string, stored bool) {
+	counts := &s.RequestCounts
+	if stored {
+		counts = &s.ActionsStateCounts
+	}
+	if *counts == nil {
+		*counts = map[string]int{}
+	}
+	(*counts)[purpose]++
 }

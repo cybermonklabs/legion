@@ -64,7 +64,7 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 	var resume bool
 	batchSeconds, maxCalls := cijobs.DefaultBatchSeconds, 0
 	var excluded, rereadRepos exclusions
-	var dayText, inventoryPath, privatePath, rereadOut string
+	var dayText, inventoryPath, privatePath, rereadOut, actionsState string
 	if name == "population" {
 		f.StringVar(&project, "project", "", "GCP project for Cloud Logging fallback")
 		f.Var(&excluded, "exclude-repo", "repository listed but never read; repeat for each authorized exclusion")
@@ -72,6 +72,9 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	if name == "census" || name == "collect" {
 		f.StringVar(&endText, "window-end", "", "exclusive RFC3339 UTC midnight ending the seven-day window")
+	}
+	if name == "collect" {
+		f.StringVar(&actionsState, "actions-state", "", "directory in the Actions-history cache format (runs.tsv and jobs/DAY.tsv); it answers the record-free Actions reads it holds, and GitHub does not see them")
 	}
 	if name == "reread" {
 		f.StringVar(&dayText, "day", "", "UTC day of the inventory's window to read again, YYYY-MM-DD")
@@ -117,6 +120,14 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
+	var store *cijobs.ActionsState
+	if actionsState != "" {
+		var err error
+		if store, err = cijobs.OpenActionsState(actionsState); err != nil {
+			fmt.Fprintln(stderr, "-actions-state:", err)
+			return 2
+		}
+	}
 	absolute, err := filepath.Abs(*dir)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -127,7 +138,7 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	engine := cijobs.Engine{}
+	engine := cijobs.Engine{ActionsState: store}
 	// Consume and unset the bearer before log readers can start a child.
 	engine.Transport, err = cijobs.NewHTTPTransport()
 	if err != nil {

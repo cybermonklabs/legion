@@ -41,7 +41,8 @@ type Answer struct {
 	Proxy        bool            `json:"proxy,omitempty"`
 	// RequestFailures records the bounded-retry count including this failed read.
 	// Older answers omit it and must replay with their original unbounded-retry behavior.
-	RequestFailures int `json:"request_failures,omitempty"`
+	RequestFailures int    `json:"request_failures,omitempty"`
+	Source          string `json:"source,omitempty"`
 }
 
 // EncodeAnswer writes one envelope followed by a newline, for streaming raw parts.

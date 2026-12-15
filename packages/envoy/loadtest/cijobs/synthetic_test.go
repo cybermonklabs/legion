@@ -178,13 +178,20 @@ func synthReply(repos []synthRepo, call string) Answer {
 			}
 		}
 		return answerJSON(map[string]any{"total_count": len(runs), "workflow_runs": runs})
-	case len(parts) == 7 && parts[3] == "actions" && parts[6] == "jobs":
+	case len(parts) == 7 && parts[3] == "actions" && parts[6] == "jobs", len(parts) == 9 && parts[6] == "attempts" && parts[8] == "jobs":
 		run := findRun(parts[5])
 		if r.jobsGone[run.id] {
 			return Answer{Status: 404, Body: json.RawMessage(`{"message":"Not Found"}`)}
 		}
+		attempt := int64(0)
+		if len(parts) == 9 {
+			attempt, _ = strconv.ParseInt(parts[7], 10, 64)
+		}
 		jobs := []any{}
 		for _, job := range run.jobs {
+			if attempt != 0 && job.attempt != attempt {
+				continue
+			}
 			jobs = append(jobs, map[string]any{"id": job.id, "run_id": run.id, "run_attempt": job.attempt, "created_at": job.created, "started_at": synthTime(job.started), "completed_at": synthTime(job.completed), "conclusion": synthTime(job.conclusion), "status": "completed", "name": fmt.Sprint("job-", job.id), "check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", r.name, job.id),
 				"steps": []any{map[string]any{"name": "Set up job", "status": "completed", "conclusion": "success", "number": 1}, map[string]any{"name": "Run tests", "status": "completed", "conclusion": "success", "number": 2}}})
 		}

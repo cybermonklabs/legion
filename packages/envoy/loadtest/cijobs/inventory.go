@@ -92,18 +92,19 @@ type InventoryPopulation struct {
 }
 
 type InventoryInstallation struct {
-	ID                 string         `json:"id"`
-	Repositories       int            `json:"repositories"`
-	Excluded           int            `json:"excluded"`
-	Done               bool           `json:"done"`
-	UploadedThroughSeq uint64         `json:"uploaded_through_seq"`
-	RequestCounts      map[string]int `json:"request_counts"`
-	Limit              int            `json:"x_ratelimit_limit"`
-	Remaining          int            `json:"x_ratelimit_remaining"`
-	FirstAnswerAt      *time.Time     `json:"first_answer_at"`
-	LastAnswerAt       *time.Time     `json:"last_answer_at"`
-	RecoveryResumedAt  *time.Time     `json:"recovery_resumed_at"`
-	RecoveryWaitUntil  *time.Time     `json:"recovery_wait_until"`
+	ID                  string         `json:"id"`
+	Repositories        int            `json:"repositories"`
+	Excluded            int            `json:"excluded"`
+	Done                bool           `json:"done"`
+	UploadedThroughSeq  uint64         `json:"uploaded_through_seq"`
+	RequestCounts       map[string]int `json:"request_counts"`
+	ActionsStateAnswers map[string]int `json:"actions_state_answers,omitempty"`
+	Limit               int            `json:"x_ratelimit_limit"`
+	Remaining           int            `json:"x_ratelimit_remaining"`
+	FirstAnswerAt       *time.Time     `json:"first_answer_at"`
+	LastAnswerAt        *time.Time     `json:"last_answer_at"`
+	RecoveryResumedAt   *time.Time     `json:"recovery_resumed_at"`
+	RecoveryWaitUntil   *time.Time     `json:"recovery_wait_until"`
 }
 
 // ProducerProof is the external evidence of the deployed complete-list producer: its standing
