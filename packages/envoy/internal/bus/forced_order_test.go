@@ -725,8 +725,9 @@ func TestForcedOrderARegistrationAfterADeleteUnderAHeldWriteDeliversEveryRequest
 }
 
 // A registration after the server removed the session's consumer (an inactivity removal, played by
-// a raw delete of that consumer) creates it again at the start the session's own position proves.
-// The removed consumer's held write must not reach the new one.
+// a raw delete of that consumer, which removeFromOutside confirms the cluster has applied) creates
+// it again at the start the session's own position proves. The removed consumer's held write must
+// not reach the new one.
 func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEveryRequestedMessage(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
 	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
@@ -735,13 +736,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_removed")
-		js, err := r.conn.JetStream()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := js.DeleteConsumer(Stream, s.name); err != nil {
-			t.Fatalf("remove %s from outside: %v", s.name, err)
-		}
+		r.removeFromOutside(t, s.name)
 		mark := r.Hooks.Mark()
 		again, err := r.consumers.Ensure(context.Background(), s.id, []string{s.agent}, 0)
 		if err != nil {
@@ -759,6 +754,89 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, again, s.id) })
 		requireDelivered(t, got, want, "the consumer registered after the removal")
 	})
+}
+
+// The outside-removal row's own order, forced on an R1 cluster: the removal's delete is answered by
+// the member that stores the consumer once it has applied the removal (nats-server v2.15.1
+// processClusterDeleteConsumer), and the meta leader, another member, applies it later. Until it
+// does, no member answers a read of the consumer (jsConsumerInfoRequest: the storing member holds
+// no assignment of it any more, and the meta leader holds the assignment of a group it is no member
+// of), and the registration's read of its current, which consumernames sends once, waits out the
+// whole request bound (storedMessageWait): run 49507241416 failed the row so, "register again:
+// context deadline exceeded". Here the meta leader is held before it applies a decoy consumer's
+// assignment, committed before the removal, and let go once its API worker has taken a second read
+// of the removed consumer, which only a removal that reads the consumer again sends
+// (removeFromOutside). The registration after the removal must be answered with a new consumer.
+// A removal that does not wait for the meta leader to apply it fails here every time, with the
+// row's own error.
+func TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
+	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
+	// hooking the server at once, and holds the meta leader at that hook's MetaApply.
+	skipOnARefusedServer(t)
+	r := newForcedRig(t, forcedorder.Topologies[1])
+	ctx := context.Background()
+	const id = "ses_forced_removal_applied"
+	agent := contracts.LegacyAgentSubject(id)
+	seqs := r.publish(t, agent, 1)
+	start, err := r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
+	if err != nil {
+		t.Fatalf("register %s: %v", id, err)
+	}
+	hosts := r.Hosts(t, r.conn, Stream, start.Name)
+	if len(hosts) != 1 {
+		t.Fatalf("consumer %s of the R1 stream is stored on %d members, want 1", start.Name, len(hosts))
+	}
+	host := r.Cluster.Member(hosts[0].Name())
+	// The storing member, as meta leader, applies the removal before it answers the delete, so the
+	// order needs the meta leader elsewhere.
+	if r.Cluster.MetaLeader() == host {
+		r.Cluster.MoveMetaLeader(t, (host+1)%len(r.Cluster.Servers))
+	}
+	leader := r.Cluster.MetaLeader()
+	if leader < 0 || leader == host {
+		t.Fatalf("control: the meta leader is member %d and the consumer's is %d; want another member to lead the meta group", leader, host)
+	}
+	onLeader := testnats.OnServer(r.Servers.Servers[leader])
+	const decoy = "forced-removal-decoy"
+	meta := r.Hooks.Hold(testnats.MetaApply, onLeader, testnats.Stream(Stream), testnats.Consumer(decoy))
+	js, err := r.conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddConsumer(Stream, &natsgo.ConsumerConfig{Durable: decoy, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
+		t.Fatalf("control: create the decoy %s: %v", decoy, err)
+	}
+	t.Logf("held the meta leader %s before the decoy's assignment: %s", r.Cluster.Name(leader), meta.Reached(t))
+	info := consumerAPI("INFO", start.Name)
+	mark := r.Hooks.Mark()
+	reads := func() int {
+		return len(r.Hooks.Events(testnats.APIWorker, onLeader, testnats.Subject(info), testnats.After(mark)))
+	}
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for reads() < 2 {
+			select {
+			case <-stop:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+		meta.Release()
+	}()
+	r.removeFromOutside(t, start.Name)
+	again, err := r.consumers.Ensure(ctx, id, []string{agent}, 0)
+	if err != nil {
+		t.Fatalf("register again: %v", err)
+	}
+	if again.Name == start.Name {
+		t.Fatalf("the registration after the removal answered the removed consumer %s", start.Name)
+	}
+	if !meta.Released() {
+		t.Fatalf("control: the meta leader's API worker took %d reads of %s and its meta layer is still held: the removal was applied before the order this row forces", reads(), start.Name)
+	}
+	t.Logf("the meta leader's API worker took %d reads of %s before its meta layer was let go; the registration created %s", reads(), start.Name, again.Name)
 }
 
 // A→B→C: the first predecessor's write is held across two replacements, and released only once

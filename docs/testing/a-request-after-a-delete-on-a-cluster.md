@@ -4,6 +4,7 @@ On a cluster, the leader of a stream's or a consumer's own group sends a success
 Until the meta leader applies it, the members that applied the removal hold no assignment to answer for, and the meta leader holds the assignment and answers nothing while its copy of the group still names the deleted leader (`jsStreamInfoRequest`, `jsConsumerInfoRequest`).
 Once that copy knows no leader and its JetStream has run 10 s (`isGroupLeaderless`), the meta leader answers a consumer read at once with the cluster's no-leader error (10008), but answers a stream-info read with its own copy of the deleted stream, as a success.
 A copy loses the deleted leader when its election timeout ends, when a vote request of a later term from another copy of the group reaches it (`raft.go` `processVoteRequest`), or, for a consumer, when the leader hands it the group as it steps down on applying the removal (`consumer.go` `stopWithFlags`).
+A meta leader that holds no copy of the group, as on an R1 cluster whose consumer another member stores, answers no read of the consumer at all until it applies the removal.
 nats.go's `AddConsumer` reads the consumer before it creates it, so a delete and a create of the same consumer meet this at once.
 
 After a successful delete acknowledgement, a test can wait for every running member to apply the removal (`testnats.Cluster.AwaitMetaApplied`) before it sends the next request.
@@ -28,3 +29,7 @@ Two real three-member-hub proofs cover these orders in `packages/envoy/internal/
 - `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` in `remake_forced_order_test.go` holds the meta leader after another member acknowledges deletion, with every copy that does not lead the consumer in observer mode so that none loses its leader, leaving `AddConsumer`'s pre-read unanswered.
 
 - `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` in `remake_delete_forced_order_test.go` holds every member before an earlier assignment, observes the unanswered delete and its retry's real not-found answer while the old consumer is still readable, and releases the holds when the remake reads that old consumer to confirm removal.
+
+One hooked R1-cluster proof covers a request the code under test sends:
+
+- `TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval` in `packages/envoy/internal/bus/forced_order_test.go` holds the meta leader, another member than the consumer's, before it applies the removal. Unless the removal waits for the meta leader to apply it (`removeFromOutside`), the registration's read of its removed current, which it sends once, draws no answer and fails at its bound.

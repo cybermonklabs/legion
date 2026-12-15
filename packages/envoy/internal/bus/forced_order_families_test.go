@@ -73,11 +73,17 @@ func (r *forcedRig) pendingSession(t *testing.T, id string) *pendingSession {
 
 // removeFromOutside deletes consumer name as the server's inactivity removal would, and confirms it
 // is gone: every row that removes a consumer reads its control here. On a cluster the delete answers
-// before every server has applied it, and for a moment the consumer's own replicas still answer its
-// info (the R3 topology of the lost-state row read one so at a load of 900), so the read is repeated
-// until the cluster answers that the consumer is gone, within removalApplied. Each read is sent
-// again while no member answers it (consumerInfoWithin), so one send the server leaves unanswered
-// does not take the rest of removalApplied.
+// once the consumer's own leader has applied the removal, and the other members, the meta leader
+// among them, apply it later: until the meta leader has, no member of an R1 cluster answers the
+// consumer's info at all, so a read sent once, as the registration's own read of its current is,
+// waits out its whole bound (TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval),
+// and until each replica has, that replica can still answer the info (the R3 topology of the
+// lost-state row read one so at a load of 900). So the read is repeated until the cluster answers
+// that the consumer is gone, which only a meta leader that has applied the removal answers, within
+// removalApplied, and then every running member is waited for to apply it (AwaitMetaApplied),
+// before the row's code reads the consumer. Each read is sent again while no member answers it
+// (consumerInfoWithin), so one send the server leaves unanswered does not take the rest of
+// removalApplied.
 func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
 	t.Helper()
 	js, err := r.conn.JetStream()
@@ -93,11 +99,14 @@ func (r *forcedRig) removeFromOutside(t *testing.T, name string) {
 	var last error
 	for ; ; time.Sleep(20 * time.Millisecond) {
 		if _, last = consumerInfoWithin(ctx, js, reads, name); errors.Is(last, natsgo.ErrConsumerNotFound) {
-			return
+			break
 		}
 		if ctx.Err() != nil {
 			t.Fatalf("control: %s read %v %s after its removal, want no consumer", name, last, removalApplied)
 		}
+	}
+	if r.Cluster != nil {
+		r.Cluster.AwaitMetaApplied(t)
 	}
 }
 
@@ -110,7 +119,9 @@ func consumerInfoWithin(ctx context.Context, js natsgo.JetStreamContext, reads *
 	})
 }
 
-// removalApplied bounds how long a consumer's removal may take to reach every server of a cluster.
+// removalApplied bounds how long removeFromOutside reads a removed consumer before the cluster
+// answers that it is gone; its wait for every member to apply the removal (AwaitMetaApplied) is
+// bounded by the test's deadline instead.
 const removalApplied = 10 * time.Second
 
 // streamConsumerNames is every consumer name of the stream.
