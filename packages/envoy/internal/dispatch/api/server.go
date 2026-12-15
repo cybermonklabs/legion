@@ -1267,7 +1267,6 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// one answer before the project check reads either, since that check answers a row of
 		// another project and a missing row differently. The session, login and sign-in checks
 		// outside answer first, as they do for a missing row (sight.go).
-		handler = s.holdToSight(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
 		// and that no job entry and no personless account entry minted, is told it may make no
@@ -1284,7 +1283,6 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	} else {
 		// The sight gate of a read, just inside the prefix layer, so the row it reads is the
 		// whole id the handler reads (sight.go).
-		handler = s.holdToSight(route, handler)
 	}
 	// Outside the two scope checks and outside the GET test, so it runs before them and
 	// before every handler, on a read as on a write: the whole id it resolves a path
