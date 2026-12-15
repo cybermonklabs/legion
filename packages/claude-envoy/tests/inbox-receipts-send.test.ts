@@ -385,7 +385,45 @@ test("a receipt-capable bridge's take of a person's Send records the take but no
   }
 })
 
-test("a person's Send the bridge answers undecided stays not yet known: no refusal, no answer on Dispatch and no write receipt, then one take at the settled line, and only its own row confirms the write", async () => {
+// The bridge sends a settled line only once a read of the transcript found the Send's row and an
+// fsync covered it, so the line that ends a person's Send's hold is the Send's native write: its
+// write receipt posts once there, whether the mod's event of the row came before the line, comes
+// after it, or never comes, as where the mod cannot bind its socket and so has no link.
+test("a person's Send whose hold the bridge's settled line ends gets one write receipt at that line, though no event of its row ever comes", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "take_unrecorded")
+  const session = await pane(directory)
+  try {
+    session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+    await until("the receipts connection", () => inbox.receipts[0])
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.dispatchCalls).toEqual([["accept", MESSAGE, 1]])
+
+    await inbox.settle()
+    await until("the Send's frame settling", () =>
+      session.nats.repliesOn("_INBOX.send").includes("done"),
+    )
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.dispatchCalls).toEqual([
+      ["accept", MESSAGE, 1],
+      ["written", MESSAGE, 1],
+    ])
+    expect((await readUserTurnState(userTurnStateFile(directory, SESSION))).receipt_states).toEqual(
+      [[KEY, "confirmed"]],
+    )
+
+    await session.router().recover()
+    expect(session.dispatchCalls).toEqual([
+      ["accept", MESSAGE, 1],
+      ["written", MESSAGE, 1],
+    ])
+    expect(session.replies).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+test("a person's Send the bridge answers undecided stays not yet known: no refusal, no answer on Dispatch and no write receipt, then one take and one write receipt at the settled line, and its row's event after it posts no second one", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
   const session = await pane(directory)
@@ -403,15 +441,22 @@ test("a person's Send the bridge answers undecided stays not yet known: no refus
     )
     expect(session.nats.repliesOn("_INBOX.send")).toEqual(["received", "done"])
     expect(session.takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
-    expect(session.dispatchCalls).toEqual([["accept", MESSAGE, 1]])
+    expect(session.dispatchCalls).toEqual([
+      ["accept", MESSAGE, 1],
+      ["written", MESSAGE, 1],
+    ])
 
     const uuid = inbox.send()?.uuid
     if (uuid === undefined) throw new Error("the bridge has no line of the Send")
     session.router().observe(liveRow(uuid))
-    await until("the write receipt", () =>
-      session.dispatchCalls.some(([write]) => write === "written"),
+    await until("the row recorded as the Send's", async () =>
+      (await readUserTurnState(userTurnStateFile(directory, SESSION))).rows.some(
+        ({ row, message_id }) => row === uuid && message_id === MESSAGE,
+      ),
     )
-    expect(session.dispatchCalls.filter(([write]) => write === "written")).toEqual([
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.dispatchCalls).toEqual([
+      ["accept", MESSAGE, 1],
       ["written", MESSAGE, 1],
     ])
     expect(session.replies).toEqual([])

@@ -1000,7 +1000,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** Takes the Legion bridge's durable take of the attempt `key` names
    *  (`UserTurnState.confirmTake`): the receipt of its native write, which waited for the take,
    *  posts now where the Send's own row is recorded already (`written`), and otherwise once the
-   *  row comes (`observe`). */
+   *  row comes (`observe`). The hold of a Send's frame that the bridge's settled line ends waits
+   *  for no row, since that line proves the write itself (`inject`). */
   const bridgeTake = async (
     key: string,
     written: (() => Promise<void>) | undefined,
@@ -1246,8 +1247,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   ): Promise<PersonWriteOutcome> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     const written = confirm === undefined ? undefined : () => nativeWrite(key, confirm)
-    /** Takes the bridge's evidence of this write, its answer `taken` or the row it wrote: on a
-     *  bridge without the guard, that evidence is message-scoped (`messageTagWrite`). */
+    /** Takes the bridge's evidence of this write, its answer `taken`, the settled line of its hold
+     *  or the row it wrote: on a bridge without the guard, that evidence is message-scoped
+     *  (`messageTagWrite`). */
     const bridgeWritten =
       written !== undefined && inboxRows === "message"
         ? () => messageTagWrite(delivery, written)
@@ -1435,7 +1437,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             async () => {
               options.taken({ sessionId: acceptingSessionId, messageId: turn.messageId })
               for (const address of pictures.shown) shownPictures.add(address)
-              await bridgeTake(key, bridgeWritten)
+              // Only the bridge's settled line ends a person's Send's hold taken, and the bridge
+              // sends it only once a read of the transcript found the Send's row and an fsync
+              // covered it: that line is the native write, whether or not the mod reports the
+              // row. A row event before or after it posts no second receipt
+              // (`UserTurnState.settleNativeWrite`).
+              await state.confirmTake(key)
+              await bridgeWritten?.()
               return "taken" as const
             },
             (error: unknown) => {

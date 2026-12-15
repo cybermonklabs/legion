@@ -389,7 +389,7 @@ test("a person's Send the bridge answers taken under another row id takes Claude
   }
 })
 
-test("a held person's Send whose settled line names another row id takes Claude Code's row under that id, which comes after the line, as its own: the row is tagged as the message, and the write receipt posts once", async () => {
+test("a held person's Send whose settled line names another row id gets its write receipt at that line, and takes Claude Code's row under that id, which comes after the line, as its own: the row is tagged as the message, and no second write receipt posts", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
   const session = await pane(directory)
@@ -400,7 +400,7 @@ test("a held person's Send whose settled line names another row id takes Claude 
     expect(await session.frame()).toBe("done")
     expect((await session.saved()).row_uuids).toEqual([[KEY, ROW]])
     await attemptQuiet()
-    expect(session.written()).toEqual([])
+    expect(session.written()).toEqual([["written", MESSAGE, 1]])
 
     session.router().observe(liveRow(ROW))
     await attemptQuiet()
