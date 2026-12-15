@@ -313,8 +313,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// documentDeletedCloseCode, and a room instance that is behind the document's count of deletes
 	// or has dropped an update is closed and kept from the socket (admitDeleteFence), before
 	// anything else is taken for it.
-	fence, refused := s.admitDeleteFence(w, r, room)
-	if refused {
+	if s.admitDeleteFence(w, r, room) {
 		return
 	}
 	// A retired document takes no new text (RetireDocument), so no socket opens on it: its
@@ -350,14 +349,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// completes comes in (socket_end.go).
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
-	connection := &connectionState{actor: actor, issue: issue, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}, fence: fence}
-	// Last of all, once the socket has ended: the close of a stale room the socket joined, whose
-	// own close frame the room's close must not overtake (closeSocketBehindRoom).
-	defer func() {
-		if closeStale := connection.closeAfter.Load(); closeStale != nil {
-			(*closeStale)()
-		}
-	}()
+	connection := &connectionState{actor: actor, issue: issue, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}}
 	defer func() {
 		s.schemaAdmissions.remove(connection.admission)
 		s.releaseRoom(room)
@@ -586,14 +578,14 @@ func (s *Service) offerPreload(room string, loaded *persistence.LoadResult, rend
 
 // authorize is ygo's authorization of a document socket ServeHTTP admitted. The socket joins its
 // room read-only whatever its page may do (schemaFleet.admits): what it sends before the answer to
-// its token is not applied to the room, the room's state is judged against the document's count of
-// deletes only at that answer (authorizeSchemaVersion), and a page that never sends a token
-// stays read-only. It registers the browser as the caller ServeHTTP resolved,
-// and takes the issue read ServeHTTP made, so it resolves and reads neither again. The connection
-// is counted already: ServeHTTP took its place under the connection cap (reserveConnection)
-// before it loaded anything, so registering it counts nothing more, and no cap refuses it here,
-// where a refusal would reach the browser as ygo's 401, which says it is not signed in. The issue
-// is closed for the socket when that read says so or the room's state records it closed:
+// its token, which is its admission (authorizeSchemaVersion), is not applied to the room, and a
+// page that never sends a token stays read-only. It registers the browser as the caller ServeHTTP
+// resolved, and takes the issue read ServeHTTP made, so it resolves and reads neither again. The
+// connection is counted already: ServeHTTP took its place under the connection cap
+// (reserveConnection) before it loaded anything, so registering it counts nothing more, and no cap
+// refuses it here, where a refusal would reach the browser as ygo's 401, which says it is not
+// signed in. The issue is closed for the socket when that read says so or the room's state records
+// it closed:
 // ServeHTTP's hold on the state (holdForAdmission) is where a close made while the socket loaded
 // its document is recorded (setRoomIssueOpen), so such a socket is admitted read-only, as one
 // opened after the close is. A closed issue, or a page the live fleet does not admit, admits the
@@ -650,33 +642,25 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 // columns compares the whole token with its own version - so two sockets of one room can send one
 // token, and neither the key nor the order they arrive in tells them apart. The socket joined its
 // room read-only (authorize), and this answer is what makes it writable: only when this socket was
-// admitted writable, no re-check has revoked it, the room and token are the ones it was admitted
-// with (schemaAdmissions.writable) and its room's instance carries the document's count of
-// deletes as the row holds it now, read under the document's lock, and has dropped no update
-// (roomAtRowsCount); read-only in every other case. It never refuses: a refusal closes the socket
-// with 4401, after which the provider never reconnects.
+// admitted writable, no re-check has revoked it, and the room and token are the ones it was
+// admitted with (schemaAdmissions.writable); read-only in every other case. It never refuses: a
+// refusal closes the socket with 4401, after which the provider never reconnects.
 //
-// A socket whose page carried a count of the document's deletes (admitDeleteFence) is closed here
-// with documentDeletedCloseCode, and answered read-only meanwhile, when its room loaded at a higher
-// count, or at a lower one, or has dropped an update (closeSocketBehindRoom): a delete and its
-// restore that committed between the admission and the room's load, or a room that was marked
-// after the admission looked.
+// The answer is the admission alone, for a page that carried a count of the document's deletes
+// and for one that carried none, as the release before that count answers it: it reads no row and
+// takes no lock, so a writer holding the document's lock delays no page's answer, and it closes no
+// socket. A server that writes no delete mark and serves no restore keeps every document's count
+// where the admission read it. A room that has dropped an update the gate refused since the
+// admission looked takes nothing more of the socket all the same: the gate refuses every run of
+// that instance (gateAppend, errRoomDroppedRefusal), and the next admission refuses it
+// (admitDeleteFence). A document removed since is a room over nothing, whose append fails and
+// which the removal closes (documentRemoved).
 func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string) (websocket.ConnectionConfig, error) {
-	connection, joined := ctx.Value(connectionContextKey{}).(*connectionState)
 	var admission *schemaAdmission
-	if joined {
+	if connection, ok := ctx.Value(connectionContextKey{}).(*connectionState); ok {
 		admission = connection.admission
-		if s.closeSocketBehindRoom(connection, room) {
-			return websocket.ConnectionConfig{ReadOnly: true}, nil
-		}
 	}
-	writable := s.schemaAdmissions.writable(admission, room, token)
-	// A socket ygo authorized is registered with the service (authorize); one that is not has no
-	// room of this process to judge.
-	if writable && joined && connection.added {
-		writable = s.roomAtRowsCount(ctx, connection, room)
-	}
-	return websocket.ConnectionConfig{ReadOnly: !writable}, nil
+	return websocket.ConnectionConfig{ReadOnly: !s.schemaAdmissions.writable(admission, room, token)}, nil
 }
 
 // requestActor is the person a document connection is: the identity service's answer, and nothing
