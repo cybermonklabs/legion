@@ -143,6 +143,10 @@ type mergeBotRuntime struct {
 	ready                                                                  chan struct{}
 	commands                                                               []map[string]any
 	assertions                                                             []runtimeAssertion
+	// client sends the test process's own requests (the worker proxy's, the inactive cases') on a
+	// transport of its own, which no other test's httptest.Server.Close reaches
+	// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
+	client *http.Client
 }
 type runtimeAssertion struct {
 	Name     string   `json:"name"`
@@ -200,6 +204,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	if h.visible == 0 {
 		h.visible = 3
 	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	t.Cleanup(transport.CloseIdleConnections)
+	h.client = &http.Client{Transport: transport}
 	jobBytes, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +321,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 			return
 		}
 		request.Header = r.Header.Clone()
-		response, err := http.DefaultClient.Do(request)
+		response, err := h.client.Do(request)
 		if err != nil {
 			record.Status, record.Answer = http.StatusBadGateway, err.Error()+"\n"
 			h.workerRecorder.add(record)
@@ -340,6 +347,12 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	}
 	flags = append(flags, h.overlayFlags("server")...)
 	h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
+	// The case's one Dispatch process slot (dispatchSlots), reserved before the pacing claim below
+	// is written: the cases run beside other tests, and a start that then waited for a slot could
+	// let the claim come due before the server's startup step, whose empty window snapshot would
+	// take the first staging poll. The restart case's second start takes this slot again once its
+	// first process has exited.
+	dispatchSlots.reserve(t, 1)
 	// Resume a real pacing claim so the startup's empty window snapshot cannot consume
 	// the first staging poll. This changes no interval or transition in the executable.
 	claimAge := 61 * time.Second

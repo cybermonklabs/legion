@@ -128,8 +128,15 @@ func runtimeSelect(t *testing.T, subtest, scenario string) bool {
 	}
 	return c.Subtest == subtest && (c.Case == "" || c.Case == scenario)
 }
+
+// TestMergeBotStagingRuntime's cases run beside each other and beside the package's other parallel
+// tests. Each case owns its fixtures (a cloned database, a NATS server, an origin, a GitHub stand-in,
+// a worker, and one Dispatch process at a time, whose slot it reserves in startMergeBotRuntime) and
+// spends its time waiting on the bot's own intervals rather than computing: run one after another on
+// CI's four-CPU runner they took 714 s, while the runner kept 0.83 of its four cores busy on average,
+// the end of other packages' tests included (run 49587526865, job 152698850120).
 func TestMergeBotStagingRuntime(t *testing.T) {
-	// Not parallel: the whole-process proof runs serially under the four-CPU test budget.
+	t.Parallel()
 	if *mergeBotRuntimeControl != "" {
 		if _, ok := runtimeControls[*mergeBotRuntimeControl]; !ok {
 			t.Fatalf("unknown control %q", *mergeBotRuntimeControl)
@@ -145,7 +152,10 @@ func TestMergeBotStagingRuntime(t *testing.T) {
 		if *mergeBotRuntimeControl != "" && runtimeControls[*mergeBotRuntimeControl].Subtest != sub.name {
 			continue
 		}
-		t.Run(sub.name, sub.run)
+		t.Run(sub.name, func(t *testing.T) {
+			t.Parallel()
+			sub.run(t)
+		})
 	}
 }
 
@@ -158,6 +168,7 @@ func runtimeDispatchCI(t *testing.T) {
 		{"failure", "two", "failure", mergebot.StagingSplits},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "dispatch-" + tc.name, Failure: tc.failure}, false)
 			s := h.awaitStaging("dispatch staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			h.assert("dispatch-verdict", "c-staging-runtime", nil, s.Verdict == tc.verdict, s.Verdict)
@@ -211,42 +222,48 @@ func runtimeDispatchCI(t *testing.T) {
 	}
 }
 
+// runtimeGroup's three cases are siblings, not one inside another, so that each runs one Dispatch
+// process of its own and the three run beside each other.
 func runtimeGroup(t *testing.T) {
-	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "group"}, false)
-	s := h.awaitStaging("the three-member staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
-	h.assert("member-count", "c-group", []string{"skip-member"}, len(s.Commits) == 3, s.Commits)
-	oracle := h.origin.Clone(t)
-	h.origin.Git(t, oracle, "checkout", "--quiet", "--detach", h.base)
-	parent := h.base
-	for i, p := range h.pulls {
-		command := exec.Command("git", "diff", "--binary", h.base, p.Head)
-		command.Dir = h.work
-		command.Env = h.origin.Environment()
-		patch, err := command.Output()
-		if err != nil {
-			t.Fatal(err)
+	t.Run("three-members", func(t *testing.T) {
+		t.Parallel()
+		h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "group"}, false)
+		s := h.awaitStaging("the three-member staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
+		h.assert("member-count", "c-group", []string{"skip-member"}, len(s.Commits) == 3, s.Commits)
+		oracle := h.origin.Clone(t)
+		h.origin.Git(t, oracle, "checkout", "--quiet", "--detach", h.base)
+		parent := h.base
+		for i, p := range h.pulls {
+			command := exec.Command("git", "diff", "--binary", h.base, p.Head)
+			command.Dir = h.work
+			command.Env = h.origin.Environment()
+			patch, err := command.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			apply := exec.Command("git", "apply", "--index", "--3way", "--binary", "-")
+			apply.Dir = oracle
+			apply.Env = h.origin.Environment()
+			apply.Stdin = bytes.NewReader(patch)
+			out, err := apply.CombinedOutput()
+			if err != nil {
+				t.Fatalf("oracle apply: %v %s", err, out)
+			}
+			want := h.origin.Git(t, oracle, "write-tree")
+			got := h.origin.Git(t, h.bare, "rev-parse", s.Commits[i]+"^{tree}")
+			h.assert(fmt.Sprintf("tree-C%d", i+1), "c-group", []string{"swap-members"}, got == want, map[string]string{"got": got, "oracle": want})
+			h.assert(fmt.Sprintf("parent-C%d", i+1), "c-group", nil, h.origin.Git(t, h.bare, "show", "-s", "--format=%P", s.Commits[i]) == parent, s.Commits[i])
+			parent = s.Commits[i]
 		}
-		apply := exec.Command("git", "apply", "--index", "--3way", "--binary", "-")
-		apply.Dir = oracle
-		apply.Env = h.origin.Environment()
-		apply.Stdin = bytes.NewReader(patch)
-		out, err := apply.CombinedOutput()
-		if err != nil {
-			t.Fatalf("oracle apply: %v %s", err, out)
-		}
-		want := h.origin.Git(t, oracle, "write-tree")
-		got := h.origin.Git(t, h.bare, "rev-parse", s.Commits[i]+"^{tree}")
-		h.assert(fmt.Sprintf("tree-C%d", i+1), "c-group", []string{"swap-members"}, got == want, map[string]string{"got": got, "oracle": want})
-		h.assert(fmt.Sprintf("parent-C%d", i+1), "c-group", nil, h.origin.Git(t, h.bare, "show", "-s", "--format=%P", s.Commits[i]) == parent, s.Commits[i])
-		parent = s.Commits[i]
-	}
-	ref := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+s.Pushes[0].Ref)
-	h.assert("origin-ref-is-staging-sha", "c-group", nil, ref == s.SHA, ref)
-	report := h.cli("merge-bot-staging", "--repo", runtimeRepo, "--day", s.StartedAt.UTC().Format(time.DateOnly))
-	h.assert("cli-shows-staging", "c-group", nil, strings.Contains(report, s.ID.String()) && strings.Contains(report, "passed"), report)
-	h.checkStaging(s)
+		ref := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+s.Pushes[0].Ref)
+		h.assert("origin-ref-is-staging-sha", "c-group", nil, ref == s.SHA, ref)
+		report := h.cli("merge-bot-staging", "--repo", runtimeRepo, "--day", s.StartedAt.UTC().Format(time.DateOnly))
+		h.assert("cli-shows-staging", "c-group", nil, strings.Contains(report, s.ID.String()) && strings.Contains(report, "passed"), report)
+		h.checkStaging(s)
+	})
 	if *mergeBotRuntimeControl == "" || *mergeBotRuntimeControl == "private-stacked" {
 		t.Run("main-head-missing-private-names", func(t *testing.T) {
+			t.Parallel()
 			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "main-missing-private", MissingPrivate: 1}, false)
 			var got mergebot.Group
 			testwait.Until(t, "the group with the missing check", func() (withOutput[string], bool) {
@@ -272,6 +289,7 @@ func runtimeGroup(t *testing.T) {
 			h.assert("other-heads-stage", "c-staging-runtime", nil, len(staged.Members) == 2, staged)
 		})
 		t.Run("stacked-head-without-private-names", func(t *testing.T) {
+			t.Parallel()
 			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "stacked-private", Members: 2, Stacked: true}, false)
 			var got mergebot.Group
 			testwait.Until(t, "both stacked heads to be judged", func() (withOutput[string], bool) {
@@ -292,6 +310,7 @@ func runtimeStaging(t *testing.T) {
 		return
 	}
 	t.Run("held-unit", func(t *testing.T) {
+		t.Parallel()
 		h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "held-unit", Failure: "missing", Members: 1}, true)
 		mainBefore := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/main")
 		first := h.awaitStaging("one unit to end unknown", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
@@ -431,6 +450,7 @@ func runtimeRed(t *testing.T) {
 			continue
 		}
 		t.Run(c.scenario.Name, func(t *testing.T) {
+			t.Parallel()
 			h := startMergeBotRuntime(t, "stage", c.scenario, true)
 			s := h.awaitStaging("red staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			h.assert("red-verdict", "c-red", runtimeCaseControls("red", c.scenario.Name), s.Verdict == c.verdict, map[string]any{"want": c.verdict, "got": s.Verdict})
@@ -501,6 +521,7 @@ func runtimeRecovery(t *testing.T) {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if name == "merge-group-ci" {
 				runtimeRecoveryGroupCI(t)
 				return
@@ -561,13 +582,14 @@ func runtimeInactive(t *testing.T) {
 	}{{"off", "off", false}, {"print", "print", false}, {"off-dispatch-ci", "off", true}, {"print-dispatch-ci", "print", true}} {
 		mode := tc.mode
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			h := startMergeBotRuntime(t, mode, runtimeScenario{Name: "inactive-" + tc.name, Failure: "one", DispatchCI: tc.dispatch}, false)
 			request, err := http.NewRequest(http.MethodPost, h.githubURL+runtimeRepoPath+"/check-runs", strings.NewReader(`{"name":"visibility-control","head_sha":"control","status":"completed","conclusion":"success"}`))
 			if err != nil {
 				t.Fatal(err)
 			}
 			request.Header.Set("Authorization", "Bearer not_a_secret_runtime_visibility")
-			response, err := http.DefaultClient.Do(request)
+			response, err := h.client.Do(request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -648,6 +670,7 @@ func runtimeTree(t *testing.T) {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			initial := 0
 			if name == "two-candidates" {
 				initial = 2
