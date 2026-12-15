@@ -247,8 +247,8 @@ jobs:
         if: ${{ !cancelled() && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
-  # The pull request's text, then its quality report. The text check keeps its own admission: no
-  # draft or schedule. The report runs on every pull request, a draft too, after the text check
+  # The pull request's title, then its quality report. The title check keeps its own admission: no
+  # draft or schedule. The report runs on every pull request, a draft too, after the title check
   # whatever its result, and nothing it does decides this job's result. A dispatch (a named job,
   # a release comparison, the train or main) starts no pr-title: none of its steps checks anything
   # there, so such a run starts only its route's jobs. Its name keeps the dispatch's own, so no
@@ -259,7 +259,7 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04-arm
-    # Provisional ceiling: 30 minutes of known bounds (text/checkout 10, base writer 3, report 14,
+    # Provisional ceiling: 30 minutes of known bounds (title/checkout 10, base writer 3, report 14,
     # post-report margin 3), plus 5 for the otherwise unbounded report setup. This is unmeasured,
     # not an exception to the ten-minute job criterion.
     # why: .github/ci-notes/ci-job-lint.md#the-quality-report
@@ -268,7 +268,6 @@ jobs:
       JOB_TIMEOUT_MINUTES: 35 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
-      issues: read
       pull-requests: read
       # The quality report reads its own job's wait for a runner.
       actions: read
@@ -278,10 +277,10 @@ jobs:
         env:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          echo "::error::pr-title is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the pull request's text says: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt checks a tree the queue is no longer waiting on."
+          echo "::error::pr-title is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the pull request's title says: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt checks a tree the queue is no longer waiting on."
           exit 1
 
-      # A pull request's quality report reads the whole tree; a merge group's text check reads
+      # A pull request's quality report reads the whole tree; a merge group's title check reads
       # .github alone.
       - if: github.event_name != 'schedule'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -289,16 +288,15 @@ jobs:
           sparse-checkout: ${{ github.event_name != 'pull_request' && '.github' || '' }}
           persist-credentials: false
 
-      - name: Check the pull request's title, body, branch name, commits, comments and reviews
+      - name: Check the pull request's title
         if: ${{ github.event_name != 'schedule' && !github.event.pull_request.draft }}
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
         run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'
 
-      # Every step below is the quality report's: each runs after a failed text check, and none
+      # Every step below is the quality report's: each runs after a failed title check, and none
       # fails the job. The base is the one base writer's answer over the commit targets checks out.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit the quality report measures the change against
@@ -387,28 +385,6 @@ jobs:
           retention-days: 30
           if-no-files-found: error
           overwrite: true
-
-  # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
-  private-names:
-    # why: .github/ci-notes/ci-job-targets.md#routes-and-events
-    # On the merge bot's dispatch (its first attempt, as on a merge group) it runs as
-    # private-names (dispatch), the name the bot reads; workflow_paths.py holds this name and if:.
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) && 'private-names (dispatch)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Check no file names the private deployment repository, company, internal host or tailnet host
-        env:
-          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/check-private-names.sh"
 
   # The arm64 class: every test with neither the x86_64 nor the browser tag. Each leg's steps run
   # in the order .github/scripts/ci-leg.sh's header gives; the leg steps below are shared with the
@@ -968,9 +944,7 @@ jobs:
   # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}
-    # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
-    # the public scan; every other run's verdict reads none of it (its own check run is required).
-    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs, private-names]
+    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs]
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -999,21 +973,12 @@ jobs:
         if: always()
         env:
           NEEDS: ${{ toJSON(needs) }}
-          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          # Exact values only, as ci-route.sh compares them, where GitHub's expressions ignore case.
-          staging=false
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${MERGE_BOT_STAGING:-}" = true ]; then staging=true; fi
-          failed=$(jq -r '.targets.result as $targets | to_entries[] | select(.key != "private-names")
+          failed=$(jq -r '.targets.result as $targets | to_entries[]
             | select(.value.result != "success" and (.value.result != "skipped" or $targets != "success"))
             | .key' <<< "$NEEDS")
           if [ -n "$failed" ]; then
             echo "::error::ci-ok fails: $(echo "$failed" | paste -sd, -) did not succeed, and was not skipped by its own if: while targets succeeded"
             exit 1
           fi
-          scan=$(jq -r '."private-names".result // "absent"' <<< "$NEEDS")
-          [ "$staging" = false ] || [ "$scan" = success ] || {
-            echo "::error::ci-ok fails: private-names ended $scan; a merge-bot staging dispatch requires its public scan"
-            exit 1
-          }

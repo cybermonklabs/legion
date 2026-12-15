@@ -6,20 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
-
-func TestRuntimeRepositoryHasPrivateNamesPolicy(t *testing.T) {
-	if !slices.Contains(mergebot.RepositoryRequiredChecks(runtimeRepo), mergebot.PrivateNamesCheck) {
-		t.Fatalf("runtime repository %q does not require private-names", runtimeRepo)
-	}
-	if slices.Contains(mergebot.RepositoryRequiredChecks("acme/widgets"), mergebot.PrivateNamesCheck) {
-		t.Fatal("another repository unexpectedly requires private-names")
-	}
-}
 
 func TestRuntimeStagingJobsMatchGraphCI(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "merge-bot-runtime", "jobs.json"))
@@ -37,12 +25,12 @@ func TestRuntimeStagingJobsMatchGraphCI(t *testing.T) {
 		job := raw.(map[string]any)
 		seen[job["name"].(string)] = true
 	}
-	for _, name := range []string{"targets", "pr-title (staging)", "test-arm64 (1)", "test-x86_64 (2)", "test-browser (1)", "private-names (staging)", "ci-ok (staging)", "envoy-go-legs / envoy-go (leg 5)", "envoy-go-race-docs / envoy-go-race-docs (leg 3)"} {
+	for _, name := range []string{"targets", "pr-title (staging)", "test-arm64 (1)", "test-x86_64 (2)", "test-browser (1)", "ci-ok (staging)", "envoy-go-legs / envoy-go (leg 5)", "envoy-go-race-docs / envoy-go-race-docs (leg 3)"} {
 		if !seen[name] {
 			t.Errorf("staging jobs lack %q", name)
 		}
 	}
-	for _, name := range []string{"ci-ok", "private-names", "pr-title"} {
+	for _, name := range []string{"ci-ok", "pr-title"} {
 		if seen[name] {
 			t.Errorf("staging jobs expose required name %q", name)
 		}
@@ -53,8 +41,8 @@ func TestRuntimeStagingJobsMatchGraphCI(t *testing.T) {
 		job := raw.(map[string]any)
 		seen[job["name"].(string)] = true
 	}
-	if !seen["ci-ok (dispatch)"] || !seen["pr-title (dispatch)"] || seen["private-names (staging)"] {
-		t.Errorf("dispatch job names = %v, want dispatch verdict and title without private-names", seen)
+	if !seen["ci-ok (dispatch)"] || !seen["pr-title (dispatch)"] {
+		t.Errorf("dispatch job names = %v, want dispatch verdict and title", seen)
 	}
 }
 

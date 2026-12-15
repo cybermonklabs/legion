@@ -58,10 +58,8 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 A candidate needs an affirmative mergeability answer for its current head and base branch, not
 merely the window's readiness from being in the queue. For `cybermonklabs/legion`, the bot
 requires `REQUIRED_CHECKS` in `.github/scripts/workflow_paths.py` alongside the ruleset's checks.
-Its current head needs strict success for `ci-ok` and `pr-title`, and also `private-names`
-when its base is the default branch. A stacked layer stages without `private-names`.
-Slice 3's queue writer will require that check at every exact head before queue entry; this stage
-enforces no queue-entry gate. Neutral and skipped runs do not count.
+Its current head needs strict success for `ci-ok` and `pr-title`.
+Neutral and skipped runs do not count.
 Readiness excludes the window's `merge-window` check and the bot's `merge-bot` check.
 
 Issue acceptance is a separate fact from the `before_merge` checks. The bot reads the newest
@@ -145,8 +143,8 @@ The `/v1/staging` and `/v1/staging-refs/delete` endpoints are in-cluster worker 
 public API routes.
 
 In staging CI mode, run selection binds the exact SHA and numbered ref, and the bot reads
-attempt 1 even after a human reruns the run. The judge requires completed jobs and both
-`ci-ok (staging)` and `private-names (staging)` to succeed. In dispatch CI mode, the bot
+attempt 1 even after a human reruns the run.
+The judge requires completed jobs and a successful `ci-ok (staging)`. In dispatch CI mode, the bot
 dispatches `ci.yaml` with the staging base and `merge-bot-staging` input and judges the
 returned run's `ci-ok (dispatch)` result. A dispatch with no confirmed run ID cannot pass.
 In dispatch CI mode the bot mints the repository's Actions: write token, as it mints
@@ -407,7 +405,7 @@ staging departure. A stored notice claim likewise does not prove comment deliver
 
 ## Operator checks
 
-`merge-bot-check --help` lists its six subcommands. Each subcommand's `--help` describes its
+`merge-bot-check --help` lists its five subcommands. Each subcommand's `--help` describes its
 inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid arguments and
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
@@ -418,7 +416,6 @@ retains the collected evidence, including an unsuccessful check.
   It refuses the production repository. Never use this check as a read-only production query.
 - `writer` compares queue entry/removal evidence with the journal and bypass list.
 - `goal` checks group timing, cancellations and new failures on exact landed trees.
-- `private-names` checks recorded groups for incorrect omissions caused by the private-name scan.
 
 `dispatch merge-bot-shadow` and `dispatch merge-bot-staging` read one repository and UTC day.
 Their `--json` option prints the complete wire record. These commands write nothing to GitHub.

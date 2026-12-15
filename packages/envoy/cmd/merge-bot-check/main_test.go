@@ -98,7 +98,7 @@ func TestSubcommandHelpDescribesChecksAndEvidenceBeforeFlags(t *testing.T) {
 	}{
 		{"staging", []string{"staging", "SHA", "jobs", "cache", "native", "invocation"}},
 		{"github-groups", []string{"earlier groups", "scratch", "trees", "merge times"}},
-		{"required-set", []string{"ruleset", "pr-title", "legion-verdict", "merge-bot", "private-names"}},
+		{"required-set", []string{"ruleset", "pr-title", "legion-verdict", "merge-bot"}},
 		{"writer", []string{"queue", "journal", "bypass", "timelines"}},
 		{"goal", []string{"readiness", "cancellations", "landed trees", "main record"}},
 	} {

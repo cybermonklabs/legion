@@ -42,7 +42,7 @@ func TestRepositoryRequiredChecksAreWorkflowPathsRequiredChecks(t *testing.T) {
 	if err := requiredCheckDifference(string(data), mergebot.RepositoryRequiredChecks("cybermonklabs/legion")); err != nil {
 		t.Fatal(err)
 	}
-	changed := strings.Replace(string(data), `"private-names")`, `"private-names", "legion-verdict")`, 1)
+	changed := strings.Replace(string(data), `REQUIRED_CHECKS = (`, `REQUIRED_CHECKS = ("legion-verdict", `, 1)
 	if err := requiredCheckDifference(changed, mergebot.RepositoryRequiredChecks("cybermonklabs/legion")); err == nil || !strings.Contains(err.Error(), "legion-verdict") {
 		t.Fatalf("extra check control: %v", err)
 	}

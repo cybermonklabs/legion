@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The merge bot and merge-bot-check no longer require or read a private-names
+  check, which the repository no longer runs. A pull request's head needs ci-ok
+  and pr-title, stacked or not; a staging run passes on ci-ok (staging) alone.
+  merge-bot-check loses its private-names subcommand, and required-set fails a
+  ruleset that still requires private-names.
+time: 2026-12-15T16:58:14.509Z
+custom:
+  Issue: unhide-theorem

@@ -66,7 +66,6 @@ Each embedded copy is the Dispatch version of `ci-reading.py`, byte for byte, it
 `reading.json` keeps it with the exit status and the state (`complete`, `stopped` at exit 3 or at the limit, `pending` at exit 4, else `failed`), the window the report's first line names, the reading's run time in seconds, and the pull requests merged into `main` in that window.
 
 The summary keeps every line the reading prints, as printed.
-Before anything is kept, `check-private-names.sh` runs in its public-only mode over those lines, and the reading is refused, with nothing published, when the script refuses them.
 
 Version 23 reads the merge train's lines from the train issue's Dispatch comments.
 The public run reads no Dispatch: a manifest may bind `reading.train_lines`, a file of this repository at the manifest's commit, with its `path`, `sha256` and `bytes`, which the private adapter wrote.

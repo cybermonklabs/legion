@@ -7,11 +7,11 @@ The validator exposes its already-written route as a step output for `targets`' 
 
 ## The intermediate job layout
 
-The workflow has nine job definitions. The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 7 ([legs from the selection](#legs-from-the-selection)).
+The workflow has eight job definitions. The graph-selected test jobs are `test-arm64`, `test-x86_64` and `test-browser`, each with the legs its selection needs, at most 12, 15 and 7 ([legs from the selection](#legs-from-the-selection)).
 The native callers `envoy-go-legs` and `envoy-go-race-docs` remain temporarily: five unit legs and three document-service race legs, with only race-docs leg 3 admitted on a pull request.
-The other jobs are `targets`, `pr-title`, `private-names` and `ci-ok`.
+The other jobs are `targets`, `pr-title` and `ci-ok`.
 No job builds the listener image: `test-x86_64`'s image leg builds it for the tests that read it ([the listener image](ci-job-test-x86_64.md#the-listener-image)).
-`pr-title` holds the pull-request quality report as well as the text check; `targets` neither produces nor waits for that report.
+`pr-title` holds the pull-request quality report as well as the title check; `targets` neither produces nor waits for that report.
 The two native calls are not evidence that the native-to-Bazel port is complete.
 
 A new test joins CI through its Bazel target and declared inputs, not a job catalog, configuration manifest, path filter or label.
@@ -49,7 +49,7 @@ The merge bot dispatches ci.yaml with `migration-base` and `merge-bot-intent` (a
 ci-route.sh routes it as `group` on those refs alone, and refuses either input beside a job or `two-builds-previous`, or on any other ref.
 A merge-bot dispatch that carries `merge-bot-intent` must also carry `merge-bot-staging: true`; ci-route.sh refuses one that does not.
 The run's title is `merge-bot check <intent>`, which the bot binds its run by; every other run's `run-name` evaluates to nothing, so GitHub gives it the event's own title.
-The run is a merge group of the bot's: `private-names (dispatch)` runs on its first attempt, ci-ok refuses its re-run attempts, its legs check the merged registry range, and its concurrency group is its own, never cancelled.
+The run is a merge group of the bot's: ci-ok refuses its re-run attempts, its legs check the merged registry range, and its concurrency group is its own, never cancelled.
 The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
@@ -174,10 +174,9 @@ An off-main dispatch names its verdict `ci-ok (dispatch)`.
 A dispatch starts no pr-title, since none of its steps checks anything there: a named job, a release comparison or the train starts only its route's jobs (a release comparison's dispatch, `targets` and `test-x86_64`); pr-title's name still gives a dispatch `pr-title (dispatch)`.
 A dispatch runs on the branch head that a pull request also uses, so plain names would let a reader that takes check runs by name confuse the branch-tree result with the pull request's merge-tree result.
 A main dispatch keeps the plain `ci-ok`: it is the bypass verdict on main's tip.
-On a schedule pr-title is named `pr-title (schedule)` and checks no pull-request text.
-On a draft pull request `pr-title` runs the quality report but skips text validation; a ready pull request validates its text before starting the report.
+On a schedule pr-title is named `pr-title (schedule)` and checks no pull request's title.
+On a draft pull request `pr-title` runs the quality report but skips the title check; a ready pull request checks its title before starting the report.
 A skipped job's check is a pass, so the required-check name must not be attached to an event that checks nothing.
-The independent private-names check keeps the [merge-group shape](private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request) rather than joining the aggregate verdict; on the merge bot's dispatch it runs as `private-names (dispatch)`, on the first attempt alone.
 
 ## Reading a scheduled run's coverage
 
@@ -204,7 +203,7 @@ It uses arm64 because querying the graph does not need x86_64 and the runner poo
 
 ## The selection and the verdict
 
-The `ci-ok` job needs every other ci.yaml job except `private-names`, whose own check is separate.
+The `ci-ok` job needs every other ci.yaml job.
 It fails when `targets` fails or is skipped, or any needed job fails or is cancelled.
 A skipped work job is accepted only with successful `targets`, so the skip came from its event condition rather than a failed selection.
 Its first step fails it on any attempt but the first of a merge group, the queue's or the merge bot's: a failed-only re-run keeps the jobs attempt 1 passed, and the queue and the bot read attempt 1.

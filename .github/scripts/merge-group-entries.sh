@@ -3,7 +3,7 @@
 # one line each, oldest first, as `<sha> <number>`: a squash commit of the range and the pull
 # request whose number its subject ends with. It is the one reader of that range:
 # .github/scripts/priority-conflicts.sh holds every pull request of it to the priority pull
-# requests, and .github/scripts/find-pr-payload.sh hands check-pr-text.sh the payload of each, for
+# requests, and .github/scripts/find-pr-payload.sh hands check-pr-title.sh the payload of each, for
 # `.github/workflows/ci.yaml#pr-title` job.
 #
 # The range runs from the comparison base to the head. The queue builds each group on the head of

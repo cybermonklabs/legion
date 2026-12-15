@@ -9,8 +9,6 @@ func TestRequiredSetFromFile(t *testing.T) {
 	for _, tc := range []fixtureCase{
 		{"today", 1, "ci-ok"},
 		{"cutover-base", 0, ""},
-		{"cutover-private-names", 0, ""},
-		{"cutover-both-optional", 0, ""},
 		{"cutover-extra-ci-ok", 1, "ci-ok"},
 		{"cutover-extra-other", 1, "unexpected-check"},
 		{"lacks-pr-title", 1, "pr-title"},

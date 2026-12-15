@@ -105,7 +105,6 @@ type runtimeScenario struct {
 	NoRetrySetting            bool
 	HoldCI                    bool
 	Members                   int
-	MissingPrivate            int
 	Stacked                   bool
 	DispatchCI                bool // dispatch CI mode for a scenario whose name does not say it
 }
@@ -271,11 +270,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	ci := makeCIStateBucket(t, h.nats)
 	t.Cleanup(ci.StopWatch)
 	for _, p := range h.pulls {
-		checks := []string{"ci-ok", "pr-title"}
-		if p.BaseRef == "main" && p.Number != scenario.MissingPrivate {
-			checks = append(checks, "private-names")
-		}
-		for i, check := range checks {
+		for i, check := range []string{"ci-ok", "pr-title"} {
 			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: runtimeOwner, Repo: runtimeName, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
 				t.Fatal(err)
 			}

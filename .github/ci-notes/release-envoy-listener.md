@@ -43,11 +43,11 @@ release_publish keeps its job-level `release-envoy-listener` group with `queue: 
 workflow-level group coalesces runs that have started no job, the job-level one serializes the jobs
 of runs that have already built and pushed an image, and none of them is dropped.
 
-## Why the workflow level permissions are empty, and the three kinds of job
+## Why the workflow level permissions are empty, and the two kinds of job
 
 Every job declares its own permissions (ref, targets, build, docker, docker_push,
 merge_window_docker, merge_window_push, image_index, merge_window_index, attest,
-merge_window_attest, release_build, dispatch_grant, release_names, release_publish); nothing runs
+merge_window_attest, release_build, dispatch_grant, release_publish); nothing runs
 under this workflow-level default, so it stays empty rather than becoming an unreviewed grant to a
 job added later with no block of its own.
 
@@ -64,9 +64,6 @@ release-push.sh, git, gh, jq, sha256sum, `docker buildx imagetools` and the pinn
 steps. None of them restores a cache (`cache-mode: none`), and the deploy key is in the env of the
 one step that pushes the tag. .github/scripts/check-release-credentials.sh counts packages: write
 among the write scopes, so it refuses this shape's undoing.
-release_names is the third kind: it holds the deployment's term list and no write scope, and runs
-no dependency code. It checks the changelog entries release_build rendered for private names, and
-release_publish releases only when it succeeded.
 
 ## The arguments of the one version computation
 
@@ -318,19 +315,12 @@ The document is the module's own code run, so dispatch_grant is a build job: con
 no secret, and the tripwire last. It is a job of its own rather than a step of release_build,
 whose 10-minute limit it would share: release_build took 2 min 6 s, 2 min 23 s and 6 min 56 s in
 main's runs 47651135877, 47642134779 and 47635154283 (2026-12-06). dispatch_grant runs after
-release_build succeeds and chooses a release, as release_names does, so a run that cuts no release
-renders no document. Its `if:` calls `always()` and tests release_build's result before reading
-its skip output, as check-release-credentials.sh's rule 5 requires with a skippable ancestor.
+release_build succeeds and chooses a release, so a run that cuts no release renders no document.
+Its `if:` calls `always()` and tests release_build's result before reading its skip output, as
+check-release-credentials.sh's rule 5 requires with a skippable ancestor.
 A published release that lacks the document gets it from
 .github/workflows/dispatch-grant-backfill.yaml, rendered at its own commit
 (.github/ci-notes/dispatch-grant-backfill.md).
-
-## What release_names checks
-
-release_names uses .github/actions/private-names-release-notes on the rendered changelog
-if release_build produced one. Its own `release` Environment supplies the term list without
-putting it in the build job. release_publish needs release_names, and its release steps run
-only when it succeeds. `latest` still moves, since the image carries no changelog.
 
 ## What release_publish does, and what it runs
 
@@ -357,7 +347,7 @@ A failure or skip in either chain skips release_publish, so that run moves no `l
 publishes no release. Any index already pushed stays in the registry. A rerun of failed jobs or a
 later run on main can release the commit. Once both attestations succeed, `latest` moves whatever
 release_build did;
-the release steps run only on its success, release_names' and dispatch_grant's, and once
+the release steps run only on its success and dispatch_grant's, and once
 "Confirm the version" finds no other run took the version. release_publish needs targets too: it
 holds contents: write, the deploy key and the rest, so it runs no script to derive the image it
 tags and reads back, and takes it from targets' output, which `needs` carries only to a job naming

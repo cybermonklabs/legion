@@ -29,7 +29,6 @@ _BUILD_DATA = _PACKAGE + [
 # Code pin, the test helpers of envoy-client and pi-shared, and contracts' fixtures.
 _TEST_DATA = _BUILD_DATA + [
     "//:reads_claude_envoy",
-    "//.github/actions/private-names-packed-plugin:all_files",
     "//.github/scripts:reads_claude_envoy",
     "//packages/contracts:reads_claude_envoy",
     "//packages/envoy-client:test_support",
@@ -205,7 +204,6 @@ bun_script_test(
         "tests/pack-check.sh",
     ],
     data = _BUILD_DATA + [
-        "//.github/actions/private-names-packed-plugin:all_files",
         "//.github/scripts:reads_claude_envoy",
         "//:reads_claude_envoy",
         "//scripts:daemon-contract.sh",

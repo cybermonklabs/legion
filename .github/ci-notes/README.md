@@ -4,13 +4,13 @@ A file of `.github/workflows/` names its jobs, their triggers, their conditions,
 No workflow consults path filters for CI selection: the `.github/workflows/ci.yaml#targets` job selects tests from the Bazel graph after bazel-diff over the change's base and head, and each test leg runs its part with `bazel test`.
 The [targets notes](ci-job-targets.md#graph-selection-and-partitioning) explain selection; the [test-leg notes](ci-job-test-arm64.md) explain execution.
 A `run:` body of more than 10 lines is a script under `.github/scripts/`, run by its path, with each budget comment on the line it sizes, but for two kinds of job.
-A body stays inline where its job makes no checkout, and where its job holds a credential of a release workflow, as `release.yaml`'s publish job does, because `.github/scripts/check-release-credentials.sh` refuses a credentialed job that runs any script under a `scripts/` directory but `.github/scripts/release-push.sh` and `.github/scripts/check-private-names.sh`, each run by its path behind `$GITHUB_WORKSPACE/`.
+A body stays inline where its job makes no checkout, and where its job holds a credential of a release workflow, as `release.yaml`'s publish job does, because `.github/scripts/check-release-credentials.sh` refuses a credentialed job that runs any script under a `scripts/` directory but `.github/scripts/release-push.sh`, run by its path behind `$GITHUB_WORKSPACE/`.
 The longer bodies of `ci.yaml` are moved, and so are those of `dispatch-browser.yaml`, of `release.yaml` and of `tool-fallback.yaml`, but for those two kinds of job.
 The bodies of the other workflow files are not moved yet, and a file that reaches the size limit moves its bodies then, as the size check's refusal says.
 A derivation or a history goes in `.github/ci-notes/<the workflow file's name without its suffix>.md`, and the step it belongs to keeps one comment line, `# why: .github/ci-notes/<file>.md#<the section's anchor>`, that names it; a value's own arithmetic stays on its line in the workflow file.
 `ci.yaml` has no omnibus notes file: a fact its code does not show stays beside the step or in narrowly scoped notes for that job.
 The graph jobs use ci-job-targets.md, ci-job-test-arm64.md, ci-job-test-x86_64.md and ci-job-test-browser.md.
-`.github/scripts/check-workflow-files.sh` holds each workflow file to 64,000 bytes and 45 unique reusable workflow calls. It also checks YAML, timeout bookkeeping, Postgres service settings, reusable workflow permissions, required check names and conditions, Bun test reporting, cache save and restore pairs, and CI-results workflows; its header describes the checks.
+`.github/scripts/check-workflow-files.sh` holds each workflow file to 64,000 bytes and 45 unique reusable workflow calls. It also checks YAML, timeout bookkeeping, Postgres service settings, reusable workflow permissions, Bun test reporting, cache save and restore pairs, and CI-results workflows; its header describes the checks.
 It also refuses, in every action file under `.github/actions`, a `${{` outside `runs`, an input's `default` and an output's `value`: the runner reads it there as an expression with no context, and fails to load the action for every job that uses it.
 The number is 64,000 because GitHub starts no run at all for a workflow file above its cap of 500 KB and signals that only as a run with no jobs in it, so the limit a reader is held to is a readable file rather than a parser's limit.
 The Bazel test `.github/scripts/BUILD.bazel#check_workflow_files` runs the check in a test leg of ci.yaml wherever a change reaches it, and `.github/workflows/workflow-files.yaml` runs it a second time in a file small enough to start when `ci.yaml` is too large to.
@@ -25,10 +25,9 @@ The checker reports the shared loader's action-input refusals without discarding
 ## The workflow boundary harnesses
 
 The Bazel test `.github/scripts/BUILD.bazel#check_workflow_files_test` runs `.github/scripts/check-workflow-files.test.sh` for GitHub's 500,000-byte cap, the local 64,000-byte and 45-call limits at their boundaries, invalid YAML, repeated and aliased keys, reusable-workflow permission grants, workflow-command escaping and the runner's action-metadata expression contexts.
-It also checks the `private-names` check's conditions and permitted posting jobs, so another job cannot substitute a passing check for the private-name guard.
 The harness symlinks the real checker into miniature repositories and uses `.github/scripts/test-lib.sh`, as the other shell harnesses do.
 It does not test timeout bookkeeping, Postgres test settings or ordinary CI check-name conventions.
-`.github/scripts/BUILD.bazel#ci_workflow_rules_test` runs `.github/scripts/ci-workflow-rules.test.sh` for rules 12 to 14, 18 and 19.
+`.github/scripts/BUILD.bazel#ci_workflow_rules_test` runs `.github/scripts/ci-workflow-rules.test.sh` for rules 12, 14, 18 and 19.
 
 `.github/scripts/BUILD.bazel#workflow_paths_test` runs `.github/scripts/workflow_paths.test.sh` only for the YAML loader's duplicate-key and aliased-merge-key refusals and its valid alias/merge controls, not for the CI path model.
 YAML requires unique mapping keys and treats an alias as another occurrence of its node ([YAML 1.2.2, representation graph](https://yaml.org/spec/1.2.2/#321-representation-graph)); a written key may override a merged key ([YAML merge type](https://yaml.org/type/merge.html)).

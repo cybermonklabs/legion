@@ -96,8 +96,6 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 				name = "ci-ok (dispatch)"
 			case "pr-title (staging)":
 				name = "pr-title (dispatch)"
-			case "private-names (staging)":
-				continue
 			}
 		}
 		if run.Event == "workflow_dispatch" && h.dispatchCI() && h.scenario.Failure != "" && name == "ci-ok (dispatch)" {

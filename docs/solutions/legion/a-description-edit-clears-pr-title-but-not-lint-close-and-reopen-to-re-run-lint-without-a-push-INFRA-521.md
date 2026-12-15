@@ -7,7 +7,7 @@ tags:
   - pr-body
   - github-actions
 date: 2026-10-27
-status: active
+status: superseded — check-pr-text.sh is deleted; check-pr-title.sh reads the pull request's title alone, and no job scans its description
 module: .github/workflows
 related_issues:
   - "INFRA-521"

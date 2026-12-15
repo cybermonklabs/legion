@@ -13,8 +13,6 @@ import (
 // current head.
 const CIOKCheck = "ci-ok"
 
-const PrivateNamesCheck = "private-names"
-
 // RepositoryRequiredChecks matches REQUIRED_CHECKS in .github/scripts/workflow_paths.py for
 // cybermonklabs/legion; TestRepositoryRequiredChecksAreWorkflowPathsRequiredChecks checks parity.
 func RepositoryRequiredChecks(repo string) []string {
@@ -24,7 +22,7 @@ func RepositoryRequiredChecks(repo string) []string {
 	return nil
 }
 
-var legionRequiredChecks = [...]string{CIOKCheck, "pr-title", PrivateNamesCheck}
+var legionRequiredChecks = [...]string{CIOKCheck, "pr-title"}
 
 // IssueResults is what the caller read of one pull request's Dispatch issue: its planned owner
 // acceptance and its Verification document's before_merge checks (api.GateReader.ResultsAt).
@@ -57,11 +55,12 @@ type Readiness struct {
 
 // Ready decides whether the bot takes pr at its current head and admission pass.
 // It requires the repository's list from RepositoryRequiredChecks beside the snapshot's ruleset
-// checks. A Legion stacked head needs no private-names check, including when the ruleset requires it.
+// checks.
 // Every fact is read at the head the pull request has now; nothing a tree writes is a fact here.
 // The first fact that does not hold is the answer's code:
 //
-//   - The repository's default branch was read (LeftOutFactDefaultBranch).
+//   - The repository's default branch was read (LeftOutFactDefaultBranch): Build tells a stacked
+//     layer from a head based on the default branch by it.
 //   - Its tree has not turned it back into a draft (LeftOutDraft), and the window frees it at this
 //     pass (admission.Kind is mergewindow.Free): those two are the explicit holds, and the bot
 //     keeps no store of holds of its own. A head the window holds is
@@ -100,16 +99,6 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 		return notRead(LeftOutFactDefaultBranch)
 	}
 	repositoryChecks := RepositoryRequiredChecks(repo)
-	skipPrivateNames := pr.BaseRef != defaultBranch && slices.Contains(repositoryChecks, PrivateNamesCheck)
-	if skipPrivateNames && slices.Contains(required, PrivateNamesCheck) {
-		filtered := make([]string, 0, len(required)-1)
-		for _, name := range required {
-			if name != PrivateNamesCheck {
-				filtered = append(filtered, name)
-			}
-		}
-		required = filtered
-	}
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
@@ -153,8 +142,7 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	for group, names := range [][]string{repositoryChecks, required} {
 		for i, name := range names {
 			if slices.Contains(names[:i], name) || (group == 1 && slices.Contains(repositoryChecks, name)) ||
-				name == mergewindow.CheckRunName || name == mergewindow.BotCheckRunName || name == CIOKCheck ||
-				(name == PrivateNamesCheck && skipPrivateNames) {
+				name == mergewindow.CheckRunName || name == mergewindow.BotCheckRunName || name == CIOKCheck {
 				continue
 			}
 			if !slices.Contains(pr.SuccessfulChecks, name) {

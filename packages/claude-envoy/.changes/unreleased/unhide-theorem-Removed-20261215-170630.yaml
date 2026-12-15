@@ -1,0 +1,7 @@
+kind: Removed
+body: |-
+  The release publishes the Claude Code and Codex plugins without a private-name scan of the packed
+  tarball, and the README no longer describes one.
+time: 2026-12-15T17:06:30Z
+custom:
+    Issue: unhide-theorem

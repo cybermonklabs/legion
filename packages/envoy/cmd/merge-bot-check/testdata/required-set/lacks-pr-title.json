@@ -8,8 +8,7 @@
         "parameters": {
           "required_status_checks": [
             { "context": "merge-bot" },
-            { "context": "legion-verdict" },
-            { "context": "private-names" }
+            { "context": "legion-verdict" }
           ]
         }
       }
