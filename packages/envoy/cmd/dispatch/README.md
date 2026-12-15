@@ -355,7 +355,8 @@ A deployment that holds no private project and no restricted member answers ever
   A check result is also held to the project of the issue its check belongs to.
   A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
 
-- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; the lists of projects, project default assignees, issues and events; a session's messages, files and answers; broadcasts; asks, the Inbox and its counts and writes; the caller's threads, answers, reviews, marks and read states; block links; and Define; or each member of a batch read runs its own route's gate.
+- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; the lists of projects, project default assignees, issues and events; a session's messages, files read by slug, and answers; broadcasts; asks, the Inbox and its counts and writes; the caller's threads, answers, reviews, marks and read states; block links; and Define; or each member of a batch read runs its own route's gate.
+  The list of a session's files is `sightPath`: its path names the session, and the gate holds it to the rule that reads the session's conversation.
   A caller that sees every row runs each statement as before.
   A row of a project the caller does not see is left out of every page, total and count, and an id or a key that names one answers as one nobody holds.
   A caller that does not see every row is answered `400 MESSAGE_INPUT`, and nothing is stored, for a send to a session it may not see, one nobody holds among them.
