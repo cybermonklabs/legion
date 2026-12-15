@@ -83,6 +83,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -652,11 +653,11 @@ func (r *staleBackgroundLive) seed() {
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		keys := make([]string, 0, len(r.order))
 		for _, w := range r.order {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := recordtest.SeedAt(ctx, tx, r.records, record.Issue{
 				Key: w.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: w.issue,
 				Project: r.cfg.Project, Title: "the stale plugin proof's worker " + w.name, Phase: phase.Implementing,
 				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
+			}, phase.Implementing); err != nil {
 				return err
 			}
 			keys = append(keys, w.issue)

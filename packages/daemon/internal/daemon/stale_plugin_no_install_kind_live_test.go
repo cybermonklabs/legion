@@ -85,6 +85,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -429,11 +430,11 @@ func (r *noInstallKind) seed(cfg config.Config) {
 	repo := burstableLiveRepository.String()
 	records := record.NewStore()
 	if err := store.Transact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{
+		if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{
 			Key: r.issue, Repo: repo, DefaultBranch: "master", GitHubRepo: repo, Project: r.project, Tree: r.issue,
 			Title: "A Claude Code worker on an older plugin", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 			HandedOver: true, Rank: "U",
-		}); err != nil {
+		}, phase.Implementing); err != nil {
 			return err
 		}
 		return records.PutSlot(ctx, tx, record.Slot{Issue: r.issue, Index: 0, AdmittedAt: time.Now()})

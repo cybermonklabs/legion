@@ -1,10 +1,10 @@
 package supervise
 
 // An automatic stale-plugin replacement stops the process it lets go before the runtime resumes
-// the session over it (launchNow, launchTry.stopsLetGo, launchTries): that process is a live one,
+// the session over it (launchNow, launchTry.stopFirst, launchTries): that process is a live one,
 // served while its refresh waited, and the runtime's Resume only waits a previous incarnation out
 // (runtime.Runtime.Resume), so a start over it fails, is charged a launch failure and moves the
-// claim two generations. A launch of any other cause keeps its sequence.
+// claim two generations. A launch over a process already gone keeps its sequence.
 
 import (
 	"context"
@@ -338,8 +338,8 @@ func (r *podGateAtStop) heldAtStops() []claim.Token {
 }
 
 // refusedResumeStopLine is the line a replacement writes where the runtime refuses the stop of
-// the process it let go before its start (stopLetGo, launchTries).
-const refusedResumeStopLine = "supervise: the runtime did not confirm the stop of the process this launch let go; the launch waits for the runtime's resume to find that process gone all the same"
+// the process it let go before its start (launchTries).
+const refusedResumeStopLine = "supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out"
 
 // A stop the runtime refuses before the replacement's start is no silent fall-through: it is
 // logged at Warn and recorded (stopUnconfirmed), and the try goes on to its start, whose Resume
@@ -408,36 +408,24 @@ func wantStaleRefusal(t *testing.T, err error) {
 	}
 }
 
-// A launch of any other cause keeps its sequence: no Suspend of the process it replaces before
-// the Resume over it. A death's process is gone already, and a repoint's relaunch goes through
-// the launch path a death uses (repoint_test.go), which leaves the previous incarnation to the
-// runtime's Resume.
-func TestALaunchOfAnotherCauseStopsNothingBeforeItsResume(t *testing.T) {
-	for _, row := range []struct {
-		name string
-		kind runtime.ObservationKind
-	}{
-		{name: "death", kind: runtime.Gone},
-		{name: "repoint", kind: runtime.StaleAddress},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateIdle)
-			replaced, generation := h.locator(), h.generation()
+// A launch whose process is already gone keeps its sequence: no Suspend of the process it replaces
+// before the Resume over it (stopsFirst names only replacements of a process that still runs).
+func TestALaunchOverAGoneProcessStopsNothingBeforeItsResume(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateIdle)
+	replaced, generation := h.locator(), h.generation()
 
-			h.observe(row.kind)
+	h.observe(runtime.Gone)
 
-			h.wantState(StateLaunching)
-			at, calls := h.resumeOf(generation + 1)
-			if at < 0 {
-				t.Fatalf("no Resume started generation %d (calls: %v)", generation+1, h.rt.Methods())
-			}
-			if prev := calls[at].Previous; prev == nil || *prev != replaced {
-				t.Errorf("generation %d resumed over %+v, want the process the claim ran, %+v", generation+1, prev, replaced)
-			}
-			if n := suspendsOf(calls[:at], replaced); n != 0 {
-				t.Errorf("the process was suspended %d times before its Resume, want none (calls: %v)", n, h.rt.Methods())
-			}
-		})
+	h.wantState(StateLaunching)
+	at, calls := h.resumeOf(generation + 1)
+	if at < 0 {
+		t.Fatalf("no Resume started generation %d (calls: %v)", generation+1, h.rt.Methods())
+	}
+	if prev := calls[at].Previous; prev == nil || *prev != replaced {
+		t.Errorf("generation %d resumed over %+v, want the process the claim ran, %+v", generation+1, prev, replaced)
+	}
+	if n := suspendsOf(calls[:at], replaced); n != 0 {
+		t.Errorf("the process was suspended %d times before its Resume, want none (calls: %v)", n, h.rt.Methods())
 	}
 }
