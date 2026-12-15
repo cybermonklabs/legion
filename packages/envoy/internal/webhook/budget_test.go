@@ -400,7 +400,6 @@ func TestAGitHubDeliveryWaitingForRoomEndsAtItsOwnDeadline(t *testing.T) {
 		bodies := NewBodyBudget(budget, nil)
 		handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodies)
 		holder := bodies.begin(githubRoomWait)
-		defer holder.release()
 		if err := holder.charge(context.Background(), budget+1); err != nil {
 			t.Fatalf("the holder's charge: %v", err)
 		}
