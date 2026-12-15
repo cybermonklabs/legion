@@ -244,6 +244,9 @@ type DeliveryRun struct {
 	URL          string                 `json:"url"`
 	HeadBranch   *string                `json:"head_branch"`
 	Event        *string                `json:"event"`
+	// Unrelayed is whether GitHub's lane relays nothing of the run (laneRelays), which no column
+	// holds: a write that stores it running owes its end (upsertRun).
+	Unrelayed bool `json:"-"`
 }
 
 // Created is when GitHub created the run, which bounds the runs a window reads (windowApplyRunsCreated,

@@ -2,9 +2,12 @@
 --
 -- With DISPATCH_CI_EVENTS_INTAKE on, the GitHub intake reads no deploy or PR-checks run of the deploy
 -- repository, since the CI lane carries the same deliveries; it owes the run's read for each such
--- envelope instead, under the reason 'lane', due a grace later (delivery.Intake.oweLaneRun). No read
--- was made for such a row. The repair settles it with no read where the stored run already holds
--- what the envelope reported (delivery.storedRunMeets), and reads GitHub where the lane lost it.
+-- envelope instead, under the reason 'lane', due a grace later (delivery.Intake.oweLaneRun). The CI
+-- intake owes 'lane' reads too: of a run at the attempt of a job that came before that attempt's
+-- run delivery (delivery.ciIntake.holdJob), and of the end of a run it stored running whose
+-- deliveries the listener does not relay, a pull request's run among them (delivery.oweRunEnd). No
+-- read was made for such a row. The repair settles it with no read where the stored run already
+-- holds what was owed (delivery.storedRunMeets), and reads GitHub where the lane lost it.
 --
 -- The widening follows 20261211035406_agent_token_scopes_issue_create.up.sql: the reason check is
 -- replaced in one statement, dropped without cascade and added back not valid, so no stored row is

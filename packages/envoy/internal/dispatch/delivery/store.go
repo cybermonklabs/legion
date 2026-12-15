@@ -132,6 +132,18 @@ func RecordEventAt(ctx context.Context, pool *store.Pool) error {
 	return err
 }
 
+// recordEventIssued advances delivery_settings.last_event_at to issued, when the webhook listener
+// stored the delivery the CI intake applied, at most the database's now(), and never moves it
+// backward: a delivery stored long ago, as a durable made again replays the lane's retained ones,
+// moves it no later than that delivery's own time.
+func recordEventIssued(ctx context.Context, pool *store.Pool, issued time.Time) error {
+	_, err := pool.Exec(ctx, `
+		update delivery_settings set last_event_at = greatest(last_event_at, least($1::timestamptz, now()))
+		where singleton
+	`, issued)
+	return err
+}
+
 // RecordReconcileSuccess sets delivery_settings.last_reconcile_at to t and clears last_error:
 // called only once a reconcile pass's every GitHub-touching step has actually succeeded.
 // last_reconcile_at deliberately does NOT advance on a failed pass (see RecordReconcileError) --
@@ -638,16 +650,26 @@ func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 // upsertRun is UpsertRun. A reported run is what one GitHub delivery said of the run when GitHub
 // sent it (ciIntake), not GitHub's answer to a read made now, and deliveries arrive late, twice and
 // out of order: such a write changes a stored row only where the row holds the same commit and an
-// earlier attempt, or the same attempt not completed yet or completed again, so a delivery behind
-// the row never moves it back.
+// earlier attempt, or the same attempt not completed yet, so a delivery behind the row never moves
+// it back, and a completed delivery replayed after a read stored the run ended rewrites nothing.
+//
+// A write that stores the run running where GitHub's lane relays nothing of it (run.Unrelayed)
+// owes the read of its end in the same transaction, due ciRunEndGrace later (oweRunEnd), so no
+// writer, the reconcile's included, stores such a start without the read that recovers a lost end.
+// The write then reads, in that transaction and with the run's row locked, whether the CI intake
+// holds jobs of the run, and applies those of the attempt the row holds once it commits
+// (applyHeldJobs). holdRunJob takes the same lock, so a job held while the write ran is seen by
+// one of the two. A delivery whose write was applied before runs no statement, and applies the
+// held jobs all the same, since its earlier handling may have stopped short of them.
 func upsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun, reported bool) error {
 	var conclusion *string
 	if run.Conclusion != nil {
 		c := string(*run.Conclusion)
 		conclusion = &c
 	}
-	return appliedOnce(ctx, pool, effectRun, func(q dbWriter) error {
-		_, err := q.Exec(ctx, `
+	held, wrote := true, false
+	err := appliedInTx(ctx, pool, effectRun, func(q dbWriter) error {
+		tag, err := q.Exec(ctx, `
 		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event, run_attempt)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		on conflict (repo, run_id) do update set
@@ -665,10 +687,30 @@ func upsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun, reported 
 			run_attempt = excluded.run_attempt
 		where not $15::boolean or (delivery_runs.head_sha = excluded.head_sha and (delivery_runs.run_attempt is null
 			or delivery_runs.run_attempt < excluded.run_attempt
-			or (delivery_runs.run_attempt = excluded.run_attempt and (delivery_runs.completed_at is null or excluded.completed_at is not null))))
+			or (delivery_runs.run_attempt = excluded.run_attempt and delivery_runs.completed_at is null)))
 	`, run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt, reported)
-		return err
+		if err != nil {
+			return err
+		}
+		wrote = tag.RowsAffected() == 1
+		if wrote && run.Unrelayed && run.CompletedAt == nil && run.RunAttempt != nil {
+			attempt, now := int64(*run.RunAttempt), time.Now()
+			if err := oweRunEnd(ctx, q, owedRead{
+				owedReadKey: owedReadKey{repo: run.Repo, subject: OwedReadRun, number: run.RunID},
+				runKind:     run.Kind,
+				need:        runObligation{attempt: &attempt, completed: true},
+				reason:      OwedReadLane,
+				deliveryID:  deliveryIDOf(ctx),
+			}, now, now.Add(ciRunEndGrace)); err != nil {
+				return fmt.Errorf("owe the end of run %d: %w", run.RunID, err)
+			}
+		}
+		return q.QueryRow(ctx, `select exists (select 1 from delivery_held_jobs where repo = $1 and run_id = $2)`, run.Repo, run.RunID).Scan(&held)
 	})
+	if err != nil || !held {
+		return err
+	}
+	return applyHeldJobs(ctx, pool, run.Repo, run.RunID)
 }
 
 // JobColumns is the delivery_run_jobs select list ScanJob reads, in scan order.

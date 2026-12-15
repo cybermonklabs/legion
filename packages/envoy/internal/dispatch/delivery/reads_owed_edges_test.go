@@ -24,14 +24,16 @@ import (
 // edgeRun is what edgeRunGitHub's GitHub answers of deploy run 78 of acme/widgets when asked: a 500
 // while failing, and otherwise its attempt, completed and successful or still in progress. Where
 // rerun, the listing of a later attempt's jobs also holds a job the attempt before it ran, as a
-// re-run of some jobs makes. listings counts the listings of its jobs GitHub answered.
+// re-run of some jobs makes. While listingsFail, each listing of its jobs answers 502. listings
+// counts the listings of its jobs GitHub answered with the jobs.
 type edgeRun struct {
-	mu        sync.Mutex
-	attempt   int
-	completed bool
-	failing   bool
-	rerun     bool
-	listings  int
+	mu           sync.Mutex
+	attempt      int
+	completed    bool
+	failing      bool
+	rerun        bool
+	listingsFail bool
+	listings     int
 }
 
 // answer sets what GitHub answers of the run from now on.
@@ -46,6 +48,13 @@ func (r *edgeRun) rerunSome() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.rerun = true
+}
+
+// failListings has each listing of the run's jobs answer 502 while fail, from now on.
+func (r *edgeRun) failListings(fail bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.listingsFail = fail
 }
 
 // listed is how many listings of the run's jobs GitHub has answered.
@@ -85,6 +94,11 @@ func edgeRunGitHub(t *testing.T, run *edgeRun) *fakeGitHub {
 	})
 	fake.handle("GET /repos/acme/widgets/actions/runs/78/jobs", func(w http.ResponseWriter, _ *http.Request) {
 		run.mu.Lock()
+		if run.listingsFail {
+			run.mu.Unlock()
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
 		run.listings++
 		attempt, rerun := run.attempt, run.rerun
 		run.mu.Unlock()
@@ -214,6 +228,53 @@ func TestAnOwedRunCompletionOutlivesALateRunningEventAndAnEarlierAttempt(t *test
 	}
 	if got := count(t, ctx, pool, edgeOwedRuns); got != 0 {
 		t.Errorf("run 78's read is owed %d times once attempt 2's completion was stored, want none", got)
+	}
+}
+
+// TestTheRepairListsTheJobsOfAnEndedRunWhoseOweReportedNoEnd, with the CI intake off: an
+// `in_progress` delivery of run 78 is read once GitHub reports attempt 1 already ended, so the read
+// stores the run ended, and GitHub fails the listing of its jobs: the read is owed for the
+// delivery's report, attempt 1 with no completion, beside a stored run that ended with no final
+// listing. The repair, once GitHub lists the jobs, lists them, records the final listing of
+// attempt 1 and ends the owe.
+// Negative control: a repair that settles an owe reporting no completion with no final listing,
+// whatever the stored run holds, deletes the row unread, and the jobs are never listed.
+func TestTheRepairListsTheJobsOfAnEndedRunWhoseOweReportedNoEnd(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	run := &edgeRun{}
+	run.answer(1, true, false)
+	run.failListings(true)
+	fake := edgeRunGitHub(t, run)
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+
+	publishDelivery(t, natsClient, contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "in_progress"),
+		"delivery-in-progress", edgeRunEnvelope(settings.DeployWorkflowPath, "in_progress", 1))
+	awaitAcknowledged(t, natsClient)
+	const owedStart = edgeOwedRuns + ` and run_attempt = 1 and not completed`
+	if ended, owed, final := count(t, ctx, pool, edgeCompletedRuns), count(t, ctx, pool, owedStart),
+		count(t, ctx, pool, edgeCompletedRuns+` and jobs_final_attempt is not null`); ended != 1 || owed != 1 || final != 0 {
+		t.Fatalf("control: the in_progress delivery whose listing failed left %d ended rows of run 78, %d owed reads of attempt 1 with no completion and %d final listings, want 1, 1 and none",
+			ended, owed, final)
+	}
+
+	run.failListings(false)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).repairOwedReads(ctx, settings, time.Now())
+	if listed := run.listed(); listed != 1 {
+		t.Errorf("the repair listed run 78's jobs %d times, want once: an owe of the start of a run stored ended with no final listing was settled unread", listed)
+	}
+	if got := count(t, ctx, pool, edgeCompletedRuns+` and jobs_final_attempt = 1`); got != 1 {
+		t.Errorf("run 78 holds %d final listings of attempt 1 after the repair, want 1", got)
+	}
+	if got := count(t, ctx, pool, edgeReleaseJobs); got != 1 {
+		t.Errorf("run 78 has %d successful production jobs after the repair, want 1", got)
+	}
+	if got := count(t, ctx, pool, edgeOwedRuns); got != 0 {
+		t.Errorf("run 78's read is owed %d times after the repair listed its jobs, want none", got)
 	}
 }
 

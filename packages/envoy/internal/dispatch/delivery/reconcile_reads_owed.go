@@ -41,9 +41,11 @@ type owedReadCounts struct {
 	read, stored, settled, met, again, superseded, failed, unowned, expired int
 }
 
-// repairOwedReads reads the delivery facts the intakes left owed, as of now, by
-// settings, and logs one INFO line of what it did: how many rows were owed as it began and how many
-// remain as it ends, and its counts (owedReadCounts), with whether a rate limit ended it.
+// repairOwedReads reads the delivery facts the intakes left owed, as of now, by settings, once it
+// has dropped the owed reads and the held jobs past BackfillWindow (dropExpiredOwedReads,
+// dropExpiredHeldJobs), and logs one INFO line of what it did: how many rows were owed as it began
+// and how many remain as it ends, and its counts (owedReadCounts), with whether a rate limit ended
+// it.
 //
 // It runs once in each pass, after the deploy repository's permission check and before the
 // merged-PR search and the run listings (runOnce), so a fact it stores is one those scans then find
@@ -56,11 +58,26 @@ func (r *Reconcile) repairOwedReads(ctx context.Context, settings DeliverySettin
 	var c owedReadCounts
 	owed := countOwedReads(ctx, r.pool)
 	r.dropExpiredOwedReads(ctx, &c, now)
+	r.dropExpiredHeldJobs(ctx, now)
 	limited := r.readOwedRows(ctx, settings, &c, now)
 	slog.Info("dispatch delivery: read the delivery facts failed reads left owed",
 		"owed", owed, "remain", countOwedReads(ctx, r.pool), "expired", c.expired, "read", c.read, "stored", c.stored,
 		"settled", c.settled, "met", c.met, "again", c.again, "superseded", c.superseded, "failed", c.failed, "unowned", c.unowned,
 		"rate_limited", limited != nil)
+}
+
+// dropExpiredHeldJobs deletes each job the CI intake held before BackfillWindow ago (holdRunJob),
+// past the window the timeline shows, and names how many at ERROR, since no write of its run
+// stored the attempt it ran in.
+func (r *Reconcile) dropExpiredHeldJobs(ctx context.Context, now time.Time) {
+	dropped, err := dropHeldJobsBefore(ctx, r.pool, now.Add(-BackfillWindow))
+	if dropped > 0 {
+		slog.Error("dispatch delivery: dropped the jobs held for a run attempt no write stored within the timeline's window", "jobs", dropped)
+	}
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("dispatch delivery: dropped no expired held jobs", "error", err)
+		githubreads.NoteFailuref(ctx, "drop the expired held jobs: %w", err)
+	}
 }
 
 // dropExpiredOwedReads deletes each row first owed before BackfillWindow ago, past the window the

@@ -86,9 +86,12 @@ const ChangesChannel = "delivery_changes"
 // the same rows would wait for the row the other holds while the other waited for the lock, a
 // deadlock. The writers that take it, by position:
 //
-//   - Last, in one statement: every one-statement write of a delivery row (a pull request, a run,
-//     the settings), and a run's jobs write (UpsertRunJobs), which locks the run for no key
-//     update, then its jobs in name order, then the change log.
+//   - Last, in one statement: every one-statement write of a delivery row (a pull request, the
+//     settings), and a run's jobs write (UpsertRunJobs), which locks the run for no key update,
+//     then its jobs in name order, then the change log.
+//   - Last, in its transaction's first statement: a run's write (upsertRun), whose later statements
+//     write the owe of the run's end (delivery_reads_owed, whose other writers take neither this
+//     lock nor a run's row while they hold one of its rows) and read the held jobs, then commit.
 //   - Last, in the statement that ends its transaction: the issue.deployed write
 //     (recordDeployedEvent), which appends the event and then marks its pull request's row, in
 //     the update that locks the row.

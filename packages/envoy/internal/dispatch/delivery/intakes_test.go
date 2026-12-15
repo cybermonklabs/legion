@@ -864,6 +864,57 @@ func TestTheRepairReadsAReRunOnlyWhereTheCILaneLostItsRunDelivery(t *testing.T) 
 	}
 }
 
+// TestTheRepairListsTheJobsOfAnEndedRunBesideALaneOweOfItsStart: with the CI lane on, run 910's
+// attempt 1 is stored running from the lane. A job of attempt 2 comes before that attempt's
+// workflow_run, and the read of the run that brings attempt 2 finds it already ended, while GitHub
+// fails the listing of its jobs: attempt 2 is stored ended with no final listing, and its read stays
+// owed for the start alone. GitHub's lane then brings attempt 2's in_progress envelope, whose `lane`
+// owe of that start the row takes. The repair, once GitHub lists the jobs, reads the run and lists
+// them, records the final listing of attempt 2 and ends the owe.
+// Negative control: a repair that settles an owe of a run's start with no final listing, whatever the
+// stored run holds, deletes the row unread, and attempt 2's jobs are never listed.
+func TestTheRepairListsTheJobsOfAnEndedRunBesideALaneOweOfItsStart(t *testing.T) {
+	t.Parallel()
+	lane := newCILane(t)
+	settings := seedDeliverySettings(t, lane.ctx, lane.pool)
+	github := newCIGitHub(t)
+	github.answerRun(910, ciRun(910, 2, "completed", "success"))
+	github.answerJobs(910, []map[string]any{ciJob(910, 2, "build", "success", nil), ciJob(910, 2, ciProductionJob, "success", nil)})
+	github.listingsFail.Store(true)
+	startLaneIntakes(t, lane, github.newTestClient(), nil, WithCIEvents())
+	awaitBoundDurable(t, lane.client)
+	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("in_progress", ciRun(910, 1, "in_progress", nil)))
+	lane.deliver(testID(t), ciWorkflowJob, ciJobDelivery(ciJob(910, 2, "build", "success", nil)))
+	lane.drained()
+	repair := NewReconcile(lane.pool, github.newTestClient(), events.NewBroker(), NewAttributor())
+	repair.repairOwedReads(lane.ctx, settings, time.Now().Add(ciLaneReadGrace))
+	publishListenerEnvelope(t, lane.client, ciWorkflowRun, testID(t), ciRunDelivery("in_progress", ciRun(910, 2, "in_progress", nil)))
+	awaitAcknowledged(t, lane.client)
+	const owedStart = `select count(*) from delivery_reads_owed where repo = 'acme/widgets' and subject = 'run' and number = 910
+		and run_attempt = 2 and not completed and reason = 'lane'`
+	if run, final, owes := lane.run(910), lane.finalAttempt(910), count(t, lane.ctx, lane.pool, owedStart); run.RunAttempt == nil || *run.RunAttempt != 2 ||
+		run.CompletedAt == nil || final != nil || owes != 1 {
+		t.Fatalf("control: run 910 = %+v with a final listing of attempt %v and %d `lane` owes of attempt 2's start, want it ended at attempt 2 with no final listing beside one owe",
+			run, final, owes)
+	}
+
+	github.listingsFail.Store(false)
+	listings := github.listings.Load()
+	repair.repairOwedReads(lane.ctx, settings, time.Now().Add(owedReadBackoffLimit))
+	if got := github.listings.Load() - listings; got != 1 {
+		t.Errorf("the repair listed run 910's jobs %d times, want once: the owe of a start was settled beside an ended run with no final listing (%s)", got, github.calls())
+	}
+	if attempt := lane.finalAttempt(910); attempt == nil || *attempt != 2 {
+		t.Errorf("the final listing of run 910 is of attempt %v, want attempt 2", attempt)
+	}
+	if job := lane.job(910, ciProductionJob); job.Conclusion == nil || *job.Conclusion != DeliveryJobConclusionSuccess {
+		t.Errorf("run 910's production job = %+v, want attempt 2's success", job)
+	}
+	if owes := count(t, lane.ctx, lane.pool, `select count(*) from delivery_reads_owed where repo = 'acme/widgets' and number = 910`); owes != 0 {
+		t.Errorf("run 910's read is owed %d times after the repair listed its jobs, want none", owes)
+	}
+}
+
 // TestWithTheCILaneOnTheGitHubIntakeStillReadsCIResultsAndHintsMergeGroupRuns: the CI lane takes
 // from the GitHub intake the deploy repository's deploy and PR-checks runs alone. With it on, the
 // GitHub intake still hands a completed CI-results run of the deploy repository to its reader,

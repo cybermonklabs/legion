@@ -27,6 +27,7 @@ go_library(
         "held_durable.go",
         "held_durable_export.go",
         "held_durable_takeover.go",
+        "held_jobs.go",
         "intake.go",
         "intake_delivery.go",
         "intake_merge_group_cancel.go",
@@ -160,6 +161,7 @@ go_test(
         "github_runs_test.go",
         "groups_test.go",
         "held_durable_backoff_test.go",
+        "held_jobs_lock_test.go",
         "intake_burst_test.go",
         "intake_ci_results_test.go",
         "intake_consumer_test.go",
@@ -316,6 +318,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 

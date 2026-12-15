@@ -19,7 +19,7 @@
 -- The change trigger is restated to ignore the column, as the runs' trigger ignores jobs_complete:
 -- the attempt changes nothing a reader of the run shows, so a write that only fills it logs no
 -- change.
-alter table delivery_run_jobs add column run_attempt integer;
+alter table delivery_run_jobs add column run_attempt bigint;
 
 create or replace function delivery_run_jobs_changed() returns trigger language plpgsql as $$
 declare

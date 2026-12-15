@@ -72,6 +72,7 @@ type FetchedRun struct {
 	CompletedAt         *time.Time
 	Conclusion          *string
 	PRNumber            *int // non-nil only when GitHub associates the run with exactly one pull request
+	NamesPullRequests   bool // whether GitHub associates the run with any pull request (pull_requests)
 	URL                 string
 	HeadBranch          *string // GitHub's head_branch; nil when it sends none or an empty one
 	Event               *string // GitHub's event (push, pull_request, workflow_dispatch, ...); nil likewise
@@ -218,6 +219,7 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 		number := item.PullRequests[0].Number
 		run.PRNumber = &number
 	}
+	run.NamesPullRequests = len(item.PullRequests) > 0
 	return run
 }
 
@@ -730,7 +732,7 @@ func StoredRun(repo string, kind DeliveryRunKind, run FetchedRun) DeliveryRun {
 		Repo: repo, RunID: run.RunID, Kind: kind, PRNumber: run.PRNumber, HeadSHA: run.HeadSHA,
 		HeadCommitAt: run.HeadCommitAt, StartedAt: run.StartedAt, CreatedAt: &createdAt, CompletedAt: run.CompletedAt,
 		Conclusion: mapRunConclusionPtr(run.Conclusion), URL: run.URL,
-		HeadBranch: run.HeadBranch, Event: run.Event, RunAttempt: run.RunAttempt,
+		HeadBranch: run.HeadBranch, Event: run.Event, RunAttempt: run.RunAttempt, Unrelayed: !laneRelays(run),
 	}
 }
 

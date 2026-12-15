@@ -179,24 +179,24 @@ func TestListWorkflowRunsMapsRunShapes(t *testing.T) {
 	if one.Conclusion == nil || *one.Conclusion != "success" {
 		t.Fatalf("run 1 Conclusion = %v, want success", one.Conclusion)
 	}
-	if one.PRNumber == nil || *one.PRNumber != 7 {
-		t.Fatalf("run 1 PRNumber = %v, want 7 (exactly one associated PR)", one.PRNumber)
+	if one.PRNumber == nil || *one.PRNumber != 7 || !one.NamesPullRequests {
+		t.Fatalf("run 1 PRNumber = %v, NamesPullRequests = %t, want 7 (exactly one associated PR) and true", one.PRNumber, one.NamesPullRequests)
 	}
 	if one.HeadBranch == nil || *one.HeadBranch != "main" || one.Event == nil || *one.Event != "push" {
 		t.Fatalf("run 1 HeadBranch, Event = %v, %v, want main, push", one.HeadBranch, one.Event)
 	}
 
 	zero := runs[1]
-	if zero.PRNumber != nil {
-		t.Fatalf("run 2 PRNumber = %v, want nil (zero associated PRs)", zero.PRNumber)
+	if zero.PRNumber != nil || zero.NamesPullRequests {
+		t.Fatalf("run 2 PRNumber = %v, NamesPullRequests = %t, want nil and false (zero associated PRs)", zero.PRNumber, zero.NamesPullRequests)
 	}
 	if zero.HeadBranch != nil || zero.Event != nil {
 		t.Fatalf("run 2 HeadBranch, Event = %v, %v, want nil for GitHub's empty strings", zero.HeadBranch, zero.Event)
 	}
 
 	many := runs[2]
-	if many.PRNumber != nil {
-		t.Fatalf("run 3 PRNumber = %v, want nil (more than one associated PR)", many.PRNumber)
+	if many.PRNumber != nil || !many.NamesPullRequests {
+		t.Fatalf("run 3 PRNumber = %v, NamesPullRequests = %t, want nil (more than one associated PR) and true", many.PRNumber, many.NamesPullRequests)
 	}
 	if many.HeadBranch != nil || many.Event != nil {
 		t.Fatalf("run 3 HeadBranch, Event = %v, %v, want nil when GitHub sends neither", many.HeadBranch, many.Event)

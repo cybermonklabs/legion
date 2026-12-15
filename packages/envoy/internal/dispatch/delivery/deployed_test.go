@@ -356,6 +356,7 @@ func shippedRun(id int64) map[string]any {
 // 02:10, the completion the event names.
 func shippedRunJobs() map[string]any {
 	return map[string]any{
+		"total_count": 1,
 		"jobs": []map[string]any{
 			{"name": "widgets-release / widgets-release", "started_at": "2024-01-01T02:00:00Z", "completed_at": "2024-01-01T02:10:00Z", "conclusion": "success", "steps": []any{}},
 		},

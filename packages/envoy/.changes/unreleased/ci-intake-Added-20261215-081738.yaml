@@ -8,22 +8,37 @@ body: |-
   verified bodies, pull-request runs included: a run as it reports it, never over a later attempt
   or a completed one, and each started or finished job, its times, conclusion and apply step, only
   while the run's row holds that job's attempt and commit, so a burst of jobs costs no GitHub call.
+  A job of a later attempt than the run's row holds, which comes before that attempt's
+  `workflow_run`, is held (`delivery_held_jobs`, migration `20261215200141`) until a write of the
+  run stores the attempt, and one read of the run at that attempt is owed to the reconcile's
+  repair, due 2 minutes later, which settles it with no call where the run's own delivery came.
   A completed run's delivery makes the one listing of its jobs that proves them, unless a final
   listing of that attempt still stands; a listing that does not finish is owed to the reconcile's
   repair. A write the database does not take is handed back for up to 30 deliveries; at the last,
   the read of its run is owed to the repair and the message acknowledged, so one message cannot
-  hold the lane. Dispatch never creates or changes the stream or the durable, and its NATS user
-  needs the durable's pull (`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery`) and
-  acknowledgements (`$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`) and the private reply
-  prefix `_INBOX_envoy._dispatch_ci.>`. The CI intake runs in the job intake's place on `dispatch-ci-intake`,
-  and the GitHub intake reads none of the deploy repository's deploy and PR-checks runs, so the
-  normalized copies of the same deliveries cost no second read: it owes each such run's read to
-  the repair, due 2 minutes later (reason `lane`, migration `20261215183812`), which settles the owe
-  with no call where the stored run holds what the envelope reported, and reads the run from GitHub
-  where the lane lost it, a re-run of a run older than the reconcile's listing window among them.
-  An owe due later never delays one already due. It still reads CI-results runs and records
-  merge-group run hints. The server README's "The CI intake" gives the durable's configuration and
-  the turn-on and turn-off order.
+  hold the lane. Each message the intake terminates is logged once at ERROR by a line beginning
+  `dispatch delivery: CI event terminated: `, the prefix an alert matches. Dispatch never creates
+  or changes the stream or the durable, and its NATS user needs the durable's pull
+  (`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery`) and acknowledgements
+  (`$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`) and the private reply prefix
+  `_INBOX_envoy._dispatch_ci.>`. The CI intake runs in the job intake's place on
+  `dispatch-ci-intake`, and the GitHub intake reads none of the deploy repository's deploy and
+  PR-checks runs, so the normalized copies of the same deliveries cost no second read: it owes
+  each such run's read to the repair, due 2 minutes later (reason `lane`, migration
+  `20261215183812`), which settles the owe with no call where the stored run holds what the
+  envelope reported, and reads the run from GitHub where the lane lost it, a re-run of a run older
+  than the reconcile's listing window among them. The listener relays no envelope of a run that
+  names a pull request, so every write that stores such a run running, the CI intake's, a GitHub
+  read's or a reconcile listing's, owes the read of its end in the same transaction, due 3 hours
+  later: the lane's delivery of the end settles that owe with no further call, and an end the lane
+  lost is read then. The repair settles an owe with no call only where the stored run holds what is
+  owed and, once that run has ended, a final listing of its jobs stands; a listing of an ended run
+  shorter than the count GitHub gave, or holding a job GitHub has not finished, stays owed. An owe
+  due later never delays an unmet one already due. A run's delivery moves the Delivery page's event
+  freshness to the time the listener stored it, so a replay of the lane's retained deliveries does
+  not read as fresh. The GitHub intake still reads CI-results runs and records merge-group run
+  hints. The server README's "The CI intake" gives the durable's configuration, the terminate line
+  and the turn-on and turn-off order.
 time: 2026-12-15T08:17:38Z
 custom:
     Issue: INFRA-3663

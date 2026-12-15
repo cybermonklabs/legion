@@ -4,17 +4,19 @@ package delivery
 // migration 20261215051201): the GitHub intake owes one where it would otherwise acknowledge a
 // merged pull request's or a deploy repository's run's envelope whose read it could not finish
 // (Intake.readOwing), and, with the CI intake on, one for each envelope of a deploy or PR-checks run
-// (Intake.oweLaneRun); the CI intake owes one where a run's or a job's delivery asks for a read of
-// the run or its jobs it could not finish (readOwing), or a write that failed at every delivery the
-// cap allows (ciIntake.oweSpent); and the delivery reconcile's repair reads each row that is due
-// (Reconcile.repairOwedReads), unless the stored run already meets it (storedRunMeets). The repair
-// and the GitHub intake make the read through the same two functions, Attributor.readMerge and
-// readDeliveryRun.
+// (Intake.oweLaneRun); the CI intake owes one where a completed run's delivery asks for a listing of
+// its jobs it could not finish (readOwing), where a job comes before its attempt's run delivery
+// (ciIntake.holdJob), where it stores the start of a run GitHub's lane relays nothing of
+// (oweRunEnd), or where a write failed at every delivery the cap allows (ciIntake.oweSpent); and the
+// delivery reconcile's repair reads each row that is due (Reconcile.repairOwedReads), unless the
+// stored run already meets it (storedRunMeets). The repair and the GitHub intake make the read
+// through the same two functions, Attributor.readMerge and readDeliveryRun.
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -58,10 +60,13 @@ const (
 	// (runObligation.metBy): an earlier attempt than the envelope named, or the run still running
 	// after an envelope reported its attempt completed.
 	OwedReadBehind OwedReadReason = "behind"
-	// OwedReadLane: no read was made. With the CI intake on, the GitHub intake owes the read of a
-	// deploy or PR-checks run for each envelope of it, due ciLaneReadGrace later (Intake.oweLaneRun),
-	// and the repair reads GitHub only where the CI lane has not stored what the envelope reported
-	// (storedRunMeets).
+	// OwedReadLane: no read was made. The read is owed so that the repair reads GitHub only where the
+	// CI lane has not stored what was reported (storedRunMeets): with the CI intake on, the GitHub
+	// intake owes the read of a deploy or PR-checks run for each envelope of it, due ciLaneReadGrace
+	// later (Intake.oweLaneRun); the CI intake owes the read of a run at the attempt of a job that came
+	// before that attempt's run delivery, due ciLaneReadGrace later (ciIntake.holdJob), and the read
+	// of the end of a run it stores running whose end GitHub's lane relays nothing of, due
+	// ciRunEndGrace later (oweRunEnd).
 	OwedReadLane OwedReadReason = "lane"
 )
 
@@ -192,13 +197,30 @@ func scanOwedRead(row pgx.CollectableRow) (owedReadRow, error) {
 // row's state before this owe deletes nothing and moves nothing (settleOwedRead). It keeps the
 // row's owed_at and reads.
 func writeOwedRead(ctx context.Context, pool *store.Pool, owe owedRead, at, due time.Time) error {
+	return writeOwe(ctx, pool, owe, at, due, false)
+}
+
+// oweRunEnd owes on q, as writeOwedRead does, the read of the end of the attempt owe names, of a
+// run the same transaction stored running at that attempt, whose end GitHub's lane relays nothing
+// of (upsertRun). A row that already owes that end, or any of a later attempt, is left as it
+// stands, revision and all, so a read that took it settles it as it would have. A row owed no
+// more than the run's start, at that attempt or an earlier one, is met by the stored run: it takes
+// due outright and counts its reads and its age from this owe, since the read it owes is a new
+// fact's, and an earlier due would read the run while it runs.
+func oweRunEnd(ctx context.Context, q dbWriter, owe owedRead, at, due time.Time) error {
+	return writeOwe(ctx, q, owe, at, due, true)
+}
+
+// writeOwe is writeOwedRead, and oweRunEnd where startMet is set.
+func writeOwe(ctx context.Context, q dbWriter, owe owedRead, at, due time.Time, startMet bool) error {
 	var runKind *string
 	if owe.subject == OwedReadRun {
 		kind := string(owe.runKind)
 		runKind = &kind
 	}
 	// A comparison with a null attempt is null, so the case falls to its else: either names none.
-	_, err := pool.Exec(ctx, `
+	const owedStartAlone = `$11 and (o.run_attempt < excluded.run_attempt or (o.run_attempt = excluded.run_attempt and not o.completed))`
+	_, err := q.Exec(ctx, `
 		insert into delivery_reads_owed as o (repo, subject, number, run_kind, run_attempt, completed, reason, delivery_id,
 			owed_at, last_owed_at, next_read_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)
@@ -209,9 +231,13 @@ func writeOwedRead(ctx context.Context, pool *store.Pool, owe owedRead, at, due 
 				when o.run_attempt < excluded.run_attempt then excluded.completed
 				else o.completed or excluded.completed end,
 			run_attempt = greatest(o.run_attempt, excluded.run_attempt),
-			reason = excluded.reason, delivery_id = excluded.delivery_id,
-			last_owed_at = excluded.last_owed_at, next_read_at = least(o.next_read_at, excluded.next_read_at), revision = excluded.revision`,
-		owe.repo, string(owe.subject), owe.number, runKind, owe.need.attempt, owe.need.completed, string(owe.reason), owe.deliveryID, at, due)
+			reason = excluded.reason, delivery_id = excluded.delivery_id, last_owed_at = excluded.last_owed_at,
+			next_read_at = case when `+owedStartAlone+` then excluded.next_read_at else least(o.next_read_at, excluded.next_read_at) end,
+			reads = case when `+owedStartAlone+` then 0 else o.reads end,
+			owed_at = case when `+owedStartAlone+` then excluded.owed_at else o.owed_at end,
+			revision = excluded.revision
+		where not $11 or not coalesce(o.run_attempt > excluded.run_attempt or (o.run_attempt = excluded.run_attempt and o.completed), false)`,
+		owe.repo, string(owe.subject), owe.number, runKind, owe.need.attempt, owe.need.completed, string(owe.reason), owe.deliveryID, at, due, startMet)
 	return err
 }
 
@@ -231,12 +257,17 @@ func owedStateOf(ctx context.Context, q store.Queryer, key owedReadKey) (owedRea
 
 // storedRunMeets reports whether the run delivery_runs holds already meets what row owes, so the
 // repair settles the owe with no read of GitHub: the stored run holds an attempt that meets the
-// obligation (runObligation.metBy), and where the obligation is the end of the very attempt the
-// stored run holds, a final listing of that attempt's jobs stands under production's rule
-// (runJobsProved), since a completed run's row is written before its listing, and a listing that
-// did not finish is owed under the same row. An obligation that names no attempt is met by no
+// obligation (runObligation.metBy), and, where that attempt has ended, a final listing of its jobs
+// stands under production's rule (runJobsProved), whatever attempt and completion the row owes: a
+// completed run's row is written before its listing, and a listing that did not finish is owed
+// under the same row, whose obligation an owe of the run's start, made before or after, leaves
+// short of the end. A run that ran some jobs again never proves its listing (finalListingAttempt),
+// so every owe of such an ended run is read. An obligation that names no attempt is met by no
 // stored row, since an earlier attempt's ended row would meet it while the envelope may have
-// reported a later one; nor is a merge.
+// reported a later one; nor is a merge. Before it reports a row met, it writes the jobs the CI
+// intake holds for the stored attempt (applyHeldJobs), since the write of the run that stored that
+// attempt may have stopped short of them, and no read follows to write them; where that fails the
+// row is not met.
 func storedRunMeets(ctx context.Context, pool *store.Pool, production Production, row owedReadRow) (bool, error) {
 	if row.subject != OwedReadRun || row.need.attempt == nil {
 		return false, nil
@@ -245,10 +276,16 @@ func storedRunMeets(ctx context.Context, pool *store.Pool, production Production
 	if err != nil || !found || stored.RunAttempt == nil || !row.need.metBy(stored.RunAttempt, stored.CompletedAt != nil) {
 		return false, err
 	}
-	if !row.need.completed || int64(*stored.RunAttempt) != *row.need.attempt {
-		return true, nil
+	if stored.CompletedAt != nil {
+		proved, err := runJobsProved(ctx, pool, row.repo, FetchedRun{RunID: row.number, RunAttempt: stored.RunAttempt, CompletedAt: stored.CompletedAt}, production)
+		if err != nil || !proved {
+			return false, err
+		}
 	}
-	return runJobsProved(ctx, pool, row.repo, FetchedRun{RunID: row.number, RunAttempt: stored.RunAttempt, CompletedAt: stored.CompletedAt}, production)
+	if err := applyHeldJobs(ctx, pool, row.repo, row.number); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // settleOwedRead settles the read of key that a reader made after it took state, the row's state
@@ -373,9 +410,10 @@ func (a *Attributor) readMerge(ctx context.Context, waits pageClock, pool *store
 // is what those envelopes brought: an earlier attempt than need names is stored not at all, since it
 // would move the run's row back an attempt, and the attempt need names, still running, is stored as
 // GitHub reports it for no delivery (withoutDeliveryID), so a later read of the same delivery, a
-// redelivery or a replay, still stores the completion GitHub reports by then. It answers whether it
-// stored the run, and, where the read did not finish, the reason it stays owed, with the read's
-// error, as readMerge does.
+// redelivery or a replay, still stores the completion GitHub reports by then. A run whose end
+// GitHub's lane relays nothing of has that end owed by the write that stores it running (upsertRun),
+// and the write fails with its owe. It answers whether it stored the run, and, where the read did
+// not finish, the reason it stays owed, with the read's error, as readMerge does.
 func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, kind DeliveryRunKind, production Production, runID int64, need runObligation) (bool, OwedReadReason, error) {
 	fetched, err := FetchWorkflowRun(ctx, waits, github, owner, repo, runID)
 	if err != nil {
@@ -412,15 +450,33 @@ func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, git
 // readEndedRunJobs lists the jobs of run, which has ended, of repoFull (owner/repo) from GitHub and
 // stores them under production's rule, recording the final listing of the run's attempt where the
 // listing is one (finalListingAttempt). It answers, where the read did not finish, the reason it
-// stays owed, with the read's error.
+// stays owed, with the read's error. A listing shorter than the count GitHub gave, or one that
+// holds a job GitHub has not finished, as it can just after a run ends, stores what it holds and
+// stays owed as OwedReadBehind, since the jobs it lacks are what the read was for; it stores them
+// for no delivery (withoutDeliveryID), so the same delivery read again stores the listing that
+// finishes the read.
 func readEndedRunJobs(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, production Production, run FetchedRun) (OwedReadReason, error) {
 	fetchedJobs, whole, err := listWorkflowRunJobs(ctx, waits, github, owner, repo, run.RunID)
 	if err != nil {
 		return owedReasonOf(err), fmt.Errorf("fetch jobs of run %d: %w", run.RunID, err)
 	}
 	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
-	if err := upsertRunJobs(ctx, pool, repoFull, run.RunID, jobs, JobsComplete(jobs), finalListingAttempt(run, fetchedJobs, whole), jobsRule(production), nil); err != nil {
+	var behind error
+	switch unfinished := slices.IndexFunc(jobs, jobUnfinished); {
+	case !whole:
+		behind = fmt.Errorf("run %d of %s: GitHub listed %d of its jobs, fewer than the count it gave", run.RunID, repoFull, len(fetchedJobs))
+	case unfinished >= 0:
+		behind = fmt.Errorf("run %d of %s: GitHub lists job %q of the ended run unfinished", run.RunID, repoFull, jobs[unfinished].Name)
+	}
+	write := ctx
+	if behind != nil {
+		write = withoutDeliveryID(ctx)
+	}
+	if err := upsertRunJobs(write, pool, repoFull, run.RunID, jobs, JobsComplete(jobs), finalListingAttempt(run, fetchedJobs, whole), jobsRule(production), nil); err != nil {
 		return OwedReadFailure, fmt.Errorf("upsert jobs of run %d: %w", run.RunID, err)
+	}
+	if behind != nil {
+		return OwedReadBehind, behind
 	}
 	return "", nil
 }
