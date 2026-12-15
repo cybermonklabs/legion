@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# The stand-in Bazel of coverage-list.test.sh's wrapper and rig cases: the graph from $STUB_QUERY,
+# the rig query answered with the parts of each collector whose holder the deps it asks of name,
+# and --from-bep's two queries. Each query's text is appended to $STUB_LOG.
+set -euo pipefail
+query=
+format=label
+for arg in "$@"; do
+  case $arg in
+    --query_file=*) query=$(cat "${arg#--query_file=}") ;;
+    --output=*) format=${arg#--output=} ;;
+  esac
+done
+printf '%s\n' "$query" >> "$STUB_LOG"
+rule() { grep -F "\"name\":\"$1\"," "$STUB_QUERY"; }
+if [ "$format" = streamed_jsonproto ] && [ "$query" = 'tests("//...")' ]; then
+  cat "$STUB_QUERY"
+elif [ "$format" = streamed_jsonproto ] && [ "$query" = 'set(//tools/ci:ci_test)' ]; then
+  rule //tools/ci:ci_test
+elif [ "$format" = streamed_jsonproto ] && [[ "$query" == 'tests(set('*'//tools/ci:ci_test_inner'*'))' ]]; then
+  rule //tools/ci:ci_test_inner
+elif [ "$format" = label ] && [[ "$query" == 'labels(binaries, kind("^rig_binaries rule$", deps(set('*'))))' ]]; then
+  # Bazel's answer: the parts of each collector in the deps of the targets the query names.
+  if [[ "$query" == *'//packages/pi:rig_test'* ]]; then echo //packages/daemon/api:rig_binary; fi
+  if [[ "$query" == *'//packages/web:rig_test'* ]]; then echo //packages/daemon/web:rig_binary; fi
+else
+  echo "stand-in bazel: unexpected $format query $query" >&2
+  exit 2
+fi
