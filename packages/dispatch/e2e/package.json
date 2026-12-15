@@ -30,6 +30,11 @@
       "bun": "./harness-start.ts",
       "default": "./harness-start.ts"
     },
+    "./harness-postgres": {
+      "types": "./harness-postgres.ts",
+      "bun": "./harness-postgres.ts",
+      "default": "./harness-postgres.ts"
+    },
     "./pg-url": {
       "types": "./pg-url.ts",
       "bun": "./pg-url.ts",

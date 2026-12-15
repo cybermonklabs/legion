@@ -16,8 +16,8 @@
 #   docs_chromium  a test of the part carries leg-prepare:docs-chromium, as //docs/site:build does:
 #                  its screenshots (docs/site/media/shots.ts) launch headless Chromium on the host
 #                  from HOME, so it needs the Chromium of docs/site's @playwright/test. It reads its
-#                  contracts from Bazel runfiles and its database from the leg's own Postgres
-#                  (ci.yaml's LEGION_TEST_PG_DSN), so it needs neither the bundle nor the image.
+#                  contracts from Bazel runfiles and starts its database from the PostgreSQL tree
+#                  Bazel pins (docs/site/media/harness.ts), so it needs neither the bundle nor the image.
 # A part with none of them needs none of these inputs. Each shard owns its store. Each target
 # receives the web dist and Go binaries through its Bazel runfiles, via
 # dispatch-browser-built-inputs.sh, which also supplies DISPATCH_E2E_PG_CONNECTIONS.

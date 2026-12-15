@@ -1,10 +1,12 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
+import { type StackDatabase, stackPostgres } from "@legion/dispatch-e2e/harness-postgres";
 import type { Harness as E2eHarness, HarnessProcess } from "@legion/dispatch-e2e/harness-start";
 import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { SeededWorkspace } from "@legion/dispatch-e2e/workspace";
-import { type OwnDatabase, ownDatabase } from "@legion/test-fixtures/postgres";
+import { available, type OwnDatabase, ownDatabase } from "@legion/test-fixtures/postgres";
 import {
   type Browser,
   type BrowserContext,
@@ -15,7 +17,12 @@ import {
 import { SQL } from "bun";
 
 export const REPO = resolve(import.meta.dir, "../../..");
-const WEB_DIST = join(REPO, "packages/dispatch/web/dist/index.html");
+/** The dashboard the harness's server serves: the build DISPATCH_E2E_WEB_DIST names, as a Bazel
+ *  target hands it (.github/scripts/dispatch-browser-built-inputs.sh), else the checkout's. */
+const WEB_DIST = join(
+  process.env.DISPATCH_E2E_WEB_DIST || join(REPO, "packages/dispatch/web/dist"),
+  "index.html"
+);
 /** Scratch output (server logs, raw recordings, narration cache); gitignored. */
 export const WORK = join(import.meta.dir, ".work");
 
@@ -67,34 +74,79 @@ async function dumpGoroutines(dispatch: HarnessProcess): Promise<void> {
 }
 
 /** Starts the harness on a database of the run's own, runs `body`, and stops every process it
- *  started. The database is made on the PostgreSQL server LEGION_TEST_PG_DSN names (`ownDatabase`
- *  of @legion/test-fixtures/postgres) and given to the e2e harness's processes and seed as
- *  DATABASE_URL. Once they have stopped, it is dropped with the database the harness's broker made
- *  beside it: a run truncates and reseeds no database that another run, a test or a person uses,
- *  and leaves none behind. A port variable the caller set (`DISPATCH_E2E_PORT`,
- *  `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`, `PLAIN_HTTP_PORT`) is used as given;
- *  unset, the OS chooses, so a docs run and an e2e run share a machine without a port of their
- *  own. */
+ *  started. The database goes to the e2e harness's processes and seed as DATABASE_URL
+ *  (`runDatabase`). A port variable the caller set (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`,
+ *  `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`, `PLAIN_HTTP_PORT`) is used as given; unset, the OS
+ *  chooses, so a docs run and an e2e run share a machine without a port of their own. */
 export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Promise<T> {
   if (!existsSync(WEB_DIST)) {
     throw new Error(
       `${WEB_DIST} is missing: build the dashboard first (cd packages/dispatch && bun run build:web).`
     );
   }
-  const database = await ownDatabase("docs_media");
-  const drop = async (): Promise<void> => {
-    try {
-      await dropBrokerDatabase(database);
-    } finally {
-      // The drop is forced, so a connection a process left open does not keep the database.
-      await database.drop();
-    }
-  };
+  const database = await runDatabase();
   try {
-    return await runHarness(database.url, drop, body);
+    return await runHarness(database.url, database.drop, body);
   } finally {
-    await drop();
+    await database.drop();
   }
+}
+
+/** The run's own database and how it goes, which a second call finds gone.
+ *
+ *  Where LEGION_TEST_PG_DSN names a PostgreSQL server, the database is made there (`ownDatabase`
+ *  of @legion/test-fixtures/postgres) and dropped, once the harness has stopped, with the database
+ *  the harness's broker made beside it: a run truncates and reseeds no database that another run,
+ *  a test or a person uses, and leaves none behind. Where it names none, the run starts a server
+ *  of its own from the Postgres that DISPATCH_E2E_PG_BIN or DISPATCH_E2E_PG_IMAGE names, through
+ *  the e2e harness's own providers (packages/dispatch/e2e/harness-postgres.ts), and stops it:
+ *  //docs/site:build names the tree Bazel pins, so no server of the job's reaches its result. */
+async function runDatabase(): Promise<{ readonly url: string; drop(): Promise<void> }> {
+  if (available()) {
+    const database = await ownDatabase("docs_media");
+    return {
+      url: database.url,
+      drop: async () => {
+        try {
+          await dropBrokerDatabase(database);
+        } finally {
+          // The drop is forced, so a connection a process left open does not keep the database.
+          await database.drop();
+        }
+      },
+    };
+  }
+  const dir = mkdtempSync(join(tmpdir(), "docs-media-pg-"));
+  const remove = () => rmSync(dir, { recursive: true, force: true });
+  const provider = stackPostgres({ dir, run: `docs-media-${process.pid}` });
+  if (provider === undefined) {
+    remove();
+    throw new Error(
+      "The docs media need a PostgreSQL server: LEGION_TEST_PG_DSN names one to make the run's " +
+        "database on, or DISPATCH_E2E_PG_BIN (a directory holding initdb and pg_ctl) or " +
+        "DISPATCH_E2E_PG_IMAGE (an image docker runs) names one to start."
+    );
+  }
+  let server: StackDatabase;
+  try {
+    server = await provider.start(0);
+  } catch (error) {
+    remove();
+    throw error;
+  }
+  let stopped = false;
+  return {
+    url: server.url,
+    drop: async () => {
+      if (stopped) return;
+      stopped = true;
+      try {
+        await server.stop(false);
+      } finally {
+        remove();
+      }
+    },
+  };
 }
 
 /** Drops the database the e2e harness's broker makes beside DATABASE_URL's, named for it with

@@ -338,6 +338,8 @@ bun_build(
     env = {"DISPATCH_BUILD": "bazel"},
     out_dir = "web/dist",
     script = "build:web",
+    # The docs site's screenshots serve it too (//docs/site:build).
+    visibility = ["//docs/site:__pkg__"],
 )
 
 # The historical web app the full lane's live-socket rows serve beside this tree's

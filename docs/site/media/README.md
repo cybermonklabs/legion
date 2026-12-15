@@ -32,6 +32,10 @@ the browser it is captured in. You also need Go, Python 3, `psql`, and a Postgre
 `LEGION_TEST_PG_DSN`, on which the run's login may create and drop databases.
 Each run makes a database of its own there, boots Dispatch on it, and drops it, with the database
 the harness's fake broker made beside it, when the run ends; it reads no `DATABASE_URL`.
+With `LEGION_TEST_PG_DSN` unset, the run starts a server of its own instead, from the Postgres that
+`DISPATCH_E2E_PG_BIN` (a directory holding `initdb` and `pg_ctl`) or `DISPATCH_E2E_PG_IMAGE` (an
+image `docker run` starts) names, as the e2e suite's harness does (`packages/dispatch/e2e/harness-postgres.ts`),
+and stops it when the run ends. `//docs/site:build` runs that way, with the PostgreSQL tree Bazel pins.
 The harness starts the e2e suite's harness through `packages/dispatch/e2e/harness-start.ts`, on
 ports the OS chooses, so it never collides with an e2e run or another docs run; `DISPATCH_E2E_PORT`,
 `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT` and `PLAIN_HTTP_PORT` pin one, and an
