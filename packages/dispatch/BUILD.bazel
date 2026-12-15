@@ -248,7 +248,6 @@ filegroup(
 # (web/, web/vite.config.ts), so a change to one of them alone starts no leg.
 _E2E_UNREAD = ["*.md"]
 
-
 # Browser spec groups share the harness and fixtures, but not one another's
 # spec files. The web build is an input separately.
 filegroup(
@@ -381,6 +380,7 @@ _CLOCK_BROWSER_SPECS = glob([
     "e2e/priority-page-lab.e2e.ts",
     "e2e/selection-in-view-cost.e2e.ts",
 ])
+
 _ALL_BROWSER_SPECS = glob(
     ["e2e/**/*.e2e.ts"],
     exclude = _CLOCK_BROWSER_SPECS + [
@@ -391,41 +391,76 @@ _ALL_BROWSER_SPECS = glob(
         "e2e/visual.e2e.ts",
     ],
 )
+
 _STUB_BROWSER_SPECS = glob(
     ["e2e/**/*.stub.e2e.ts"],
     exclude = ["e2e/layout-rule.stub.e2e.ts"],
 )
+
 _LONG_BROWSER_SPECS = [
     "e2e/issue-page-m.e2e.ts",
     "e2e/table-controls-interactions.e2e.ts",
     "e2e/table-controls.e2e.ts",
 ]
+
 _REAL_BROWSER_SPECS = [
     spec
     for spec in _ALL_BROWSER_SPECS
     if spec not in _STUB_BROWSER_SPECS and spec not in _LONG_BROWSER_SPECS and spec != "e2e/layout-rule.stub.e2e.ts"
 ]
+
 _BROWSER_GROUPS = [
-    {"id": "real_%d" % start, "mode": "real", "specs": _REAL_BROWSER_SPECS[start:start + 16], "shards": 1}
-    for start in range(0, len(_REAL_BROWSER_SPECS), 16)
+    {
+        "id": "real_%d" % start,
+        "mode": "real",
+        "specs": _REAL_BROWSER_SPECS[start:start + 16],
+        "shards": 1,
+    }
+    for start in range(
+        0,
+        len(_REAL_BROWSER_SPECS),
+        16,
+    )
 ] + [
-    {"id": "stub_%d" % start, "mode": "stub", "specs": _STUB_BROWSER_SPECS[start:start + 16], "shards": 1}
-    for start in range(0, len(_STUB_BROWSER_SPECS), 16)
+    {
+        "id": "stub_%d" % start,
+        "mode": "stub",
+        "specs": _STUB_BROWSER_SPECS[start:start + 16],
+        "shards": 1,
+    }
+    for start in range(
+        0,
+        len(_STUB_BROWSER_SPECS),
+        16,
+    )
 ] + [
-    {"id": "long_%d" % index, "mode": "real", "specs": [spec], "shards": 1}
+    {
+        "id": "long_%d" % index,
+        "mode": "real",
+        "specs": [spec],
+        "shards": 1,
+    }
     for index, spec in enumerate(_LONG_BROWSER_SPECS)
 ] + [
-    {"id": "stub_layout", "mode": "stub", "specs": ["e2e/layout-rule.stub.e2e.ts"], "shards": 3},
+    {
+        "id": "stub_layout",
+        "mode": "stub",
+        "specs": ["e2e/layout-rule.stub.e2e.ts"],
+        "shards": 3,
+    },
 ]
+
 _BROWSER_GROUP_MODULES = {
-    group["id"]: e2e_modules(group["specs"], group["mode"])
+    group["id"]: e2e_modules(
+        group["specs"],
+        group["mode"],
+    )
     for group in _BROWSER_GROUPS
 }
 
 # Direct callers can request one of six suites; the configured planner expands
 # them into the individual group tests before selecting and distributing work.
 _SHARDS = 6
-
 
 sh_binary(
     name = "e2e_group_command",
@@ -463,15 +498,25 @@ config_setting(
     define_values = {"dispatch_browser_lane": "pull-request"},
 )
 
-_REAL_BROWSER_TOOLS = tool_attributes(["bun", "bun_checkout", "postgresql"])
-_STUB_BROWSER_TOOLS = tool_attributes(["bun", "bun_checkout"])
+_REAL_BROWSER_TOOLS = tool_attributes([
+    "bun",
+    "bun_checkout",
+    "postgresql",
+])
+
+_STUB_BROWSER_TOOLS = tool_attributes([
+    "bun",
+    "bun_checkout",
+])
 
 [
     sh_test(
-        name = "e2e_group_%s_s%d" % (group["id"], group["shards"]),
-        srcs = ["//bazel/tools:with-tools.sh"],
+        name = "e2e_group_%s_s%d" % (
+            group["id"],
+            group["shards"],
+        ),
         timeout = "long",
-        shard_count = group["shards"],
+        srcs = ["//bazel/tools:with-tools.sh"],
         args = select({
             ":e2e_pull_request_configuration": [shell.quote(word) for word in [
                 "--in",
@@ -481,10 +526,16 @@ _STUB_BROWSER_TOOLS = tool_attributes(["bun", "bun_checkout"])
             ] + (_BUILT if group["mode"] == "real" else []) + [
                 "../../.github/scripts/dispatch-browser-shard-suite.sh",
                 "--target",
-                "%s_s%d" % (group["id"], group["shards"]),
+                "%s_s%d" % (
+                    group["id"],
+                    group["shards"],
+                ),
                 "pull-request",
                 group["mode"],
-            ] + (["--web-dist", "$(rlocationpath :web_dist)"] if group["mode"] == "stub" else []) + ["--"] + group["specs"]],
+            ] + ([
+                "--web-dist",
+                "$(rlocationpath :web_dist)",
+            ] if group["mode"] == "stub" else []) + ["--"] + group["specs"]],
             "//conditions:default": [shell.quote(word) for word in [
                 "--in",
                 "packages/dispatch",
@@ -493,10 +544,16 @@ _STUB_BROWSER_TOOLS = tool_attributes(["bun", "bun_checkout"])
             ] + (_FULL_BUILT if group["mode"] == "real" else []) + [
                 "../../.github/scripts/dispatch-browser-shard-suite.sh",
                 "--target",
-                "%s_s%d" % (group["id"], group["shards"]),
+                "%s_s%d" % (
+                    group["id"],
+                    group["shards"],
+                ),
                 "full",
                 group["mode"],
-            ] + (["--web-dist", "$(rlocationpath :web_dist)"] if group["mode"] == "stub" else []) + ["--"] + group["specs"]],
+            ] + ([
+                "--web-dist",
+                "$(rlocationpath :web_dist)",
+            ] if group["mode"] == "stub" else []) + ["--"] + group["specs"]],
         }),
         data = merge_data(
             [":e2e_group_command"] + _BROWSER_GROUP_MODULES[group["id"]] + (
@@ -516,10 +573,13 @@ _STUB_BROWSER_TOOLS = tool_attributes(["bun", "bun_checkout"])
             ) + (
                 ["web/src/styles.css"] if "e2e/ask-header-rows.ts" in _BROWSER_GROUP_MODULES[group["id"]] else []
             ) + (
-                glob([
-                    "web/src/features/issue-page/FocusedNodeFacts.tsx",
-                    "web/src/features/issue-page/IssueComposer.tsx",
-                ], allow_empty = True) if "e2e/issue-page-dashboard.e2e.ts" in group["specs"] else []
+                glob(
+                    [
+                        "web/src/features/issue-page/FocusedNodeFacts.tsx",
+                        "web/src/features/issue-page/IssueComposer.tsx",
+                    ],
+                    allow_empty = True,
+                ) if "e2e/issue-page-dashboard.e2e.ts" in group["specs"] else []
             ) + (
                 [
                     "e2e/broker-signin-client-secret",
@@ -538,11 +598,15 @@ _STUB_BROWSER_TOOLS = tool_attributes(["bun", "bun_checkout"])
             (_REAL_BROWSER_TOOLS if group["mode"] == "real" else _STUB_BROWSER_TOOLS).env,
             LEGION_WRAPPED_TEST = "$(rlocationpath :e2e_group_command)",
         ),
+        shard_count = group["shards"],
         tags = [
             "browser",
             "cpu:4",
             "daily-compare",
-            "e2e-group:%s_s%d" % (group["id"], group["shards"]),
+            "e2e-group:%s_s%d" % (
+                group["id"],
+                group["shards"],
+            ),
             "e2e-lane:full",
             "e2e-shard:%d" % (index + 1),
             "no-sandbox",
@@ -553,20 +617,35 @@ _STUB_BROWSER_TOOLS = tool_attributes(["bun", "bun_checkout"])
 
 test_suite(
     name = "e2e_full_suite",
-    tests = [":e2e_group_%s_s%d" % (group["id"], group["shards"]) for group in _BROWSER_GROUPS],
+    tests = [":e2e_group_%s_s%d" % (
+        group["id"],
+        group["shards"],
+    ) for group in _BROWSER_GROUPS],
 )
 
 [
     test_suite(
-        name = "e2e_%s_shard_%d" % (lane.replace("-", "_"), shard),
+        name = "e2e_%s_shard_%d" % (
+            lane.replace("-", "_"),
+            shard,
+        ),
         tests = [
-            ":e2e_group_%s_s%d" % (group["id"], group["shards"])
+            ":e2e_group_%s_s%d" % (
+                group["id"],
+                group["shards"],
+            )
             for index, group in enumerate(_BROWSER_GROUPS)
             if index % _SHARDS == shard - 1
         ],
     )
-    for lane in ["full", "pull-request"]
-    for shard in range(1, _SHARDS + 1)
+    for lane in [
+        "full",
+        "pull-request",
+    ]
+    for shard in range(
+        1,
+        _SHARDS + 1,
+    )
 ]
 
 # The alone job's legs (the full lane): one Playwright project each, one worker, one stack.
@@ -745,8 +824,8 @@ step_test(
     ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
-        ":e2e_data",
         "e2e/visual.e2e.ts",
+        ":e2e_data",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
     ],
     directory = "packages/dispatch",

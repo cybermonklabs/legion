@@ -31,7 +31,10 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
-    deps = ["@com_github_testcontainers_testcontainers_go//:testcontainers-go"],
+    deps = [
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//wait",
+    ],
 )
 
 # The browser targets reuse the same file-store preparation and check as tests3.Start.
