@@ -230,10 +230,9 @@ export function startFakeDispatch<Frame = unknown>(
 }
 
 /**
- * The newest handoff record of an issue's phase, as pi-shared's `LatestHandoffRecord` is: its id,
- * its version and `body`, the record's exact text, which names the head the phase's work was done
- * against. Declared here structurally: pi-shared depends on this package, so importing its type
- * back would invert that.
+ * A handoff record as pi-shared's `LatestHandoffRecord` is: its id, its version and `body`, the
+ * record's exact text, which names the head the phase's work was done against. Declared here
+ * structurally: pi-shared depends on this package, so importing its type back would invert that.
  */
 export interface FakeHandoffRecord {
   readonly id: string;
