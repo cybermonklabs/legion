@@ -74,6 +74,7 @@ import {
   endTrace,
   type FrameSettlement,
   recordFrameStall,
+  STALL_TRACE_CATEGORIES,
   startTrace,
   TRACE_CATEGORIES,
 } from "./native-paint-stall";
@@ -1877,6 +1878,8 @@ export interface ControlledPaintPair {
   /** Runs a setup step that needs the setup frame pump, and fails it as soon as the pump fails:
    *  a page waits for animation frames that no stalled pump commands. */
   whilePumping: <T>(operation: () => Promise<T>) => Promise<T>;
+  /** Resolves once a frame commanded after this call is answered by both sides. */
+  nextFrame: () => Promise<void>;
   /** Traces each side's browser until `stopTrace` or `stop`, into `<name>-<side>.json.gz`. */
   startTrace: (info: TestInfo, name: string) => Promise<void>;
   stopTrace: () => Promise<void>;
@@ -2075,6 +2078,7 @@ export async function controlledPaintPair(
   };
   const lastAnswered: (AnsweredFrame | null)[] = [null, null];
   let stall: Promise<void> | undefined;
+  let frameWaiters: { after: number; resolve: () => void }[] = [];
   const command = async (capture: boolean): Promise<NativePaintResult[] | undefined> => {
     if (failure !== undefined) throw failure;
     frameIndex += 1;
@@ -2201,6 +2205,9 @@ export async function controlledPaintPair(
     const values = outcomes.flatMap((outcome) =>
       outcome.status === "fulfilled" ? [outcome.value] : []
     );
+    const waiting = frameWaiters;
+    frameWaiters = waiting.filter((waiter) => waiter.after >= index);
+    for (const waiter of waiting) if (waiter.after < index) waiter.resolve();
     return capture ? (values as NativePaintResult[]) : undefined;
   };
   const pump = () => {
@@ -2241,12 +2248,24 @@ export async function controlledPaintPair(
     index: () => frameIndex,
     readActivity: () => [activity[0].read(), activity[1].read()],
     whilePumping: (operation) => Promise.race([operation(), pumpFailed.promise]),
+    nextFrame: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      frameWaiters.push({ after: frameIndex, resolve });
+      return Promise.race([promise, pumpFailed.promise]);
+    },
     startTrace: async (info, name) => {
       if (tracing !== undefined) throw new Error("a trace of this pair is already running");
       await Promise.all(
         roots.map((root, index) =>
           stages.run(`trace/${index === 0 ? "selected" : "control"}/start`, () =>
-            startTrace(root, TRACE_CATEGORIES)
+            startTrace(
+              root,
+              process.env.DISPATCH_E2E_HANG_TRACE_CATEGORIES
+                ? process.env.DISPATCH_E2E_HANG_TRACE_CATEGORIES.split(",")
+                : process.env.DISPATCH_E2E_HANG_VARIANT === "T"
+                  ? STALL_TRACE_CATEGORIES
+                  : TRACE_CATEGORIES
+            )
           )
         )
       );

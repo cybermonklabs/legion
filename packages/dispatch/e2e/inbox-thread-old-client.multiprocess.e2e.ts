@@ -102,6 +102,9 @@ import { expect, test } from "./test";
 import { signIn } from "./users";
 
 const BASE = FROZEN_THREAD_BASE;
+const HANG_VARIANT = process.env.DISPATCH_E2E_HANG_VARIANT ?? "";
+if (!["", "A", "B", "C", "T"].includes(HANG_VARIANT))
+  throw new Error(`bad DISPATCH_E2E_HANG_VARIANT ${HANG_VARIANT}`);
 
 test.setTimeout(180_000);
 test.use({ trace: "off" });
@@ -1015,6 +1018,10 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         .map((turn) => turn.id)
         .sort()
     );
+    const delayMs = Number(process.env.DISPATCH_E2E_HANG_DELAY_MS ?? "0");
+    const delayAt = process.env.DISPATCH_E2E_HANG_DELAY_AT ?? "";
+    if (delayAt === "release")
+      await paint.stages.run("retention/delay", () => paint.whilePumping(() => sleep(delayMs)));
     await Promise.all([selectedMark.release(), controlMark.release()]);
     await paint.stages.run("retention/read-mark-unroute", () =>
       Promise.all([selectedMark.stop(), controlMark.stop()])
@@ -1038,6 +1045,8 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       await paint.stages.run("retention/trace-start", () =>
         paint.startTrace(info, "retention-trace")
       );
+    if (delayAt === "draft")
+      await paint.stages.run("retention/delay", () => paint.whilePumping(() => sleep(delayMs)));
     await paint.stages.run("retention/selected-draft", () =>
       paint.whilePumping(() => keepDraft(page, draft))
     );
@@ -1066,8 +1075,10 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       let mutatedAt: number;
       let rename: Awaited<ReturnType<typeof registryResponsePair>> | undefined;
       let title: string | undefined;
-      expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
-      expect(await control.page.evaluate(() => document.visibilityState)).toBe("visible");
+      if (HANG_VARIANT !== "A") {
+        expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
+        expect(await control.page.evaluate(() => document.visibilityState)).toBe("visible");
+      }
       if (kind === "registry-rename") {
         const renamedTitle = "Release bot after independent registry update";
         title = renamedTitle;
@@ -1089,8 +1100,9 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         let controlMessage: string;
         if (kind === "refresh") {
           const changed = [thread.members[6], control.thread.members[6]];
-          await sql(`update messages set body = 'The corresponding reply refreshed.', edited_at = now()
-            where id in (${changed.map(sqlLiteral).join(",")})`);
+          if (HANG_VARIANT !== "B")
+            await sql(`update messages set body = 'The corresponding reply refreshed.', edited_at = now()
+              where id in (${changed.map(sqlLiteral).join(",")})`);
           const trigger = await writeUnrelated(
             writer,
             "An unrelated event refreshes both windows."
@@ -1511,10 +1523,13 @@ async function measureConversationUpdate(
         : inboxPane(paint.pages[side])
             .locator(conversationNameSelector(THREAD_SESSION.session_id))
             .first();
-    paint.stages.observe(`${key}/${side}/target`, {
-      turn: aliases[turn] ?? turn,
-      ...(await drawnThreadIds(paint.pages[side], aliases)),
-    });
+    if (HANG_VARIANT !== "A")
+      paint.stages.observe(`${key}/${side}/target`, {
+        turn: aliases[turn] ?? turn,
+        ...(await drawnThreadIds(paint.pages[side], aliases)),
+      });
+    if (HANG_VARIANT === "C")
+      await paint.stages.run(`${key}/${side}/answered-frame`, () => paint.nextFrame());
     await paint.stages.run(`${key}/${side}/focus-scroll`, () =>
       paint.whilePumping(() => target.scrollIntoViewIfNeeded())
     );
