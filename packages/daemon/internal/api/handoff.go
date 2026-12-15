@@ -537,9 +537,10 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.completionAlreadyRecorded(w, r, role, position.task, stands, pass, received)
 		return
 	}
-	failedTasks, refusal := intake.AttestationReport(position.plan, position.task, position.attestationPlace().Position, req.FailedTasks,
-		req.Verdict == "fail" || role == claim.RoleReviewer && (len(req.FailedTasks) > 0 || reportRow.Decision != nil && reportRow.Decision.State == "changes_requested"))
-	if refusal != nil {
+	// The fact carries the inputs the completion named: the workflow names a step's one input
+	// itself, and only where the completion attests (completionAttestations).
+	if _, refusal := intake.AttestationReport(position.plan, position.task, position.attestationPlace().Position, req.FailedTasks,
+		req.Verdict == "fail" || role == claim.RoleReviewer && (len(req.FailedTasks) > 0 || reportRow.Decision != nil && reportRow.Decision.State == "changes_requested")); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -597,7 +598,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		result, err = s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task,
 			Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
 			HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
-			ReturnTo: returnTo, Entry: entry, FailedTasks: failedTasks, AttestationRead: proof})
+			ReturnTo: returnTo, Entry: entry, FailedTasks: req.FailedTasks, AttestationRead: proof})
 		if err != nil {
 			s.logRequestFailure(r, err, "api: apply a completion", "issue", grant.Issue, "event", eventID)
 			s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
