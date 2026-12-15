@@ -165,8 +165,10 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 
 // gateHead is the pull request and head the merge bot asks about. Where a check names branches,
 // issueRepo is the repository the issue resolves to; known says whether the requested commit is
-// the current open head of that pull request, and part says whether that pull request is a part
-// (comparisonReader.isPartHead, the ordinary read's rule).
+// that pull request's stored open head, and part says whether the ordinary read makes that pull
+// request a part at that head (comparisonReader.isPartHead, the ordinary read's rule). Both are
+// false at a head the read does not know, so a part's pull request fails its branch checks and
+// its not-yet-due whole-issue checks closed there like any other.
 type gateHead struct {
 	commit, repo string
 	number       int
@@ -192,9 +194,10 @@ type gateHead struct {
 // pull request may open later, and has its answer stand at every other head, the pull request on
 // the issue's own branch included. A check
 // of the whole issue that is not yet due is not required at a part's head, and at any other head
-// no pass of it stands. A due check of the whole issue stands at its subject at head, and is read
-// at head where it has none. A check whose ordinary answer is not known for read_failed fails at
-// every head: the pull request the read missed may be a head of it.
+// no pass of it stands. A due check of the whole issue stands at its subject at head, is read at
+// head where it has none, and fails where the gate cannot tell whether a subject at that commit
+// and number is the requested pull request. A check whose ordinary answer is not known for
+// read_failed fails at every head: the pull request the read missed may be a head of it.
 func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
 	byID := make(map[string]displaymodel.CheckBlock, len(live))

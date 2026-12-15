@@ -305,23 +305,26 @@ func TestTheGateFailsWhenTheSubjectsRepositoryIsUnknown(t *testing.T) {
 	ownRepo := "acme/widgets"
 	for _, row := range []struct {
 		name      string
+		branches  []string
 		issueRepo *string
 		subject   model.CheckBasis
 		answer    string
 		want      []string
 	}{
-		{"unknown repository, failing subject", nil, model.CheckBasis{PullRequest: &number, Commit: headCommit}, model.PassStandsNo, []string{"p1"}},
-		{"unknown repository, passing subject", nil, model.CheckBasis{PullRequest: &number, Commit: headCommit}, model.PassStandsYes, []string{"p1"}},
-		{"known matching repository", &ownRepo, model.CheckBasis{PullRequest: &number, Commit: headCommit}, model.PassStandsNo, []string{"p1"}},
-		{"known matching repository and passing subject", &ownRepo, model.CheckBasis{PullRequest: &number, Commit: headCommit}, model.PassStandsYes, nil},
-		{"known other repository", nil, model.CheckBasis{Repo: "acme/gadgets", PullRequest: &number, Commit: headCommit}, model.PassStandsNo, nil},
-		{"unknown repository but other number", nil, model.CheckBasis{PullRequest: &otherNumber, Commit: headCommit}, model.PassStandsNo, nil},
-		{"unknown repository but other commit", nil, model.CheckBasis{PullRequest: &number, Commit: newHeadCommit}, model.PassStandsNo, nil},
+		{"branch check, unknown repository, failing subject", []string{"part"}, nil, model.CheckBasis{PullRequest: &number, Commit: headCommit}, model.PassStandsNo, []string{"p1"}},
+		{"branch check, unknown repository, passing subject", []string{"part"}, nil, model.CheckBasis{PullRequest: &number, Commit: headCommit}, model.PassStandsYes, []string{"p1"}},
+		{"branch check, known matching repository", []string{"part"}, &ownRepo, model.CheckBasis{PullRequest: &number, Commit: headCommit}, model.PassStandsNo, []string{"p1"}},
+		{"branch check, known matching repository and passing subject", []string{"part"}, &ownRepo, model.CheckBasis{PullRequest: &number, Commit: headCommit}, model.PassStandsYes, nil},
+		{"branch check, known other repository", []string{"part"}, nil, model.CheckBasis{Repo: "acme/gadgets", PullRequest: &number, Commit: headCommit}, model.PassStandsNo, nil},
+		{"branch check, unknown repository but other number", []string{"part"}, nil, model.CheckBasis{PullRequest: &otherNumber, Commit: headCommit}, model.PassStandsNo, nil},
+		{"branch check, unknown repository but other commit", []string{"part"}, nil, model.CheckBasis{PullRequest: &number, Commit: newHeadCommit}, model.PassStandsNo, nil},
+		{"whole-issue check, unknown repository, passing subject", nil, nil, model.CheckBasis{PullRequest: &number, Commit: headCommit}, model.PassStandsYes, []string{"p1"}},
+		{"whole-issue check, known matching repository and passing subject", nil, &ownRepo, model.CheckBasis{PullRequest: &number, Commit: headCommit}, model.PassStandsYes, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			check := displaymodel.CheckBlock{BlockID: "p1", When: docs.CheckWhenBeforeMerge,
-				Branches: []string{"part"}, PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsYes}}
+				Branches: row.branches, PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsYes}}
 			live := check
 			live.PassStands.Subjects = []model.PassStandsSubject{{Basis: row.subject, Answer: row.answer}}
 			got := gateResultsOf([]displaymodel.CheckBlock{check}, []displaymodel.CheckBlock{live},
@@ -352,6 +355,10 @@ func TestTheGateFailsForAStoredSubjectOfAnIssueWithoutARepository(t *testing.T) 
 	for _, pass := range []bool{false, true} {
 		if pass {
 			r.pass(t, "p1", headCommit)
+			passed := checkOf(t, readResults(t, handler, issue.Key), "p1").PassStands.Subjects
+			if len(passed) != 1 || passed[0].Answer != model.PassStandsYes {
+				t.Fatalf("after the pass the ordinary read subject = %+v; want #70 reading yes, so the match by commit alone would have passed it", passed)
+			}
 		}
 		got, err := r.gate.ResultsAt(t.Context(), issue.Key, headCommit, r.repo, r.base, 70)
 		if err != nil || !slices.Equal(got.Failing, []string{"p1"}) {
@@ -517,6 +524,20 @@ func TestTheGateFailsClosedForAnUnknownPullRequestHead(t *testing.T) {
 		got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70)
 		if err != nil || !slices.Equal(got.Failing, []string{"p1"}) {
 			t.Errorf("merged #70 at its final head: got %+v, error %v; want p1 failing", got, err)
+		}
+	})
+	t.Run("a part's not-yet-due whole issue check at a stale head", func(t *testing.T) {
+		r := newGateRig(t, ":::check{#p1 when=\"after_merge\" branches=\""+partBranch+"\"}\nThe part merges.\n:::\n\n"+
+			":::check{#w1 surface=\"cli\" run=\"go test ./...\"}\nThe whole issue passes.\n:::\n")
+		r.head(t, 70, partBranch, newHeadCommit, nil)
+		r.head(t, 71, wholeBranch, ciEachHeadH3, nil)
+		// At #70's current head the ordinary read makes it a part, so the not-yet-due w1 is not required.
+		if got, err := r.gate.ResultsAt(t.Context(), r.issue, newHeadCommit, r.repo, r.base, 70); err != nil || len(got.Failing) != 0 {
+			t.Fatalf("#70 at its current head: got %+v, error %v; want no failures", got, err)
+		}
+		// At #70's old head the read no longer knows it, so even the part fails w1 closed.
+		if got, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70); err != nil || !slices.Equal(got.Failing, []string{"w1"}) {
+			t.Errorf("#70 at a stale head: got %+v, error %v; want w1 failing", got, err)
 		}
 	})
 }

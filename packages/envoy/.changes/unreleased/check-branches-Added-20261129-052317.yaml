@@ -24,13 +24,16 @@ body: |-
   The merge bot's gate requires a check that names a `ci_repo` only at a pull request of that
   repository, and a check whose `ci_repo` is blank or not a repository at every pull request.
   On an issue whose checks name branches, the gate takes an open pull request as a part by the
-  read's rule: a check of any `when` names its branch. For a branch check with subjects, it
+  read's rule: a check of any `when` names its branch. The gate knows the requested pull request
+  by its repository and number. Where the requested head is no longer that pull request's stored
+  open head, the gate fails every branch check and a not-yet-due check of the whole issue, a
+  part's pull request included. At the stored open head, for a branch check with subjects it
   requires the check at the requested pull request when that pull request is a subject, and
-  fails it if the requested head is no longer the stored open head or the gate cannot tell
-  whether a subject at that commit and number is the requested pull request. A branch check
-  whose branches match no pull request is required and fails at every pull request but a part's.
-  A check of the whole issue that is not yet due is required only at a pull request that is not
-  a part. A check whose ordinary answer is not known for `read_failed` fails there.
+  fails it if the gate cannot tell whether a subject at that commit and number is the requested
+  pull request. A branch check whose branches match no pull request is required and fails at
+  every pull request but a part's. A check of the whole issue that is not yet due is required
+  only at a pull request that is not a part. A check whose ordinary answer is not known for
+  `read_failed` fails there.
   Where the block schema lets a document write add or change `branches`, the write is refused
   with `400 INVALID_CHECK_BRANCHES` if the list is empty or an entry has an invalid Git branch
   name or GitHub owner or repository name.

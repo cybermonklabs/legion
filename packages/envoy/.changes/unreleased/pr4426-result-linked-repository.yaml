@@ -4,7 +4,11 @@ body: |-
   external links of the check's issue name an open or merged GitHub pull request
   (`https://github.com/<owner>/<repo>/pull/<n>`), as well as a commit of the repository the
   check's issue resolves to. So an issue whose work is in two repositories takes a result at the
-  head of the pull request it links in the second repository. Dispatch reads the links only when
+  head of the pull request it links in the second repository. Dispatch matches the
+  `https://github.com/` scheme and host in any letter case, so a link spelled
+  `HTTPS://GitHub.com/<owner>/<repo>/pull/<n>` names its pull request too; an earlier release
+  matched only lower case and refused such a commit with `400 RESULT_COMMIT_UNKNOWN`. Dispatch
+  reads the links only when
   GitHub does not say that the issue's own repository holds the commit: when it says that it does
   not, and when its read fails. A pull request that closed without a merge does not count, and
   neither does one GitHub answers 404 or 410 for, such as a mistyped link, nor one in a
