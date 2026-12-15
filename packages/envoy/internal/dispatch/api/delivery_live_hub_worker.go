@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"log/slog"
 	"maps"
@@ -274,8 +275,11 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 //
 // The change position and the open P0 issues are the server's own reads, which every view's marks
 // share and no one viewer's sight may narrow. A view read under a viewer (deliveryLiveSpec.viewer)
-// has its kind's read hold what it reads to that viewer, and its body then passes the writer pass
-// under that viewer (writersSeenBy), as a route's JSON answer passes it, before it is encoded.
+// has its kind's read hold what it reads to that viewer, and its encoded body then passes the
+// answer hold under that viewer (holdAnswer), as a route's JSON answer to the same caller passes
+// it (holdAnswers). A body the hold changed is encoded again from the held bytes and revised by
+// their encoding, a Legion board's issues entries too: the board's own revisions are of the values
+// it built, which the hold may have blanked.
 func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLiveSpec, epoch int64) (deliveryViewRead, error) {
 	ctx, pool := g.readContext(), h.server.deps.Store.Pool
 	classes := spec.classes()
@@ -320,17 +324,23 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	if err != nil {
 		return read, err
 	}
-	if spec.viewer != nil {
-		started = time.Now()
-		body, err = h.server.writersSeenBy(ctx, *spec.viewer, body)
-		read.times.read += time.Since(started)
-		if err != nil {
-			return read, err
-		}
-	}
 	started = time.Now()
 	read.body, read.times.revision, err = encodeDeliveryBody(spec.kind, body)
 	read.times.encode = time.Since(started) - read.times.revision
+	if err != nil || spec.viewer == nil {
+		return read, err
+	}
+	started = time.Now()
+	held, changed, err := h.server.holdAnswer(ctx, *spec.viewer, !spec.viewer.Open && !spec.viewer.All, "", read.body.body)
+	read.times.read += time.Since(started)
+	if err != nil || !changed {
+		return read, err
+	}
+	started = time.Now()
+	var revising time.Duration
+	read.body, revising, err = encodeDeliveryBody(spec.kind, json.RawMessage(held))
+	read.times.revision += revising
+	read.times.encode += time.Since(started) - revising
 	return read, err
 }
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -45,11 +46,12 @@ import (
 // once for every subscriber, so a caller that sees every row (viewerSeesEveryRow) is sent the
 // relay's frames as they come and reads nothing more. Any other is sent the events of each batch it
 // sees (eventSeenClause), in one read per run of the batch, each with every name of a row it does
-// not see left out (leftOutHiddenNames) (sendRun); a replay reads the log as the caller, under the
-// viewer the socket holds as it reads (readReplay). The reads of the log's shape - its newest id,
-// the row at the relay's cursor, how many events a gap holds and the ids unbroken from 1 - count
-// every event, the caller's sight aside: they place the subscription in the whole log, which the
-// bounds and the reset check are kept against. An event that can move what a caller sees
+// not see left out (leftOutHiddenNames) and its encoding held as GET /api/v1/events/log's answer is
+// (holdRelayed) (sendRun); a replay reads the log as the caller, under the viewer the socket holds
+// as it reads, and holds it the same way (replayThrough). The reads of the log's shape - its newest
+// id, the row at the relay's cursor, how many events a gap holds and the ids unbroken from 1 -
+// count every event, the caller's sight aside: they place the subscription in the whole log, which
+// the bounds and the reset check are kept against. An event that can move what a caller sees
 // (movesSight) makes the socket resolve its caller again before any event from it on is sent, and a
 // caller that came to see otherwise ends the subscription (behind), as an access change no event
 // tells of does once the socket hears of it (watchSight); the page then subscribes again under the
@@ -375,9 +377,10 @@ var seenEventsStatement = `select e.id from events e
 
 // seenRelayedEvents is the events of run viewer sees, in run's order, read in one statement
 // (seenEventsStatement), each with every name of a row viewer does not see left out
-// (leftOutHiddenNames). The relay's events are shared by every subscriber, so the names are left out
-// of copies, each with an act of its own, which leaveOutActor writes through. leftOutHiddenNames does
-// not say which events it changed, so once it left out any name every kept event is encoded again.
+// (leftOutHiddenNames) and its encoding held (holdRelayed). The relay's events are shared by every
+// subscriber, so the names are left out of copies, each with an act of its own, which leaveOutActor
+// writes through. leftOutHiddenNames does not say which events it changed, so once it left out any
+// name every kept event is encoded again.
 func (s *server) seenRelayedEvents(ctx context.Context, viewer model.Viewer, run []relayedEvent) ([]relayedEvent, error) {
 	ids := make([]int64, len(run))
 	for i, event := range run {
@@ -413,17 +416,51 @@ func (s *server) seenRelayedEvents(ctx context.Context, viewer model.Viewer, run
 	if err != nil {
 		return nil, err
 	}
-	if hidden.empty() {
-		return kept, nil
-	}
-	for i := range events {
-		encoded, err := encodeLiveEvent(events[i])
-		if err != nil {
-			return nil, fmt.Errorf("encode event %d for its caller: %w", events[i].ID, err)
+	if !hidden.empty() {
+		for i := range events {
+			encoded, err := encodeLiveEvent(events[i])
+			if err != nil {
+				return nil, fmt.Errorf("encode event %d for its caller: %w", events[i].ID, err)
+			}
+			kept[i] = relayedEvent{Event: events[i], Encoded: encoded}
 		}
-		kept[i] = relayedEvent{Event: events[i], Encoded: encoded}
+	}
+	if err := s.holdRelayed(ctx, viewer, kept); err != nil {
+		return nil, err
 	}
 	return kept, nil
+}
+
+// holdRelayed holds the encoding of each of events to what viewer sees, as the answer hold holds
+// the same events in GET /api/v1/events/log's answer (holdAnswer, reading logins as holdAnswers
+// does), in one hold of them all: the hold also reads names leftOutHiddenNames does not, a session's
+// id under a field no rule names among them. Each encoding the hold changed is replaced by a new
+// one, so events must be the caller's own slice; the bytes it held are not written.
+func (s *server) holdRelayed(ctx context.Context, viewer model.Viewer, events []relayedEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	size := 0
+	for _, event := range events {
+		size += len(event.Encoded) + 1
+	}
+	body := make([]byte, 0, size)
+	for _, event := range events {
+		body = append(append(body, event.Encoded...), '\n')
+	}
+	held, changed, err := s.holdAnswer(ctx, viewer, !viewer.Open && !viewer.All, "", body)
+	if err != nil || !changed {
+		return err
+	}
+	// holdAnswer closes each value it encodes with a newline and writes none inside one.
+	for i := range events {
+		end := bytes.IndexByte(held, '\n')
+		if end < 0 {
+			return fmt.Errorf("the answer hold answered %d of %d events", i, len(events))
+		}
+		events[i].Encoded, held = held[:end], held[end+1:]
+	}
+	return nil
 }
 
 // sendReplayedEvents writes the frame of each of events on sub, in order; false once the
@@ -564,7 +601,8 @@ func (s *server) resolveEventReplay(ctx context.Context, reader eventReader, sin
 // refreshes what it shows. behind is how many events stand there, counted up to maxLiveReplay+1,
 // or below zero when the caller has not counted them, and it counts them itself. The count is of
 // every event, whatever reader sees, so a reader that sees fewer is read whole within the same
-// bound.
+// bound. A reader that does not see every row has the replay's encodings held (holdRelayed) once
+// they are within the byte bound, which holding never raises.
 //
 // Its lag is what those reads counted, and it answers the lag beside the error of a read that
 // fails after the count. A count past maxLiveReplay is a lower bound, and no event is encoded. A
@@ -601,6 +639,11 @@ func (s *server) replayThrough(ctx context.Context, reader eventReader, from, pu
 		replayed = append(replayed, relayedEvent{Event: event, Encoded: encoded})
 	}
 	lag.bytes = lagExactly(size)
+	if !viewerSeesEveryRow(reader.viewer) {
+		if err := s.holdRelayed(ctx, reader.viewer, replayed); err != nil {
+			return eventReplay{lag: lag}, err
+		}
+	}
 	return eventReplay{events: replayed, complete: complete, start: from, after: published, lag: lag}, nil
 }
 
@@ -762,10 +805,10 @@ func liveEventsStart(sub string, since int64, replayComplete bool) LiveEventsSta
 
 // liveEventFrame is event's frame on sub: its decimal id and its own JSON encoding, byte for byte,
 // which is what a page reads every event as. The relay encodes each live event once for every
-// subscriber, a replay encodes each missed event once, and an event a caller's sight left names out
-// of is encoded again from what both reads leave alike (seenRelayedEvents, readReplay), so a frame
-// sent live and the same frame replayed carry the same bytes, but to an ask's own author, whom a
-// replay reads as (eventReader).
+// subscriber, a replay encodes each missed event once, and for a caller that does not see every
+// row both are left the same names and held the same way (seenRelayedEvents, readReplay,
+// holdRelayed), so a frame sent live and the same frame replayed carry the same bytes, but to an
+// ask's own author, whom a replay reads as (eventReader).
 func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
 	return LiveEventFrame{
 		Type: "event", Sub: sub, ID: strconv.FormatInt(event.Event.ID, 10), Event: event.Encoded,

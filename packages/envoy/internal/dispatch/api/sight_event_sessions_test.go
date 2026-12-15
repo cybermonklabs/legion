@@ -393,9 +393,9 @@ func TestAnEventNamesNoPersonItsRestrictedReaderMayNotSee(t *testing.T) {
 // carries as its project (model.Actor.Project). Once HIDDEN is private, sightOutsider, who sees
 // SEEN and the session but not HIDDEN, reads the comment's event in SEEN's issue feed and in the
 // event log, at both versions, with the session as the comment's author naming no project; in
-// SEEN's issue feed, which is written as bytes no writer pass reads, the session is the event's
+// SEEN's issue feed, which is written as bytes, the session is the event's
 // actor naming no project too, and HIDDEN is named as a project nowhere. The event's own actor in
-// the event log, written through WriteJSON, is the writer pass's (holdWriters). sightControl, a
+// the event log, written through WriteJSON, is the answer hold's too (holdAnswers). sightControl, a
 // viewer who sees HIDDEN, reads HIDDEN as the project of each.
 func TestAnEventNamesNoProjectItsReaderMayNotSee(t *testing.T) {
 	t.Parallel()

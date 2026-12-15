@@ -282,8 +282,13 @@ func TestALiveRunReadsNothingForAViewerThatSeesEveryRow(t *testing.T) {
 }
 
 // TestARelayedEventKeepsWhatItsCallerDoesNotSee: a relayed event of SEEN's whose actor's act names
-// HIDDEN's session goes to sightOutsider with the act's session left out and encoded again, and the
-// relay's own event, which every other subscriber is sent, still names the session.
+// HIDDEN's session, and whose payload names it under a field no rule of leftOutHiddenNames reads (as
+// TestTheAnswerHoldAnswersNoNameItCouldNotHold's "recorder" does), goes to sightOutsider with the
+// act's session left out and the field held "", encoded again, and the relay's own event, which
+// every other subscriber is sent, still names the session.
+//
+// Controls: drop seenRelayedEvents' call of holdRelayed, and the encoding still names the session
+// under "recorder"; drop its copy of the act, and the relay's own event loses the session.
 func TestARelayedEventKeepsWhatItsCallerDoesNotSee(t *testing.T) {
 	t.Parallel()
 	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), nil)
@@ -293,7 +298,7 @@ func TestARelayedEventKeepsWhatItsCallerDoesNotSee(t *testing.T) {
 	}
 	relayed := relayedEvent{
 		Event: model.Event{
-			ID: id, Type: "comment.created", Project: sightSeen, Payload: json.RawMessage(`{}`),
+			ID: id, Type: "comment.created", Project: sightSeen, Payload: json.RawMessage(`{"recorder":"` + f.hiddenSession + `"}`),
 			Actor: model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: f.hiddenSession, SessionProven: true}},
 		},
 		Encoded: []byte(`{"relayed":true}`),
@@ -304,8 +309,8 @@ func TestARelayedEventKeepsWhatItsCallerDoesNotSee(t *testing.T) {
 	}
 	seen, err := f.rig.served.seenRelayedEvents(t.Context(), viewer, []relayedEvent{relayed})
 	if err != nil || len(seen) != 1 || seen[0].Event.Actor.Act == nil || seen[0].Event.Actor.Act.Session != "" ||
-		bytes.Contains(seen[0].Encoded, []byte(f.hiddenSession)) || bytes.Equal(seen[0].Encoded, relayed.Encoded) {
-		t.Fatalf("the event as %s sees it: %+v, %v; want it encoded again with no act session", sightOutsider, seen, err)
+		bytes.Contains(seen[0].Encoded, []byte(f.hiddenSession)) || !bytes.Contains(seen[0].Encoded, []byte(`"recorder":""`)) {
+		t.Fatalf("the event as %s sees it: %+v, %v; want it encoded again with no act session and recorder held \"\"", sightOutsider, seen, err)
 	}
 	if relayed.Event.Actor.Act.Session != f.hiddenSession || !relayed.Event.Actor.Act.SessionProven {
 		t.Fatalf("the relay's own event's act is %+v after %s's pass, want HIDDEN's session still named", *relayed.Event.Actor.Act, sightOutsider)
