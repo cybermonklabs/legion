@@ -4,6 +4,7 @@ load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_build", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
+load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-imports.bzl", "e2e_modules")
 load(":web_build.bzl", "dispatch_web_build")
 
@@ -457,6 +458,8 @@ _BROWSER_GROUPS = [
         "mode": "stub",
         "specs": ["e2e/layout-rule.stub.e2e.ts"],
         "shards": 3,
+        # The layout project runs one Playwright worker, so its three shards share a leg's CPUs.
+        "cpu": 1,
     },
 ]
 
@@ -468,9 +471,64 @@ _BROWSER_GROUP_MODULES = {
     for group in _BROWSER_GROUPS
 }
 
-# Direct callers can request one of six suites; the configured planner expands
-# them into the individual group tests before selecting and distributing work.
+# The configured planner splits the unit's sorted labels into six contiguous runs of equal
+# count (tools/bazelci/cmd/bazel-shards/plan.go, share), and a pull request runs only the legs
+# that hold a selected group. Each group's name starts with the leg browser_legs gives it, by
+# the measured seconds below, so that split puts it there. The full lane, in merge groups, and
+# the pull-request lane use the same labels and so the same legs.
 _SHARDS = 6
+
+# Seconds of each group's test in the full lane, cold: run 49453977908, the BEP's test times;
+# stub_layout is its longest shard, since its shards run side by side. Balancing these also
+# balances the pull-request lane, where each group's time is mostly its start (run
+# 49460531350): modelled longest leg 1,064 s full and 275 s pull-request, against 1,701 s and
+# 476 s with the legs in name order. Re-measure when a group's specs change much.
+_GROUP_SECONDS = {
+    "long_0": 192,
+    "long_1": 440,
+    "long_2": 310,
+    "real_0": 141,
+    "real_112": 194,
+    "real_128": 168,
+    "real_144": 296,
+    "real_16": 251,
+    "real_160": 474,
+    "real_176": 512,
+    "real_192": 203,
+    "real_208": 299,
+    "real_224": 103,
+    "real_240": 225,
+    "real_256": 157,
+    "real_272": 316,
+    "real_288": 54,
+    "real_304": 196,
+    "real_32": 323,
+    "real_320": 67,
+    "real_48": 265,
+    "real_64": 129,
+    "real_80": 211,
+    "real_96": 151,
+    "stub_0": 198,
+    "stub_16": 49,
+    "stub_32": 119,
+    "stub_layout": 78,
+}
+
+_BROWSER_LEG = browser_legs(
+    _GROUP_SECONDS,
+    [group["id"] for group in _BROWSER_GROUPS],
+    _SHARDS,
+)
+
+# A group's name, in its label, its report identity and its e2e-group tag: <leg>_<id>_s<shards>.
+_GROUP_NAME = {
+    group["id"]: "%d_%s_s%d" % (
+        _BROWSER_LEG[group["id"]],
+        group["id"],
+        group["shards"],
+    )
+    for group in _BROWSER_GROUPS
+}
 
 sh_binary(
     name = "e2e_group_command",
@@ -521,10 +579,7 @@ _STUB_BROWSER_TOOLS = tool_attributes([
 
 [
     sh_test(
-        name = "e2e_group_%s_s%d" % (
-            group["id"],
-            group["shards"],
-        ),
+        name = "e2e_group_" + _GROUP_NAME[group["id"]],
         timeout = "long",
         srcs = ["//bazel/tools:with-tools.sh"],
         args = select({
@@ -536,10 +591,7 @@ _STUB_BROWSER_TOOLS = tool_attributes([
             ] + (_BUILT if group["mode"] == "real" else []) + [
                 "../../.github/scripts/dispatch-browser-shard-suite.sh",
                 "--target",
-                "%s_s%d" % (
-                    group["id"],
-                    group["shards"],
-                ),
+                _GROUP_NAME[group["id"]],
                 "pull-request",
                 group["mode"],
             ] + ([
@@ -554,10 +606,7 @@ _STUB_BROWSER_TOOLS = tool_attributes([
             ] + (_FULL_BUILT if group["mode"] == "real" else []) + [
                 "../../.github/scripts/dispatch-browser-shard-suite.sh",
                 "--target",
-                "%s_s%d" % (
-                    group["id"],
-                    group["shards"],
-                ),
+                _GROUP_NAME[group["id"]],
                 "full",
                 group["mode"],
             ] + ([
@@ -611,26 +660,18 @@ _STUB_BROWSER_TOOLS = tool_attributes([
         shard_count = group["shards"],
         tags = [
             "browser",
-            "cpu:4",
+            "cpu:%d" % group.get("cpu", 4),
             "daily-compare",
-            "e2e-group:%s_s%d" % (
-                group["id"],
-                group["shards"],
-            ),
-            "e2e-lane:full",
-            "e2e-shard:%d" % (index + 1),
+            "e2e-group:" + _GROUP_NAME[group["id"]],
             "no-sandbox",
         ],
     )
-    for index, group in enumerate(_BROWSER_GROUPS)
+    for group in _BROWSER_GROUPS
 ]
 
 test_suite(
     name = "e2e_full_suite",
-    tests = [":e2e_group_%s_s%d" % (
-        group["id"],
-        group["shards"],
-    ) for group in _BROWSER_GROUPS],
+    tests = [":e2e_group_" + _GROUP_NAME[group["id"]] for group in _BROWSER_GROUPS],
 )
 
 [
@@ -640,12 +681,9 @@ test_suite(
             shard,
         ),
         tests = [
-            ":e2e_group_%s_s%d" % (
-                group["id"],
-                group["shards"],
-            )
-            for index, group in enumerate(_BROWSER_GROUPS)
-            if index % _SHARDS == shard - 1
+            ":e2e_group_" + _GROUP_NAME[group["id"]]
+            for group in _BROWSER_GROUPS
+            if _BROWSER_LEG[group["id"]] == shard
         ],
     )
     for lane in [

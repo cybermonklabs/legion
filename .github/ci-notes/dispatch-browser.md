@@ -146,9 +146,14 @@ The visual suite runs Playwright in the pinned image through the runner's Docker
 ## Bazel units
 
 The shard unit expands the six lane suites into their group test targets. The
-planner selects the groups reached by a change and distributes them over its
-six possible legs. The workflow starts only the selected legs. A direct call
-uses all six suites.
+planner sorts those labels and gives the six legs contiguous runs of equal count
+(`tools/bazelci/cmd/bazel-shards/plan.go`, `share`), then keeps the groups a
+change reaches. Each group's label starts with the leg that
+`packages/dispatch/browser-legs.bzl` places it on, longest measured
+pull-request-lane time first onto the least loaded leg with room, so the sorted
+split puts it there and a pull request that reaches every group has legs of
+about equal length. The workflow starts only the legs that hold a selected
+group. A direct call uses all six suites, which hold the same legs.
 
 The embedder job's unit is its one target, a unit of each of the two jobs whose lanes run it, and each job's own step files (`//.github/ci/jobs:<job>_steps`, which a change to one of its actions or scripts reaches, running the job whole).
 They stand in this unit and not in the first, the shard legs: those run in the CI container, and the embedder job on the runner whose python3 the target's check (bazel/sh/job-steps.sh) runs with.
@@ -456,13 +461,10 @@ carries are recorded here or nowhere. It also prints the `id` this job's steps r
 which is what initdb stands or falls on, and times what the provider costs, which is the
 figure harness-postgres.ts records for itself.
 
-One script, called from here and from the alone job's step of this name, as this file's
-head says a body the two jobs share must be: it stood as a copy in each job's step
-list, the two differing in nothing but the number of copies they made, until a review
-read them together (dispatch://INFRA-1443).
-Its head says what each line it prints is for. The argument is this job's stack count,
-the `--workers 4` the browser step passes Playwright (.github/scripts/dispatch-browser-shard-suite.sh), so the copy time it prints
-is this job's own.
+One script, .github/scripts/dispatch-browser-postgres.sh, called from the alone job's step of
+this name. The shard job no longer runs it: each real group target starts its own stacks.
+Its head says what each line it prints is for. The argument is the job's stack count, so the
+copy time it prints is that job's own.
 
 ## File store
 
