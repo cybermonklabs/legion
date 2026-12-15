@@ -336,3 +336,77 @@ func TestThePersonPageHoldsAHiddenViewerToWhatItSees(t *testing.T) {
 		}
 	}
 }
+
+// TestABacklinkCountCountsNoEdgeFromANodeTheViewerDoesNotSee drives the counts the issue read and
+// the ask read carry. A comment on HIDDEN's issue names an issue of SEEN filed for the test and the
+// open ask on it, which nothing else names. While HIDDEN is private, sightRestricted and
+// sightOutsider are answered 0 for each count: the issue's in both versions of the issue read, its
+// open ask's in that read, and the ask's in the ask read. sightControl is answered the comment's
+// edge in each. Once HIDDEN is public (hiddenNoLonger) the outsider is answered the control's
+// counts.
+func TestABacklinkCountCountsNoEdgeFromANodeTheViewerDoesNotSee(t *testing.T) {
+	t.Parallel()
+	var cited, citedAsk string
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
+		cited = createdIssue(t, "file SEEN's issue a HIDDEN comment names", f.rig.asPerson(t, http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": sightSeen, "title": "Named from another project", "force": true})).Key
+		citedAsk = seededID(t, f.rig, "ask", "/api/v1/issues/"+cited+"/asks", map[string]any{"question": "Which way for the named issue?"})
+		createReferenceAPIComment(t, f.rig.handler, f.hidden.issue, "Waits on dispatch://"+cited+" and dispatch://"+cited+"/ask/"+citedAsk+".")
+	})
+	names := []string{"the v1 issue read's count", "the v2 issue read's count", "the v1 issue read's open ask's count", "the ask read's count"}
+	counts := func(login string) []int {
+		t.Helper()
+		read := func(path string) *httptest.ResponseRecorder {
+			response := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: GET %s: %d %s, want 200", login, path, response.Code, response.Body.String())
+			}
+			return response
+		}
+		given := func(count *int) int {
+			if count == nil {
+				return -1
+			}
+			return *count
+		}
+		v1 := decodeBody[struct {
+			Count    *int `json:"referenced_by_count"`
+			OpenAsks []struct {
+				ID    string `json:"id"`
+				Count *int   `json:"referenced_by_count"`
+			} `json:"open_asks"`
+		}](t, read("/api/v1/issues/"+cited))
+		openAsk := -1
+		for _, ask := range v1.OpenAsks {
+			if ask.ID == citedAsk {
+				openAsk = given(ask.Count)
+			}
+		}
+		v2 := decodeBody[struct {
+			Count *int `json:"referenced_by_count"`
+		}](t, read("/api/v2/issues/"+cited+"?include=referenced_by_count"))
+		ask := decodeBody[struct {
+			Ask struct {
+				Count *int `json:"referenced_by_count"`
+			} `json:"ask"`
+		}](t, read("/api/v1/asks/"+citedAsk))
+		return []int{given(v1.Count), given(v2.Count), openAsk, given(ask.Ask.Count)}
+	}
+	control := counts(sightControl)
+	for index, count := range control {
+		if count < 1 {
+			t.Fatalf("%s: %s is %d, want the edge of the comment on HIDDEN's issue", sightControl, names[index], count)
+		}
+	}
+	for _, login := range []string{sightRestricted, sightOutsider} {
+		for index, count := range counts(login) {
+			if count != 0 {
+				t.Errorf("%s: %s is %d while HIDDEN is private, want 0: no edge but the comment on HIDDEN's issue points there", login, names[index], count)
+			}
+		}
+	}
+	f.hiddenNoLonger(t)
+	if got := counts(sightOutsider); !slices.Equal(got, control) {
+		t.Errorf("with HIDDEN public %s is counted %v, want the control's %v", sightOutsider, got, control)
+	}
+}
