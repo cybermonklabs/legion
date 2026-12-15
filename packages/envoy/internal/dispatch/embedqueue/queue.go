@@ -815,6 +815,8 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	return succeeded, permanent, nil
 }
 
+// commitEmbeddingChunk writes one chunk of commitEmbeddings' rows in one implicit transaction and
+// answers how many the database recorded.
 func commitEmbeddingChunk(ctx context.Context, deps Deps, kinds, ids, hashes, literals []string) (int, error) {
 	queryRows, err := deps.Store.Pool.Query(ctx, `
 		update embeddings e

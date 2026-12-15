@@ -241,6 +241,8 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held er
 	return pooled, nil
 }
 
+// finishIndexBuildSession releases the key, closes the connection, and diagnoses a lock timeout.
+// It joins any key-release error with the build error.
 func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Conn, key int64, keyName string, err error) error {
 	keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName)
 	pgmigrate.DiagnoseLockTimeout(ctx, err)

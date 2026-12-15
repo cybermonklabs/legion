@@ -67,6 +67,7 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 	if _, err := tx.Exec(ctx, `set local lock_timeout='500ms'`); err != nil {
 		return err
 	}
+	// Serialize attach attempts without taking any lock in a project creation request.
 	var locked bool
 	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, meaningVectorsPartitionAttachLockKey).Scan(&locked); err != nil {
 		return err

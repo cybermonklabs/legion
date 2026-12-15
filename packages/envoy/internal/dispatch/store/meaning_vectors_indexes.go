@@ -22,6 +22,9 @@ const (
 
 var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meaning vector index build lock")
 
+// meaningVectorIndexesPending reads, in one statement, whether the fill is done and unpaused,
+// whether a project's partition still lacks a valid graph, and how many rows the default
+// partition holds (counted only once the fill is done and unpaused).
 const meaningVectorIndexesPending = `select f.done and not f.paused,
 	exists (select 1 from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace

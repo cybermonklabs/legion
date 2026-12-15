@@ -71,6 +71,12 @@ func runMaintenanceSweepOn(
 	})
 }
 
+// maintenancePass is one pass of RunMaintenanceSweep, the work it runs under maintenanceLease at
+// each tick: the Idempotency-Key sweep, the DPoP proof sweep, the answer run sweep and the search
+// record sweep, in that order, then the owed deliveries' resume where resumeDeliveries is not nil.
+// Each sweep's failure is logged and the next still runs. A test triggers one pass by calling it,
+// rather than running the loop on an interval shortened to bring a tick sooner.
+// The meaning-vector owner repair also runs between the answer run and search record sweeps.
 func maintenancePass(ctx context.Context, pool *store.Pool, resumeDeliveries func(context.Context) error) {
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
