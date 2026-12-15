@@ -335,7 +335,7 @@ func readQueuedHandoff(t *testing.T, rig *readRig, what string, done func() bool
 		cancel()
 		testwait.Receive(t, "the handoff reader to stop", ended)
 	}()
-	testwait.Eventually(t, what, done)
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, what, done)
 }
 
 // The tester completes at its cleanup head, headReadTested, which the record has not reached: it
