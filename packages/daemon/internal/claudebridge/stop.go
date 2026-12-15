@@ -713,9 +713,8 @@ type recordedFrame struct {
 // recorded, before it is written: that frame is never handed over, whatever its record does next,
 // so Claude Code has nothing of the step to interrupt. The frame is p's as the frame of a step
 // Claude Code never took is (settleStop): a person's Send is withdrawn, named in p's answer, and any
-// other delivery is answered not taken. Each claude-envoy 7.3.0 card of a Send the bridge holds no
-// attempt of, held while Dispatch's record of its Send is read or queued, is withdrawn as a saved
-// line (withdrawCards). The turn the frame was to be a step of then ends.
+// other delivery is answered not taken. It records what a press records of the Sends it holds no
+// frame of (recordUnpressed). The turn the frame was to be a step of then ends.
 func (b *bridge) stopRecording(p *turnStop) {
 	f := b.recordingFrame
 	b.recording, b.recordingUUID, b.recordingFrame = false, "", nil
@@ -726,13 +725,28 @@ func (b *bridge) stopRecording(p *turnStop) {
 	b.pendingStop = nil
 	p.aborted, p.ended, p.taking = true, b.arrivals, []delivery{f.d}
 	b.log.Printf("stop %s withdraws Envoy delivery %s, whose handover record the journal has not made durable: it is never written", p.requests[0].id, f.d.id)
+	b.recordUnpressed(p)
+	b.settleOrWait(p)
+	b.endTurnWithout(f.orElse)
+}
+
+// recordUnpressed records, for p, a stop that settles without sending its interrupt (it came while
+// its step's frame was being recorded, or the turn's own result came before its deferred
+// interrupt), what its press would have recorded of Sends no step of it holds: its intent for each
+// Send a restart left owed, held from now (holdIntents), and the withdrawal of each claude-envoy
+// 7.3.0 card of a Send the bridge holds no attempt of that came before it (withdrawCards), made
+// once its record is durable. Without them a read that decides an owed Send hands it over again
+// after the stop, and a card runs after it.
+func (b *bridge) recordUnpressed(p *turnStop) {
+	if intents := b.owedRecords(p); len(intents) > 0 {
+		b.holdIntents(intents)
+		b.record(&journalOp{records: intents, durable: func() {}, unwritable: keepTrying})
+	}
 	w := &pendingWithdrawal{p: p, reason: stopReason(p)}
 	b.withdrawCards(w)
 	if len(w.lines) > 0 {
 		b.recordFirst(w)
 	}
-	b.settleOrWait(p)
-	b.endTurnWithout(f.orElse)
 }
 
 // settleOrWait settles p now, or, where what it withdraws waits for the native transcript's read

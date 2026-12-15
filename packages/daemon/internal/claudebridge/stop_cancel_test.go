@@ -888,12 +888,125 @@ func TestAStopWhoseStoreStallsWhileClaudeCodeStartsTheQueuedSendInterruptsIt(t *
 }
 
 // A Send a restart's failed read left owed, which a stop then targets with its intent to withdraw
-// it, never runs after that stop (doc review round 10, 1). The journal stalls on the stop's
-// records past its 1 s wait, so the stop presses with them pending, and a read of the restored
-// transcript succeeds before they are durable: the read decides the Send on the stop's intent,
-// which the bridge holds from the press, and withdraws it late rather than handing it over again
-// though C1 holds. A head that knows the intent only once it is durable hands it over.
+// it, never runs after that stop. The journal stalls on the stop's records past its 1 s wait, so
+// the stop presses with them pending, and a read of the restored transcript succeeds before they
+// are durable: the read decides the Send on the stop's intent, which the bridge holds from the
+// press, and withdraws it late rather than handing it over again though C1 holds. A head that
+// knows the intent only once it is durable hands it over.
 func TestAStopsIntentHoldsAnOwedSendWhoseReadSucceedsBeforeTheIntentIsDurable(t *testing.T) {
+	r, files, clock := owedRestart(t)
+	w := r.idleWatch()
+	e := r.dialInbox()
+	e.writeLine(marked("e", cancelE, "cancelscript queued,started,init,waitinterrupt,aborted:self"))
+	turn := w.turnState("watch", true)
+	r.waitFor("Claude Code to read E", func() bool { return r.writes(cancelE) == 1 })
+	holding(files, true)
+	stop := r.requestStop("stop", turn)
+	intent := heldSyncWithin(t, r, files, JournalStopTarget, dispatchUUID)
+	// The stop presses at pressBound with its records pending; the owed Send's next read comes
+	// after it and succeeds, the intent still not durable.
+	clock.raise(owedReadSucceeds)
+	r.waitInterrupts(1)
+	r.logged("a read of the restored transcript succeeded")
+	clock.raise(rereadDelay + turnStopTimeout)
+	stop.answerWithin(time.Second)
+	intent.free()
+	freeHeldSyncs(files)
+	owedNeverRuns(t, r)
+}
+
+// A stop that the bridge settles without sending its interrupt holds its intent for a Send a
+// restart left owed as a pressed stop does, so that Send never runs after it: a stop that comes
+// while its step's frame X is being recorded withdraws X and ends the turn, and a stop deferred
+// behind output the shim has not read is settled by the turn's own result. Each records the
+// intent and holds it from then, so the owed Send's read, which succeeds after the stop, decides
+// it withdrawn, late. A head that records the intent only at a press hands the Send over again.
+func TestAStopThatIsNeverPressedHoldsItsIntentForAnOwedSend(t *testing.T) {
+	t.Run("its step's frame is being recorded", func(t *testing.T) {
+		r, files, clock := owedRestart(t)
+		w := r.idleWatch()
+		holding(files, true)
+		x := r.dialInbox()
+		x.writeLine(marked("x", cancelE, "say X must not run"))
+		handover := heldSyncWithin(t, r, files, JournalHandover, cancelE)
+		turn := w.turnState("watch", true)
+		r.requestStop("stop", turn)
+		r.logged("stop stop withdraws Envoy delivery x, whose handover record the journal has not made durable")
+		clock.raise(owedReadSucceeds)
+		r.logged("a read of the restored transcript succeeded")
+		handover.free()
+		freeHeldSyncs(files)
+		owedNeverRuns(t, r)
+		if n := r.writes(cancelE); n != 0 {
+			t.Fatalf("Claude Code read X, whose stop came while its handover was recorded, %d times", n)
+		}
+	})
+	t.Run("the turn's own result comes before its interrupt", func(t *testing.T) {
+		r, _, clock := owedRestart(t)
+		w := r.idleWatch()
+		f := r.dialInbox()
+		f.writeLine(marked("f", cancelF, floodedTurn))
+		turn := w.turnState("watch", true)
+		stop := deferredStop(r, turn)
+		stop.stopAnswer("stop", "nothing")
+		clock.raise(owedReadSucceeds)
+		r.logged("a read of the restored transcript succeeded")
+		owedNeverRuns(t, r)
+	})
+}
+
+// A stop the turn's own result settles before its deferred interrupt withdraws each claude-envoy
+// 7.3.0 card of a Send the bridge holds no attempt of that came before it, as a pressed stop does:
+// one held while Dispatch's record of its Send cannot be read, and one queued once that record
+// showed no withdrawal. The card is answered withdrawn once its withdrawn record is durable, the
+// stop is answered stopped naming its Send, and the Send never runs. A head that withdraws cards
+// only at a press answers the stop nothing and leaves the card to run.
+func TestAStopSettledByItsTurnsOwnResultWithdrawsTheCardsBeforeIt(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		t.Run(map[bool]string{false: "held on Dispatch's read", true: "queued once read"}[queued], func(t *testing.T) {
+			held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
+				if queued {
+					return WithdrawalRead{}
+				}
+				return WithdrawalRead{Err: errors.New("Dispatch cannot be reached")}
+			}}
+			files := &journalFiles{}
+			r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.Held, cfg.journalFile = held, files.open })
+			w := r.idleWatch()
+			f := r.dialInbox()
+			f.writeLine(marked("f", cancelF, floodedTurn))
+			turn := w.turnState("watch", true)
+			cards := r.dialInbox()
+			cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card must not run")))
+			if queued {
+				r.logged("Envoy delivery " + releasedCardEvent + " is a card of Dispatch message " + releasedCardMessage + ", which Dispatch records no stop withdrew")
+			} else {
+				r.logged("Envoy delivery " + releasedCardEvent + " is held: Dispatch's record of Dispatch message " + releasedCardMessage + " cannot be read")
+			}
+			stop := deferredStop(r, turn)
+			stop.stopAnswer("stop", "stopped", releasedCardMessage)
+			cards.withdrawnAnswer(releasedCardEvent)
+			if !slices.ContainsFunc(r.journal(), func(record JournalRecord) bool {
+				return record.Kind == JournalWithdrawn && record.Message == releasedCardMessage
+			}) {
+				t.Fatal("the stop named the card's Send with no withdrawn record of it in the journal")
+			}
+			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "must not run") }) {
+				t.Fatalf("Claude Code read the withdrawn card's Send:\n%s", claudeRead(r.recorded()))
+			}
+		})
+	}
+}
+
+// owedReadSucceeds is the time on the clock of an owedRestart at which the owed Send's third read,
+// the first of a readable transcript, comes.
+const owedReadSucceeds = rereadDelay + 2*rereadDelay
+
+// owedRestart starts a bridge whose restart leaves the Send of dispatchUUID owed: two reads of the
+// restored transcript fail, and the transcript is readable from then on, so the Send's next read,
+// at owedReadSucceeds on the clock, succeeds. Every sync of files goes through until held.
+func owedRestart(t *testing.T) (*rig, *journalFiles, *stopClock) {
+	t.Helper()
 	seed, _ := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}, nil, nil)
 	files, clock := &journalFiles{}, &stopClock{}
 	files.holdSyncs(t)
@@ -917,32 +1030,46 @@ func TestAStopsIntentHoldsAnOwedSendWhoseReadSucceedsBeforeTheIntentIsDurable(t 
 	clock.raise(rereadDelay)
 	r.logged("the read of the restored transcript failed again")
 	r.owedWait(2, 2*rereadDelay)
-	// The transcript is readable from now on: E, a frame of this Claude Code, waits for a read of
-	// it, and the owed Send's next read, on the clock, succeeds.
 	if err := os.RemoveAll(unreadable); err != nil {
 		t.Fatal(err)
 	}
-	w := r.idleWatch()
-	e := r.dialInbox()
-	e.writeLine(marked("e", cancelE, "cancelscript queued,started,init,waitinterrupt,aborted:self"))
-	turn := w.turnState("watch", true)
-	r.waitFor("Claude Code to read E", func() bool { return r.writes(cancelE) == 1 })
-	holding(files, true)
-	stop := r.requestStop("stop", turn)
-	intent := heldSyncWithin(t, r, files, JournalStopTarget, dispatchUUID)
-	// The stop presses at pressBound with its records pending; the owed Send's next read comes
-	// after it and succeeds, the intent still not durable.
-	clock.raise(rereadDelay + 2*rereadDelay)
-	r.waitInterrupts(1)
-	r.logged("a read of the restored transcript succeeded")
-	clock.raise(rereadDelay + turnStopTimeout)
-	stop.answerWithin(time.Second)
-	intent.free()
-	freeHeldSyncs(files)
+	return r, files, clock
+}
+
+// owedNeverRuns fails t where Claude Code reads the owed Send of an owedRestart, or the journal
+// never holds its late withdrawal.
+func owedNeverRuns(t *testing.T, r *rig) {
+	t.Helper()
 	if testwait.Holds(2*time.Second, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) != 0 }) {
 		t.Fatalf("Claude Code read the owed Send the stop targeted:\n%s", claudeRead(r.recorded()))
 	}
 	r.waitFor("the late withdrawal", func() bool { return r.journalHolds(JournalWithdrawn, dispatchUUID) != nil })
+}
+
+// floodedTurn is a script whose turn writes more tool calls than the shim takes before it reads
+// them, so the bridge stops reading Claude Code's output (framesHighWater), and then, once the
+// test releases own-result, its own result, recording "flooded 0" once every line is written.
+var floodedTurn = func() string {
+	steps := []string{"script queued", "started", "init", "echo"}
+	for i := range 3 * framesHighWater {
+		steps = append(steps, fmt.Sprintf("tool:toolu_%d", i))
+	}
+	return strings.Join(append(steps, "gate:own-result", "result:self:1", "completed", "flood:0"), ",")
+}()
+
+// deferredStop requests a stop of turn while the shim has not read the frames of a floodedTurn,
+// so the stop waits for Claude Code's output, then has the turn write its own result and the shim
+// read every frame: the bridge reads that result before it could send the stop's interrupt.
+func deferredStop(r *rig, turn string) *inboxClient {
+	r.t.Helper()
+	r.logged("Claude Code's output waits until it reads them")
+	stop := r.requestStop("stop", turn)
+	r.logged("stop stop waits for Claude Code's output")
+	r.release("own-result")
+	r.waitFor("Claude Code to write its turn's result", func() bool { return strings.Contains(r.recorded(), "flooded 0") })
+	for r.nextWithSummaries()["type"] != "agent_end" {
+	}
+	return stop
 }
 
 // A stop whose bound passes while it settles with a withdrawal record pending answers at that
