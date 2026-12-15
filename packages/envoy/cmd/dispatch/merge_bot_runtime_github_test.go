@@ -93,15 +93,14 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 		if strings.HasPrefix(name, "test-") {
 			step = mergebot.FailedTargetsStep
 		}
-		if run.Event == "workflow_dispatch" {
-			switch name {
-			case "ci-ok (staging)":
-				name = "ci-ok (dispatch)"
-			case "pr-title (staging)":
-				name = "pr-title (dispatch)"
-			case "private-names (staging)":
-				continue
-			}
+		// jobs.json holds the verdict jobs as ci.yaml names them on a merge-bot staging dispatch
+		// (workflow-expressions.test.sh holds the two equal). Its private-names job runs only on such
+		// a dispatch; a push run of the staging CI mode carries the (staging) names instead.
+		switch {
+		case run.Event == "workflow_dispatch" && name == "private-names (dispatch)" && !run.Staging:
+			continue
+		case run.Event == "push" && strings.HasSuffix(name, " (dispatch)"):
+			name = strings.TrimSuffix(name, " (dispatch)") + " (staging)"
 		}
 		if run.Event == "workflow_dispatch" && h.dispatchCI() && h.scenario.Failure != "" && name == "ci-ok (dispatch)" {
 			conclusion = "failure"
@@ -346,7 +345,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		if !h.ciComplete && mergeGroup {
 			status, conclusion = "in_progress", ""
 		}
-		h.runs[id] = runtimeRun{ID: id, SHA: sha, Branch: strings.TrimPrefix(dispatch.Ref, "refs/heads/"), Event: "workflow_dispatch", Title: "merge-bot check " + dispatch.Inputs["merge-bot-intent"], Status: status, Conclusion: conclusion, Attempt: 1}
+		h.runs[id] = runtimeRun{ID: id, SHA: sha, Branch: strings.TrimPrefix(dispatch.Ref, "refs/heads/"), Event: "workflow_dispatch", Title: "merge-bot check " + dispatch.Inputs["merge-bot-intent"], Status: status, Conclusion: conclusion, Attempt: 1, Staging: dispatch.Inputs["merge-bot-staging"] == "true"}
 		if dispatch.Inputs["merge-bot-staging"] == "true" {
 			return encode(map[string]any{"workflow_run_id": id})
 		}

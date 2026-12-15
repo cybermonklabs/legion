@@ -174,7 +174,6 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 				// A passed land staging stays in flight until its members land, so it has no end here.
 				return readWith(fmt.Sprintf("stagings=%+v", rows), h.process.Output), !conflict.EndedAt.IsZero() && passed.Verdict == mergebot.StagingPassed
 			})
-			h.checkStaging(passed)
 			var leftCount int
 			if err := h.database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left where repo=$1 and staging=$2 and number=1 and reason='conflict'`, personOrderRepo, conflict.ID).Scan(&leftCount); err != nil || leftCount != 1 {
 				t.Fatalf("holder conflict departure: count=%d err=%v", leftCount, err)

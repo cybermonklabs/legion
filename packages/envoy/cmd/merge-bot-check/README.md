@@ -19,16 +19,18 @@ Use `merge-bot-check --help` to list the checks. Use
 `merge-bot-check <subcommand> --help` for its purpose, evidence, exits and flags.
 Both help forms accept `-h` and exit successfully without reading an API.
 
-- `staging` checks a push run's SHA, two-level staging ref, selection, job set,
-  shared-cache reads and native Bazel writes. It reads attempt 1 only. The run,
-  the staging gates, every selected leg and the native jobs must pass. Each
-  non-empty leg supplies its log and `bazel-bep-<job>-<leg>` archive.
-  The archive's `attempt.json` must identify the same run, attempt, job, leg,
-  check run and head; the checker reads invocation options only from
-  `ordinary/bep.json`. Each invocation must name a remote cache and enable
-  `--remote_upload_local_results`. Disabled cache reads or test-result reuse
-  fail the check. Unreadable or replaced evidence gives UNKNOWN.
-  Recorded cache endpoints retain only scheme and host, not credentials or URL suffixes.
+- `staging` checks a merge-bot staging dispatch of `.github/workflows/ci.yaml`: a
+  `workflow_dispatch` run titled `merge-bot check <intent>` on a two-level staging ref, at the
+  staging's SHA. It reads attempt 1 only. The run and the jobs `ci-ok (dispatch)`,
+  `pr-title (dispatch)` and `private-names (dispatch)` must pass, the names ci.yaml gives them on
+  such a dispatch; `ci-ok (dispatch)` is ci.yaml's own verdict over every job its `changes` job
+  selected. A plain `ci-ok`, `pr-title` or `private-names` job fails the check. Each
+  `bazel-bep-<job>-<unit>-<leg>` artifact the run uploaded supplies its `invocation.json`, which
+  must name the same run, attempt 1 and head, and its `bep.json`, from which the checker reads
+  invocation options only. Each invocation must name a remote cache and enable
+  `--remote_upload_local_results`. Disabled cache reads or test-result reuse fail the check. A run
+  with no such artifact, or unreadable or replaced evidence, gives UNKNOWN. Recorded cache
+  endpoints retain only scheme and host, not credentials or URL suffixes.
   Without `--sha`, it finds the staging whose push names the run.
 - `required-set` checks ruleset 12331919 for `pr-title` and `merge-bot`, allowing
   `legion-verdict` and `private-names` as they join. Other required checks fail.

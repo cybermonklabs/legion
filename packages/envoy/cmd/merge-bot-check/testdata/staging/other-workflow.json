@@ -1,0 +1,105 @@
+{
+  "synthetic": true,
+  "repo": "acme/widgets",
+  "expected_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "run": {
+    "id": 101,
+    "event": "workflow_dispatch",
+    "path": ".github/workflows/other.yaml",
+    "display_title": "merge-bot check 019b0234-1234-7000-8000-000000000001",
+    "head_branch": "automation/merge-bot/019b0234-1234-7000-8000-000000000001/1",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "run_attempt": 1,
+    "status": "completed",
+    "conclusion": "success"
+  },
+  "jobs": [
+    {
+      "id": 1,
+      "name": "changes",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/101"
+    },
+    {
+      "id": 2,
+      "name": "pr-title (dispatch)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/102"
+    },
+    {
+      "id": 3,
+      "name": "private-names (dispatch)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/103"
+    },
+    {
+      "id": 4,
+      "name": "ci-ok (dispatch)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/104"
+    },
+    {
+      "id": 5,
+      "name": "envoy-go / envoy-go (leg 1)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/105"
+    },
+    {
+      "id": 6,
+      "name": "envoy-go / envoy-go (skip counter share)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/106"
+    },
+    {
+      "id": 7,
+      "name": "test / test",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/107"
+    }
+  ],
+  "caches": {
+    "bazel-bep-envoy-go-skips-1": {
+      "identity": {
+        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "run_id": "101",
+        "run_attempt": "1",
+        "entry": "envoy-go-skips-1"
+      },
+      "invocations": [
+        {
+          "id": "skips-invocation",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:19092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    },
+    "bazel-bep-test-test-1": {
+      "identity": {
+        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "run_id": "101",
+        "run_attempt": "1",
+        "entry": "test-1"
+      },
+      "invocations": [
+        {
+          "id": "test-invocation",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:19092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
+    }
+  }
+}

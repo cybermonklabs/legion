@@ -184,6 +184,9 @@ func runtimeDispatchCI(t *testing.T) {
 			s := h.awaitStaging("dispatch staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			h.assert("dispatch-verdict", "c-staging-runtime", nil, s.Verdict == tc.verdict, s.Verdict)
 			h.assert("pushed-staging-ref", "c-staging-runtime", nil, h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+s.Pushes[0].Ref) == s.SHA, s.Pushes)
+			if tc.verdict == mergebot.StagingPassed {
+				h.checkStaging(s)
+			}
 			var dispatchIntent string
 			if err := h.database.Pool.QueryRow(t.Context(), `select dispatch_intent::text from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=1`, runtimeRepo, s.ID).Scan(&dispatchIntent); err != nil {
 				t.Fatal(err)
@@ -348,7 +351,6 @@ func runtimeGroup(t *testing.T) {
 	h.assert("origin-ref-is-staging-sha", "c-group", nil, ref == s.SHA, ref)
 	report := h.cli("merge-bot-staging", "--repo", runtimeRepo, "--day", s.StartedAt.UTC().Format(time.DateOnly))
 	h.assert("cli-shows-staging", "c-group", nil, strings.Contains(report, s.ID.String()) && strings.Contains(report, "passed"), report)
-	h.checkStaging(s)
 	if *mergeBotRuntimeControl == "" || *mergeBotRuntimeControl == "private-stacked" {
 		t.Run("main-head-missing-private-names", func(t *testing.T) {
 			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "main-missing-private", MissingPrivate: 1}, false)
@@ -450,6 +452,10 @@ func runtimeStaging(t *testing.T) {
 		h.assert("held-unit-main-unchanged", "c-staging-runtime", nil, sameBase && mainBefore == mainAfter, map[string]any{"before": mainBefore, "after": mainAfter, "same_base": sameBase})
 	})
 }
+
+// checkStaging runs merge-bot-check staging on the bot's dispatched ci.yaml run of a passed
+// staging, as the stand-in serves it: the run, its jobs, and synthetic-pass's bazel-bep evidence
+// bound to that run.
 func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	h.t.Helper()
 	b, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/merge-bot-check/testdata/staging/synthetic-pass.json"))
@@ -460,10 +466,6 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	if err := json.Unmarshal(b, &record); err != nil {
 		h.t.Fatal(err)
 	}
-	templateJobs := record["jobs"].([]any)
-	templateLogs := record["job_logs"].(map[string]any)
-	templateInvocations := record["job_invocations"].(map[string]any)
-	attempts := record["leg_attempts"].(map[string]any)
 	record["repo"] = h.repo()
 	record["expected_sha"] = s.SHA
 	h.mu.Lock()
@@ -473,42 +475,15 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	if !found {
 		h.t.Fatalf("no scripted run %d for the checker", s.Pushes[0].Run)
 	}
-	logs := map[string]any{}
-	invocations := map[string]any{}
-	for _, rawJob := range record["jobs"].([]any) {
-		job := rawJob.(map[string]any)
-		id := fmt.Sprint(job["id"])
-		for _, rawTemplate := range templateJobs {
-			template := rawTemplate.(map[string]any)
-			if template["name"] != job["name"] {
-				continue
-			}
-			oldID := fmt.Sprint(template["id"])
-			if log, ok := templateLogs[oldID]; ok {
-				logs[id] = log
-			}
-			if evidence, ok := templateInvocations[oldID]; ok {
-				invocations[id] = evidence
-			}
-			for _, rawAttempt := range attempts {
-				attempt := rawAttempt.(map[string]any)
-				if fmt.Sprint(attempt["job"])+" ("+fmt.Sprint(attempt["leg"])+")" == job["name"] {
-					attempt["run_id"] = strconv.FormatInt(run.ID, 10)
-					attempt["head_sha"] = run.SHA
-					attempt["check_run_id"] = id
-				}
-			}
-			break
-		}
+	for _, raw := range record["caches"].(map[string]any) {
+		identity := raw.(map[string]any)["identity"].(map[string]any)
+		identity["run_id"], identity["head"] = strconv.FormatInt(run.ID, 10), run.SHA
 	}
-	record["job_logs"], record["job_invocations"] = logs, invocations
-	selection := record["selection"].(map[string]any)
-	selection["head_sha"], selection["run_id"] = run.SHA, strconv.FormatInt(run.ID, 10)
 	fixture := filepath.Join(h.trace, "staging-check.json")
 	runtimeWrite(h.t, fixture, runtimeJSON(h.t, record))
 	checker := cmdtest.BuildCommand(h.t, cmdtest.Command{Name: "merge-bot-check-runtime", Dir: "../merge-bot-check"})
 	code, out := h.command("merge-bot-check", exec.Command(checker, "staging", "--repo", h.repo(), "--github-api", h.githubURL, "--from-file", fixture))
-	h.assert("required-job-set-and-cache", "c-group", nil, code == 0 && strings.Contains(out, "PASS: staging"), out)
+	h.assert("required-job-set-and-cache", "c-staging-runtime", nil, code == 0 && strings.Contains(out, "PASS: staging"), out)
 }
 
 func runtimeRed(t *testing.T) {

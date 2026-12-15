@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Retained expression/matrix reader regressions and real ci.yaml workflow-field behaviors
 # (concurrency, scope step refusals/admission, specialized outputs, and base/MIGRATION_BASE handoff)
-# evaluated directly through workflow_expressions.py over actual .github/workflows/ci.yaml.
+# evaluated directly through workflow_expressions.py over actual .github/workflows/ci.yaml, and the
+# proof that a merge bot staging dispatch runs every job, leg and step an attempt-1 merge group runs
+# (StagingRunsWhatAMergeGroupRuns).
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -9,6 +11,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,7 +21,8 @@ import yaml
 sys.path.insert(0, sys.argv[1])
 import workflow_expression_unit_cases
 from workflow_expressions import (Evaluator, Refused, Skipped, Succeeded, evaluated_env,
-                                  interpolate, resolved_matrix, runs, truthy)
+                                  interpolate, resolved_matrix, runs, text_of, truthy,
+                                  workflow_inputs)
 
 SCRIPTS = Path(sys.argv[1])
 REPO = SCRIPTS.parent.parent
@@ -1192,6 +1196,486 @@ class BrowserProducerAdmission(unittest.TestCase):
         self.assertTrue(runs(merge, Evaluator(alone), "merge with admitted alone"))
         alone["needs"]["alone"]["result"] = "skipped"
         self.assertFalse(runs(merge, Evaluator(alone), "merge with skipped alone"))
+
+
+# A merge bot staging dispatch: ci.yaml by workflow_dispatch on the bot's staging ref, with the
+# inputs the bot gives it. Its ci-ok (dispatch) stands where an attempt-1 merge_group run's ci-ok
+# stood, so it must run all that run runs for the same `changes` outputs.
+BOT_INTENT = "019404f0-0000-7000-8000-000000000001"
+STAGING_REF = f"refs/heads/automation/merge-bot/{BOT_INTENT}/1"
+STAGING_INPUTS = {"merge-bot-staging": "true", "merge-bot-intent": BOT_INTENT, "migration-base": NAMED_BASE}
+# Every path of a pull request's payload the modelled contexts read, each null: neither event
+# carries a pull request, and GitHub reads a property of a missing object as null.
+NO_PULL_REQUEST = {"number": None, "draft": None, "base": {"sha": None},
+                   "head": {"sha": None, "repo": {"full_name": None}}}
+STATUS_CALL = re.compile(r"\b(?:always|success|failure|cancelled)\s*\(", re.I)
+EVENT_TERM = re.compile(r"github\.|merge-bot-staging", re.I)
+# The job's state at a step: every step before it succeeded, one failed, or the run was cancelled.
+STEP_STATES = ({}, {"failure": True}, {"cancelled": True})
+LITERAL_OUTPUT = re.compile(r"\b(needs|steps)\.([\w-]+)\.outputs\.([\w-]+)\s*==\s*'([^']*)'")
+LITERAL_OUTCOME = re.compile(r"\bsteps\.([\w-]+)\.outcome\s*==\s*'([^']*)'")
+RUNNER = {"temp": "/runner/temp"}
+
+
+def attempt_one_github(event):
+    """github as attempt 1 of a merge group's run, or of a merge bot staging dispatch, sees it."""
+    staging = event == "workflow_dispatch"
+    return {"event_name": event, "sha": NEW_SHA, "run_id": "46000000001", "run_attempt": "1",
+            "repository": "cybermonklabs/legion",
+            "ref": STAGING_REF if staging else f"refs/heads/gh-readonly-queue/main/pr-1-{OLD_SHA}",
+            "event": {"pull_request": NO_PULL_REQUEST,
+                      "merge_group": {"base_sha": None if staging else GROUP_AHEAD}}}
+
+
+def step_labels(steps):
+    """Each step's name, else its id, else the action it uses without its ref, else its place; a
+    label repeated in one job is numbered from its second use."""
+    seen, labels = {}, []
+    for index, step in enumerate(steps):
+        label = (step.get("name") or step.get("id") or str(step.get("uses") or "").split("@")[0]
+                 or f"step {index + 1}")
+        seen[label] = seen.get(label, 0) + 1
+        labels.append(label if seen[label] == 1 else f"{label} ({seen[label]})")
+    return labels
+
+
+def needs_of(job):
+    given = job.get("needs") or []
+    return [given] if isinstance(given, str) else list(given)
+
+
+def in_order(jobs):
+    """The jobs' names, each after every job it needs."""
+    placed = []
+
+    def place(name):
+        if name not in placed:
+            for need in needs_of(jobs[name]):
+                place(need)
+            placed.append(name)
+    for name in jobs:
+        place(name)
+    return placed
+
+
+def row_key(row):
+    return json.dumps(row, sort_keys=True, default=lambda value: f"<{getattr(value, 'description', value)}>")
+
+
+class AttemptOne:
+    """What one attempt-1 run of ci.yaml runs, as a merge group's run or as a merge bot staging
+    dispatch: each job, the legs of each job's matrix, each step, and each step of a local composite
+    action a step uses, in ci.yaml and in every workflow it calls, keyed by where each is. The
+    `changes` job's ref and scope steps run as Actions runs them; its base step names MERGE_BASE
+    and its select step answers `select`, so the two events read one comparison and one plan.
+
+    A job's `if:` is read as GitHub reads it: with no status function it also needs every job it
+    needs to have succeeded. A step's is read in each of STEP_STATES. With `literal`, each
+    `needs.<job>.outputs.<name>`, `steps.<id>.outputs.<name>` and `steps.<id>.outcome` an `if:`
+    compares with a literal holds that literal, so a gate on a value only the run writes is read
+    open too. A condition or matrix the reader refuses (env, a step's conclusion, JSON a step
+    writes) is kept as the refusal, the inputs it reads and whether it reads the event, so the two
+    events agree on it only where it reads the same inputs and no event term."""
+
+    # The checkout's documents, read once for every run; a run reads them and changes none.
+    checkout = {}
+
+    def __init__(self, event, select, changes_result, *, literal, documents=None):
+        self.event, self.select, self.changes_result, self.literal = event, select, changes_result, literal
+        self.documents = dict(documents or {})
+        self.github = attempt_one_github(event)
+        self.verdicts = {}
+        self.outputs = None
+
+    def document(self, path):
+        if path in self.documents:
+            return self.documents[path]
+        if path not in self.checkout:
+            self.checkout[path] = yaml.safe_load((REPO / path).read_text())
+        return self.checkout[path]
+
+    def condition(self, holder, context, where, **state):
+        try:
+            return runs(holder, Evaluator(context, **state), where)
+        except Refused as error:
+            return self.unreadable(holder.get("if"), context, error)
+
+    @staticmethod
+    def unreadable(read, context, error):
+        text = read if isinstance(read, str) else json.dumps(read)
+        inputs = context.get("inputs") or {}
+        reads = tuple(sorted((name, row_key(inputs.get(name)))
+                             for name in set(re.findall(r"\binputs\.([\w-]+)", text))))
+        return ("unreadable", str(error), reads, bool(EVENT_TERM.search(text)))
+
+    def held_steps(self, steps):
+        held = {}
+        for step in steps if self.literal else []:
+            text = str(step.get("if", ""))
+            for kind, step_id, name, value in LITERAL_OUTPUT.findall(text):
+                if kind == "steps":
+                    held.setdefault(step_id, {"outcome": "success", "outputs": {}})["outputs"][name] = value
+            for step_id, value in LITERAL_OUTCOME.findall(text):
+                held.setdefault(step_id, {"outcome": "success", "outputs": {}})["outcome"] = value
+        return Succeeded(held)
+
+    def held_needs(self, jobs):
+        held = {}
+        for job in jobs.values() if self.literal else []:
+            for kind, name, output, value in LITERAL_OUTPUT.findall(str(job.get("if", ""))):
+                if kind == "needs":
+                    held.setdefault(name, {})[output] = value
+        return held
+
+    def run(self):
+        ci = self.document(".github/workflows/ci.yaml")
+        inputs = dispatch_inputs(ci, self.event, STAGING_INPUTS if self.event == "workflow_dispatch" else None)
+        context = {"github": self.github, "inputs": inputs, "runner": RUNNER}
+        self.jobs("ci.yaml:", ci["jobs"], context, {"changes": self.changes(ci["jobs"]["changes"], context)})
+        return self.verdicts
+
+    def changes(self, job, context):
+        key = "ci.yaml:changes"
+        steps = {step["id"]: Skipped() for step in job["steps"] if step.get("id")}
+        context = dict(context, steps=steps)
+        self.verdicts[key] = self.condition(job, context, key)
+        given = {"base": {"sha": MERGE_BASE}, "select": self.select}
+        with tempfile.TemporaryDirectory() as tmp:
+            for step, label in zip(job["steps"], step_labels(job["steps"])):
+                where = f"{key} / {label}"
+                verdict = tuple(self.condition(step, context, where, **state) for state in STEP_STATES)
+                self.verdicts[where] = verdict
+                if verdict[0] is not True or not step.get("id"):
+                    continue
+                if step["id"] in ("ref", "scope"):
+                    out = Path(tmp) / step["id"]
+                    out.write_text("")
+                    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_EVENT_NAME": self.event,
+                           "GITHUB_REF": self.github["ref"], "GITHUB_SHA": NEW_SHA, "GITHUB_OUTPUT": str(out),
+                           **evaluated_env(step, Evaluator(context))}
+                    done = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
+                    if done.returncode != 0:
+                        raise AssertionError(f"{self.event}: {where} refused the run: {done.stderr}")
+                    steps[step["id"]] = {"outcome": "success", "outputs": parse_github_output(out)}
+                else:
+                    steps[step["id"]] = {"outcome": "success", "outputs": dict(given.get(step["id"], {}))}
+        self.outputs = {name: text_of(interpolate(value, Evaluator(context))) for name, value in job["outputs"].items()}
+        return {"result": self.changes_result, "outputs": self.outputs if self.changes_result == "success" else {}}
+
+    def jobs(self, prefix, jobs, context, decided=None):
+        decided, held = dict(decided or {}), self.held_needs(jobs)
+        for name in in_order(jobs):
+            if name in decided:
+                continue
+            job, key = jobs[name], f"{prefix}{name}"
+            job_context = dict(context, needs={need: decided[need] for need in needs_of(job)})
+            if not STATUS_CALL.search(str(job.get("if", ""))) and any(
+                    need["result"] != "success" for need in job_context["needs"].values()):
+                ran = False
+            else:
+                ran = self.condition(job, job_context, key)
+            self.verdicts[key] = ran
+            decided[name] = {"result": "success" if ran is True else "skipped",
+                             "outputs": dict(held.get(name, {})) if ran is True else {}}
+            if ran is not True:
+                continue
+            if "uses" in job:
+                path = job["uses"].removeprefix("./")
+                called = self.document(path)
+                inputs = workflow_inputs(called, job.get("with") or {}, job_context)
+                self.jobs(f"{key} > {Path(path).name}:", called["jobs"],
+                          {"github": self.github, "inputs": inputs, "runner": RUNNER})
+            else:
+                self.legs(key, job, job_context)
+
+    def legs(self, key, job, context):
+        matrix = (job.get("strategy") or {}).get("matrix")
+        if matrix is None:
+            self.steps(key, job.get("steps") or [], context)
+            return
+        try:
+            rows, _ = resolved_matrix(matrix, Evaluator(context))
+            self.verdicts[f"{key} legs"] = frozenset(row_key(row) for row in rows)
+        except Refused as error:
+            rows = [{}]
+            self.verdicts[f"{key} legs"] = self.unreadable(matrix, context, error)
+        for row in rows:
+            self.steps(f"{key} [{row_key(row)}]", job.get("steps") or [], dict(context, matrix=row))
+
+    def steps(self, key, steps, context):
+        context = dict(context, steps=self.held_steps(steps))
+        for step, label in zip(steps, step_labels(steps)):
+            where = f"{key} / {label}"
+            verdict = tuple(self.condition(step, context, where, **state) for state in STEP_STATES)
+            self.verdicts[where] = verdict
+            uses = str(step.get("uses") or "")
+            if uses.startswith("./.github/actions/") and True in verdict:
+                self.action(where, uses, step.get("with") or {}, context)
+
+    def action(self, key, uses, given, context):
+        document = self.document(uses.removeprefix("./") + "/action.yml")
+        declared = {str(name): (spec or {}).get("default", "") for name, spec in (document.get("inputs") or {}).items()}
+        inputs = {}
+        for name, value in [*declared.items(), *((str(name), value) for name, value in given.items())]:
+            try:
+                inputs[name] = text_of(interpolate(value, Evaluator(context)))
+            except Refused:
+                inputs.pop(name, None)
+        steps = (document.get("runs") or {}).get("steps") or []
+        self.steps(f"{key} > {uses.removeprefix('./.github/actions/')}", steps,
+                   {"github": self.github, "inputs": inputs, "runner": RUNNER})
+
+
+def left_out(group, staging):
+    """Each key whose job, leg or step the merge group's run runs and the staging dispatch does
+    not. A refusal counts as run unless the dispatch refused it the same way and it reads no event."""
+    def missed(ours, theirs):
+        if isinstance(ours, tuple) and ours[:1] == ("unreadable",):
+            return ours[3] or theirs != ours
+        return ours is True and theirs is not True
+
+    found = []
+    for key, ours in group.items():
+        theirs = staging.get(key)
+        if isinstance(ours, frozenset):
+            gone = ours - theirs if isinstance(theirs, frozenset) else ours
+            found.extend(f"{key} [{row}]" for row in sorted(gone))
+        elif isinstance(ours, tuple) and ours[:1] != ("unreadable",):
+            theirs = theirs if isinstance(theirs, tuple) else (None,) * len(ours)
+            if any(missed(one, other) for one, other in zip(ours, theirs)):
+                found.append(key)
+        elif missed(ours, theirs):
+            found.append(key)
+    return found
+
+
+def covered(key, owners):
+    """The entry of owners that is key or holds it: a job's steps, legs and called jobs, or a
+    step's composite action steps."""
+    return next((owner for owner in owners if key == owner or key.startswith(owner + " ")), None)
+
+
+class StagingVerdictNames(unittest.TestCase):
+    """merge-bot-check's staging verdicts and the merge bot runtime stand-in's verdict jobs are the
+    names ci.yaml gives its ci-ok, pr-title and private-names jobs on a merge-bot staging dispatch,
+    so neither can require or serve a job ci.yaml does not make."""
+
+    CHECKER = REPO / "packages/envoy/cmd/merge-bot-check/staging.go"
+    STAND_IN = REPO / "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"
+
+    @staticmethod
+    def named(document):
+        """Each verdict job's name as GitHub evaluates it on the bot's dispatch: event
+        workflow_dispatch, merge-bot-staging true, the bot's intent, and a staging ref, not main."""
+        evaluator = Evaluator({
+            "github": {"event_name": "workflow_dispatch", "run_attempt": "1"},
+            "inputs": {"merge-bot-staging": "true", "merge-bot-intent": "019b0234-1234-7000-8000-000000000001",
+                       "formal-models-deep": False, "migration-base": NAMED_BASE},
+            "needs": {"changes": {"outputs": {"ref_is_main": "false"}}},
+        })
+        return {job: text_of(interpolate(document["jobs"][job].get("name", job), evaluator))
+                for job in ("ci-ok", "pr-title", "private-names")}
+
+    def checker(self):
+        found = re.search(r"var stagingVerdicts = \[\]string\{([^}]*)\}", self.CHECKER.read_text())
+        self.assertIsNotNone(found, f"{self.CHECKER} declares no stagingVerdicts")
+        return set(re.findall(r'"([^"]+)"', found.group(1)))
+
+    def stand_in(self):
+        return {name for name in json.loads(self.STAND_IN.read_text()) if name.endswith(" (dispatch)")}
+
+    def test_the_checker_and_the_stand_in_name_ci_yamls_verdict_jobs(self):
+        named = set(self.named(CI_DOC).values())
+        self.assertEqual(len(named), 3, named)
+        self.assertEqual(self.checker(), named)
+        self.assertEqual(self.stand_in(), named)
+
+    def test_a_verdict_job_renamed_in_ci_yaml_is_caught(self):
+        broken = copy.deepcopy(CI_DOC)
+        broken["jobs"]["private-names"]["name"] = broken["jobs"]["private-names"]["name"].replace(
+            "'private-names (dispatch)'", "'private-names (staging)'")
+        self.assertNotEqual(self.named(broken), self.named(CI_DOC))
+        self.assertNotEqual(self.checker(), set(self.named(broken).values()))
+
+
+class StagingRunsWhatAMergeGroupRuns(unittest.TestCase):
+    """A staging dispatch runs every job, leg and step an attempt-1 merge group runs, for the same
+    `changes` outputs, in ci.yaml and every workflow and composite action it calls, but the
+    MERGE_GROUP_ONLY work, each entry with why the dispatch does without it."""
+
+    MERGE_GROUP_ONLY = {
+        "ci.yaml:cancel-started":
+            "force-cancels the merge-group runs the queue replaced (cancel-started-act.sh); a staging "
+            "dispatch is no queue group and its recovery is the bot's intent (the run's concurrency group)",
+        "ci.yaml:ci-ok / Hold a failing verdict until this group is the front of the queue":
+            "waits for GitHub's queue to reach the group (ci-ok-hold.sh); the bot orders its own stagings",
+        "ci.yaml:ci-ok / Set every other ci-ok on this head to this job's conclusion":
+            "reconciles the required ci-ok name on a group's head; a staging run reports ci-ok "
+            "(dispatch) on a staging ref, which no ruleset reads (ci_workflow_rules.reconcile_condition)",
+        "ci.yaml:lint > ci-job-lint.yaml:lint / Find main's commit under this merge group":
+            "a group's base; a staging dispatch's base is the changes job's, from migration-base, which "
+            "the next two steps read (StagingRange.test_lint_staging_uses_router_base_and_ordinary_dispatch_stays_skipped)",
+        "ci.yaml:tool-fallback > ci-job-tool-fallback.yaml:tool-fallback / Find main's commit under this merge group":
+            "a group's base; on a staging dispatch 'Require the staging base' and the checkout read the "
+            "changes job's base (StagingRange.test_fallback_checkout_uses_router_base_only_for_staging)",
+        "ci.yaml:pr-title / actions/checkout":
+            "pr-title's text check of every pull request the group lands, outside every ci-ok's "
+            "accounting (CI_OK_EXEMPT): the ruleset's pr-title stays on the merge group the bot enters, "
+            "and the bot requires pr-title at each member's head (workflow_paths.BOT_READINESS_CHECKS)",
+        "ci.yaml:pr-title / Check the pull request's title, body, branch name, commits, comments and reviews":
+            "the same check as the entry above",
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        catalog = json.loads((REPO / ".github/ci/configurations.json").read_text())
+        units = {}
+        for configuration in catalog["configurations"]:
+            legs = list(range(1, len(configuration["executor"]["matrix"]) + 1))
+            for pattern_set in configuration["pattern_sets"]:
+                caller, unit = pattern_set["from"].split("/", 1)
+                units.setdefault(caller, {})[unit] = legs
+        reads = sorted({name for value in CI_DOC["jobs"]["changes"]["outputs"].values()
+                        for name in re.findall(r"steps\.select\.outputs\.([\w-]+)", value)})
+
+        def select(answer, bazel_units):
+            return {**{name: answer for name in reads}, "bazel_units": json.dumps(bazel_units),
+                    "planner_failed": "false", "held_back": "{}", "pull_request_legs": "{}"}
+        cls.reads = reads
+        cls.scenarios = {"every unit selected": (select("true", units), "success"),
+                         "no unit selected": (select("false", {}), "success"),
+                         "changes failed": ({}, "failure")}
+
+    def runs_of(self, scenario, literal, documents=None):
+        select, result = self.scenarios[scenario]
+        return tuple(AttemptOne(event, select, result, literal=literal, documents=documents)
+                     for event in ("merge_group", "workflow_dispatch"))
+
+    def gaps(self, documents=None, scenarios=None):
+        """Each key a merge group runs and a staging dispatch does not, with the scenarios it is
+        left out in."""
+        found = {}
+        for scenario in scenarios or self.scenarios:
+            for literal in (False, True):
+                group, staging = self.runs_of(scenario, literal, documents)
+                for key in left_out(group.run(), staging.run()):
+                    found.setdefault(key, []).append(f"{scenario}{' (literal outputs)' if literal else ''}")
+        return found
+
+    def unexcused(self, found):
+        return {key: where for key, where in found.items() if covered(key, self.MERGE_GROUP_ONLY) is None}
+
+    @staticmethod
+    def listed(found):
+        """One line per outermost key left out, with the scenarios, and how many keys under it."""
+        lines = []
+        for key, where in sorted(found.items()):
+            if covered(key, [other for other in found if other != key]) is None:
+                under = sum(1 for other in found if other != key and covered(other, [key]))
+                lines.append(f"\n  {key}  [{'; '.join(where)}]" + (f" and {under} under it" if under else ""))
+        return "".join(lines)
+
+    def test_changes_answers_both_events_alike(self):
+        for scenario in self.scenarios:
+            with self.subTest(scenario=scenario):
+                group, staging = self.runs_of(scenario, False)
+                group.run(), staging.run()
+                self.assertEqual(set(group.outputs), set(CI_DOC["jobs"]["changes"]["outputs"]))
+                self.assertEqual(group.outputs, staging.outputs)
+        select = next(s for s in CI_DOC["jobs"]["changes"]["steps"] if s.get("id") == "select")
+        prefix = select["run"].split('mkdir -p "$RUNNER_TEMP/configured-plan"', 1)[0]
+        modes = {}
+        for event in ("merge_group", "workflow_dispatch"):
+            github = attempt_one_github(event)
+            env = {"PATH": os.environ["PATH"], "GITHUB_EVENT_NAME": event, "GITHUB_REF": github["ref"],
+                   "BOT_STAGING": "true" if event == "workflow_dispatch" else ""}
+            modes[event] = subprocess.run(["bash", "-c", prefix + '\nprintf "%s" "$mode"'], env=env,
+                                          capture_output=True, text=True, check=True).stdout
+        self.assertEqual(modes, {"merge_group": "merged-range", "workflow_dispatch": "merged-range"})
+
+    def test_staging_runs_every_job_leg_and_step_a_merge_group_runs(self):
+        group, staging = self.runs_of("every unit selected", False)
+        group_verdicts = group.run()
+        # An instrument that read nothing proves nothing: the walk reaches every job of ci.yaml and
+        # every workflow and composite action it calls.
+        self.assertEqual({key.split(" ", 1)[0] for key in group_verdicts if key.startswith("ci.yaml:")},
+                         {f"ci.yaml:{name}" for name in CI_DOC["jobs"]})
+        called = {job["uses"].removeprefix("./.github/workflows/") for job in CI_DOC["jobs"].values() if "uses" in job}
+        self.assertEqual({name for name in called if not any(f"> {name}:" in key for key in group_verdicts)}, set())
+        self.assertGreater(sum(1 for key in group_verdicts if " > " in key and "/" in key.rsplit(" > ", 1)[1]), 1000)
+        found = self.gaps()
+        unexcused = self.unexcused(found)
+        if unexcused:
+            self.fail("a merge group runs each of these and a staging dispatch does not, so ci-ok "
+                      f"(dispatch) would pass without them:{self.listed(unexcused)}")
+        stale = sorted(owner for owner in self.MERGE_GROUP_ONLY
+                       if not any(covered(key, [owner]) for key in found))
+        self.assertEqual(stale, [], "MERGE_GROUP_ONLY names work a staging dispatch now runs")
+
+    def planted(self, path, old, new):
+        text = (REPO / path).read_text()
+        self.assertEqual(text.count(old), 1, f"{path}: {old!r}")
+        return {path: yaml.safe_load(text.replace(old, new, 1))}
+
+    def test_a_planted_merge_group_only_gate_is_named(self):
+        # Controls: each plant leaves out one job, leg or step (and what it holds), the gap is named,
+        # and nothing else is left out beside what the checkout's own tree leaves out.
+        checkout = set(self.unexcused(self.gaps(scenarios=["every unit selected"])))
+        lint_step = ("Check every Go package's BUILD.bazel is the one Gazelle writes, then every job's units, "
+                     "step files, lock and pin inputs and Go name lists against the Bazel graph")
+        race_docs = "ci.yaml:envoy-go-race-docs > ci-job-envoy-go-race-docs.yaml:envoy-go-race-docs-legs"
+        for path, old, new, owner, named in (
+            (".github/workflows/ci.yaml",
+             "    if: needs.changes.outputs.contracts == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')",
+             "    if: needs.changes.outputs.contracts == 'true' && github.event_name == 'merge_group' && github.run_attempt == '1'",
+             "ci.yaml:contracts", "ci.yaml:contracts"),
+            (".github/workflows/ci-job-envoy-go.yaml",
+             "    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null",
+             "    if: github.event_name == 'merge_group' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null",
+             "ci.yaml:envoy-go > ci-job-envoy-go.yaml:envoy-go-alone", "ci.yaml:envoy-go > ci-job-envoy-go.yaml:envoy-go-alone"),
+            (".github/workflows/ci-job-envoy-go-race-docs.yaml",
+             "|| fromJSON('[1, 2, 3]') }}",
+             "|| (github.event_name == 'merge_group' && fromJSON('[1, 2, 3]') || fromJSON('[1]')) }}",
+             race_docs, f'{race_docs} legs [{{"leg": 3}}]'),
+            (".github/workflows/ci-job-lint.yaml",
+             f"      - name: {lint_step}\n",
+             f"      - name: {lint_step}\n        if: github.event_name == 'merge_group'\n",
+             f"ci.yaml:lint > ci-job-lint.yaml:lint / {lint_step}", f"ci.yaml:lint > ci-job-lint.yaml:lint / {lint_step}"),
+        ):
+            with self.subTest(path=path):
+                found = set(self.unexcused(self.gaps(self.planted(path, old, new), ["every unit selected"]))) - checkout
+                self.assertIn(named, found, f"the plant in {path} is not named")
+                self.assertEqual({key for key in found if covered(key, [owner]) is None}, set())
+        # A composite action's step: every job that uses the action leaves it out.
+        step = "Post the failing ci-ok when this job's result decides a merge-group run"
+        found = set(self.unexcused(self.gaps(self.planted(
+            ".github/actions/ci-ok-report/action.yml", "      if: always()\n      shell: bash\n",
+            "      if: always() && github.event_name == 'merge_group'\n      shell: bash\n"), ["every unit selected"]))) - checkout
+        self.assertIn(f"ci.yaml:lint > ci-job-lint.yaml:lint / Report ci-ok when this job decides a merge-group run"
+                      f" > ci-ok-report / {step}", found)
+        self.assertEqual({key for key in found if not key.endswith(f"> ci-ok-report / {step}")}, set())
+
+    def test_placement_projects_both_events_alike(self):
+        # The planner hands its outputs to the measured-placement reader with the actual event
+        # (bazel-shards plan's projectPlacement); for any event but a pull request it holds nothing.
+        outputs = dict(self.scenarios["every unit selected"][0])
+        with tempfile.TemporaryDirectory() as tmp:
+            payloads = {"merge_group": {"merge_group": {"head_ref": f"refs/heads/gh-readonly-queue/main/pr-1-{OLD_SHA}"}},
+                        "workflow_dispatch": {"inputs": {**STAGING_INPUTS, "round-trips": "default"}},
+                        "pull_request": {"pull_request": {"number": 1, "draft": False}}}
+            projected = {}
+            for event, payload in payloads.items():
+                path = Path(tmp) / f"{event}.json"
+                path.write_text(json.dumps(payload))
+                done = subprocess.run([sys.executable, str(SCRIPTS / "ci_ok_classes.py"), "--configured-plan",
+                                       "--root", str(REPO), "--event", event, "--event-path", str(path)],
+                                      input=json.dumps(outputs), capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                projected[event] = json.loads(done.stdout)["outputs"]
+        self.assertEqual(projected["workflow_dispatch"], projected["merge_group"])
+        self.assertEqual(projected["merge_group"]["held_back"], "{}")
+        # Control: a pull request's projection holds measured work back, so the comparison can differ.
+        self.assertNotEqual(projected["pull_request"], projected["merge_group"])
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

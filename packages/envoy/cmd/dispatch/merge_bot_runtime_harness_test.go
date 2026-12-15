@@ -83,6 +83,9 @@ type runtimeRun struct {
 	SHA, Branch, Event, Title, Status, Conclusion string
 	Attempt                                       int
 	Push                                          int
+	// Staging is a dispatch with merge-bot-staging true, the one kind of dispatch ci.yaml runs its
+	// private-names job for, as `private-names (dispatch)`.
+	Staging bool
 }
 type runtimeCheck struct {
 	ID         int64  `json:"id"`

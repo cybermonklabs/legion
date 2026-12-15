@@ -6,7 +6,7 @@ body: |-
   checks and tests a final merge-group tree when no passed staging proves it.
   Recovery, failure attribution, exact-key flaky retries, holds and cooldowns
   survive restarts. Read-only staging and tree-check routes report the evidence.
-  Staging evidence follows graph CI's leg selection and attempt identities.
+  Staging evidence is ci.yaml's own run of the staged tree.
   Main-based members require private-names at the staged head; stacked layers
   stage without it, and land mode enters a layer in the queue only once GitHub
   retargets it to the default branch and private-names passes there. The checker

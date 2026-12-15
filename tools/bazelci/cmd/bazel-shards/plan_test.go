@@ -754,17 +754,38 @@ func runPlanFor(t *testing.T, root, base, event string, d dependencies) *shardPl
 func runPlanWith(t *testing.T, root, base, event, bazel string, d dependencies) *shardPlan {
 	t.Helper()
 	_, catalog := planFixture(t, "merge_group")
-	raw, err := json.Marshal(catalog)
+	return runCatalogPlan(t, root, base, catalogRun{event: event, payload: `{"inputs":{}}`, mode: "head", bazel: bazel, catalog: catalog, workflows: map[string]string{
+		"ci.yaml":   "jobs:\n  caller:\n    uses: ./.github/workflows/work.yaml\n",
+		"work.yaml": "jobs:\n  producer:\n    runs-on: ubuntu-24.04-arm\n    timeout-minutes: 5\n    strategy:\n      matrix:\n        leg: [1, 2, 3]\n    env:\n      CONFIGURED_GROUP: caller/unit\n",
+	}}, d)
+}
+
+// catalogRun is one plan command's catalog, the workflows under .github/workflows it is read
+// against (ci.yaml among them), the event and its payload, the history mode, and its Bazel ("" for
+// a no-op one).
+type catalogRun struct {
+	event, payload, mode, bazel string
+	catalog                     *configurations.File
+	workflows                   map[string]string
+}
+
+// runCatalogPlan runs the plan command for run at root's HEAD against base and returns the saved
+// plan. d's unset query returns planFixture's labels, and its unset placement keeps the plan's own
+// admission.
+func runCatalogPlan(t *testing.T, root, base string, run catalogRun, d dependencies) *shardPlan {
+	t.Helper()
+	raw, err := json.Marshal(run.catalog)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	files := map[string]string{
-		"configurations.json":         string(raw),
-		".github/workflows/ci.yaml":   "jobs:\n  caller:\n    uses: ./.github/workflows/work.yaml\n",
-		".github/workflows/work.yaml": "jobs:\n  producer:\n    runs-on: ubuntu-24.04-arm\n    timeout-minutes: 5\n    strategy:\n      matrix:\n        leg: [1, 2, 3]\n    env:\n      CONFIGURED_GROUP: caller/unit\n",
-		"event.json":                  `{"inputs":{}}`,
-		"bazel":                       "#!/bin/sh\nexit 0\n",
+		"configurations.json": string(raw),
+		"event.json":          run.payload,
+		"bazel":               "#!/bin/sh\nexit 0\n",
+	}
+	for name, body := range run.workflows {
+		files[".github/workflows/"+name] = body
 	}
 	for name, body := range files {
 		path := filepath.Join(dir, name)
@@ -783,6 +804,7 @@ func runPlanWith(t *testing.T, root, base, event, bazel string, d dependencies) 
 	if d.placement == nil {
 		d.placement = func(outputs map[string]string) (map[string]string, error) { return outputs, nil }
 	}
+	bazel := run.bazel
 	if bazel == "" {
 		bazel = filepath.Join(dir, "bazel")
 	}
@@ -790,8 +812,8 @@ func runPlanWith(t *testing.T, root, base, event, bazel string, d dependencies) 
 	var stdout, stderr bytes.Buffer
 	if code := runPlan([]string{
 		"--configurations", filepath.Join(dir, "configurations.json"), "--workflow", filepath.Join(dir, ".github/workflows/ci.yaml"),
-		"--out", out, "--root", root, "--registry-mode", "head", "--base", base,
-		"--event-name", event, "--event-path", filepath.Join(dir, "event.json"), "--bazel", bazel,
+		"--out", out, "--root", root, "--registry-mode", run.mode, "--base", base,
+		"--event-name", run.event, "--event-path", filepath.Join(dir, "event.json"), "--bazel", bazel,
 	}, &stdout, &stderr, d); code != 0 {
 		t.Fatalf("plan exited %d: %s", code, stderr.String())
 	}
@@ -836,6 +858,44 @@ func TestRunPlanReachesOnlyOnPullRequests(t *testing.T) {
 				t.Fatalf("selected population = %v, want %v", got, wantPopulation)
 			}
 		})
+	}
+}
+
+// The changes job plans a merge-bot staging dispatch as it plans an attempt-1 merge group: both in
+// merged-range mode against the same base, so the tree a staging dispatch tests gets the same work,
+// whichever form its merge-bot-staging input takes. A dispatch that names two-builds-previous plans
+// one job alone, the control that the comparison can tell two plans apart.
+func TestRunPlanPlansAStagingDispatchAsAMergeGroup(t *testing.T) {
+	root, base, _ := plannedRepository(t,
+		map[string]string{"MODULE.bazel": "module(name = \"planned\")\n", ".bazelversion": "8.0.0\n"},
+		map[string]string{"p/BUILD.bazel": "\n"})
+	_, catalog := planFixture(t, "merge_group")
+	workflows := map[string]string{
+		"ci.yaml":   "jobs:\n  caller:\n    uses: ./.github/workflows/work.yaml\n",
+		"work.yaml": "jobs:\n  producer:\n    runs-on: ubuntu-24.04-arm\n    timeout-minutes: 5\n    strategy:\n      matrix:\n        leg: [1, 2, 3]\n    env:\n      CONFIGURED_GROUP: caller/unit\n",
+	}
+	planned := func(event, payload string) *shardPlan {
+		return runCatalogPlan(t, root, base, catalogRun{event: event, payload: payload, mode: "merged-range", catalog: catalog, workflows: workflows},
+			dependencies{reach: func(string, string) (map[string]bool, error) {
+				t.Errorf("%s planned by reach, which only a pull request takes", event)
+				return nil, nil
+			}})
+	}
+	work := func(p *shardPlan) map[string]any {
+		return map[string]any{"requested": p.Requested, "outputs": p.Outputs, "profile": p.Profile, "population": selectedPopulation(p)}
+	}
+	group := work(planned("merge_group", `{}`))
+	for _, payload := range []string{
+		`{"inputs":{"merge-bot-staging":"true","merge-bot-intent":"019b0234-1234-7000-8000-000000000001","migration-base":"` + base + `"}}`,
+		`{"inputs":{"merge-bot-staging":true,"merge-bot-intent":"019b0234-1234-7000-8000-000000000001","migration-base":"` + base + `"}}`,
+	} {
+		if got := work(planned("workflow_dispatch", payload)); !reflect.DeepEqual(got, group) {
+			t.Errorf("staging dispatch %s plans %v, a merge group %v", payload, got, group)
+		}
+	}
+	control := work(planned("workflow_dispatch", `{"inputs":{"two-builds-previous":"v1.0.0"}}`))
+	if reflect.DeepEqual(control, group) {
+		t.Fatalf("a two-builds dispatch plans the merge group's work %v, so the comparison tells no plans apart", control)
 	}
 }
 

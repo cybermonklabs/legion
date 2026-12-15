@@ -976,6 +976,55 @@ for result in success skipped failure; do
     "$(contains "$out" "^worker-image: $result (selected: needs.changes.outputs.worker_image is true on a schedule)\$")"
 done
 
+echo "case: a staging dispatch's verdict holds every job a merge group's verdict holds"
+# One NEEDS for both events: changes succeeded and selected every output (or none), and every other
+# job ci.yaml's ci-ok needs was skipped. Each verdict names each job whose skip fails it, so every
+# job the merge group's verdict names must be named by the merge bot staging dispatch's as well;
+# else ci-ok (dispatch) would pass where the group's ci-ok fails. The control runs a copy of the
+# scripts whose ci-ok.jq no longer selects merge-group-only work on a staging dispatch.
+ci_ok_needs=$(python3 -c 'import json, sys, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))["jobs"]["ci-ok"]["needs"]))' \
+  "$script_dir/../workflows/ci.yaml")
+held_jobs() { # held_jobs <scripts directory> <answer of every output> <merge_group|staging>
+  local classes needs_json event=merge_group bot=
+  classes=$("$script_dir/ci-ok-classes.sh" "$script_dir/../workflows/ci.yaml")
+  needs_json=$(jq -c --arg answer "$2" --argjson names "$ci_ok_needs" '
+    . as $classes
+    | (reduce ($classes.selected_by[]) as $o ({planner_failed: "false", held_back: "{}"}; .[$o] = $answer)) as $outputs
+    | reduce $names[] as $job ({}; .[$job] = {result: "skipped", outputs: {}})
+    | .changes = {result: "success", outputs: $outputs}' <<<"$classes")
+  [ "$3" = merge_group ] || { event=workflow_dispatch; bot=true; }
+  PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GH_RETRY_SECONDS=0 HEAD_SHA=abc123 \
+    NEEDS=$needs_json EVENT=$event BOT_STAGING=$bot \
+    SELECTED_BY="$(jq -c .selected_by <<<"$classes")" PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$classes")" \
+    PULL_REQUEST_ON_SCHEDULE="$(jq -c .pull_request_on_schedule <<<"$classes")" \
+    MERGE_GROUP_ONLY="$(jq -c .merge_group_only <<<"$classes")" ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
+    GITHUB_STEP_SUMMARY="$work/step-summary" "$1/ci-ok.sh" 2>&1 | sed -n 's/^::error::\([^ ;,]*\) ended .*/\1/p' | sort -u || true
+}
+# not_held <scripts directory> <answer>: the jobs the merge group's verdict holds and the staging
+# dispatch's does not, one a line.
+not_held() { comm -23 <(held_jobs "$1" "$2" merge_group) <(held_jobs "$1" "$2" staging); }
+for answer in true false; do
+  group_held=$(held_jobs "$script_dir" "$answer" merge_group)
+  check "every output $answer: the merge group's verdict holds jobs to read" "$(is "$([ -n "$group_held" ] && echo yes)" yes)"
+  check "every output $answer: the staging dispatch's verdict holds each of them" "$(is "$(not_held "$script_dir" "$answer")" "")"
+done
+check "every output true: the group's verdict holds the merge-group-only worker-image" \
+  "$(contains "$(held_jobs "$script_dir" true merge_group)" '^worker-image$')"
+check "the staging dispatch's verdict holds the public scan the group's leaves to its own check" \
+  "$(contains "$(held_jobs "$script_dir" false staging)" '^private-names$')"
+mkdir "$work/no-staging-selection"
+cp "$script_dir"/*.sh "$script_dir"/*.jq "$work/no-staging-selection/"
+python3 - "$work/no-staging-selection/ci-ok.jq" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+old = ' and $event != "merge_bot_staging" then'
+assert text.count(old) == 1, old
+open(path, "w").write(text.replace(old, " then", 1))
+PY
+check "control: a verdict that drops merge-group-only work on staging is caught, naming worker-image" \
+  "$(is "$(not_held "$work/no-staging-selection" true)" worker-image)"
+
 echo "case: selected image callers and standalone browser work require success without blaming unrelated callers"
 for caller in browser-image pgvector-textsearch-image dispatch-browser-pr; do
   run_real_classes "$caller" success pull_request

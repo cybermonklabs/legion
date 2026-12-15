@@ -22,7 +22,10 @@ func TestRuntimeRepositoryHasPrivateNamesPolicy(t *testing.T) {
 	}
 }
 
-func TestRuntimeStagingJobsMatchGraphCI(t *testing.T) {
+// The stand-in's jobs carry ci.yaml's own verdict names on a merge-bot staging dispatch: jobs.json
+// holds them as ci.yaml names them there, which workflow-expressions.test.sh holds equal to ci.yaml
+// and to merge-bot-check's staging verdicts.
+func TestRuntimeStagingJobsCarryEachRunsVerdictNames(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("testdata", "merge-bot-runtime", "jobs.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -32,30 +35,31 @@ func TestRuntimeStagingJobsMatchGraphCI(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &mergeBotRuntime{jobNames: names, githubURL: "https://api.example.test"}
-	jobs := h.jobs(runtimeRun{ID: 101, Event: "push"})
-	seen := map[string]bool{}
-	for _, raw := range jobs {
-		job := raw.(map[string]any)
-		seen[job["name"].(string)] = true
+	named := func(run runtimeRun) map[string]bool {
+		seen := map[string]bool{}
+		for _, raw := range h.jobs(run) {
+			seen[raw.(map[string]any)["name"].(string)] = true
+		}
+		return seen
 	}
-	for _, name := range []string{"targets", "pr-title (staging)", "test-arm64 (1)", "test-x86_64 (2)", "test-browser (1)", "private-names (staging)", "ci-ok (staging)", "envoy-go-legs / envoy-go (leg 7)", "envoy-go-race-docs / envoy-go-race-docs (leg 3)"} {
-		if !seen[name] {
-			t.Errorf("staging jobs lack %q", name)
+	staging := named(runtimeRun{ID: 101, Event: "workflow_dispatch", Staging: true})
+	for _, name := range []string{"ci-ok (dispatch)", "pr-title (dispatch)", "private-names (dispatch)", "envoy-go / envoy-go (leg 7)"} {
+		if !staging[name] {
+			t.Errorf("a staging dispatch's jobs lack %q", name)
 		}
 	}
 	for _, name := range []string{"ci-ok", "private-names", "pr-title"} {
-		if seen[name] {
-			t.Errorf("staging jobs expose required name %q", name)
+		if staging[name] {
+			t.Errorf("a staging dispatch's jobs expose required name %q", name)
 		}
 	}
-	dispatch := h.jobs(runtimeRun{ID: 102, Event: "workflow_dispatch"})
-	seen = map[string]bool{}
-	for _, raw := range dispatch {
-		job := raw.(map[string]any)
-		seen[job["name"].(string)] = true
+	other := named(runtimeRun{ID: 102, Event: "workflow_dispatch"})
+	if !other["ci-ok (dispatch)"] || !other["pr-title (dispatch)"] || other["private-names (dispatch)"] {
+		t.Errorf("another dispatch's job names = %v, want the dispatch verdict and title without private-names", other)
 	}
-	if !seen["ci-ok (dispatch)"] || !seen["pr-title (dispatch)"] || seen["private-names (staging)"] {
-		t.Errorf("dispatch job names = %v, want dispatch verdict and title without private-names", seen)
+	push := named(runtimeRun{ID: 103, Event: "push"})
+	if !push["ci-ok (staging)"] || !push["pr-title (staging)"] || !push["private-names (staging)"] || push["ci-ok (dispatch)"] {
+		t.Errorf("a push run's job names = %v, want the (staging) names", push)
 	}
 }
 
