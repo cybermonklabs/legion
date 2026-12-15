@@ -105,13 +105,13 @@ export const COMMAND_WAITING_VARIABLE = "CLAUDE_ENVOY_COMMAND_WAITING_MS"
 const AWAITED_ROWS_MAX = 16
 
 /** The most user rows this session remembers that matched no message, and for how long. The
- *  Legion bridge can hand a Send's line over again under a row id of its own, and Claude Code's
- *  row of it can come before the line that names that id (`row_uuid`), which then takes the row
- *  from here (`InboxReceiptsHost.saveRow`). That line follows the row by the bridge's sync of the
- *  row, or by its decision of a held take. A tool result never counts, so in a pane only the rows
- *  of agents' messages, cards, reminders and command echoes fill this meanwhile. A row gone from
- *  here, past either bound, is found by the next restart's read of the transcript, by its saved
- *  id (`UserTurnState.saveRowUuid`). */
+ *  Legion bridge announces the row id it hands a Send's line over again under (`rehand`) before
+ *  Claude Code can write a row of it, so that row is the line's at once (`lineOf`); a row whose id
+ *  only a later line names (`row_uuid`), as where the announcement never reached this process, is
+ *  taken from here then (`InboxReceiptsHost.saveRow`). A tool result never counts, so in a pane
+ *  only the rows of agents' messages, cards, reminders and command echoes fill this. A row gone
+ *  from here, past either bound, is found by the next restart's read of the transcript, by its
+ *  saved id (`UserTurnState.saveRowUuid`). */
 const UNMATCHED_ROWS_MAX = 64
 const UNMATCHED_ROW_MS = 60 * 60_000
 
@@ -907,10 +907,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     rememberBoundedEntry(unmatched, row, now, UNMATCHED_ROWS_MAX)
   }
 
-  /** Takes the bridge's word that Claude Code took the line `hold` names under the row id `row`
-   *  (`InboxReceiptsHost.saveRow`): `row` is saved as the attempt's (`UserTurnState.saveRowUuid`),
-   *  so a row of that id is read as the line's from now on (`lineOf`), also after a restart, and a
-   *  row of that id that came before is taken as the line's now, from the rows that matched no
+  /** Takes the bridge's word that Claude Code takes, or took, the line `hold` names under the row
+   *  id `row` (`InboxReceiptsHost.saveRow`): its `rehand` line before it writes the line under
+   *  `row`, or the line that carries the take. `row` is saved as the attempt's
+   *  (`UserTurnState.saveRowUuid`), so a row of that id is read as the line's from now on
+   *  (`lineOf`), tagged as its message where the live view first draws it, also after a restart;
+   *  a row of that id that came before is taken as the line's now, from the rows that matched no
    *  message (`unmatched`). It resolves once `row` is saved. */
   const rehanded = async (hold: InboxHold, row: string): Promise<void> => {
     const key = heldAttempt(hold) ?? lateWrite(hold)?.key

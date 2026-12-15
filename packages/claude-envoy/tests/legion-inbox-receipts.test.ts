@@ -188,7 +188,7 @@ for (const code of ["undecided", "take_unrecorded", "frame_unrecorded"] as const
     expect(inbox.lines.find((line) => line.kind === "receipts")).toEqual({
       kind: "receipts",
       id: expect.any(String),
-      reads: ["transcript_unread"],
+      reads: ["transcript_unread", "rehand"],
     })
     // The bridge answers in input order on a connection; this stand-in answers at once, so the
     // held frame's own resubmission is answered before the later line is written.
@@ -350,7 +350,11 @@ test("a person's Send answered frame_unrecorded is refused, never held", async (
       nativeAttempt: SEND,
     }),
   ).rejects.toThrow("the Legion inbox refused delivery evt-send")
-  expect(inbox.receipts).toEqual([])
+  // A marked line keeps a receipts connection open only until its answer: a refusal holds
+  // nothing, so none stays open.
+  await until("every receipts connection closed", () =>
+    inbox.receipts.every((socket) => socket.destroyed),
+  )
 })
 
 test("a marked person's Send answered frame_unrecorded rejects as an unrecorded Send, and the same answer to an unmarked line, or a refusal with no code, rejects as any refusal", async () => {
@@ -384,7 +388,9 @@ test("a marked person's Send answered frame_unrecorded rejects as an unrecorded 
     expect(other).toBeInstanceOf(Error)
     expect(other).not.toBeInstanceOf(InboxUnrecordedSendError)
   }
-  expect(inbox.receipts).toEqual([])
+  await until("every receipts connection closed", () =>
+    inbox.receipts.every((socket) => socket.destroyed),
+  )
 })
 
 test("a restarted plugin reopens the receipts connection for the holds its turn state saved, acknowledges their lines, reports the settled one alone, and closes it once none is left", async () => {

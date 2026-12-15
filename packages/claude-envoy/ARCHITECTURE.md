@@ -47,6 +47,9 @@
   A person's Send the bridge answers `transcript_unread` is watched the same way, with no hold of the frame: its write receipt is posted once the bridge's later settled line and its own row are both in, and its refusal on a refused line.
   With such a bridge, a Send's write receipt waits for both its transcript row and the bridge's durable take.
   The settled line that ends the hold of a person's Send the plugin handed over gives both, since the bridge sends it only once a read of the transcript found the Send's row and an fsync covered it: its write receipt posts once at that line, with or without the mod's event of the row (`inject` in `src/user-turn-router.ts`).
+  A line that hands a person's Send to such a bridge also carries `rehand_uuid`: the bridge may hand it over again under a row id of its own, as where Claude Code dropped it at a Stop's cancel, and announces that id on a `rehand` receipts line before it writes the line under it.
+  The plugin saves the id in the turn state (`row_uuids`, `UserTurnState.saveRowUuid`) and only then acknowledges the line, and keeps a receipts connection open while such a line waits for its answer, since the bridge can announce only there.
+  The line's take, its taken answer or its settled line, names the id again as `row_uuid`; a row under that id is the line's own (`lineOf` in `src/user-turn-router.ts`), tagged with its message where the live view first draws it.
   A Send whose write is recorded while its receipt waits for that take, with no hold of its line, is handed to the bridge once more after a restart, and when a frame of it comes back, marked `row_seen` and with no content (`rowSeen` in `src/legion-inbox.ts`, `handSeenAgain` in `src/user-turn-router.ts`): the bridge never hands such a line to Claude Code, and a bridge that predates the mark refuses it as malformed.
   A recovery pass asks Dispatch to recover such a Send at most `TAKE_WAIT_RECOVERS` times in one process.
 

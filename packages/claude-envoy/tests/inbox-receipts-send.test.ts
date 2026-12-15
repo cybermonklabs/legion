@@ -876,7 +876,10 @@ async function unreadAtBridge(
 ): Promise<Line> {
   session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
   await until("the receipts connection", () => inbox.receipts[0])
-  expect(inbox.lines.find((line) => line.kind === "receipts")?.reads).toEqual(["transcript_unread"])
+  expect(inbox.lines.find((line) => line.kind === "receipts")?.reads).toEqual([
+    "transcript_unread",
+    "rehand",
+  ])
   const sent = inbox.send()
   if (sent === undefined) throw new Error("the bridge has no line of the Send")
   await before?.(sent)
@@ -1334,7 +1337,11 @@ test("a person's Send the bridge refuses frame_unrecorded past the third time ge
     }
     expect(inbox.sends()).toHaveLength(5)
     expect(inbox.notices()).toEqual([])
-    expect(inbox.receipts).toEqual([])
+    // A marked line keeps a receipts connection open only until its answer: a refusal holds
+    // nothing, so none stays open.
+    await until("every receipts connection closed", () =>
+      inbox.receipts.every((socket) => socket.destroyed),
+    )
     expect(session.takes).toEqual([])
     expect(session.replies).toEqual([])
 
