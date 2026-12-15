@@ -529,11 +529,12 @@ func TestAStopCancelsNoAgentsMessage(t *testing.T) {
 		"content": "cancelscript queued,init,line:F-queued,waitinterrupt,aborted,started,init,echo,assistant,result:self:1,completed"})
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
+	// A stop writes its cancels before its interrupt, so Claude Code has read any by now.
+	noCancel(t, r)
 	stop.stopAnswer("stop", "stopped")
 	if got := ac.answer(); got != (InboxAnswer{ID: "agent", OK: true}) {
 		t.Fatalf("the agent's message got %+v, want taken", got)
 	}
-	noCancel(t, r)
 }
 
 // F's step ended while Claude Code held F queued, and a result that named another input followed:
@@ -623,11 +624,12 @@ func TestAStopCancelsNoStartedFrame(t *testing.T) {
 		"cancelscript queued,started,init,line:F-queued,waitinterrupt,echo,aborted:self,cancelled"))
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
+	// A stop writes its cancels before its interrupt, so Claude Code has read any by now.
+	noCancel(t, r)
 	stop.stopAnswer("stop", "stopped")
 	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
 		t.Fatalf("F got %+v, want taken by its echo", got)
 	}
-	noCancel(t, r)
 	if testwaitAnswer(fc) {
 		t.Fatal("F got a second answer")
 	}
@@ -738,16 +740,16 @@ func TestAStopRecordsTheSavedSendsItWithdrawsBeforeItsInterrupt(t *testing.T) {
 	for _, fault := range []bool{false, true} {
 		t.Run(map[bool]string{false: "killed once the batch is durable", true: "killed under a journal fault"}[fault], func(t *testing.T) {
 			held, clock, files := &fakeHeld{}, &advanceClock{}, &journalFiles{}
-			c := heldBehindFrozen(t, held, clock, files)
+			c := chainBehindFrozen(t, held, clock, files)
 			gUUID, hUUID := c.g["uuid"].(string), c.h["uuid"].(string)
 			files.holdSyncs(t)
 			c.r.requestStop("stop", c.turn)
+			if pressedWithin(c.r) {
+				t.Fatalf("Claude Code read the stop's cancel or interrupt before its batch was durable:\n%s", claudeRead(c.r.recorded()))
+			}
 			batch := heldSyncOf(t, c.r, files, JournalWithdrawn, gUUID)
 			if c.r.journalHolds(JournalStopTarget, dispatchUUID) == nil || c.r.journalHolds(JournalWithdrawn, hUUID) == nil {
 				t.Fatalf("the batch of G's withdrawal holds no record of the frame or of H's withdrawal:\n%+v", c.r.journal())
-			}
-			if pressedWithin(c.r) {
-				t.Fatalf("Claude Code read the stop's cancel or interrupt before its batch was durable:\n%s", claudeRead(c.r.recorded()))
 			}
 			var cut []journalHeld
 			if fault {

@@ -1240,8 +1240,17 @@ type frozenChain struct {
 // undecided, and G, A and H, each once the journal holds its exact frame and its undecided mark
 // durable, are answered undecided too, with no refusal and no take, which lets the client write
 // its next line. Each Send is reported held behind_undecided on its own attempt within
-// unreadBound of its acceptance.
+// unreadBound of its acceptance, and the session's count of four held behind_undecided follows.
 func heldBehindFrozen(t *testing.T, held *fakeHeld, clock *advanceClock, files *journalFiles) *frozenChain {
+	t.Helper()
+	c := chainBehindFrozen(t, held, clock, files)
+	c.r.reported(held, heldCall{method: "Session", count: 4, reason: HeldBehindUndecided})
+	return c
+}
+
+// chainBehindFrozen is heldBehindFrozen up to the session's count, which a row about a stop does
+// not wait for: its control, a head before that count's reason, then reaches the stop.
+func chainBehindFrozen(t *testing.T, held *fakeHeld, clock *advanceClock, files *journalFiles) *frozenChain {
 	t.Helper()
 	c := &frozenChain{r: lifecycleShownWith(t, clock, func(cfg *Config) {
 		cfg.Held = held
@@ -1295,7 +1304,6 @@ func heldBehindFrozen(t *testing.T, held *fakeHeld, clock *advanceClock, files *
 			t.Fatalf("delivery %s was answered undecided with no undecided mark", line.id)
 		}
 	}
-	c.r.reported(held, heldCall{method: "Session", count: 4, reason: HeldBehindUndecided})
 	return c
 }
 
@@ -1343,11 +1351,14 @@ func TestAMarkedLineBehindAFrameWithNoStateIsAnsweredUndecidedAndHandedOverOnce(
 // the turn ends. Acknowledged, no line is sent again, by this bridge or the next.
 func TestAStopEndsTheHoldOfMarkedSendsHeldBehindAFrameWithNoState(t *testing.T) {
 	held, clock, files := &fakeHeld{}, &advanceClock{}, &journalFiles{}
-	c := heldBehindFrozen(t, held, clock, files)
+	c := chainBehindFrozen(t, held, clock, files)
 	receipts := c.r.receiptClient("receipts")
 	gUUID, hUUID := c.g["uuid"].(string), c.h["uuid"].(string)
 	files.holdSyncs(t)
 	stop := c.r.requestStop("stop", c.turn)
+	if pressedWithin(c.r) {
+		t.Fatalf("Claude Code read the stop's cancel or interrupt before the withdrawals of G and H were durable:\n%s", claudeRead(c.r.recorded()))
+	}
 	batch := heldSyncOf(t, c.r, files, JournalWithdrawn, gUUID)
 	receipts.noAnswer()
 	stop.noAnswer()
