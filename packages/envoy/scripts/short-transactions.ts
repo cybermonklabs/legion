@@ -4578,24 +4578,92 @@ const DELIVERY_CLAIM_LAPSE_SETTING = "dispatch.delivery_claim_lapse";
  */
 export const SWEEP_ELIGIBILITY_MARGIN_S = 5;
 
-/** The owner's hold a head writer waits in before its transaction (store.ownerHold). */
-const OWNER_HOLD_STATEMENT =
-  /\bpg_advisory_lock\s*\(\s*\$1\s*,\s*hashtext\s*\(\s*\$2::text\s*\)\s*\)\s+as\s+owner_lock_hold\b/i;
+/**
+ * The application names a head writer of a comment list's rows carries where its server's test
+ * hooks are on (DISPATCH_TEST_HOOKS=1), one for each caller of api.writeHoldingCommentOwners: every
+ * wait of its hold shows it for as long as it waits (store.WithHoldApplicationName: the owner's
+ * hold, the row waits and the insert that makes a list's watermark row), and its transaction sets
+ * it as its first statement (`select set_config('application_name', $1, true)`), as a settlement
+ * names itself (docs.SettlementApplicationName). The base names none: its writers are each one
+ * statement, told by its text (Site.writer).
+ */
+const RESOLUTION_WRITER = "dispatch-comment-resolution";
+const ROLE_WAIT_WRITER = "dispatch-comment-role-wait";
+const CLAIM_REFRESH_WRITER = "dispatch-comment-claim-refresh";
+const CLAIM_RELEASE_WRITER = "dispatch-comment-claim-release";
+const CLAIM_QUEUED_WRITER = "dispatch-comment-claim-queued";
 
 /**
- * writerReach says whether a backend the holder blocks is the site's intended writer (Site.writer):
- * blocked in one of the writer's own statements, or in the owner's hold while it asks for the
- * site's issue's owner key (ownerKeyWait), as a head writer waits before its transaction. A site
- * that names no writer takes any blocked backend.
+ * writerName is the application name a drive of site takes as its writer's (Site.writerName): on
+ * the head arm alone, since only the head names its writers; null where the writer is told by its
+ * statement (Site.writer) or the site names none.
+ */
+export function writerName(site: Pick<Site, "writerName">, arm: "base" | "head"): string | null {
+  return arm === "head" ? (site.writerName ?? null) : null;
+}
+
+/**
+ * The statement a transaction shows in pg_stat_activity while its COMMIT waits, as a base writer's
+ * does where its commit's deferred watermark upsert waits on a held row (comment_list_mark): the
+ * COMMIT, not the update before it, whatever the transaction wrote.
+ */
+const COMMIT_STATEMENT = /^\s*commit\s*;?\s*$/i;
+
+/**
+ * writerReach says whether a backend the holder blocks is the site's intended writer: where the
+ * drive names it (name, writerName), a backend carrying that name and nothing else, so another
+ * caller of the same hold on the same statement is never the writer; else one blocked in one of
+ * the writer's own statements (Site.writer), or in a COMMIT where the writer waits in its commit
+ * (Site.writerCommits), which the record then ties to the writer's own transaction
+ * (recordWriter). A site that names none of these takes any blocked backend.
  */
 export function writerReach(
-  site: Pick<Site, "writer">,
-  waiter: { query: string; ownerKeyWait: boolean }
+  site: Pick<Site, "writer" | "writerCommits">,
+  waiter: { query: string; application_name: string },
+  name: string | null
 ): boolean {
-  if (site.writer === undefined) return true;
+  if (name !== null) return waiter.application_name === name;
+  if (site.writer === undefined && site.writerCommits !== true) return true;
   return (
-    site.writer.some((pattern) => new RegExp(pattern, "i").test(waiter.query)) ||
-    (waiter.ownerKeyWait && OWNER_HOLD_STATEMENT.test(waiter.query))
+    (site.writer ?? []).some((pattern) => new RegExp(pattern, "i").test(waiter.query)) ||
+    (site.writerCommits === true && COMMIT_STATEMENT.test(waiter.query))
+  );
+}
+
+/**
+ * recordWriter says whether a waiter or a lock request of a drive is its site's intended writer
+ * as the drive's record shows it: writerReach under the drive's writer name, and where it reached
+ * only by waiting in a COMMIT (Site.writerCommits), a transaction that wrote the site's delivery,
+ * by its backend and virtualtransaction (WaitRecord.delivery_rows), which the capture records
+ * once that commit lands, so another transaction committing on the same row is not the writer.
+ */
+export function recordWriter(
+  record: Pick<WaitRecord, "id" | "writer_name" | "delivery_rows">,
+  waiter: {
+    pid: number;
+    backend_start_us: number | null;
+    vxid: string;
+    query?: string;
+    application_name?: string;
+  }
+): boolean {
+  const site = SITES.find((candidate) => candidate.id === record.id);
+  if (site === undefined) return true;
+  const name = record.writer_name ?? null;
+  const query = waiter.query ?? "";
+  if (!writerReach(site, { query, application_name: waiter.application_name ?? "" }, name))
+    return false;
+  if (
+    name !== null ||
+    site.writerCommits !== true ||
+    (site.writer ?? []).some((pattern) => new RegExp(pattern, "i").test(query))
+  )
+    return true;
+  return (record.delivery_rows?.rows ?? []).some(
+    (row) =>
+      row.pid === waiter.pid &&
+      row.backend_start_us === waiter.backend_start_us &&
+      row.vxid === waiter.vxid
   );
 }
 
@@ -4876,12 +4944,25 @@ interface Site {
   timedLike?: string;
   /**
    * The intended writer's own statements where it waits inside its transaction, as patterns of
-   * pg_stat_activity's query: only a backend blocked in one of them, or blocked holding its
-   * issue's owner in the owner's hold (OWNER_HOLD_STATEMENT, the head's wait before its
-   * transaction), is the site's reach (writerReach), so another writer of the issue that the
-   * holder blocks starts no hold interval.
+   * pg_stat_activity's query: where the drive does not name its writer (writerName), only a
+   * backend blocked in one of them is the site's reach (writerReach), so another writer of the
+   * issue that the holder blocks starts no hold interval.
    */
   writer?: string[];
+  /**
+   * The application name the head's writer carries under its server's test hooks (the
+   * dispatch-comment-* names): at the head only a backend carrying it is the site's writer, its
+   * reach, its waits and its protected write in a transaction carrying the same name (writerReach,
+   * watermarkVerdict), and any other waiter on the same hold is the census's.
+   */
+  writerName?: string;
+  /**
+   * The base's writer waits in its COMMIT, whose deferred watermark upsert waits on the held row,
+   * so pg_stat_activity shows the COMMIT any transaction shows there: at the base a waiter in a
+   * COMMIT is the site's writer only where its transaction wrote the site's delivery
+   * (recordWriter).
+   */
+  writerCommits?: true;
   /**
    * The comment_deliveries row the site's writer writes (comment and target): a watermark row
    * wait pairs only with a write of it (contentionVerdict).
@@ -6902,6 +6983,10 @@ export const SITES: Site[] = [
     proof: retryPinned,
     delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
     timedLike: "delivery-claim",
+    writerName: RESOLUTION_WRITER,
+    // At the base (31c9b42d) recordCommentDeliveryResolution, then holdCommentDeliveryClaim, each
+    // updates the attempt in a transaction of its own, whose COMMIT waits on the watermark row.
+    writerCommits: true,
   },
   {
     id: "mention-role-wait",
@@ -6932,13 +7017,17 @@ export const SITES: Site[] = [
       ),
     delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
     timedLike: "delivery-settle",
+    writerName: ROLE_WAIT_WRITER,
+    // At the base awaitMentionRoleHolder gives the claim back in a transaction of its own, whose
+    // COMMIT waits on the watermark row.
+    writerCommits: true,
   },
   // The next three hold a mention's send parked behind an earlier event of its issue that no
   // publisher publishes (parked-mention), on an auxiliary server with NATS, whose outbox would
   // publish but stands by: a parked send makes no try and writes nothing, so its attempt's only
   // writers are the sender's own refresh, its drain's release, a keyed repeat's claim, and the
-  // delivery sweep's once the attempt is owed, and the reach is the intended one's statement
-  // (Site.writer).
+  // delivery sweep's once the attempt is owed, and the reach is the intended one's statement at
+  // the base (Site.writer) and its name at the head (Site.writerName).
   {
     id: "mention-claim-refresh",
     site: "api.refreshMentionClaims, the mention sender's refresh every 20 s of a send parked behind an earlier event of its issue, on the auxiliary server",
@@ -6964,6 +7053,7 @@ export const SITES: Site[] = [
       target: `session:${listenerSession(c)}`,
     }),
     timedLike: "delivery-settle",
+    writerName: CLAIM_REFRESH_WRITER,
   },
   {
     id: "mention-claim-release",
@@ -7006,6 +7096,7 @@ export const SITES: Site[] = [
       target: `session:${listenerSession(c)}`,
     }),
     timedLike: "undeliverable-mention",
+    writerName: CLAIM_RELEASE_WRITER,
   },
   {
     id: "mention-queued-claim",
@@ -7042,6 +7133,7 @@ export const SITES: Site[] = [
       target: `session:${listenerSession(c)}`,
     }),
     timedLike: "delivery-claim",
+    writerName: CLAIM_QUEUED_WRITER,
   },
   {
     id: "comment-answer",
@@ -8765,6 +8857,12 @@ export const SITES: Site[] = [
     proof: retryPinned,
     delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
     timedLike: "delivery-resolution",
+    writerName: RESOLUTION_WRITER,
+    // At the base the Retry's resolution waits in its update of the held attempt row
+    // (recordCommentDeliveryResolution, 31c9b42d api/comment_delivery.go).
+    writer: [
+      "\\bupdate\\s+comment_deliveries\\s+set\\s+claimed_at\\s*=\\s*now\\(\\)\\s*,\\s*delivery\\s*=\\s*\\$5\\b",
+    ],
   },
   {
     id: "delivery-watermark-unowned",
@@ -8778,6 +8876,9 @@ export const SITES: Site[] = [
     proof: retryPinned,
     delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
     timedLike: "delivery-resolution",
+    writerName: RESOLUTION_WRITER,
+    // At the base the Retry's COMMIT waits on the held row (its deferred watermark upsert).
+    writerCommits: true,
   },
   {
     id: "delivery-watermark-made",
@@ -8792,6 +8893,9 @@ export const SITES: Site[] = [
     proof: retryPinned,
     delivery: (c) => ({ comment_id: c.o.comment ?? "", target: `session:${listenerSession(c)}` }),
     timedLike: "delivery-resolution",
+    writerName: RESOLUTION_WRITER,
+    // At the base the Retry's COMMIT waits on the row the holder inserted uncommitted.
+    writerCommits: true,
   },
   // The expiry pass's record of a role's copy that cannot be kept again (keepExpiredCopiesAgain,
   // recordCannotKeep), on the publisher hold's holder: an owed expiry of the first event of the
@@ -9101,6 +9205,8 @@ interface IntakeServer {
   restoreSettings: () => Promise<void>;
   /** Whether it records INTAKE_REPO's merge window facts (DISPATCH_MERGE_WINDOW_REPOS). */
   window: boolean;
+  /** Its pool's backends across its life, which a drain of it reads (recordCohort). */
+  cohort: BootCohort;
 }
 
 /**
@@ -9341,21 +9447,28 @@ async function intakeServer(phase: Phase, window = false): Promise<IntakeServer>
     DISPATCH_APP_PEM_B64: Buffer.from(key.privateKey).toString("base64"),
     DISPATCH_GITHUB_API_BASE: `http://127.0.0.1:${server.port}`,
   };
-  const booted = bootServer(
-    phase.bootScript,
-    logName,
-    {
-      ...githubEnv,
-      BASELINE_NATS_URL: phase.natsUrl,
-      PGAPPNAME: INTAKE_APPLICATION,
-      ...(window
-        ? {
-            DISPATCH_MERGE_WINDOW_REPOS: INTAKE_REPO,
-            DISPATCH_MERGE_WINDOW_WORKER_URL: WINDOW_WORKER_URL,
-          }
-        : {}),
-    },
-    phase.plan.boot_reach_limit_s
+  const cohort = recordCohort(phase.watch, INTAKE_APPLICATION, COHORT_RECORD_MS);
+  const booted = cohortBoot(
+    bootServer(
+      phase.bootScript,
+      logName,
+      {
+        ...githubEnv,
+        BASELINE_NATS_URL: phase.natsUrl,
+        // Under the test hooks its writers of a comment list's rows carry their names, as the
+        // auxiliary server's do (writerReach); the measured server runs without them.
+        DISPATCH_TEST_HOOKS: "1",
+        PGAPPNAME: INTAKE_APPLICATION,
+        ...(window
+          ? {
+              DISPATCH_MERGE_WINDOW_REPOS: INTAKE_REPO,
+              DISPATCH_MERGE_WINDOW_WORKER_URL: WINDOW_WORKER_URL,
+            }
+          : {}),
+      },
+      phase.plan.boot_reach_limit_s
+    ),
+    cohort
   );
   const stopAll = async (): Promise<void> => {
     await booted.stop();
@@ -9408,6 +9521,7 @@ async function intakeServer(phase: Phase, window = false): Promise<IntakeServer>
     restoreSettings,
     githubEnv,
     window,
+    cohort,
   };
   return phase.intake;
 }
@@ -10657,24 +10771,22 @@ interface Waiter {
   first_us: number;
   last_us: number;
   sightings: number;
-  /** Whether it waited, when first seen, for the site's issue's owner key (writerReach). */
-  owner_key_wait?: boolean;
 }
 
 /**
- * intendedWaiters is the waiters of a drive that are its site's intended writer (Site.writer): for
- * a site that names one, a backend blocked in one of the writer's own statements, or in the
- * owner's hold on the site's issue's owner key (writerReach), the selection the drive's reach and
- * its contention verdict make; for any other site every waiter. Only these choose a moved wait's
- * control and take its path: another writer the holder blocks (duty's renewal, release or take
- * beside the publisher hold's record) is the census's, however long it stood.
+ * intendedWaiters is the waiters of a drive that are its site's intended writer (recordWriter): at
+ * the head of a site that names its writer (WaitRecord.writer_name) a backend carrying that name,
+ * else one blocked in one of the writer's own statements (Site.writer), or in a COMMIT of a
+ * transaction that wrote the site's delivery (Site.writerCommits), the selection the drive's
+ * reach and its contention verdict make; for a site that names none every waiter. Only these
+ * choose a moved wait's control and take its path: another waiter the holder blocks (duty's
+ * renewal beside the publisher hold's record, a comment's window arm in the owner's hold) is the
+ * census's, however long it stood.
  */
-export function intendedWaiters(record: Pick<WaitRecord, "id" | "waiters">): Waiter[] {
-  const site = SITES.find((candidate) => candidate.id === record.id);
-  if (site?.writer === undefined) return record.waiters;
-  return record.waiters.filter((waiter) =>
-    writerReach(site, { query: waiter.query, ownerKeyWait: waiter.owner_key_wait === true })
-  );
+export function intendedWaiters(
+  record: Pick<WaitRecord, "id" | "waiters" | "writer_name" | "delivery_rows">
+): Waiter[] {
+  return record.waiters.filter((waiter) => recordWriter(record, waiter));
 }
 
 /**
@@ -10717,8 +10829,9 @@ interface ContentionRequest {
 /**
  * CapturedWrite is one write statement of a waiting backend as the phase's write capture recorded
  * it (installWriteCapture): the backend, the virtualtransaction that holds the statement's lock on
- * the table it writes, the table and the operation, and the advisory locks the backend held at
- * that statement, each [classid, objid, objsubid]. The capture writes inside the writing
+ * the table it writes, the table and the operation, the advisory locks the backend held at that
+ * statement, each [classid, objid, objsubid], and the application name its transaction showed
+ * (absent from a record made before the capture read it). The capture writes inside the writing
  * transaction, so it holds only writes that committed.
  */
 interface CapturedWrite {
@@ -10729,6 +10842,7 @@ interface CapturedWrite {
   relation: string;
   operation: string;
   advisory: [number, number, number][];
+  application_name?: string;
 }
 
 /**
@@ -10772,8 +10886,9 @@ interface CaptureRecord {
 /**
  * CapturedRow is one row write of a CAPTURE_ROW_TABLES table as the row capture recorded it,
  * whoever wrote it: the backend, the virtualtransaction that holds the write's lock on the table,
- * the table, the operation and the row as written (the old row of a delete). It is written inside
- * the writing transaction, so it holds only writes that committed.
+ * the table, the operation, the row as written (the old row of a delete) and the application name
+ * the writing transaction showed (absent from a record made before the capture read it). It is
+ * written inside the writing transaction, so it holds only writes that committed.
  */
 interface CapturedRow {
   at_us: number;
@@ -10783,6 +10898,7 @@ interface CapturedRow {
   relation: string;
   operation: string;
   row: Record<string, unknown>;
+  application_name?: string;
 }
 
 /**
@@ -10839,14 +10955,20 @@ export interface WaitRecord {
     how: "blocked waiter" | "skipped attempt";
     t_us: number;
     mono_ms: number;
-    /** The intended writer seen blocked, where the site names its writer (Site.writer). */
-    by?: Pick<Waiter, "pid" | "backend_start_us" | "vxid" | "query">;
+    /** The intended writer seen blocked, where the site names its writer (writerReach). */
+    by?: Pick<Waiter, "pid" | "backend_start_us" | "vxid" | "query" | "application_name">;
   } | null;
   /** From the hold to the release, on the monotonic clock. */
   held_ms: number | null;
   /** pg_stat_statements' calls of the cursor's lock statement at the hold and the release. */
   cursor_calls: { at_hold: number; at_release: number } | null;
   waiters: Waiter[];
+  /**
+   * The application name the drive took as its writer's (writerName): the site's head writer's
+   * name on the head arm, null on the base or for a site that names none. A record without it
+   * tells its writer by statement alone.
+   */
+  writer_name?: string | null;
   polls: number;
   /** The request's answer; for one not 2xx, its code and the first 500 characters of its body. */
   answer: {
@@ -11206,19 +11328,20 @@ const CAPTURE_PROBE_STATEMENTS = 2000;
  * CAPTURE_WATCHED, the backends the contention sampler saw wait on the holder (startContention),
  * and returns at once for any other backend. For a watched backend, where the backend's own start
  * is the one the sampler saw (the same backend, not one given its pid again), it records in
- * CAPTURE_TABLE the virtualtransaction that holds the statement's lock on the table it writes and
- * the advisory locks the backend holds, read once from pg_locks. A brief write transaction is seen
- * whole this way, where a sample of pg_locks every 50 ms might fall on either side of it. The
- * trigger's insert runs inside the writing transaction, so a write that rolls back leaves no
- * record, and it writes only CAPTURE_TABLE, which has no trigger, so nothing recurs. A row-level
- * trigger on each CAPTURE_ROW_TABLES table records every row written there in CAPTURE_ROWS the
- * same way, for every backend. The capture is the recipe's own. It is made with no Dispatch
- * process running, between the first boot's stop and the measured boot (short-transactions.sh),
- * because making a trigger takes a lock that would queue every writer of its table behind the
- * load's writes; so it stands through the cold phase and the measured window of both arms alike,
- * and is removed once the measured server has stopped. Its cost is calibrated first
- * (CaptureOverhead) and kept in the record. Each table's trigger is made in a transaction of its
- * own under a lock_timeout; a table it cannot reach is named in missing.
+ * CAPTURE_TABLE the virtualtransaction that holds the statement's lock on the table it writes, the
+ * advisory locks the backend holds, read once from pg_locks, and the application name the writing
+ * transaction shows (a head writer of a comment list's rows names its transaction, writerReach).
+ * A brief write transaction is seen whole this way, where a sample of pg_locks every 50 ms might
+ * fall on either side of it. The trigger's insert runs inside the writing transaction, so a write
+ * that rolls back leaves no record, and it writes only CAPTURE_TABLE, which has no trigger, so
+ * nothing recurs. A row-level trigger on each CAPTURE_ROW_TABLES table records every row written
+ * there in CAPTURE_ROWS the same way, for every backend. The capture is the recipe's own. It is
+ * made with no Dispatch process running, between the first boot's stop and the measured boot
+ * (short-transactions.sh), because making a trigger takes a lock that would queue every writer of
+ * its table behind the load's writes; so it stands through the cold phase and the measured window
+ * of both arms alike, and is removed once the measured server has stopped. Its cost is calibrated
+ * first (CaptureOverhead) and kept in the record. Each table's trigger is made in a transaction of
+ * its own under a lock_timeout; a table it cannot reach is named in missing.
  */
 async function installWriteCapture(stage: SQL): Promise<CaptureRecord> {
   const capture: CaptureRecord = {
@@ -11239,7 +11362,8 @@ async function installWriteCapture(stage: SQL): Promise<CaptureRecord> {
         vxid text not null,
         relation text not null,
         operation text not null,
-        advisory jsonb not null)`);
+        advisory jsonb not null,
+        application_name text not null)`);
     await stage.unsafe(`
       create unlogged table if not exists public.${CAPTURE_WATCHED} (
         pid int not null,
@@ -11272,12 +11396,13 @@ async function installWriteCapture(stage: SQL): Promise<CaptureRecord> {
           end if;
           watched := (select a.backend_start from pg_stat_activity a where a.pid = pg_backend_pid());
         end if;
-        insert into public.${CAPTURE_TABLE} (pid, backend_start, vxid, relation, operation, advisory)
+        insert into public.${CAPTURE_TABLE} (pid, backend_start, vxid, relation, operation, advisory, application_name)
         select pg_backend_pid(), watched,
                coalesce(max(l.virtualtransaction) filter (where l.locktype = 'relation' and l.relation = tg_relid), ''),
                tg_table_name, tg_op,
                coalesce(jsonb_agg(jsonb_build_array(l.classid::int8, l.objid::int8, l.objsubid))
-                          filter (where l.locktype = 'advisory'), '[]'::jsonb)
+                          filter (where l.locktype = 'advisory'), '[]'::jsonb),
+               coalesce(current_setting('application_name', true), '')
         from pg_locks l where l.pid = pg_backend_pid() and l.granted;
         return null;
       end $capture$`);
@@ -11289,20 +11414,21 @@ async function installWriteCapture(stage: SQL): Promise<CaptureRecord> {
         vxid text not null,
         relation text not null,
         operation text not null,
-        row jsonb not null)`);
+        row jsonb not null,
+        application_name text not null)`);
     await stage.unsafe(`
       create or replace function public.${CAPTURE_ROW_FUNCTION}() returns trigger
       language plpgsql security definer set search_path = pg_catalog, pg_temp as $capture$
       declare written jsonb;
       begin
         if tg_op = 'DELETE' then written := to_jsonb(old); else written := to_jsonb(new); end if;
-        insert into public.${CAPTURE_ROWS} (pid, backend_start, vxid, relation, operation, row)
+        insert into public.${CAPTURE_ROWS} (pid, backend_start, vxid, relation, operation, row, application_name)
         select pg_backend_pid(),
                (select a.backend_start from pg_stat_activity a where a.pid = pg_backend_pid()),
                coalesce((select max(l.virtualtransaction) from pg_locks l
                           where l.pid = pg_backend_pid() and l.granted
                             and l.locktype = 'relation' and l.relation = tg_relid), ''),
-               tg_table_name, tg_op, written;
+               tg_table_name, tg_op, written, coalesce(current_setting('application_name', true), '');
         return null;
       end $capture$`);
     capture.overhead = await calibrateCapture(stage);
@@ -11873,7 +11999,7 @@ async function startContention(sql: SQL, holderPid: number): Promise<ContentionS
           const own: CapturedWrite[] = await sql`
             select (extract(epoch from w.at) * 1000000)::float8 as at_us, w.pid,
                    (extract(epoch from w.backend_start) * 1000000)::float8 as backend_start_us,
-                   w.vxid, w.relation, w.operation, w.advisory
+                   w.vxid, w.relation, w.operation, w.advisory, w.application_name
             from public.short_transactions_writes w
             where w.pid = any(${`{${pids.join(",")}}`}::int[])
               and w.at >= to_timestamp(${record.first_us / 1_000_000})
@@ -11882,7 +12008,7 @@ async function startContention(sql: SQL, holderPid: number): Promise<ContentionS
           const keyed: CapturedWrite[] = await sql`
             select (extract(epoch from w.at) * 1000000)::float8 as at_us, w.pid,
                    (extract(epoch from w.backend_start) * 1000000)::float8 as backend_start_us,
-                   w.vxid, w.relation, w.operation, w.advisory
+                   w.vxid, w.relation, w.operation, w.advisory, w.application_name
             from public.short_transactions_writes w
             where not (w.pid = any(${`{${pids.join(",")}}`}::int[]))
               and w.at >= to_timestamp(${record.first_us / 1_000_000})
@@ -12585,30 +12711,46 @@ export function contentionVerdict(
 }
 
 /**
+ * vxidOrder compares two virtualtransactions of one backend (`<proc>/<local>`, the local id a
+ * backend counts up for each transaction it starts, a statement of its own among them): whether
+ * the first began before the second, or null where they are not both of the same backend.
+ */
+function vxidOrder(one: string, other: string): "before" | "same" | "after" | null {
+  const [proc, local = ""] = one.split("/");
+  const [otherProc, otherLocal = ""] = other.split("/");
+  if (!proc || proc !== otherProc || !/^\d+$/.test(local) || !/^\d+$/.test(otherLocal)) return null;
+  const first = Number(local);
+  const second = Number(otherLocal);
+  return first < second ? "before" : first === second ? "same" : "after";
+}
+
+/**
  * watermarkVerdict is contentionVerdict for a comment-list row site, a watermark row's or an
- * attempt row's, whose every waiting request pairs by the identity of the backend that waited,
- * never by the first later write of the issue. A wait on the held row (on the holder's
- * transaction, or the row's tuple), inside the transaction that then wrote it (the base's) or
- * outside it (the head's, which holds no row once its wait ends), pairs with that backend's write
- * of the row in a transaction that wrote the site's delivery (Site.delivery) too: the head's wait
- * that makes the watermark row writes it in its own statement, with no delivery, and is passed
- * over for its backend's next transaction. A wait for the issue's owner before
- * the transaction (the head's, advisory) pairs with that backend's write of the delivery, or,
- * where it wrote none, with the one other backend's write of it after the request: a try that
- * rolled back and began again on another connection, told by the delivery it wrote. A request
- * with no such write, or whose delivery two other backends wrote, leaves the drive without a
- * verdict, as does another backend's write of the delivery before the waiting call's own, and an
- * intended writer that reached the site (WaitRecord.reached.by) with no pair. Where the delivery
- * sweep can write the delivery too (Site.competitor), no write tells the waiting call from the
- * sweep's, so the drive has a verdict only where its intended writer reached the site while the
- * request was in flight and that reach and every write of the delivery came before the sweep
- * could take the attempt (competitorProblems), and one other backend's write pairs with nothing.
- * A parked-lane site has a verdict only where its intended writer came after its probe's send was
- * seen parked, with no other pending attempt at the hold (parkedProblems), and there too another
- * backend's write pairs with nothing: each of its writers waits and writes on one session, at the
- * base in its one statement and at the head in store.Pool.RunHolding, whose owner wait and
- * transaction run on the connection it acquired, so a wait by another caller of the owner's hold,
- * which writes no delivery, leaves the drive without a verdict.
+ * attempt row's. Only its writer's requests pair (writerReach): at the head a request carrying the
+ * writer's name (WaitRecord.writer_name), at the base one in the writer's own statement where the
+ * site names it; another waiter on the same hold is the census's and pairs with nothing. Each
+ * pairs by the identity of the backend that waited, never by the first later write of the issue
+ * nor by another backend's write: each writer waits and writes on one session, at the base in its
+ * one statement and at the head in store.Pool.RunHolding, whose owner wait and transaction run on
+ * the connection it acquired. A wait on the held row (on the holder's transaction, or the row's
+ * tuple), inside the transaction that then wrote it (the base's) or outside it (the head's, which
+ * holds no row once its wait ends), pairs with that backend's write of the row in a transaction
+ * that wrote the site's delivery (Site.delivery) too: the head's wait that makes the watermark row
+ * writes it in its own statement, with no delivery, and is passed over for its backend's next
+ * transaction. A wait for the issue's owner before the transaction (the head's, advisory) pairs
+ * with that backend's write of the delivery. At the head each write must carry the writer's name
+ * and come in a later virtualtransaction of the backend than the wait, with no request or
+ * captured write under another name of that backend between the two: a pooled session another
+ * caller used meanwhile hands its wait to no later call. A writer's request with no such write,
+ * none at all, another backend's write of the delivery before the waiting call's own, or an
+ * intended writer that reached the site (WaitRecord.reached.by) that is not its writer or has no
+ * pair leaves the drive without a verdict. Where the delivery sweep can write the delivery too
+ * (Site.competitor), no write tells the waiting call from the sweep's, so the drive has a verdict
+ * only where its intended writer reached the site while the request was in flight and that reach
+ * and every write of the delivery came before the sweep could take the attempt
+ * (competitorProblems). A parked-lane site has a verdict only where its intended writer came
+ * after its probe's send was seen parked, with no other pending attempt at the hold
+ * (parkedProblems).
  */
 function watermarkVerdict(
   record: WaitRecord,
@@ -12622,58 +12764,69 @@ function watermarkVerdict(
     problems.push(
       "its drive recorded no writes of its own delivery, so no waiting call's protected write is known"
     );
-  const competitor = SITES.find((site) => site.id === record.id)?.competitor;
+  const site = SITES.find((candidate) => candidate.id === record.id);
+  const competitor = site?.competitor;
   if (competitor !== undefined) problems.push(...competitorProblems(record, competitor));
-  const parked = isParkedSite(record.id);
-  if (parked) problems.push(...parkedProblems(record));
+  if (isParkedSite(record.id)) problems.push(...parkedProblems(record));
+  const name = record.writer_name ?? null;
+  const writer = (waiter: {
+    pid: number;
+    backend_start_us: number | null;
+    vxid: string;
+    query?: string;
+    application_name?: string;
+  }): boolean => recordWriter(record, waiter);
+  const own = requests.filter(writer);
+  if (requests.length > 0 && own.length === 0)
+    problems.push(
+      name === null
+        ? "no read of pg_locks saw a request in its writer's own statement, so no protected write of the same call is known"
+        : `no read of pg_locks saw a request carrying its writer's name, ${name}, so no protected write of the same call is known`
+    );
   const sameBackend = (
     one: { pid: number; backend_start_us: number | null },
     other: { pid: number; backend_start_us: number | null }
   ): boolean => one.pid === other.pid && one.backend_start_us === other.backend_start_us;
   const named = (request: ContentionRequest): string =>
     `the ${request.locktype} request of pid ${request.pid} (${request.vxid || "no virtualtransaction"})`;
+  // A head write carries the writer's name, in a later virtualtransaction of the waiting backend.
+  const ownWrite = (request: ContentionRequest, write: CapturedRow): boolean =>
+    name === null ||
+    (write.application_name === name && vxidOrder(request.vxid, write.vxid) === "before");
   const pairs: ContentionPair[] = [];
-  for (const request of requests) {
+  for (const request of own) {
     let write: CapturedRow | undefined;
     if (request.locktype === "transactionid" || request.locktype === "tuple") {
       write = (record.row_lock?.rows ?? []).find(
         (candidate) =>
           sameBackend(request, candidate) &&
           candidate.at_us >= request.first_us &&
+          ownWrite(request, candidate) &&
           deliveries.some(
-            (delivery) => sameBackend(request, delivery) && delivery.vxid === candidate.vxid
+            (delivery) =>
+              sameBackend(request, delivery) &&
+              delivery.vxid === candidate.vxid &&
+              ownWrite(request, delivery)
           )
       );
       if (write === undefined) {
         problems.push(
-          `${named(request)} has no write of the ${record.row_lock?.table === "comment_deliveries" ? "attempt" : "watermark"} row and of its delivery in one transaction of its own backend`
+          `${named(request)} has no write of the ${record.row_lock?.table === "comment_deliveries" ? "attempt" : "watermark"} row and of its delivery in one transaction of its own backend${name === null ? "" : ` carrying ${name}`}`
         );
         continue;
       }
     } else if (request.locktype === "advisory") {
       write = deliveries.find(
-        (delivery) => sameBackend(request, delivery) && delivery.at_us >= request.first_us
+        (delivery) =>
+          sameBackend(request, delivery) &&
+          delivery.at_us >= request.first_us &&
+          ownWrite(request, delivery)
       );
       if (write === undefined) {
-        const others = deliveries.filter(
-          (delivery) => !sameBackend(request, delivery) && delivery.at_us >= request.first_us
+        problems.push(
+          `${named(request)} has no write of its delivery on its own backend${name === null ? "" : ` in a later transaction carrying ${name}`}`
         );
-        const backends = new Set(
-          others.map((delivery) => `${delivery.pid}:${delivery.backend_start_us}`)
-        );
-        if (backends.size !== 1 || competitor !== undefined || parked) {
-          problems.push(
-            backends.size === 0
-              ? `${named(request)} has no write of its delivery`
-              : backends.size > 1
-                ? `${named(request)} wrote none of its delivery and ${backends.size} other backends did, so its call's write is ambiguous`
-                : competitor !== undefined
-                  ? `${named(request)} wrote none of its delivery, and ${competitor.caller} can write it too, so another backend's write is not known to be its call's`
-                  : `${named(request)} wrote none of its delivery, and a parked lane's writer writes it on the session that waited, so another backend's write is not its call's`
-          );
-          continue;
-        }
-        write = others[0];
+        continue;
       }
     } else {
       problems.push(`${named(request)} waits on neither the watermark row nor the issue's owner`);
@@ -12681,6 +12834,26 @@ function watermarkVerdict(
     }
     if (write === undefined) continue;
     const paired = write;
+    if (name !== null) {
+      const unnamed = (one: { vxid: string; application_name?: string }) =>
+        one.application_name !== name &&
+        vxidOrder(request.vxid, one.vxid) === "before" &&
+        vxidOrder(one.vxid, paired.vxid) === "before";
+      const between = [
+        ...evidence.requests
+          .filter((other) => sameBackend(other, request) && unnamed(other))
+          .map((other) => `a request (${other.locktype}) in ${other.vxid}`),
+        ...[...evidence.writes, ...deliveries, ...(record.row_lock?.rows ?? [])]
+          .filter((other) => sameBackend(other, request) && unnamed(other))
+          .map((other) => `a write of ${other.relation} in ${other.vxid}`),
+      ];
+      if (between.length > 0) {
+        problems.push(
+          `${named(request)} carried ${name}, but its backend ran ${between[0]} under another name before its write in ${paired.vxid}, so that write may be another call's`
+        );
+        continue;
+      }
+    }
     const earlier = deliveries.find(
       (delivery) =>
         delivery.at_us >= (held?.t_us ?? 0) &&
@@ -12701,6 +12874,12 @@ function watermarkVerdict(
     });
   }
   const by = record.reached?.by;
+  if (by !== undefined && !writer(by))
+    problems.push(
+      name === null
+        ? `the reach, pid ${by.pid}, was not blocked in its writer's own statement`
+        : `the reach, pid ${by.pid}, carried ${by.application_name || "no name"}, not its writer's name, ${name}`
+    );
   if (by !== undefined && !pairs.some((pair) => pair.pid === by.pid))
     problems.push(
       `the intended writer that reached the site, pid ${by.pid}, has no protected write paired`
@@ -13131,6 +13310,8 @@ interface Phase {
   bearer: Credential;
   person: Credential;
   plan: LockPlan;
+  /** The build the phase drives, which says how a site's writer is told (writerName). */
+  arm: "base" | "head";
   holder: SQL;
   watch: SQL;
   stats: SQL;
@@ -13428,6 +13609,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       bearer,
       person,
       plan,
+      arm,
       holder,
       watch,
       stats,
@@ -17642,6 +17824,8 @@ interface AuxServer {
   nats: boolean;
   /** The roots of The Spec it serves (DISPATCH_SPEC_ROOTS), "" for none. */
   specRoots: string;
+  /** Its pool's backends across its life, which a drain of it reads (recordCohort). */
+  cohort: BootCohort;
 }
 
 /** The deployment name the auxiliary server's Rewrite and Define model group names. */
@@ -17671,12 +17855,14 @@ export const COPY_RULE_APPLICATIONS = [
 /**
  * How long a parked lane waits for a stopped boot's backends to end before it terminates those
  * left, and then for those to go (drainRetired). An idle backend ends as soon as its client's
- * socket closes; one in a statement ends once that statement does. And how long a boot that
- * listens has for one backend of its pool to carry its name (confirmCohort).
+ * socket closes; one in a statement ends once that statement does. How long a boot that listens
+ * has for one backend of its pool to carry its name (confirmCohort). And how often a boot's pool
+ * is read for its backends while it runs, besides once more as it stops (recordCohort).
  */
 const COHORT_DRAIN_MS = 10_000;
 const COHORT_TERMINATE_MS = 5_000;
 const COHORT_CONFIRM_MS = 10_000;
+const COHORT_RECORD_MS = 1_000;
 
 /**
  * auxServer is the phase's auxiliary server, booted the first time a site asks for it, and again
@@ -17702,24 +17888,28 @@ async function auxServer(phase: Phase, nats?: boolean, specRoots?: string): Prom
   // A boot with NATS reads the copy rule, so it must show its name (confirmCohort); a stopped
   // server's backends can stand a while, so the boot's own are those it adds.
   const earlier = nats === true ? await namedBackends(phase.watch, AUX_APPLICATION) : [];
-  const booted = bootServer(
-    phase.bootScript,
-    logName,
-    {
-      BASELINE_ENVOY_URL: phase.gate.url,
-      ...(phase.listenerIdentity === undefined
-        ? {}
-        : { ENVOY_ACCOUNT_TOKEN_FILE: phase.listenerIdentity }),
-      ...(nats === true ? { BASELINE_NATS_URL: phase.natsUrl ?? "" } : {}),
-      DISPATCH_TEST_HOOKS: "1",
-      PGAPPNAME: AUX_APPLICATION,
-      DISPATCH_TEST_MODEL_URL: phase.model.url,
-      DISPATCH_REWRITE_DEFINE_MODEL_KIND: "anthropic",
-      DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT: STAND_IN_DEPLOYMENT,
-      DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: "1000000",
-      ...(specRoots === undefined || specRoots === "" ? {} : { DISPATCH_SPEC_ROOTS: specRoots }),
-    },
-    phase.plan.boot_reach_limit_s
+  const cohort = recordCohort(phase.watch, AUX_APPLICATION, COHORT_RECORD_MS);
+  const booted = cohortBoot(
+    bootServer(
+      phase.bootScript,
+      logName,
+      {
+        BASELINE_ENVOY_URL: phase.gate.url,
+        ...(phase.listenerIdentity === undefined
+          ? {}
+          : { ENVOY_ACCOUNT_TOKEN_FILE: phase.listenerIdentity }),
+        ...(nats === true ? { BASELINE_NATS_URL: phase.natsUrl ?? "" } : {}),
+        DISPATCH_TEST_HOOKS: "1",
+        PGAPPNAME: AUX_APPLICATION,
+        DISPATCH_TEST_MODEL_URL: phase.model.url,
+        DISPATCH_REWRITE_DEFINE_MODEL_KIND: "anthropic",
+        DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT: STAND_IN_DEPLOYMENT,
+        DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: "1000000",
+        ...(specRoots === undefined || specRoots === "" ? {} : { DISPATCH_SPEC_ROOTS: specRoots }),
+      },
+      phase.plan.boot_reach_limit_s
+    ),
+    cohort
   );
   const answer = await booted.answer;
   if (answer.status !== 200) {
@@ -17742,6 +17932,7 @@ async function auxServer(phase: Phase, nats?: boolean, specRoots?: string): Prom
     logName,
     nats: nats === true,
     specRoots: specRoots ?? "",
+    cohort,
   };
   return phase.aux;
 }
@@ -17797,10 +17988,11 @@ export async function restartAuxServer(
 ): Promise<AuxServer> {
   const aux = phase.aux;
   if (aux === null) throw new Error("no auxiliary server runs to restart");
-  const cohort = retire === undefined ? [] : await namedBackends(phase.watch, AUX_APPLICATION);
+  const cohort =
+    retire === undefined ? [] : await cohortBackends(phase.watch, AUX_APPLICATION, aux.cohort);
   phase.aux = null;
   await aux.booted.stop();
-  if (retire !== undefined) await retireCohort(phase, retire, AUX_APPLICATION, cohort);
+  if (retire !== undefined) await retireCohort(phase, retire, AUX_APPLICATION, cohort, aux.cohort);
   await whileStopped();
   return auxServer(phase, aux.nats, aux.specRoots);
 }
@@ -17976,6 +18168,92 @@ async function namedBackends(watch: SQL, application: string): Promise<number[]>
 }
 
 /**
+ * BootCohort is every backend of one boot's pool the recipe saw across the boot's life
+ * (recordCohort), by pid and backend start in µs, read under the boot's own application_name
+ * (PGAPPNAME). A backend in a head writer's named wait or transaction shows that writer's name for
+ * as long as it lasts (writerReach), so a drain by the boot's name alone would miss it then; one
+ * seen under the boot's name before is the boot's, whatever name it shows now. missed counts the
+ * reads that failed.
+ */
+export interface BootCohort {
+  application: string;
+  backends: Map<number, string>;
+  missed: number;
+  read: () => Promise<void>;
+  stop: () => void;
+}
+
+/**
+ * recordCohort adds to a new cohort every backend showing application, read now, every everyMs
+ * until stop, and at each read asked for (cohortBoot asks once more at the boot's stop).
+ */
+export function recordCohort(watch: SQL, application: string, everyMs: number): BootCohort {
+  const backends = new Map<number, string>();
+  let reading: Promise<void> = Promise.resolve();
+  const readOnce = async (): Promise<void> => {
+    try {
+      const rows: { pid: number; start_us: string }[] = await watch`
+        select pid, (extract(epoch from backend_start) * 1000000)::int8::text as start_us
+        from pg_stat_activity
+        where datname = current_database() and application_name = ${application}`;
+      for (const row of rows) backends.set(row.pid, row.start_us);
+    } catch {
+      cohort.missed++;
+    }
+  };
+  const read = (): Promise<void> => {
+    reading = reading.then(readOnce);
+    return reading;
+  };
+  const timer = setInterval(() => void read(), everyMs);
+  timer.unref();
+  const cohort: BootCohort = {
+    application,
+    backends,
+    missed: 0,
+    read,
+    stop: () => clearInterval(timer),
+  };
+  void read();
+  return cohort;
+}
+
+/** cohortBoot is booted, whose stop reads cohort once more while the boot runs, then ends it. */
+export function cohortBoot(booted: BootedServer, cohort: BootCohort): BootedServer {
+  return {
+    answer: booted.answer,
+    stop: async () => {
+      await cohort.read();
+      cohort.stop();
+      await booted.stop();
+    },
+  };
+}
+
+/**
+ * cohortBackends is the run's database's backends of a boot's pool: those showing application,
+ * and those its cohort recorded, by pid and the same backend start, whatever name they show now.
+ */
+export async function cohortBackends(
+  watch: SQL,
+  application: string,
+  cohort?: BootCohort
+): Promise<number[]> {
+  const recorded = cohort?.backends ?? new Map<number, string>();
+  const rows: { pid: number; start_us: string; application_name: string }[] = await watch`
+    select pid, (extract(epoch from backend_start) * 1000000)::int8::text as start_us,
+           coalesce(application_name, '') as application_name
+    from pg_stat_activity
+    where datname = current_database()
+      and (application_name = ${application}
+           or pid = any(${`{${[...recorded.keys()].join(",")}}`}::int[]))
+    order by pid`;
+  return rows
+    .filter((row) => row.application_name === application || recorded.get(row.pid) === row.start_us)
+    .map((row) => row.pid);
+}
+
+/**
  * The statements the outbox's LISTEN connection runs for its whole life, at the base and the head:
  * its listen on dispatch_events and dispatch_duty_holds (pglisten.Listener.statement) and the
  * ping that proves it every idle period (pgx's Ping, "-- ping"). A PostgreSQL ARE (\m and \M bound
@@ -18019,17 +18297,20 @@ export async function confirmCohort(
 
 /**
  * retireCohort drains a stopped boot's backends, the cohort read before its stop and every backend
- * still named application, which no running process of that boot owns (drainRetired), records the
- * drain in record.retired, and throws at once where one still stood, so no later setup step runs.
+ * still of that boot, named application or recorded across its life (cohortBackends), which no
+ * running process of that boot owns (drainRetired), records the drain in record.retired, and
+ * throws at once where one still stood, or where a read of the recorded cohort failed, so no
+ * later setup step runs.
  */
 export async function retireCohort(
   phase: Pick<Phase, "watch" | "stage" | "plan">,
   record: Pick<WaitRecord, "retired">,
   application: string,
-  cohort: number[]
+  cohort: number[],
+  recorded?: BootCohort
 ): Promise<void> {
   const drain = await drainRetired(
-    () => namedBackends(phase.watch, application),
+    () => cohortBackends(phase.watch, application, recorded),
     async (pids) => {
       for (const pid of pids) await phase.stage`select pg_terminate_backend(${pid}::int)`;
     },
@@ -18039,6 +18320,10 @@ export async function retireCohort(
   if (!drain.drained)
     throw new Error(
       `the stopped ${application} backends did not all end within ${drain.drain_ms} ms, though ${drain.terminated.length} were terminated, so a copy-rule read of theirs could count after the baseline`
+    );
+  if ((recorded?.missed ?? 0) > 0)
+    throw new Error(
+      `${recorded?.missed} reads of the ${application} backends failed while it ran, so its drain may have missed one in a writer's named wait`
     );
 }
 
@@ -18052,15 +18337,18 @@ export async function retireIntake(
   phase: Pick<Phase, "watch" | "stage" | "plan" | "intake">,
   record: Pick<WaitRecord, "retired">
 ): Promise<void> {
-  const cohort = await namedBackends(phase.watch, INTAKE_APPLICATION);
+  const recorded = phase.intake?.cohort;
+  const cohort = await cohortBackends(phase.watch, INTAKE_APPLICATION, recorded);
   await stopIntake(phase as Phase);
   for (const application of COPY_RULE_APPLICATIONS)
-    if (application !== AUX_APPLICATION)
+    if (application === INTAKE_APPLICATION)
+      await retireCohort(phase, record, application, cohort, recorded);
+    else if (application !== AUX_APPLICATION)
       await retireCohort(
         phase,
         record,
         application,
-        application === INTAKE_APPLICATION ? cohort : await namedBackends(phase.watch, application)
+        await cohortBackends(phase.watch, application)
       );
 }
 
@@ -19018,6 +19306,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     held_ms: null,
     cursor_calls: null,
     waiters: [],
+    writer_name: writerName(site, phase.arm),
     polls: 0,
     answer: null,
     completion: null,
@@ -19038,12 +19327,10 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
   // when the site's reach may count (reachNotBeforeUs), or null.
   const poll = async (): Promise<Pick<
     Waiter,
-    "pid" | "backend_start_us" | "vxid" | "query"
+    "pid" | "backend_start_us" | "vxid" | "query" | "application_name"
   > | null> => {
-    const rows: (Omit<Waiter, "first_us" | "last_us" | "sightings" | "owner_key_wait"> & {
-      t_us: number;
-      owner_key_wait: boolean;
-    })[] = await watch`
+    const rows: (Omit<Waiter, "first_us" | "last_us" | "sightings"> & { t_us: number })[] =
+      await watch`
         select a.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
                (extract(epoch from a.query_start) * 1000000)::float8 as query_start_us,
                coalesce((select l.virtualxid from pg_locks l
@@ -19052,11 +19339,6 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
                coalesce(a.application_name, '') as application_name,
                coalesce(a.wait_event_type, '') || ':' || coalesce(a.wait_event, '') as wait_event,
                left(coalesce(a.query, ''), 2000) as query,
-               exists (select 1 from pg_locks l
-                       where l.pid = a.pid and not l.granted and l.locktype = 'advisory'
-                         and l.classid::bigint = ${OWNER_LOCK_NAMESPACE}
-                         and l.objid::bigint = (hashtext(${`issue:${c.o.key ?? ""}`})::bigint & 4294967295)
-                         and l.objsubid = 2) as owner_key_wait,
                (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us
         from pg_stat_activity a
         where a.datname = current_database() and a.pid <> pg_backend_pid()
@@ -19081,7 +19363,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     const reaching = rows.find(
       (row) =>
         row.t_us >= Number(c.o.reachNotBeforeUs ?? 0) &&
-        writerReach(site, { query: row.query, ownerKeyWait: row.owner_key_wait })
+        writerReach(site, row, record.writer_name ?? null)
     );
     return reaching === undefined
       ? null
@@ -19090,6 +19372,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
           backend_start_us: reaching.backend_start_us,
           vxid: reaching.vxid,
           query: reaching.query,
+          application_name: reaching.application_name,
         };
   };
   const cursorCalls = async (): Promise<number> => {
@@ -19614,7 +19897,11 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         record.reached = {
           how: "blocked waiter",
           ...mark("reached"),
-          ...(site.writer === undefined ? {} : { by }),
+          ...(site.writer === undefined &&
+          site.writerCommits !== true &&
+          (record.writer_name ?? null) === null
+            ? {}
+            : { by }),
         };
         if (site.expiry !== undefined)
           record.expiry_claim = await expiryClaim(watch, site.expiry(c));
@@ -19789,7 +20076,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       record.claim.rows = await phase.stage`
         select (extract(epoch from r.at) * 1000000)::float8 as at_us, r.pid,
                (extract(epoch from r.backend_start) * 1000000)::float8 as backend_start_us,
-               r.vxid, r.relation, r.operation, r.row
+               r.vxid, r.relation, r.operation, r.row, r.application_name
         from public.short_transactions_rows r
         where r.at >= to_timestamp(${held.t_us / 1_000_000}) and r.relation = 'applied_deliveries'
           and r.row->>'delivery_id' = ${record.claim.delivery} and r.row->>'effect' = ${record.claim.effect}
@@ -19801,7 +20088,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
       record.row_lock.rows = await phase.stage`
         select (extract(epoch from r.at) * 1000000)::float8 as at_us, r.pid,
                (extract(epoch from r.backend_start) * 1000000)::float8 as backend_start_us,
-               r.vxid, r.relation, r.operation, r.row
+               r.vxid, r.relation, r.operation, r.row, r.application_name
         from public.short_transactions_rows r
         where r.at >= to_timestamp(${held.t_us / 1_000_000}) and r.relation = ${record.row_lock.table}
           and not exists (select 1 from jsonb_each_text(${record.row_lock.key}::text::jsonb) expected
@@ -19816,7 +20103,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         rows: await phase.stage`
           select (extract(epoch from r.at) * 1000000)::float8 as at_us, r.pid,
                  (extract(epoch from r.backend_start) * 1000000)::float8 as backend_start_us,
-                 r.vxid, r.relation, r.operation, r.row
+                 r.vxid, r.relation, r.operation, r.row, r.application_name
           from public.short_transactions_rows r
           where r.at >= to_timestamp(${held.t_us / 1_000_000}) and r.relation = 'comment_deliveries'
             and r.row->>'comment_id' = ${delivery.comment_id} and r.row->>'target' = ${delivery.target}
