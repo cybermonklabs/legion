@@ -1665,7 +1665,7 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 			switch {
 			case lost.down:
 				if !errors.Is(got, ErrRequestLostWithConnection) || !RequestUnsent(got) || errors.Is(got, nats.ErrConnectionClosed) || ctx.Err() != nil {
-					t.Errorf("a request made under its caller's lock whose connection was lost before its publish and is still down answered %v (its window ended: %v), want the loss, unsent, and not nats.ErrConnectionClosed, before its window ended", got, ctx.Err())
+					t.Errorf("the call a caller holding a lock made again, its connection still down, answered %v (its window ended: %v), want the loss, unsent, and not nats.ErrConnectionClosed, before its window ended", got, ctx.Err())
 				}
 			case form.retries:
 				wantServed, wantAttempts = 1, 2

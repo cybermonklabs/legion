@@ -114,7 +114,7 @@ func (c *Client) startHeldSend(conn *nats.Conn, subscribe func() (*nats.Subscrip
 // wait waits for s's answer within watched, the context the request's watch ends at its
 // connection's loss (connWatch.bound), which ctx's end ends too, and within ConnLockWait while the
 // gate is open (heldSend). answered is false when the caller stopped waiting first: unsent then says
-// nothing was or will be published, which the sender's inbox ends, and result.inbox is the inbox of
+// nothing was or will be published, and the sender ends its inbox, and result.inbox is the inbox of
 // a send the publish had begun, which the caller owns and ends (leave).
 func (s *heldSend) wait(watched context.Context) (result heldResult, answered, unsent bool) {
 	budget := time.NewTimer(ConnLockWait)

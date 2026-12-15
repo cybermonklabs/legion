@@ -107,8 +107,9 @@ func TestAHeldSendLeftAfterItsPublishKeepsItsInboxForAQueuedReply(t *testing.T) 
 // publish, ends the caller's wait, and requires the loss, unsent, with no inbox handed to the
 // caller; then it lets the sender go and requires the connection to hold no inbox of that send.
 //
-// On the commit that gave the caller every inbox, the row fails at the subscription count: the
-// inbox stays subscribed with nobody to end it.
+// On the commit that gave the caller every inbox, the row fails where it requires no inbox: the
+// caller is handed one it does not own, and the inbox then stays subscribed with nobody to end it,
+// which the row's last read of the connection's subscriptions would catch too.
 func TestAHeldSendLeftBeforeItsPublishIsEndedByItsSender(t *testing.T) {
 	t.Parallel()
 	client, _ := proxiedClient(t, withLossAtOnce())
