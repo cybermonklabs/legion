@@ -305,6 +305,46 @@ func TestASweepGivenAWindowListsToItsOwnBoundAndLeavesTheCursor(t *testing.T) {
 	}
 }
 
+// A sweep given a window that stops at its request cap keeps where its listing stopped, apart
+// from the running sweep's progress, and the next sweep given a window takes it up after its own
+// window, down to the bound the stopped one had: a burst too large for one such sweep, which a
+// window that has moved on no longer reaches, still has every failure asked for, each once. Here
+// each sweep looks back 30 minutes, every 30 minutes, and asks for at most 50; 200 of 600
+// deliveries failed 25 minutes before the first.
+func TestASweepGivenAWindowThatStopsAtItsCapKeepsWhereItStopped(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := h.clock.Now()
+	var burst []int64
+	for i := range 600 {
+		at := now.Add(-25*time.Minute + time.Duration(i)*100*time.Millisecond)
+		if i%3 == 0 {
+			burst = append(burst, h.deliverAt(fmt.Sprintf("guid-burst-%03d", i), "check_run", http.StatusServiceUnavailable, at).ID)
+			continue
+		}
+		h.deliverAt(fmt.Sprintf("guid-fine-%03d", i), "check_run", http.StatusOK, at)
+	}
+	for range 5 {
+		sweeper := h.sweeper()
+		sweeper.MaxRequests = 50
+		if _, err := sweeper.Sweep(t.Context(), redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)}); err != nil {
+			t.Fatalf("sweep given a window: %v", err)
+		}
+		h.clock.Advance(30 * time.Minute)
+	}
+	requests := h.requests()
+	for _, id := range burst {
+		if n := requested(requests, id); n != 1 {
+			t.Fatalf("the burst's delivery %d was asked for %d times, want once", id, n)
+		}
+	}
+	for _, key := range h.keys() {
+		if key == "cursor" || key == "listing" {
+			t.Fatalf("the sweeps given a window wrote %s, the running sweep's own", key)
+		}
+	}
+}
+
 // A first sweep has no cursor, so it lists the 72 hours GitHub keeps: a delivery that failed a
 // minute inside them is asked for, and one a minute outside them is listed by nothing.
 func TestTheFirstSweepListsTheSeventyTwoHoursGitHubKeeps(t *testing.T) {

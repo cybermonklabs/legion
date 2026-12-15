@@ -169,7 +169,7 @@ func ValidHook(name string) error {
 }
 
 // appHookTokens are the first tokens of the App hook's keys, none of which a hook may be named.
-var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey}
+var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, sinceProgressKey}
 
 // OpenState opens the sweep's KV bucket on conn, through js, creating it on first use with
 // replicas copies, the deployment's ENVOY_NATS_REPLICAS, and raising a bucket found with fewer
@@ -303,11 +303,12 @@ func (r Report) Count(outcome Outcome) int {
 }
 
 type Options struct {
-	// Since lists the attempts delivered at or after it. Zero is the running sweep's window: back
-	// to its stored cursor less cursorOverlap, or the last 72 hours with no cursor, after the rest
-	// of any listing an earlier sweep left unfinished; a complete sweep advances the cursor. A
-	// sweep with Since set lists back to it alone and leaves the cursor and the listing's progress
-	// alone.
+	// Since lists the attempts delivered at or after it. Zero is the running sweep's window: its
+	// newest attempts back to its stored cursor less cursorOverlap, or the last 72 hours with no
+	// cursor, then the rest of any listing an earlier sweep left unfinished; a complete sweep
+	// advances the cursor. A sweep with Since set lists back to it, then takes up where an earlier
+	// sweep with Since set stopped at its cap (sinceProgressKey), and leaves the cursor and the
+	// running sweep's progress alone.
 	Since time.Time
 	// DryRun decides every delivery and requests nothing, writes nothing and logs no alarm line.
 	DryRun bool
@@ -471,7 +472,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	// marker says (backfillIndex). A bucket with no cursor at all is a first sweep and not a
 	// rollback.
 	olderBuild := false
-	head := segment{bound: opts.Since}
+	head := segment{bound: opts.Since, head: true}
 	if run.continuous {
 		cursor, revision, err := s.readCursor()
 		if err != nil {
@@ -484,18 +485,33 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 				floor = resume
 			}
 		}
-		held, err := s.readProgress()
+		held, err := s.readProgress(progressKey)
 		if err != nil {
 			return Report{}, err
 		}
 		// The listing ends at the cursor less the overlap, which leaves no answer to a request
 		// unread: GitHub's redelivery is a new attempt, newer than the cursor of the sweep that
 		// asked for it, so the sweep after that one lists it, and an OK attempt closes the record
-		// there and then (openRedelivered), however far off its index entry is.
-		head = run.resume(held, floor)
+		// there and then (openRedelivered), however far off its index entry is. Once a sweep has
+		// read the newest attempts and not finished, the next one reads them back to where that
+		// one started.
+		bound := floor
+		if held.held() {
+			bound = later(held.At.Add(-cursorOverlap), now.Add(-retention))
+		}
+		head = run.resume(held, bound)
 		if revision != 0 && !held.held() && floor.Before(now.Add(-Lookback)) {
 			s.Logger.Warn("webhook redelivery sweep resuming after a gap", append(s.hookAttrs(), "cursor", cursor.At.Format(time.RFC3339), "since", floor.Format(time.RFC3339))...)
 		}
+	} else {
+		// A sweep given a window reads that window first, then takes up where an earlier sweep
+		// given a window stopped at its cap, down to that one's bound, which its own window may
+		// have moved past.
+		held, err := s.readProgress(sinceProgressKey)
+		if err != nil {
+			return Report{}, err
+		}
+		head = run.resume(held, opts.Since)
 	}
 	run.report.Since = head.bound
 	if run.backlog != nil && run.backlog.bound.Before(head.bound) {
@@ -555,10 +571,13 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	if recorded && !opts.DryRun {
 		s.clearBackoff(ctx, read)
 	}
-	if run.continuous && run.report.Complete && !opts.DryRun {
+	switch {
+	case run.continuous && run.report.Complete && !opts.DryRun:
 		s.writeCursor(now, cursorRevision)
 		run.dropProgress()
-	} else {
+	case !run.continuous && len(run.progress.Owed) == 0:
+		run.dropProgress()
+	default:
 		run.keepProgress()
 	}
 	return run.report, nil

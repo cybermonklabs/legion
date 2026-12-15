@@ -179,7 +179,7 @@ func TestAHookIsOneKeyToken(t *testing.T) {
 			t.Errorf("ValidHook(%q) = %v, want nil", name, err)
 		}
 	}
-	for _, name := range []string{"", "two.tokens", "a b", "star*", "gt>", strings.Repeat("h", 65), "guid", "pending", "cursor", "index", "listing"} {
+	for _, name := range []string{"", "two.tokens", "a b", "star*", "gt>", strings.Repeat("h", 65), "guid", "pending", "cursor", "index", "listing", "since"} {
 		if err := redeliver.ValidHook(name); err == nil {
 			t.Errorf("ValidHook(%q) took it", name)
 		}

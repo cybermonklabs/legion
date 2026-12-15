@@ -26,6 +26,11 @@ import (
 // writes its cursor and deletes it.
 const progressKey = "listing"
 
+// sinceProgressKey holds the progress of the sweeps given a window of their own (Options.Since),
+// apart from the running sweep's: where one stopped at its cap, which the next one takes up after
+// its own window. A sweep given a window that ends its listing whole deletes it.
+const sinceProgressKey = "since"
+
 // listingProgress is how far the running sweeps' listing has got. At is the start of the sweep
 // whose listing last read the newest attempts, so the next sweep lists the newest attempts back
 // to At less cursorOverlap, as it lists back to a cursor. Owed are the older stretches sweeps left
@@ -101,6 +106,9 @@ type sweepRun struct {
 	headLast string
 	// budgetUnknown is an answer this sweep got that named no App budget (observe).
 	budgetUnknown bool
+	// progressKey is the key the sweep keeps its listing's progress under (progressKey or
+	// sinceProgressKey), empty for a dry run, which writes none.
+	progressKey string
 }
 
 // newRun starts a sweep. Its context observes every request the sweep's GitHub client sends
@@ -111,6 +119,13 @@ func (s *Sweeper) newRun(ctx context.Context, opts Options) *sweepRun {
 		s: s, now: s.now(), dryRun: opts.DryRun, continuous: opts.Since.IsZero(),
 		report:  Report{Complete: true},
 		decided: map[string]bool{}, delivered: map[string]bool{},
+	}
+	switch {
+	case opts.DryRun:
+	case run.continuous:
+		run.progressKey = progressKey
+	default:
+		run.progressKey = sinceProgressKey
 	}
 	run.ctx = githubapp.WithRequestObserver(ctx, run.observe)
 	return run
@@ -197,20 +212,14 @@ func (r *sweepRun) atDecisionCap() bool {
 	return r.continuous && len(r.decided) >= r.maxDecisions()
 }
 
-// resume answers the head a running sweep reads, given the progress the bucket holds and floor, its
-// cursor less cursorOverlap: the newest attempts back to where the sweep that last read them
-// started, less cursorOverlap, or back to floor with no progress. It keeps as the backlog the
-// stretches an earlier sweep left unfinished, read as one from the newest one's page down to the
-// oldest one's bound, which rereads what lies between them, already decided, and keeps the
-// progress to two stretches however many sweeps are cut short. Nothing GitHub no longer keeps is
-// listed.
-func (r *sweepRun) resume(held listingProgress, floor time.Time) segment {
+// resume answers the head a sweep reads first, from the newest attempts down to headBound, given
+// the progress the bucket holds. It keeps as the backlog the stretches an earlier sweep left
+// unfinished, read as one from the newest one's page down to the oldest one's bound, which rereads
+// what lies between them, already decided, and keeps the progress to two stretches however many
+// sweeps are cut short. Nothing GitHub no longer keeps is listed.
+func (r *sweepRun) resume(held listingProgress, headBound time.Time) segment {
 	r.progress, r.saved = held, held
-	if !held.held() {
-		return segment{bound: floor, head: true}
-	}
-	oldest := r.now.Add(-retention)
-	head := segment{bound: later(held.At.Add(-cursorOverlap), oldest), head: true}
+	head := segment{bound: headBound, head: true}
 	if len(held.Owed) == 0 {
 		return head
 	}
@@ -221,7 +230,7 @@ func (r *sweepRun) resume(held listingProgress, floor time.Time) segment {
 			bound = owed.Bound
 		}
 	}
-	r.backlog = &segment{from: held.Owed[0].Next, bound: later(bound, oldest), stored: true}
+	r.backlog = &segment{from: held.Owed[0].Next, bound: later(bound, r.now.Add(-retention)), stored: true}
 	return head
 }
 
@@ -449,7 +458,7 @@ func (r *sweepRun) advance(seg segment, finished bool, next string, ended bool) 
 	if !finished {
 		r.unfinished = true
 	}
-	if r.unfinished || !r.continuous || r.dryRun {
+	if r.unfinished || r.progressKey == "" {
 		return
 	}
 	var owed []stretch
@@ -474,7 +483,7 @@ func (r *sweepRun) advance(seg segment, finished bool, next string, ended bool) 
 // keepBacklog writes the backlog the sweep gave a stored stretch up for, unless a page this sweep
 // could not finish holds the progress where it was.
 func (r *sweepRun) keepBacklog() {
-	if r.unfinished || !r.continuous || r.dryRun {
+	if r.unfinished || r.progressKey == "" {
 		return
 	}
 	r.progress.Owed = []stretch{{Next: r.backlog.from, Bound: r.backlog.bound}}
@@ -484,15 +493,15 @@ func (r *sweepRun) keepBacklog() {
 // keepProgress writes the progress of a running sweep that ends incomplete, when it got further
 // than the bucket says.
 func (r *sweepRun) keepProgress() {
-	if r.continuous && !r.dryRun && !r.progress.same(r.saved) {
+	if r.progressKey != "" && !r.progress.same(r.saved) {
 		r.saveProgress()
 	}
 }
 
-// dropProgress deletes the progress the bucket holds once a sweep ends its listing whole and writes
-// its cursor.
+// dropProgress deletes the progress the bucket holds once a sweep ends its listing whole: a running
+// sweep that writes its cursor, or a sweep given a window that owes nothing more.
 func (r *sweepRun) dropProgress() {
-	if r.saved.held() {
+	if r.progressKey != "" && r.saved.held() {
 		r.progress = listingProgress{}
 		r.saveProgress()
 	}
@@ -503,7 +512,7 @@ func (r *sweepRun) dropProgress() {
 // lost or overwritten write does is make a later sweep read again what one of them read. A write
 // that fails is logged and no more, for the same reason.
 func (r *sweepRun) saveProgress() {
-	key := r.s.key(progressKey)
+	key := r.s.key(r.progressKey)
 	var err error
 	if r.progress.held() {
 		var value []byte
@@ -520,8 +529,8 @@ func (r *sweepRun) saveProgress() {
 	r.saved = r.progress
 }
 
-// readProgress reads the running sweeps' listing progress, the zero value when none is held.
-func (s *Sweeper) readProgress() (listingProgress, error) {
-	progress, _, err := readState[listingProgress](s.state, s.key(progressKey), "listing progress")
+// readProgress reads the listing progress held under key, the zero value when none is held.
+func (s *Sweeper) readProgress(key string) (listingProgress, error) {
+	progress, _, err := readState[listingProgress](s.state, s.key(key), "listing progress")
 	return progress, err
 }
