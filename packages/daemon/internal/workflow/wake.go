@@ -897,10 +897,12 @@ func checksListed(pr record.PullRequest, statusesUnread bool) string {
 // ends. So statuses says that a status's current state is on GitHub, and, where statusesUnread
 // says the decoder could not read this settlement's statuses (intake.PullRequestChecks
 // .StatusesUnread), that they were unread. The checks that failed or were cancelled come first,
-// then the rest, each in name order. The statuses take their share of wakeChecksBytes first, then
-// the checks in that order, and each list says how many entries the bound left out of it, so a cut
-// takes the passed checks first. pr is the record once the settlement applied, whose checked head
-// is the settlement's (wakeOnSettlement, Engine.checks).
+// then the rest, each in name order. wakeChecksBytes bounds the entries, taken in this order: the
+// failed and cancelled checks, then the statuses, then the checks that passed, so a cut takes the
+// passed checks first and never a failed check's run id for a status. Each list says how many
+// entries the bound left out of it, the statuses keep their lead whenever pr keeps any, and the
+// sentence on where a status's state is always ends statuses. pr is the record once the settlement
+// applied, whose checked head is the settlement's (wakeOnSettlement, Engine.checks).
 func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses string) {
 	view := settledViewOf(pr)
 	runs := make(map[string]record.AttemptRun, len(pr.CheckRuns))
@@ -929,15 +931,7 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 		budget -= len(entry) + len(", ")
 		return true
 	}
-	var listedStatuses []string
-	kept := keptStatuses(pr, pr.CheckedHead)
-	for _, status := range kept {
-		if entry := strconv.Quote(status.Context) + " " + string(status.State); fits(entry) {
-			listedStatuses = append(listedStatuses, entry)
-		}
-	}
-	var listedChecks []string
-	for _, name := range names {
+	entry := func(name string) string {
 		run := runs[name]
 		var about []string
 		// A red check whose newest run GitHub skipped is red by an older run of it (its verdict,
@@ -955,8 +949,27 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 		} else {
 			about = append(about, listedNoApp)
 		}
-		if entry := strconv.Quote(name) + " " + view.shown[name] + " (" + strings.Join(about, ", ") + ")"; fits(entry) {
-			listedChecks = append(listedChecks, entry)
+		return strconv.Quote(name) + " " + view.shown[name] + " (" + strings.Join(about, ", ") + ")"
+	}
+	reds := 0
+	for reds < len(names) && red(names[reds]) {
+		reds++
+	}
+	var listedChecks, listedStatuses []string
+	for _, name := range names[:reds] {
+		if listed := entry(name); fits(listed) {
+			listedChecks = append(listedChecks, listed)
+		}
+	}
+	kept := keptStatuses(pr, pr.CheckedHead)
+	for _, status := range kept {
+		if listed := strconv.Quote(status.Context) + " " + string(status.State); fits(listed) {
+			listedStatuses = append(listedStatuses, listed)
+		}
+	}
+	for _, name := range names[reds:] {
+		if listed := entry(name); fits(listed) {
+			listedChecks = append(listedChecks, listed)
 		}
 	}
 	checks = listedChecksLead + strings.Join(listedChecks, ", ")
@@ -966,11 +979,11 @@ func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses stri
 	if left := len(names) - len(listedChecks); left > 0 {
 		checks += fmt.Sprintf(listedLeftOut, left)
 	}
-	if len(listedStatuses) > 0 {
+	if len(kept) > 0 {
 		statuses = listedStatusesLead + strings.Join(listedStatuses, ", ")
 	}
 	if left := len(kept) - len(listedStatuses); left > 0 {
-		return checks, statuses + fmt.Sprintf(listedLeftOut, left)
+		statuses += fmt.Sprintf(listedLeftOut, left)
 	}
 	if statusesUnread {
 		statuses += listedStatusesUnread

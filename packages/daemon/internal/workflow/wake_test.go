@@ -445,6 +445,38 @@ func TestASettlementWakeCutsALongListOfChecks(t *testing.T) {
 	}
 }
 
+// The list's bound takes the failed and cancelled checks first, then the commit statuses, then
+// the checks that passed: a head with more statuses than the bound holds keeps its failed check
+// and that check's run id. A cut list of statuses keeps its lead and says how many it left out,
+// and the list's last sentence ends the task whatever the cut.
+func TestASettlementWakeBoundsTheStatusesAfterTheFailedChecks(t *testing.T) {
+	t.Parallel()
+	const statuses = 400
+	rig := newWakeRig(t)
+	fact := settlement("head1", "unit")
+	fact.CheckRuns = []record.AttemptRun{
+		{Name: "build", ID: 1, GitHubConclusion: "success", AppID: 15368},
+		{Name: "unit", ID: 2, GitHubConclusion: "failure", AppID: 15368},
+	}
+	for i := range statuses {
+		fact.Statuses = append(fact.Statuses, record.CommitStatus{Context: fmt.Sprintf("status-%03d-%s", i, strings.Repeat("s", 40)),
+			State: record.CommitStatusSuccess, CreatedAt: wakeAt.Add(-time.Minute)})
+	}
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	checks, checksLeft, listed, statusesLeft := readListed(t, task)
+	if want := []listedCheck{{name: "unit", word: "failure", run: 2, app: 15368}}; !slices.Equal(checks, want) || checksLeft != 1 {
+		t.Fatalf("the task lists the checks %+v, %d left out; want %+v and the passed check left out", checks, checksLeft, want)
+	}
+	if len(listed) == 0 || statusesLeft == 0 || len(listed)+statusesLeft != statuses {
+		t.Fatalf("the task lists %d statuses and says it left out %d, want a cut list that accounts for all %d", len(listed), statusesLeft, statuses)
+	}
+	if !strings.HasSuffix(task, listedStatusesEnd+".") {
+		t.Fatalf("the woken role's task ends %q, want the list's last sentence", task[len(task)-200:])
+	}
+}
+
 // A settlement whose commit statuses the decoder could not read says so in the list, beside the
 // statuses the record keeps from an earlier settlement of the head, and the list ends by saying
 // where a status's current state is, since the record keeps a context's last state that reached an
