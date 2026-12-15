@@ -2680,8 +2680,11 @@ func TestAStopWhileACardsOwnHandoverIsRecordedWithdrawsTheCard(t *testing.T) {
 // Dispatch's read or queued once read: Claude Code may have run that Send before the restart. The
 // stop records its intent for the card, naming its Send, and the card waits for a read. A read
 // that finds the Send's row answers the card taken; one that finds none withdraws it with the
-// stop's words and posts that withdrawal to Dispatch. Claude Code never reads the card. A head that
-// withdraws the card at the stop tells the person to send again a Send that ran.
+// stop's words, late and unnamed, since the stop has answered, and posts that withdrawal to
+// Dispatch once, so the card shows the bridge's withdrawal, never Delivered. Claude Code never
+// reads the card. A head that withdraws the card at the stop tells the person to send again a Send
+// that ran; one that withdraws it at the read without marking it late posts nothing, and the card
+// reads Delivered until the bridge next starts.
 func TestAStopBeforeTheFirstGoodReadWithdrawsACardOnlyOnceAReadFindsNoRow(t *testing.T) {
 	for _, row := range []struct {
 		name        string
@@ -2738,9 +2741,8 @@ func TestAStopBeforeTheFirstGoodReadWithdrawsACardOnlyOnceAReadFindsNoRow(t *tes
 					t.Fatalf("the card got %+v, want taken: the transcript holds its Send's row", got)
 				}
 			} else {
-				withdrawn := "withdrawn by a stop of turn " + turn
 				cards.withdrawnAnswer(releasedCardEvent)
-				r.reported(held, heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: withdrawn})
+				repliedOnce(t, held, heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: "withdrawn by a stop of turn " + turn})
 			}
 			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "the card must not run") }) {
 				t.Fatalf("Claude Code read the card:\n%s", claudeRead(r.recorded()))
