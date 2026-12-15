@@ -297,6 +297,8 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				refusal = "an inbox stop line has no turn"
 			case d.Kind == "stop" && d.WaitMS != nil && *d.WaitMS <= stopAnswerRoom.Milliseconds():
 				refusal = fmt.Sprintf("an inbox stop line's wait_ms must be above the %d ms the bridge keeps for its answer", stopAnswerRoom.Milliseconds())
+			case d.Kind == "stop" && d.WaitMS != nil && *d.WaitMS > maxStopWait.Milliseconds():
+				refusal = fmt.Sprintf("an inbox stop line's wait_ms must be %d ms at most", maxStopWait.Milliseconds())
 			case d.Kind == "stop":
 				var wait time.Duration
 				if d.WaitMS != nil {
