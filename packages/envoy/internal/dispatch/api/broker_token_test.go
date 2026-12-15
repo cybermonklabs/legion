@@ -203,6 +203,13 @@ func liveDaemonToken(jkt string) ciphertoken.Introspection {
 	return token
 }
 
+// liveDaemonTokenOf is the daemon token the broker grants for one named project's daemon.
+func liveDaemonTokenOf(jkt, key string) ciphertoken.Introspection {
+	token := liveNamedToken(jkt)
+	token.Session, token.Scope, token.Projects = legionDaemonSessionPrefix+key, ciphertoken.ScopeLegionStatus, []string{key}
+	return token
+}
+
 // liveIssueCreateToken is the broker's answer for a marked project controller's own token:
 // ProjectScopeNamed for project under dynamic session, holding ScopeIssueCreate alone.
 func liveIssueCreateToken(jkt, project, session string) ciphertoken.Introspection {

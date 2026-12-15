@@ -110,6 +110,7 @@ go_test(
         "accepted_ancestor_chain_test.go",
         "admission_rank_test.go",
         "agent_wait_write_test.go",
+        "agent_wait_marker_test.go",
         "agents_test.go",
         "all_phases_test.go",
         "architect_entry_test.go",
