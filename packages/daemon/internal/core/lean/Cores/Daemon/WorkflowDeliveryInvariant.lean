@@ -33,7 +33,7 @@ def BindingTableCorresponds (s : WorkflowDeliveryState) : Prop :=
 def BindInv (s : WorkflowDeliveryState) : Prop :=
   (s.delivery.notices.map (·.id)).Nodup ∧
   (s.notices.map (·.notice)).Nodup ∧ NoticesBound s ∧ BindingsShaped s ∧
-  BindingTableCorresponds s
+  BindingTableCorresponds s ∧ (s.notices.map (·.ref)).Nodup
 
 abbrev DeliveryRoute := Limits → Delivery.Limits → WorkflowDeliveryState →
   WorkflowDeliveryEvent → WorkflowDeliveryState × List WorkflowDeliveryEffect
@@ -909,9 +909,11 @@ theorem bindInv_of_notice_frame (s t : WorkflowDeliveryState) (hinv : BindInv s)
     · simpa [StopBinding, ← heq'.1, ← heq'.2.1, ← heq'.2.2] using hbind
   · rw [show BindingsShaped t = BindingsShaped s by simp [BindingsShaped, hb]]
     exact hinv.2.2.2.1
-  · rw [show BindingTableCorresponds t = BindingTableCorresponds s by
-      simp [BindingTableCorresponds, hb, ht]]
-    exact hinv.2.2.2.2
+  · refine ⟨?_, ?_⟩
+    · rw [show BindingTableCorresponds t = BindingTableCorresponds s by
+        simp [BindingTableCorresponds, hb, ht]]
+      exact hinv.2.2.2.2.1
+    · rw [hb]; exact hinv.2.2.2.2.2
 
 theorem carried_quiet_fields (l : Limits) (at_ : Core.Time) (r : WorkflowDeliveryRouting)
     (f : Delivery.Effect) (hk : f.kind ≠ Delivery.EffectNoticeCarried) :

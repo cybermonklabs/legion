@@ -644,6 +644,50 @@ theorem notice_carry_required_of_origins (l : Limits) (dl : Delivery.Limits)
       f.delivery.noticeCarried.notice == b.notice) = true :=
   notice_carry_required l dl s e b (wellBound_of_origins s b hinv horigin hb hheld) hgone
 
+theorem eq_of_nodup_ref {bindings : List WorkflowDeliveryNotice} (hn : (bindings.map (·.ref)).Nodup) :
+    ∀ a ∈ bindings, ∀ b ∈ bindings, a.ref = b.ref → a = b := by
+  induction bindings with
+  | nil => intro a ha; simp at ha
+  | cons x rest ih =>
+    rw [List.map_cons, List.nodup_cons] at hn
+    intro a ha b hb href
+    rcases List.mem_cons.1 ha with rfl | ha' <;> rcases List.mem_cons.1 hb with rfl | hb'
+    · rfl
+    · exact absurd (href ▸ List.mem_map_of_mem hb') hn.1
+    · exact absurd (href.symm ▸ List.mem_map_of_mem ha') hn.1
+    · exact ih hn.2 a ha' b hb' href
+
+theorem wellBound_of_inv (s : WorkflowDeliveryState) (b : WorkflowDeliveryNotice)
+    (hinv : BindInv s) (hb : b ∈ s.notices)
+    (hheld : (find? b.ref s.workflow.table.entries).isSome = true) : WellBound s b := by
+  obtain ⟨issue, task, ep, href, _⟩ := hinv.2.2.2.1 b hb
+  refine ⟨by rw [href], ?_, hheld⟩
+  intro n hn heq
+  exact eq_of_nodup_ref hinv.2.2.2.2.2 n hn b hb heq
+
+/-- Necessity over the reachable invariant alone: a bound stop notice's obligation leaves the table
+only at the `notice_shown` of that notice's sent attempt, with delivery's `notice_carried` passed on. -/
+theorem notice_carry_required_of_inv (l : Limits) (dl : Delivery.Limits)
+    (s : WorkflowDeliveryState) (e : WorkflowDeliveryEvent) (b : WorkflowDeliveryNotice)
+    (hinv : BindInv s) (hb : b ∈ s.notices)
+    (hheld : (find? b.ref s.workflow.table.entries).isSome = true)
+    (hgone : (find? b.ref (stepWorkflowDelivery l dl s e).1.workflow.table.entries).isNone = true) :
+    e.part = partDelivery ∧ e.delivery.kind = Delivery.EventNoticeShown ∧
+    e.delivery.noticeShown.notice = b.notice ∧
+    (∃ n ∈ s.delivery.notices, n.id = b.notice ∧ n.phase ≠ Delivery.NoticeWaiting ∧
+      n.attempt.n = e.delivery.noticeShown.attempt ∧
+      n.attempt.recipient = e.delivery.noticeShown.agent ∧
+      n.attempt.launch = e.delivery.noticeShown.launch) ∧
+    ((stepWorkflowDelivery l dl s e).2.any fun f => f.part == partDelivery &&
+      f.delivery.kind == Delivery.EffectNoticeCarried &&
+      f.delivery.noticeCarried.notice == b.notice) = true :=
+  notice_carry_required l dl s e b (wellBound_of_inv s b hinv hb hheld) hgone
+
+/--
+info: 'Daemon.WorkflowDeliveryWitness.notice_carry_required_of_inv' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms notice_carry_required_of_inv
+
 /--
 info: 'Daemon.WorkflowDeliveryWitness.notice_carry_required_of_origins' depends on axioms: [propext,
  Classical.choice,
