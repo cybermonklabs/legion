@@ -932,9 +932,9 @@ const AgentThreadView = memo(function AgentThreadView({
 /**
  * The Agent composer's place while an Inbox open waits and the agent registry has not settled for
  * the thread's session: the composer draws only once it has, so the place holds the open as a
- * byline does (`useInboxOpenByline`). A component of its own, so it follows the registry only
- * while the open waits and the registry's changes draw it alone, never the thread. `held` says
- * whether it still held the open when it last drew.
+ * byline does (`useInboxOpenByline`). A component of its own, mounted only while the open waits,
+ * so the registry it follows draws it alone. `held` says whether it still held the open when it
+ * last drew.
  */
 function AgentComposerPlace({
   bylines,

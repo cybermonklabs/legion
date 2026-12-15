@@ -86,6 +86,17 @@ function renewRenamed(result: Element): void {
   renamed.add(result);
 }
 
+/** Draws the bodies of the result `element` is in again, where `bylines`' open still waits and
+ *  `element` is in view: what `element` draws changed after those bodies painted. */
+export function renewInboxOpenResultAround(
+  bylines: InboxOpenBylines | undefined,
+  element: Element
+): void {
+  if (bylines?.waits() !== true) return;
+  const around = element.closest(bylines.result);
+  if (around !== null && visible(element)) renewRenamed(around);
+}
+
 /**
  * A session byline's part in the Inbox open whose result it is drawn in (`bylines`, from
  * `InboxOpenBylineContext`), while that open still waits for its paint. `drawn` is what the byline
@@ -104,17 +115,6 @@ function renewRenamed(result: Element): void {
  * (`queueHolders`), so where every visible target is such a holder, the open ends at their
  * earlier paint.
  */
-/** Draws the bodies of the result `element` is in again, where `bylines`' open still waits and
- *  `element` is in view: what `element` draws changed after those bodies painted. */
-export function renewInboxOpenResultAround(
-  bylines: InboxOpenBylines | undefined,
-  element: Element
-): void {
-  if (bylines?.waits() !== true) return;
-  const around = element.closest(bylines.result);
-  if (around !== null && visible(element)) renewRenamed(around);
-}
-
 export function useInboxOpenByline<T extends HTMLElement>(
   bylines: InboxOpenBylines | undefined,
   drawn: string,
