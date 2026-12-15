@@ -177,8 +177,9 @@ export const doubledHeader: PlacementExpectation = {
 
 /** What a row asserts of its run:
  *
- *  - `preserved`: no loss, less the words its order deletes on purpose, and its placement where it
- *    names one: the change's result, a carried word among them;
+ *  - `preserved`: no loss, less the words its order deletes on purpose and the words of an API
+ *    write that `main` loses with the element a page replaces (`WitnessCase.apiAsAtMain`), and its
+ *    placement where it names one: the change's result, a carried word among them;
  *  - `one copy`: the same, for two header-row promotions that a page of this release dedupes (R2);
  *  - `doubled header`: no loss, and the header cells `AA1` and `AA2` (`doubledHeader`);
  *  - `lost as at main`: exactly the words `main` lost, on every surface the judge read;
@@ -205,7 +206,8 @@ export interface RowExpectation {
   /** Which line of the table, decision or record gives it. */
   readonly why: string;
   readonly placement?: PlacementExpectation;
-  /** For `lost as at main`: the words `main` lost on every surface. */
+  /** For `lost as at main`: the words `main` lost on every surface. For `preserved`: the words of
+   *  the API's write that every surface loses as at `main` (`WitnessCase.apiAsAtMain`). */
   readonly lost?: readonly string[];
 }
 
@@ -344,7 +346,13 @@ export function rowExpectation(row: RowPlace): RowExpectation {
         "so the typist's page finds no target"
     );
   }
-  return { class: "preserved", why: preservedWhy(row), ...placed(placement) };
+  const atMain = witnessCase.apiAsAtMain?.[order];
+  return {
+    class: "preserved",
+    why: preservedWhy(row),
+    ...placed(placement),
+    ...(atMain === undefined ? {} : { lost: atMain.lost }),
+  };
 }
 
 /** Which line of the table a carried row stands on. */
@@ -376,7 +384,10 @@ export function resultFailures(want: RowExpectation, read: Judgement | null): st
   if (read.surfaces.length === 0) return ["no surface was judged"];
   const lost = read.lost.map(({ kind, surface, what }) => `${surface}: ${kind} ${what}`).sort();
   const deleted = want.placement?.deleted ?? [];
-  const words = want.class === "lost as at main" ? (want.lost ?? []) : deleted;
+  const words =
+    want.class === "lost as at main"
+      ? (want.lost ?? [])
+      : [...deleted, ...(want.class === "preserved" ? (want.lost ?? []) : [])];
   const wanted = read.surfaces
     .flatMap((surface) => words.map((word) => `${surface}: word ${word}`))
     .sort();

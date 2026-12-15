@@ -571,8 +571,15 @@ test("a placement whose words do not make up its target's text, or whose list na
   expect(() => placementOf(nestedTyped, nowhere)).toThrow("items starting with");
 });
 
-test("a moved paragraph holds the typist's word only in its own place among the document's blocks", () => {
-  const placement = placementFor("K-api-move-paragraph", "api-while-held");
+test("a paragraph placement holds the typist's word only in its own place among the document's blocks", () => {
+  const placement: PlacementExpectation = {
+    blocks: ["PFIRST", "PLAST", "PTARGETKEPT"],
+    paragraph: "PTARGET",
+    words: [
+      { marks: [], word: "PTARGET" },
+      { marks: [], word: "KEPT" },
+    ],
+  };
   const paragraph = (text: string): DocumentJSON => ({
     content: [{ text, type: "text" }],
     type: "paragraph",

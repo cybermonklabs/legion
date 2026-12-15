@@ -309,11 +309,15 @@ func TestAPIMoveReplacesOnlyMovedYjsTypes(t *testing.T) {
 		}
 		t.Run(mode, func(t *testing.T) {
 			for _, row := range []struct {
-				name       string
-				ops        func(*testing.T, *pmdoc.Node) []model.EditOp
-				want       string
-				replaced   []subtree
-				removed    []subtree
+				name     string
+				ops      func(*testing.T, *pmdoc.Node) []model.EditOp
+				want     string
+				replaced []subtree
+				removed  []subtree
+				// inPlace names the blocks a move of a block that is no list item or table row
+				// rewrites in place, as main's final-tree diff does: each keeps a live id on one
+				// of the elements the seed held, so text a page typed into one stays in it.
+				inPlace    []subtree
 				emptyList  bool
 				concurrent bool
 				unchanged  bool
@@ -347,8 +351,8 @@ func TestAPIMoveReplacesOnlyMovedYjsTypes(t *testing.T) {
 					ops: func(t *testing.T, tree *pmdoc.Node) []model.EditOp {
 						return []model.EditOp{{Op: "move", Block: blockIDOfText(t, tree, "Alpha."), After: "Charlie."}}
 					},
-					want:     "Intro.\n\n" + list + "\nBravo.\n\nCharlie.\n\nAlpha.\n\n- Only\n",
-					replaced: []subtree{{"Alpha.", "paragraph"}},
+					want:    "Intro.\n\n" + list + "\nBravo.\n\nCharlie.\n\nAlpha.\n\n- Only\n",
+					inPlace: []subtree{{"Alpha.", "paragraph"}, {"Bravo.", "paragraph"}, {"Charlie.", "paragraph"}},
 				},
 				{
 					name: "delete-before-move",
@@ -458,7 +462,7 @@ func TestAPIMoveReplacesOnlyMovedYjsTypes(t *testing.T) {
 						}
 						return ids
 					}
-					replaced, removed := idsOf(row.replaced), idsOf(row.removed)
+					replaced, removed, inPlace := idsOf(row.replaced), idsOf(row.removed), idsOf(row.inPlace)
 					if row.emptyList {
 						removed[tree.Children[len(tree.Children)-1].ID()] = true
 					}
@@ -501,6 +505,10 @@ func TestAPIMoveReplacesOnlyMovedYjsTypes(t *testing.T) {
 						case replaced[id]:
 							if oldTypes[current.element] || current.text != nil && oldTypes[current.text] {
 								t.Errorf("moved block %q reused or relabeled an old Yjs type", id)
+							}
+						case inPlace[id]:
+							if !oldTypes[current.element] || current.text == nil || !oldTypes[current.text] {
+								t.Errorf("block %q, rewritten in place, took a new Yjs type", id)
 							}
 						default:
 							if current != original {

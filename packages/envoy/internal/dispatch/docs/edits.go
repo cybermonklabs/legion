@@ -1396,14 +1396,51 @@ type editBatch struct {
 	// It is set for every batch a route writes (applyBatch), and nil only for a run that judges
 	// nothing (requirePreconditionCoverage), whose batch is never written.
 	backs blockReadBacks
-	// moves keeps the trees on either side of each actual move. The writer cuts and pastes
-	// these separately inside its one transaction; a final-tree diff can relabel live Yjs types.
+	// moves keeps the trees on either side of each actual move of a list item or table row
+	// (movesAnElement). The writer cuts and pastes these separately inside its one transaction;
+	// a final-tree diff can relabel live Yjs types.
 	moves []batchMove
 }
 
 type batchMove struct {
 	from, to *batchTree
 	block    string
+}
+
+// movesAnElement says whether a move of block in tree takes out a whole list item or table row:
+// a node from the outermost node the move removes (BlockRemoval) down to the block is one. Those
+// are the elements a page carries its typing into when another writer replaces them
+// (proof-editor's structural carry), so only their moves are a cut and a paste. A move of any
+// other block keeps the final-tree diff, which rewrites the blocks it passes in place and keeps
+// text a page typed into one in the element it typed in, where a cut would delete it.
+func movesAnElement(tree *batchTree, block string) (bool, error) {
+	valid, err := tree.validated("BlockRemoval")
+	if err != nil {
+		return false, err
+	}
+	path, err := valid.BlockRemoval(block, nil)
+	if err != nil {
+		return false, err
+	}
+	node := tree.node
+	for _, index := range path {
+		node = node.Children[index]
+	}
+	var holds func(*pmdoc.Node) (found, element bool)
+	holds = func(node *pmdoc.Node) (bool, bool) {
+		element := node.Type == "list_item" || node.Type == "table_row" || node.Type == "table_header_row"
+		if node.ID() == block {
+			return true, element
+		}
+		for _, child := range node.Children {
+			if found, below := holds(child); found {
+				return true, element || below
+			}
+		}
+		return false, false
+	}
+	_, element := holds(node)
+	return element, nil
 }
 
 // operationWrite is one operation's W: the blocks whose own inline content it wrote. A block the
@@ -2068,7 +2105,13 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		prior := tree
 		tree = tree.next(next, wrote)
 		if op.Op == "move" && !next.EqualWithBlockIDs(prior.node) {
-			moves = append(moves, batchMove{from: prior, to: tree, block: op.Block})
+			element, err := movesAnElement(prior, op.Block)
+			if err != nil {
+				return editBatch{}, stampOperation(index, err)
+			}
+			if element {
+				moves = append(moves, batchMove{from: prior, to: tree, block: op.Block})
+			}
 		}
 	}
 	return editBatch{

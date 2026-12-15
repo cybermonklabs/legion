@@ -540,12 +540,17 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
     .toBe(true);
   const failed = await write;
   // A row with no assertion records what main does, and main's server can refuse the API's write
-  // because the page's change, applied while the write was parked, removed what it wrote.
+  // because the page's change, applied while the write was parked, removed what it wrote. A case
+  // whose API result is main's (`apiAsAtMain`) requires that refusal where main refuses.
+  const refusedAtMain = driving.run.case.apiAsAtMain?.[driving.run.order]?.refused === true;
   const refused =
     failed !== undefined &&
-    driving.run.expectation?.class === "recorded only" &&
+    (driving.run.expectation?.class === "recorded only" || refusedAtMain) &&
     String(failed).includes("EDIT_LOST_TO_CONCURRENT_CHANGE");
   if (failed !== undefined && !refused) throw failed;
+  if (refusedAtMain && !refused) {
+    throw new Error("the server answered an API write that main's server refuses in this order");
+  }
   if (refused) note(driving, "the server refused the API write", { refusal: String(failed) });
   else note(driving, "the API write answered", { process: api });
   if (effect === "present") {

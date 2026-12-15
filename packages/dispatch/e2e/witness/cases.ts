@@ -306,6 +306,20 @@ export interface WitnessCase {
    *  ended (`placementOf`, `placement.ts`), held after the judge's verdict (`witnessRow`). An
    *  order it names no placement for is held to the verdict alone. */
   readonly placement?: Readonly<Partial<Record<OrderId, PlacementExpectation>>>;
+  /** For a case whose API writes into an element a page replaces at the same time, which the
+   *  spec leaves as `main` does (decision d-api-typist): what `main` does with that write in each
+   *  order, as measured at the merge base. A row of this release asserts the same beside its
+   *  placement (`rowExpectation`, `run.ts`). */
+  readonly apiAsAtMain?: Readonly<Partial<Record<OrderId, ApiResultAtMain>>>;
+}
+
+/** What `main` does with an API write into an element a page replaces at the same time. */
+export interface ApiResultAtMain {
+  /** The words of the write that every surface loses. */
+  readonly lost: readonly string[];
+  /** Whether the server refuses the write with `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as the
+   *  page's replacement, applied while the write was parked, removed the text it writes. */
+  readonly refused?: true;
 }
 
 /** The kinds of list item: plain, checked and unchecked. */
@@ -1209,12 +1223,14 @@ const paragraphSeed: Seed = {
   name: "witness-P-paragraphs",
 };
 
-/** The paragraph seed's top-level blocks reading `blocks`, the paragraph PTARGET holding `words`. */
+/** The paragraph seed's top-level blocks reading `blocks`, the one starting with `paragraph`
+ *  holding `words`. */
 function targetParagraph(
   blocks: readonly string[],
-  words: readonly PlacedWord[]
+  words: readonly PlacedWord[],
+  paragraph = "PTARGET"
 ): PlacementExpectation {
-  return { blocks, paragraph: "PTARGET", words };
+  return { blocks, paragraph, words };
 }
 
 /** The API's move of item 1, KFIRST, which holds the nested KTARGET, after KLAST: an item
@@ -1410,8 +1426,9 @@ const apiMoveTarget: WitnessStep = {
   writer: "api",
 };
 
-/** The API's move of a top-level block, which this release's cut and paste also makes, beside no
- *  other writer: the ordinary edit whose stored document and Markdown must stay as at `main`. */
+/** The API's move of a top-level block, which this release's server rewrites in place as `main`'s
+ *  does, beside no other writer: the ordinary edit whose stored document and Markdown must stay as
+ *  at `main`. */
 const apiMoveIntro: WitnessStep = {
   adds: [],
   deletes: deleting([]),
@@ -1450,10 +1467,11 @@ const apiDeleteLastItem: WitnessStep = {
 
 /** One list variant: its seed (`witness-K-bullet` unless named), its held steps and the steps
  *  before and after them, the orders it runs in (the API's where it writes and the pages'
- *  otherwise, unless named), held in each to `placement`. */
+ *  otherwise, unless named), held in each to `placement`, on line 5 of the table unless named. */
 function listScenario(spec: {
   readonly id: string;
   readonly seed?: Seed;
+  readonly line?: WitnessCase["line"];
   readonly before?: readonly WitnessStep[];
   readonly steps: readonly WitnessStep[];
   readonly after?: readonly WitnessStep[];
@@ -1461,6 +1479,7 @@ function listScenario(spec: {
   readonly uses?: readonly string[];
   readonly placement: PlacementExpectation;
   readonly alone: WriterPlacements;
+  readonly apiAsAtMain?: WitnessCase["apiAsAtMain"];
 }): Scenario {
   const api = spec.steps.some((step) => step.writer === "api");
   const orders = spec.orders ?? (api ? apiOrders : pageOrders);
@@ -1470,11 +1489,12 @@ function listScenario(spec: {
     case: {
       ...(spec.after === undefined ? {} : { after: spec.after }),
       ...(spec.before === undefined ? {} : { before: spec.before }),
+      ...(spec.apiAsAtMain === undefined ? {} : { apiAsAtMain: spec.apiAsAtMain }),
       className: "list-kind-and-tab",
       expected: "no loss",
       fixture: seed.fixture,
       id: spec.id,
-      line: 5,
+      line: spec.line ?? 5,
       orders,
       placement: inEveryOrder(orders, spec.placement),
       seed: seed.name,
@@ -1700,19 +1720,27 @@ const listScenarios: readonly Scenario[] = [
     seed: nestedSeed,
     steps: [apiMoveNestingItem, typeKeptInTarget],
   }),
+  // This release's server rewrites a moved paragraph in place, as main's does, and nothing is
+  // replaced, so the row is an ordinary edit (line 6): the typing stays in the element it was
+  // typed in, which now reads PLAST, on every surface in every topology.
   listScenario({
     alone: {
       api: targetParagraph(["PFIRST", "PLAST", "PTARGET"], [placed("PTARGET")]),
       B: targetParagraph(["PFIRST", "PTARGETKEPT", "PLAST"], [placed("PTARGET"), placed(KEPT)]),
     },
     id: "K-api-move-paragraph",
+    line: 6,
     placement: targetParagraph(
-      ["PFIRST", "PLAST", "PTARGETKEPT"],
-      [placed("PTARGET"), placed(KEPT)]
+      ["PFIRST", "PLASTKEPT", "PTARGET"],
+      [placed("PLAST"), placed(KEPT)],
+      "PLAST"
     ),
     seed: paragraphSeed,
     steps: [apiMoveTargetParagraph, typeKeptInParagraph],
   }),
+  // A carries KEPT into the element that holds item 2's block id (R3), and the API's KAPI goes as
+  // main's server leaves it: lost with the element it wrote into, or refused where B's Tab
+  // reaches the server first.
   listScenario({
     alone: {
       A: itemTwo(
@@ -1727,11 +1755,15 @@ const listScenarios: readonly Scenario[] = [
       ),
       B: itemTwo(nestedList, [placed("KTARGET"), placed("KDROP")], "KTARGET KDROP"),
     },
+    apiAsAtMain: {
+      "api-while-held": { lost: ["KAPI"] },
+      "page-before-api": { lost: ["KAPI"], refused: true },
+    },
     id: "K-tab-api-word",
     placement: itemTwo(
       nestedList,
-      [placed("KTARGET"), placed(KEPT), placed("KDROP"), placed("KAPI")],
-      "KTARGETKEPT KDROPKAPI"
+      [placed("KTARGET"), placed(KEPT), placed("KDROP")],
+      "KTARGETKEPT KDROP"
     ),
     seed: dropSeed,
     steps: [tabTargetByB, typeKeptInTargetByA, apiWordAfterDrop],

@@ -195,6 +195,46 @@ test("table line 4: an old page's Undo of its own delete is no typed text, so th
   expect(resultFailures(wanted, judged(row.case, fixture("witness-K-nested").pm_json))).toEqual([]);
 });
 
+test("d-api-typist: the API's word a Tab's element takes with it is asserted lost as at main, beside the carried word", () => {
+  const drop = JSON.stringify(fixture("witness-K-drop").pm_json);
+  const reading = (text: string): DocumentJSON =>
+    JSON.parse(drop.replace('"KTARGET KDROP"', JSON.stringify(text)));
+  for (const order of ["api-while-held", "page-before-api"] as const) {
+    for (const variant of ["default", "api-b"] as const) {
+      const row = plan("K-tab-api-word", order, variant);
+      const wanted = rowExpectation(row);
+      expect({ class: wanted.class, lost: wanted.lost }).toEqual({
+        class: "preserved",
+        lost: ["KAPI"],
+      });
+      expect(resultFailures(wanted, judged(row.case, reading("KTARGETKEPT KDROP")))).toEqual([]);
+      expect(
+        resultFailures(wanted, judged(row.case, reading("KTARGETKEPT KDROPKAPI")))
+      ).not.toEqual([]);
+      expect(resultFailures(wanted, judged(row.case, reading("KTARGET KDROP")))).not.toEqual([]);
+    }
+  }
+});
+
+test("the API's move of a paragraph replaces nothing, so beside an old typist it holds main's document, not D1's loss", () => {
+  const seed = JSON.stringify(fixture("witness-P-paragraphs").pm_json);
+  const atMain: DocumentJSON = JSON.parse(
+    seed.replace('"PTARGET"', '"__"').replace('"PLAST"', '"PTARGET"').replace('"__"', '"PLASTKEPT"')
+  );
+  for (const order of ["api-while-held", "page-before-api"] as const) {
+    for (const variant of ["default", "api-b"] as const) {
+      const row = plan("K-api-move-paragraph", order, variant);
+      const wanted = rowExpectation(row);
+      expect(wanted.class).toBe("preserved");
+      expect(resultFailures(wanted, judged(row.case, atMain))).toEqual([]);
+      expect(misplaced(atMain, wanted)).toEqual([]);
+      expect(
+        resultFailures(wanted, judged(row.case, fixture("witness-P-paragraphs").pm_json))
+      ).not.toEqual([]);
+    }
+  }
+});
+
 test("table line 5: a new promoter dedupes matching runs beside the old page or the API", () => {
   const rows = [
     ["T-two-header-deletes", "a-first"],

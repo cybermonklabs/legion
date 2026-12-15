@@ -2553,7 +2553,8 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdo
 	return outcome, written, renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout}, nil
 }
 
-// write gives each move its cut and paste before writing the rest of the batch. A final-tree-only
+// write gives each move of a list item or table row its cut and paste (editBatch.moves) before
+// writing the rest of the batch, whose other moves the final-tree diff writes. A final-tree-only
 // diff pairs same-kind siblings across a move and gives their live text types to different block
 // ids. Cutting the removal root first replaces only the moved subtree, just as the page's
 // dispatchMove does. Every step is on applyLive's private fork in the caller's one Yjs transaction.

@@ -964,8 +964,8 @@ The variants of the structural and ordinary cases run in witness mode on one pro
 | `K-redo-delete-tab`, `K-redo-delete-drag`, `K-redo-delete-retype` | The same delete and Undo before the hold, then the page's Redo beside the peer's move; the peer's copy is deleted |
 | `K-drag`, `K-move-up`, `K-move-down`, `K-api-move` | The outliner's handle drag, its platform up and down chords and the API's move, beside the typist; each move also runs as a single-writer `alone` control |
 | `K-api-move-nested` | The API moves KFIRST, which holds the nested KTARGET, after KLAST while the typist types KEPT into KTARGET; KEPT stays in the nested item under the moved KFIRST |
-| `K-api-move-paragraph` | On `witness-P-paragraphs`, the API moves the top-level paragraph PTARGET after PLAST while the typist types KEPT into it; the moved paragraph reads `PTARGETKEPT` |
-| `K-tab-api-word` | On `witness-K-drop`, page B's Tab replaces item 2 while page A types KEPT after KTARGET and the API writes KAPI after KDROP; A carries KEPT into the element holding item 2's block id, and the row shows what becomes of the API's word |
+| `K-api-move-paragraph` | On `witness-P-paragraphs`, the API moves the top-level paragraph PTARGET after PLAST while the typist types KEPT into it; the server rewrites the paragraphs in place, as `main`'s does, so the row is an ordinary edit (line 6) whose document is `main`'s on every surface: `PFIRST`, `PLASTKEPT`, `PTARGET` |
+| `K-tab-api-word` | On `witness-K-drop`, page B's Tab replaces item 2 while page A types KEPT after KTARGET and the API writes KAPI after KDROP; A carries KEPT into the element holding item 2's block id, and KAPI goes as `main` leaves it (`apiAsAtMain`): lost on every surface, and the write refused with `409 EDIT_LOST_TO_CONCURRENT_CHANGE` in `page-before-api` |
 | `K-list-order` | A programmatic transaction sets the first item's `listType` to ordered and the items' labels; Milkdown's list-order plugin appends the transaction that retypes the list, beside the typist |
 | `T-menu-delete-last-row`, `T-api-delete-last-row`, `K-delete-last-item`, `K-api-delete-last-item` | A deliberate delete of the last body row or last list item, by a page and by the API, beside a page typing elsewhere; the row or item gone, the typing kept |
 
@@ -1117,7 +1117,7 @@ Retype controls compare the kept items' IDs, their unchanged descendants' IDs an
 The outer retyped list is not a kept ID.
 The four deliberate body-row/list-item deletes beside typing elsewhere already live in the case table and run with their single-writer controls on both process counts.
 `control:K-tab:api-move-paragraph` moves the top-level paragraph Intro after the list through the API alone.
-This release's server makes every API `move` as a cut and paste, a top-level block's too, so this control is the ordinary move whose stored document and Markdown bytes must equal `main`'s.
+This release's server cuts and pastes only a moved list item or table row, and rewrites every other moved block in place, as `main`'s does, so this control is the ordinary move whose stored document and Markdown bytes must equal `main`'s.
 
 After head and merge-base collections, compare the controls from the matching run directories:
 
