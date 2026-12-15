@@ -412,6 +412,21 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	if after := files(); after != before {
 		t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", sightOutsider, after, before)
 	}
+	// A session that acted in SEEN alone but is tied to sightControl, a person on HIDDEN's list,
+	// may hold what its person read, so the rule that reads its files refuses sightOutsider: the
+	// upload answers as into a session nobody has used. The same shape tied to sightOutsider itself
+	// is taken, so the refusal is the tie's and not the session's.
+	for session, owner := range map[string]string{"session-of-SEEN-tied-hidden": sightControl, "session-of-SEEN-tied-outsider": sightOutsider} {
+		seedExec(t, fixture.rig.database, "place "+session+" in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, sightSeen)
+		seedExec(t, fixture.rig.database, "tie "+session+" to "+owner, `insert into session_owners (session_id, login) values ($1, $2)`, session, owner)
+	}
+	if tied, missing := upload("session-of-SEEN-tied-hidden", sightOutsider), upload("session-nobody-has-used-0002", sightOutsider); tied.Code != http.StatusNotFound || tied.Body.String() != missing.Body.String() {
+		t.Errorf("an upload by %s into a SEEN session tied to a person on HIDDEN's list: %d %s, and into a session nobody has used %d %s; want one 404",
+			sightOutsider, tied.Code, tied.Body.String(), missing.Code, missing.Body.String())
+	}
+	if own := upload("session-of-SEEN-tied-outsider", sightOutsider); own.Code != http.StatusCreated {
+		t.Errorf("an upload by %s into a SEEN session tied to itself: %d %s, want 201", sightOutsider, own.Code, own.Body.String())
+	}
 	fixture.hiddenNoLonger(t)
 	if taken := upload(sightHiddenSession, sightOutsider); taken.Code != http.StatusCreated {
 		t.Errorf("an upload into HIDDEN's session's conversation by %s once no project is private: %d %s, want 201",
@@ -511,8 +526,9 @@ func TestTheConversationFileIsReadByWhoSeesItsSession(t *testing.T) {
 // TestAHiddenCheckAWriteNamesAnswersAsAMissingOne: the check k1 of HIDDEN's verification document,
 // named as a risk's or a pointer's far end on SEEN's issue (pointerEnd, which both routes read
 // their check through), answers a viewer that sees SEEN alone with the 404 of an address nobody
-// holds, before the store's rule of projects could name it; a viewer that sees HIDDEN, and a
-// request that carries no viewer, read the check.
+// holds, before the store's rule of projects could name it; named in a pre-mortem conversion's map
+// (premortemChecks), it is absent for that viewer, as an address nobody holds is, with no owed
+// index named; a viewer that sees HIDDEN, and a request that carries no viewer, read the check.
 func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
@@ -543,21 +559,38 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	if err := resolve(nil, hiddenCheck); err != nil {
 		t.Fatalf("HIDDEN's check as a far end for a request that carries no viewer: %v, want the check", err)
 	}
+	convert := func(viewer *model.Viewer) (map[string]premortemCheck, map[string]error) {
+		ctx := context.WithValue(context.Background(), viewerKey{}, *viewer)
+		checks, owed, err := premortemChecks(ctx, f.rig.database.Pool, who, []PremortemEntry{{Checks: []string{hiddenCheck, missingCheck}}})
+		if err != nil {
+			t.Fatalf("read a pre-mortem map's checks: %v", err)
+		}
+		return checks, owed
+	}
+	if checks, owed := convert(outsider); len(checks) != 0 || len(owed) != 0 {
+		t.Fatalf("a pre-mortem map naming HIDDEN's check, for a viewer that sees SEEN alone: checks %v, owed %v; want both absent", checks, owed)
+	}
+	if checks, _ := convert(insider); checks[hiddenCheck].node.ID == "" {
+		t.Fatalf("a pre-mortem map naming HIDDEN's check, for a viewer that sees HIDDEN: checks %v, want the check", checks)
+	}
 }
 
-// TestAReferencesReadOfASeenRowNamesNoHiddenRow: SEEN's issue holds comments citing HIDDEN's issue
-// and HIDDEN's document, and SEEN's document a version citing HIDDEN's document; the references
-// reads of SEEN's issue and of SEEN's document, both versions, answer sightOutsider and
-// sightRestricted nothing of HIDDEN's issue or document but the citing text itself, while
-// sightControl, who sees HIDDEN, is answered them.
+// TestAReferencesReadOfASeenRowNamesNoHiddenRow: SEEN's issue holds comments citing HIDDEN's issue,
+// HIDDEN's document and the file of HIDDEN's session's conversation, and SEEN's document a version
+// citing HIDDEN's document and that file; the references reads of SEEN's issue and of SEEN's
+// document, both versions, answer sightOutsider and sightRestricted nothing of HIDDEN's issue,
+// document or file but the citing text itself, while sightControl, who sees HIDDEN, is answered
+// HIDDEN's issue or document.
 func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
 	handler := f.rig.handler
 	hiddenDocument := "dispatch://" + sightHidden + "/artifact/" + f.lookup(`select slug from artifacts where id::text = $1`, f.hidden.document)
+	hiddenFile := "dispatch://agent/" + f.hiddenSession + "/artifact/" + f.lookup(`select slug from artifacts where id::text = $1`, f.hiddenFile)
 	createReferenceAPIComment(t, handler, f.seen.issue, "dispatch://"+f.hidden.issue)
 	createReferenceAPIComment(t, handler, f.seen.issue, hiddenDocument)
-	createProjectDocument(t, handler, sightSeen, "notes.md", "# Notes\n\nSEEN's notes cite "+hiddenDocument+".\n")
+	createReferenceAPIComment(t, handler, f.seen.issue, hiddenFile)
+	createProjectDocument(t, handler, sightSeen, "notes.md", "# Notes\n\nSEEN's notes cite "+hiddenDocument+" and "+hiddenFile+".\n")
 	title := f.lookup(`select title from issues where key = $1`, f.hidden.issue)
 	reads := []string{
 		"/api/v1/issues/" + f.seen.issue + "/references", "/api/v2/issues/" + f.seen.issue + "/references",
@@ -567,9 +600,11 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	for _, path := range reads {
 		for _, login := range []string{sightOutsider, sightRestricted} {
 			read := dispatchRequest(t, handler, http.MethodGet, path, nil, login)
-			if read.Code != http.StatusOK || strings.Contains(read.Body.String(), f.hidden.document) || strings.Contains(read.Body.String(), title) {
-				t.Errorf("GET %s as %s: %d %.800s; want the references without HIDDEN's document %s or its issue %q", path, login,
-					read.Code, read.Body.String(), f.hidden.document, title)
+			body := strings.ReplaceAll(read.Body.String(), hiddenFile, "")
+			if read.Code != http.StatusOK || strings.Contains(body, f.hidden.document) || strings.Contains(body, title) ||
+				strings.Contains(body, f.hiddenFile) || strings.Contains(body, "HIDDEN.png") {
+				t.Errorf("GET %s as %s: %d %.800s; want the references without HIDDEN's document %s, its issue %q or its session's file %s",
+					path, login, read.Code, read.Body.String(), f.hidden.document, title, f.hiddenFile)
 			}
 		}
 		control := dispatchRequest(t, handler, http.MethodGet, path, nil, sightControl)
@@ -642,6 +677,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			row(http.MethodGet, "/me/widgets", authAny, "", sightOwn), "its path names a project's row"},
 		{"an open-only row names no row", row(http.MethodPost, "/agents/{session_id}/artifacts", authAny, scopeSession, sightOpenOnly),
 			row(http.MethodPost, "/agents/{session_id}/artifacts", authAny, scopeSession, sightPath), "which sightOpenOnly serves"},
+		{"a filtered row names no row", row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightFiltered),
+			row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightPath), "which sightFiltered serves"},
 	} {
 		if refused := sightClassRefusals([]apiRoute{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)

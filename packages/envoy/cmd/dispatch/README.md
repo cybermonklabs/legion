@@ -349,19 +349,21 @@ Every route states a sight class, and the server refuses to start with a route t
 It resolves the caller's viewer once a request (`access.Resolve`) and carries it to the prefix layer, the gate and the handler.
 A deployment that holds no private project and no restricted member answers every request as before: an open viewer sees every row while no project is private, and the gate reads no row for it.
 
-- `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result.
+- `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result, or, for the upload into an agent's conversation, the session, held to the rule that reads that conversation's files.
   For a caller that does not see every row, a row it does not see and a row nobody holds get one answer from the gate, before the project check, the body's decoder, the idempotency key or the route read anything: a 404 with the code the route answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
+  So the upload's `400 INVALID_SESSION_ID` for a malformed session id reaches only a caller that sees every row.
   A check result is also held to the project of the issue its check belongs to.
   A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
 
-- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer.
+- `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
 
 - `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
-  It answers an open viewer while no project is private and `403 RESTRICTED_MEMBER` to every other caller, as `GET /ws/live` and `GET /ws/doc/{room}` do.
+  It answers an open viewer while no project is private and `403 RESTRICTED_MEMBER` to every other caller.
+  `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only: a socket opened while no project is private keeps relaying after one turns private, since its heartbeat re-checks the credential alone, until a later slice of INFRA-7414 re-checks the viewer.
 
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
-  So do the creates whose path names no row: an issue, a project and a file of an agent's conversation.
+  So do the creates whose path names no row: an issue and a project.
   Issue create and the answerer request also hold the project their body names to the caller: a project it does not see gets the 404 a project no row holds gets.
 
 - `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
