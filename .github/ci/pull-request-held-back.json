@@ -7,7 +7,9 @@
   "step-models-chain": null,
   "pi-legion": null,
   "dispatch-browser": {
-    "shard": null
+    "shard": null,
+    "embedder": null,
+    "multiprocess-witness": null
   },
   "envoy-infra-go": null,
   "envoy-go": {

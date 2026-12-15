@@ -6196,9 +6196,8 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
 // lifecycleIndexKinds is the lifecycle lane's kinds, the list outbox_project_kind_due's predicate
-// names (20261211232919). It is laneKinds[LaneLifecycle] written out again because the claims
-// matcher (textcheck/claimwalk) reads no slice a map holds, and lifecycleKindInList is built from
-// it; TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds the two lists equal.
+// names (20261211232919). TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds it equal to
+// laneKinds[LaneLifecycle].
 var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
 	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
 	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound}
@@ -6206,8 +6205,7 @@ var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspe
 // lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, identical to the
 // partial index predicate of outbox_project_kind_due, so the generic plan can prove the predicate
 // and use that index. HeldRows embeds it in place of `kind = any($5::text[])`, prefixed with the
-// table alias. It is a builtSQL, a defined string type, set once at package initialization: the
-// claims matcher reads a package-level variable only of such a type.
+// table alias.
 var lifecycleKindInList = builtSQL(func() string {
 	names := make([]string, len(lifecycleIndexKinds))
 	for i, kind := range lifecycleIndexKinds {

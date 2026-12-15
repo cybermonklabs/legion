@@ -83,7 +83,7 @@ async function roveToSilent(page: Page): Promise<Locator> {
 
 /** Back on the row itself - a click on its directory, beside its controls, which is how a
  *  reader leaves a written composer without its Discard prompt - and pinned from the keyboard.
- *  Shift+P toggles, so each caller starts from an unpinned row (`e2e/seed.ts` clears the pins
+ *  Shift+P toggles, so each caller starts from an unpinned row (`e2e/reset.ts` clears the pins
  *  between rows) and this waits for the pin it made. */
 async function pinFromRow(row: Locator, title: string): Promise<void> {
   await row.locator("[data-agent-dir]").click();

@@ -171,14 +171,38 @@ runs:
       run: |
         set -euo pipefail
         [ -f "$OUT/bep.json" ] || exit 0
-        grep -qF 'go_test rule' "$OUT/bep.json" || exit 0
+        grep -qE '"(go_test|service_test) rule"' "$OUT/bep.json" || exit 0
+        # A service owner is a service_test, not a go_test: bazel/go/defs.bzl names its Go binary
+        # <name>_inner, two edges below it (the service_test runs <name>_run, which holds it). A
+        # shell service has no Go inner, so the service_test kind alone does not make a Go result.
+        service_targets=$(jq -r 'select(.id.targetConfigured and .configured.targetKind == "service_test rule") |
+          .id.targetConfigured.label | ltrimstr("@@")' "$OUT/bep.json")
+        wrapped_go=
+        if [ -n "$service_targets" ]; then
+          wrapped_go=$(bazel query --output=label "kind('go_test rule', deps(set($service_targets), 2))")
+        fi
+        jq -rs --arg wrapped "$wrapped_go" '
+          ($wrapped | split("\n") | map(ltrimstr("@@"))) as $inner |
+          [ .[] | select(.id.targetConfigured) |
+            (.id.targetConfigured.label | ltrimstr("@@")) as $label |
+            select(.configured.targetKind == "go_test rule" or
+                   (.configured.targetKind == "service_test rule" and
+                    ($inner | index($label + "_inner")))) | $label ] | unique[]
+        ' "$OUT/bep.json" > "$OUT/go-targets.txt.tmp"
+        mv -- "$OUT/go-targets.txt.tmp" "$OUT/go-targets.txt"
+        evidence="$RUNNER_TEMP/go-test-events/bazel/$(basename "$OUT")"
+        # Only a test command made the leg's evidence directory; a build leaves the ledger alone.
+        if [ -d "$evidence" ]; then
+          cp "$OUT/go-targets.txt" "$evidence/go-targets.txt.tmp"
+          mv -- "$evidence/go-targets.txt.tmp" "$evidence/go-targets.txt"
+        fi
+        [ -s "$OUT/go-targets.txt" ] || exit 0
         events="$RUNNER_TEMP/go-test-events"
         mkdir -p "$events"
-        jq -rs '
-          [ .[] | select(.id.targetConfigured and .configured.targetKind == "go_test rule") |
-            .id.targetConfigured.label ] as $go |
+        jq -rs --rawfile targets "$OUT/go-targets.txt" '
+          ($targets | split("\n")) as $go |
           .[] | select(.id.testResult) |
-          select(.id.testResult.label as $label | $go | index($label)) |
+          select((.id.testResult.label | ltrimstr("@@")) as $label | $go | index($label)) |
           select((.testResult.cachedLocally // false) == false and
                  (.testResult.executionInfo.cachedRemotely // false) == false) |
           .id.testResult as $id |
