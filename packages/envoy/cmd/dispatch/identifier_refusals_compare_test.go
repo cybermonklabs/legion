@@ -6513,7 +6513,12 @@ func (l r4Location) canonicalPath() string {
 	case r4LocHeader:
 		return fmt.Sprintf("answer:%s:header:%s", l.Answer, http.CanonicalHeaderKey(l.Header))
 	case r4LocTableColumn:
-		return fmt.Sprintf("table:%s[%s].%s", l.Table, l.PrimaryKey, l.Column)
+		path := fmt.Sprintf("table:%s[%s].%s", l.Table, l.PrimaryKey, l.Column)
+		if l.Answer != "" {
+			// A table location that names an answer is a row of that answer's window alone.
+			return "answer:" + l.Answer + ":" + path
+		}
+		return path
 	case r4LocLogAttribute:
 		return fmt.Sprintf("log:%s[%d].%s", l.LogStream, l.LogIndex, l.Attribute)
 	default:
@@ -6715,6 +6720,24 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 	used := make([]bool, len(cfg.Permitted))
 	answerPerms := map[string][]identifierR4Permission{}
 	tablePerms := map[string]map[string]identifierR4Permission{}
+	// windowPerms is, by answer, the table permissions that hold for that answer's window rows
+	// alone (a table location that names the answer); compareR4Answers adds them to that answer's.
+	windowPerms := map[string]map[string]map[string]identifierR4Permission{}
+	// tablePermsOf is the map a table location's permission goes in, by table and then by the path
+	// of the row column the comparison reads.
+	tablePermsOf := func(loc r4Location) map[string]identifierR4Permission {
+		byTable := tablePerms
+		if loc.Answer != "" {
+			if windowPerms[loc.Answer] == nil {
+				windowPerms[loc.Answer] = map[string]map[string]identifierR4Permission{}
+			}
+			byTable = windowPerms[loc.Answer]
+		}
+		if byTable[loc.Table] == nil {
+			byTable[loc.Table] = map[string]identifierR4Permission{}
+		}
+		return byTable[loc.Table]
+	}
 	logPerms := map[string]map[int]map[string]int{}
 	seenLoc := map[string]bool{}
 
@@ -6740,11 +6763,9 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 				RuleID: perm.RuleID, Path: "header:" + http.CanonicalHeaderKey(perm.Location.Header), Check: makeCheck,
 			})
 		case r4LocTableColumn:
-			if tablePerms[perm.Location.Table] == nil {
-				tablePerms[perm.Location.Table] = map[string]identifierR4Permission{}
-			}
-			tablePerms[perm.Location.Table][canon] = identifierR4Permission{
-				RuleID: perm.RuleID, Path: canon, Check: makeCheck,
+			column := r4TableLocation(perm.Location.Table, perm.Location.PrimaryKey, perm.Location.Column).canonicalPath()
+			tablePermsOf(perm.Location)[column] = identifierR4Permission{
+				RuleID: perm.RuleID, Path: column, Check: makeCheck,
 			}
 		case r4LocLogAttribute:
 			if logPerms[perm.Location.LogStream] == nil {
@@ -6777,13 +6798,11 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 		seenLoc[canon] = true
 		customRegistered[idx] = true
 		i, p := idx, perm
-		if tablePerms[p.Location.Table] == nil {
-			tablePerms[p.Location.Table] = map[string]identifierR4Permission{}
-		}
+		column := r4TableLocation(p.Location.Table, p.Location.PrimaryKey, p.Location.Column).canonicalPath()
 		// Null and presence framing match verifyR4Transform, so Check sees only values present on both sides.
-		tablePerms[p.Location.Table][canon] = identifierR4Permission{
+		tablePermsOf(p.Location)[column] = identifierR4Permission{
 			RuleID: p.RuleID,
-			Path:   canon,
+			Path:   column,
 			Check: func(lv, rv any) error {
 				customUsed[i] = true
 				if lv == nil && rv == nil {
@@ -6800,7 +6819,7 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 		}
 	}
 
-	compareR4Answers(left, right, cfg, answerPerms, tablePerms, &res)
+	compareR4Answers(left, right, cfg, answerPerms, tablePerms, windowPerms, &res)
 	compareR4Tables(left, right, cfg, tablePerms, tableCompat, &res)
 	compareR4Logs(left, right, cfg, logPerms, used, &res)
 	compareEffectCounters(left.Probes, right.Probes, &res)
@@ -6845,8 +6864,9 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 
 // compareR4Answers compares each answer of an R4 comparison under the comparison's own answer
 // permissions, and the rows its request effects changed under the comparison's own table
-// permissions, as compareR4Tables takes them for the comparison's tables.
-func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerPerms map[string][]identifierR4Permission, tablePerms map[string]map[string]identifierR4Permission, res *identifierComparisonResult) {
+// permissions, as compareR4Tables takes them for the comparison's tables, with the table
+// permissions that hold for that answer's window rows alone (windowPerms) beside them.
+func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerPerms map[string][]identifierR4Permission, tablePerms map[string]map[string]identifierR4Permission, windowPerms map[string]map[string]map[string]identifierR4Permission, res *identifierComparisonResult) {
 	names := sortedMapKeys(left.Answers, right.Answers)
 	for _, name := range names {
 		lAns, lOK := left.Answers[name]
@@ -6870,6 +6890,17 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 			ansCfg.R4Permissions = append(slices.Clone(ansCfg.R4Permissions), perms...)
 		}
 		ansCfg.r4TablePerms = tablePerms
+		if scoped := windowPerms[name]; len(scoped) > 0 {
+			ansCfg.r4TablePerms = maps.Clone(tablePerms)
+			for table, byPath := range scoped {
+				merged := maps.Clone(tablePerms[table])
+				if merged == nil {
+					merged = map[string]identifierR4Permission{}
+				}
+				maps.Copy(merged, byPath)
+				ansCfg.r4TablePerms[table] = merged
+			}
+		}
 		ansRes := compareIdentifierAnswersUnrecorded(lAns, rAns, ansCfg)
 		for _, b := range ansRes.Bindings {
 			b.Path = "answer:" + name + ":" + b.Path
@@ -14596,6 +14627,78 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if compareR4BToH(b, window(rWin, revoke(rWin, rTokenID, personToken, rHash, rCreated, rUsed), revoke(rWin, rOtherID, personToken, rOtherHash, rCreated, rUsed)), r4ComparisonConfig{}).Equal {
 			t.Fatal("two right rows of one name must leave the token unpaired")
+		}
+	})
+
+	t.Run("an-answer-scoped-r4-table-permission-reaches-that-answer's-window-alone", func(t *testing.T) {
+		row := func(text string) []r4TableRow {
+			return []r4TableRow{{Key: "id=1", Columns: map[string]any{
+				"operation": "changed",
+				"before":    map[string]any{"id": json.Number("1"), "last_error": "old"},
+				"after":     map[string]any{"id": json.Number("1"), "last_error": text},
+			}}}
+		}
+		windows := func(win identifierTimeWindow, first, second string) r4Observation {
+			answers := map[string]identifierObservedAnswer{}
+			for name, text := range map[string]string{"sync-1": first, "sync-2": second} {
+				answers[name] = identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win,
+					RequestEffects: delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"hub_verdicts": row(text)})}
+			}
+			return r4Observation{Answers: answers}
+		}
+		at := func(answer string) r4Location {
+			location := r4TableLocation("hub_verdicts", "id=1", "after.last_error")
+			location.Answer = answer
+			return location
+		}
+		lineFeed := func(answer string) r4TablePermission {
+			return r4TablePermission{RuleID: "R4/lone-cr-as-lf", Location: at(answer), Check: func(l, r any) error {
+				if ls, _ := l.(string); r4StringLoneCRToLF(ls) == r {
+					return nil
+				}
+				return fmt.Errorf("H's value is not B's with each lone CR written as LF")
+			}}
+		}
+		b, h := windows(lWin, "a\rb", "c\rd"), windows(rWin, "a\nb", "c\nd")
+		res := compareR4BToH(b, h, r4ComparisonConfig{TablePermissions: []r4TablePermission{lineFeed("sync-1")}})
+		if res.Equal {
+			t.Fatal("a permission scoped to sync-1 must not cover the same row path in sync-2's window")
+		}
+		for _, difference := range res.Differences {
+			if !strings.Contains(difference, "answer:sync-2:") {
+				t.Fatalf("a permission scoped to sync-1 must cover sync-1's row: %v", res.Differences)
+			}
+		}
+		if res := compareR4BToH(b, h, r4ComparisonConfig{TablePermissions: []r4TablePermission{lineFeed("sync-1"), lineFeed("sync-2")}}); !res.Equal {
+			t.Fatalf("a permission scoped to each window must cover each: %v", res.Differences)
+		}
+		if res := compareR4BToH(b, h, r4ComparisonConfig{TablePermissions: []r4TablePermission{lineFeed("")}}); !res.Equal {
+			t.Fatalf("an unscoped permission must cover every window's row, as before: %v", res.Differences)
+		}
+		copyAt := func(answer string) r4PermittedTransform {
+			return r4PermittedTransform{RuleID: "R4/lone-cr-as-lf", Location: at(answer), Kind: r4TransformLoneCRToLF}
+		}
+		b, h = windows(lWin, "a\rb", "plain"), windows(rWin, "a\nb", "plain")
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{copyAt("sync-1")}}); !res.Equal {
+			t.Fatalf("a copy permitted in sync-1's window must not reach sync-2's row, which holds no copy: %v", res.Differences)
+		}
+		if compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{copyAt("")}}).Equal {
+			t.Fatal("an unscoped copy permission reaches sync-2's row too, where H equals B, and must fail there as before")
+		}
+		if compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{copyAt("sync-2")}}).Equal {
+			t.Fatal("a copy permitted in another window must not cover sync-1's row")
+		}
+		bCause, hCause := windows(lWin, "a\rb", "plain"), windows(rWin, "a\nb", "plain")
+		for _, side := range []struct {
+			obs  r4Observation
+			text string
+		}{{bCause, "x\ry"}, {hCause, "x\ny"}} {
+			changed := side.obs.Answers["sync-1"].RequestEffects.Tables["hub_verdicts"][0]
+			changed.Columns["after"].(map[string]any)["cause"] = side.text
+		}
+		res = compareR4BToH(bCause, hCause, r4ComparisonConfig{Permitted: []r4PermittedTransform{copyAt("sync-1")}})
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "after.cause") }) {
+			t.Fatalf("the same change in another column of the permitted row must fail: %v", res.Differences)
 		}
 	})
 }
