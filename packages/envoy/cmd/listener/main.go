@@ -1149,6 +1149,7 @@ const webhookBodyRefusedMetric = "envoy_webhook_body_refused_total"
 // result (webhook.CILaneResults), so the CI events stream's refusals show as a rate beside what it
 // stored.
 const webhookCILaneMetric = "envoy_webhook_ci_lane_total"
+const webhookCICopyMetric = "envoy_webhook_ci_copy_total"
 
 // webhookRoutes lists the webhook routes the configuration enables. main registers the paths
 // before NATS is up, so they answer 503 while it connects, and builds the handlers once NATS and,
@@ -1162,12 +1163,16 @@ const webhookCILaneMetric = "envoy_webhook_ci_lane_total"
 // Every route publishes through the rename publisher, which costs the Slack route nothing: a pair
 // names a GitHub repository, and a subject that is not `notifications.github.<owner>.<name>.…`
 // names none, so the Slack route publishes each envelope once, on its own subject.
-func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane *metrics.Counter, opts ...webhook.HandlerOption) []webhookRoute {
+func webhookRoutes(cfg *webhook.WebhookConfig, refused, ciLane, ciCopies *metrics.Counter, opts ...webhook.HandlerOption) []webhookRoute {
 	bodies := webhook.NewBodyBudget(cfg.BodyBudget, refused)
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
 		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store) http.Handler {
-			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies, webhook.WithCILane(lane, ciLane))
+			options := []webhook.GitHubOption{webhook.WithCILane(lane, ciLane)}
+			if github.CopyCIRuns {
+				options = append(options, webhook.WithCIRunCopies(ciCopies))
+			}
+			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies, options...)
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
@@ -1706,7 +1711,8 @@ func main() {
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
 	hooks := webhookRoutes(webhookCfg,
 		met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"),
-		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job deliveries the webhook route published on the CI lane, ENVOY_CI_EVENTS, by result: stored (answered 200), duplicate (answered 200, or 503 while an earlier copy under the same id is still being stored), full (the stream refused it at its byte limit; answered 503), refused (too large; answered 422) or failed (answered 503)"))
+		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job deliveries the webhook route published on the CI lane, ENVOY_CI_EVENTS, by result: stored (answered 200), duplicate (answered 200, or 503 while an earlier copy under the same id is still being stored), full (the stream refused it at its byte limit; answered 503), refused (too large; answered 422) or failed (answered 503)"),
+		met.NewCounter(webhookCICopyMetric, "GitHub workflow_run and check_run deliveries copied to the CI stream, by event and publication result."))
 	for _, hook := range hooks {
 		mux.Handle(hook.path, webhookGate)
 	}

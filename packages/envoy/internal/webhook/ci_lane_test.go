@@ -60,6 +60,45 @@ func scraped(registry *metrics.Registry) string {
 	return rec.Body.String()
 }
 
+func TestACheckCopyNeedsItsOwnReceiptAndDoesNotMaskMissingJobs(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	lane := &fakeLane{}
+	pub, recorder := &mockPublisher{}, &mockRecorder{}
+	handler := GitHubHandler("s", "@legion", "", pub, recorder, NewBodyBudget(DefaultBodyBudget, nil),
+		WithCILane(lane, registry.NewCounter("jobs", "test")),
+		WithCIRunCopies(registry.NewCounter("copies", "test")))
+	raw := []byte(`{"action":"completed","repository":{"full_name":"acme/widgets","owner":{"login":"acme"},"name":"widgets"},
+		"check_run":{"id":42,"name":"build","head_sha":"deadbeef","check_suite":{"id":900},"pull_requests":[{"number":7}],
+		"status":"completed","conclusion":"failure","completed_at":"2026-09-07T03:00:00Z"}}`)
+	for attempt, want := range []int{http.StatusServiceUnavailable, http.StatusOK} {
+		// The first publish has no stored sequence. Redeliver the same signed body.
+		lane.ack.Sequence = uint64(attempt)
+		req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
+		req.Header.Set("X-GitHub-Delivery", "d-check")
+		req.Header.Set("X-GitHub-Event", "check_run")
+		req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, req)
+		if answer.Code != want || len(lane.handed) != attempt+1 {
+			t.Fatalf("attempt %d: HTTP %d, %d copies; want HTTP %d and one copy per attempt", attempt, answer.Code, len(lane.handed), want)
+		}
+		item := lane.handed[attempt]
+		if item.DedupeKey != "github.d-check" || item.Topic != "notifications.ci.acme.widgets.check_run" || item.Payload != string(raw) {
+			t.Fatalf("check copy lost its delivery identity or body: %+v", item)
+		}
+		if len(recorder.calls) != attempt+1 || recorder.calls[attempt].Number != "7" || len(pub.published) != 0 {
+			t.Fatalf("check must reach the PR record even when the copy fails, without a raw notification: %+v, %+v", recorder.calls, pub.published)
+		}
+	}
+	text := scraped(registry)
+	for _, want := range []string{`jobs{result="stored"} 0`, `copies{event="check_run",result="failed"} 1`, `copies{event="check_run",result="stored"} 1`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in %s", want, text)
+		}
+	}
+}
+
 // A workflow_job delivery goes on the CI lane alone, counted under the lane's result, and is
 // answered 2xx only when the CI events stream holds it at a positive sequence: stored, or a
 // duplicate of a copy the stream holds. A full stream is 503 with Retry-After and the full-stream

@@ -34,6 +34,9 @@ type WebhookConfig struct {
 type GitHubWebhook struct {
 	Secret         string
 	MentionTrigger string
+	// CopyCIRuns adds workflow_run and check_run to the isolated CI stream.
+	// Those deliveries already arrive before a deployment provisions the stream.
+	CopyCIRuns bool
 	// VerdictAppID is the verdict App's id, trimmed, from ENVOY_VERDICT_APP_ID or, while that is
 	// unset or blank, its former name ENVOY_REVIEWER_APP_ID (envconf.Renamed): a `tester` or
 	// `architect` run counts only from that App (contracts.ReviewerVerdictDecision), and its own
@@ -151,9 +154,16 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if mergeWindowAppID != "" && !contracts.IsGithubAppID(mergeWindowAppID) {
 		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeWindowAppEnvVar, mergeWindowAppID)
 	}
+	copies := strings.TrimSpace(os.Getenv("ENVOY_GITHUB_CI_COPIES"))
+	switch copies {
+	case "", "off", "on":
+	default:
+		return fmt.Errorf("ENVOY_GITHUB_CI_COPIES must be on or off")
+	}
 	cfg.GitHub = &GitHubWebhook{
 		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
 		MentionTrigger:    trigger,
+		CopyCIRuns:        copies == "on",
 		VerdictAppID:      verdictAppID,
 		MergeWindowAppID:  mergeWindowAppID,
 		RepositoryRenames: renames,

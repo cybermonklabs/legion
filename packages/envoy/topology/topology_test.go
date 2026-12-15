@@ -311,7 +311,7 @@ func storedPerRawByte(t *testing.T) *big.Rat {
 		if err := json.Unmarshal(raw.Bytes(), &body); err != nil {
 			t.Fatalf("decode the recorded workflow_job %s: %v", action, err)
 		}
-		item := contracts.GithubWorkflowJobEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: delivery, Body: body, EventID: strings.Repeat("e", 32), TraceID: strings.Repeat("t", 32)}, raw.Bytes())
+		item := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubWorkflowJob, Delivery: delivery, Body: body, EventID: strings.Repeat("e", 32), TraceID: strings.Repeat("t", 32)}, raw.Bytes())
 		encoded, err := json.Marshal(item)
 		if err != nil {
 			t.Fatal(err)

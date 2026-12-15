@@ -8,8 +8,7 @@ import "fmt"
 // on one.
 const CITopicPrefix = "notifications.ci."
 
-// GithubWorkflowJob is the GitHub event the CI lane carries: each action of each job of each
-// workflow run, of every repository whose webhook delivers it.
+// GithubWorkflowJob is delivered only to the isolated CI stream.
 const GithubWorkflowJob = "workflow_job"
 
 // GithubCISubject is the CI-lane subject of an event of kind from the repository owner/repo, each
@@ -18,28 +17,30 @@ func GithubCISubject(owner, repo, kind string) string {
 	return CITopicPrefix + SanitizeSubjectSegment(owner) + "." + SanitizeSubjectSegment(repo) + "." + kind
 }
 
-// GithubWorkflowJobEnvelope is the CI-lane envelope of one workflow_job delivery: raw is the body
-// as GitHub sent it, whose signature the webhook route checked over these bytes, and input.Body
-// is the same body decoded. The payload is raw whole, so a reader of the stream reads every field
-// GitHub sent; the summary names the action, the repository, the job and its status. The dedupe
-// key is the GitHub lane's, github.<delivery>, which the CI lane publishes as its message id.
-func GithubWorkflowJobEnvelope(input GithubEnvelopeInput, raw []byte) Envelope {
+// GithubCIEnvelope retains the original bytes of a verified delivery. In
+// particular, identifiers in the raw JSON never pass through float64.
+func GithubCIEnvelope(input GithubEnvelopeInput, raw []byte) Envelope {
 	owner, repo := githubRepo(input.Body)
-	status := nestedString(input.Body, "workflow_job", "status")
-	if conclusion := nestedString(input.Body, "workflow_job", "conclusion"); conclusion != "" {
+	kind := input.Event
+	status := nestedString(input.Body, kind, "status")
+	if conclusion := nestedString(input.Body, kind, "conclusion"); conclusion != "" {
 		status += "/" + conclusion
+	}
+	idField := "id"
+	if kind == GithubWorkflowJob {
+		idField = "run_id"
 	}
 	return Envelope{
 		EventID:       input.EventID,
 		Source:        "github",
 		SourceEventID: input.Delivery,
-		Topic:         GithubCISubject(owner, repo, GithubWorkflowJob),
+		Topic:         GithubCISubject(owner, repo, kind),
 		DedupeKey:     "github." + input.Delivery,
 		IssuedAt:      NowMillis(),
-		PayloadSummary: OneLineSummary(fmt.Sprintf("workflow_job %s %s/%s: %s run %s %s",
-			stringValue(input.Body["action"]), owner, repo,
-			first(nestedString(input.Body, "workflow_job", "name"), 90),
-			nestedNumberString(input.Body, "workflow_job", "run_id"), status)),
+		PayloadSummary: OneLineSummary(fmt.Sprintf("%s %s %s/%s: %s run %s %s",
+			kind, stringValue(input.Body["action"]), owner, repo,
+			first(nestedString(input.Body, kind, "name"), 90),
+			nestedNumberString(input.Body, kind, idField), status)),
 		Payload: string(raw),
 		TraceID: input.TraceID,
 	}

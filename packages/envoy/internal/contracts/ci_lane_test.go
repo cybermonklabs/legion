@@ -41,7 +41,7 @@ func TestTheWorkflowJobEnvelopeCarriesTheBodyWhole(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			raw, body := recordedWorkflowJob(t, action)
-			item := GithubWorkflowJobEnvelope(GithubEnvelopeInput{Event: GithubWorkflowJob, Delivery: "72d3162e-cc78-11e3-81ab-4c9367dc0958", Body: body, EventID: "e", TraceID: "t"}, raw)
+			item := GithubCIEnvelope(GithubEnvelopeInput{Event: GithubWorkflowJob, Delivery: "72d3162e-cc78-11e3-81ab-4c9367dc0958", Body: body, EventID: "e", TraceID: "t"}, raw)
 			if err := item.Validate(); err != nil {
 				t.Fatalf("the envelope is not valid: %v", err)
 			}

@@ -5050,6 +5050,9 @@ Its durable must exist before publication starts, because interest retention kee
 when no consumer wants it.
 `ENVOY_CI_EVENTS` is the CI lane's stream: the webhook listener stores each GitHub `workflow_job`
 delivery there, raw, on `notifications.ci.<owner>.<repo>.workflow_job`.
+With `ENVOY_GITHUB_CI_COPIES=on` it also stores `workflow_run` and `check_run` on the corresponding subjects.
+These copies do not change which events reach agents.
+Include all three event kinds in capacity and replay checks before enabling copies.
 It captures `notifications.ci.>` alone, keeps limits retention, file storage and three replicas,
 and discards new, so a full CI stream refuses CI events and nothing else.
 Its age is 72 hours, so a restore of the event store from its nightly backup, a missed night

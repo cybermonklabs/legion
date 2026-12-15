@@ -25,6 +25,12 @@ a send failed, and 2 on a usage error or an input it cannot read.
 
 ## The staging run
 
+Set `ENVOY_GITHUB_CI_COPIES=on` on the staging listener.
+Use a corpus that includes both `workflow_run` and `check_run`, including PR-associated runs.
+Check that each kind reaches `ENVOY_CI_EVENTS` before interpreting the storage measurements.
+The copy counts are in `envoy_webhook_ci_copy_total` by `event` and `result`.
+The job counter is separate so a busy workflow cannot hide a missing job subscription.
+
 From `packages/envoy`, against the staging listener, with its webhook secret in a file only the
 operator reads:
 

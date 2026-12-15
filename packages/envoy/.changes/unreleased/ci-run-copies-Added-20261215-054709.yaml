@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  The listener can copy signed workflow and check run deliveries to the CI stream,
+  including runs associated with pull requests. Set ENVOY_GITHUB_CI_COPIES to on
+  after provisioning the stream. The default is off. Copies require a storage
+  receipt but do not send additional notifications to agents.
+time: 2026-12-15T05:47:09Z
+custom:
+  Issue: INFRA-3663

@@ -22,8 +22,10 @@ type CILane interface {
 type GitHubOption func(*githubOptions)
 
 type githubOptions struct {
-	ciLane    CILane
-	ciCounted *metrics.Counter
+	ciLane     CILane
+	ciCounted  *metrics.Counter
+	copyRuns   bool
+	copyCounts *metrics.Counter
 }
 
 // WithCILane has GitHubHandler publish each workflow_job delivery on lane, the CI lane, and count
@@ -36,6 +38,20 @@ func WithCILane(lane CILane, counted *metrics.Counter) GitHubOption {
 	return func(o *githubOptions) {
 		o.ciLane = lane
 		o.ciCounted = counted
+	}
+}
+
+// WithCIRunCopies keeps the job counter separate: a steady stream of
+// workflow runs must not make a missing workflow_job subscription look live.
+func WithCIRunCopies(counted *metrics.Counter) GitHubOption {
+	for _, event := range []string{"workflow_run", "check_run"} {
+		for _, result := range CILaneResults {
+			counted.Declare([2]string{"event", event}, [2]string{"result", result})
+		}
+	}
+	return func(o *githubOptions) {
+		o.copyRuns = true
+		o.copyCounts = counted
 	}
 }
 
@@ -69,7 +85,7 @@ var CILaneResults = []string{ciLaneStored, ciLaneDuplicate, ciLaneFull, ciLaneRe
 // names no copy the stream holds.
 var errNoSequence = errors.New("the CI stream acknowledged the publish with no stored sequence")
 
-// ciLaneResult is the result a publish's answer is counted under; publishCILane passes an
+// ciLaneResult is the result a publish's answer is counted under; finishGitHub passes an
 // acknowledgement with no sequence as errNoSequence. A duplicate answer to the listener's own
 // resend after a lost acknowledgement (ack.Resent) is stored: the call's first send stored the
 // copy the resend found.
@@ -94,32 +110,25 @@ func ciLaneResult(ack bus.StoredAck, err error) string {
 // takes the same message once age has made room.
 const ciLaneRetryAfter = "1"
 
-// ciLaneUnconfigured is the answer to a workflow_job on a route with no CI lane (WithCILane).
-const ciLaneUnconfigured = "no CI lane: this listener stores no workflow_job"
-
-// publishCILane publishes the workflow_job delivery whose body is raw, and payload decoded, on the
-// CI lane within ctx, the route's write deadline with the bus's own 5 s bound, counts it by
-// result, and answers it. The route answers 2xx only when it holds a positive stored sequence on
-// the CI events stream, which the publish expects (bus.Client.PublishCI): stored, or a duplicate
-// of a copy the stream holds. Every other answer is non-2xx: a full stream 503 with Retry-After
-// and StreamFullPrefix; a refusal 422, and any other failure 503, as every GitHub delivery's
-// failure is answered (failureOutcome); and a route with no CI lane 503. GitHub does not send a
-// failed delivery again by itself
-// (https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries), so a
-// delivery answered non-2xx is lost unless someone asks GitHub for it: each one this function
-// answers logs a line naming its delivery id, and the counter's full, refused and failed series
-// open the alert. A delivery answered before the route reaches this function is not counted here
-// and not logged by it: the listener's starting gate answers 503 before the route opens and logs
-// the path with no delivery id, and the handler's refusals of a body it cannot read, verify or
-// decode (GitHubHandler) come first.
-func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, delivery string, payload map[string]any, raw []byte) {
-	if o.ciLane == nil {
-		log.Printf("github ci lane unconfigured delivery=%q: %s", delivery, ciLaneUnconfigured)
-		http.Error(w, ciLaneUnconfigured, http.StatusServiceUnavailable)
+// finishGitHub runs after the ordinary notification or CI record succeeded,
+// including when that path deliberately filters the event. A failed copy
+// must remain eligible for redelivery. The same delivery GUID identifies
+// both attempts, even if the first publish succeeded but its reply was lost.
+// Only publishes made here enter the counters. Startup refusals and invalid
+// requests never reach this point.
+func (o githubOptions) finishGitHub(ctx context.Context, w http.ResponseWriter, event, delivery string, payload map[string]any, raw []byte) {
+	if event != contracts.GithubWorkflowJob && !(o.copyRuns && (event == "workflow_run" || event == "check_run")) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
 		return
 	}
-	item := contracts.GithubWorkflowJobEnvelope(contracts.GithubEnvelopeInput{
-		Event:    contracts.GithubWorkflowJob,
+	if o.ciLane == nil {
+		log.Printf("github ci lane unconfigured delivery=%q event=%q", delivery, event)
+		http.Error(w, "no CI lane configured", http.StatusServiceUnavailable)
+		return
+	}
+	item := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{
+		Event:    event,
 		Delivery: delivery,
 		Body:     payload,
 		EventID:  id.New(),
@@ -130,7 +139,11 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 		err = errNoSequence
 	}
 	result := ciLaneResult(ack, err)
-	o.ciCounted.Inc([2]string{"result", result})
+	if event == contracts.GithubWorkflowJob {
+		o.ciCounted.Inc([2]string{"result", result})
+	} else {
+		o.copyCounts.Inc([2]string{"event", event}, [2]string{"result", result})
+	}
 	if err == nil {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))

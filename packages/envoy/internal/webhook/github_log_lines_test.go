@@ -484,7 +484,7 @@ func TestGitHubDeliveryIdentityIncludesHeadAndParent(t *testing.T) {
 	} {
 		t.Run(tc.event, func(t *testing.T) {
 			logged := captureLog(t)
-			// A workflow_job is answered 2xx only once a CI lane stores it (publishCILane).
+			// A workflow_job is answered 2xx only once a CI lane stores it.
 			lane := WithCILane(&fakeLane{ack: bus.StoredAck{Sequence: 1}}, nil)
 			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil), lane)
 			body := githubFixture(t, tc.fixture)

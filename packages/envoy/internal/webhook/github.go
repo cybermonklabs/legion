@@ -107,8 +107,8 @@ var (
 // remembers the failed deliveries it has logged (failedDeliveries).
 //
 // A workflow_job delivery goes on the CI lane alone (WithCILane) and is answered 2xx only once the
-// CI events stream holds it (publishCILane): it records no CI observation and publishes no
-// envelope on GitHub's lane.
+// CI events stream holds it. WithCIRunCopies also stores check_run and workflow_run after their
+// normal handling, without publishing new notifications to agents.
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	options := githubHandlerOptions(opts)
@@ -176,7 +176,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
 		defer cancelAnswer()
 		if event == contracts.GithubWorkflowJob {
-			options.publishCILane(answer, w, delivery, payload, body)
+			options.finishGitHub(answer, w, event, delivery, payload, body)
 			return
 		}
 		// A pull request's CI events only update durable state. The summary loop publishes one
@@ -223,8 +223,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				effect = "ci-recorded"
 			}
 			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, recorded)
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("ok"))
+			options.finishGitHub(answer, w, event, delivery, payload, body)
 			return
 		}
 		trigger := mentionTrigger
@@ -273,8 +272,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		if len(items) > 1 && githubEvent(event) {
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
 		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
+		options.finishGitHub(answer, w, event, delivery, payload, body)
 	}
 }
 

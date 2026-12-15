@@ -24,7 +24,7 @@ const CIEventsStream = topology.CIEventsStream
 // *nats.APIError.
 var ErrCIStreamFull = errors.New("stream " + CIEventsStream + " is full")
 
-// PublishCI publishes item, a CI-lane envelope (contracts.GithubWorkflowJobEnvelope), on its own
+// PublishCI publishes item, a CI-lane envelope (contracts.GithubCIEnvelope), on its own
 // topic to CIEventsStream, under its dedupe key as its message id, and returns the stream's
 // acknowledgement. The publish expects that stream (nats.go's expected-stream header), so no other
 // stream stores it and an acknowledgement is that stream's, and a publish no stream answers fails
