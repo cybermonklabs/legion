@@ -195,14 +195,20 @@ The driver's `cells` list is the order they run in.
   The driver derives the repositories each cell fails from its fault and the manifest (`failedDiscoveryRuleOf`): (a), (b) and (c) fail commits of the own repository alone.
   (b2) fails the own repository's alone too: the fake answers each repository under the installation its seed names, mints each installation a token of its own and holds a request by the installation of the token it carries, and the manifest gives each of the three repositories an installation of its own, so the gate on the own repository's installation holds no request of a linked one
 
-  (a) the commit-pulls of the commit whose discovery names the unannounced #404 answers 502 until the retries are spent: the base reads `other_commit` and leaves the checks as they were, `h-selectors` among them reading a pass over nine heads, after three requests; the head reads as above, its reconcile having sent at least three requests of that key in the settle, each answered 502.
-  (b) the same commit answers 500: the same, the base after one request and the head's reconcile after at least one, each answered 500.
-  (b2) the first commit-pulls request under the own repository's installation answers 403 with GitHub's rate-limit body and headers, and the fake gate holds every later request under that installation until the server has recorded the installation's hold (`github_rate_limits`), or 45 s have passed, then releases them: no request under that installation may arrive after the release, every discovery the hold refused reads as above at the head, and the requests the gate held are kept apart, never read as duplicates.
-  On the head the gate is set once, before the settle, whose first pass of the reconcile fires it, and released during the settle; the hold's 600 s outlast the cell, so every own discovery stays owed.
-  (c) the commit-pulls of five earlier heads of closed pull requests answer 500: the base reads `other_commit`, the head as above.
-  (d) every comparison of the own repository answers 500 once, and (e) the check runs of #401's head answer 500: base and head give the same answer; in (d) a branch check's result the failed compare decides is `unknown` and none reads `other_commit`, while a result a stored fact places (the merge commit itself) keeps its basis, and in (e) `c-ci`'s pass does not stand.
-  (f) #404's commits answer 500 every time: the base compares without that head and with no error, while the head reads every `before_merge` check's pass `unknown` for `read_failed`, and a second read on the same server and database, after the first stored the incomplete row, reads the same.
-  On the head, its reconcile's read of #404's head stores #404's row with its attribution incomplete, which leaves the discovery failed.
+  - (a) the commit-pulls of the commit whose discovery names the unannounced #404 answers 502 until the retries are spent: the base reads `other_commit` and leaves the checks as they were, `h-selectors` among them reading a pass over nine heads, after three requests; the head reads as above, its reconcile having sent at least three requests of that key in the settle, each answered 502.
+
+  - (b) the same commit answers 500: the same, the base after one request and the head's reconcile after at least one, each answered 500.
+
+  - (b2) the first commit-pulls request under the own repository's installation answers 403 with GitHub's rate-limit body and headers, and the fake gate holds every later request under that installation until the server has recorded the installation's hold (`github_rate_limits`), or 45 s have passed, then releases them: no request under that installation may arrive after the release, every discovery the hold refused reads as above at the head, and the requests the gate held are kept apart, never read as duplicates.
+    On the head the gate is set once, before the settle, whose first pass of the reconcile fires it, and released during the settle; the hold's 600 s outlast the cell, so every own discovery stays owed.
+
+  - (c) the commit-pulls of five earlier heads of closed pull requests answer 500: the base reads `other_commit`, the head as above.
+
+  - (d) every comparison of the own repository answers 500 once, and (e) the check runs of #401's head answer 500: base and head give the same answer; in (d) a branch check's result the failed compare decides is `unknown` and none reads `other_commit`, while a result a stored fact places (the merge commit itself) keeps its basis, and in (e) `c-ci`'s pass does not stand.
+
+  - (f) #404's commits answer 500 every time: the base compares without that head and with no error, while the head reads every `before_merge` check's pass `unknown` for `read_failed`, and a second read on the same server and database, after the first stored the incomplete row, reads the same.
+    On the head, its reconcile's read of #404's head stores #404's row with its attribution incomplete, which leaves the discovery failed.
+
   The differences in (a) to (c) and (f) are the failed-discovery rule's, named in the cell's notes
 
 - 5g, the second issue — its revealing commit's commit-pulls answers 500, read in full, `--brief` and `--json`, base beside head
