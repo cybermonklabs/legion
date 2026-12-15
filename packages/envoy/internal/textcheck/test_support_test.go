@@ -127,6 +127,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryNamedMain,
+		entry:  "loadtest/cmd/ci-jobs",
+		reason: "Collects the GitHub Actions history the CI load model counts; its package loadtest/cijobs sits under loadtest.",
+	},
+	{
+		kind:   entryNamedMain,
 		entry:  "internal/dispatch/legionfacts/independent/cmd",
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
 	},
