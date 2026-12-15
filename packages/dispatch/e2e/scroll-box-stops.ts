@@ -332,31 +332,65 @@ function askIn<K extends PageRequest>(
       const row = node.closest("[data-node-row], [data-spec-cell]");
       return row !== null && !row.contains(focused());
     };
-    // One frame of the page: its frame callbacks, or 100 ms where it draws none, as a frame WebKit
-    // holds back is given up on (`settledScrollTop`, `e2e/frames.ts`).
-    const frame = (): Promise<void> => {
-      const drawn = Promise.withResolvers<void>();
-      requestAnimationFrame(() => drawn.resolve());
-      setTimeout(drawn.resolve, 100);
-      return drawn.promise;
+    // The browser's own frames, timeouts and clock. A page clock (`page.clock`) puts its own
+    // `requestAnimationFrame`, `setTimeout` and `performance` in the page's, and none of them runs
+    // while it is paused, so a wait on them would never end. Playwright 1.64.1 keeps the browser's,
+    // bound, in `__pwClock.builtins`, where `readHeader` (`e2e/ask-header-reader.ts`) reads its
+    // frames. Read only by a reading that settles, so a request that waits on nothing never
+    // refuses a clock.
+    const browserTimers = () => {
+      const clock = Reflect.get(window, "__pwClock") as
+        | {
+            builtins?: {
+              performance?: Performance;
+              requestAnimationFrame?: typeof requestAnimationFrame;
+              setTimeout?: typeof setTimeout;
+            };
+          }
+        | undefined;
+      const builtins = clock?.builtins;
+      if (
+        (clock !== undefined || Reflect.get(Date, "isFake") === true) &&
+        (typeof builtins?.requestAnimationFrame !== "function" ||
+          typeof builtins.setTimeout !== "function" ||
+          builtins.performance === undefined)
+      ) {
+        throw new Error(
+          `${what}: an installed page clock keeps no bound browser requestAnimationFrame, setTimeout or performance`
+        );
+      }
+      return {
+        clock: builtins?.performance ?? performance,
+        frame: builtins?.requestAnimationFrame ?? requestAnimationFrame.bind(window),
+        timeout: builtins?.setTimeout ?? setTimeout.bind(window),
+      };
     };
     // What `read` answers once two reads two frames apart agree (`same`), read until `settleMs`
     // has passed and then failed with `what`. The page places a focus of its own, and lays out
     // what it draws, a frame after it decides to, and a focus asked of the frame after that lands
     // in the second (`focusThePage`, `e2e/issue-page-g.ts`): two frames are the page's own
-    // measure of having come to rest, where a poll from outside waits a fixed 100 ms or more.
+    // measure of having come to rest, where a poll from outside waits a fixed 100 ms or more. A
+    // frame is the browser's frame callbacks, or 100 ms where it draws none, as a frame WebKit
+    // holds back is given up on (`settledScrollTop`, `e2e/frames.ts`).
     const settled = async <Reading>(
       read: () => Reading,
       same: (before: Reading, after: Reading) => boolean
     ): Promise<Reading> => {
-      const deadline = performance.now() + settleMs;
+      const timers = browserTimers();
+      const frame = (): Promise<void> => {
+        const drawn = Promise.withResolvers<void>();
+        timers.frame(() => drawn.resolve());
+        timers.timeout(drawn.resolve, 100);
+        return drawn.promise;
+      };
+      const deadline = timers.clock.now() + settleMs;
       let last = read();
       for (;;) {
         await frame();
         await frame();
         const next = read();
         if (same(last, next)) return next;
-        if (performance.now() > deadline) {
+        if (timers.clock.now() > deadline) {
           throw new Error(`${what}: two reads two frames apart never agreed`);
         }
         last = next;
