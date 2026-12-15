@@ -373,7 +373,7 @@ type outboxTrees interface {
 	ReopenTreeForRetro(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error)
 	TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, role claim.Role, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error)
 	OpenPodResume(ctx context.Context, project, issue string, token claim.Token) (id, pause int64, found bool, err error)
-	ResumeClaimingTopic(ctx context.Context, project, issue string, token claim.Token, turnedAfter time.Time) (bool, error)
+	WokenClaim(ctx context.Context, project, issue string, token claim.Token) (bool, error)
 	CancelPodBackstopsOf(ctx context.Context, project, issue string, token claim.Token) error
 	ReleasedClaimsIn(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	ClaimStatesIn(ctx context.Context, project, issue string) (store.ClaimStates, error)
@@ -2984,9 +2984,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // while its claim is not gone (supervise.Claim.Gone) or is released with an issue that can be
 // woken. A row whose debt has ended takes the path above unchanged.
 //
-// A row whose role a wake is already bringing back is owed to it too, and the one statement of that
-// debt is wokenMessageOwed: a claim released with the wake's start queued, or launched under the
-// wake's resume before its first turn. The woken role reads that wake's task alone, so a second CI
+// A row whose role a wake is bringing back, or brought back, is owed to it too, and the one
+// statement of that debt is wokenMessageOwed: a claim released with the wake's start queued, or
+// launched under a wake and not gone. The woken role reads that wake's task alone, so a second CI
 // settlement of the same head, which the queued start takes no second wake for, would otherwise end
 // here undelivered while the role acts on the first. While the claim is released the row waits and
 // publishes nothing, since a publish to a released role raises a wake the queued start already
@@ -3128,33 +3128,26 @@ func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view
 	return pause, nil
 }
 
-// roleTopicClaimWindow is how long after a woken role's first turn its session can still be
-// claiming its role's topic. The plugin claims the topic in a call of its own once the turn starts,
-// and makes a claim the listener answers 503 again after a wait that starts at 1 s and doubles to
-// its cap of 30 s (pi-shared's ROLE_CLAIM_RETRY_FIRST_DELAY_MS and ROLE_CLAIM_RETRY_MAX_DELAY_MS,
-// src/role-claim-retry-delay.ts and src/legion-claim-core.ts): its tries come at 0, 1, 3, 7, 15, 31
-// and 61 s, the last the first after a wait at the cap. The plugin has no bound of its own on its
-// tries, so the window covers its doubling and one wait at the cap.
-const roleTopicClaimWindow = 61 * time.Second
-
 // wokenMessageOwed is whether a role message row is owed to the role of claim view because a wake
-// is already bringing that role back (roleMessage). A released claim is owed it while it has a
-// resume a wake opened that has had no first turn yet (store.Store.OpenPodResume), which the
-// wake's queued start holds. A launched claim, read only once the listener answered that no
-// session holds the role's topic, is owed it while its resume's first turn is still to come or is
-// younger than roleTopicClaimWindow (store.Store.ResumeClaimingTopic): the session claims its
-// topic in a call of its own once that turn starts. The debt ends undelivered when that resume
-// closes with no first turn, as a later release closes it, when the window passes, when the claim
-// is gone (supervise.Claim.Gone) and not released, and when a released claim's issue can no longer
-// be woken (wakeableIssue), which is read only once its resume is open, so a row retried while no
-// wake is coming costs one read. It ends delivered when a publish reaches the session. A claim this
-// daemon does not supervise has the zero view and is owed nothing.
+// is already bringing that role back, or brought it back (roleMessage). A released claim is owed it
+// while it has a resume a wake opened that has had no first turn yet (store.Store.OpenPodResume),
+// which the wake's queued start holds. A launched claim, read only once the listener answered that
+// no session holds the role's topic, is owed it while a wake brought it back
+// (store.Store.WokenClaim) and it is not gone: the session claims its topic in a call of its own
+// once its first turn starts, and makes that claim again, with no limit on its tries, while the
+// listener answers it 503, so the row stays owed until the session holds its topic, as a paused
+// role's held row does (heldMessageOwed). The debt ends undelivered when the claim is gone
+// (supervise.Claim.Gone) and not released, when a released claim's resume closes with no first
+// turn, as a later release closes it, and when a released claim's issue can no longer be woken
+// (wakeableIssue), which is read only once its resume is open, so a row retried while no wake is
+// coming costs one read. It ends delivered when a publish reaches the session. A claim this daemon
+// does not supervise has the zero view and is owed nothing.
 func (r *outbox) wokenMessageOwed(ctx context.Context, view supervise.ClaimView) (bool, error) {
 	if view.Issue == "" || (view.Gone() && !view.Released()) {
 		return false, nil
 	}
 	if !view.Released() {
-		return r.trees.ResumeClaimingTopic(ctx, r.project, view.Issue, view.Token, r.now().UTC().Add(-roleTopicClaimWindow))
+		return r.trees.WokenClaim(ctx, r.project, view.Issue, view.Token)
 	}
 	if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, view.Issue, view.Token); err != nil || !open {
 		return false, err

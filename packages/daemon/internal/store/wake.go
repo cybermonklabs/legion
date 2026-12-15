@@ -674,22 +674,24 @@ func (s *Store) OpenPodResume(ctx context.Context, project, issue string, token 
 	return id, pause, found, err
 }
 
-// ResumeClaimingTopic is whether token's claim has a resume no close ended whose first turn is
-// still to come or came after turnedAfter: a claim whose session may not hold its role's topic yet,
-// since the session claims the topic in a call of its own once its first turn starts (the outbox's
-// roleTopicClaimWindow says how long that can take).
-func (s *Store) ResumeClaimingTopic(ctx context.Context, project, issue string, token claim.Token, turnedAfter time.Time) (bool, error) {
+// WokenClaim is whether a wake brought token's claim back: the claim has a resume no close ended,
+// whether a first turn stamped it or not (pod_resumes_woken_claim). A close ends a resume only
+// while no first turn has stamped it, as a later release or a pause's stop closes it, so a resume
+// a first turn stamped stands for the claim from then on.
+func (s *Store) WokenClaim(ctx context.Context, project, issue string, token claim.Token) (bool, error) {
 	var found bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select exists (select 1 from pod_resumes
-			where project = $1 and issue = $2 and claim = $3 and closed_at is null
-			and (first_turn_at is null or first_turn_at > $4))`, project, issue, string(token), turnedAfter).Scan(&found)
+		return tx.QueryRow(ctx, wokenClaimQuery, project, issue, string(token)).Scan(&found)
 	})
 	if err != nil {
-		return false, fmt.Errorf("read whether %s's claim %s is claiming its topic: %w", issue, token, err)
+		return false, fmt.Errorf("read whether a wake brought back %s's claim %s: %w", issue, token, err)
 	}
 	return found, nil
 }
+
+// wokenClaimQuery is WokenClaim's read, of project, issue and claim.
+const wokenClaimQuery = `select exists (select 1 from pod_resumes
+	where project = $1 and issue = $2 and claim = $3 and closed_at is null)`
 
 // openPodResume is OpenPodResume inside a transaction: OpenPodResume's own; the delivery wake's
 // (TakeDeliveryWake), which reads by it whether the claim has an open resume before it reads a
