@@ -1021,19 +1021,31 @@ func TestAHiddenRowAnswersTheCodeOfAMissingOne(t *testing.T) {
 }
 
 // TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer
-// that sees every row, one hash for two viewers that see the same projects, and another for a
-// viewer that sees others, and keys a request that carries no viewer apart from all of them.
+// that sees every row, one hash for two viewers every clause binds alike, another for a viewer that
+// differs from them in anything a clause or the writer pass reads (the projects it sees, whether it
+// is open, its person, its session), and keys a request that carries no viewer apart from all of
+// them.
 func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	t.Parallel()
 	with := func(viewer model.Viewer) context.Context {
 		return context.WithValue(context.Background(), viewerKey{}, viewer)
 	}
-	open := listAnswerSight(with(model.Viewer{Open: true, Sees: []string{"A"}}))
-	one := listAnswerSight(with(model.Viewer{Restricted: true, Sees: []string{"A", "B"}}))
-	same := listAnswerSight(with(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A", "B"}}))
-	other := listAnswerSight(with(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A"}}))
-	none := listAnswerSight(context.Background())
-	if open != "" || one == "" || one != same || one == other || none == "" || none == one || none == other {
-		t.Fatalf("sights: open %q, restricted A,B %q, open A,B %q, open A %q, no viewer %q", open, one, same, other, none)
+	one := listAnswerSight(with(model.Viewer{Person: "ann", Open: true, AnyPrivate: true, Sees: []string{"A", "B"}}))
+	same := listAnswerSight(with(model.Viewer{Person: "ann", Open: true, AnyPrivate: true, Sees: []string{"A", "B"}}))
+	if open := listAnswerSight(with(model.Viewer{Open: true, Sees: []string{"A"}})); open != "" || one == "" || one != same {
+		t.Fatalf("sights: an open viewer of no private project %q, ann %q and again %q", open, one, same)
+	}
+	for name, other := range map[string]model.Viewer{
+		"sees A alone":  {Person: "ann", Open: true, AnyPrivate: true, Sees: []string{"A"}},
+		"is restricted": {Person: "ann", Restricted: true, AnyPrivate: true, Sees: []string{"A", "B"}},
+		"is bob":        {Person: "bob", Open: true, AnyPrivate: true, Sees: []string{"A", "B"}},
+		"is a session":  {Person: "ann", Session: "s1", Open: true, AnyPrivate: true, Sees: []string{"A", "B"}},
+	} {
+		if sight := listAnswerSight(with(other)); sight == "" || sight == one {
+			t.Errorf("a viewer that %s keys %q, want a sight of its own beside ann's %q", name, sight, one)
+		}
+	}
+	if none := listAnswerSight(context.Background()); none == "" || none == one {
+		t.Fatalf("a request with no viewer keys %q, want a sight apart from ann's %q", none, one)
 	}
 }

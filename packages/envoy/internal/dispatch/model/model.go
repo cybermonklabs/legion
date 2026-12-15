@@ -1069,7 +1069,7 @@ const (
 // that session either way - and RouteStatusReason says why only when RouteStatus is RouteUnknown.
 type IssueRouteReach struct {
 	RouteStatus       *string `json:"route_status"`
-	RouteHolder       *string `json:"route_holder"`
+	RouteHolder       *string `json:"route_holder" sight:"session"`
 	RouteStatusReason *string `json:"route_status_reason"`
 }
 
