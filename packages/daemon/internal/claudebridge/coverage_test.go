@@ -257,6 +257,41 @@ func TestTheCapturesStartAndEachHandoverNameTheClaudeCodeVersion(t *testing.T) {
 	}
 }
 
+// The bridge probes the Claude Code version at every start, so a session whose capture does not
+// start knows it too: each hand-over names the version --version printed, and a probe that fails
+// names none and is logged. 2.1.205 is a release older than any the coverage runs read.
+func TestABridgeWhoseCaptureDoesNotStartKnowsTheClaudeCodeVersion(t *testing.T) {
+	for _, row := range []struct {
+		name, answers, version, logs string
+	}{
+		{name: "a version", answers: "2.1.205 (Claude Code)", version: "2.1.205"},
+		{name: "no version", answers: "garbage", logs: "the Claude Code version is unknown: "},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := coverageRig(t, row.answers, "CLAUDE_CODE_USE_FOUNDRY=1")
+			inbox := r.dialInbox()
+			inbox.writeLine(marked("send", dispatchUUID, sendScript))
+			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+				t.Fatalf("answer = %+v, want taken", got)
+			}
+			r.logged("no capture starts")
+			if start := r.journalHolds(JournalCaptureStart, ""); start != nil {
+				t.Fatalf("a capture started: %+v", start)
+			}
+			handover := r.journalHolds(JournalHandover, dispatchUUID)
+			if handover == nil {
+				t.Fatal("no hand-over recorded")
+			}
+			if handover.CaptureID != "" || handover.ClaudeVersion != row.version {
+				t.Fatalf("the hand-over names capture %q and version %q; want no capture and version %q", handover.CaptureID, handover.ClaudeVersion, row.version)
+			}
+			if row.logs != "" {
+				r.logged(row.logs)
+			}
+		})
+	}
+}
+
 // The scan finds Claude Code's one model-client factory and counts its direct calls: the name
 // followed by `({`, after a byte that ends no identifier or member access. A binary with one more
 // call than the list says for its version fails the comparison, as does a version not on the list.
