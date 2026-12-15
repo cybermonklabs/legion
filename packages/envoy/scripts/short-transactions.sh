@@ -156,6 +156,8 @@ st_sampler_pid=""
 # Each sampler runs as its own process; a lock-manager stall must not delay activity reads.
 st_clock_pid=""
 st_lock_sampler_pid=""
+# The turned tries' refusal and backlog sampler (short-transactions.ts refusal-backlog).
+st_backlog_pid=""
 # The lock-wait phase's NATS server and Envoy listener (st_start_listener), and the listener's URL.
 st_natsd_pid=""
 st_listener_pid=""
@@ -713,22 +715,27 @@ st_sampler_failure() {
   printf 'the %s %s: %s' "$1" "$how" "${said:-its log is empty}"
 }
 
-# Stop all three sampler processes, letting each close its stream and write its counts.
+# Stop the window's sampler processes, letting each close its stream and write its counts; the
+# refusal backlog sampler takes its last read and writes refusal-backlog.json on the same signal.
 st_stop_samplers() {
-  local sampler_status=0 clock_status=0 lock_status=0
-  kill -TERM "$st_sampler_pid" "$st_clock_pid" "$st_lock_sampler_pid" 2>/dev/null || true
+  local sampler_status=0 clock_status=0 lock_status=0 backlog_status=0
+  kill -TERM "$st_sampler_pid" "$st_clock_pid" "$st_lock_sampler_pid" "$st_backlog_pid" 2>/dev/null || true
   wait "$st_sampler_pid" || sampler_status=$?
   wait "$st_clock_pid" || clock_status=$?
   wait "$st_lock_sampler_pid" || lock_status=$?
+  wait "$st_backlog_pid" || backlog_status=$?
   st_sampler_pid=""
   st_clock_pid=""
   st_lock_sampler_pid=""
+  st_backlog_pid=""
   [[ "$sampler_status" -eq 0 ]] ||
     st_die "$(st_sampler_failure sampler "$sampler_status" "$st_out/logs/sampler.log")"
   [[ "$clock_status" -eq 0 ]] ||
     st_die "$(st_sampler_failure "clock sampler" "$clock_status" "$st_out/logs/clock-sampler.log")"
   [[ "$lock_status" -eq 0 ]] ||
     st_die "$(st_sampler_failure "lock sampler" "$lock_status" "$st_out/logs/lock-sampler.log")"
+  [[ "$backlog_status" -eq 0 ]] ||
+    st_die "$(st_sampler_failure "refusal backlog sampler" "$backlog_status" "$st_out/logs/refusal-backlog.log")"
 }
 
 st_cleanup() {
@@ -738,6 +745,7 @@ st_cleanup() {
   st_stop_pid "$st_sampler_pid"
   st_stop_pid "$st_clock_pid"
   st_stop_pid "$st_lock_sampler_pid"
+  st_stop_pid "$st_backlog_pid"
   st_stop_pid "$st_load_pid"
   st_stop_pid "$st_listener_pid"
   st_stop_pid "$st_oidc_pid"
@@ -2234,13 +2242,18 @@ st_drive() {
   st_check_commit "$commit"
   st_evidence_boot
   # The first boot serves until every leased fill pass it started has run (short-transactions.ts
-  # FILL_LEASES), and until a background build of the search indexes it started has ended
-  # (searchIndexBuildState), for at most --fill-limit seconds, so the measured boot owes none of
-  # them: a fill this boot's stop cut short would leave its period unserved and run whole inside the
-  # window, and an unfinished build would start again there, eleven CREATE INDEX CONCURRENTLY over
-  # search_items.
-  st_log "the first boot runs its fills and any background search index build to their end, within ${fill_limit} s (fills.json)"
-  bun "$st_ts" fills --log "$baseline_log" --pid "$baseline_pid" --limit-s "$fill_limit" \
+  # FILL_LEASES), until a background build of the search indexes it started has ended
+  # (searchIndexBuildState), and, at the head, until every project has its meaning vector
+  # partition attached (meaningVectorsVerdict), for at most --fill-limit seconds, so the measured
+  # boot owes none of them: a fill this boot's stop cut short would leave its period unserved and
+  # run whole inside the window, an unfinished build would start again there, eleven CREATE INDEX
+  # CONCURRENTLY over search_items, and an attach would run there under ACCESS EXCLUSIVE on the
+  # default partition. The base has no meaning vectors and reads none.
+  local fills_arm=head
+  [[ "$expect" != baseline ]] || fills_arm=base
+  st_log "the first boot runs its fills, any background search index build and, at the head, every project's meaning vector partition attach to their end, within ${fill_limit} s (fills.json)"
+  ST_FILLS_DATABASE="$admin_conninfo" bun "$st_ts" fills --log "$baseline_log" --pid "$baseline_pid" \
+    --limit-s "$fill_limit" --arm "$fills_arm" --database-env ST_FILLS_DATABASE \
     --out "$st_out/fills.json" ||
     st_die "the first boot's fills did not all run (fills.json): $(bun "$st_ts" get --file "$st_out/fills.json" --key verdict 2>/dev/null || printf 'no record')"
   # The preflight runs once fills has succeeded, on the same boot before it stops: while the
@@ -2314,6 +2327,20 @@ SQL
     kill -0 "$st_lock_sampler_pid" 2>/dev/null ||
       st_die "the lock sampler exited: $(tail -n 5 "$st_out/logs/lock-sampler.log")"
     [[ "$waited" -lt 300 ]] || st_die "the lock sampler took no sample within 60 s"
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+  # The turned tries' refusals, from every serving process's log, and the backlogs they leave,
+  # read now, every 60 s and when the samplers stop (refusal-backlog.json).
+  ST_BACKLOG_DATABASE="$admin_conninfo" bun "$st_ts" refusal-backlog --database-env ST_BACKLOG_DATABASE \
+    --logs "$baseline_work/logs" --ready "$st_work/refusal-backlog.ready" \
+    --out "$st_out/refusal-backlog.json" >"$st_out/logs/refusal-backlog.log" 2>&1 &
+  st_backlog_pid=$!
+  waited=0
+  until [[ -s "$st_work/refusal-backlog.ready" ]]; do
+    kill -0 "$st_backlog_pid" 2>/dev/null ||
+      st_die "the refusal backlog sampler exited: $(tail -n 5 "$st_out/logs/refusal-backlog.log")"
+    [[ "$waited" -lt 300 ]] || st_die "the refusal backlog sampler read nothing within 60 s"
     sleep 0.2
     waited=$((waited + 1))
   done
@@ -2753,7 +2780,9 @@ st_drive_r3_readings() {
 # st_drive, whose locals it reads and sets (post_window_start_us, post_window_end_us). A second
 # load at the recipe's rates and concurrency starts from the revisions the measured load left
 # (short-transactions.ts load --phase post-window); version-insert, claim-commit and
-# search-coverage run under it, with their statement log and their own sampler (small-cases.json).
+# search-coverage run under it, with their statement log and their own sampler (small-cases.json),
+# then main's meaning vector cases, which resume the fill on this copy alone, make its cache cold
+# through PostgreSQL's own container and each read their own speed (meaning-cases.json).
 # The embedding commit's pair around them, read when the load has started and again after them,
 # every 30 s while it proves no speed until the load has run a load span's length, is that span's
 # storage, which post-window-storage records in small-cases.json and the summary judges the cases
@@ -2766,13 +2795,13 @@ st_drive_r3_readings() {
 # post-window-bounds, post-window-bounds.json); the summary judges the cases, so a failed case
 # stops nothing here.
 st_post_window_cases() {
-  local bounds small_s window_s search_s stop_s waited=0 status=0 ready_us verdict
+  local bounds small_s meaning_s window_s search_s stop_s waited=0 status=0 ready_us verdict
   bun "$st_ts" post-window-bounds --duration-s "$duration_s" >"$st_out/post-window-bounds.json" ||
     st_die "could not write the post-window cases' bounds"
   bounds="$(bun "$st_ts" get --file "$st_out/post-window-bounds.json" \
-    --keys small_cases_s,window_row_s,search_exclusion_s,load_stop_s)" ||
+    --keys small_cases_s,meaning_cases_s,window_row_s,search_exclusion_s,load_stop_s)" ||
     st_die "could not read the post-window cases' bounds"
-  { read -r small_s; read -r window_s; read -r search_s; read -r stop_s; } <<<"$bounds"
+  { read -r small_s; read -r meaning_s; read -r window_s; read -r search_s; read -r stop_s; } <<<"$bounds"
   post_window_start_us="$(st_now_us)"
   mkdir -p "$st_out/load/post-window" || st_die "could not make load/post-window"
   st_log "the post-window load starts at the recipe's rates (logs/load-post-window.log)"
@@ -2797,6 +2826,15 @@ st_post_window_cases() {
     --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
     --fixture "$fixture_json" --out "$st_out/small-cases.json" >"$st_out/logs/small-cases.log" 2>&1 ||
     st_log "the load cases ended in an error or at their ${small_s} s bound (logs/small-cases.log); the summary finds no small-cases.json"
+  st_log "the meaning vector cases run under it (logs/meaning-cases.log, meaning-cases.json)"
+  ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" \
+    timeout --signal=TERM --kill-after=30 "${meaning_s}s" bun "$st_ts" meaning-cases \
+    --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
+    --fixture "$fixture_json" --server-log "$baseline_log" --min-ms-per-block "$min_ms_per_block" \
+    --recipe-sh "$st_self" --postgres-control "$st_postgres_control" --postgres-data "$st_postgres_data" \
+    --work "$st_work" --backup-ref "short-transactions-diagnostic-$(basename -- "$st_out")" \
+    --out "$st_out/meaning-cases.json" >"$st_out/logs/meaning-cases.log" 2>&1 ||
+    st_log "the meaning vector cases ended in an error or at their ${meaning_s} s bound (logs/meaning-cases.log); the summary finds no meaning-cases.json"
   while :; do
     st_statements "$stats_conninfo" "$database" "$st_out/statements-post-window-end.json"
     bun "$st_ts" post-window-storage --run "$st_out" --before statements-post-window-start.json \

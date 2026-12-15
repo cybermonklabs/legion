@@ -28,9 +28,11 @@ import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import productionPathTable from "../internal/dispatch/causepaths/paths.json";
 import {
+  type AttachDrive,
   AUX_APPLICATION,
   admitMeasuredServer,
   admitsLaterPass,
+  attachWaitCase,
   awaitQuietComments,
   type BootCohort,
   beginAttempt,
@@ -68,6 +70,9 @@ import {
   drainSettled,
   driveNeedsRetry,
   endSite,
+  type FillBatch,
+  fillBatchCase,
+  fillBatchSize,
   fillsSettled,
   firstAdmitted,
   historyReplacedClosed,
@@ -75,13 +80,19 @@ import {
   hookName,
   intendedWaiters,
   invocationWitness,
+  type LivenessOwner,
   type LoadSpanRead,
   type LoggedWindow,
+  livenessCase,
   lockWaitBudget,
   lockWaitSchedule,
   loggedReadTies,
   loggedTransactions,
+  MAIN_WAITS_REFUSAL,
+  MEANING_CASE_IDS,
   type MeaningCatalog,
+  type MeaningVectorsRead,
+  meaningVectorsVerdict,
   measureCommentList,
   type NodePauseInput,
   newLockWaitsFile,
@@ -89,8 +100,10 @@ import {
   type OwnerSource,
   observationHealth,
   type ParkedRead,
+  PENDING_FILL_BEGAN,
   PUBLISHER_HOLD_SHARE_STATEMENT,
   parkedState,
+  pgTextArray,
   pickProtectedRead,
   postgresScramVerifier,
   postWindowBounds,
@@ -101,12 +114,15 @@ import {
   productionPathTableProblems,
   type ReadWitness,
   type RecoverySnapshot,
+  type RefusalBacklogRecord,
   type RestartAdmission,
   readRollbackRows,
   readWitnessMissing,
   reconcileEvidence,
   reconcileProblems,
   recordCohort,
+  refusalBacklogSection,
+  relationWaitMs,
   restartAuxServer,
   retireCohort,
   retireIntake,
@@ -115,6 +131,7 @@ import {
   rowHoldStatements,
   runSiteCleanups,
   SampleOutput,
+  SERVER_WRITER_PREFIXES,
   type SearchExclusionRecord,
   SITES,
   type SmallCase,
@@ -123,6 +140,7 @@ import {
   searchExclusionCase,
   searchIndexBuildState,
   searchTransactions,
+  serverWriterPrefixProblems,
   setupSite,
   shutdownProblems,
   siteBootId,
@@ -134,9 +152,12 @@ import {
   statementExecutions,
   statementLogWitness,
   storageGate,
+  type TryDrive,
   transactionEvidence,
+  tryDriveCase,
   WATERMARK_MADE_HOLD,
   type WaitRecord,
+  type WaitSampling,
   type WindowRow,
   type WindowState,
   waitProblems,
@@ -144,6 +165,7 @@ import {
   windowInvocations,
   windowRowAttempts,
   windowRowCase,
+  withCold,
   withinBound,
   withPostWindowStorage,
   withSamplerCoverage,
@@ -452,6 +474,13 @@ type R3Case = Partial<{
 /** What a case changes of the run that passes the head's expectation. */
 interface Case {
   transactions?: Tx[];
+  /** The lock-wait phase's arm, the head's by default; the base's leaves main's meaning sites out. */
+  arm?: "head" | "base";
+  /**
+   * The refusal backlog sampler's record (refusal-backlog.json); by default backlogs that stay
+   * flat, read from the run's first boot to past its window, with no refusal; null writes none.
+   */
+  backlog?: RefusalBacklogRecord | null;
   /** The measured load's end in run.json, LOCK_END by default: it runs on through the lock-wait phase. */
   loadEndUs?: number;
   /** The lock-wait phase's start in run.json, LOAD_END by default: the load span's end. */
@@ -1233,6 +1262,8 @@ const HEAD_STATEMENTS: Record<string, string> = {
   "comment-watermark-unowned":
     "select 1 from comment_watermarks where issue_key = $1 or artifact_id = $2 for update",
   "publisher-hold-row": "select 1 from duty_holds where name = $1 for share",
+  "meaning-owner":
+    "select pg_advisory_lock_shared(hashtextextended('meaning_vectors:' || $1::text || '/' || split_part($2::text, '#', 1), 0))",
 };
 
 /** sites is the plan's sites; the plan is read once the inputs are written. */
@@ -1391,6 +1422,18 @@ function headWaits(): Record<string, unknown>[] {
         },
       };
     }
+    // A turned try reaches the hold by its own refusal line, and no request of it waits.
+    const tried = SITES.find((candidate) => candidate.id === planned.id)?.tries;
+    if (tried !== undefined) {
+      const record = wait(planned, [], "refused try");
+      return {
+        ...record,
+        reached: {
+          ...record.reached,
+          refusal: { at_us: LOAD_END + 2 * S, site: tried.site, owner: "owner", line: "refused" },
+        },
+      };
+    }
     return planned.lock === "cursor"
       ? noWaitWait()
       : waiter === null
@@ -1462,6 +1505,32 @@ function writePostgresRecords(dir: string) {
       })
     );
   }
+}
+
+/**
+ * flatBacklog is a refusal backlog sampler's record whose backlogs stay as they were from its
+ * first read, at fromUs, to its last, at toUs, with no refusal and nothing to probe.
+ */
+function flatBacklog(fromUs: number, toUs: number): RefusalBacklogRecord {
+  const figures = {
+    pending_embeddings: 40,
+    owed_issues: 2,
+    owner_repairs: 0,
+    unattached_projects: 0,
+    task_progress_drift: 0,
+  };
+  return {
+    schema: "short-transactions/refusal-backlog/v1",
+    every_s: 60,
+    started_us: fromUs,
+    ended_us: toUs,
+    samples: [
+      { at_us: fromUs, figures, errors: {} },
+      { at_us: toUs, figures, errors: {} },
+    ],
+    refusals: [],
+    probes: [],
+  };
 }
 
 /** writeRun writes a run directory for c and answers its path. */
@@ -1575,6 +1644,11 @@ function writeRun(c: Case): string {
     join(dir, "samples.ndjson.gz"),
     gzipSync(lines.map((line) => `${JSON.stringify(line)}\n`).join(""))
   );
+  if (c.backlog !== null)
+    writeFileSync(
+      join(dir, "refusal-backlog.json"),
+      JSON.stringify(c.backlog ?? flatBacklog(T0, WINDOW_END + extra + 2 * S))
+    );
   writeFileSync(
     join(dir, "run.json"),
     JSON.stringify({
@@ -1968,7 +2042,7 @@ function writeRun(c: Case): string {
     // The record as the phase writes it: opened empty, each site's attempt named in flight and
     // then cleared as the site ends.
     const file = newLockWaitsFile({
-      arm: "head",
+      arm: c.arm ?? "head",
       plan: runInputs.lock_waits as unknown as Parameters<typeof newLockWaitsFile>[0]["plan"],
       database: "st_run",
       sessions: sessions as unknown as Parameters<typeof newLockWaitsFile>[0]["sessions"],
@@ -1983,7 +2057,19 @@ function writeRun(c: Case): string {
       schedule,
     });
     file.started_us = LOAD_END;
-    for (const [index, wait] of (c.waits ?? headWaits()).entries()) {
+    // A base phase drives none of main's meaning vector sites: each is recorded not applicable
+    // with its reason (Site.baseAbsent) and has no record, as lock-waits --arm base writes it.
+    const absent = (id: unknown) =>
+      c.arm === "base" && SITES.find((site) => site.id === id)?.mainBaseline !== undefined;
+    if (c.arm === "base")
+      file.not_applicable = SITES.filter(
+        (site) =>
+          absent(site.id) &&
+          runInputs.lock_waits.sites.some((planned: { id: string }) => planned.id === site.id)
+      ).map((site) => ({ id: site.id, reason: site.baseAbsent ?? "" }));
+    for (const [index, wait] of (c.waits ?? headWaits())
+      .filter((record) => !absent(record.id))
+      .entries()) {
       const lane = laneOf.get(String(wait.id)) ?? 1;
       beginAttempt(file, {
         lane,
@@ -2152,6 +2238,7 @@ interface Analysis {
     drives_again: { site: string; pause: string; final: boolean }[];
   } | null;
   census: { transactions: Record<string, unknown>[] };
+  concurrent_index_builds: Record<string, unknown>[];
   paths: { id: string; phases: { measured: { over_5s: number } } }[];
   notes: string[];
   cold_phase: {
@@ -3059,6 +3146,7 @@ function baselineRun(confirmed: (tx: Tx) => boolean, extra: Case = {}): string {
   const transactions = baselineTransactions();
   const waiters = transactions.slice(R1_STATEMENTS.length);
   return writeRun({
+    arm: "base",
     transactions,
     r3: { Transactions: transactions.filter(confirmed).map((tx) => r3Of(tx, 7000)) },
     waits: sites().map((planned, n) =>
@@ -3885,7 +3973,8 @@ for (const moves of [1, 0]) {
     const watch = async (strings: TemplateStringsArray, ...args: unknown[]) => {
       order.push("watch");
       expect(strings.join("?")).toContain("pg_blocking_pids");
-      expect(args).toEqual(["dispatch-settlement", 77]);
+      // The settlement by its prefix alone, or in a test-hook name (<prefix>:<boot>:<seq>).
+      expect(args).toEqual(["dispatch-settlement", 20, "dispatch-settlement:", 77]);
       return [{ queued: ++polls >= 2 }];
     };
     const phase = {
@@ -5068,6 +5157,7 @@ function boundedBaseline(waiterS: number, r3AgeMs: number | null, pairing: "sepa
   const waiters = transactions.slice(R1_STATEMENTS.length);
   return analyze(
     writeRun({
+      arm: "base",
       inputs: bounded,
       transactions,
       r3: {
@@ -5446,6 +5536,7 @@ test("the base reproduces an R1 group in the cold phase alone, and the analysis 
   const waiters = transactions.slice(R1_STATEMENTS.length);
   const run = (confirmCold: boolean) =>
     writeRun({
+      arm: "base",
       transactions: [...groups, ...waiters],
       r3Cold: { Transactions: confirmCold ? groups.map((tx) => r3Of(tx, 7000)) : [] },
       r3: { Transactions: waiters.map((tx) => r3Of(tx, 7000)) },
@@ -7524,6 +7615,8 @@ test("fills waits for every fill pass, and fails on a pass cut short, a server g
         String(pid),
         "--limit-s",
         String(limit),
+        "--arm",
+        "base",
         "--out",
         join(dir, "fills.json"),
       ],
@@ -7537,7 +7630,8 @@ test("fills waits for every fill pass, and fails on a pass cut short, a server g
   );
   const whole = await fills(ran, process.pid, 5);
   expect(whole.exit).toBe(0);
-  expect(whole.record.verdict).toBe("every fill pass ran");
+  expect(whole.record.verdict).toBe(`every fill pass ran; ${BASE_MEANING}`);
+  expect(whole.record.meaning_vectors).toEqual({ arm: "base", read: null, verdict: BASE_MEANING });
   const cutShort = await fills(
     [
       ...ran.slice(0, 2),
@@ -7565,7 +7659,7 @@ test("fills waits for every fill pass, and fails on a pass cut short, a server g
   const built = await fills([...ran, background, builtThere], process.pid, 5);
   expect(built.exit).toBe(0);
   expect(built.record.verdict).toBe(
-    "every fill pass ran and the background search index build ended"
+    `every fill pass ran and the background search index build ended; ${BASE_MEANING}`
   );
   expect(built.record.search_index_build).toEqual({ started: background, built: builtThere });
   const building = await fills([...ran, background], process.pid, 1);
@@ -7577,6 +7671,77 @@ test("fills waits for every fill pass, and fails on a pass cut short, a server g
   expect(both.exit).toBe(1);
   expect(both.record.verdict).toBe(
     "the server exited before the pass of text-tree-fill ran and the background search index build ended"
+  );
+});
+
+/** The base's verdict on main's meaning vectors, which it has none of. */
+const BASE_MEANING = "the base has no meaning_vectors, so its partition pass settles at once";
+
+test("A1: at the head the first boot waits for every project's meaning vector partition, records that no graph exists, and fails at once on a state production's after the roll is not; the base reads nothing", async () => {
+  const read = (over: Partial<MeaningVectorsRead> = {}): MeaningVectorsRead => ({
+    present: true,
+    projects: 3,
+    missing_count: 0,
+    missing: [],
+    partitions: 3,
+    graphs: 0,
+    fill: { done: false, paused: true, backup_ref: false },
+    ...over,
+  });
+  expect(meaningVectorsVerdict("base", null)).toEqual({
+    pending: null,
+    problems: [],
+    settled: BASE_MEANING,
+  });
+  expect(meaningVectorsVerdict("head", read())).toEqual({
+    pending: null,
+    problems: [],
+    settled:
+      "every one of 3 projects has its meaning vector partition attached, and no partition graph exists while the fill is paused",
+  });
+  // A project whose partition the boot's pass has not attached yet is waited for.
+  expect(
+    meaningVectorsVerdict("head", read({ missing_count: 2, missing: ["ALPHA", "BETA"] }))
+  ).toMatchObject({
+    pending: "2 of 3 projects' meaning vector partitions (ALPHA, BETA)",
+    problems: [],
+  });
+  // A head with no meaning vectors, a fill not paused or resumed with a backup, or a graph built
+  // fails at once: none of them is production's state after the roll.
+  expect(meaningVectorsVerdict("head", read({ present: false })).problems).toEqual([
+    "the head has no meaning_vectors table, so it is no build with main's meaning vectors (#9277)",
+  ]);
+  expect(
+    meaningVectorsVerdict("head", read({ fill: { done: false, paused: false, backup_ref: true } }))
+      .problems
+  ).toEqual([
+    "the meaning vector fill stands running with a backup_ref, where a counted run keeps production's state after the roll: the fill paused, not done, with no backup_ref",
+  ]);
+  expect(meaningVectorsVerdict("head", read({ fill: null })).problems).toEqual([
+    "the head has no meaning_vectors_fill row",
+  ]);
+  expect(meaningVectorsVerdict("head", read({ graphs: 1 })).problems).toEqual([
+    "1 meaning vector partitions hold a graph (<partition>_hnsw) while the fill is paused, which production's state after the roll holds none of",
+  ]);
+  // The head reads its meaning vectors from the run's copy, so it cannot run without it.
+  const refused = Bun.spawnSync([
+    process.execPath,
+    SCRIPT,
+    "fills",
+    "--log",
+    join(work, "no-boot1.log"),
+    "--pid",
+    String(process.pid),
+    "--limit-s",
+    "1",
+    "--arm",
+    "head",
+    "--out",
+    join(work, "no-fills.json"),
+  ]);
+  expect(refused.exitCode).not.toBe(0);
+  expect(refused.stderr.toString()).toContain(
+    "--arm head needs --database-env: the head reads its meaning vectors"
   );
 });
 
@@ -14069,7 +14234,7 @@ bun() {
   done
   case "$sub" in
     post-window-bounds) printf '{}\n' ;;
-    get) [[ " $all " == *" verdict "* ]] && printf 'pass\n' || printf '5\n5\n5\n5\n' ;;
+    get) [[ " $all " == *" verdict "* ]] && printf 'pass\n' || printf '5\n5\n5\n5\n5\n' ;;
     post-window-storage)
       printf 'post-window-storage %s\n' "$([[ -e "$st_work/load.alive" ]] && echo load || echo no-load)" >>"$ST_RECORD"
       ;;
@@ -14099,6 +14264,7 @@ printf 'span %s %s\n' "$([[ -n "$post_window_start_us" ]] && echo start)" "$([[ 
   expect(readFileSync(record, "utf8").split("\n").filter(Boolean)).toEqual([
     "statements statements-post-window-start.json load",
     "small-cases load -",
+    "meaning-cases load -",
     "statements statements-post-window-end.json load",
     "post-window-storage load",
     "window-row no-load stopped",
@@ -14529,9 +14695,13 @@ test("F1: the diagnostic verdict reads the producers' own records, keeps every a
     ...(ioOnly ? { io_only: true } : {}),
     reasons: verdict === "pass" ? [] : ["its transaction ran at least 7300 ms, over 5000 ms"],
   });
-  const every = ["version-insert", "claim-commit", "search-coverage", "window-row"].map((id) =>
-    smallCase(id)
-  );
+  const every = [
+    "version-insert",
+    "claim-commit",
+    "search-coverage",
+    "window-row",
+    ...MEANING_CASE_IDS,
+  ].map((id) => smallCase(id));
   // The post-window load's storage gate, from the embedding commit's pair around it: 2,000 blocks
   // read past the first read, 1 ms a block (slower than production's 0.687) or 0.2 ms (faster).
   const commitRead = (calls: number, read: number, readMs: number) => ({
@@ -14584,12 +14754,13 @@ test("F1: the diagnostic verdict reads the producers' own records, keeps every a
       join(dir, "search-exclusion.json"),
       JSON.stringify(change.record ?? search.record)
     );
-    // The load cases' file and window-row's, as their two commands write them after the window.
+    // The load cases' file, window-row's and the meaning cases', as their commands write them
+    // after the window.
     const cases = change.cases ?? every;
     writeFileSync(
       join(dir, "small-cases.json"),
       JSON.stringify({
-        cases: cases.filter((one) => one.id !== "window-row"),
+        cases: cases.filter((one) => !MEANING_CASE_IDS.includes(one.id) && one.id !== "window-row"),
         sessions: [],
         storage: "storage" in change ? change.storage : postGate(2050),
       })
@@ -14597,6 +14768,13 @@ test("F1: the diagnostic verdict reads the producers' own records, keeps every a
     writeFileSync(
       join(dir, "window-row.json"),
       JSON.stringify({ cases: cases.filter((one) => one.id === "window-row"), sessions: [] })
+    );
+    writeFileSync(
+      join(dir, "meaning-cases.json"),
+      JSON.stringify({
+        cases: cases.filter((one) => MEANING_CASE_IDS.includes(one.id)),
+        sessions: [],
+      })
     );
     const out = join(dir, "diagnostic-summary.json");
     const ran = Bun.spawnSync([
@@ -14748,8 +14926,36 @@ test("F1: the diagnostic verdict reads the producers' own records, keeps every a
     preflight: { expected_environment: { problems: ["the run holds no match-manifest.json"] } },
   });
   writeFileSync(join(dir, "run.json"), runText);
-  expect(write({ cases: every.slice(0, 3) }).summary.reasons).toEqual([
+  expect(write({ cases: every.filter((one) => one.id !== "window-row") }).summary.reasons).toEqual([
     "small case window-row did not run",
+  ]);
+  // The meaning cases (meaning-cases.json) each count as a small case: one not run, or not
+  // passed, fails the summary, and a run with no meaning-cases.json names every case.
+  expect(
+    write({ cases: every.filter((one) => one.id !== "meaning-liveness") }).summary.reasons
+  ).toEqual(["small case meaning-liveness did not run"]);
+  expect(
+    write({
+      cases: every.map((one) =>
+        one.id === "meaning-fill-batch" ? smallCase(one.id, "unproven") : one
+      ),
+    }).summary.reasons
+  ).toEqual(["small case meaning-fill-batch: unproven"]);
+  write();
+  rmSync(join(dir, "meaning-cases.json"));
+  const noMeaning = Bun.spawnSync([
+    process.execPath,
+    SCRIPT,
+    "diagnostic-summary",
+    "--run",
+    dir,
+    "--out",
+    join(dir, "diagnostic-summary.json"),
+  ]);
+  expect(noMeaning.exitCode).toBe(1);
+  expect(JSON.parse(readFileSync(join(dir, "diagnostic-summary.json"), "utf8")).reasons).toEqual([
+    "the run holds no meaning-cases.json",
+    ...MEANING_CASE_IDS.map((id) => `small case ${id} did not run`),
   ]);
   expect(
     write({
@@ -14821,7 +15027,7 @@ test("F1: the diagnostic verdict reads the producers' own records, keeps every a
   expect(JSON.parse(readFileSync(join(dir, "diagnostic-summary.json"), "utf8")).reasons).toContain(
     "the run holds no analysis.json"
   );
-}, 20_000);
+}, 60_000);
 
 /**
  * The statements a comment-list read runs, as pg_stat_statements kept their texts when a Postgres
@@ -15137,14 +15343,21 @@ test("G2: the summary reports each list's forms with the head/main ratio, the re
   ]);
 });
 
-test("G3: the post-window bounds count the comment-list step, two boots, the warm-ups, the timed reads and the stops, in the diagnostic's total", () => {
+test("G3: the post-window bounds count the comment-list step, two boots, the warm-ups, the timed reads and the stops, and the meaning cases' bound, in the diagnostic's total", () => {
   const bounds = JSON.parse(
     Bun.spawnSync([process.execPath, SCRIPT, "post-window-bounds"]).stdout.toString()
   );
   // Two boots of 300 s, the warm-ups' 600 s, the reads' 1200 s, the stops' 45 s and a minute.
   expect(bounds.comment_list_s).toBe(2505);
+  // B1's 900 s span, a cold reset and a batch past it (1,260); three try drives of a 6 s hold and
+  // two 60 s batches (378); B2's copy and build of 1,800 s each, a cold reset and the commit
+  // (3,960); B4's control hold and commit, its drive's 120 s reach and 6 s hold, its 120 s wait
+  // for the write and its PATCH's 120 s (432); B3's cold reset and attach (360); B6's cold reset
+  // and 180 s span (480); B5's 240 s span and a 120 s request (360); 30 statements (1,800).
+  expect(bounds.meaning_cases_s).toBe(9030);
   expect(bounds.total_s).toBe(
     bounds.small_cases_s +
+      bounds.meaning_cases_s +
       bounds.window_row_s +
       bounds.search_exclusion_s +
       bounds.storage_s +
@@ -15773,8 +15986,8 @@ test("R9-2: a parked-lane site's reach is only its intended writer's own stateme
   expect(atBase(release, released)).toBe(true);
   expect(atBase(queued, claimed)).toBe(true);
   const names = [
-    "dispatch-comment-claim-refresh",
-    "dispatch-comment-claim-release",
+    "dispatch-comment-refresh",
+    "dispatch-comment-release",
     "dispatch-comment-claim-queued",
   ];
   for (const [index, site] of [refresh, release, queued].entries()) {
@@ -15915,7 +16128,7 @@ test("R9-3: a watermark row wait pairs only with its own backend's write of the 
     `the advisory request of pid 901 (9/1) has no write of its delivery on its own backend in a later transaction carrying ${name}:${FIXTURE_BOOT}:901`;
   for (const [id, name] of [
     ["delivery-resolution", "dispatch-comment-resolution"],
-    ["mention-claim-refresh", "dispatch-comment-claim-refresh"],
+    ["mention-claim-refresh", "dispatch-comment-refresh"],
   ] as const) {
     for (const rows of [
       [other(903, w1.to + 0.1 * S)],
@@ -15944,7 +16157,7 @@ test("R9-3: a watermark row wait pairs only with its own backend's write of the 
     ];
   expect(verdict(unrelated)).toMatchObject({
     verdict: null,
-    problems: [unpaired("dispatch-comment-claim-refresh")],
+    problems: [unpaired("dispatch-comment-refresh")],
   });
   // The intended writer the drive saw reach the site must be its writer and among the paired
   // calls; one no poll saw cannot be placed after its probe's park either (parkedProblems).
@@ -15961,7 +16174,7 @@ test("R9-3: a watermark row wait pairs only with its own backend's write of the 
     verdict: null,
     problems: [
       "its intended writer, pid 950, is among no waiters seen, so whether it came after its probe's send parked is unknown",
-      `the reach, pid 950, carried no name, not its writer's name, dispatch-comment-claim-refresh, of boot ${FIXTURE_BOOT}`,
+      `the reach, pid 950, carried no name, not its writer's name, dispatch-comment-refresh, of boot ${FIXTURE_BOOT}`,
       "the intended writer that reached the site, pid 950, has no protected write paired",
     ],
   });
@@ -16217,7 +16430,7 @@ test("R11a-3: a parked-lane drive has a verdict only where its intended writer c
         backend_start_us: BACKEND_START,
         vxid: "9/1",
         query: w1.query,
-        application_name: `dispatch-comment-claim-refresh:${FIXTURE_BOOT}:901`,
+        application_name: `dispatch-comment-refresh:${FIXTURE_BOOT}:901`,
       };
     return one;
   };
@@ -17110,6 +17323,7 @@ function dutyBesideBaseline(pairing: "separate" | "shared") {
   const waiters = transactions.slice(R1_STATEMENTS.length);
   return analyze(
     writeRun({
+      arm: "base",
       transactions: [...transactions, duty],
       r3: {
         Transactions: [...transactions, duty]
@@ -17188,13 +17402,13 @@ test(`${R11H_1}: at the head duty's long renewal is the census's other, and a pa
   const hold = "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold";
   const parked = {
     id: "mention-claim-refresh",
-    writer_name: "dispatch-comment-claim-refresh",
+    writer_name: "dispatch-comment-refresh",
     writer_boot: FIXTURE_BOOT,
     waiters: [
       {
         ...dutyWaiter(duty),
         query: hold,
-        application_name: `dispatch-comment-claim-refresh:${FIXTURE_BOOT}:961`,
+        application_name: `dispatch-comment-refresh:${FIXTURE_BOOT}:961`,
       },
       { ...dutyWaiter(duty), pid: 962, query: hold, application_name: "short-transactions-aux" },
     ],
@@ -17279,8 +17493,8 @@ test("R11i-1: a parked lane pairs only its named writer: another caller's wait i
     return one;
   };
   for (const [id, mode, name] of [
-    ["mention-claim-refresh", "hold", "dispatch-comment-claim-refresh"],
-    ["mention-claim-release", "contention", "dispatch-comment-claim-release"],
+    ["mention-claim-refresh", "hold", "dispatch-comment-refresh"],
+    ["mention-claim-release", "contention", "dispatch-comment-release"],
   ] as const) {
     expect(judgedPairs(drive(id, [writer], mode))).toEqual({
       verdict: "separate",
@@ -17456,7 +17670,7 @@ test("R11j-1: at the head a named site's writer is its name alone: an unnamed wa
 });
 
 test("R11j-2: a named wait pairs only with a write of its own invocation, by its whole test-hook name, on its own backend in a later transaction: a reused session, a later call of the same writer, a write in the waiting transaction or under another name leaves the drive without a verdict", () => {
-  const name = "dispatch-comment-claim-refresh";
+  const name = "dispatch-comment-refresh";
   const invocation = (seq: number) => `${name}:${FIXTURE_BOOT}:${seq}`;
   const writer: Tx = {
     pid: 901,
@@ -17519,7 +17733,7 @@ test("R11j-3: a boot's drain covers its backends in a writer's named wait, by it
   // another boot's backend in a named wait.
   let activity = [
     { pid: 41, start_us: "1000", application_name: AUX_APPLICATION },
-    { pid: 42, start_us: "2000", application_name: "dispatch-comment-claim-refresh:b-other:3" },
+    { pid: 42, start_us: "2000", application_name: "dispatch-comment-refresh:b-other:3" },
     { pid: 43, start_us: "3000", application_name: AUX_APPLICATION },
   ];
   let reads = 0;
@@ -17553,10 +17767,10 @@ test("R11j-3: a boot's drain covers its backends in a writer's named wait, by it
   // which no read saw under the boot's own name, waits named with the boot's id.
   cohort.stop();
   activity = [
-    { pid: 41, start_us: "1000", application_name: "dispatch-comment-claim-release" },
-    { pid: 42, start_us: "2000", application_name: "dispatch-comment-claim-refresh:b-other:3" },
-    { pid: 43, start_us: "4000", application_name: "dispatch-comment-claim-refresh:b-other:4" },
-    { pid: 47, start_us: "9000", application_name: "dispatch-comment-claim-release:b-aux:6" },
+    { pid: 41, start_us: "1000", application_name: "dispatch-comment-release" },
+    { pid: 42, start_us: "2000", application_name: "dispatch-comment-refresh:b-other:3" },
+    { pid: 43, start_us: "4000", application_name: "dispatch-comment-refresh:b-other:4" },
+    { pid: 47, start_us: "9000", application_name: "dispatch-comment-release:b-aux:6" },
   ];
   expect(await cohortBackends(watch, AUX_APPLICATION, cohort)).toEqual([41, 47]);
   expect(await cohortBackends(watch, AUX_APPLICATION)).toEqual([]);
@@ -17599,8 +17813,8 @@ test("R11j-3: a boot's drain covers its backends in a writer's named wait, by it
   activity = [
     { pid: 44, start_us: "5000", application_name: AUX_APPLICATION },
     { pid: 45, start_us: "6000", application_name: AUX_APPLICATION },
-    { pid: 48, start_us: "8000", application_name: "dispatch-comment-claim-refresh:b-late:2" },
-    { pid: 49, start_us: "8500", application_name: "dispatch-comment-claim-refresh:b-other:2" },
+    { pid: 48, start_us: "8000", application_name: "dispatch-comment-refresh:b-late:2" },
+    { pid: 49, start_us: "8500", application_name: "dispatch-comment-refresh:b-other:2" },
   ];
   await booted.stop();
   expect(order).toEqual(["stopped with 44,45,48 recorded"]);
@@ -17615,7 +17829,7 @@ test("R11j-3: a boot's drain covers its backends in a writer's named wait, by it
     const recorded = recordCohort(watch, application, 60_000);
     await recorded.read();
     recorded.stop();
-    activity = [{ pid: 46, start_us: "7000", application_name: "dispatch-comment-claim-release" }];
+    activity = [{ pid: 46, start_us: "7000", application_name: "dispatch-comment-release" }];
     let drainReads = 0;
     let standing: number[] | null = null;
     const draining = {
@@ -17727,34 +17941,34 @@ test("R11j-4: at the base a named site's writer is its own statement, or its COM
 });
 
 test("R11k-1: a head writer is its name and the boot of the server serving its site, in a test-hook name: the same writer in another boot, the intake's beside the auxiliary server's, a name with no number or a malformed boot, or a drive with no boot read is never the writer", () => {
-  expect(hookName("dispatch-comment-claim-refresh:b1a2-c:17")).toEqual({
-    name: "dispatch-comment-claim-refresh",
+  expect(hookName("dispatch-comment-refresh:b1a2-c:17")).toEqual({
+    name: "dispatch-comment-refresh",
     boot: "b1a2-c",
     seq: "17",
   });
   // Unset, the boot is the process's pid.
   expect(hookName("dispatch-settlement:4242:3")?.boot).toBe("4242");
   for (const malformed of [
-    "dispatch-comment-claim-refresh",
-    "dispatch-comment-claim-refresh:b1",
+    "dispatch-comment-refresh",
+    "dispatch-comment-refresh:b1",
     ":b1:3",
-    "dispatch-comment-claim-refresh:b1:",
-    "dispatch-comment-claim-refresh:b1:3a",
-    "dispatch-comment-claim-refresh:B1:3",
-    "dispatch-comment-claim-refresh:b123456789abc:3",
+    "dispatch-comment-refresh:b1:",
+    "dispatch-comment-refresh:b1:3a",
+    "dispatch-comment-refresh:B1:3",
+    "dispatch-comment-refresh:b123456789abc:3",
     AUX_APPLICATION,
   ])
     expect(hookName(malformed)).toBeNull();
   const refresh = SITES.find((candidate) => candidate.id === "mention-claim-refresh");
   if (refresh === undefined) throw new Error("no mention-claim-refresh site");
   const hold = "select pg_advisory_lock($1, hashtext($2::text)) as owner_lock_hold";
-  const writer = { name: "dispatch-comment-claim-refresh", boot: "b-aux" };
+  const writer = { name: "dispatch-comment-refresh", boot: "b-aux" };
   const reach = (application: string, boot: string | null = writer.boot) =>
     writerReach(refresh, { query: hold, application_name: application }, { ...writer, boot });
-  expect(reach("dispatch-comment-claim-refresh:b-aux:5")).toBe(true);
-  expect(reach("dispatch-comment-claim-refresh:b-intake:5")).toBe(false);
-  expect(reach("dispatch-comment-claim-refresh")).toBe(false);
-  expect(reach("dispatch-comment-claim-refresh:b-aux:5", null)).toBe(false);
+  expect(reach("dispatch-comment-refresh:b-aux:5")).toBe(true);
+  expect(reach("dispatch-comment-refresh:b-intake:5")).toBe(false);
+  expect(reach("dispatch-comment-refresh")).toBe(false);
+  expect(reach("dispatch-comment-refresh:b-aux:5", null)).toBe(false);
   // The boot a drive records is the one of the server serving its site as the holder takes the
   // lock; the measured server, or no server serving, has none.
   const servers = {
@@ -17811,4 +18025,523 @@ test("R11k-1: a head writer is its name and the boot of the server serving its s
   ).find((one) => one.id === id);
   expect(report?.sampled_over_5s).toBe(0);
   expect(report?.other_waiting_transactions.map((one) => one.pid)).toEqual([964]);
+});
+
+test("P1: every writer name the recipe reads is one of the server's writer prefixes, spelled as the server's Go source spells it", () => {
+  const go = [
+    "../internal/dispatch/api/comment_delivery.go",
+    "../internal/dispatch/api/issue_patch.go",
+    "../internal/dispatch/docs/testhooks.go",
+  ].map((file) => readFileSync(join(import.meta.dir, file), "utf8"));
+  // Every tree defines the issue patch's and the settlement's, so the read reaches the source.
+  for (const constant of ["IssuePatchApplicationName", "SettlementApplicationName"])
+    expect(go.some((source) => new RegExp(`\\b${constant}\\s*=\\s*"`).test(source))).toBe(true);
+  expect(serverWriterPrefixProblems(go)).toEqual([]);
+  expect(new Set(Object.values(SERVER_WRITER_PREFIXES)).size).toBe(8);
+  // A server that spells a writer another way than the recipe is refused by name.
+  expect(
+    serverWriterPrefixProblems([
+      'const (\n\tCommentClaimRefreshApplicationName = "dispatch-comment-claim-refresh"\n)',
+    ])
+  ).toEqual([
+    'the server spells CommentClaimRefreshApplicationName "dispatch-comment-claim-refresh", the recipe "dispatch-comment-refresh"',
+  ]);
+});
+
+test("R12 A2: a concurrent index build's transaction open past 5 s in the measured window is listed apart with its length, never in the census, fails nothing, and the analysis tells the architect", () => {
+  const build: Tx = {
+    pid: 821,
+    vxid: "12/21",
+    from: LOAD_END + 2 * S,
+    to: LOAD_END + 11 * S,
+    query:
+      'create index concurrently if not exists "meaning_vectors_p_alpha_hnsw" on public."meaning_vectors_p_alpha" using hnsw (embedding_prefix halfvec_cosine_ops)',
+  };
+  const dropped: Tx = {
+    ...build,
+    pid: 822,
+    vxid: "12/22",
+    query: 'drop index concurrently if exists public."meaning_vectors_p_alpha_hnsw"',
+  };
+  const result = analyze(writeRun({ transactions: [...headTries(), build, dropped] }), "head");
+  expect(result.failures).toEqual([]);
+  expect(result.exit).toBe(0);
+  // The undo control: counted as an ordinary transaction, each would stand in the census.
+  expect(result.census.transactions.filter((tx) => tx.pid === 821 || tx.pid === 822)).toEqual([]);
+  expect(result.concurrent_index_builds.map((tx) => [tx.pid, tx.phase])).toEqual([
+    [821, "measured"],
+    [822, "measured"],
+  ]);
+  for (const tx of result.concurrent_index_builds)
+    expect(tx.open_at_least_ms as number).toBeGreaterThan(5000);
+  expect(result.concurrent_index_builds[0]?.statement).toBe(build.query);
+  expect(result.notes).toContainEqual(
+    expect.stringContaining(
+      "2 transactions of a concurrent index build (CREATE or DROP INDEX CONCURRENTLY) stood in the window"
+    )
+  );
+  // An ordinary index build is no concurrent one: it stays the census's.
+  const plain = analyze(
+    writeRun({
+      transactions: [
+        ...headTries(),
+        {
+          ...build,
+          query: "create index meaning_vectors_p_alpha_id on meaning_vectors_p_alpha (id)",
+        },
+      ],
+    }),
+    "head"
+  );
+  expect(plain.concurrent_index_builds).toEqual([]);
+  expect(plain.census.transactions).toContainEqual(expect.objectContaining({ pid: 821 }));
+});
+
+test("R12 A2b: a long transaction R3 alone saw whose stack names a concurrent index build is listed apart as unresolved and fails nothing, though the meaning-default path's frames name that build; any other such stack still fails", () => {
+  const build = {
+    ...unseenR3(
+      841,
+      "dispatch/store.(*Store).createMeaningVectorIndex meaning_vectors_indexes.go:160 < dispatch/store.(*Store).BuildMeaningVectorIndexes meaning_vectors_indexes.go:60 < dispatch/api.RunMeaningVectorIndexBuild"
+    ),
+  };
+  const result = analyze(
+    writeRun({ transactions: headTries(), r3: { Transactions: [build] } }),
+    "head"
+  );
+  expect(result.failures).toEqual([]);
+  expect(result.exit).toBe(0);
+  expect(
+    (result as unknown as { unresolved_index_builds: Record<string, unknown>[] })
+      .unresolved_index_builds
+  ).toEqual([expect.objectContaining({ pid: 841, statement: null, r3_age_ms: 9000 })]);
+  expect(result.notes).toContainEqual(
+    expect.stringContaining(
+      "1 long transactions R3 alone saw have a concurrent index build's stack"
+    )
+  );
+  // The undo control is the stack of the attach the same path names: it still fails.
+  const attach = analyze(
+    writeRun({
+      transactions: headTries(),
+      r3: {
+        Transactions: [
+          unseenR3(842, "dispatch/store.(*Store).attachMeaningVectorPartition partitions.go:70"),
+        ],
+      },
+    }),
+    "head"
+  );
+  expect(attach.exit).toBe(1);
+  expect(attach.failures).toContainEqual(
+    expect.stringContaining(
+      `R3 confirmed 842@${BACKEND_START}#13/842 long (9000 ms), a transaction no sample saw`
+    )
+  );
+});
+
+test("R12 A3: a partition attach open past 5 s in the measured window fails the head as the meaning-default path's transaction; one under 5 s passes", () => {
+  const attach: Tx = {
+    pid: 831,
+    vxid: "12/31",
+    from: LOAD_END + 2 * S,
+    to: LOAD_END + 11 * S,
+    query:
+      "alter table public.meaning_vectors attach partition public.\"meaning_vectors_p_beta\" for values in ('BETA')",
+  };
+  const long = analyze(writeRun({ transactions: [...headTries(), attach] }), "head");
+  expect(long.exit).toBe(1);
+  expect(long.failures).toEqual([
+    expect.stringMatching(
+      /^a meaning-default-lock transaction \(pid 831, vxid 12\/31,.*was open at least/
+    ),
+  ]);
+  // The undo control: judged as an ordinary census transaction, it would fail nothing.
+  expect(long.census.transactions.filter((tx) => tx.pid === 831)).toEqual([]);
+  const lock = analyze(
+    writeRun({
+      transactions: [
+        ...headTries(),
+        {
+          ...attach,
+          query: "lock table only public.meaning_vectors_default in access exclusive mode nowait",
+        },
+      ],
+    }),
+    "head"
+  );
+  expect(lock.failures).toEqual([
+    expect.stringMatching(/^a meaning-default-lock transaction \(pid 831,/),
+  ]);
+  const short = analyze(
+    writeRun({ transactions: [...headTries(), { ...attach, to: LOAD_END + 4 * S }] }),
+    "head"
+  );
+  expect(short.failures).toEqual([]);
+  expect(short.exit).toBe(0);
+});
+
+/** meaningBatch is one of B1's fill batches, cold at 1 ms a block read (slower than the floor). */
+function meaningBatch(
+  kind: string,
+  size: number,
+  lengthMs: number,
+  change: Partial<FillBatch> = {}
+): FillBatch {
+  return {
+    statement: "select written, done, paused from public.meaning_vectors_fill_batch($1::int)",
+    backend_pid: 7,
+    vxid: "3/1",
+    rows: size,
+    blocks_read: 100,
+    read_ms: 100,
+    ms_per_block_read: 1,
+    length_ms: lengthMs,
+    kind,
+    size,
+    written: size,
+    refused: false,
+    ...change,
+  };
+}
+
+const MEANING_INVOCATION = { what: "w", started_us: 0, ended_us: 0, status: null, detail: "" };
+
+test("R12 B1: the fill batch case gives each kind's p50, p90 and max at the server's size, passes under 2.5 s cold at the floor, fails over it naming the largest smaller size under it, and is unproven on reads faster than the floor; a refused batch counts apart", () => {
+  const kinds = ["ask_part", "comment_block", "document_block", "issue", "message_block"];
+  const fast = kinds.flatMap((kind) =>
+    Array.from({ length: 20 }, (_, index) => meaningBatch(kind, 200, 100 + index * 10))
+  );
+  const refused = meaningBatch("issue", 200, 3, {
+    refused: true,
+    error: "meaning vector fill span has a key a writer holds",
+    written: null,
+  });
+  const passed = fillBatchCase([...fast, refused], 200, 0.687, MEANING_INVOCATION);
+  expect(passed.verdict).toBe("pass");
+  expect(passed.reasons).toEqual([]);
+  expect(passed.witness).toMatchObject({
+    kinds: { issue: { batches: 20, p50: 200, p90: 280, max: 290 } },
+    refused: 1,
+    largest_size_under_bound: 200,
+  });
+  const slow = [...fast, meaningBatch("comment_block", 200, 3100)];
+  const smaller = [
+    ...Array.from({ length: 10 }, () => meaningBatch("comment_block", 100, 2600)),
+    ...Array.from({ length: 10 }, () => meaningBatch("comment_block", 50, 1400)),
+  ];
+  const failed = fillBatchCase([...slow, ...smaller], 200, 0.687, MEANING_INVOCATION);
+  expect(failed.verdict).toBe("fail");
+  expect(failed.reasons).toEqual([
+    "a cold batch of 200 rows took 3100 ms, not under 2500 ms; the largest size whose cold max stayed under it is 50",
+  ]);
+  // Reads faster than production's floor prove nothing cold, so the case is unproven.
+  const warm = fast.map((batch) => ({ ...batch, read_ms: 20 }));
+  expect(fillBatchCase(warm, 200, 0.687, MEANING_INVOCATION)).toMatchObject({
+    verdict: "unproven",
+    reasons: [
+      "its batches together: it read 10000 blocks at 0.2 ms a block, faster than the floor of 0.687 ms",
+    ],
+  });
+  expect(fillBatchCase([refused], 200, 0.687, MEANING_INVOCATION).verdict).toBe("unproven");
+  // A reset that could not make the cache cold leaves a pass unproven, a failure a failure.
+  const reset = [{ applied: false, detail: "the page-cache hint did not apply: x" }];
+  expect(withCold(passed, reset)).toMatchObject({
+    verdict: "unproven",
+    reasons: ["the page-cache hint did not apply: x"],
+  });
+  expect(withCold(failed, reset).verdict).toBe("fail");
+  // The server's batch size is its fill's last began line's, else DISPATCH_MEANING_FILL_BATCH's 200.
+  const began = (batch: string) =>
+    `time=2026-12-15T10:00:00Z level=INFO msg="${PENDING_FILL_BEGAN.message}" ${PENDING_FILL_BEGAN.size}=${batch}`;
+  expect(fillBatchSize([began("200"), began("100")].join("\n"))).toBe(100);
+  expect(fillBatchSize(began("none"))).toBe(200);
+  expect(fillBatchSize("")).toBe(200);
+});
+
+test("R12 D: a fill try drive passes where the batch was refused at once and wrote after the release, and fails where it waited or answered late; a hold not past 5 s or a batch that never reached the lock proves nothing", () => {
+  const drive = (change: Partial<TryDrive> = {}): TryDrive => ({
+    holder: "begin; select 1",
+    held_ms: 6000,
+    waited: false,
+    during: { answer_ms: 12, outcome: "refused", detail: "a key a writer holds" },
+    after: { answer_ms: 10, outcome: "written", detail: "wrote 8" },
+    ...change,
+  });
+  const judged = (change: Partial<TryDrive>) =>
+    tryDriveCase("meaning-fill-row-try", "w", drive(change), MEANING_INVOCATION);
+  expect(judged({})).toMatchObject({ verdict: "pass", reasons: [] });
+  // The undo control is main's batch today: it waits on the held row and answers after the release.
+  expect(
+    judged({ waited: true, during: { answer_ms: 6040, outcome: "written", detail: "wrote 0" } })
+  ).toMatchObject({
+    verdict: "fail",
+    reasons: [
+      "the batch waited on the held lock while the holder held it, where the head refuses at once",
+    ],
+  });
+  // A wait any read saw fails, however soon the batch then answered.
+  expect(
+    judged({ waited: true, during: { answer_ms: 200, outcome: "refused", detail: "lock timeout" } })
+      .verdict
+  ).toBe("fail");
+  expect(
+    judged({ during: { answer_ms: 1500, outcome: "refused", detail: "lock timeout" } }).verdict
+  ).toBe("fail");
+  expect(judged({ held_ms: 4000 }).verdict).toBe("unproven");
+  expect(judged({ during: { answer_ms: 12, outcome: "written", detail: "wrote 8" } }).verdict).toBe(
+    "unproven"
+  );
+  expect(
+    judged({ after: { answer_ms: 10, outcome: "refused", detail: "a key a writer holds" } }).verdict
+  ).toBe("fail");
+});
+
+test("R12 B4: at the head no server writer waits on the held default partition inside its transaction; a refusal line or the issue's copy written after the release passes, a wait fails, and a control that did not wait proves nothing", () => {
+  const sampling = (waits: boolean[]): WaitSampling => ({
+    every_ms: 100,
+    samples: waits.map((waiting, index) => ({
+      at_us: index * 100_000,
+      in_transaction: true,
+      waiting_on: waiting ? "relation meaning_vectors_default" : "",
+    })),
+  });
+  // 60 reads 100 ms apart saw the wait: from the first to the last, plus one read's interval.
+  const waited = sampling([false, ...Array(60).fill(true), false]);
+  expect(relationWaitMs(waited, "meaning_vectors_default")).toBe(6000);
+  // A wait outside a transaction (a session-level lock before BEGIN) is no wait inside one.
+  expect(
+    relationWaitMs(
+      {
+        ...waited,
+        samples: waited.samples.map((sample) => ({ ...sample, in_transaction: false })),
+      },
+      "meaning_vectors_default"
+    )
+  ).toBe(0);
+  const held = { from: LOAD_END, to: LOAD_END + 7 * S };
+  const drive = (change: Partial<AttachDrive> = {}): AttachDrive => ({
+    held_us: held,
+    reached_us: null,
+    waits: [],
+    refusals: [],
+    patch: { status: 200, end_us: LOAD_END + S },
+    landed_us: LOAD_END + 20 * S,
+    ...change,
+  });
+  const judged = (change: Partial<AttachDrive>, control = waited) =>
+    attachWaitCase(drive(change), control, MEANING_INVOCATION);
+  // The copy written after the release, or a refusal line, is the head's pass.
+  expect(judged({})).toMatchObject({ verdict: "pass", reasons: [] });
+  expect(
+    judged({
+      landed_us: null,
+      refusals: [{ at_us: LOAD_END + 2 * S, site: "commit", owner: "issue/A-1", line: "refused" }],
+    }).verdict
+  ).toBe("pass");
+  // The undo control is main's commit: its backend waits on the partition inside its transaction.
+  expect(
+    judged({ waits: [{ pid: 77, wait_ms: 6100, query: "with v as (select * from unnest($1))" }] })
+  ).toMatchObject({
+    verdict: "fail",
+    reasons: [
+      expect.stringContaining(
+        "1 server backends waited on meaning_vectors_default inside their transaction while the holder held it, the longest 6100 ms (pid 77"
+      ),
+    ],
+  });
+  expect(judged({ landed_us: LOAD_END + 3 * S }).reasons).toEqual([
+    "the issue's copy was written while the holder held the partition, so its writer never reached it",
+  ]);
+  expect(judged({ landed_us: null }).verdict).toBe("unproven");
+  expect(judged({ landed_us: null, patch: { status: 503, end_us: 0 } }).reasons).toEqual([
+    "the issue's PATCH answered 503, so no write of it was owed",
+  ]);
+  expect(judged({ held_us: { from: LOAD_END, to: LOAD_END + 4 * S } }).verdict).toBe("unproven");
+  expect(judged({}, sampling([false, false, false])).verdict).toBe("unproven");
+});
+
+test("R12 B5: the liveness case reports each turned try's refusals and time to success, names every owner that never succeeded, and fails only where a project's partition never attached", () => {
+  const owner = (
+    site: string,
+    name: string,
+    first: number,
+    success: number | null
+  ): LivenessOwner => ({
+    site,
+    owner: name,
+    refusals: 2,
+    first_us: first,
+    success_us: success,
+  });
+  const owners = [
+    owner("fill", "issue/A-1", 0, 2_000_000),
+    owner("fill", "issue/A-2", 0, 4_000_000),
+    owner("repair", "comment_block/comment/x", 0, null),
+  ];
+  const project = { key: "LWNEW", created_us: 0, attached_us: 9_000_000, refusals: 3, items: 40 };
+  const live = livenessCase(owners, project, [], MEANING_INVOCATION);
+  expect(live.verdict).toBe("pass");
+  expect(live.witness).toMatchObject({
+    sites: {
+      fill: {
+        refusals: 4,
+        owners: 2,
+        to_success_ms: { max: 4000, p90: 4000 },
+        never_succeeded: [],
+      },
+      repair: { refusals: 2, owners: 1, never_succeeded: ["comment_block/comment/x"] },
+    },
+  });
+  expect(
+    livenessCase(owners, { ...project, attached_us: null }, [], MEANING_INVOCATION)
+  ).toMatchObject({
+    verdict: "fail",
+    reasons: [
+      expect.stringContaining(
+        "the project made under load, LWNEW, never attached within the span (3 refusals of its attach)"
+      ),
+    ],
+  });
+  expect(livenessCase(owners, project, ["BETA"], MEANING_INVOCATION).reasons).toEqual([
+    "1 projects' partitions never attached within the span: BETA",
+  ]);
+});
+
+test("R12 B: meaning-cases binds its arrays as PostgreSQL literals and refuses a storage floor that is not a positive number", () => {
+  expect(pgTextArray(["issue", 'a"b\\c'])).toBe('{"issue","a\\"b\\\\c"}');
+  const fixture = join(work, `meaning-fixture-${runs++}.json`);
+  writeFileSync(fixture, JSON.stringify({ project: "ALPHA" }));
+  const run = (floor: string) =>
+    Bun.spawnSync(
+      [
+        process.execPath,
+        SCRIPT,
+        "meaning-cases",
+        "--url",
+        "http://127.0.0.1:9",
+        "--token-env",
+        "ST_MEANING_TOKEN",
+        "--admin-env",
+        "ST_MEANING_ADMIN",
+        "--fixture",
+        fixture,
+        "--server-log",
+        "/dev/null",
+        "--min-ms-per-block",
+        floor,
+        "--recipe-sh",
+        "x",
+        "--postgres-data",
+        "x",
+        "--work",
+        "x",
+        "--backup-ref",
+        "x",
+        "--out",
+        "x",
+      ],
+      {
+        env: {
+          ...process.env,
+          ST_MEANING_TOKEN: "t",
+          ST_MEANING_ADMIN: "dbname='x' host='127.0.0.1' port='9' user='u' password='p'",
+        },
+      }
+    );
+  for (const floor of ["0", "-1", "fast"]) {
+    const refused = run(floor);
+    expect(refused.exitCode).toBe(2);
+    expect(refused.stderr.toString()).toContain(
+      "--min-ms-per-block must be a positive number of milliseconds"
+    );
+  }
+});
+
+/**
+ * growingBacklog is a refusal backlog record over the fixture's window in which the pending
+ * embeddings grow from 40 to 55, the commit of issue/A-1 is refused three times in the window and
+ * never written, the claim of issue/A-2 is refused three times and written, the fill is refused
+ * once, and one commit refusal falls before the window.
+ */
+function growingBacklog(): RefusalBacklogRecord {
+  const flat = flatBacklog(T0, WINDOW_END + 2 * S);
+  const refusal = (at_us: number, site: string, owner: string) => ({
+    at_us,
+    site,
+    owner,
+    line: `msg="${MAIN_WAITS_REFUSAL}" site=${site} owner=${owner}`,
+  });
+  return {
+    ...flat,
+    samples: [
+      flat.samples[0] as BacklogSampleFixture,
+      {
+        ...(flat.samples[1] as BacklogSampleFixture),
+        figures: { ...(flat.samples[1] as BacklogSampleFixture).figures, pending_embeddings: 55 },
+      },
+    ],
+    refusals: [
+      refusal(T0, "commit", "issue/A-1"),
+      ...[5, 10, 15].map((s) => refusal(LOAD_END + s * S, "commit", "issue/A-1")),
+      ...[6, 11, 16].map((s) => refusal(LOAD_END + s * S, "claim", "issue/A-2")),
+      refusal(LOAD_END + 12 * S, "fill", ""),
+    ],
+    probes: [
+      { site: "commit", owner: "issue/A-1", read_us: WINDOW_END + 2 * S, written: false },
+      { site: "claim", owner: "issue/A-2", read_us: WINDOW_END + 2 * S, written: true },
+    ],
+  };
+}
+
+type BacklogSampleFixture = RefusalBacklogRecord["samples"][number];
+
+test("R12 E: the refusal backlog counts each turned try's refusals in the window, and fails the head where a backlog grew from the window's start to its end, a row refused 3 times was never written, or no record was kept", () => {
+  const section = refusalBacklogSection(growingBacklog(), WINDOW_START, WINDOW_END);
+  expect(section.refusals_by_site).toMatchObject({ commit: 3, claim: 3, fill: 1, attach: 0 });
+  expect(section.backlog.pending_embeddings).toEqual({
+    start: 40,
+    end: 55,
+    grew: true,
+    samples: [40, 55],
+  });
+  expect(section.backlog.owed_issues).toMatchObject({ start: 2, end: 2, grew: false });
+  expect(section.stuck).toEqual([
+    {
+      site: "commit",
+      owner: "issue/A-1",
+      refused_at: [5, 10, 15].map((s) => new Date((LOAD_END + s * S) / 1000).toISOString()),
+      written: false,
+    },
+  ]);
+  expect(section.failures).toEqual([
+    "the pending_embeddings backlog grew from 40 at the window's start to 55 at its end",
+    expect.stringMatching(
+      /^commit issue\/A-1 was refused 3 times in the window \(.*\) and never written within it$/
+    ),
+  ]);
+  // A row refused 3 times whose writing could not be read is a failure too, named.
+  const unread = growingBacklog();
+  unread.probes = [];
+  expect(refusalBacklogSection(unread, WINDOW_START, WINDOW_END).failures).toContainEqual(
+    expect.stringContaining("and whether it was written could not be read: no probe of it")
+  );
+  // A backlog read only after the window began proves nothing of its start.
+  const late = growingBacklog();
+  late.samples = late.samples.map((sample, index) =>
+    index === 0 ? { ...sample, at_us: WINDOW_START + S } : sample
+  );
+  expect(refusalBacklogSection(late, WINDOW_START, WINDOW_END).failures).toContainEqual(
+    "the backlogs were not read both at or before the window's start and at or after its end (refusal-backlog.json)"
+  );
+  // The head's analysis counts the section's failures, and keeps the section.
+  const head = analyze(writeRun({ backlog: growingBacklog() }), "head");
+  expect(head.exit).toBe(1);
+  expect(head.failures).toEqual(section.failures);
+  expect(
+    (head as unknown as { refusal_backlog: { stuck: unknown[] } }).refusal_backlog.stuck
+  ).toHaveLength(1);
+  expect(analyze(writeRun({ backlog: null }), "head").failures).toEqual([
+    "the run holds no refusal-backlog.json, so no turned try's backlog was read",
+  ]);
+  expect(analyze(writeRun({}), "head").failures).toEqual([]);
 });
