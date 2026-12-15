@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,6 +48,9 @@ type guestEvidence struct {
 	Answered bool `json:"answered"`
 	// Output is whether the bridge forwarded the turn's tool start.
 	Output bool `json:"output"`
+	// Transcript is the absolute path of Claude Code's transcript, where the case holds the
+	// bridge to the row of the Send it answered taken.
+	Transcript string `json:"transcript,omitempty"`
 	// Durable are the ids of the frames Append answered durable.
 	Durable []string `json:"durable,omitempty"`
 	// Database and DSNFile are the store's database, which the check phase drops, and the file
@@ -68,9 +71,11 @@ type guestEvidence struct {
 //     boundary, with the take's record written and its sync held. The handover's exact frame and
 //     the capture's start, both synced before Claude Code read the frame, survive, and where the
 //     inbox client read a take answer before the cut, so does the take.
-//   - answer-observed: the same bridge cut once the inbox client read the take answer and the
-//     bridge forwarded the turn's tool start. The handover's exact frame, the take and the output
-//     record survive, in that order.
+//   - answer-observed: the same bridge, with every fsync of Claude Code's transcript held, cut once
+//     the inbox client read the take answer and the bridge forwarded the turn's tool start. The
+//     handover's exact frame, the take and the output record survive, in that order, and the
+//     Send's row survives in the transcript, which sits beside the journal on the same device: a
+//     Send answered taken is one whose row survives the crash.
 //   - create-or-replace: a journal created in a new directory, then replaced by a second open's
 //     rewrite, cut right after the appends behind that rewrite. Every frame answered durable
 //     survives. The device holds ext4 with no journal of its own, so a rename is durable only
@@ -121,20 +126,42 @@ func guestB1Boundary(t *testing.T, evidence string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answered := inbox.answersWithin(2 * time.Second)
+	_, answered := inbox.answerWithin(2 * time.Second)
 	writeGuestEvidence(t, evidence, guestEvidence{Journal: r.journalPath(), Line: line, Answered: answered})
 	guestReady(t, "b1-boundary")
 }
 
 // guestAnswerObserved sends one frame through the real bridge and waits for what an observer
-// sees of it: the take answer, then the turn's tool start.
+// sees of it: the take answer, then the turn's tool start. The fake Claude Code writes the frame's
+// row with no fsync of its own, and every fsync the bridge makes of the transcript is held while the
+// inbox client waits 10 s for the answer. A bridge that answers a take before a sync covers its
+// row answers within those 10 s, and the syncs stay held to the cut, so the row is lost with them;
+// one that waits answers only once the syncs are freed.
 func guestAnswerObserved(t *testing.T, evidence string) {
 	const script = "script queued,started,init,echo,tool:toolu_1,result:self:1,completed"
-	r := journalRig(t, &journalFiles{}, nil, readAhead, nil, "-p", "--resume", sessionID)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	free := func() { releaseOnce.Do(func() { close(release) }) }
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.syncTranscript = func(file *os.File) error {
+			<-release
+			return file.Sync()
+		}
+	}, "-p", "--resume", sessionID)
+	// A write phase that fails frees the syncs, so that its bridge ends before the rig's cleanup
+	// waits for it.
+	t.Cleanup(free)
 	inbox := r.dialInbox()
 	inbox.writeLine(marked("send", dispatchUUID, script))
 	r.expect("agent_start", nil)
-	if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+	got, early := inbox.answerWithin(10 * time.Second)
+	if early {
+		t.Log("the bridge answered with the transcript's syncs held")
+	} else {
+		free()
+		got, _ = inbox.answerWithin(deadlineWait(t))
+	}
+	if got.ID != "send" || !got.OK || got.Code != "" {
 		t.Fatalf("answer = %+v, want taken", got)
 	}
 	if name := r.tool(); name != "toolu_1" {
@@ -144,7 +171,7 @@ func guestAnswerObserved(t *testing.T, evidence string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeGuestEvidence(t, evidence, guestEvidence{Journal: r.journalPath(), Line: line, Answered: true, Output: true})
+	writeGuestEvidence(t, evidence, guestEvidence{Journal: r.journalPath(), Line: line, Answered: true, Output: true, Transcript: r.transcriptPath()})
 	guestReady(t, "answer-observed")
 }
 
@@ -204,7 +231,8 @@ func guestLauncherRestore(t *testing.T, evidence string) {
 	guestReady(t, "launcher-restore")
 }
 
-// guestCheckFrame holds the journal left after the loss to what the bridge's observer saw.
+// guestCheckFrame holds the journal left after the loss, and the transcript where the case names
+// it, to what the bridge's observer saw.
 func guestCheckFrame(t *testing.T, name string, seen guestEvidence) {
 	records := guestRecords(t, seen.Journal, JournalOptions{})
 	position := func(kind JournalKind, match func(JournalRecord) bool) int {
@@ -241,6 +269,35 @@ func guestCheckFrame(t *testing.T, name string, seen guestEvidence) {
 		}
 	}
 	t.Logf("%s: the journal after the loss holds %v", name, journalKinds(records))
+	if seen.Transcript != "" {
+		rows := guestTranscriptRows(t, seen.Transcript)
+		if !slices.Contains(rows, dispatchUUID) {
+			t.Errorf("the inbox client read the Send answered taken before the loss, and the transcript after it holds no row of it: %s holds rows %q", seen.Transcript, rows)
+		}
+		t.Logf("%s: the transcript %s after the loss holds rows %q", name, seen.Transcript, rows)
+	}
+}
+
+// guestTranscriptRows answers the uuid of each line of the transcript at path, "" for a line that
+// names none, and none where the loss left no file there.
+func guestTranscriptRows(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []string
+	for line := range strings.Lines(string(data)) {
+		var row struct {
+			UUID string `json:"uuid"`
+		}
+		_ = json.Unmarshal([]byte(line), &row)
+		rows = append(rows, row.UUID)
+	}
+	return rows
 }
 
 // guestCheckDurable holds the journal left after the loss, opened with opts, to every frame its
@@ -419,21 +476,10 @@ func (r *rig) journalPath() string {
 	return claudelaunch.JournalPath(filepath.Dir(r.record), sessionID)
 }
 
-// answersWithin is whether the inbox answers anything within d.
-func (c *inboxClient) answersWithin(d time.Duration) bool {
-	c.t.Helper()
-	if err := c.conn.SetReadDeadline(time.Now().Add(d)); err != nil {
-		c.t.Fatal(err)
-	}
-	line, err := c.answers.ReadBytes('\n')
-	var timeout net.Error
-	if errors.As(err, &timeout) && timeout.Timeout() && len(line) == 0 {
-		return false
-	}
-	if err != nil {
-		c.t.Fatalf("inbox read %q: %v", line, err)
-	}
-	return true
+// transcriptPath is the absolute path of the transcript the rig's fake Claude Code writes
+// (fakeTranscript).
+func (r *rig) transcriptPath() string {
+	return filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
 }
 
 // writeGuestEvidence writes seen where the check phase reads it, whole or not at all.
