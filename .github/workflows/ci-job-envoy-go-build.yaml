@@ -108,7 +108,8 @@ jobs:
     # 49594628338) and 661 s with a first fold that compiled more twice (run 49573998189), 0.70 of
     # 944 s. At that share, the bound, the longest of 30 passing runs with eleven sets, 1,052 s, is
     # about 740 s. Half again rounds up to 19 minutes, leaving room for the pmdoc differential's
-    # 3-minute limit.
+    # 3-minute limit, and for a run whose restored fill holds neither set's objects, such as main's
+    # last eleven-set fill (the two sets' own share, 493/944, supports about 16).
     timeout-minutes: 19
     env:
       JOB_TIMEOUT_MINUTES: 19 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

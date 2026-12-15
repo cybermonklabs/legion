@@ -660,8 +660,9 @@ dispatch/api still compiles once per set: intervals.go and intervals_fast.go, ch
 merge_bot_runtime_fast, give mergebot's exported constants different values (StepInterval is a
 minute or a second, and TreeInterval is a constant made from it), and no one set compiles both
 files, so the two sets compile mergebot with different export data and every package that imports
-it again: the second set's 48 s in that fill. Only a change to how mergebot gets its test
-intervals, such as a value it reads at run time in place of a build tag, removes it.
+it again: at most the second set's 48 s in that fill, which also compiled the onepasswordlive and
+gcplive test packages. Only a change to how mergebot gets its test intervals, such as a value it
+reads at run time in place of a build tag, removes it.
 
 ## Why the fills delete the module zips
 
