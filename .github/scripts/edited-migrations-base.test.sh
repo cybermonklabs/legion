@@ -365,6 +365,31 @@ check "main's tip is refs/remotes/origin/main" \
 check "it settles while the checkout is still shallow, short of main's root" \
   "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
 
+echo "case: a dispatch of a stacked merge group must check from main, not from the preceding group"
+for ancestor_flag in '' --require-ancestor; do
+  for wrong in "$entry" "$entry2" "$early"; do
+    dir=$(checkout "$queue2_ref")
+    if [ -n "$ancestor_flag" ]; then
+      pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$wrong" "$ancestor_flag"
+    else
+      pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$wrong"
+    fi
+    check "a different migration-base is refused" "$(is "$status" 2)"
+    check "a refused base emits no base" "$(is "$out" "")"
+    check "the refusal names the actual base" "$(contains "$err" "migration-base $wrong does not equal the merge-group base $main_tip")"
+  done
+  dir=$(checkout "$queue2_ref")
+  if [ -n "$ancestor_flag" ]; then
+    pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$main_tip" "$ancestor_flag"
+  else
+    pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$main_tip"
+  fi
+  check "the actual merge base is accepted" "$(is "$status" 0)"
+  check "the base is main's merge base" "$(is "$out" "$main_tip")"
+  check "both queue entries are in the checked history" \
+    "$(is "$(git -C "$dir" rev-list --first-parent --count "$out..HEAD")" 2)"
+done
+
 # Main moves to E1 for these two runs alone and back after them: every case below reads main at
 # main's tip.
 echo "case: once the group ahead has merged, a merge group compares with main's new tip, that group's head"
@@ -379,6 +404,14 @@ dir=$(checkout "$queue3_ref")
 pick "$dir" merge_group "refs/heads/$queue3_ref" "$entry3" ''
 check "a group two entries behind the merged one: it answers" "$(is "$status" 0)"
 check "  and its base is E1 too, not E2, the head of the group ahead of it" "$(is "$out" "$entry")"
+dir=$(checkout "$queue2_ref")
+pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$entry" --require-ancestor
+check "the dispatch accepts the new merge base" "$(is "$status" 0)"
+check "the dispatch names the new merge base" "$(is "$out" "$entry")"
+dir=$(checkout "$queue2_ref")
+pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$main_tip" --require-ancestor
+check "the dispatch refuses the superseded base" "$(is "$status" 2)"
+check "the superseded base prints nothing" "$(is "$out" "")"
 git_fixture -C "$origin" update-ref refs/heads/main "$main_tip" "$entry"
 
 echo "control: a workflow_dispatch on main that names no migration-base still exits 2"
@@ -405,7 +438,8 @@ echo "case: a main bypass dispatch connects its shallow head to the pinned base 
 for pinned_base in "$main_parent" "$early"; do
   dir=$(checkout main)
   pick "$dir" workflow_dispatch refs/heads/main "$main_tip" "$pinned_base" --require-ancestor
-  check "it returns the pinned base" "$(is "$status" 0)" "$(is "$out" "$pinned_base")"
+  check "it accepts the pinned base" "$(is "$status" 0)"
+  check "it returns the pinned base" "$(is "$out" "$pinned_base")"
   check "the registry check can read the merge base" \
     "$(is "$(git -C "$dir" merge-base HEAD "$pinned_base" || true)" "$pinned_base")"
 done
@@ -425,7 +459,8 @@ check "the base is already visible on the short side of a 64-deep checkout" \
   "$(is "$(git_fixture -C "$origin" rev-list --count "$early..$no_ff_side")" 3)"
 dir=$(checkout no-ff)
 pick "$dir" workflow_dispatch refs/heads/no-ff "$no_ff" "$early" --require-ancestor
-check "it returns the first-parent base" "$(is "$status" 0)" "$(is "$out" "$early")"
+check "it accepts the first-parent base" "$(is "$status" 0)"
+check "it returns the first-parent base" "$(is "$out" "$early")"
 check "the checkout can walk the required first-parent range" \
   "$(is "$(git -C "$dir" rev-list --first-parent --count "$early..HEAD")" 151)"
 check "it leaves the history shallow after it finds the first-parent base" \

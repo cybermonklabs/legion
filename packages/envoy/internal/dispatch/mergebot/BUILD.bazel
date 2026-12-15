@@ -128,6 +128,7 @@ go_test(
         "staging_test.go",
         "staging_unreadable_jobs_test.go",
         "tells_issue_test.go",
+        "tree_check_base_test.go",
         "tree_check_budget_test.go",
         "tree_check_convergence_test.go",
         "tree_check_dispatch_test.go",
