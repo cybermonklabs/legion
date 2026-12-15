@@ -1281,7 +1281,9 @@ func TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment(t *testin
 // its head. Its production check opens at the first read after the merge, and the tester's look 1
 // reports pass, so the check closes recorded at generation 1. Its check after the merge has no
 // pass, so it waits in verifying, and a person's done closes it. The done queues the close's
-// message, which waits until Dispatch holds it (awaitCloseMessage). It answers the closed check.
+// message, which waits until Dispatch holds it (awaitCloseMessage), and the close suspends its
+// claims, whose role holders Dispatch then holds none of (awaitNoRoleHolders). It answers the
+// closed check.
 func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.ProductionCheck {
 	t := r.t
 	t.Helper()
@@ -1313,6 +1315,7 @@ func closedByAPersonAfterItsMerge(r *doneByChecksRig, issue string) record.Produ
 	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": record.DoneStatus}, http.StatusOK, nil)
 	r.awaitIssue(issue, "a person's done", inPhase(phase.Done))
 	r.awaitCloseMessage(issue)
+	r.awaitNoRoleHolders(issue)
 	return check
 }
 
@@ -1357,6 +1360,62 @@ func (r *doneByChecksRig) awaitCloseMessage(issue string) {
 		t.Fatalf("the message of the person's close of %s: %v", issue, why)
 	}
 	t.Logf("Dispatch holds the message of the person's close of %s, and the outbox holds no message row of it", issue)
+}
+
+// awaitNoRoleHolders waits until Dispatch names no role holder of issue and the daemon publishes
+// none. The close lets issue's tree linger, which suspends each of its claims, and a claim the
+// linger suspended holds no role (record.Store.RoleHolders), so the daemon publishes the set without
+// it (record.RoleHoldersPublish). Each publication that changes the set is an event of the issue,
+// issue.role_holders_changed, so a reading taken before the last of them lands is one Dispatch
+// refuses a write fenced on. The wait reads, in this order, that the daemon's record names no
+// holder of issue, that the outbox holds no role-holders row of it, and that Dispatch names no
+// holder (GET /api/v1/issues/{key}/role-holders): the controller's request reads the issue after
+// it.
+func (r *doneByChecksRig) awaitNoRoleHolders(issue string) {
+	t := r.t
+	t.Helper()
+	began := time.Now()
+	var why error
+	if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool {
+		var holders []record.RoleHolder
+		if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			holders, err = r.records.RoleHolders(ctx, tx, issue)
+			return err
+		}); err != nil {
+			why = err
+			return false
+		}
+		if len(holders) != 0 {
+			why = fmt.Errorf("the daemon's record names the role holders %+v of %s", holders, issue)
+			return false
+		}
+		var queued int
+		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2`,
+			issue, string(record.OutboxKindRoleHoldersPublish)).Scan(&queued); err != nil {
+			why = err
+			return false
+		}
+		if queued != 0 {
+			why = fmt.Errorf("the outbox still holds %d role-holders rows of %s", queued, issue)
+			return false
+		}
+		var held struct {
+			Holders []dispatch.RoleHolder `json:"holders"`
+		}
+		if err := r.personRead("/api/v1/issues/"+issue+"/role-holders", &held); err != nil {
+			why = err
+			return false
+		}
+		if len(held.Holders) != 0 {
+			why = fmt.Errorf("Dispatch names the role holders %+v of %s", held.Holders, issue)
+			return false
+		}
+		return true
+	}) {
+		t.Fatalf("the role holders of %s after a person's done: %v", issue, why)
+	}
+	t.Logf("Dispatch names no role holder of %s, and the daemon publishes none, %s after the wait began", issue, time.Since(began).Round(time.Millisecond))
 }
 
 // forgetMerge takes issue's merge snapshot and its pull request row out of the daemon's store, as a
