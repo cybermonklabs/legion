@@ -526,3 +526,39 @@ func TestLean_Acc_AwaitPayloadForged_refutes(t *testing.T) {
 func TestLean_Acc_AwaitPayloadForged_control(t *testing.T) {
 	accAwaitPayloadForged.Check(t, "AccWf.AwaitPayloadForged.control")
 }
+
+var accAwaitKeepsOwedClosed = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.AwaitKeepsOwedClosed",
+	"AccWf.AwaitKeepsOwedClosed.refutes", "AccWf.AwaitKeepsOwedClosed.case_facts")
+
+func TestLean_Acc_AwaitKeepsOwedClosed_refutes(t *testing.T) {
+	accAwaitKeepsOwedClosed.Check(t, "AccWf.AwaitKeepsOwedClosed.refutes")
+}
+
+func TestLean_Acc_AwaitKeepsOwedClosed_case_facts(t *testing.T) {
+	accAwaitKeepsOwedClosed.Check(t, "AccWf.AwaitKeepsOwedClosed.case_facts")
+}
+
+var accAwaitStartStateClosed = leanlink.NewTheorems("../../lean", "Cores.Acceptance.Workflow.AwaitStartStateClosed",
+	"AccWf.AwaitStartStateClosed.refutes_episode", "AccWf.AwaitStartStateClosed.refutes_report",
+	"AccWf.AwaitStartStateClosed.refutes_since", "AccWf.AwaitStartStateClosed.refutes_forgets",
+	"AccWf.AwaitStartStateClosed.facts")
+
+func TestLean_Acc_AwaitStartStateClosed_refutes_episode(t *testing.T) {
+	accAwaitStartStateClosed.Check(t, "AccWf.AwaitStartStateClosed.refutes_episode")
+}
+
+func TestLean_Acc_AwaitStartStateClosed_refutes_report(t *testing.T) {
+	accAwaitStartStateClosed.Check(t, "AccWf.AwaitStartStateClosed.refutes_report")
+}
+
+func TestLean_Acc_AwaitStartStateClosed_refutes_since(t *testing.T) {
+	accAwaitStartStateClosed.Check(t, "AccWf.AwaitStartStateClosed.refutes_since")
+}
+
+func TestLean_Acc_AwaitStartStateClosed_refutes_forgets(t *testing.T) {
+	accAwaitStartStateClosed.Check(t, "AccWf.AwaitStartStateClosed.refutes_forgets")
+}
+
+func TestLean_Acc_AwaitStartStateClosed_facts(t *testing.T) {
+	accAwaitStartStateClosed.Check(t, "AccWf.AwaitStartStateClosed.facts")
+}
