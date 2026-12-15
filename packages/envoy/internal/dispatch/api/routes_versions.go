@@ -347,8 +347,8 @@ const (
 	projectPathMessage
 	projectPathResult
 	// projectPathSession is the session whose conversation a path names ({session_id}), which
-	// no project holds: the sight gate holds it to the rule that reads that conversation's files,
-	// access.PartyClause (sightStatements), and no project check reads it.
+	// no project holds: the sight gate holds it to access.SessionClause (sightStatements), and no
+	// project check reads it.
 	projectPathSession
 )
 

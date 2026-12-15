@@ -56,7 +56,8 @@ const (
 	// sightOpenOnly is a route refused to a restricted member, 403 RESTRICTED_MEMBER, and served
 	// to every other caller: the merge bot, the forward-merge read, GitHub's reads, the credential
 	// decisions, the deployment's own writes, and the creates whose path names no row (an issue,
-	// whose handler holds the project its body names to the caller's viewer, and a project).
+	// whose handler holds the project its body names to the caller's viewer, a project, and a file
+	// of an agent's conversation).
 	sightOpenOnly
 	// sightOwn is a route that reads or writes the caller's own rows alone: who it is, its tokens,
 	// its sign-ins and its definitions.
@@ -150,14 +151,13 @@ func farEndUnseen(ctx context.Context, q store.Queryer, kind, address string) (b
 
 // seenReferences is a references read without what ctx's viewer does not see: each member whose
 // document it does not see (access.DocumentClause), and each link and backlink whose node is of a
-// project it does not see or of none, such as a conversation's file, whose rule is no project's
-// (referenceSeen). A viewer that sees every row keeps every one.
+// project it does not see. A viewer that sees every row keeps every one.
 func seenReferences(ctx context.Context, q store.Queryer, read refs.References) (refs.References, error) {
 	viewer, held := viewerFrom(ctx)
 	if !held || viewerSeesEveryRow(viewer) {
 		return read, nil
 	}
-	seen := referenceSeen(ctx)
+	seen := projectSeen(ctx)
 	link := func(link model.ReferenceLink) bool { return !seen(link.Node.Project) }
 	read.Links = slices.DeleteFunc(slices.Clone(read.Links), link)
 	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), link)
@@ -183,29 +183,17 @@ func seenReferences(ctx context.Context, q store.Queryer, read refs.References) 
 	return read, nil
 }
 
-// referenceSeen is the test a references read holds a row's project to: every project for a
-// request that carries no viewer or a viewer that sees every row, and otherwise the projects it
-// sees and no row of none, since a row of no project (a conversation's file, a session) is held
-// by a rule the read does not bind.
-func referenceSeen(ctx context.Context) func(project string) bool {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
-		return func(string) bool { return true }
-	}
-	return func(project string) bool { return project != "" && slices.Contains(viewer.Sees, project) }
-}
-
-// seenOutgoing and seenReferencedBy are a document's references without those ctx's viewer does
-// not see by referenceSeen: a cited document, and an item, of a project it does not see or of none.
+// seenOutgoing and seenReferencedBy are a document's references without those of a project ctx's
+// viewer does not see: a cited document of such a project, and an item of one.
 func seenOutgoing(ctx context.Context, outgoing []model.OutgoingReference) []model.OutgoingReference {
-	seen := referenceSeen(ctx)
+	seen := projectSeen(ctx)
 	return slices.DeleteFunc(outgoing, func(edge model.OutgoingReference) bool {
 		return edge.Artifact != nil && !seen(edge.Artifact.Project)
 	})
 }
 
 func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []model.ReferencedBy {
-	seen := referenceSeen(ctx)
+	seen := projectSeen(ctx)
 	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool { return !seen(edge.Project) })
 }
 
@@ -424,13 +412,11 @@ var sightStatements = map[projectPath]sightRow{
 		statement: `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`,
 	},
 	projectPathSession: {
-		// The session whose conversation the path writes into, by the rule that reads that
-		// conversation's files (access.PartyClause over the session, as DocumentClause binds it:
-		// SessionClause and the content rule, SessionContentClause), since an upload answers the
-		// file it writes over; no row is read, so the answer is the clause's alone, and a session
-		// id nobody has used passes no viewer but its own session's.
+		// The session whose conversation the path writes into, by the rule of who sees a session
+		// (access.SessionClause); no row is read, so the answer is the clause's alone, and a
+		// session id nobody has used passes no viewer but its own session's.
 		value: "session_id", code: apicode.NotFound, noun: "session",
-		statement: `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2"),
+		statement: `select ` + access.SessionClause("$1::text", "$2"),
 	},
 	projectPathResult: {
 		value: "id", code: apicode.ResultNotFound, noun: "result",
@@ -511,9 +497,8 @@ func sightClassRefusals(routes []apiRoute) []string {
 				", which does not hold the row its path names to its caller (sightPath)")
 		case addressed && (route.Sight == sightOwn || route.Sight == sightDeployment):
 			refused = append(refused, name+": its path names a project's row, which no "+route.Sight.String()+" route reads")
-		case addressed && (route.Sight == sightOpenOnly || route.Sight == sightFiltered):
-			refused = append(refused, name+": its path names a row, which "+route.Sight.String()+
-				" serves without reading whether its caller sees that row (sightPath)")
+		case addressed && route.Sight == sightOpenOnly:
+			refused = append(refused, name+": its path names a row, which sightOpenOnly serves every full member whether it sees that row or not (sightPath)")
 		}
 	}
 	return refused
