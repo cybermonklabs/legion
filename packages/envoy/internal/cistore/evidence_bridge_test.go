@@ -992,12 +992,13 @@ func TestAPullRequestNoListingNamesGetsNoNewSettlement(t *testing.T) {
 // failed answers an error and leaves both records holding the success; its redelivery changes no
 // evidence, re-arms both records, and the next pass settles each naming the failure.
 //
-// Pushes then move both pull requests to another head. A status whose delivery lists no branch at
-// the head (NoBranchHead) reaches the head's evidence record and writes neither pull request's record
-// of the head, so no pass settles either there again. A status whose delivery lists a branch at the
-// head again, as after a push back, settles both again. Once the head's evidence record expired and
-// its read request was answered, a status that lists no branch at the head starts a series that
-// defers its read, asks none, and writes neither record.
+// Pushes then move both pull requests to another head. A status whose delivery lists branches
+// that contain the head and none at it (NoBranchHead), as the branches the pushes moved on list
+// it, reaches the head's evidence record and writes neither pull request's record of the head, so
+// no pass settles either there again. A status whose delivery lists a branch at the head again, as
+// after a push back, settles both again. Once the head's evidence record expired and its read
+// request was answered, a status whose delivery lists branches containing the head, none at it,
+// starts a series that defers its read, asks none, and writes neither record.
 func TestALateStatusEventSettlesEachPullRequestOfItsHeadAgain(t *testing.T) {
 	r := newBridgeRig(t)
 	kv := &writeKV{KeyValue: r.store.watcher.KV().Legacy(), written: map[string][]writtenState{}}
@@ -1013,7 +1014,7 @@ func TestALateStatusEventSettlesEachPullRequestOfItsHeadAgain(t *testing.T) {
 			CreatorLogin: "preview-bot[bot]", CreatorID: "41", Webhook: true,
 		}
 	}
-	// left is status as a delivery that lists no branch at the head gives it.
+	// left is status as a delivery gives it that lists branches containing the head, none at it.
 	left := func(id, state, createdAt string) contracts.StatusObservation {
 		s := status(id, state, createdAt)
 		s.NoBranchHead = true
@@ -1209,6 +1210,75 @@ func TestALateStatusEventSettlesEachPullRequestOfItsHeadAgain(t *testing.T) {
 	}
 	assertEvidenceAsk(t, r.store, o, false)
 	requireKept(t, "a failure after the head's evidence expired", kept)
+}
+
+// A fork's pull request is at a commit no branch of the base repository contains, so GitHub's
+// `status` delivery for that commit lists no branch: its `branches` is empty, which says nothing
+// of where a pull request stands. The check run whose pull request's head repository is the fork
+// makes pull request 42's record of the head, which takes a success delivered before it and
+// settles naming it. A later failure, whose delivery lists no branch either, re-arms that record,
+// and the next pass settles it again naming the failure.
+func TestALateStatusOnAForksHeadSettlesItsPullRequestAgain(t *testing.T) {
+	r := newBridgeRig(t)
+	pub := &recPub{}
+	logger := logging.New("test")
+	data, err := os.ReadFile("../contracts/testdata/ci/check_run-completed.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(data, &body); err != nil {
+		t.Fatal(err)
+	}
+	checkRun := body["check_run"].(map[string]any)
+	checkRun["app"].(map[string]any)["slug"] = "octocoders-linter"
+	pull := checkRun["pull_requests"].([]any)[0].(map[string]any)
+	pull["number"] = float64(42)
+	pull["head"].(map[string]any)["repo"] = map[string]any{"id": float64(2002), "url": "https://api.github.com/repos/contributor/Hello-World", "name": "Hello-World"}
+	observations := contracts.GithubCIObservations("check_run", body, "")
+	if len(observations) != 1 || observations[0].Number != "42" {
+		t.Fatalf("the fork's check run mapped to %+v, want one observation of pull request 42", observations)
+	}
+	run := observations[0]
+	deliver := func(t *testing.T, id int64, state, createdAt string) {
+		t.Helper()
+		observation, ok := contracts.GithubStatusEventObservation(map[string]any{
+			"id": float64(id), "sha": run.SHA, "context": "ci/preview", "state": state,
+			"target_url": "https://ci.example.com/preview/" + strconv.FormatInt(id, 10), "description": "The preview build is " + state,
+			"created_at": createdAt, "updated_at": createdAt, "branches": []any{},
+			"sender":     map[string]any{"login": "preview-bot[bot]", "id": float64(41)},
+			"repository": body["repository"],
+		})
+		if !ok {
+			t.Fatalf("the %s status %d did not map", state, id)
+		}
+		if changed, err := recordStatus(t, r.store, observation); err != nil || !changed {
+			t.Fatalf("the %s status %d on the fork's head changed the records %t (%v), want a change", state, id, changed, err)
+		}
+	}
+	key := Key(run.Owner, run.Repo, "42", run.SHA)
+
+	success := StatusRef{Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T10:05:00Z"}
+	deliver(t, 4031, success.State, success.CreatedAt)
+	observeEvidence(t, r.store, run)
+	first := onlySettlement(t, r.settleNow(t, pub, logger, key), "the fork's head")
+	if first.Number != "42" || !slices.Equal(first.Statuses, []StatusRef{success}) {
+		t.Fatalf("pull request %s settled naming the statuses %+v, want pull request 42 naming %+v", first.Number, first.Statuses, success)
+	}
+	settled := getRecord(t, r.store, key).state
+
+	r.fake.Advance(time.Minute)
+	failure := StatusRef{Context: "ci/preview", State: "failure", CreatedAt: "2026-12-01T10:10:00Z"}
+	deliver(t, 4032, failure.State, failure.CreatedAt)
+	if st := getRecord(t, r.store, key).state; st.SettledEmitted || st.Generation <= settled.Generation || st.Statuses["ci/preview"].State != failure.State {
+		t.Fatalf("the late failure left pull request 42's record settled %t at generation %d holding %+v; want it re-armed past generation %d holding the failure",
+			st.SettledEmitted, st.Generation, st.Statuses["ci/preview"], settled.Generation)
+	}
+	again := onlySettlement(t, r.settleNow(t, pub, logger, key), "the late failure")
+	if again.Number != "42" || again.SHA != run.SHA || !slices.Equal(again.Statuses, []StatusRef{failure}) {
+		t.Fatalf("pull request %s settled at %s naming the statuses %+v, want pull request 42 at %s naming %+v",
+			again.Number, again.SHA, again.Statuses, run.SHA, failure)
+	}
 }
 
 // A `status` webhook names its delivery's sender as the status's creator, which need not be the

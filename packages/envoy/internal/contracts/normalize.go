@@ -467,11 +467,12 @@ type StatusObservation struct {
 	// Webhook says a `status` webhook delivery gave it (GithubStatusEventObservation), whose
 	// creator is the delivery's sender; otherwise GitHub's read of the head gave it.
 	Webhook bool
-	// NoBranchHead says the delivery lists every branch of the repository that contains the
-	// commit, each with its head as GitHub saw it when it made the status, and the commit is none
-	// of their heads: no pull request from a branch of the repository was at the commit then.
-	// GitHub lists at most githubStatusBranchesMax branches, so a list that long may leave a branch
-	// out, and says nothing.
+	// NoBranchHead says the delivery lists the branches of the repository that contain the
+	// commit, at least one and fewer than githubStatusBranchesMax, each with its head as GitHub saw
+	// it when it made the status, and the commit is none of their heads: no pull request from a
+	// branch of the repository was at the commit then. A list of githubStatusBranchesMax may leave
+	// a branch out, and an empty list, which a fork's head and a commit a force push left in no
+	// branch both give, says nothing of where a pull request stands; neither sets it.
 	NoBranchHead bool
 }
 
@@ -529,8 +530,8 @@ const githubGhostLogin = "ghost"
 // GithubStatusEventObservation maps the commit status a `status` webhook delivery carries, which
 // holds the status's own fields at the top of its body and its head's sha in sha, through
 // GithubStatusObservation, marked Webhook. The delivery names no pull request, so Number is empty;
-// it lists the branches that contain the commit with their heads, which say whether a branch is at
-// the commit (NoBranchHead). It names no creator either, so CreatorLogin and CreatorID are its
+// it lists the branches that contain the commit with their heads, which can say that no branch is
+// at the commit (NoBranchHead). It names no creator either, so CreatorLogin and CreatorID are its
 // sender's: the user GitHub says triggered the event, which GitHub documents as no promise of who
 // caused it. A sender that is GitHub's ghost placeholder, or none, leaves them empty, as a statuses
 // listing leaves a null creator, so the CI store holds the status for a read rather than name a
@@ -554,11 +555,12 @@ func GithubStatusEventObservation(body map[string]any) (StatusObservation, bool)
 // `branches`, octokit/webhooks payload-schemas/api.github.com/status/event.schema.json).
 const githubStatusBranchesMax = 10
 
-// atNoBranchHead reports whether a `status` delivery's body lists every branch that contains sha,
-// fewer than githubStatusBranchesMax, and sha is none of their heads (StatusObservation.NoBranchHead).
+// atNoBranchHead reports whether a `status` delivery's body lists at least one and fewer than
+// githubStatusBranchesMax branches that contain sha, and sha is none of their heads
+// (StatusObservation.NoBranchHead).
 func atNoBranchHead(body map[string]any, sha string) bool {
-	branches, listed := body["branches"].([]any)
-	if !listed || len(branches) >= githubStatusBranchesMax {
+	branches, _ := body["branches"].([]any)
+	if len(branches) == 0 || len(branches) >= githubStatusBranchesMax {
 		return false
 	}
 	for _, branch := range branches {

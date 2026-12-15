@@ -49,8 +49,9 @@ func evidenceHeadOf(o contracts.CIObservation) cievidence.Head {
 
 // headWriteKind distinguishes the events that do not name a pull request. Only a commit status can
 // start a series without requesting a read, or update the records of pull requests already listed:
-// statusEventOnly is a status whose delivery may list a branch at its commit, and
-// statusOffBranchHeads one whose delivery lists no branch there (StatusObservation.NoBranchHead).
+// statusEventOnly is a status whose delivery does not show that no branch is at its commit, and
+// statusOffBranchHeads one whose delivery lists branches that contain its commit and none at it
+// (StatusObservation.NoBranchHead).
 type headWriteKind uint8
 
 const (
@@ -81,18 +82,20 @@ const (
 //     observation of the status names a pull request, so it writes each record of the head the
 //     first step read, by the listing and the webhook mark that record keeps: a status settles
 //     again each pull request a listing named for that commit, and no other. For
-//     statusOffBranchHeads, GitHub lists every branch that contains the commit and none was at it
-//     when GitHub made the status, so no pull request from a branch of the repository was at the
-//     commit then: each record of it is of a pull request a push moved on or that closed, whose
-//     settlement there no reader uses, or of a fork's head, which a branch of the repository
-//     carries only where one holds the same commit. None is written, so none settles
-//     again; such a record takes the status at the next write that names its pull request at the
-//     commit, as does a pull request a push brought back to the commit before GitHub delivered
-//     the status. A pull request a push moved on still settles again at the commit where the
-//     delivery cannot say it moved: another branch, such as a second pull request's, is still at
-//     the commit; GitHub made the status before the push and delivered it after; or the list
-//     holds 10 branches. Any other write that names none (a workflow run's event: pull
-//     nil) writes no record. A read answer is written by writeAnswer.
+//     statusOffBranchHeads, GitHub lists every branch that contains the commit, one to nine of
+//     them, and none was at it when GitHub made the status, so no pull request from a branch of the
+//     repository was at the commit then: each record of it is of a pull request a push moved on or
+//     that closed, whose settlement there no reader uses, or of a fork's head that a branch of the
+//     repository contains and has moved past. None is written, so none settles again; such a
+//     record takes the status at the next write that names its pull request at the commit, as does
+//     a pull request a push brought back to the commit before GitHub delivered the status. An empty
+//     list, which a fork's head and a commit a force push left in no branch both give, says
+//     nothing, so its status is statusEventOnly. A pull request a push moved on therefore still
+//     settles again at the commit where the delivery cannot say it moved: another branch, such as
+//     a second pull request's, is still at the commit; the push left the commit in no branch;
+//     GitHub made the status before the push and delivered it after; or the list holds 10
+//     branches. Any other write that names none (a workflow run's event: pull nil) writes no
+//     record. A read answer is written by writeAnswer.
 //  4. Where a change of this call committed and a record write it made then committed, and the
 //     series knows that record's pull request from no bridge, it adds the pull request to the
 //     series' written key (recordWritten). A change that committed nothing, a record write that

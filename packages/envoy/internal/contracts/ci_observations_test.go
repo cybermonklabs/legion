@@ -242,10 +242,11 @@ func TestGithubStatusEventObservationTakesNoPlaceholderSenderAsItsCreator(t *tes
 }
 
 // A `status` delivery lists the branches that contain its commit, each with its head, at most ten
-// (the status event's `branches`, octokit/webhooks payload-schemas/api.github.com/status). A full
-// list in which the commit is no branch's head says that no pull request from a branch of the
-// repository is at the commit; a list of ten may leave a branch out, and a delivery with no list
-// says nothing either.
+// (the status event's `branches`, octokit/webhooks payload-schemas/api.github.com/status). A list
+// of one to nine branches in which the commit is no branch's head says that no pull request from a
+// branch of the repository is at the commit. A list of ten may leave a branch out; an empty list,
+// as for a fork's head, which no branch of the repository contains, and a delivery with no list say
+// nothing.
 func TestAStatusDeliverySaysWhetherABranchIsAtItsCommit(t *testing.T) {
 	t.Parallel()
 	const sha = "6113728f27ae82c7b1a177c8d03f9e96e0adf246"
@@ -266,8 +267,9 @@ func TestAStatusDeliverySaysWhetherABranchIsAtItsCommit(t *testing.T) {
 	}{
 		{"the commit is a listed branch's head", append(others(2), branch("feature", sha)), false},
 		{"the commit is a listed branch's head, in capitals", []any{branch("feature", strings.ToUpper(sha))}, false},
+		{"the one listed branch moved past the commit", others(1), true},
 		{"every listed branch moved past the commit", others(3), true},
-		{"no branch contains the commit", []any{}, true},
+		{"an empty list, as for a fork's head", []any{}, false},
 		{"nine branches, none at the commit", others(9), true},
 		{"ten branches, which may leave one out", others(10), false},
 		{"no list", nil, false},

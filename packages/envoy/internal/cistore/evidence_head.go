@@ -911,10 +911,10 @@ const askUnknownHead = "a record made for an unknown head"
 // the GitHub App's budget on a head nothing settles. renewAsk writes no request for a reason it
 // prefixes. A later write that names no pull request either, such as a workflow run's event
 // (recordSuite), keeps the prefix while the bucket holds no pull request's record of the head, and
-// so does a status whose delivery lists no branch at the head (statusOffBranchHeads) whatever
-// records the bucket holds; the head's first other source write that names a pull request, or
-// that finds such a record, drops it (settleDeferredRead), so the series asks its read from then
-// on.
+// so does a status whose delivery lists branches that contain the head and none at it
+// (statusOffBranchHeads) whatever records the bucket holds; the head's first other source write
+// that names a pull request, or that finds such a record, drops it (settleDeferredRead), so the
+// series asks its read from then on.
 const statusesAlone = "statuses alone: "
 
 // defersRead reports whether a source change of value, by a write that names no pull request and
