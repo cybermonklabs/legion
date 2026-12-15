@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS events.dispatch_history_by_issue (
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY (issue_key, source_table, source_id);
 
--- Copied from agent-infra's transcript-store-infra/events_0002_timeline.sql at commit
+-- Copied from the deployment repository's transcript-store-infra/events_0002_timeline.sql at commit
 -- f3e3805b46c17424ad973612dc9026bf1d3bda2e: the store's rule for the issue a pull request belongs
 -- to, the view events.pull_request_issue, and what it reads. Each statement is as that file holds
 -- it, without its comments, but two: the view is made with CREATE VIEW IF NOT EXISTS where that

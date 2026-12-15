@@ -352,13 +352,14 @@ Some writes reach no bus event at all; each has its ruling:
   names one stored row; the copy runs in production only once that fix is deployed, so each move
   after the copy reaches the store as an event. The copy chooses nothing among the rows of one
   pull request: which issue a pull request belongs to is one rule, and it lives in the store, not
-  here, as the view `events.pull_request_issue` (agent-infra's
-  `transcript-store-infra/events_0002_timeline.sql`) over these rows and the attribution events after them: a head row
-  before a population row, the newest move among them (a head row's `event_at`, a population row's
-  `updated_at`, an event's `created_at`), and on a tie the head row Dispatch's population row
-  follows, the one whose repository is that row's exactly and else the first by repository in byte
-  order. The acceptance runs that view, so this command states no rule of its own to drift from
-  it.
+  here, as the view `events.pull_request_issue` (the deployment repository's
+  `transcript-store-infra/events_0002_timeline.sql`, at commit
+  `f3e3805b46c17424ad973612dc9026bf1d3bda2e` when this was written) over these rows and the
+  attribution events after them: a head row before a population row, the newest move among them
+  (a head row's `event_at`, a population row's `updated_at`, an event's `created_at`), and on a tie
+  the head row Dispatch's population row follows, the one whose repository is that row's exactly
+  and else the first by repository in byte order. The acceptance runs that view, so this command
+  states no rule of its own to drift from it.
 
 A row written before its cut can change after it, and the bus carries what changes then, so the
 copy writes the fields whose changes Dispatch times as they stood at the cut: a step or plan node's
