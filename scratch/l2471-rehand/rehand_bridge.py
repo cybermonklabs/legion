@@ -5,12 +5,15 @@
 # the bridge gives back and hands over again under F's first uuid (stop.go withdrawCancelled ->
 # giveBack -> sendNext). The row shows whether Claude Code runs that second handover.
 #
-# E runs as the bridge's turn; the stand-in holds E's model call. F, delivered while E runs, is
-# handed over as E's next step; G waits in the bridge's queue. tap.py holds the Stop's interrupt
-# for HOLD_INTERRUPT seconds, past the 3 s bound, so the Stop answers not_taken; the interrupt then
-# reaches Claude Code and aborts E.
+# A runs as the bridge's turn while a background task of Claude Code's finishes. F, delivered while
+# A runs, waits for A's step (the bridge hands a queued Send over only at a step's result); once A
+# ends, Claude Code starts the turn of its own finished task, whose model call the stand-in holds,
+# and the bridge hands F over as the next step, so F waits behind that turn. G waits in the
+# bridge's queue. tap.py holds the Stop's interrupt for HOLD_INTERRUPT seconds, past the 3 s
+# bound, so the Stop answers not_taken; the interrupt then reaches Claude Code and aborts its turn.
 #   false-after-bound: tap.py also holds F's line until the Stop's cancel of F has gone to Claude
-#     Code, which answers the cancel false (the line not yet read) and drops F at its dispatch.
+#     Code, which answers the cancel false (the line not yet read), queues F behind its own turn
+#     and drops F at its dispatch.
 #   true-after-bound: F's line goes through; Claude Code queues F and answers the cancel true.
 import argparse
 import collections
@@ -26,9 +29,10 @@ import traceback
 import experiments as e6
 
 HOLD_INTERRUPT = 4.5
-HOLD_E = 15.0
+HOLD_BACKGROUND = 30.0
 case = None
 report = {}
+background_held = threading.Event()
 
 
 def text(row):
@@ -38,11 +42,11 @@ def text(row):
     return '\n'.join(block.get('text', '') for block in content if block.get('type') == 'text')
 
 
-def hold_first_e():
-    """The stand-in holds the first model request whose last message names RH_HOLD_E for HOLD_E
-    seconds, and no later one, so a turn that carries E's interrupted text along is not held."""
+def hold_background_turn():
+    """The stand-in holds the first model request whose last message holds a task notification,
+    the turn Claude Code runs for its finished background task, for HOLD_BACKGROUND seconds, and
+    no later one, so a turn that carries that notification along is not held."""
     original = e6.Provider.do_POST
-    held = threading.Event()
 
     def do_post(self):
         raw = self.rfile.read(int(self.headers.get('content-length', 0)))
@@ -50,10 +54,10 @@ def hold_first_e():
             messages = json.loads(raw or b'{}').get('messages', [])
         except ValueError:
             messages = []
-        if 'count_tokens' not in self.path and messages and 'RH_HOLD_E' in json.dumps(messages[-1].get('content', '')) and not held.is_set():
-            held.set()
-            e6.append(self.server.case.d / 'events.jsonl', {'event': 'e_request_held', 'seconds': HOLD_E})
-            time.sleep(HOLD_E)
+        if 'count_tokens' not in self.path and messages and 'task-notification' in json.dumps(messages[-1].get('content', '')) and not background_held.is_set():
+            background_held.set()
+            e6.append(self.server.case.d / 'events.jsonl', {'event': 'background_request_held', 'seconds': HOLD_BACKGROUND})
+            time.sleep(HOLD_BACKGROUND)
         connection, self.rfile = self.rfile, io.BytesIO(raw)
         try:
             original(self)
@@ -149,20 +153,27 @@ def stop(turn_id, answers):
     answers.append(dict(json.loads(raw) if raw else {'connection_closed': True}, sent=sent, mono=time.monotonic()))
 
 
+def own_turn_after(uuid):
+    """Whether Claude Code started a turn of its own (an init naming no input) after the result of
+    the input uuid."""
+    native = case.native()
+    ends = [i for i, row in enumerate(native) if row.get('type') == 'result' and uuid in (row.get('user_message_uuids') or [])]
+    return bool(ends) and any(row.get('type') == 'system' and row.get('subtype') == 'init' and not row.get('user_message_uuids') for row in native[ends[0] + 1:])
+
+
 def run(cancel_false):
     case.turn('E6_BASELINE')
+    case.turn('E6_START_BG')
     watch = Turns(case.inbox)
     try:
-        e_id = case.deliver('RH_HOLD_E long turn')
-        report['E'] = {'delivery': e_id, 'uuid': case.attempts[e_id]}
-        # requests.jsonl gets E's request only once the stand-in answers it; the hold's own event
-        # comes when the request arrives.
-        case.until(lambda: watch.turn and any(r.get('event') == 'e_request_held' for r in e6.rows(case.d / 'events.jsonl')),
-                   "E's model call held at the stand-in", 30)
+        time.sleep(2.4)
+        a_id = case.deliver('E6_SLOW_RH_A the bridge turn')
+        a = case.attempts[a_id]
+        report['A'] = {'delivery': a_id, 'uuid': a}
+        case.until(lambda: user_writes(a), "A's line", 20)
         if cancel_false:
             assert case.control(op='hold_next_user').get('outcome') == 'armed'
         assert case.control(op='hold_interrupt', seconds=HOLD_INTERRUPT).get('outcome') == 'armed'
-        time.sleep(0.2)
         f_id = case.deliver('RH_F the frame the stop cancels')
         f = case.attempts[f_id]
         report['F'] = {'delivery': f_id, 'uuid': f}
@@ -170,12 +181,14 @@ def run(cancel_false):
             case.until(lambda: any(r.get('event') == 'held_user' for r in writes()), "tap.py holding F's line", 30)
         else:
             case.until(lambda: 'queued' in states(f), 'F queued', 30)
+        case.until(lambda: background_held.is_set() and own_turn_after(a) and watch.turn, "Claude Code's own turn held at the stand-in", 30)
         g_id = case.deliver('RH_G a later Send')
         report['G'] = {'delivery': g_id, 'uuid': case.attempts[g_id]}
         time.sleep(0.5)
         turn_id = watch.turn
         report['stop_turn'] = turn_id
         assert turn_id, 'no bridge turn was running at the Stop'
+        report['F']['states_at_stop'] = states(f)
         answers = []
         threading.Thread(target=stop, args=(turn_id, answers), daemon=True).start()
         case.until(lambda: answers, 'the Stop answer', 30)
@@ -223,7 +236,7 @@ def summarize():
         debug.extend(path.read_text(errors='replace').splitlines())
     answers = {row['id']: row for row in case.answers}
     out = {'stop': {'pressed_to_answer_s': rel(report.get('stop_answer', {}).get('mono')), 'answer': report.get('stop_answer')}}
-    for name, marker in (('E', 'RH_HOLD_E'), ('F', 'RH_F'), ('G', 'RH_G'), ('N', 'RH_N')):
+    for name, marker in (('A', 'RH_A'), ('F', 'RH_F'), ('G', 'RH_G'), ('N', 'RH_N')):
         item = report.get(name)
         if not item:
             continue
@@ -240,8 +253,10 @@ def summarize():
                      'claude_debug': [line for line in debug if uuid in line]}
     out['tap'] = [{'t': rel(r['mono']), 'event': r['event'], 'source': r.get('source'),
                    'frame': {k: r.get('frame', {}).get(k) for k in ('type', 'uuid')} | {'request': r.get('frame', {}).get('request')}} for r in writes()
-                  if r['event'] != 'write' or r.get('frame', {}).get('type') == 'control_request' or r.get('frame', {}).get('uuid') in {report.get(n, {}).get('uuid') for n in 'EFGN'}]
-    out['e_request_held_t'] = [rel(r['mono']) for r in e6.rows(case.d / 'events.jsonl') if r.get('event') == 'e_request_held']
+                  if r['event'] != 'write' or r.get('frame', {}).get('type') == 'control_request' or r.get('frame', {}).get('uuid') in {report.get(n, {}).get('uuid') for n in 'AFGN'}]
+    out['background_request_held_t'] = [rel(r['mono']) for r in e6.rows(case.d / 'events.jsonl') if r.get('event') == 'background_request_held']
+    out['own_turn_rows'] = [{'t': rel(mono), 'type': row.get('type'), 'subtype': row.get('subtype'), 'terminal_reason': row.get('terminal_reason'), 'origin': row.get('origin')}
+                            for mono, row in native if row.get('type') in ('system', 'result') and row.get('subtype') in ('init', 'success', 'error_during_execution') and not row.get('user_message_uuids')]
     out['control_responses'] = [{'t': rel(mono), 'response': row.get('response')} for mono, row in native if row.get('type') == 'control_response']
     out['results'] = [{'t': rel(mono), 'subtype': row.get('subtype'), 'terminal_reason': row.get('terminal_reason'), 'names': row.get('user_message_uuids')}
                       for mono, row in native if row.get('type') == 'result']
@@ -261,9 +276,9 @@ def main():
     e6.HEAD = args.head
     name = 'bridge-' + args.row + '-' + args.version
     report.update(head=args.head, version=args.version, row=args.row)
-    hold_first_e()
+    hold_background_turn()
     try:
-        case = e6.Case(name, args.version, seconds=3, slow=0.02)
+        case = e6.Case(name, args.version, seconds=3, slow=1.0)
         run(args.row == 'false-after-bound')
         report['outcome'] = 'observed'
     except Exception:
