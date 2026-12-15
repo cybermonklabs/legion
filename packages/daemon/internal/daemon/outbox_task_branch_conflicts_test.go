@@ -35,7 +35,16 @@ func newWindowRig(t *testing.T, during func(rig *taskBranchRig), tasks ...planne
 	c := rig.branch(t, "c")
 	var once sync.Once
 	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
-		if during != nil && r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/merges" && requestFields(t, r)["head"] == rig.github.Head(t, c) {
+		if during == nil || r.Method != http.MethodPost || r.URL.Path != "/repos/acme/widgets/merges" {
+			return false
+		}
+		head, err := rig.github.TryHead(c)
+		if err != nil {
+			t.Errorf("read task c's head for the window: %v", err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return true
+		}
+		if requestFields(t, r)["head"] == head {
 			once.Do(func() { during(rig) })
 		}
 		return false

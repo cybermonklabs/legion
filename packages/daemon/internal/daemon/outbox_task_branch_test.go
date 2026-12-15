@@ -394,12 +394,13 @@ func TestARetryJoinsTheHeadsItsRowKept(t *testing.T) {
 			a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 			c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
 			join := rig.branch(t, "d") + ".join"
+			cBranch, needBranch := rig.branch(t, "c"), rig.branch(t, tc.need)
 			var mu sync.Mutex
 			var pushed string
 			rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
 				mu.Lock()
 				defer mu.Unlock()
-				if r.Method != http.MethodPost || pushed != "" || !tc.fails(r, requestFields(t, r), join, rig.branch(t, "c"), c) {
+				if r.Method != http.MethodPost || pushed != "" || !tc.fails(r, requestFields(t, r), join, cBranch, c) {
 					return false
 				}
 				if tc.made {
@@ -409,7 +410,12 @@ func TestARetryJoinsTheHeadsItsRowKept(t *testing.T) {
 						t.Errorf("GitHub's write before the lost answer = %d %s, want 201", made.Code, made.Body.String())
 					}
 				}
-				pushed = rig.github.Commit(t, rig.branch(t, tc.need), map[string]string{tc.need + "2.txt": tc.need + "2\n"}, tc.need+"2")
+				var err error
+				if pushed, err = rig.github.TryCommit(needBranch, map[string]string{tc.need + "2.txt": tc.need + "2\n"}, tc.need+"2"); err != nil {
+					t.Errorf("push to %s as the first attempt ends: %v", tc.need, err)
+					w.WriteHeader(http.StatusInternalServerError)
+					return true
+				}
 				w.WriteHeader(http.StatusBadGateway)
 				return true
 			})
@@ -537,7 +543,8 @@ func TestAHeadThatIsNoCommitIDIsNeitherKeptNorSent(t *testing.T) {
 	rig := newTaskBranchRig(t, twoNeeds...)
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
-	readC := "/repos/acme/widgets/git/ref/heads/" + rig.branch(t, "c")
+	cBranch := rig.branch(t, "c")
+	readC := "/repos/acme/widgets/git/ref/heads/" + cBranch
 	var mu sync.Mutex
 	upper := true
 	var writes []string
@@ -553,7 +560,7 @@ func TestAHeadThatIsNoCommitIDIsNeitherKeptNorSent(t *testing.T) {
 		}
 		upper = false
 		w.Header().Set("Content-Type", "application/json")
-		if _, err := fmt.Fprintf(w, `{"ref":"refs/heads/%s","object":{"type":"commit","sha":%q}}`, rig.branch(t, "c"), strings.ToUpper(c)); err != nil {
+		if _, err := fmt.Fprintf(w, `{"ref":"refs/heads/%s","object":{"type":"commit","sha":%q}}`, cBranch, strings.ToUpper(c)); err != nil {
 			t.Errorf("answer c's head in upper case: %v", err)
 		}
 		return true
