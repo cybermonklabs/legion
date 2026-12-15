@@ -1703,11 +1703,22 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 			t.Fatalf("the owning architect of %s was told %q, want it to name %s", key, notices[0].Payload, name)
 		}
 	}
+	instruction := lastNoticeSentence(notices[0].Payload)
+	if !strings.Contains(instruction, "main") || !strings.Contains(instruction, branch) ||
+		!strings.Contains(strings.ToLower(instruction), "merge") {
+		t.Fatalf("the final instruction of the owner's notice = %q, want it to tell the owner to merge %s into %s", instruction, "main", branch)
+	}
 
 	before, found := strings.CutSuffix(prompt.Message, held)
 	if held == "" || !found || before == "" || !strings.Contains(before, "main") || !strings.Contains(before, branch) {
 		t.Fatalf("the planner's first task of the next change is %q, want the task its claim holds, %q, after words that name main and %s",
 			prompt.Message, held, branch)
+	}
+	note, _, _ := strings.Cut(before, "\n\n")
+	instruction = lastNoticeSentence(note)
+	if !strings.Contains(instruction, "main") || !strings.Contains(instruction, branch) ||
+		!strings.Contains(strings.ToLower(instruction), "merge") {
+		t.Fatalf("the final instruction before the planner's task = %q, want it to tell the worker to merge %s into %s", instruction, "main", branch)
 	}
 }
 

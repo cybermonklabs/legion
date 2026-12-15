@@ -238,6 +238,15 @@ func (r *nextBranchRig) told() [][2]string {
 	return notices
 }
 
+// lastNoticeSentence isolates the instruction after the explanation, which also names the base.
+func lastNoticeSentence(reason string) string {
+	reason = strings.TrimSuffix(strings.TrimSpace(reason), ".")
+	if at := strings.LastIndex(reason, ". "); at >= 0 {
+		return reason[at+2:]
+	}
+	return ""
+}
+
 // mergedFrom is the branch row's start of a next change that starts from a merge of nextMergedHead
 // into base.
 func mergedFrom(base string) *record.BranchFrom {
@@ -288,6 +297,11 @@ func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	told := r.told()
 	if len(told) != 1 || told[0][0] != "next-change-workspace" || !strings.Contains(told[0][1], nextLater) || !strings.Contains(told[0][1], nextBranch) {
 		t.Fatalf("told %v, want one next-change-workspace notice naming %s at %s", told, nextBranch, nextLater)
+	}
+	instruction := lastNoticeSentence(told[0][1])
+	if !strings.Contains(instruction, "main") || !strings.Contains(instruction, nextBranch) ||
+		!strings.Contains(strings.ToLower(instruction), "merge") {
+		t.Fatalf("the final instruction of the owner's notice = %q, want it to tell the owner that %s is merged into %s", instruction, "main", nextBranch)
 	}
 }
 
