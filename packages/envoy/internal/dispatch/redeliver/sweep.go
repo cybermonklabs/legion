@@ -575,7 +575,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	case run.continuous && run.report.Complete && !opts.DryRun:
 		s.writeCursor(now, cursorRevision)
 		run.dropProgress()
-	case !run.continuous && len(run.progress.Owed) == 0:
+	case !run.continuous && run.headAdvanced && len(run.progress.Owed) == 0:
 		run.dropProgress()
 	default:
 		run.keepProgress()

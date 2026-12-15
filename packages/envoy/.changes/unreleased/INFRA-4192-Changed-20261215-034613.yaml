@@ -14,7 +14,8 @@ body: |-
   is read again from the newest attempts' last page. A delivery's next request is due a backoff
   after its own request, not after the sweep began. `redeliver-webhooks --since` still lists back
   to its own window and leaves the cursor alone; one that stops at its cap keeps where it stopped
-  under `since`, and the next takes it up after its own window. A sweep whose last answer from
+  under `since`, one stopped before its first page keeps its whole window there, and the next takes
+  it up after its own window. A sweep whose last answer from
   GitHub leaves less than a fifth of the App's budget (`X-RateLimit-Limit`) sends GitHub nothing
   more, and no sweep sends a request until GitHub's `X-RateLimit-Reset`, so the App's token mints
   and installation lookups keep that fifth; an answer that names no budget is logged once. The

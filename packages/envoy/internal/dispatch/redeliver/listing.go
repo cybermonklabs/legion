@@ -109,6 +109,9 @@ type sweepRun struct {
 	// progressKey is the key the sweep keeps its listing's progress under (progressKey or
 	// sinceProgressKey), empty for a dry run, which writes none.
 	progressKey string
+	// headBound is where the head ends, and headAdvanced a head page the progress moved past.
+	headBound    time.Time
+	headAdvanced bool
 }
 
 // newRun starts a sweep. Its context observes every request the sweep's GitHub client sends
@@ -218,7 +221,7 @@ func (r *sweepRun) atDecisionCap() bool {
 // what lies between them, already decided, and keeps the progress to two stretches however many
 // sweeps are cut short. Nothing GitHub no longer keeps is listed.
 func (r *sweepRun) resume(held listingProgress, headBound time.Time) segment {
-	r.progress, r.saved = held, held
+	r.progress, r.saved, r.headBound = held, held, headBound
 	head := segment{bound: headBound, head: true}
 	if len(held.Owed) == 0 {
 		return head
@@ -466,6 +469,7 @@ func (r *sweepRun) advance(seg segment, finished bool, next string, ended bool) 
 		owed = []stretch{{Next: next, Bound: seg.bound}}
 	}
 	if seg.head {
+		r.headAdvanced = true
 		r.progress.At = r.now
 		if r.backlog != nil {
 			owed = append(owed, stretch{Next: r.backlog.from, Bound: r.backlog.bound})
@@ -490,10 +494,23 @@ func (r *sweepRun) keepBacklog() {
 	r.saveProgress()
 }
 
-// keepProgress writes the progress of a running sweep that ends incomplete, when it got further
-// than the bucket says.
+// keepProgress writes the progress of a sweep that ends incomplete, when it got further than the
+// bucket says. A sweep given a window whose head finished no page -- a limit, a hold or a cap
+// stopped it at its first page -- owes its whole window, kept as a stretch read from the newest
+// attempts before whatever an earlier such sweep left, so the next one reads it however far its own
+// window has moved on.
 func (r *sweepRun) keepProgress() {
-	if r.progressKey != "" && !r.progress.same(r.saved) {
+	if r.progressKey == "" {
+		return
+	}
+	if r.progressKey == sinceProgressKey && !r.headAdvanced {
+		owed := []stretch{{Bound: r.headBound}}
+		if r.backlog != nil {
+			owed = append(owed, stretch{Next: r.backlog.from, Bound: r.backlog.bound})
+		}
+		r.progress = listingProgress{At: r.now, Owed: owed}
+	}
+	if !r.progress.same(r.saved) {
 		r.saveProgress()
 	}
 }

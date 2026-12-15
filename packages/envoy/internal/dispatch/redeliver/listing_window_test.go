@@ -345,6 +345,31 @@ func TestASweepGivenAWindowThatStopsAtItsCapKeepsWhereItStopped(t *testing.T) {
 	}
 }
 
+// A sweep given a window that a limit or a hold stops before it finishes a page owes its whole
+// window, and keeps it, so the next sweep given a window reads it after its own: a hold longer than
+// the gap between such sweeps loses no failure. Here each sweep looks back 30 minutes, every 30
+// minutes, and the first meets a limit before it lists anything.
+func TestASweepGivenAWindowStoppedBeforeItsFirstPageKeepsItsWindow(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	failed := h.fail("guid-held-over", http.StatusServiceUnavailable, 25*time.Minute)
+	if err := h.limits.Record(t.Context(), "redelivery", 10*time.Minute); err != nil {
+		t.Fatalf("record the sweep's limit: %v", err)
+	}
+	if report := h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)}); report.RateLimitedUntil.IsZero() || h.webhook.Listings() != 0 {
+		t.Fatalf("the sweep inside its limit listed %d pages: %+v", h.webhook.Listings(), report)
+	}
+	githubapptest.PassLimits(t, h.database) // the limits are judged by the database's clock
+	h.clock.Advance(30 * time.Minute)
+	h.sweep(redeliver.Options{Since: h.clock.Now().Add(-30 * time.Minute)})
+	if got, want := h.requests(), []int64{failed.ID}; !slices.Equal(got, want) {
+		t.Fatalf("the sweep after the held one requested %v, want %v: the failure the held sweep's window owed", got, want)
+	}
+	if slices.Contains(h.keys(), "since") {
+		t.Fatal("the sweep that read the owed window left the progress in the bucket")
+	}
+}
+
 // A first sweep has no cursor, so it lists the 72 hours GitHub keeps: a delivery that failed a
 // minute inside them is asked for, and one a minute outside them is listed by nothing.
 func TestTheFirstSweepListsTheSeventyTwoHoursGitHubKeeps(t *testing.T) {
