@@ -38,9 +38,14 @@ That exclusion does not remove the ask-card rows that the full browser suite its
 The parallel projects' rows run as spec groups. Each group is one Bazel test target of each lane,
 `e2e_full_shard_<n>` and `e2e_pull_request_shard_<n>` (packages/dispatch/BUILD.bazel), that
 declares its specs, their import closure and the fixtures they open, so a change to one spec
-reaches its group's two targets and no other. A stub group serves the web build and starts no
-server; a real-stack group starts its own file store, database and servers. Each group target
-carries `daily-compare` and may be served from the cache.
+reaches its group's two targets and no other. The real-stack groups are the lists of
+`packages/dispatch/browser-groups.bzl`, packed by each spec's measured full-lane time so each group
+runs about six minutes of tests; a spec those lists do not name joins the group its path hashes
+to, so a pull request that adds a spec changes one group and edits no list. The stub specs, the
+layout rows among them, are one group, which serves the web build and starts no server; a
+real-stack group starts its own file store, database and servers. The concurrent-edit witness,
+the lane's longest spec, runs in two parts (Playwright's `--shard`). Each group target carries
+`daily-compare` and may be served from the cache.
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -1475,8 +1480,8 @@ The rows of e2e/concurrent-witness.multiprocess.e2e.ts outside witness mode, on 
 Witness mode, which runs every control and every case in every order, runs outside CI.
 
 Why a job of its own.
-Each row takes about 48 s.
-The multiprocess job's ceiling of 33 minutes leaves its browser step 10 minutes over a longest run of 431 s, and a ceiling rises only for a step whose measured maximum the sum cannot hold otherwise ([Bazel budgets](#bazel-budgets)), so that step's 15 per cent margin holds about two such rows, not these.
+Its rows are long: each runs two Dispatch processes and their edits through to the check.
+The multiprocess job's ceiling of 33 minutes leaves its browser step 10 minutes over a longest run of 431 s, and a ceiling rises only for a step whose measured maximum the sum cannot hold otherwise ([Bazel budgets](#bazel-budgets)), so that step's 15 per cent margin holds only a few such rows, not these.
 This job runs on the full lane alone, as the multiprocess job does, and needs no other job, so it starts with the shard legs and runs beside them.
 
 How the file is held to this job.

@@ -3,6 +3,7 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_build", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
+load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_SECONDS")
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-imports.bzl", "e2e_modules")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
@@ -603,11 +604,10 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 # The browser spec groups, the full lane's and the pull-request lane's rows of the parallel
 # projects: one Bazel test a group and lane, each declaring the specs it runs, their import
 # closure and the fixtures they open, so a change to one spec reaches its group's two targets and
-# no other. Sixteen real-stack specs to a group, sliced from the sorted list, keep each group's
-# start (its file store, database and servers, about 90 s) a small part of its run and its run
-# under ten minutes; the stub specs group the same way. The three longest real-stack specs run
-# alone, and the layout rows, one worker by their project, run as three targets that split them
-# with Playwright's --shard.
+# no other. The real-stack groups are browser-groups.bzl's, packed by measured time so each runs
+# about six minutes of tests in the full lane and its start (its file store, database and servers,
+# about 90 s) once; the stub specs are one group, the layout rows among them; the concurrent-edit
+# witness, the lane's longest spec, runs in parts of its own with Playwright's --shard.
 _CLOCK_BROWSER_SPECS = glob([
     "e2e/agent-workspace-budget.e2e.ts",
     "e2e/agent-workspace-timing.e2e.ts",
@@ -636,128 +636,94 @@ _ALL_BROWSER_SPECS = glob(
     ],
 )
 
-_STUB_BROWSER_SPECS = glob(
-    ["e2e/**/*.stub.e2e.ts"],
-    exclude = ["e2e/layout-rule.stub.e2e.ts"],
-)
-
-_LONG_BROWSER_SPECS = [
-    "e2e/issue-page-m.e2e.ts",
-    "e2e/table-controls-interactions.e2e.ts",
-    "e2e/table-controls.e2e.ts",
-]
+_STUB_BROWSER_SPECS = glob(["e2e/**/*.stub.e2e.ts"])
 
 _REAL_BROWSER_SPECS = [
     spec
     for spec in _ALL_BROWSER_SPECS
-    if spec not in _STUB_BROWSER_SPECS and spec not in _LONG_BROWSER_SPECS and spec != "e2e/layout-rule.stub.e2e.ts"
+    if spec not in _STUB_BROWSER_SPECS and spec not in BROWSER_SPLIT_SPECS
 ]
 
+# The real-stack group each spec joins: browser-groups.bzl's for a spec it names, and for any other
+# the group its path hashes to, so a new spec changes one group's targets and no other's.
+_REAL_GROUP_OF = {
+    spec: index
+    for index, group in enumerate(BROWSER_REAL_GROUPS)
+    for spec in group["specs"]
+}
+
 # Each group's number is its e2e-shard tag and names its targets, e2e_<lane>_shard_<number>: the
-# real-stack groups 11 up, the stub groups 101 up, the long specs 201 up and the layout parts 301 up,
-# so a group added to one kind renumbers no other, and no group takes the label of one of the six
-# all-spec shard targets these replaced (e2e_<lane>_shard_1 to _6), whose measured times would
-# otherwise attach to it.
+# real-stack groups 11 up, the stub group 101, the parts of a split spec 201 up, so a group added
+# to one kind renumbers no other, and no group takes the label of one of the six all-spec shard
+# targets these replaced (e2e_<lane>_shard_1 to _6), whose measured times would otherwise attach to
+# it. `seconds` is a group's measured full-lane test time, which places it on the nightly's legs.
 _BROWSER_GROUPS = [
     {
-        "id": "real_%d" % start,
+        "id": "real_%d" % (11 + index),
         "mode": "real",
-        "number": 11 + start // 16,
-        "specs": _REAL_BROWSER_SPECS[start:start + 16],
+        "number": 11 + index,
+        "seconds": group["seconds"],
+        "specs": [
+            spec
+            for spec in _REAL_BROWSER_SPECS
+            if _REAL_GROUP_OF.get(
+                spec,
+                hash(spec) % len(BROWSER_REAL_GROUPS),
+            ) == index
+        ],
         "split": None,
     }
-    for start in range(
-        0,
-        len(_REAL_BROWSER_SPECS),
-        16,
-    )
+    for index, group in enumerate(BROWSER_REAL_GROUPS)
 ] + [
     {
-        "id": "stub_%d" % start,
+        "id": "stub",
         "mode": "stub",
-        "number": 101 + start // 16,
-        "specs": _STUB_BROWSER_SPECS[start:start + 16],
+        "number": 101,
+        "seconds": BROWSER_STUB_SECONDS,
+        "specs": _STUB_BROWSER_SPECS,
         "split": None,
-    }
-    for start in range(
-        0,
-        len(_STUB_BROWSER_SPECS),
-        16,
-    )
+    },
 ] + [
     {
-        "id": "long_%d" % index,
-        "mode": "real",
+        "id": "split_%d" % (201 + index),
+        "mode": "stub" if part[0].endswith(".stub.e2e.ts") else "real",
         "number": 201 + index,
-        "specs": [spec],
-        "split": None,
+        "seconds": BROWSER_SPLIT_SPECS[part[0]]["seconds"] // BROWSER_SPLIT_SPECS[part[0]]["parts"],
+        "specs": [part[0]],
+        "split": "%d/%d" % (
+            part[1],
+            BROWSER_SPLIT_SPECS[part[0]]["parts"],
+        ),
     }
-    for index, spec in enumerate(_LONG_BROWSER_SPECS)
-] + [
-    {
-        "id": "layout_%d" % part,
-        "mode": "stub",
-        "number": 300 + part,
-        "specs": ["e2e/layout-rule.stub.e2e.ts"],
-        "split": "%d/3" % part,
-    }
-    for part in range(
-        1,
-        4,
-    )
+    for index, part in enumerate([
+        (spec, number)
+        for spec in sorted(BROWSER_SPLIT_SPECS)
+        if spec in _ALL_BROWSER_SPECS
+        for number in range(
+            1,
+            BROWSER_SPLIT_SPECS[spec]["parts"] + 1,
+        )
+    ])
 ]
+
+# A group whose specs are all gone has no target.
+_BROWSER_GROUPS_RUN = [group for group in _BROWSER_GROUPS if group["specs"]]
 
 _BROWSER_GROUP_MODULES = {
     group["id"]: e2e_modules(
         group["specs"],
         group["mode"],
     )
-    for group in _BROWSER_GROUPS
+    for group in _BROWSER_GROUPS_RUN
 }
 
-# Seconds of each group's test in the full lane, cold, as the BEP reports them (run 49453977908,
-# before #8471's three specs moved the real-stack groups from real_64 on by one to three specs; a
-# layout part is a third of its three parts' 228 s). They place the groups on the nightly's six
-# legs (browser_legs); a run of ci.yaml places the same targets by .github/ci/test-times.json.
-_GROUP_SECONDS_FULL = {
-    "layout_1": 76,
-    "layout_2": 76,
-    "layout_3": 76,
-    "long_0": 192,
-    "long_1": 440,
-    "long_2": 310,
-    "real_0": 141,
-    "real_112": 194,
-    "real_128": 168,
-    "real_144": 296,
-    "real_16": 251,
-    "real_160": 474,
-    "real_176": 512,
-    "real_192": 203,
-    "real_208": 299,
-    "real_224": 103,
-    "real_240": 225,
-    "real_256": 157,
-    "real_272": 316,
-    "real_288": 54,
-    "real_304": 196,
-    "real_32": 323,
-    "real_320": 67,
-    "real_48": 265,
-    "real_64": 129,
-    "real_80": 211,
-    "real_96": 151,
-    "stub_0": 198,
-    "stub_16": 49,
-    "stub_32": 119,
-}
-
-# The nightly's shard job runs six legs (dispatch-browser.yaml's matrix).
+# The nightly's shard job runs six legs (dispatch-browser.yaml's matrix); a run of ci.yaml places
+# the same targets itself, by .github/ci/test-times.json.
 _NIGHTLY_LEGS = 6
 
 _NIGHTLY_LEG = browser_legs(
-    _GROUP_SECONDS_FULL,
-    [group["id"] for group in _BROWSER_GROUPS],
+    {group["id"]: group["seconds"] for group in _BROWSER_GROUPS_RUN},
+    [group["id"] for group in _BROWSER_GROUPS_RUN],
     _NIGHTLY_LEGS,
 )
 
@@ -903,13 +869,13 @@ _REAL_BROWSER_DATA = [
         "full",
         "pull-request",
     ]
-    for group in _BROWSER_GROUPS
+    for group in _BROWSER_GROUPS_RUN
 ]
 
 # The full lane's every group, which merge groups run.
 test_suite(
     name = "e2e_full_suite",
-    tests = [":e2e_full_shard_%d" % group["number"] for group in _BROWSER_GROUPS],
+    tests = [":e2e_full_shard_%d" % group["number"] for group in _BROWSER_GROUPS_RUN],
 )
 
 # The nightly shard job's legs (dispatch-browser.yaml): leg k runs these groups, placed by measured
@@ -919,7 +885,7 @@ test_suite(
         name = "e2e_full_leg_%d" % leg,
         tests = [
             ":e2e_full_shard_%d" % group["number"]
-            for group in _BROWSER_GROUPS
+            for group in _BROWSER_GROUPS_RUN
             if _NIGHTLY_LEG[group["id"]] == leg
         ],
     )
@@ -1064,7 +1030,7 @@ step_test(
 # rows outside witness mode (e2e/concurrent-witness.multiprocess.e2e.ts), with both processes
 # serving this tree's web app (:web_dist, which _BUILT exports). e2e/playwright.config.ts runs that
 # file only in a run that names it (DISPATCH_E2E_TWO_PROCESS_WITNESS=1) or in witness mode, so
-# :e2e_multiprocess leaves it out. "eternal", not "long": the rows take about 48 s each, so their
+# :e2e_multiprocess leaves it out. "eternal", not "long": its rows can take long enough that their
 # run can pass Bazel's 900 s. merge-group-placement keeps it off pull requests, as main held the
 # job back from them.
 step_test(
