@@ -87,12 +87,8 @@ elab "report_reach_step" : tactic => do
     | some ``Workflow.settleRound => `(tactic| apply ReportReach.settleRound)
     | some ``Workflow.tellLateReview => `(tactic| apply ReportReach.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead => `(tactic| apply ReportReach.pullRequest)
-    | some ``Workflow.keepAttestations => do
-      let input ← Term.exprToSyntax (tgt.getArg! 0)
-      let time ← Term.exprToSyntax (tgt.getArg! 1)
-      let report ← Term.exprToSyntax (tgt.getArg! 2)
-      let evidence ← Term.exprToSyntax (x.getArg! 3)
-      `(tactic| refine (ReportReach.keep' (s := $input) (at_ := $time) (r := $report) (evidence := $evidence) ?_ ?_))
+    | some ``Workflow.keepAttestations =>
+      `(tactic| apply ReportReach.keep')
     | some ``Workflow.mergerCompleted => `(tactic| apply ReportReach.merger)
     | some ``ite => `(tactic| apply ReportReach.ite)
     | some ``Prod.snd => do
@@ -105,9 +101,19 @@ elab "report_reach_step" : tactic => do
     | _ => throwError "report_reach_step: no constructor for {x.getAppFn}" : TacticM (TSyntax `tactic))
   evalTactic ctor
 
-set_option maxHeartbeats 2000000 in
-theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) :
-    ReportFinishes s t r (report s t r) := by
+private theorem kept_current {s : State} {r : Report} (fc : Case.current s r = true) :
+    kept s r = (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (Case.late s r)).1 := by
+  simp only [kept, fc]
+
+private theorem kept_noncurrent {s : State} {r : Report} (fc : Case.current s r = false) :
+    kept s r = (attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false (Case.late s r)).1 := by
+  simp only [kept, fc]
+
+attribute [local irreducible] kept completedRow
+
+set_option maxHeartbeats 800000 in
+private theorem report_taken_current {s : State} {t : Core.Time} {r : Report} (h : Taken s r)
+    (hC : Current s r) : ReportFinishes s t r (report s t r) := by
   obtain ⟨hJ, hR⟩ := h
   obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
@@ -115,39 +121,61 @@ theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) :
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
-  by_cases hC : Current s r
-  · have fc : Case.current s r = true := hC
-    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-    rw [hsite] at l2
-    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
-    simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
-      Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
-      Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
-    repeat' (with_reducible apply finishes_ite)
-    all_goals first | with_reducible apply finishes_settle_pure | with_reducible apply finishes_settle
-    all_goals repeat' report_reach_step
-    all_goals first
-      | (apply ReportReach.base; simp only [completedRow, fc, Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte])
-      | (apply ReportReach.promote; apply ReportReach.base; simp only [completedRow, fc, Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte])
-      | (simp only [kept, fc, Case.late, Bool.true_and, Bool.false_and])
-  · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
-    have hlf := RefusedLater.left hR hC
-    have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-    rw [hsite] at l2
-    simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
-    simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
-      Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
-      Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hlf]
-    repeat' (with_reducible apply finishes_ite)
-    all_goals first | with_reducible apply finishes_settle_pure | with_reducible apply finishes_settle
-    all_goals repeat' report_reach_step
-    all_goals first
-      | (apply ReportReach.base; simp only [completedRow, fc, Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte])
-      | (apply ReportReach.promote; apply ReportReach.base; simp only [completedRow, fc, Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte])
-      | (simp only [kept, fc, Case.late, Bool.true_and, Bool.false_and])
+  have fc : Case.current s r = true := hC
+  have hk := kept_current fc
+  have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
+  rw [hsite] at l2
+  simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
+    Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
+    Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+  repeat' (with_reducible apply finishes_ite)
+  all_goals first | with_reducible apply finishes_settle_pure | with_reducible apply finishes_settle
+  all_goals repeat' report_reach_step
+  all_goals first
+    | (apply ReportReach.base; simp only [completedRow, fc, Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte])
+    | (apply ReportReach.promote; apply ReportReach.base; simp only [completedRow, fc, Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte])
+    | rw [hk]
 
+attribute [local irreducible] kept completedRow
+
+set_option maxHeartbeats 800000 in
+private theorem report_taken_noncurrent {s : State} {t : Core.Time} {r : Report} (h : Taken s r)
+    (hC : ¬ Current s r) : ReportFinishes s t r (report s t r) := by
+  obtain ⟨hJ, hR⟩ := h
+  obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
+  obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
+  obtain ⟨fw1, fw2⟩ := hJ.1.bools
+  have fwk := OfTheWorker.bool hJ.1
+  simp only [Case.worker] at fwk
+  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
+  have hk := kept_noncurrent fc
+  have hlf := RefusedLater.left hR hC
+  have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
+  rw [hsite] at l2
+  simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
+    Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
+    Bool.and_self, bne_self_eq_false, Id.run_pure, f0, f1, f2, f3, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hlf]
+  repeat' (with_reducible apply finishes_ite)
+  all_goals first | with_reducible apply finishes_settle_pure | with_reducible apply finishes_settle
+  all_goals repeat' report_reach_step
+  all_goals first
+    | (apply ReportReach.base; simp only [completedRow, fc, Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte])
+    | (apply ReportReach.promote; apply ReportReach.base; simp only [completedRow, fc, Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte])
+    | rw [hk]
+
+theorem report_taken {s : State} {t : Core.Time} {r : Report} (h : Taken s r) :
+    ReportFinishes s t r (report s t r) := by
+  by_cases hC : Current s r
+  · exact report_taken_current h hC
+  · exact report_taken_noncurrent h hC
+
+/-- info: 'Workflow.C5Reach.report_taken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms report_taken
 end Workflow.C5Reach
