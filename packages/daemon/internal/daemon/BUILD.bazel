@@ -468,10 +468,9 @@ go_test_part(
     visibility = ["//packages/daemon:__pkg__"],
 )
 
-# Group 1's TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord reads daemon
-# source and runs go list -deps -export through testtypes.CompiledDependencies.
-# Its declared inputs include the module trees and workspace files that go list reads. Like every
-# group, it runs daemon_test's race binary (shared), with daemon_test's tags.
+# Like every group, it runs daemon_test's race binary (shared), with daemon_test's data, services
+# and tags: no test of the group runs go list over the module trees, so it holds no tree of the
+# daemon or envoy module and no workspace file.
 # keep
 go_test_part(
     name = "daemon_group1_test",
@@ -479,11 +478,6 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[0]),
-    ],
-    data = _DAEMON_TEST_DATA + [
-        "//:go_work",
-        "//packages/daemon:tree",
-        "//packages/envoy:tree",
     ],
     deadline = 1800,
     shared = True,
