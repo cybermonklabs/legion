@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -253,13 +254,21 @@ func (l *publicationLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return conn, err
 }
 
-func beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create bool) error {
+// beginPublication journals attempt's write at head before it is sent. A hold that is not zero
+// becomes the attempt's success_held_until and its next read, so they hold even if the pass that
+// sends the write ends before its answer.
+func beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create bool, hold time.Time) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4 where id=$1`, attempt, repo, head, create); err != nil {
+	var held *time.Time
+	if !hold.IsZero() {
+		held = &hold
+	}
+	if _, err = tx.Exec(ctx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4,
+		success_held_until=$5, observe_after=$5 where id=$1`, attempt, repo, head, create, held); err != nil {
 		return err
 	}
 	if create {
@@ -309,7 +318,7 @@ func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64,
 
 // A result from a lost session can record its own receipt and request observation, but cannot
 // overwrite a successor's verdict or completed input. A crash or a lost receipt leaves the
-// intent unresolved and periodically observed instead.
+// intent unresolved and observed instead, until a read of its head settles it.
 func (e *Evaluator) publicationReceipt(attempt, id int64) {
 	ctx, cancel := duty.LeaseCall()
 	defer cancel()
@@ -344,34 +353,53 @@ func (b *publicationReadBudget) take() error {
 // budget and the repository's remaining worker/read deadline bound paging and decoding work.
 // Non-subject intents sleep at infinity; exact subject reentry makes them due before reading.
 // No receipt is forgotten merely because a draft, dismissed approval or closure hid its head.
+// A head is held, and stays unread for the pass, while an unresolved create with no receipt has a
+// success_held_until ahead: post sets it before it sends a create of a success and moves it after
+// a lost answer, and the head's absence keeps it, so a head that comes back has its next read when
+// the hold ends.
 func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn, repo, owner, name, token string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
 	if _, err := lease.Exec(ctx, `update merge_window_post_attempts set
-		observe_after=case when head_sha=any($2::text[]) then null::timestamptz else 'infinity'::timestamptz end
+		observe_after=case when not(head_sha=any($2::text[])) then 'infinity'::timestamptz
+			when received_run_id=0 and success_held_until>$3 then success_held_until
+			else null::timestamptz end
 		where repo=$1 and unresolved and (
 			(head_sha=any($2::text[]) and observe_after='infinity'::timestamptz)
-			or (not(head_sha=any($2::text[])) and observe_after is distinct from 'infinity'::timestamptz))`, repo, heads); err != nil {
+			or (not(head_sha=any($2::text[])) and observe_after is distinct from 'infinity'::timestamptz))`,
+		repo, heads, now); err != nil {
 		e.log().Error("dispatch: merge window: defer inactive publication intents", "error", err)
 		return allUnread(heads), false
 	}
+	// settled holds each attempt reserved postSettled ago or more, but for a create with a receipt,
+	// which the read of its run settles; received holds the runs those receipts name; held is
+	// whether a hold lasts at the head.
 	type observation struct {
 		head          string
 		receipts      []int64
+		received      []int64
 		knownReceipts []int64
+		unanswered    []int64
+		settled       []int64
+		held          bool
 	}
-	rows, err := lease.Query(ctx, `select head_sha,
-		coalesce(array_agg(id) filter (where received_run_id>0 and creates_run),'{}'::bigint[]),
-		coalesce(array_agg(id) filter (where received_run_id>0),'{}'::bigint[])
-		from merge_window_post_attempts
-		where repo=$1 and head_sha=any($2::text[]) and unresolved and (observe_after is null or observe_after<=$3)
-		group by head_sha order by min(coalesce(observe_after,'-infinity'::timestamptz)),head_sha limit $4`,
-		repo, heads, now, publicationReadsPerPass)
+	rows, err := lease.Query(ctx, `select a.head_sha,
+		coalesce(array_agg(a.id) filter (where a.received_run_id>0 and a.creates_run),'{}'::bigint[]),
+		coalesce(array_agg(a.received_run_id) filter (where a.received_run_id>0 and a.creates_run),'{}'::bigint[]),
+		coalesce(array_agg(a.id) filter (where a.received_run_id>0),'{}'::bigint[]),
+		coalesce(array_agg(a.id) filter (where a.received_run_id=0 and a.creates_run),'{}'::bigint[]),
+		coalesce(array_agg(a.id) filter (where a.attempted_at<=$5 and not(a.creates_run and a.received_run_id>0)),'{}'::bigint[]),
+		exists (select 1 from merge_window_post_attempts h where h.repo=$1 and h.head_sha=a.head_sha and h.unresolved
+			and h.received_run_id=0 and h.success_held_until>$3)
+		from merge_window_post_attempts a
+		where a.repo=$1 and a.head_sha=any($2::text[]) and a.unresolved and (a.observe_after is null or a.observe_after<=$3)
+		group by a.head_sha order by min(coalesce(a.observe_after,'-infinity'::timestamptz)),a.head_sha limit $4`,
+		repo, heads, now, publicationReadsPerPass, now.Add(-postSettled))
 	if err != nil {
 		e.log().Error("dispatch: merge window: read unresolved publications", "error", err)
 		return allUnread(heads), false
 	}
 	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (observation, error) {
 		var o observation
-		err := row.Scan(&o.head, &o.receipts, &o.knownReceipts)
+		err := row.Scan(&o.head, &o.receipts, &o.received, &o.knownReceipts, &o.unanswered, &o.settled, &o.held)
 		return o, err
 	})
 	if err != nil {
@@ -438,6 +466,13 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 			}
 			continue
 		}
+		found, err := e.recoverLostCreates(ctx, lease, repo, head, o.unanswered, o.received, o.held, observation, posted, now)
+		if err != nil {
+			e.log().Error("dispatch: merge window: record the runs of lost creates", "head", head, "error", err)
+			unread[head], all = true, false
+			continue
+		}
+		o.receipts = append(o.receipts, found...)
 		latest := observation.latest
 		row, exists := posted[head]
 		if exists {
@@ -456,20 +491,110 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 			}
 			posted[head] = row
 		}
-		// Retire only captured create receipts whose exact run was observed. IDs detect
-		// uncertainty; they do not stand in for GitHub's completion/admission ordering.
-		// A lost-session PATCH has no new id to order its output and remains observable.
+		// Retire a create whose receipt names a run this read lists, and every settled attempt: the
+		// client sent nothing of its write after postSendBy and GitHub ends its work on a request
+		// within ten seconds, so the read is taken as GitHub's answer to it, a create's run found
+		// above by its external_id or none. IDs detect uncertainty; they do not stand in for GitHub's
+		// completion/admission ordering. Until it settles, a PATCH, which has no new id to order its
+		// output, and a create GitHub may still take stay observable. A create that holds the head is
+		// read again when its hold ends, so the head's success waits for its hold alone.
 		if _, err := lease.Exec(ctx, `update merge_window_post_attempts set
-			unresolved=not(id=any($4::bigint[]) and received_run_id=any($5::bigint[])),
-			observe_after=case when creates_run and received_run_id>0 and not(id=any($4::bigint[])) then null else $3::timestamptz end
-			where repo=$1 and head_sha=$2 and unresolved`, repo, head, now.Add(PassInterval), o.receipts, observation.ids); err != nil {
+			unresolved=not((id=any($4::bigint[]) and received_run_id=any($5::bigint[])) or id=any($6::bigint[])),
+			observe_after=case when creates_run and received_run_id>0 and not(id=any($4::bigint[])) then null
+				when received_run_id=0 and success_held_until>$7 then success_held_until else $3::timestamptz end
+			where repo=$1 and head_sha=$2 and unresolved`, repo, head, now.Add(PassInterval), o.receipts, observation.ids, o.settled, now); err != nil {
 			e.log().Error("dispatch: merge window: schedule publication observation", "head", head, "error", err)
 			unread[head], all = true, false
 		} else {
-			delete(unread, head)
+			if !o.held {
+				delete(unread, head)
+			}
+			for _, attempt := range o.unanswered {
+				if slices.Contains(o.settled, attempt) && !slices.Contains(found, attempt) {
+					// A create an older build sent carries the head alone as its external_id, so no
+					// read can find it by its attempt; the line says so rather than claim no run.
+					e.log().Info("dispatch: merge window: a lost create made no run, unless an older build sent it",
+						"repository", repo, "head", head, "attempt", attempt)
+				}
+			}
 		}
 	}
 	return unread, all && len(unread) == 0
+}
+
+// createExternalID is the external_id a create of head sends: the head and the attempt that
+// journals the create (merge_window_post_attempts.id), joined by a colon. GitHub's check-run API
+// takes no idempotency key, so a create whose answer was lost is found again by this id
+// (recoverLostCreates).
+func createExternalID(head string, attempt int64) string {
+	return head + ":" + strconv.FormatInt(attempt, 10)
+}
+
+// recoverLostCreates finds the run of each create of head whose answer was lost (unanswered: its
+// attempt holds no receipt) by the external_id that create sent (createExternalID), and records it
+// as that attempt's receipt, as the create's answer would have. Where that run is GitHub's latest
+// at the head, it becomes the head's posted run in the same transaction, posted at now, and once
+// that commits posted holds the row it wrote, so the plan patches the run the lost create made
+// rather than create a second one. A run a receipt names (received), which a session that lost its
+// lease records in place of the head's posted run, becomes the posted run the same way where it is
+// GitHub's latest and no run of the App has a higher id. While a create of a success holds the head
+// (held), an adopted run is written unconfirmed, since that create can still land above it. It logs
+// each run it found, since no answer logged it (post), and answers the attempts it recorded a
+// receipt for.
+func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head string, unanswered, received []int64, held bool,
+	observed publicationObservation, posted map[string]verdictRow, now time.Time) ([]int64, error) {
+	var found []int64
+	adopt := slices.Contains(received, observed.latest.id) && observed.highestID <= observed.latest.id &&
+		posted[head].id != observed.latest.id
+	for _, attempt := range unanswered {
+		if run := observed.byExternalID[createExternalID(head, attempt)]; run != 0 {
+			found = append(found, attempt)
+			adopt = adopt || run == observed.latest.id
+		}
+	}
+	if len(found) == 0 && !adopt {
+		return nil, nil
+	}
+	tx, err := lease.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	for _, attempt := range found {
+		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set received_run_id=$2 where id=$1 and unresolved and received_run_id=0`,
+			attempt, observed.byExternalID[createExternalID(head, attempt)]); err != nil {
+			return nil, err
+		}
+	}
+	latest := observed.latest
+	// A run with a higher id than GitHub's latest makes the head's run uncertain, as the check of the
+	// posted row after this says too, and so does a create of a success that holds the head and can
+	// still land; the row says so from this commit on, so no write that fails after it leaves the
+	// head confirmed.
+	latest.confirmed = observed.highestID <= latest.id && !held
+	latest.postedAt = now
+	if adopt {
+		if _, err := tx.Exec(ctx, `
+			insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
+			values ($1,$2,$3,$4,$5,$6,$7,$8)
+			on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,
+				title=excluded.title, summary_sha256=excluded.summary_sha256, posted_at=excluded.posted_at, confirmed=excluded.confirmed`,
+			repo, head, latest.id, latest.conclusion, latest.title, latest.summary, latest.postedAt, latest.confirmed); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	if adopt {
+		posted[head] = latest
+	}
+	for _, attempt := range found {
+		run := observed.byExternalID[createExternalID(head, attempt)]
+		e.log().Info("dispatch: merge window: found the run of a lost create", "repository", repo, "head", head, "attempt", attempt,
+			"check_run", run, "adopted", run == latest.id)
+	}
+	return found, nil
 }
 
 func allUnread(heads []string) map[string]bool {
@@ -484,15 +609,18 @@ type publicationObservation struct {
 	latest    verdictRow
 	ids       []int64
 	highestID int64
+	// byExternalID is each run of the history by the external_id its create sent, where it sent one.
+	byExternalID map[string]int64
 }
 
 // History needs only identity fields. Do not retain large output summaries/text from every
 // historical run; only the provider's actual latest response supplies verdict content.
 type publicationRun struct {
-	ID   int64
-	Name string
-	Head string `json:"head_sha"`
-	App  struct{ ID int64 }
+	ID         int64
+	Name       string
+	Head       string `json:"head_sha"`
+	ExternalID string `json:"external_id"`
+	App        struct{ ID int64 }
 }
 
 func (r publicationRun) matches(head string, appID int64) bool {
@@ -539,6 +667,7 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 	seen := map[int64]bool{}
 	expected := -1
 	observed.ids = []int64{}
+	observed.byExternalID = map[string]int64{}
 	for page := 1; page <= 10; page++ {
 		total, runs, err := e.publicationPage(ctx, token, path+"&filter=all&page="+strconv.Itoa(page), head, appID, reads)
 		if err != nil {
@@ -555,6 +684,9 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 			seen[run.ID] = true
 			observed.ids = append(observed.ids, run.ID)
 			observed.highestID = max(observed.highestID, run.ID)
+			if run.ExternalID != "" {
+				observed.byExternalID[run.ExternalID] = run.ID
+			}
 		}
 		if len(seen) == expected {
 			if observed.latest.id != 0 && !seen[observed.latest.id] {

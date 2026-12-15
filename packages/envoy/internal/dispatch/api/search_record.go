@@ -53,6 +53,8 @@ const (
 	searchStepMeaningSlot = "meaning_slot"
 	// searchStepEmbed is the query's embedding (embedQuery), for a full search with an embedder.
 	searchStepEmbed = "embed"
+	// searchStepBM25Read is the candidate scoring read before the page statement.
+	searchStepBM25Read = "bm25_read"
 	// searchStepStatement is the keyword or meaning statement over the query as typed.
 	searchStepStatement = "statement"
 	// searchStepKeywordFallback is the one keyword read, under the budget searchBounds gives it, a
@@ -351,6 +353,31 @@ func (t *searchTrace) startStatement(name string) {
 	if t != nil {
 		t.statement = t.start(name)
 	}
+}
+
+// startBM25 starts the candidate read inside the open statement step. The statement step keeps
+// the work before and after the read, and finishBM25 takes the read's own time out of it.
+func (t *searchTrace) startBM25() searchStepClock {
+	if t == nil || t.statement.trace == nil {
+		return searchStepClock{}
+	}
+	return t.start(searchStepBM25Read)
+}
+
+// finishBM25 records the candidate read. Where the read answered, it moves the statement's start
+// later by the read's recorded time, so the statement step is its whole time less the read's and
+// the two steps add up to the time the statement step spanned. Where the read failed, the page
+// statement never runs, and the statement step is dropped.
+func (c searchStepClock) finishBM25(ctx context.Context, err error) {
+	if c.trace == nil {
+		return
+	}
+	us := c.end(searchOutcome(ctx, err))
+	if err != nil {
+		c.trace.statement = searchStepClock{}
+		return
+	}
+	c.trace.statement.started = c.trace.statement.started.Add(time.Duration(us) * time.Microsecond)
 }
 
 // endStatement ends the open statement step now with the outcome of err on ctx, and records
