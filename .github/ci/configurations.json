@@ -1042,7 +1042,7 @@
             "//packages/envoy/internal/bus:bus_test",
             "//packages/envoy/internal/cipher/natscallout:natscallout_test",
             "//packages/envoy/natsgrant:natsgrant_test",
-            "//packages/envoy/cmd/listener:listener_test"
+            "//packages/envoy/cmd/listener:listener_natslive_test"
           ]
         }
       ]
@@ -1325,6 +1325,7 @@
           "patterns": [
             "//packages/envoy/cmd/listener:listener_group1_test",
             "//packages/envoy/cmd/listener:listener_test",
+            "//packages/envoy/cmd/listener:listener_source_guards_test",
             "//.github/ci/jobs:envoy-go-race_steps"
           ]
         }

@@ -271,9 +271,9 @@ the browser lane's embedder and ask-card, the nightly browser re-record and ci-c
 darwin and linux vets restore it on ubuntu-24.04.
 
 The envoy job builds the three binaries envoy-e2e-local's scripts/e2e-local.sh and
-envoy-session-stall's test/envoy-stack.ts build, and whose packages listener-server-change compiles
-too: the listener, the in-process NATS server's natsd and fixturebuckets, which provisions that
-server with the buckets a listener copies. An -o ending in a separator names a directory, as
+envoy-session-stall's test/envoy-stack.ts build: the listener, the in-process NATS server's natsd
+and fixturebuckets, which provisions that server with the buckets a listener copies. An -o ending
+in a separator names a directory, as
 envoy-stack.ts's build does, so the three main packages build in one command.
 
 On x64, envoy-go-build also reads this family for its paired architecture-check and spec-check build (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).

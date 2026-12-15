@@ -11,6 +11,7 @@ package cmdtest
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -134,13 +135,41 @@ var buildCount struct {
 	n int
 }
 
-// BuildCommand builds c and returns the binary's path, which every test of this process that
-// asks for the same build shares and none may change. ENVOY_TEST_GO_OVERLAY, when set, is passed
-// to go build -overlay, so a probe can build it from changed sources without editing the tree.
-// The build is the same when the command's name, absolute directory, target, flags, environment
-// and overlay are; the environment is the process's at the call when c.Env is nil.
+// prebuiltCommand resolves a declared listener build when its test target supplies the complete
+// flag-to-runfile map. A missing entry is a failure, not permission to build from the host checkout.
+func prebuiltCommand(c Command) (string, bool, error) {
+	raw, configured := os.LookupEnv("ENVOY_TEST_BINARIES")
+	if !configured {
+		return "", false, nil
+	}
+	if c.Name != "envoy-listener" || c.Dir != "" || c.Target != "" || c.Env != nil || os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
+		return "", true, fmt.Errorf("the declared listener binaries do not cover command %+v or an overlay", c)
+	}
+	var binaries map[string]string
+	if err := json.Unmarshal([]byte(raw), &binaries); err != nil {
+		return "", true, fmt.Errorf("parse ENVOY_TEST_BINARIES: %w", err)
+	}
+	path, found := binaries[strings.Join(c.Flags, "\n")]
+	if !found || !filepath.IsLocal(filepath.FromSlash(path)) {
+		return "", true, fmt.Errorf("no declared listener binary for flags %q", c.Flags)
+	}
+	root := os.Getenv("TEST_SRCDIR")
+	if root == "" {
+		return "", true, fmt.Errorf("ENVOY_TEST_BINARIES requires TEST_SRCDIR")
+	}
+	return filepath.Join(root, filepath.FromSlash(path)), true, nil
+}
+
+// BuildCommand returns a declared binary when configured; otherwise it builds c once per
+// command, flags, environment and ENVOY_TEST_GO_OVERLAY, and shares the result.
 func BuildCommand(t testing.TB, c Command) string {
 	t.Helper()
+	if path, configured, err := prebuiltCommand(c); configured {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
 	c, overlay, binary, err := buildEntry(c)
 	if err != nil {
 		t.Fatalf("build %s: %v", c.Name, err)
@@ -159,6 +188,10 @@ func BuildCommand(t testing.TB, c Command) string {
 // or Run removes the build directory. Outside those harnesses, StartBuild logs the refusal
 // and returns a function that does nothing.
 func StartBuild(c Command) func() {
+	if _, configured, _ := prebuiltCommand(c); configured {
+		// BuildCommand reports a missing or refused declared binary to the test that asks for it.
+		return func() {}
+	}
 	copyEnv := c.Env != nil
 	c, overlay, binary, err := buildEntry(c)
 	if err != nil {

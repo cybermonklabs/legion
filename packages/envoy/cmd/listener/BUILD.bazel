@@ -110,6 +110,112 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# These binaries are the exact builds requested by cmdtest in the sandboxed listener tests.
+_PROMPT_FLAGS = "-X main.promptReconnectBuild=1 -X main.durableBindIntervalBuild=100ms -X main.discoveryRetrySpacingBuild=10ms -X main.discoveryRetryFirstBuild=20ms -X main.ciSummaryTickBuild=10ms"
+_PROMPT_DEFS = {
+    "main.promptReconnectBuild": "1",
+    "main.durableBindIntervalBuild": "100ms",
+    "main.discoveryRetrySpacingBuild": "10ms",
+    "main.discoveryRetryFirstBuild": "20ms",
+    "main.ciSummaryTickBuild": "10ms",
+}
+
+# keep
+go_binary(
+    name = "listener_test_default",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
+# keep
+go_binary(
+    name = "listener_test_prompt",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = _PROMPT_DEFS,
+)
+
+# keep
+go_binary(
+    name = "listener_test_silent_cut",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = _PROMPT_DEFS | {"main.silentCutPingIntervalBuild": "250ms"},
+)
+
+# keep
+go_binary(
+    name = "listener_test_short_grant",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = _PROMPT_DEFS | {"main.copiedBucketNoGrantBackoffBuild": "100ms"},
+)
+
+# keep
+go_binary(
+    name = "listener_test_short_budget",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = _PROMPT_DEFS | {"main.sendRequestBudgetBuild": "350ms"},
+)
+
+# keep
+go_binary(
+    name = "listener_test_held_windows",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = _PROMPT_DEFS | {
+        "main.laneForwardTimeoutBuild": "1000h",
+        "main.claimReadTimeoutBuild": "1000h",
+        "main.sendRequestBudgetBuild": "1000h",
+    },
+)
+
+# keep
+go_binary(
+    name = "listener_test_alone",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {
+        "main.publishAckWaitBuild": "1h0m0s",
+        "main.consumerAckWaitBuild": "2h0m0s",
+        "main.storeRequestWaitBuild": "2h0m0s",
+        "main.sendRequestBudgetBuild": "2h0m0s",
+    },
+)
+
+# keep
+go_binary(
+    name = "listener_test_store_wait",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {"main.storeRequestWaitBuild": "2h0m0s"},
+)
+
+_LISTENER_BINARIES = {
+    "": "$(rlocationpath :listener_test_default)",
+    "-ldflags\n" + _PROMPT_FLAGS: "$(rlocationpath :listener_test_prompt)",
+    "-ldflags\n" + _PROMPT_FLAGS + " -X main.silentCutPingIntervalBuild=250ms": "$(rlocationpath :listener_test_silent_cut)",
+    "-ldflags\n" + _PROMPT_FLAGS + " -X main.copiedBucketNoGrantBackoffBuild=100ms": "$(rlocationpath :listener_test_short_grant)",
+    "-ldflags\n" + _PROMPT_FLAGS + " -X main.sendRequestBudgetBuild=350ms": "$(rlocationpath :listener_test_short_budget)",
+    "-ldflags\n" + _PROMPT_FLAGS + " -X main.laneForwardTimeoutBuild=1000h -X main.claimReadTimeoutBuild=1000h -X main.sendRequestBudgetBuild=1000h": "$(rlocationpath :listener_test_held_windows)",
+    "-ldflags\n-X main.publishAckWaitBuild=1h0m0s -X main.consumerAckWaitBuild=2h0m0s -X main.storeRequestWaitBuild=2h0m0s -X main.sendRequestBudgetBuild=2h0m0s": "$(rlocationpath :listener_test_alone)",
+    "-ldflags\n-X main.storeRequestWaitBuild=2h0m0s": "$(rlocationpath :listener_test_store_wait)",
+}
+
+_HOST_GO_GUARDS = [
+    "TestEdgeListenerLinksNoDispatchStore",
+    "TestTheListenerNamesEveryInboxByItsConnection",
+]
+
 go_test(
     name = "listener_test",
     timeout = "eternal",  # keep
@@ -478,9 +584,17 @@ go_test(
     # The race legs' second group, and every test no group names (test_groups.bzl).
     args = [
         "-test.skip",
-        anchored(GROUPS[0]),
+        anchored(GROUPS[0] + _HOST_GO_GUARDS),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        ":listener_test_default",  # keep
+        ":listener_test_alone",  # keep
+        ":listener_test_held_windows",  # keep
+        ":listener_test_prompt",  # keep
+        ":listener_test_short_budget",  # keep
+        ":listener_test_short_grant",  # keep
+        ":listener_test_silent_cut",  # keep
+        ":listener_test_store_wait",  # keep
         "//packages/contracts:fixtures/dispatch-frame-property.json",  # keep
         "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
         "//packages/contracts:fixtures/envoy-session-no-interests.json",  # keep
@@ -493,11 +607,8 @@ go_test(
         "//packages/envoy:tree",  # keep
     ],
     embed = [":listener_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode(_LISTENER_BINARIES)},  # keep
+    services = ["postgres"],  # keep
     # forced-order.sh's run of this package compiles its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -578,7 +689,7 @@ go_test(
     ],
 )
 
-# The race legs' first group of the package's tests (test_groups.bzl); listener_test runs the rest.
+# The first race group; listener_test runs the rest except the separate host-Go guards.
 # keep
 go_test_part(
     name = "listener_group1_test",
@@ -587,4 +698,26 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[0]),
     ],
+)
+
+# These guards inspect the host Go dependency graph and remain external until that graph is a
+# declared Bazel input. The race unit runs them separately from listener_test.
+go_test_part(
+    name = "listener_source_guards_test",
+    of = "listener_test",
+    args = ["-test.run", anchored(_HOST_GO_GUARDS)],
+    env = {},
+    services = [],
+    tags = ["no-sandbox", "requires-network"],
+)
+
+# The natslive unit tests the deployed NATS image through the host Docker daemon. Manual keeps
+# wildcard runs from duplicating listener_test outside the sandbox; the unit selects it by label.
+go_test_part(
+    name = "listener_natslive_test",
+    of = "listener_test",
+    args = ["-test.skip", anchored(GROUPS[0])],
+    env = {},
+    services = [],
+    tags = ["manual", "no-sandbox", "requires-network"],
 )

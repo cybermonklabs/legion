@@ -31,6 +31,45 @@ const (
 	goFailOnceEnv = "CMDTEST_GO_FAIL_ONCE"
 )
 
+func TestPrebuiltCommandSelection(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TEST_SRCDIR", root)
+	t.Setenv("ENVOY_TEST_BINARIES", `{"":"_main/default","-ldflags\n-X main.flag=1":"_main/variant"}`)
+	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
+
+	for _, row := range []struct {
+		command Command
+		want    string
+	}{
+		{Command{Name: "envoy-listener"}, filepath.Join(root, "_main/default")},
+		{Command{Name: "envoy-listener", Flags: []string{"-ldflags", "-X main.flag=1"}}, filepath.Join(root, "_main/variant")},
+	} {
+		got, configured, err := prebuiltCommand(row.command)
+		if err != nil || !configured || got != row.want {
+			t.Errorf("prebuiltCommand(%+v) = %q, %t, %v; want %q", row.command, got, configured, err, row.want)
+		}
+	}
+	for _, command := range []Command{
+		{Name: "envoy-listener", Flags: []string{"-ldflags", "-X main.flag=2"}},
+		{Name: "another-command"},
+		{Name: "envoy-listener", Dir: "other"},
+		{Name: "envoy-listener", Env: []string{"X=1"}},
+	} {
+		if _, configured, err := prebuiltCommand(command); !configured || err == nil {
+			t.Errorf("prebuiltCommand(%+v): configured %t, error %v; want refusal", command, configured, err)
+		}
+	}
+	t.Setenv("ENVOY_TEST_GO_OVERLAY", "changed.json")
+	if _, configured, err := prebuiltCommand(Command{Name: "envoy-listener"}); !configured || err == nil {
+		t.Errorf("prebuiltCommand with an overlay: configured %t, error %v; want refusal", configured, err)
+	}
+	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
+	t.Setenv("ENVOY_TEST_BINARIES", `{"":"../outside"}`)
+	if _, configured, err := prebuiltCommand(Command{Name: "envoy-listener"}); !configured || err == nil {
+		t.Errorf("prebuiltCommand with an outside path: configured %t, error %v; want refusal", configured, err)
+	}
+}
+
 // TestBuildChild is the test the build rows' processes run: two subtests, each a test of its own,
 // each asking BuildCommand for hello, running it, and appending the path it was handed to
 // buildPathsEnv's file. It is skipped where buildChildEnv is unset.
