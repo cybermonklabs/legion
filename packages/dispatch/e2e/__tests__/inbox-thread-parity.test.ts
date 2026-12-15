@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,6 +39,7 @@ import {
   type RetiredQuestionStage,
   type ReversePinStage,
   refetchIntervalWaitMs,
+  replyPairContentDifferences,
   replyPairDifferences,
   replyPairKeys,
   reversePinDifferences,
@@ -48,6 +50,11 @@ import {
   threadRegistryHasTitle,
   withPaintDeadline,
 } from "../acceptance/inbox-thread-parity-compare";
+import {
+  type BlockRecord,
+  type ParityLaunchConfig,
+  summarizeBlock,
+} from "../acceptance/inbox-thread-parity-judge";
 import type { PairBrowserObservation } from "../inbox-thread-pair-observations";
 import { CANDIDATE_BASE } from "../inbox-thread-pair-seats";
 
@@ -1268,6 +1275,56 @@ describe("equal-delivery reply pairs", () => {
         failure.startsWith("answered-ask/add.after")
       )
     ).toBe(true);
+  });
+
+  test("give a pair whose painted pages drew different content its content result, and a pair with no paint none", () => {
+    const differing = replyPair("issue-comment/edit");
+    differing.before.selected[1].text = "bob · A reply only the candidate drew.";
+    const content = replyPairContentDifferences(differing, "issue-comment/edit");
+    expect(content).toHaveLength(1);
+    expect(content[0]).toStartWith("issue-comment/edit.before");
+    expect(replyPairDifferences(differing, "issue-comment/edit")).toEqual(content);
+    const undelivered = replyPair("issue-message/edit");
+    undelivered.controlEvents = ["message.created:reply"];
+    expect(replyPairDifferences(undelivered, "issue-message/edit")).not.toEqual([]);
+    expect(replyPairContentDifferences(undelivered, "issue-message/edit")).toEqual([]);
+    const unpainted = replyPair("answered-ask/add");
+    unpainted.after.selected.splice(0, 1);
+    unpainted.selected.paintedFrame = null;
+    const fixed = JSON.parse(
+      readFileSync(
+        fileURLToPath(new URL("../acceptance/inbox-thread-parity-launch.json", import.meta.url)),
+        "utf8"
+      )
+    ) as ParityLaunchConfig;
+    const block: BlockRecord = {
+      job: 1,
+      arm: "candidate",
+      pairing: "ab",
+      first: "selected",
+      round: 1,
+      runs: 1,
+      rows: "all",
+      offset: 0,
+      configSha256: "",
+      exit: 1,
+    };
+    const records = [differing, undelivered, unpainted].map((replyPair) => ({
+      key: `reply-pair/${replyPair.thread}/${replyPair.update}`,
+      replyPair,
+    }));
+    const pairs = summarizeBlock(fixed, block, [
+      { path: "run/parity.json", snapshot: { records } as unknown as ParitySnapshot },
+    ]);
+    const summary = (kind: string) => pairs.find((pair) => pair.kind === kind);
+    expect(summary("issue-comment/edit")).toMatchObject({
+      mismatch: replyPairContentDifferences(differing, "reply-pair/issue-comment/edit"),
+      unavailable: [],
+    });
+    expect(summary("issue-message/edit")?.mismatch).toEqual([]);
+    expect(summary("issue-message/edit")?.unavailable).not.toEqual([]);
+    expect(summary("answered-ask/add")).toMatchObject({ frames: null, mismatch: [] });
+    expect(summary("answered-ask/add")?.unavailable).not.toEqual([]);
   });
 
   test("reject a pair whose base control does not show the change", () => {

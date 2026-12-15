@@ -59,6 +59,7 @@
     "kind": "selected-conversation/refresh",
     "event": "message.created",
     "rate": 0.1,
-    "seed": 3826
+    "seed": 3826,
+    "exactLagShare": 0.75
   }
 }

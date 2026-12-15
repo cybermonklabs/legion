@@ -1039,13 +1039,38 @@ export function retiredQuestionDifferences(stage: RetiredQuestionStage, at: stri
     )
       out.push(`${at}: readiness does not describe the independently validated selected block`);
   }
+  retiredDrawnDifferences(stage, at, out);
+  return out;
+}
+
+/** Where the retired document the page drew differs from its independent oracle. */
+function retiredDrawnDifferences(stage: RetiredQuestionStage, at: string, out: string[]): void {
   const { retiredNotice, retiredContextDrawn, menu, ...drawn } = stage.drawn;
   const { menu: expectedMenu, ...expected } = stage.expected;
   if (!retiredNotice || !retiredContextDrawn)
     out.push(`${at}: the real retired context was not drawn`);
   differences(expected, drawn, `${at}.content-and-actions`, out);
   if (menu !== null) differences(expectedMenu, menu, `${at}.menu`, out);
+}
+
+/** Where a reply pair's pages drew different content: the thread before and after the change,
+ *  and a retired document against its independent oracle. These are the pair's content result,
+ *  which no frame count judges (`inbox-thread-parity-judge.ts`). */
+export function replyPairContentDifferences(pair: ReplyUpdatePair, at: string): string[] {
+  const out: string[] = [];
+  pairTurnDifferences(pair, at, out);
+  const proof = pair.retired;
+  if (pair.thread === "retired-decision" && proof?.kind === "retired-versus-live")
+    for (const key of ["before", "after"] as const) {
+      const stage = proof[key];
+      if (stage !== undefined) retiredDrawnDifferences(stage, `${at}.retired.${key}`, out);
+    }
   return out;
+}
+
+function pairTurnDifferences(pair: ReplyUpdatePair, at: string, out: string[]): void {
+  differences(pair.before.control, pair.before.selected, `${at}.before`, out);
+  differences(pair.after.control, pair.after.selected, `${at}.after`, out);
 }
 
 /** A reply pair's equal delivery, the same content on both pages before and after the change, a
@@ -1076,8 +1101,7 @@ export function replyPairDifferences(
       out.push(`${at}.delivery.${side}: the change's events were not held before release`);
   }
   if (pair.before.control.length === 0) out.push(`${at}: empty base control`);
-  differences(pair.before.control, pair.before.selected, `${at}.before`, out);
-  differences(pair.after.control, pair.after.selected, `${at}.after`, out);
+  pairTurnDifferences(pair, at, out);
   const shows = (turns: readonly Turn[]) =>
     pair.text !== "" && turns.some((turn) => turn.text.includes(pair.text));
   const removes = pair.update === "delete";
@@ -1265,6 +1289,20 @@ export function relativeUpdateDifferences(
       differences(update.titles.expected, update.titles.control, `${at}.control-title`, out);
     }
   }
+  return out;
+}
+
+/** Where a selected-conversation update's pages drew different content: the name each drew for
+ *  the renamed session. What else the candidate's page drew is the retention proof's own check
+ *  (`selectedProofPartDifferences`). This is the pair's content result, which no frame count
+ *  judges (`inbox-thread-parity-judge.ts`). */
+export function relativeUpdateContentDifferences(
+  update: RelativeConversationUpdate,
+  at: string
+): string[] {
+  const out: string[] = [];
+  if (update.titles !== undefined)
+    differences(update.titles.control, update.titles.selected, `${at}.title`, out);
   return out;
 }
 

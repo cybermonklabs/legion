@@ -2,11 +2,15 @@
  *  each update kind of the fixed list (`inbox-thread-parity-launch.json`), it counts the pairs in
  *  which the selected page paints in a later commanded frame than its partner, and tests the
  *  candidate/base count against the base/base count of the same launch by a one-sided Fisher
- *  exact test, with Holm's correction across the list at the fixed family level. Candidate/
- *  candidate is counted and decides nothing. The same test, against the same base/base counts,
- *  must fail the full-frame delay control's kind and the positive control's kind, the positive
- *  control's hook must have delayed exactly the pairs its seed chose, and every Job must have
- *  built the same bundles with no hook in the candidate's, or the run is no pass. */
+ *  exact test, with Holm's correction across the list at the fixed family level. A pair with no
+ *  usable answer counts as later in candidate/base and leaves the count elsewhere. A pair whose
+ *  pages drew different content is judged on its content: in base/base the run is no pass, and in
+ *  candidate/base or candidate/candidate the candidate fails the kind. Candidate/candidate frames
+ *  decide nothing. The same test, against the same base/base counts, must fail the full-frame
+ *  delay control's kind and the positive control's kind, the positive control's hook must have
+ *  delayed exactly the pairs its seed chose and drawn enough of them exactly one frame late, and
+ *  every Job must have built the same bundles with no hook in the candidate's, or the run is no
+ *  pass. */
 import { createHash } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -16,7 +20,9 @@ import {
   type PairSeats,
   type ParitySnapshot,
   paintFramesFromRelease,
+  relativeUpdateContentDifferences,
   relativeUpdateDifferences,
+  replyPairContentDifferences,
   replyPairDifferences,
 } from "./inbox-thread-parity-compare";
 
@@ -31,13 +37,16 @@ export const PAIRING_KEYS = [
 export type PairingKey = (typeof PAIRING_KEYS)[number];
 
 /** The positive control: the candidate's web app built to draw the refresh update one frame late
- *  in the one pair of each `1 / rate` that `seed` picks (`web/src/lib/seeded-delay.ts`). */
+ *  in the one pair of each `1 / rate` that `seed` picks (`web/src/lib/seeded-delay.ts`). At least
+ *  `exactLagShare` of those chosen pairs must paint exactly one frame later than their partner,
+ *  or the hook did not produce the lag it claims. */
 export interface PositiveControl {
   form: "seeded-refresh-delay";
   kind: string;
   event: string;
   rate: number;
   seed: number;
+  exactLagShare: number;
 }
 
 /** The inputs fixed before a launch, as `inbox-thread-parity-launch.json` holds them. */
@@ -107,13 +116,18 @@ export interface BlockRecord extends PlannedBlock {
 
 /** One measured pair: its pairing's index where the run recorded one, its first paint frames
  *  from the release, how many draws the delay controls' hook held on the selected page where
- *  the run recorded it, or the reasons it cannot be counted. */
+ *  the run recorded it, and either its content result or the reasons it has no usable answer.
+ *  `mismatch` holds where both pages painted but drew different content (`*ContentDifferences`
+ *  in `inbox-thread-parity-compare.ts`); such a pair is judged on its content, never counted as
+ *  unavailable. `unavailable` holds why any other pair cannot be counted: a crash, no paint, no
+ *  record or a failed delivery or paint check. */
 export interface PairSummary {
   kind: string;
   run: string;
   index: number | null;
   frames: { selected: number; control: number } | null;
   hookDelays: number | null;
+  mismatch: string[];
   unavailable: string[];
 }
 
@@ -210,6 +224,8 @@ export function validateConfig(config: ParityLaunchConfig): void {
     throw new Error(
       "the seeded positive control needs an event, a whole seed, and a rate of one in a whole number that divides its pair count"
     );
+  if (!(positive.exactLagShare > 0 && positive.exactLagShare <= 1))
+    throw new Error("the positive control's exact-lag share is not in (0, 1]");
 }
 
 /** The kinds a block of `rows` measures, in the fixed list's order. */
@@ -275,7 +291,13 @@ export function summarizeBlock(
   const pairs: PairSummary[] = [];
   for (const { path, snapshot } of runs)
     for (const record of snapshot.records) {
-      const measured: { kind: string; at: string; pair: PaintedPair; check: () => string[] }[] = [];
+      const measured: {
+        kind: string;
+        at: string;
+        pair: PaintedPair;
+        check: () => string[];
+        content: () => string[];
+      }[] = [];
       if (record.selectedProof?.kind === "retention")
         for (const update of record.selectedProof.updates ?? []) {
           const at = `${record.key}.${update.kind}`;
@@ -284,6 +306,7 @@ export function summarizeBlock(
             at,
             pair: update,
             check: () => relativeUpdateDifferences(update, "alice", at),
+            content: () => relativeUpdateContentDifferences(update, at),
           });
         }
       const reply = record.replyPair;
@@ -293,8 +316,9 @@ export function summarizeBlock(
           at: record.key,
           pair: reply,
           check: () => replyPairDifferences(reply, record.key, seats.selected === seats.control),
+          content: () => replyPairContentDifferences(reply, record.key),
         });
-      for (const { kind, at, pair, check } of measured) {
+      for (const { kind, at, pair, check, content } of measured) {
         if (
           pair.seats?.selected !== seats.selected ||
           pair.seats.control !== seats.control ||
@@ -305,14 +329,22 @@ export function summarizeBlock(
           );
         const failures = check();
         const frames = paintFramesFromRelease(pair);
+        // Content is compared only where both pages painted: a page that never drew the change
+        // gave no answer, and differs from its partner for that reason alone.
+        const mismatch = frames === null ? [] : content();
         pairs.push({
           kind,
           run: `${path}#${at}`,
           index: pair.pairIndex ?? null,
           frames,
           hookDelays: pair.hookDelays?.[0] ?? null,
+          mismatch,
           unavailable:
-            frames === null && failures.length === 0 ? [`${at}: no whole paint frame`] : failures,
+            mismatch.length > 0
+              ? []
+              : frames === null && failures.length === 0
+                ? [`${at}: no whole paint frame`]
+                : failures,
         });
       }
     }
@@ -327,6 +359,7 @@ export function summarizeBlock(
         index: null,
         frames: null,
         hookDelays: null,
+        mismatch: [],
         unavailable: ["the run recorded no pair"],
       });
   }
@@ -404,8 +437,10 @@ export interface PairingCounts {
   later: number;
   earlier: number;
   equal: number;
-  /** Pairs with no measurement the checks accept, each counted as later. */
+  /** Pairs with no usable answer (`tested` says how each test counts them). */
   unavailable: number;
+  /** Pairs whose pages drew different content, which no frame count holds. */
+  mismatched: number;
   /** Pairs with the selected page in the first browser, and with its partner there. */
   selectedFirst: number;
   controlFirst: number;
@@ -414,14 +449,22 @@ export interface PairingCounts {
   secondLater: number;
 }
 
-/** The pairs the test counts as later: the measured later pairs and every unavailable pair, so
- *  a page that never paints, or a run that ends without its pair, counts against its pairing. */
-export function laterPairs(counts: PairingCounts): number {
-  return counts.later + counts.unavailable;
+/** The pairs a test counts, and those of them it counts as later. In candidate/base
+ *  (`unavailableLater`) each pair with no usable answer counts as later, so a candidate that
+ *  never paints cannot drop out. Elsewhere it leaves the count: in base/base it cannot raise the
+ *  bar the candidate is tested against, and a control fails only on frames it drew later. */
+export function tested(
+  counts: PairingCounts,
+  unavailableLater: boolean
+): { later: number; of: number } {
+  const measured = counts.later + counts.earlier + counts.equal;
+  return unavailableLater
+    ? { later: counts.later + counts.unavailable, of: measured + counts.unavailable }
+    : { later: counts.later, of: measured };
 }
 
 export function allPairs(counts: PairingCounts): number {
-  return counts.later + counts.earlier + counts.equal + counts.unavailable;
+  return counts.later + counts.earlier + counts.equal + counts.unavailable + counts.mismatched;
 }
 
 export interface KindJudgement {
@@ -446,7 +489,9 @@ export interface PositionJudgement {
   balanced: boolean;
 }
 
-export interface UnavailablePair {
+/** A pair the report lists with its reasons: one with no usable answer, or one whose pages drew
+ *  different content. */
+export interface ListedPair {
   arm: Arm;
   pairing: Pairing;
   /** Null for runs the launch holds no block of, whose first page is not known. */
@@ -466,8 +511,8 @@ export interface JudgeReport {
   arms: { arm: Arm; kinds: KindJudgement[] }[];
   position: PositionJudgement[];
   /** The seeded positive control: each pair its seed chose, with the hook's own count of the
-   *  draws it held there and the pair's first paint frames, and the unchosen pairs the hook
-   *  delayed. */
+   *  draws it held there and the pair's first paint frames, how many chosen pairs painted
+   *  exactly one frame later than their partner, and the unchosen pairs the hook delayed. */
   seeded: {
     seed: number;
     oneIn: number;
@@ -476,11 +521,14 @@ export interface JudgeReport {
       hookDelays: number | null;
       frames: { selected: number; control: number } | null;
     }[];
+    exactLag: number;
+    exactLagShare: number | null;
     delayedUnchosen: number[];
   };
   builds: JobBuilds[];
   outsideKinds: string[];
-  unavailable: UnavailablePair[];
+  unavailable: ListedPair[];
+  mismatched: ListedPair[];
 }
 
 function sha256(text: string): string {
@@ -502,7 +550,8 @@ export function judgeLaunch(
   const kinds = new Set(config.kinds);
   const counts = new Map<string, PairingCounts>();
   const ran = new Map<string, number>();
-  const unavailable: UnavailablePair[] = [];
+  const unavailable: ListedPair[] = [];
+  const mismatched: ListedPair[] = [];
   const outsideKinds = new Set<string>();
   const key = (arm: Arm, pairing: Pairing, kind: string) => `${arm} ${pairing} ${kind}`;
   for (const arm of ARMS)
@@ -514,6 +563,7 @@ export function judgeLaunch(
           earlier: 0,
           equal: 0,
           unavailable: 0,
+          mismatched: 0,
           selectedFirst: 0,
           controlFirst: 0,
           firstLater: 0,
@@ -536,16 +586,21 @@ export function judgeLaunch(
       }
       if (block.first === "selected") counted.selectedFirst += 1;
       else counted.controlFirst += 1;
+      const listed = {
+        arm: block.arm,
+        pairing: block.pairing,
+        first: block.first,
+        kind: pair.kind,
+        run: `job ${block.job} round ${block.round}: ${pair.run}`,
+      };
+      if (pair.mismatch.length > 0) {
+        counted.mismatched += 1;
+        mismatched.push({ ...listed, reasons: pair.mismatch });
+        continue;
+      }
       if (pair.frames === null || pair.unavailable.length > 0) {
         counted.unavailable += 1;
-        unavailable.push({
-          arm: block.arm,
-          pairing: block.pairing,
-          first: block.first,
-          kind: pair.kind,
-          run: `job ${block.job} round ${block.round}: ${pair.run}`,
-          reasons: pair.unavailable,
-        });
+        unavailable.push({ ...listed, reasons: pair.unavailable });
         continue;
       }
       const { selected, control } = pair.frames;
@@ -585,15 +640,12 @@ export function judgeLaunch(
     const measured = new Set(rowKinds(config, ARM_PLAN[arm].rows));
     const pValues = config.kinds.map((kind) => {
       if (!measured.has(kind)) return null;
-      const tested = counts.get(key(arm, "ab", kind));
+      const selected = counts.get(key(arm, "ab", kind));
       const reference = counts.get(key("candidate", "bb", kind));
-      if (tested === undefined || reference === undefined) return null;
-      return fisherOneSided(
-        laterPairs(tested),
-        allPairs(tested),
-        laterPairs(reference),
-        allPairs(reference)
-      );
+      if (selected === undefined || reference === undefined) return null;
+      const test = tested(selected, arm === "candidate");
+      const bar = tested(reference, false);
+      return fisherOneSided(test.later, test.of, bar.later, bar.of);
     });
     const steps = holm(
       pValues.map((p) => p ?? 1),
@@ -645,6 +697,25 @@ export function judgeLaunch(
   });
   const verdictOf = (arm: Arm, kind: string) =>
     arms.find((entry) => entry.arm === arm)?.kinds.find((entry) => entry.kind === kind);
+  // Content that differs is judged before any frame count, and needs no statistic: in base/base
+  // it is the harness's fault, and in the candidate's pairings it fails the kind. A control's
+  // pairs that differ leave its count, as its unavailable pairs do.
+  const harness: string[] = [];
+  const differing: string[] = [];
+  for (const kind of config.kinds) {
+    const reference = counts.get(key("candidate", "bb", kind))?.mismatched ?? 0;
+    if (reference > 0)
+      harness.push(
+        `base/base ${kind}: ${reference} of its pairs drew different content, a fault of the harness`
+      );
+    const against = counts.get(key("candidate", "ab", kind))?.mismatched ?? 0;
+    const itself = counts.get(key("candidate", "aa", kind))?.mismatched ?? 0;
+    if (against + itself > 0)
+      differing.push(
+        `${kind}: the candidate drew content unlike its partner's in ${against} candidate/base and ${itself} candidate/candidate pairs`
+      );
+  }
+  reasons.push(...harness, ...differing);
   const changed = PAIRING_KEYS.filter((pairing) => launch.pairs[pairing] !== config.pairs[pairing]);
   const notDecisive = changed.length > 0;
   for (const pairing of changed)
@@ -692,6 +763,14 @@ export function judgeLaunch(
       controls.push(
         `the positive control's hook did not delay exactly the pairs its seed chose: ${what}: ${indices.join(", ")}`
       );
+  const exactLag = chosen.filter((index) => {
+    const frames = seededPairs.get(index)?.frames;
+    return frames !== null && frames !== undefined && frames.selected - frames.control === 1;
+  }).length;
+  if (exactLag < positive.exactLagShare * chosen.length)
+    controls.push(
+      `the positive control's hook did not produce the claimed lag: ${exactLag} of ${chosen.length} chosen pairs (${(exactLag / chosen.length).toFixed(3)}) painted exactly one frame later than the base, fewer than ${positive.exactLagShare}`
+    );
   reasons.push(...controls);
   const built: string[] = [];
   for (let job = 1; job <= launch.jobs; job += 1)
@@ -721,8 +800,8 @@ export function judgeLaunch(
   if (servers.length > 1)
     built.push(`the Jobs built different base servers: ${servers.join(", ")}`);
   reasons.push(...built);
-  // The caps make a run no pass before its verdict: unavailable pairs count as later, so past
-  // them a broken instrument, not the builds, would decide.
+  // The caps make a run no pass before its verdict: past them a broken instrument, not the
+  // builds, would decide, whichever way a pairing counts its unavailable pairs.
   const capped: string[] = [];
   for (const arm of ARMS)
     for (const pairing of arm === "candidate" ? (["ab", "bb"] as const) : (["ab"] as const)) {
@@ -756,13 +835,17 @@ export function judgeLaunch(
       `${entry.kind}: the pairs are not balanced by seat, and base/base's position effect is beyond chance (p ${figure(entry.p)})`
     );
   const verdict =
-    notDecisive || controls.length > 0 || built.length > 0 || capped.length > 0
+    harness.length > 0 || built.length > 0
       ? "no pass"
-      : failing.length > 0
+      : differing.length > 0
         ? "fail"
-        : placed.length > 0
+        : notDecisive || controls.length > 0 || capped.length > 0
           ? "no pass"
-          : "pass";
+          : failing.length > 0
+            ? "fail"
+            : placed.length > 0
+              ? "no pass"
+              : "pass";
   const { configText: _configText, ...launchFields } = launch;
   return {
     schema: 1,
@@ -781,18 +864,21 @@ export function judgeLaunch(
         hookDelays: seededPairs.get(index)?.hookDelays ?? null,
         frames: seededPairs.get(index)?.frames ?? null,
       })),
+      exactLag,
+      exactLagShare: chosen.length === 0 ? null : exactLag / chosen.length,
       delayedUnchosen,
     },
     builds: [...builds].sort((left, right) => left.job - right.job),
     outsideKinds: [...outsideKinds].sort(),
     unavailable,
+    mismatched,
   };
 }
 
 function cell(counts: PairingCounts | undefined): string {
   return counts === undefined
     ? ""
-    : `${counts.later} (+${counts.unavailable} unavailable) / ${counts.earlier} / ${counts.equal} of ${allPairs(counts)}`;
+    : `${counts.later} (+${counts.unavailable} unavailable) / ${counts.earlier} / ${counts.equal}${counts.mismatched > 0 ? ` (+${counts.mismatched} other content)` : ""} of ${allPairs(counts)}`;
 }
 
 function figure(value: number | null): string {
@@ -819,7 +905,7 @@ export function judgeMarkdown(report: JudgeReport): string {
     `Fixed before the launch (sha256 ${report.configSha256}): ${PAIRING_KEYS.map((pairing) => `${fixed.pairs[pairing]} ${pairing}`).join(", ")} pairs, family level ${fixed.familyLevel}, Holm's correction over the ${fixed.kinds.length} kinds below; each unavailable pair counts as later, and more than ${fixed.unavailableCaps.pairing * 100}% of a deciding pairing's pairs, or ${fixed.unavailableCaps.kind * 100}% of one kind's, makes the run no pass.`,
     `The full-frame delay control delays \`${fixed.delayControl.event}\` by one frame and must fail ${fixed.delayControl.kind}; the positive control draws ${fixed.positiveControl.kind} one frame late in the one pair of each ${report.seeded.oneIn} that seed ${report.seeded.seed} chooses, and must fail it.`,
     `Launch ${launch.id} at ${launch.ref}: ${launch.jobs} Jobs of ${launch.rounds} rounds, ${PAIRING_KEYS.map((pairing) => `${launch.pairs[pairing]} ${pairing}`).join(", ")} pairs.`,
-    "Each count is later / earlier / equal: the pairs in which the selected page painted in a later, earlier or the same commanded frame as its partner.",
+    "Each count is later / earlier / equal: the pairs in which the selected page painted in a later, earlier or the same commanded frame as its partner. Unavailable pairs count as later in candidate/base and leave the count elsewhere; pairs whose pages drew other content are judged on their content alone.",
   ];
   for (const { arm, kinds } of report.arms) {
     const pairings: Pairing[] = arm === "candidate" ? ["ab", "bb", "aa"] : ["ab", "bb"];
@@ -862,6 +948,8 @@ export function judgeMarkdown(report: JudgeReport): string {
         `| ${index} | ${hookDelays ?? "not recorded"} | ${frames?.selected ?? "none"} | ${frames?.control ?? "none"} | ${frames === null ? "none" : frames.selected - frames.control} |`
     ),
     "",
+    `Chosen pairs that painted exactly one frame later than the base: ${seeded.exactLag} of ${seeded.chosen.length}${seeded.exactLagShare === null ? "" : ` (${seeded.exactLagShare.toFixed(3)})`}; the fixed least share is ${fixed.positiveControl.exactLagShare}.`,
+    "",
     `Unchosen pairs the hook delayed: ${seeded.delayedUnchosen.length === 0 ? "none" : seeded.delayedUnchosen.join(", ")}.`,
     "",
     "## Builds",
@@ -895,7 +983,11 @@ export function judgeMarkdown(report: JudgeReport): string {
       "",
       `Kinds outside the fixed list, counted in no test: ${report.outsideKinds.join(", ")}.`
     );
-  lines.push("", `Unavailable pairs: ${report.unavailable.length}; \`judge.json\` lists each.`, "");
+  lines.push(
+    "",
+    `Unavailable pairs: ${report.unavailable.length}; pairs whose pages drew different content: ${report.mismatched.length}; \`judge.json\` lists each.`,
+    ""
+  );
   return lines.join("\n");
 }
 
@@ -1019,7 +1111,7 @@ if (import.meta.main) {
         `${JSON.stringify({ block, pairs } satisfies BlockPairs, null, 2)}\n`
       );
       console.log(
-        `${block.arm} ${block.pairing} ${block.first} round ${block.round}: ${pairs.length} pairs, ${pairs.filter((pair) => pair.unavailable.length > 0).length} unavailable`
+        `${block.arm} ${block.pairing} ${block.first} round ${block.round}: ${pairs.length} pairs, ${pairs.filter((pair) => pair.unavailable.length > 0).length} unavailable, ${pairs.filter((pair) => pair.mismatch.length > 0).length} with different content`
       );
     } else {
       const directory = args[0];
