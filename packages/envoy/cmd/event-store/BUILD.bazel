@@ -38,11 +38,13 @@ go_test(
         "capture_test.go",
         "failover_test.go",
         "fakes_test.go",
+        "gaps_test.go",
         "grant_test.go",
         "harness_test.go",
         "keys_test.go",
         "lag_test.go",
         "restore_test.go",
+        "storerestore_test.go",
         "writer_test.go",
     ],
     data = glob(["testdata/**"]),  # keep
