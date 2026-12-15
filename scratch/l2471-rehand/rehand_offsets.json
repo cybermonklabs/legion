@@ -1,0 +1,496 @@
+{
+  "2.1.310": {
+    "sha256": "b73676430af12f97316a798b8371f81d640f90a58bdcb8f3ce56a835bb47df56",
+    "matches": {
+      "cancel-function": [
+        {
+          "offset": 275427607,
+          "excerpt_range": [
+            275427407,
+            275427890
+          ],
+          "excerpt_sha256": "a6e2933dba43c339da9f9e297f7fba13c34f26931405292e7a8a77784fae4381",
+          "match": "{targetUuid:e,sender:n,messageQueue:r,prewaitLatch:s,io:h}){let y=r.isFoldInFlight("
+        }
+      ],
+      "cancel-miss-forgo-mark": [
+        {
+          "offset": 275427773,
+          "excerpt_range": [
+            275427573,
+            275428098
+          ],
+          "excerpt_sha256": "cc6c7890a73bcebd4055f44772ab311c6cc3d73cfbfb86921f3f33bc4d32bf97",
+          "match": "if(S.length===0&&n===\"host\")r.forgoRequeue(e);let P=!1;if(S.length===0&&!y)switch(n){case\"host\":r.markCancelPending(e);break;"
+        }
+      ],
+      "pending-set-decl": [
+        {
+          "offset": 247243899,
+          "excerpt_range": [
+            247243699,
+            247244125
+          ],
+          "excerpt_sha256": "c9438171fd375e19b8fdfa92dac2d1ba85d7dce38df5cffc6c618054e2fc9935",
+          "match": "=new Set,Q=new Set,Se=256;"
+        }
+      ],
+      "mark-cancel-pending": [
+        {
+          "offset": 247244642,
+          "excerpt_range": [
+            247244442,
+            247244932
+          ],
+          "excerpt_sha256": "7400f31a53478469c0a855557c4be6ed7dad18e3b55d9fbe215bfd9950ecb9b8",
+          "match": "function xe(Rr,gi){if(V.delete(Rr))V.add(Rr);else{if(gi?.terminalEmitted!==!0&&V.size>=Se)"
+        }
+      ],
+      "consume-cancel-pending": [
+        {
+          "offset": 247244899,
+          "excerpt_range": [
+            247244699,
+            247245228
+          ],
+          "excerpt_sha256": "373804687545e42d4e887c56674de7a6027dac9bfe2bbb6ae043cfa603d40235",
+          "match": "}function Me(Rr){return V.delete(Rr)}function je(Rr){return Q.delete(Rr)}function Ge(Rr){return Q.has(Rr)}let Je=new Set;function"
+        }
+      ],
+      "forgo-requeue": [
+        {
+          "offset": 247257309,
+          "excerpt_range": [
+            247257109,
+            247257632
+          ],
+          "excerpt_sha256": "ca182deb9d3c5ed41eb0e16af501f77715171942f87b508abd6ae5287a8b7ca9",
+          "match": "function nl(Rr){if(Es?.uuid===Rr)Es.withinMs=void 0;for(let gi of y)if(gi.uuid===Rr)delete gi.requeueIfInterruptedWithinMs}"
+        }
+      ],
+      "requeue-taken-reads-withinMs": [
+        {
+          "offset": 247257432,
+          "excerpt_range": [
+            247257232,
+            247257708
+          ],
+          "excerpt_sha256": "26863e30a9cdd9403be49ccc9bd04975807fb5ec9ecd91a9fbb3b92d6f862ea7",
+          "match": "function Ga(){let Rr=Es;if(Es=void 0,Rr?.uuid===void 0||Rr.withinMs===void 0"
+        }
+      ],
+      "queue-exports": [
+        {
+          "offset": 247262291,
+          "excerpt_range": [
+            247262091,
+            247262520
+          ],
+          "excerpt_sha256": "fc5740a87a52e7e205966ad209b4879268cdf044548ab681fb1f905743bddc93",
+          "match": "forgoRequeue:nl,requeueTaken:"
+        }
+      ],
+      "drop-at-dequeue": [
+        {
+          "offset": 275296908,
+          "excerpt_range": [
+            275296708,
+            275297240
+          ],
+          "excerpt_sha256": "8cca311ecd84f8f5eba4358b78823ba7083597c6fbfe14f47b8bf616d5738dc9",
+          "match": "let s=n.filter((h)=>h.uuid!==void 0&&this.messageQueue.consumeCancelPending(h.uuid));if(s.length>0){this.revokeCodeliveredFollowups("
+        }
+      ],
+      "finish-consumes-and-tracks": [
+        {
+          "offset": 275229731,
+          "excerpt_range": [
+            275229531,
+            275230032
+          ],
+          "excerpt_sha256": "75228394f71b2d7a5e862cd286ec268da78d17e399a51ea5d4a3a7e2aa9dc0ce",
+          "match": "finish(e,n){this.forget(e),this.receivedMessageUuids.track(e),this.messageQueue.consumeCancelPending("
+        }
+      ],
+      "received-set-class": [
+        {
+          "offset": 275196178,
+          "excerpt_range": [
+            275195978,
+            275196459
+          ],
+          "excerpt_sha256": "f16def327378ce8443b9c8992fc4bdf5362b90154eeaa9e761d0bb069c5ff33e",
+          "match": "var mw=1e4;class fw{uuids=new Set;order=[];has(e){return this.uuids.has(e)}track("
+        }
+      ],
+      "stdin-loop": [
+        {
+          "offset": 275830678,
+          "excerpt_range": [
+            275830478,
+            275830939
+          ],
+          "excerpt_sha256": "ec844c7fbc89286464a37defcfdc2dd9fca1a30cb524494178c01e7d0d267ed1",
+          "match": "for await(let j of I){if(K&&!Zn&&j.type!==\"user\"&&!pe())vo();"
+        }
+      ],
+      "stdin-user-calls-skipDuplicate": [
+        {
+          "offset": 275918129,
+          "excerpt_range": [
+            275917929,
+            275918438
+          ],
+          "excerpt_sha256": "b6991c50a6319e70da3d830bf70b71c2a50dff37f2d634077987f18cb7acbdcf",
+          "match": "=Lr.skipDuplicate(j.uuid,()=>{if(D.replayUserMessages){t(`Sending acknowledgment for duplicate user message: "
+        }
+      ],
+      "stdin-skipped-line-continue": [
+        {
+          "offset": 275919055,
+          "excerpt_range": [
+            275918855,
+            275919327
+          ],
+          "excerpt_sha256": "937b52db08c4f967db28aa41c80cfcefe3cb14bcd726726145a761aa443fd4ac",
+          "match": ").then((ko)=>{if(ko)fo?.()}).catch(l);else fo?.(),xo?.();if(On)continue}"
+        }
+      ],
+      "skipDuplicate-start": [
+        {
+          "offset": 275215951,
+          "excerpt_range": [
+            275215751,
+            275216209
+          ],
+          "excerpt_sha256": "f8525a0342c39a03f516795f131df1dad8b765a61eef7e3ec8b3e7e2df0b162d",
+          "match": "async skipDuplicate(e,n,r){let s=this.transcriptForFrame()"
+        }
+      ],
+      "skipDuplicate-runtime-dup": [
+        {
+          "offset": 275216049,
+          "excerpt_range": [
+            275215849,
+            275216306
+          ],
+          "excerpt_sha256": "b63b9432a5c533512d10090f8b6f58220e02f9a1d90cb742b52d869488d9e0d5",
+          "match": "=await s.persisted(e),S=this.receivedMessageUuids.has(e),"
+        }
+      ],
+      "skipDuplicate-skip-branch": [
+        {
+          "offset": 275217451,
+          "excerpt_range": [
+            275217251,
+            275217719
+          ],
+          "excerpt_sha256": "1fe475df1261f0868b451dc41e986fbf02330e46fa8f9accde766f555a359b04",
+          "match": "}else if(ie||S){let Ce=S&&(this.drain.pendingDispatchUuids.includes("
+        }
+      ],
+      "skipDuplicate-skipped-event": [
+        {
+          "offset": 275217635,
+          "excerpt_range": [
+            275217435,
+            275217902
+          ],
+          "excerpt_sha256": "f1505c76d3cc131eb4c8b4bc997b38f065f308d22cc82300f721c2965990ab3c",
+          "match": "\"cli_user_message_dedup_skipped\",{exists_in_session:y,runtime_dup:S"
+        }
+      ],
+      "skipDuplicate-ack-call": [
+        {
+          "offset": 275217938,
+          "excerpt_range": [
+            275217738,
+            275218242
+          ],
+          "excerpt_sha256": "2de9ece6381aba4ba67879c0c52f5c2573d8a61a020e88bd14cec57117c7e3ba",
+          "match": "t(`Skipping duplicate user message: ${e}`),!Ce&&!Q&&!this.declinedRedeliveries.takeCancelledLine(e))n();"
+        }
+      ],
+      "skipDuplicate-tracks-new": [
+        {
+          "offset": 275219163,
+          "excerpt_range": [
+            275218963,
+            275219434
+          ],
+          "excerpt_sha256": "93d88f166afb26adda1cef1301f24789d0606139c262b47c037d04f4f7288e12",
+          "match": "return this.receivedMessageUuids.track(e),!1}askWhetherTakenInAtAPrompt"
+        }
+      ],
+      "schema-cancel-result": [
+        {
+          "offset": 239980732,
+          "excerpt_range": [
+            239980532,
+            239981023
+          ],
+          "excerpt_sha256": "22cca72a2bdf66cd24897c0134fe55207f334e77920918cec530d26f70b2d6a0",
+          "match": "cancelled=false means the message was not in the queue (already dequeued or never enqueued)"
+        }
+      ],
+      "schema-lifecycle-cancelled": [
+        {
+          "offset": 239849174,
+          "excerpt_range": [
+            239848974,
+            239849421
+          ],
+          "excerpt_sha256": "fa8caf16d1df3a88ffae4b0c81b54f60c106272fa7fb48a0ab965bac8c308457",
+          "match": "caught by a pending cancel just before dispatch"
+        }
+      ]
+    }
+  },
+  "2.1.311": {
+    "sha256": "86dc1fcc69498159eaf15f446613e847010f9036bfbbdffd4c49350be8489ada",
+    "matches": {
+      "cancel-function": [
+        {
+          "offset": 277102407,
+          "excerpt_range": [
+            277102207,
+            277102690
+          ],
+          "excerpt_sha256": "0b3b153d2cbc9817e108269342ec6aea20f8a84c4ff606f30e500117d2f05f30",
+          "match": "{targetUuid:e,sender:n,messageQueue:r,prewaitLatch:s,io:h}){let y=r.isFoldInFlight("
+        }
+      ],
+      "cancel-miss-forgo-mark": [
+        {
+          "offset": 277102573,
+          "excerpt_range": [
+            277102373,
+            277102898
+          ],
+          "excerpt_sha256": "0bf7d48280e0a69694610a8837c7b4a2ad27d5c5cee58b82775f1c96253efc9e",
+          "match": "if(S.length===0&&n===\"host\")r.forgoRequeue(e);let C=!1;if(S.length===0&&!y)switch(n){case\"host\":r.markCancelPending(e);break;"
+        }
+      ],
+      "pending-set-decl": [
+        {
+          "offset": 249025683,
+          "excerpt_range": [
+            249025483,
+            249025909
+          ],
+          "excerpt_sha256": "62f021b4114831a4d8db172eccfa18d696583cc8e40e1267beff1cfc62f35e91",
+          "match": "=new Set,Q=new Set,Se=256;"
+        }
+      ],
+      "mark-cancel-pending": [
+        {
+          "offset": 249026591,
+          "excerpt_range": [
+            249026391,
+            249026881
+          ],
+          "excerpt_sha256": "124f650d5bb6142cbf583dfa27c81a950fcf66dee235766ce6b76746f2262d56",
+          "match": "function De(Mr,Xr){if(q.delete(Mr))q.add(Mr);else{if(Xr?.terminalEmitted!==!0&&q.size>=Se)"
+        }
+      ],
+      "consume-cancel-pending": [
+        {
+          "offset": 249026848,
+          "excerpt_range": [
+            249026648,
+            249027177
+          ],
+          "excerpt_sha256": "76c509fc739bbe47d2c9e789d528b0fd5b499f0d470627c137782fc48a7f7870",
+          "match": "}function je(Mr){return q.delete(Mr)}function Qe(Mr){return Q.delete(Mr)}function Ge(Mr){return Q.has(Mr)}let st=new Set;function"
+        }
+      ],
+      "forgo-requeue": [
+        {
+          "offset": 249039276,
+          "excerpt_range": [
+            249039076,
+            249039599
+          ],
+          "excerpt_sha256": "aa080dcb154024f0114714518955c729a83663f073ed18b1c4636e1275f7dfcb",
+          "match": "function Ul(Mr){if(oi?.uuid===Mr)oi.withinMs=void 0;for(let Xr of y)if(Xr.uuid===Mr)delete Xr.requeueIfInterruptedWithinMs}"
+        }
+      ],
+      "requeue-taken-reads-withinMs": [
+        {
+          "offset": 249039399,
+          "excerpt_range": [
+            249039199,
+            249039675
+          ],
+          "excerpt_sha256": "81d6fc63a7df262c56c8a1da886c7ee6bb647ab99b3d21fa6cd1f3c18b4bac81",
+          "match": "function Zl(){let Mr=oi;if(oi=void 0,Mr?.uuid===void 0||Mr.withinMs===void 0"
+        }
+      ],
+      "queue-exports": [
+        {
+          "offset": 249044430,
+          "excerpt_range": [
+            249044230,
+            249044659
+          ],
+          "excerpt_sha256": "5330bce41f292c7e28518f7a6adf833dc3e870c3d8b08d55bae67b57bd1ad36d",
+          "match": "forgoRequeue:Ul,requeueTaken:"
+        }
+      ],
+      "drop-at-dequeue": [
+        {
+          "offset": 276959153,
+          "excerpt_range": [
+            276958953,
+            276959485
+          ],
+          "excerpt_sha256": "8cca311ecd84f8f5eba4358b78823ba7083597c6fbfe14f47b8bf616d5738dc9",
+          "match": "let s=n.filter((h)=>h.uuid!==void 0&&this.messageQueue.consumeCancelPending(h.uuid));if(s.length>0){this.revokeCodeliveredFollowups("
+        }
+      ],
+      "finish-consumes-and-tracks": [
+        {
+          "offset": 276886630,
+          "excerpt_range": [
+            276886430,
+            276886931
+          ],
+          "excerpt_sha256": "ac9bcad3c0301c992d1e0a244cf592eb2cc85bd32b7fc4ec668bd85a452b4d2e",
+          "match": "finish(e,n){this.forget(e),this.receivedMessageUuids.track(e),this.messageQueue.consumeCancelPending("
+        }
+      ],
+      "received-set-class": [
+        {
+          "offset": 276852948,
+          "excerpt_range": [
+            276852748,
+            276853229
+          ],
+          "excerpt_sha256": "bd40e02cd9074731f284be66b82d76ad0c501f6c03bd6254067bf2ecb9f65472",
+          "match": "var Yw=1e4;class Jw{uuids=new Set;order=[];has(e){return this.uuids.has(e)}track("
+        }
+      ],
+      "stdin-loop": [
+        {
+          "offset": 277522730,
+          "excerpt_range": [
+            277522530,
+            277522991
+          ],
+          "excerpt_sha256": "0df64e9ef994092d4efa64b6bf809eb39b54a1f7d9fc66173bd851e9db882545",
+          "match": "for await(let q of I){if(Q&&!vr&&q.type!==\"user\"&&!ce())Ar();"
+        }
+      ],
+      "stdin-user-calls-skipDuplicate": [
+        {
+          "offset": 277610371,
+          "excerpt_range": [
+            277610171,
+            277610680
+          ],
+          "excerpt_sha256": "46809faaeb2d874510c1a8b58d13f55e695259364a3394994ff97a0c43c39bb1",
+          "match": "=Io.skipDuplicate(q.uuid,()=>{if(x.replayUserMessages){t(`Sending acknowledgment for duplicate user message: "
+        }
+      ],
+      "stdin-skipped-line-continue": [
+        {
+          "offset": 277611297,
+          "excerpt_range": [
+            277611097,
+            277611569
+          ],
+          "excerpt_sha256": "b113471d39839f3fb81a4397809b5daeec9734d458f51a1677913028fa41929a",
+          "match": ").then((Mo)=>{if(Mo)So?.()}).catch(l);else So?.(),Ho?.();if(qn)continue}"
+        }
+      ],
+      "skipDuplicate-start": [
+        {
+          "offset": 276872792,
+          "excerpt_range": [
+            276872592,
+            276873050
+          ],
+          "excerpt_sha256": "74a2da3105d643ba47d93d4478bcd35b6e02993cdd456f329706a20a2be8c8f4",
+          "match": "async skipDuplicate(e,n,r){let s=this.transcriptForFrame()"
+        }
+      ],
+      "skipDuplicate-runtime-dup": [
+        {
+          "offset": 276872890,
+          "excerpt_range": [
+            276872690,
+            276873147
+          ],
+          "excerpt_sha256": "28ec0a9ad7dc1ceca6395995683a68cb45af8535370cf126ca538947d80aaa7d",
+          "match": "=await s.persisted(e),S=this.receivedMessageUuids.has(e),"
+        }
+      ],
+      "skipDuplicate-skip-branch": [
+        {
+          "offset": 276874311,
+          "excerpt_range": [
+            276874111,
+            276874579
+          ],
+          "excerpt_sha256": "6614eef4fc722a3472def34200c1078470c9e9e74a3b85b7623502388fc1e33d",
+          "match": "}else if(ne||S){let He=S&&(this.drain.pendingDispatchUuids.includes("
+        }
+      ],
+      "skipDuplicate-skipped-event": [
+        {
+          "offset": 276874495,
+          "excerpt_range": [
+            276874295,
+            276874762
+          ],
+          "excerpt_sha256": "fac5fd85be323112bb18ff77c1355d60610e56c6e9192f55a23f59952d58b73c",
+          "match": "\"cli_user_message_dedup_skipped\",{exists_in_session:y,runtime_dup:S"
+        }
+      ],
+      "skipDuplicate-ack-call": [
+        {
+          "offset": 276874798,
+          "excerpt_range": [
+            276874598,
+            276875102
+          ],
+          "excerpt_sha256": "be40d3d84298189e8439797442643a61178146e7eff22fc3ee92f4f9731e6766",
+          "match": "t(`Skipping duplicate user message: ${e}`),!He&&!j&&!this.declinedRedeliveries.takeCancelledLine(e))n();"
+        }
+      ],
+      "skipDuplicate-tracks-new": [
+        {
+          "offset": 276876023,
+          "excerpt_range": [
+            276875823,
+            276876294
+          ],
+          "excerpt_sha256": "2d2a90ce0e5842a1b16d336da83d50fd38883c400fefed42273b845865cc4139",
+          "match": "return this.receivedMessageUuids.track(e),!1}askWhetherTakenInAtAPrompt"
+        }
+      ],
+      "schema-cancel-result": [
+        {
+          "offset": 241431674,
+          "excerpt_range": [
+            241431474,
+            241431965
+          ],
+          "excerpt_sha256": "ce5e386e0d148191dc26b877e3ed4e34274ee33b94c51cbb5e86098830f68329",
+          "match": "cancelled=false means the message was not in the queue (already dequeued or never enqueued)"
+        }
+      ],
+      "schema-lifecycle-cancelled": [
+        {
+          "offset": 241299832,
+          "excerpt_range": [
+            241299632,
+            241300079
+          ],
+          "excerpt_sha256": "fa8caf16d1df3a88ffae4b0c81b54f60c106272fa7fb48a0ab965bac8c308457",
+          "match": "caught by a pending cancel just before dispatch"
+        }
+      ]
+    }
+  }
+}
