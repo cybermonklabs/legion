@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // passRetry is the schedule of a repository's wait after a pass that did not complete, or after a
@@ -275,20 +276,45 @@ func confirmPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64,
 	return tx.Commit(ctx)
 }
 
+// holdLostCreate moves the hold of attempt, a create of a success whose answer was lost, to until,
+// in a transaction of its own whose write is a try (store.TryWrite): a row another session's write
+// holds ends it with an error rather than a wait inside the transaction, and leaves in place the
+// hold beginPublication set, createHeld after the reservation.
+func holdLostCreate(ctx context.Context, lease *pgxpool.Conn, attempt int64, until time.Time) error {
+	tx, err := lease.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := store.TryWrite(ctx, tx, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
+		where id=$1 and unresolved and received_run_id=0`, attempt, until); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // A result from a lost session can record its own receipt and request observation, but cannot
 // overwrite a successor's verdict or completed input. A crash or a lost receipt leaves the
 // intent unresolved and observed instead, until a read of its head settles it.
+//
+// beginPublication, refusePublication and confirmPublication can wait for this statement of a lost
+// session's, with no bound of their own: its transaction, one update of one attempt by its key under
+// duty.LeaseCall's deadline, is their bound.
 func (e *Evaluator) publicationReceipt(attempt, id int64) {
 	ctx, cancel := duty.LeaseCall()
 	defer cancel()
-	_, err := e.Pool.Exec(ctx, `with receipt as (
-		update merge_window_post_attempts set received_run_id=$2, observe_after=null
-		where id=$1 and unresolved returning repo,head_sha)
-		select pg_notify($3, repo || '/' || head_sha) from receipt`, attempt, id, MergeWindowChannel)
+	_, err := e.Pool.Exec(ctx, publicationReceiptQuery, attempt, id, MergeWindowChannel)
 	if err != nil {
 		e.log().Error("dispatch: merge window: record an unconfirmed write's receipt", "attempt", attempt, "error", err)
 	}
 }
+
+// publicationReceiptQuery records run $2 as attempt $1's receipt and wakes the pass of its head
+// on channel $3.
+const publicationReceiptQuery = `with receipt as (
+		update merge_window_post_attempts set received_run_id=$2, observe_after=null
+		where id=$1 and unresolved returning repo,head_sha)
+		select pg_notify($3, repo || '/' || head_sha) from receipt`
 
 // publicationReadsPerPass bounds observation requests and the due heads selected per repository.
 const publicationReadsPerPass = 60
@@ -500,6 +526,10 @@ func createExternalID(head string, attempt int64) string {
 // (held), an adopted run is written unconfirmed, since that create can still land above it. It logs
 // each run it found, since no answer logged it (post), and answers the attempts it recorded a
 // receipt for.
+//
+// Each of its writes is a try (store.TryWrite): a row another transaction holds, such as a lost
+// session's receipt (publicationReceipt), ends the recovery with an error rather than a wait inside
+// its transaction, and the caller leaves the head unread for the next pass, which reads it again.
 func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head string, unanswered, received []int64, held bool,
 	observed publicationObservation, posted map[string]verdictRow, now time.Time) ([]int64, error) {
 	var found []int64
@@ -520,7 +550,7 @@ func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn,
 	}
 	defer tx.Rollback(ctx)
 	for _, attempt := range found {
-		if _, err := tx.Exec(ctx, `update merge_window_post_attempts set received_run_id=$2 where id=$1 and unresolved and received_run_id=0`,
+		if _, err := store.TryWrite(ctx, tx, `update merge_window_post_attempts set received_run_id=$2 where id=$1 and unresolved and received_run_id=0`,
 			attempt, observed.byExternalID[createExternalID(head, attempt)]); err != nil {
 			return nil, err
 		}
@@ -533,7 +563,7 @@ func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn,
 	latest.confirmed = observed.highestID <= latest.id && !held
 	latest.postedAt = now
 	if adopt {
-		if _, err := tx.Exec(ctx, `
+		if _, err := store.TryWrite(ctx, tx, `
 			insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
 			values ($1,$2,$3,$4,$5,$6,$7,$8)
 			on conflict (repo,head_sha) do update set check_run_id=excluded.check_run_id, conclusion=excluded.conclusion,

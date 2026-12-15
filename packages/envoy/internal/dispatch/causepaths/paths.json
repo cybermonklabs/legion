@@ -73,6 +73,8 @@
       "statements": ["\\bowner_lock(?:_hold)?\\b"],
       "frames": [
         "access.TransferProject",
+        "api.MergeBotTeller.Tell",
+        "api.MergeBotTeller.tellOnce",
         "api.addLensFinding",
         "api.answerCommentDelivery",
         "api.answerMessageDelivery",
@@ -312,7 +314,7 @@
       "wait": "search-items",
       "kinds": [],
       "statements": ["hashtext\\s*\\(\\s*'dispatch-search-items'\\s*\\)\\s*,\\s*0\\s*\\)"],
-      "frames": ["store.DrainSearchItemsQueue", "store.FillSearchItems"]
+      "frames": ["store.DrainSearchItemsQueue", "store.FillSearchItems", "store.drainSearchItemsQueue", "store.FillBM25CountsWhen"]
     },
     {
       "id": "deploy-program-lock",
@@ -471,7 +473,7 @@
       "wait": "head-link-read",
       "kinds": [],
       "statements": ["hashtextextended\\s*\\(\\s*'pull-request-link-read:'"],
-      "frames": ["delivery.WindowReconcile.parkLinkReads"]
+      "frames": ["delivery.WindowReconcile.parkLinkReads", "mergebotstore.Store.RetireStagingHalf"]
     },
     {
       "id": "post-budget-lock",
@@ -540,6 +542,87 @@
         "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*'merge_bot_outcome_claims:'"
       ],
       "frames": ["mergebotstore.Store.ClaimOutcomeStep"]
+    },
+    {
+      "id": "merge-bot-staging-lock",
+      "title": "a repository's merge bot staging key and its stagings rows (mergebotstore.StagingKey, hashtextextended(repo, 0): inside StartStaging, and each staging row inside its writer's transaction, at the base; the head's hold of the key before every writer of a staging, which waits for its rows before BEGIN)",
+      "role": "moved-wait",
+      "wait": "merge-bot-staging",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtextextended\\s*\\(\\s*\\$1\\s*,\\s*0\\s*\\)\\s*\\)",
+        "\\bfrom\\s+merge_bot_stagings\\b[\\s\\S]*?\\bfor\\s+update\\b"
+      ],
+      "frames": [
+        "mergebotstore.Store.StartStaging",
+        "mergebotstore.Store.transition",
+        "mergebotstore.Store.runStaging",
+        "mergebotstore.Store.RetireStagingHalf",
+        "mergebotstore.Store.ConsumeStagingHalf",
+        "mergebotstore.Store.RecordStagingRefsDeleted",
+        "api.MergeBotTeller.Tell",
+        "api.MergeBotTeller.tellOnce"
+      ]
+    },
+    {
+      "id": "merge-bot-tell-row",
+      "title": "a merge bot departure's tell and the rows its trigger marks told (merge_bot_tells, merge_bot_mark_notice_told: inside the teller's transaction at the base; the head's teller holds the staging key before BEGIN)",
+      "role": "moved-wait",
+      "wait": "merge-bot-staging",
+      "kinds": [],
+      "statements": ["\\binsert\\s+into\\s+merge_bot_tells\\b"],
+      "frames": ["api.MergeBotTeller.Tell", "api.MergeBotTeller.tellOnce"]
+    },
+    {
+      "id": "merge-bot-staging-claim-lock",
+      "title": "a merge bot repository's staging claim row and its key (mergebotstore.stagingClaimKey, held before the staging claim's and the half cursor's transactions; the claim row a try)",
+      "role": "moved-wait",
+      "wait": "merge-bot-staging-claim",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*'merge_bot_staging_claims:'",
+        "\\binsert\\s+into\\s+merge_bot_staging_claims\\b"
+      ],
+      "frames": ["mergebotstore.Store.ClaimStagingStep", "mergebotstore.Store.saveHalfCursor"]
+    },
+    {
+      "id": "merge-bot-tree-claim-lock",
+      "title": "a merge bot repository's tree claim row and its key (mergebotstore.treeClaimKey, held before the tree claim's transaction; the claim row a try)",
+      "role": "moved-wait",
+      "wait": "merge-bot-tree-claim",
+      "kinds": [],
+      "statements": [
+        "\\bpg_advisory_(?:xact_)?lock\\s*\\(\\s*hashtext\\s*\\(\\s*'merge_bot_tree_claims:'",
+        "\\binsert\\s+into\\s+merge_bot_tree_claims\\b"
+      ],
+      "frames": ["mergebotstore.Store.ClaimTreeStep"]
+    },
+    {
+      "id": "merge-bot-tree-check-row",
+      "title": "a merge bot tree check's row or key (merge_bot_tree_checks: a statement of its own at the base; the head's write a try, a busy row waited for in tries that roll back)",
+      "role": "moved-wait",
+      "wait": "merge-bot-tree-check-row",
+      "kinds": [],
+      "statements": ["\\b(?:into|update)\\s+merge_bot_tree_checks\\b"],
+      "frames": ["mergebotstore.Store.StartTreeCheck", "mergebotstore.Store.AdvanceTreeCheck", "mergebotstore.Store.RecordTreeReconciled"]
+    },
+    {
+      "id": "bm25-fill-row",
+      "title": "the BM25 counts fill's progress row (search_items_bm25_fill: FOR UPDATE in the fill's batch and the boot's reopen at the base; the head's batch takes it NOWAIT and yields, and its reopen holds the search items lock first and writes it as a try)",
+      "role": "moved-wait",
+      "wait": "bm25-fill-row",
+      "kinds": [],
+      "statements": ["\\bsearch_items_bm25_fill\\b"],
+      "frames": ["store.Store.fillBM25CountsBatch", "store.Store.ReopenStaleBM25CountsFill"]
+    },
+    {
+      "id": "window-attempt-row",
+      "title": "a merge window check-write attempt's row (merge_window_post_attempts: inside the lost-create recovery's transaction and post's hold of a lost create at the base; the head's writes are tries, and a busy row leaves the head unread)",
+      "role": "moved-wait",
+      "wait": "window-attempt-row",
+      "kinds": [],
+      "statements": ["\\bupdate\\s+merge_window_post_attempts\\b"],
+      "frames": ["mergewindow.Evaluator.recoverLostCreates", "mergewindow.holdLostCreate"]
     },
     {
       "id": "comment-watermark-row",
@@ -742,6 +825,22 @@
       "frames": ["texttreefill.retain"]
     },
     {
+      "id": "publication-write-row",
+      "title": "a merge window publication's journal writes (mergewindow.beginPublication, refusePublication, confirmPublication), which wait for a lost session's receipt (publicationReceipt) with no bound of their own: the receipt's one-statement transaction is their bound",
+      "role": "census",
+      "kinds": [],
+      "statements": [],
+      "frames": ["mergewindow.beginPublication", "mergewindow.refusePublication", "mergewindow.confirmPublication"]
+    },
+    {
+      "id": "bm25-counts-fill",
+      "title": "the BM25 counts fill's batch and the counts its triggers write (search_items_bm25_fill, search_items_bm25_counts, search_items_bm25_chunks)",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bsearch_items_bm25_(?:fill|counts|chunks)\\b"],
+      "frames": []
+    },
+    {
       "id": "other",
       "title": "every other transaction of the server",
       "role": "census",
@@ -756,6 +855,7 @@
     "title": "any other transaction that opens holding its first locks, which it waited for before it began (store.Pool.BeginHolding)",
     "frames": [
       "access.transferProjectOnce",
+      "api.MergeBotTeller.tellOnce",
       "api.addLensFinding",
       "api.applyEditsIn",
       "api.beginArtifactWrite",
@@ -858,10 +958,18 @@
       "graphcensus.beginHeldBatch",
       "graphcensus.holding.Begin",
       "legion.beginObservations",
+      "mergebotstore.Store.AdvanceTreeCheck",
       "mergebotstore.Store.ClaimOutcomeStep",
+      "mergebotstore.Store.ClaimStagingStep",
+      "mergebotstore.Store.ClaimTreeStep",
       "mergebotstore.Store.RecordGroup",
       "mergebotstore.Store.RecordOutcomes",
       "mergebotstore.Store.RecordRunCause",
+      "mergebotstore.Store.RecordTreeReconciled",
+      "mergebotstore.Store.RetireStagingHalf",
+      "mergebotstore.Store.StartTreeCheck",
+      "mergebotstore.Store.runStaging",
+      "mergebotstore.Store.saveHalfCursor",
       "mergewindow.reserveCheckWrite",
       "outbox.inHolderTransactionOnce",
       "outbox.mentionComment.settleAbandonedOnce",
@@ -872,6 +980,9 @@
       "refs.BeginUnderSourceOwner",
       "refs.markStaleExcerptsBatchOnce",
       "store.Store.DrainSearchItemsQueue",
+      "store.Store.ReopenStaleBM25CountsFill",
+      "store.Store.drainSearchItemsQueue",
+      "store.Store.fillBM25CountsBatch",
       "store.Store.fillSearchItemsBatch",
       "store.WaitForSessionOwners",
       "store.giveOnce"

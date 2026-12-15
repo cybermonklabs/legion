@@ -1564,8 +1564,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	} else if err != nil && holdsHead {
 		// The head gets no new success until createLands from now, and its next read waits for
 		// then too, since a read before it cannot show the run absent.
-		if _, holdErr := lease.Exec(ctx, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
-			where id=$1 and unresolved and received_run_id=0`, reservation, at.Add(createLands)); holdErr != nil {
+		if holdErr := holdLostCreate(ctx, lease, reservation, at.Add(createLands)); holdErr != nil {
 			log.Error("dispatch: merge window: hold the head of a lost create", "error", holdErr)
 		}
 	}

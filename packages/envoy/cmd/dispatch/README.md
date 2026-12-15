@@ -3230,7 +3230,8 @@ It runs as the server's detached work, so shutdown waits for the build in flight
 A list it could not build is logged at WARN and left to its first read.
 
 **The search table's worker and fills** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, `api.RunBM25CountsFill`, Search below) keep `search_items` and the BM25 word counts of its long texts, and none has one of the three shapes above.
-The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
+The worker runs in every process with no lease: every second it drains `search_items_queue`, and at once again while a batch leaves queue rows behind.
+A batch reads at most 500 queue rows (`store.SearchItemsQueueBatch`) and writes the oldest of their items whose text adds up to at most 400 KB (`store.SearchItemsBatchBytes`), its first item whatever its size, since its time follows the bytes of text it writes: a batch at that budget stays under 1.5 s with every page it reads charged at production's storage speed.
 It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.
 Each batch is one transaction that first takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, and only then reads the live tables, so two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
 A batch that fails is logged at ERROR and its queue rows wait for the next tick, since they go only with the batch's commit.
@@ -4934,6 +4935,7 @@ The Dispatch index builder sets the `text_config` reloption to the configuration
 Do not change it to another configuration, reindex, and then restore the original reloption: the reloption would no longer describe the metapage.
 To rebuild counts for all texts over 4096 bytes, reset the cursor with `update search_items_bm25_fill set kind = '', id = '', done = false, force = true, completed_at = null` and restart the serving processes.
 `select kind, id, done, force, completed_at from search_items_bm25_fill` shows progress; the fill clears `force` when it finishes.
+While another transaction holds the record's row, as an operator's `update` does until it commits, a fill batch writes nothing and does not wait: it logs `dispatch: BM25 count fill yielded to a writer of its progress row; retrying` at INFO, and the fill tries again five minutes later.
 To repair missing or stale counts for long texts only, reset the cursor with `force = false`.
 
 On a disposable local test database, run `DISPATCH_BM25_WRITE_MEASURE=1 go test -v -count=1 -run '^TestBM25CountsSyntheticWriteCost$' ./internal/dispatch/store` from `packages/envoy`.
