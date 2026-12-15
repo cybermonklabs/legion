@@ -3594,7 +3594,8 @@ export const RECOVERY_ATTEMPT_CELLS = [
       },
       {
         file: claudeAttemptRowTests,
-        title: `on a guarded bridge a Send behind an earlier release's line of its message, \${old}, is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once`,
+        title:
+          "on a guarded bridge a Send behind an earlier release's queued line of its message is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once",
       },
       {
         file: claudeAttemptRowTests,
@@ -3682,7 +3683,8 @@ export const RECOVERY_ATTEMPT_CELLS = [
       },
       {
         file: claudeAttemptRowTests,
-        title: `on a guarded bridge a Send behind an earlier release's line of its message, \${old}, is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once`,
+        title:
+          "on a guarded bridge a Send behind an earlier release's queued line of its message is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once",
       },
       {
         file: claudeAttemptRowTests,
@@ -3726,7 +3728,8 @@ export const RECOVERY_ATTEMPT_CELLS = [
       },
       {
         file: claudeAttemptRowTests,
-        title: `on a guarded bridge a Send behind an earlier release's line of its message, \${old}, is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once`,
+        title:
+          "on a guarded bridge a Send behind an earlier release's queued line of its message is held back unwritten: it counts no write even where the thread holds that one attempt, no Stop withdraws it, recovery answers it with an error, and the message is written once",
       },
       {
         file: claudeAttemptRowTests,
