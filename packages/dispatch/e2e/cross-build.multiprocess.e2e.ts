@@ -3,6 +3,7 @@
  *  Delivery receives a snapshot or no live frames after the historical page's backend refusal. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -636,6 +637,17 @@ for (const pageProcess of dispatchProcesses) {
   });
 }
 
+/** Why the token scope row cannot run with the B this run was given, or undefined where it can.
+ *  It changes a token's scopes on a page of B, whose row draws a box for each scope that page's
+ *  build knows, and it grants the token p0 so that the change keeps a scope beside the one it
+ *  unticks. A page from before the token APIs granted p0 draws no Set P0 box, so there is no such
+ *  scope to keep and the row's boxes are not there to click. */
+const noTokenScopeBoxes =
+  binaryB !== undefined && !assetsContain(webDistOf("b"), "Set P0")
+    ? "Dispatch B's page draws no Set P0 box on a token's row, so its build's token APIs grant " +
+      "no p0 and a scope change on that page keeps no scope beside Approve"
+    : undefined;
+
 // A page of B saves a personal token's whole set of scopes on every change, each word of it that
 // its build knows: a word it does not know is left out of the set it sends, and the token loses it.
 // So the server of A grants no scope a page of B cannot draw. The context's API is A's: alice asks
@@ -646,6 +658,8 @@ for (const pageProcess of dispatchProcesses) {
 test(`a token's scope change on a page of ${builds.b} against the server of ${builds.a} keeps every scope the token holds, since ${builds.a} grants no issue-create`, async ({
   browser,
 }) => {
+  if (noTokenScopeBoxes !== undefined) console.log(noTokenScopeBoxes);
+  test.skip(noTokenScopeBoxes !== undefined, noTokenScopeBoxes);
   test.setTimeout(120_000);
   const label = "Issue filer";
   const path = "/api/v1/me/agent-tokens";
@@ -810,6 +824,19 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
 }) => {
   test.setTimeout(150_000);
   await holdToTheFirstRollout();
+  // A page of B admitted read-only is answered read-only from its admission, so its token's
+  // answer tells nothing of the lock. The live fleet decides that (`pageWritable`): a build that
+  // registers no schema numbers, such as the first-rollout build, reads as version 0 in the
+  // registry, which is under every page's R, so this tree's server admits every page read-only
+  // while it is live. The release before this tree registers its numbers, so the row runs beside
+  // it.
+  const readOnlyBesideB = (await pageWritable("b", "a"))
+    ? undefined
+    : `the server of ${builds.a} admits a page of ${builds.b} read-only, by the numbers the live ` +
+      "fleet registers, so its token's answer cannot tell an answer from the admission from one " +
+      "that read the document under its lock";
+  if (readOnlyBesideB !== undefined) console.log(readOnlyBesideB);
+  test.skip(readOnlyBesideB !== undefined, readOnlyBesideB);
   const onA = { process: "a" } as const;
   await createProject({ key: "XBL", name: "Cross build lock" }, onA);
   const issue = await createIssue(
@@ -817,12 +844,6 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
     onA
   );
   const artifactId = issue.primary_artifact_id;
-  if (!(await pageWritable("b", "a"))) {
-    throw new Error(
-      `the server of ${builds.a} admits a page of ${builds.b} read-only, so its token's answer ` +
-        "cannot tell an answer from the admission from one that read the document under its lock"
-    );
-  }
 
   // The room is resident before the lock is taken, through a page of this tree's own, so the tab's
   // admission loads nothing.
@@ -2099,12 +2120,39 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
   }
 });
 
+/** The parties a server resolved in one comment's body, `session:<id>` and `role:<name>`, sorted;
+ *  `[]` where it resolved none, or holds no mentions member at all. It reads the issue's comments,
+ *  which every build serves, until the comment holds a mention or `bodyReadMs` has passed, so a
+ *  build that resolves its mentions after the write answers is read once it has. The delivery is
+ *  left out: it is the sender's choice, which an API write and a page's send make differently. */
+async function mentionedParties(
+  issue: string,
+  comment: string,
+  on: { process: DispatchProcess }
+): Promise<string[]> {
+  const until = Date.now() + bodyReadMs;
+  for (;;) {
+    const held = (await listComments(issue, undefined, on)).find((row) => row.id === comment);
+    const parties = (held?.mentions ?? []).map(({ target }) => target).sort();
+    if (parties.length > 0 || Date.now() >= until) return parties;
+    await sleep(100);
+  }
+}
+
 // The mention row: a page of A against B's server sends a comment that names a session and a role,
 // each party live and advertising Aside, and B stores it with both mentions in Aside. A B from
 // before `GET /api/v1/agents/states` answers that read no route on every attempt, as it answers
 // every path under /api/v1 it does not serve; the page then reads the same rows from the full
 // list (`listAgentStates` in web/src/api/client.ts), which every build serves. Against a B that
 // serves the route, the send reads it.
+//
+// The row reads what B stores, so it runs only where B's own API resolves both parties of such a
+// body: a build from before `dispatch://role/` resolves no role mention at all, and its server
+// would store the session's alone whatever the page read. The probe below asks B for that, through
+// B's own API, before any page runs, and the row is skipped by what B answered where it is not
+// both. The probe reads the parties alone, since the delivery is the sender's choice: an API write
+// of a person's comment is Steer on every build, and Aside is what the page's send asks for, which
+// the row itself holds B to.
 // SLOW(>=2s): a Conversation page load, and a send that waits for its parties' states, which a B
 // without the states route answers only after the rolling-release waits (1, 2 and 4 s, jittered).
 test(`a page of ${builds.a} sends a comment naming a session and a role against the server of ${builds.b}`, async ({
@@ -2117,6 +2165,20 @@ test(`a page of ${builds.a} sends a comment naming a session and a role against 
   // The role the reviewer session holds (`reviewerSession` in e2e/agents.ts).
   const role = "reviewer";
   const body = `Over to ${plannerMention} and [@${role}](dispatch://role/${role}).`;
+  const wanted = [`role:${role}`, `session:${plannerSession.session_id}`];
+  const probed = await mentionedParties(
+    issue.key,
+    (await createComment(issue.key, { body: `A probe of ${body}` }, on)).id,
+    on
+  );
+  const probeReason =
+    probed.join(", ") === wanted.join(", ")
+      ? undefined
+      : `the server of ${builds.b} resolves a comment naming the same session and role to the ` +
+        `parties [${probed.join(", ")}], not [${wanted.join(", ")}], so what its build stores of ` +
+        "a role mention is not what this row reads a page's send by";
+  if (probeReason !== undefined) console.log(probeReason);
+  test.skip(probeReason !== undefined, probeReason);
   const context = await splitContext(browser, "a", "b");
   try {
     const page = await context.newPage();
