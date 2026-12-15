@@ -204,6 +204,12 @@
   ],
   "faults": [
     {
+      "id": "go-unrelated-task-moot",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_UnrelatedMootFault",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
       "id": "open-on-resend-open-once",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.OpenOnResend",

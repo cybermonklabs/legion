@@ -143,7 +143,7 @@ func (st *workflowRouting) tableEffect(at core.Time, f TableEffect) {
 }
 
 func (st *workflowRouting) workPoint(at core.Time, ref ID) {
-	if ref.Kind == workflow.ObligationStep || ref.Kind == workflow.ObligationNotice {
+	if ref.Kind == workflow.ObligationStep || ref.Kind == workflow.ObligationNotice || ref.Kind == "start" {
 		subject := ref.Subject
 		if ref.Kind == workflow.ObligationNotice {
 			subject = strings.TrimPrefix(subject, "workflow:")
