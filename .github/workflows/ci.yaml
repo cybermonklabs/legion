@@ -1,8 +1,9 @@
 name: CI
-# The merge bot binds a run it dispatched by this title (mergebot's IntentRuns reads
-# "merge-bot check <intent>"). Every other run evaluates it to nothing, and GitHub then gives the
-# run its event's own title, as with no run-name.
-run-name: ${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || '' }}
+# A merge-bot dispatch is titled by its merge-bot-intent, the exact title the merge bot finds its
+# run by. Any other dispatch is titled by its request_id, which `legion gh` sends and finds this run
+# by after a lost answer (docs/deployment.md); a run of any other start, a merge group's replacement
+# among them, keeps the title GitHub gives it.
+run-name: "${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
 # What a run tests, and where, is the Bazel graph's. `targets` validates the run's route
 # (.github/scripts/ci-route.sh), finds the commit the change is measured against, the tests the
@@ -33,6 +34,11 @@ on:
     types: [checks_requested]
   workflow_dispatch:
     inputs:
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
       job:
         description: >-
           The way to measure one lane: run that job alone, over its machine class's whole
@@ -68,7 +74,7 @@ on:
         type: choice
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
-      # The merge bot's two inputs (seven inputs in all, of GitHub's 25). merge-bot-staging true,
+      # The merge bot's two inputs (eight inputs in all, of GitHub's 25). merge-bot-staging true,
       # with migration-base and the intent and no job, on a refs/heads/automation/merge-bot/ or
       # refs/heads/gh-readonly-queue/main/ ref, is the bot's merge group: the group route, tested
       # once (ci-route.sh). The description's text is the one cmd/dispatch's merge bot runtime proof

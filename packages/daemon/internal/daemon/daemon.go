@@ -893,6 +893,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 		workflow.pauses = pauses
+		// The Kubernetes runtime's repository cache sweep reads the pause's flag through the
+		// holder its factory closed over (pauseFlag), filled here, before the runtime is built.
+		if plan.pauseFlag != nil {
+			plan.pauseFlag.bind(pauses.service.Paused)
+		}
 		// The memory guards' kill holder is filled here, once the workflow is open
 		// (memoryGuardKills).
 		if plan.memoryGuardKills != nil {
@@ -1929,6 +1934,12 @@ type plan struct {
 	// open hold the one holder. Nil under tmux, whose panes run in no pod, and for a replaced
 	// runtime, which is handed no such reading.
 	launchRounds *launchRounds
+	// pauseFlag is how the Kubernetes runtime's repository cache sweep reads the project's pause
+	// (pauseFlag, prepareSandbox, sandbox.Options.Paused): a pointer, so the factory built before
+	// the workflow opens and the boot that fills it once the pause is built hold the one holder.
+	// Nil under tmux, which keeps no repository cache, and for a replaced runtime, which is handed
+	// no flag.
+	pauseFlag *pauseFlag
 	// taskConfirmed tells the workflow each agent that took its task; nil without a workflow.
 	taskConfirmed func(c supervise.Claim)
 	// launchStarted records actual process starts and their step-run boundaries; nil without a workflow.

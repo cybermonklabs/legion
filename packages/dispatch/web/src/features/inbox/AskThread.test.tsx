@@ -16,7 +16,8 @@ import type { Ask, AskRead, Comment, CreateCommentInput, IssueAskRow } from "../
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
-import { AskThread, type AskThreadQuery } from "./AskThread";
+import { AskThread, type AskThreadQuery, useUnsentReply } from "./AskThread";
+import { setReplyDraft } from "./reply-drafts";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -655,4 +656,22 @@ test("a kept reply's refused own Retry is the composer's one alert, in Dispatch'
     second.unmount();
     writes.clear();
   }
+});
+
+// The thread says whether it holds a reply that was not sent, from the draft its own composer
+// writes at each keystroke, and draws every reply it shows: it reads only the text it says, so a
+// keystroke draws it again only when that text changes.
+test("the thread's read of its unsent reply draws again only when that text changes, not at each keystroke", () => {
+  const drawn: string[] = [];
+  function Thread({ ask }: { ask: Ask }): ReactNode {
+    drawn.push(useUnsentReply(ask));
+    return null;
+  }
+  const view = render(<Thread ask={answeredAsk} />);
+  for (const typed of ["S", "Sh", "Shi", "Ship"]) {
+    act(() => setReplyDraft(answeredAsk.id, { text: typed, writtenSettled: true }));
+  }
+  view.rerender(<Thread ask={{ ...answeredAsk, answer: null, state: "open" }} />);
+  act(() => setReplyDraft(answeredAsk.id, { text: "Ship it", writtenSettled: true }));
+  expect(drawn).toEqual(["", "Ship", "Ship it"]);
 });
