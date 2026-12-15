@@ -892,7 +892,7 @@ test.each([
       join(pane.directory, "ps"),
       `#!/bin/sh
 if [ "$4" = "pgid=,tpgid=" ] && [ "${phase}" = leader ]; then
-  sleep 2.25
+  sleep 3
   printf '800 800\\n'
   exit 0
 fi
@@ -901,7 +901,7 @@ fi
 # nothing wrote.
 printf started > "$FOREGROUND_STARTED"
 trap "" TERM
-sleep 5 &
+sleep 10 &
 printf '%s' "$!" > "$FOREGROUND_DESCENDANT.tmp" && mv "$FOREGROUND_DESCENDANT.tmp" "$FOREGROUND_DESCENDANT"
 wait
 `,
@@ -927,7 +927,7 @@ wait
       if (ending === "abort") {
         // After the trap and the fork, which the stand-in records last: an abort sent earlier
         // would reach a ps that still dies on TERM and has no descendant holding its pipe. In the
-        // leader rows that comes after the fixture's start and the 2.25 s ids answer, so the wait
+        // leader rows that comes after the fixture's start and the 3 s ids answer, so the wait
         // has 15 s, not waitFor's 5.
         await waitFor(
           async () => existsSync(descendant),
@@ -948,12 +948,12 @@ wait
       const result = JSON.parse(output) as { elapsed: number; ready: number; reason: string }
       expect(result.reason).toContain("foreground")
       expect(result.ready).toBe(0)
-      // The fixture's bound is 3 s in the timeout rows and 20 s in the abort rows
+      // The fixture's bound is 6 s in the timeout rows and 20 s in the abort rows
       // (fixtures/foreground-timeout.ts).
-      if (ending === "timeout") expect(result.elapsed).toBeGreaterThanOrEqual(2_700)
-      // Timeout rows: giving each ps its own 3 s would take at least 5.25 s in the leader case.
-      // Abort rows: only an abort that reaches the ps ends the call this far inside 20 s.
-      expect(result.elapsed).toBeLessThan(4_800)
+      if (ending === "timeout") expect(result.elapsed).toBeGreaterThanOrEqual(5_400)
+      // Timeout rows: giving each ps its own 6 s would take at least 9 s in the leader case.
+      // Abort rows: an abort that misses the ps leaves the call to the stand-in's 10 s child.
+      expect(result.elapsed).toBeLessThan(8_500)
       expect(existsSync(marker)).toBe(true)
       expect(existsSync(pane.sent)).toBe(false)
     } finally {

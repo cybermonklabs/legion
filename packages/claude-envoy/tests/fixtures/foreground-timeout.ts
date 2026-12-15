@@ -4,13 +4,14 @@ const input = tmuxPaneInput(
   { TMUX: "/unused,4242,0", TMUX_PANE: "%3" },
   {
     ownPane: () => true,
-    // Three seconds, so the leader rows' 2.25 s ids answer still leaves the leader ps about 750 ms
-    // on a loaded runner, where the default second left it about 250 ms less Bun's overhead. The
-    // abort rows take 20 s, far past their upper bound, so only the abort ends the call in time.
+    // Six seconds, so the leader rows' 3 s ids answer still leaves the leader ps about 3 s on a
+    // loaded runner, where Bun's spawn and read overhead alone has reached 700 ms; the default
+    // second left it about 250 ms less that. The abort rows take 20 s, far past their upper bound,
+    // so only the abort ends the call in time.
     foreground: {
       platform: "darwin",
       parentPid: () => 900,
-      timeoutMs: process.argv[2] === "abort" ? 20_000 : 3_000,
+      timeoutMs: process.argv[2] === "abort" ? 20_000 : 6_000,
     },
   },
 )
