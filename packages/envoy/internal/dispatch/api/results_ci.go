@@ -90,6 +90,10 @@ const (
 	ciCaseAbsent       = "absent"
 	ciCaseNoHead       = "no_head"
 	ciCaseUnreadable   = "github_unreadable"
+	// ciCaseJobRecorded is a run that passed or failed at a head where the check's CI job
+	// recorded a result of its own for the check: no_result, since the run's conclusion is the
+	// whole job's.
+	ciCaseJobRecorded = "job_recorded"
 	// ciCaseNotDerivedAt is the no_result answer when a named commit does not match any of
 	// the heads read for the check. A run at another head is no answer at that commit.
 	ciCaseNotDerivedAt = "not_derived_at"
@@ -228,7 +232,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 					ciUnreadDetail(head, read.err), words)
 				continue
 			}
-			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], words)
+			answer, result := ciAnswerOf(*p.check, p.name, head, read.runs[p.name], false, words)
 			atHead[key] = answer
 			if result != nil {
 				p.check.Results = append(p.check.Results, *result)
@@ -665,9 +669,12 @@ func ciRunOf(id int64, name string, object map[string]any) *ciRun {
 
 // ciAnswerOf decides one check CI proves from run, the run named name at head, nil where head
 // carries none: the `ci` member, which names head and, for a pass or a fail, the id of the result
-// derived from run, and that derived result, nil for every other case. words controls how the
-// pull-request body line displays the run's name and the check's words.
-func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.NewestHead, run *ciRun, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
+// derived from run, and that derived result, nil for every other case. recorded says that the
+// check's CI job recorded a result of its own for the check at head: a run that passed or failed
+// there is then the case job_recorded and derives nothing, since its conclusion is the whole
+// job's. words controls how the pull-request body line displays the run's name and the check's
+// words.
+func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.NewestHead, run *ciRun, recorded bool, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
 	at := fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
 	switch {
 	case run == nil:
@@ -685,6 +692,11 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 	case proof.Verdict == "":
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, proof.Case,
 			fmt.Sprintf("CI run %s concluded %s at %s, which proves nothing.", run.name, run.conclusion, at), words), nil
+	}
+	if recorded {
+		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseJobRecorded,
+			fmt.Sprintf("CI run %s concluded %s at %s, and its job recorded its own result of %s there: the conclusion of the whole job decides no check its job records.",
+				run.name, run.conclusion, at, check.BlockID), words), nil
 	}
 	verdict := proof.Verdict
 	result := displaymodel.CheckResult{

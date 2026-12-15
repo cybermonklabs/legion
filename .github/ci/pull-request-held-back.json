@@ -17,7 +17,9 @@
   "envoy-go-race": {
     "envoy-go-race-forced-order": null
   },
-  "envoy-go-race-api": null,
+  "envoy-go-race-api": {
+    "envoy-go-race-api-legs": null
+  },
   "envoy-go-claim-model": null,
   "envoy-go-race-docs": {
     "envoy-go-race-docs-legs": [1, 2]

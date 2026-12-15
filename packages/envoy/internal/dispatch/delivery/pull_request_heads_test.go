@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -1482,6 +1484,248 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	})
 }
 
+// previousReleaseHeadWrite is the head write of the release before 20261206090013 in the shape
+// that matters here: that release serves beside this one while a release rolls, and its upsert
+// names head_sha in its `do update set`, as every writer of the row names each column it knows,
+// and never names ci_record_expires_at, which it does not know. $1 is the repository, $2 the
+// pull request's number, $3 the head and $4 the event's time.
+const previousReleaseHeadWrite = `
+	insert into pull_request_heads as stored (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at)
+	values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $4)
+	on conflict (repo, number) do update set
+		(head_sha, head_ref, base_ref, state, event_at, checked_at) =
+		(excluded.head_sha, excluded.head_ref, excluded.base_ref, excluded.state, excluded.event_at, excluded.checked_at)
+	where excluded.event_at >= stored.event_at`
+
+// A write that moves a pull request's head to another commit clears the time the CI record of its
+// head expires (ci_record_expires_at), since that time is of the commit the row no longer holds;
+// a write that keeps the head keeps it, a read of the same head and a same-second copy of the head
+// the row's push replaced alike, which keeps the row's head (upsertHeadReplaced). The trigger
+// pull_request_heads_ci_record_expiry clears it, so a write of the release before this one, which
+// names no ci_record_expires_at (previousReleaseHeadWrite), clears it over a push too and keeps it
+// over the same head. It fails where the write leaves the time as it was over a push: where Go's
+// own write cleared it alone, the previous release's push left the time of the head it replaced.
+func TestAWriteThatMovesTheHeadClearsItsCIRecordExpiry(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 560
+	expiresAt := formerHeadsAt(3600)
+	stamp := func(step string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `update pull_request_heads set ci_record_expires_at = $3 where repo = $1 and number = $2`,
+			deliveryRepo, number, expiresAt); err != nil {
+			t.Fatalf("%s: stamp the expiry of #%d: %v", step, number, err)
+		}
+	}
+	write := func(step, commit, before string, at time.Time, fromEvent bool) {
+		t.Helper()
+		head := foldHead(deliveryRepo, number, commit)
+		head.EventAt, head.FromEvent, head.Before = &at, fromEvent, before
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("%s: write #%d: %v", step, number, err)
+		}
+	}
+	previous := func(step, commit string, at time.Time) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, previousReleaseHeadWrite, deliveryRepo, number, commit, at); err != nil {
+			t.Fatalf("%s: write #%d as the previous release does: %v", step, number, err)
+		}
+	}
+	expect := func(step, head string, want *time.Time) {
+		t.Helper()
+		var stored string
+		var got *time.Time
+		if err := pool.QueryRow(ctx, `select head_sha, ci_record_expires_at from pull_request_heads where repo = $1 and number = $2`,
+			deliveryRepo, number).Scan(&stored, &got); err != nil {
+			t.Fatalf("%s: read #%d: %v", step, number, err)
+		}
+		if stored != head || !sameMoment(got, want) {
+			t.Fatalf("%s: #%d holds %.7s expiring %v, want %.7s expiring %v", step, number, stored, got, head, want)
+		}
+	}
+
+	write("open at H1", formerH1, "", formerHeadsAt(0), true)
+	stamp("open at H1")
+	write("a read of H1", formerH1, "", formerHeadsAt(10), false)
+	expect("a read of the same head", formerH1, &expiresAt)
+	write("push H1 to H2", formerH2, formerH1, formerHeadsAt(20), true)
+	expect("a push to H2", formerH2, nil)
+	stamp("at H2")
+	write("a same-second copy of H1", formerH1, "", formerHeadsAt(20), true)
+	expect("a same-second copy of the head the push replaced", formerH2, &expiresAt)
+	write("push H2 to H3", formerH3, formerH2, formerHeadsAt(30), true)
+	expect("a push to H3", formerH3, nil)
+	stamp("at H3")
+	previous("the previous release's write of H3", formerH3, formerHeadsAt(40))
+	expect("the previous release's write of the same head", formerH3, &expiresAt)
+	previous("the previous release's push of H3 to H0", formerH0, formerHeadsAt(50))
+	expect("the previous release's push to H0", formerH0, nil)
+}
+
+// collidingSpellings stores pull request number of gadgetsRepo open at formerH1, its event at at,
+// under gadgetsRepo and under Acme/Gadgets, two spellings that differ in letter case alone, as a
+// writer that keyed each row by the name it was given stored them, and answers them as a write of
+// the pull request takes them: surviving, the row the write lands on (storedHeadSpelling), and
+// dropped, the other, which upsertHeadKeepingOneRow drops once the write lands.
+func collidingSpellings(t *testing.T, ctx context.Context, pool *store.Pool, number int, at time.Time) (surviving, dropped string) {
+	t.Helper()
+	spellings := []string{gadgetsRepo, "Acme/Gadgets"}
+	for _, repo := range spellings {
+		if _, err := pool.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at)
+			values ($1, $2, $3, 'legion/work', 'main', 'open', $4)
+		`, repo, number, formerH1, at); err != nil {
+			t.Fatalf("store %s#%d: %v", repo, number, err)
+		}
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the spelling #%d is written under: %v", number, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	surviving, err = storedHeadSpelling(ctx, tx, gadgetsRepo, number)
+	if err != nil {
+		t.Fatalf("read the spelling #%d is written under: %v", number, err)
+	}
+	dropped = spellings[0]
+	if surviving == dropped {
+		dropped = spellings[1]
+	}
+	return surviving, dropped
+}
+
+// A rekey keeps the later cutoff of the two rows (check_states_rekey_former_heads): where the
+// dropped row was reopened at T2 and the surviving row holds no bound, and where the surviving row
+// holds the reopen and the dropped row none, the surviving row holds opened_at T2 once a write
+// under the dropped row's spelling drops it (upsertHeadKeepingOneRow), a delayed push stamped
+// before T2 adds no former head, and a push after T2 adds one. A former head the dropped row kept
+// under its own bounds, from before T2, is dropped where the surviving row holds the reopen. It
+// fails at main, where no row bounds a lifetime and a push records no former head.
+func TestARekeyKeepsTheLaterCutoffOfTheTwoRows(t *testing.T) {
+	t.Parallel()
+	t0, t1, t2, refreshed, t3 := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(25), formerHeadsAt(30)
+	for _, row := range []struct {
+		name                           string
+		droppedOpened, survivingOpened *time.Time
+		droppedFormer                  []string
+	}{
+		{"the reopen on the dropped row", &t2, nil, nil},
+		{"the reopen on the surviving row", nil, &t2, []string{formerH0}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const number = 540
+			surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
+			for repo, opened := range map[string]*time.Time{dropped: row.droppedOpened, surviving: row.survivingOpened} {
+				if _, err := pool.Exec(ctx, `update pull_request_heads set opened_at = $3 where repo = $1 and number = $2`, repo, number, opened); err != nil {
+					t.Fatalf("reopen %s#%d: %v", repo, number, err)
+				}
+			}
+			for _, former := range row.droppedFormer {
+				if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+					dropped, number, former, t1); err != nil {
+					t.Fatalf("store the former head %.7s of %s#%d: %v", former, dropped, number, err)
+				}
+			}
+			read := foldHead(dropped, number, formerH1)
+			read.EventAt = &refreshed
+			if err := upsertHeadKeepingOneRow(ctx, pool, nil, read); err != nil {
+				t.Fatalf("write #%d under %s: %v", number, dropped, err)
+			}
+			lifetime := lifetimeOf(t, ctx, pool, surviving, number)
+			if lifetime.repo != surviving || !sameMoment(lifetime.openedAt, &t2) {
+				t.Fatalf("#%d after the rekey = %+v, want one row under %s reopened at %s", number, lifetime, surviving, t2.Format(time.TimeOnly))
+			}
+			if got := formerHeadsOf(t, ctx, pool, surviving, number); len(got) != 0 {
+				t.Fatalf("#%d keeps the former heads %v after the rekey, want none: each is from before the reopen", number, got)
+			}
+			delayed := foldHead(surviving, number, formerH1)
+			delayed.EventAt, delayed.FromEvent, delayed.Before = &t1, true, formerH0
+			if err := UpsertPullRequestHead(ctx, pool, nil, delayed); err != nil {
+				t.Fatalf("deliver the delayed push of #%d: %v", number, err)
+			}
+			if got := formerHeadsOf(t, ctx, pool, surviving, number); len(got) != 0 {
+				t.Fatalf("#%d keeps the former heads %v after a push from before the reopen, want none", number, got)
+			}
+			after := foldHead(surviving, number, formerH2)
+			after.EventAt, after.FromEvent, after.Before = &t3, true, formerH1
+			if err := UpsertPullRequestHead(ctx, pool, nil, after); err != nil {
+				t.Fatalf("deliver the push of #%d after the reopen: %v", number, err)
+			}
+			if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{formerAt(formerH1, t3)}; !slices.Equal(got, want) {
+				t.Fatalf("#%d keeps the former heads %v after a push after the reopen, want %v", number, got, want)
+			}
+		})
+	}
+}
+
+// A former head with no event time, which a push that carried none records while its pull request
+// has never closed or reopened, survives a rekey where neither row holds a bound of the lifetime,
+// under the exact key of the row that survives, which the former heads' foreign key requires, and
+// is dropped where either row holds one (check_states_rekey_former_heads): with a bound, no push
+// with no time can be told to be of the current lifetime. It fails at main, where the dropped
+// row's delete takes every former head with it.
+func TestARekeyPrunesAnUndatedFormerHeadOnlyUnderACutoff(t *testing.T) {
+	t.Parallel()
+	t0, bound, refreshed := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20)
+	for _, row := range []struct {
+		name                           string
+		droppedClosed, survivingClosed *time.Time
+		want                           []string
+	}{
+		{"neither row holds a bound", nil, nil, []string{formerH0 + "@-"}},
+		{"the dropped row was closed", &bound, nil, nil},
+		{"the surviving row was closed", nil, &bound, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const number = 541
+			surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
+			if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, $2, $3)`,
+				dropped, number, formerH0); err != nil {
+				t.Fatalf("store the former head %.7s of %s#%d with no time: %v", formerH0, dropped, number, err)
+			}
+			for repo, closed := range map[string]*time.Time{dropped: row.droppedClosed, surviving: row.survivingClosed} {
+				if _, err := pool.Exec(ctx, `update pull_request_heads set closed_at = $3 where repo = $1 and number = $2`, repo, number, closed); err != nil {
+					t.Fatalf("bound %s#%d: %v", repo, number, err)
+				}
+			}
+			read := foldHead(dropped, number, formerH1)
+			read.EventAt = &refreshed
+			if err := upsertHeadKeepingOneRow(ctx, pool, nil, read); err != nil {
+				t.Fatalf("write #%d under %s: %v", number, dropped, err)
+			}
+			if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{surviving}) {
+				t.Fatalf("#%d is stored under %v after the rekey, want %s alone", number, repos, surviving)
+			}
+			if got := formerHeadsOf(t, ctx, pool, surviving, number); !slices.Equal(got, row.want) {
+				t.Fatalf("#%d keeps the former heads %v after the rekey, want %v", number, got, row.want)
+			}
+			if got := formerHeadsKeyedUnder(t, ctx, pool, number); len(row.want) > 0 && !slices.Equal(got, []string{surviving + "@" + formerH0}) {
+				t.Fatalf("the former heads of #%d after the rekey are %v, want %.7s under %s, the exact key of the row that stays", number, got, formerH0, surviving)
+			}
+		})
+	}
+}
+
+// formerHeadsKeyedUnder is every former head of pull request number in any repository, as
+// repo@sha in order: the exact key each is stored under.
+func formerHeadsKeyedUnder(t *testing.T, ctx context.Context, pool *store.Pool, number int) []string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		select repo || '@' || head_sha from pull_request_former_heads where number = $1 order by repo, head_sha`, number)
+	if err != nil {
+		t.Fatalf("read the former heads of #%d: %v", number, err)
+	}
+	heads, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the former heads of #%d: %v", number, err)
+	}
+	return heads
+}
+
 // No statement of the attribution names that table:
 // an issue resolves to its project's default through projects.default_repo. So with the table
 // gone, a head refresh, a read through a commit's pull requests (what a results read asks of
@@ -2321,5 +2565,55 @@ func TestAHoldNothingStandsForIsDroppedAsItIsRead(t *testing.T) {
 	}
 	if got := len(branches.compares); got != 0 {
 		t.Fatalf("entries after reading a pair whose answer is older than the span = %d, want none", got)
+	}
+}
+
+// storeAttributedHead stores repo's pull request number open at sha and credited to issue, with
+// plain SQL, its event and read times both at.
+func storeAttributedHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, sha, issue string, at time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
+		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5)`, repo, number, sha, issue, at); err != nil {
+		t.Fatalf("store %s#%d at %.7s: %v", repo, number, sha, err)
+	}
+}
+
+// TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead: an issue holds #70 of acme/widgets
+// and #70 of acme/gadgets, open at one head with equal read and event times. HeadsAttributedTo
+// answers two rows, one of each repository. Once the issue also links acme/gadgets#70, a repository
+// it does not resolve to, the linked arm reads that row too, and it is still answered once, as
+// the linked arm's. The settler's half, an event for each repository at that head, is api's test
+// of the same name. Without the repository in the read's `distinct on`, one of the two repositories
+// is no head of the issue.
+func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 801)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	shared := sha("7")
+	storeAttributedHead(t, ctx, pool, deliveryRepo, 70, shared, issue, at)
+	storeAttributedHead(t, ctx, pool, gadgetsRepo, 70, shared, issue, at)
+	repos := func() []string {
+		heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{})
+		if err != nil {
+			t.Fatalf("read the heads of %s: %v", issue, err)
+		}
+		var named []string
+		for _, head := range heads {
+			named = append(named, head.Repo+"#"+strconv.Itoa(head.Number)+" linked:"+head.LinkedRepo)
+		}
+		slices.Sort(named)
+		return named
+	}
+	if got, want := repos(), []string{gadgetsRepo + "#70 linked:", deliveryRepo + "#70 linked:"}; !slices.Equal(got, want) {
+		t.Fatalf("the heads of %s are %v, want %v: one of each repository", issue, got, want)
+	}
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		issue, "https://github.com/"+gadgetsRepo+"/pull/70"); err != nil {
+		t.Fatalf("link %s to %s#70: %v", issue, gadgetsRepo, err)
+	}
+	if got, want := repos(), []string{gadgetsRepo + "#70 linked:" + gadgetsRepo, deliveryRepo + "#70 linked:"}; !slices.Equal(got, want) {
+		t.Fatalf("with %s#70 linked too, the heads of %s are %v, want %v: the row both arms read once, as the linked arm's", gadgetsRepo, issue, got, want)
 	}
 }

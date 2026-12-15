@@ -41,13 +41,13 @@ import (
 // commit. Across both processes the cancel logs one decision line for each run an event judged and
 // one outcome line for each event, and each process one request line for each request the fake
 // answered it as the cancel App, with the rate headers it answered with. Both processes start with
-// the lease pool's reservations exactly its 33 connections: a process whose reservations were not
+// the lease pool's reservations exactly its 34 connections: a process whose reservations were not
 // (store.LeaseCallers.Complete) refuses to serve.
 func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, groupCancelProcesses...)
-	if store.LeasePoolSize != 33 || store.ConnectionsPerProcess != 124 {
-		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want 33 and 124: the cancel's worker takes no lease",
+	if store.LeasePoolSize != 34 || store.ConnectionsPerProcess != 125 {
+		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want 34 and 125 (the 34th is the check states settler's lease): the cancel's worker takes no lease",
 			store.LeasePoolSize, store.ConnectionsPerProcess)
 	}
 	for _, name := range groupCancelProcesses {
@@ -313,10 +313,10 @@ func TestMergeGroupCancelDisabledMakesNoCalls(t *testing.T) {
 }
 
 // With DISPATCH_MERGE_GROUP_CANCELS and the cancel App set but no primary App key, the delivery
-// intakes are idle and record no merge group event, so the cancel is off: the process logs the
-// cancel's off line, naming its entry and why, and never its start line, and starts no worker, so
-// an event already due in its table stays unclaimed and the fake is sent no request as the cancel
-// App and none on a route the cancel reads or writes.
+// intakes are idle and record no merge group event, and the CI record watch runs alone, so the
+// cancel is off: the process logs the cancel's off line, naming its entry and why, and never its
+// start line, and starts no worker, so an event already due in its table stays unclaimed and the
+// fake is sent no request as the cancel App and none on a route the cancel reads or writes.
 func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -351,8 +351,23 @@ func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	if started := groupCancelLines(output, "dispatch: merge group cancel on"); len(started) != 0 {
 		t.Errorf("the process logged the cancel's start without the primary App key: %v", started)
 	}
-	if idle := groupCancelLines(output, "dispatch delivery: no GitHub App key — the intakes are idle"); len(idle) != 1 {
-		t.Errorf("the process logged %d lines of idle intakes, want one", len(idle))
+	// The CI record watch runs alone: the process takes the watch's own hold and neither delivery
+	// intake's, each of which an intake takes on its durable. The names are package delivery's
+	// (ciRecordWatchHoldName, and intakeHoldName of bus.DispatchDeliveryDurable and
+	// bus.DispatchJobDurable), written out since that package keeps them unexported.
+	holdNames := []string{"dispatch-ci-record-watch", "delivery-intake-delivery-events", "delivery-intake-delivery-jobs"}
+	held := testwait.Until(t, "the process to take the CI record watch's hold", func() (withOutput[[]string], bool) {
+		var names []string
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(name order by name), '{}') from duty_holds where expires_at > now() and name = any($1)`,
+			holdNames).Scan(&names); err != nil {
+			t.Fatalf("read the holds: %v", err)
+		}
+		return readWith(names, process.Output), slices.Contains(names, holdNames[0])
+	}).read
+	for _, name := range holdNames[1:] {
+		if slices.Contains(held, name) {
+			t.Errorf("the process holds %s without the primary App key, want neither delivery intake's hold: it holds %v", name, held)
+		}
 	}
 	var owner string
 	if err := database.Pool.QueryRow(t.Context(), `select coalesce(owner_token, '') from merge_group_cancel_events where source_guid = $1`, due.GUID).Scan(&owner); err != nil || owner != "" {

@@ -397,15 +397,50 @@ func (p *dispatchProcess) openSchemaPage(t *testing.T, artifactID string, page s
 }
 
 // writeTaskMetadata appends skills and docs, which version 16 reads and creates
-// and version 15 does not read. A stale editor also sends the legacy size;
-// the admitted editor omits it because neither process creates size.
-func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string, stale bool) {
+// and version 15 does not read. Neither page creates size: it is not readable at
+// version 15 and this build cannot create it until version 19.
+func writeTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
 	t.Helper()
-	size := ""
-	if stale {
-		size = ` size="45m"`
+	appendMarkdown(t, page, ":::plan_task{#"+id+" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
+}
+
+// writeLegacyTaskMetadata sends the version-16 browser's size-bearing Yjs shape directly.
+// The test process's current pmdoc writer cannot create size before version 19, while a browser
+// can still send a raw Yjs update. Version 15 cannot itself create size, so this also probes an
+// obsolete page sending an update it could not have authored through its own schema.
+func writeLegacyTaskMetadata(t *testing.T, page *docstest.Peer, id string) {
+	t.Helper()
+	fragment := page.Doc.GetXmlFragment("prosemirror")
+	if _, err := page.Send(func(txn *crdt.Transaction) {
+		task := crdt.NewYXmlElement("plan_task")
+		fragment.InsertElement(txn, len(fragment.Children()), task)
+		task.SetAttributeValue(txn, pmdoc.BlockIDAttr, id)
+		task.SetAttributeValue(txn, "size", float64(45))
+		task.SetAttributeValue(txn, "skills", []any{})
+		task.SetAttributeValue(txn, "docs", []any{})
+		paragraph := crdt.NewYXmlElement("paragraph")
+		task.InsertElement(txn, 0, paragraph)
+		text := crdt.NewYXmlText()
+		paragraph.InsertText(txn, 0, text)
+		text.Insert(txn, 0, "Metadata the stale process cannot read.", nil)
+	}); err != nil {
+		t.Fatalf("send legacy task %s: %v", id, err)
 	}
-	appendMarkdown(t, page, ":::plan_task{#"+id+size+" skills=\"[]\" docs=\"[]\"}\nMetadata the stale process cannot read.\n:::\n")
+	tree, err := pmdoc.Read(fragment)
+	if err != nil {
+		t.Fatalf("read locally written legacy task %s: %v", id, err)
+	}
+	for _, node := range tree.Children {
+		if node.Type == "plan_task" && node.ID() == id {
+			_, skills := node.Attrs.Block["skills"]
+			_, docs := node.Attrs.Block["docs"]
+			if node.Attrs.Block["size"] != float64(45) || !skills || !docs {
+				t.Fatalf("local legacy task %s has attributes %#v, want size 45, skills and docs", id, node.Attrs.Block)
+			}
+			return
+		}
+	}
+	t.Fatalf("local update did not create legacy task %s", id)
 }
 
 func awaitSchemaFleet(t *testing.T, database *store.Store, version, creatable int) {
@@ -537,7 +572,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 			t.Errorf("%s: obsolete editor admitted %s, want readonly", stage, scope)
 		}
 		before := storedHead(t, pair, document)
-		writeTaskMetadata(t, peer, "refused"+strconv.Itoa(stages), true)
+		writeLegacyTaskMetadata(t, peer, "refused"+strconv.Itoa(stages))
 		testwait.Span(t, 3*time.Second, "a read-only room drops an update without answering it, so no state "+
 			"or later action on that socket shows the refusal, and the server processes run outside synctest; "+
 			"an update the room accepted would be stored within the span")
@@ -577,7 +612,7 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 			continue
 		}
 		before := storedHead(t, pair, document)
-		writeTaskMetadata(t, peer, "admitted"+strconv.Itoa(index), false)
+		writeTaskMetadata(t, peer, "admitted"+strconv.Itoa(index))
 		head := testwait.Until(t, fmt.Sprintf("installed process %s to store the metadata update", pair.name(process)), func() (int64, bool) {
 			head := storedHead(t, pair, document)
 			return head, head > before
@@ -585,4 +620,21 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		t.Logf("installed fleet: process=%s editor=%s; stored head %d before the write, %d after", pair.name(process), scope, before, head)
 		peer.Close()
 	}
+	// The same raw update must advance a writable room and retain the legacy size.
+	// This control would fail if the refused updates made no usable client-side change.
+	control, scope := pair.a.openSchemaPage(t, document, current, crdt.New())
+	if scope != "read-write" {
+		t.Fatalf("legacy update control page is %s, want read-write", scope)
+	}
+	defer control.Close()
+	beforeControl := storedHead(t, pair, document)
+	writeLegacyTaskMetadata(t, control, "legacycontrol")
+	testwait.Until(t, "writable room to store the legacy update", func() (int64, bool) {
+		head := storedHead(t, pair, document)
+		return head, head > beforeControl
+	})
+	testwait.Until(t, "stored document to retain the legacy task and size", func() (string, bool) {
+		text := pair.a.documentText(t, document)
+		return text, strings.Contains(text, "#legacycontrol") && strings.Contains(text, `size="45m"`)
+	})
 }
