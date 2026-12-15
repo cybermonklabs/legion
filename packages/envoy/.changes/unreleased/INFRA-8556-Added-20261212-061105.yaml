@@ -5,9 +5,10 @@ body: |-
   background fill copies existing vectors without locking their source rows, then concurrent
   per-partition HNSW indexes are built on a stored 1,024-dimension prefix column, which other
   concurrent index builds do not wait for. The embedding queue commits at most three vectors per
-  statement. No search reads these tables yet; the store runbook gives the fill, pacing, the check
-  of every graph hit against its live row (current owner project, source hash, access rules) that
-  a reader must make, and why a reader must keep walking past stale or hidden entries those checks drop
+  statement, and dispatch-seed creates project partitions before writing vectors. No search reads
+  these tables yet; the store runbook gives the fill, pacing, the check of every graph hit against
+  its live row (current owner project, source hash, access rules) that a reader must make, and why
+  a reader must keep walking past stale or hidden entries those checks drop
   so that they change no rank. The fill's separate lease raises the per-process connection ceiling
   to 125: four fully saturated pods need 500 connections, more than the default database tier's
   497 non-superuser slots. Check capacity for rollout, including terminating pods and other clients;

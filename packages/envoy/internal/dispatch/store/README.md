@@ -309,10 +309,13 @@ document blocks. Each row carries its project, owner, author kind, model, a `hal
 vector, and `embedding_prefix`, a stored generated column with the vector's first 1,024
 dimensions, which the graph indexes. The table is list-partitioned by project. A background pass
 creates missing project partitions and moves their rows from the default partition before
-attaching them; project creation does not run partition DDL. A project move leaves its vectors in
-the previous partition until repair, so the new project misses them in the meantime. Moves are
-rare; repair normally runs on the next minute's maintenance pass after older transactions end, but
-a backlog or busy source can delay it. No search reads this table yet.
+attaching them; project creation does not run partition DDL. `dispatch-seed` runs this pass after
+creating its projects and before writing vectors, so the seeded rows need no attach-time repairs.
+On an older schema without `meaning_vectors`, it skips the pass.
+A project move leaves its vectors in the previous partition until repair, so the new project misses
+them in the meantime. Moves are rare; repair normally runs on the next minute's maintenance pass
+after older transactions end, but a backlog or busy source can delay it. No search reads this table
+yet.
 
 A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index
 pass removes it; deleting or replacing the table row does not. The sync's delete of a deleted
