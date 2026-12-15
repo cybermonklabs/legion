@@ -41,12 +41,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":repocache"],
     env_inherit = ["LEGION_E2E_PG_DSN"],  # keep
-    # Its tests start NATS containers through the runner's Docker (testnats).
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],  # keep
+    tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/clock/clocktest",
