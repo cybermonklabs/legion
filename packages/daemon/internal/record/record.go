@@ -5103,6 +5103,9 @@ type Store interface {
 	// OlderRoleMessageQueued says whether the outbox still holds a role_message row of issue for
 	// role, other than a conflict notice, older than row id, whatever its lease or its next_at.
 	OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error)
+	// OldestRoleMessage is the oldest role_message row of issue for role, other than a conflict
+	// notice and row except, the outbox still holds, and whether it holds one.
+	OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error)
 	// OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found
 	// one: a row still to run, which reads the record when it runs. A kind of which one row waits
 	// for an issue at a time, as close_read and close_wait_publish do, is queued only where this

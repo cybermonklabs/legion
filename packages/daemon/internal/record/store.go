@@ -6515,6 +6515,25 @@ func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue,
 	return queued, nil
 }
 
+// OldestRoleMessage is the oldest role_message row of issue for role, other than a conflict
+// notice and row except, the outbox still holds, and whether it holds one: the one the order of
+// role messages lets run once except, a role message that finishes, is gone
+// (OlderRoleMessageQueued). except is read past because a finish may write before its delete.
+// outbox_issue serves the read.
+func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error) {
+	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
+		where issue = $1 and id <> $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
+			and payload->>'role' = $2 and payload->'conflict' is null
+		order by id limit 1`, issue, role, except))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return OutboxRow{}, false, nil
+	}
+	if err != nil {
+		return OutboxRow{}, false, fmt.Errorf("read the oldest role message of %s for %s: %w", issue, role, err)
+	}
+	return row, true, nil
+}
+
 // OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found one:
 // one due or backing off, which reads the record when it runs. A live lease is the one the store
 // reads everywhere (RoleRuns' QueuedSupervise.Running): a token that is set and a lease_until

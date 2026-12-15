@@ -14,8 +14,9 @@ body: |-
   wake brought back stays owed it until its session holds the topic or the claim is gone. A new
   partial index, `pod_resumes_woken_claim`, serves that read (migration `20261215160039`). Role
   messages to one role are delivered in the order they were made: a role message waits while an
-  older one to the same role is still in the outbox. The pod prompt no longer tells every role to
-  read every page of a head's checks and statuses; it reads CI as `legion-pr-state` says.
+  older one to the same role is still in the outbox, and is made due as soon as that one finishes.
+  The pod prompt no longer tells every role to read every page of a head's checks and statuses; it
+  reads CI as `legion-pr-state` says.
 time: 2026-12-15T03:19:44Z
 custom:
     Issue: INFRA-4192

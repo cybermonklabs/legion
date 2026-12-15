@@ -626,8 +626,10 @@ func (r *outbox) noteLimit(row record.OutboxRow, err error) {
 }
 
 // finish deletes row under its lease. An owner-step row's finish also ends its notice, in the same
-// transaction and only where the delete removed the row (finishOwnerStep). A lease no longer held
-// finishes nothing and returns no error, for an owner-step as for every other row (FinishOutbox).
+// transaction and only where the delete removed the row (finishOwnerStep). A role message's finish
+// also makes the next role message to its role due (expediteNextRoleMessage). A lease no longer
+// held finishes nothing and returns no error, for an owner-step as for every other row
+// (FinishOutbox).
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
@@ -643,11 +645,41 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 			}
 			return err
 		}
-		return r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
+		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
+			return err
+		}
+		return r.expediteNextRoleMessage(ctx, tx, row)
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
 	return nil
+}
+
+// expediteNextRoleMessage makes due now, in tx, the oldest role message to the role of row, a role
+// message that finishes, that the outbox still holds for row's issue (record.Store
+// .OldestRoleMessage): it waited on row (OlderRoleMessageQueued) on a backoff of its own, so
+// without this a chain of held role messages would drain one backoff at a time once its role
+// holds its topic. The expedite wakes the row's lane as it commits (projectRecords
+// .ExpediteOutbox). Any other row, and a conflict notice, which is not ordered with the others,
+// make none due.
+func (r *outbox) expediteNextRoleMessage(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
+	if row.Kind != record.OutboxKindRoleMessage {
+		return nil
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+	}
+	message, ok := payload.(record.RoleMessage)
+	if !ok || message.Conflict != nil {
+		return nil
+	}
+	next, found, err := r.records.OldestRoleMessage(ctx, tx, row.Issue, message.Role, row.ID)
+	if err != nil || !found {
+		return err
+	}
+	_, err = r.records.ExpediteOutbox(ctx, tx, next, r.now().UTC())
+	return err
 }
 
 // messageRefusedLine is the one line, at Error, that finishRefused writes once it has finished a
@@ -715,7 +747,14 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		if err != nil {
 			return err
 		}
-		return r.endRefused(ctx, row, noReader, func() {
+		follow := noReader
+		if row.Kind == record.OutboxKindRoleMessage {
+			// A role message the listener refused is finished, so the next one to its role runs
+			// at once (expediteNextRoleMessage). refusedNoReaderEnd writes nothing for a role
+			// message.
+			follow = func(ctx context.Context, tx pgx.Tx) error { return r.expediteNextRoleMessage(ctx, tx, row) }
+		}
+		return r.endRefused(ctx, row, follow, func() {
 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
 		}, false)
 	}
@@ -3037,7 +3076,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		}
 		// A released claim's debt is read before the publish, which would raise a wake the queued
 		// start already brings; a launched claim's only once the listener answers that no session
-		// holds the role's topic (below), so a row a live holder takes costs no store read.
+		// holds the role's topic (below), so a row a live holder takes makes no wake-debt read.
 		if stopped == 0 && held.Released() {
 			if woken, err = r.wokenMessageOwed(ctx, held); err != nil {
 				return err
