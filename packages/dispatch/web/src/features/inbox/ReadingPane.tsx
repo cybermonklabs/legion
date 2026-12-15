@@ -49,8 +49,8 @@ import { isDecisionAsk } from "./ask-decision";
 import {
   InboxOpenContext,
   type InboxOpenTiming,
-  inboxOpenBylines,
   inboxOpenResultSelector,
+  useInboxOpenBylines,
   useInboxOpenResult,
 } from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
@@ -683,6 +683,11 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
     rowId(row),
     "ask"
   );
+  const bylines = useInboxOpenBylines(
+    row.kind === "ask" ? openTiming : undefined,
+    rowId(row),
+    "ask"
+  );
   // One tree for every row, so the document's owner stays where it is as the reader moves from
   // a thread to a question of the same document. Only a thread's flow reads the open from this
   // context: a card's open is timed above, and an approval's and a decision's by their flows,
@@ -690,9 +695,7 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
   // body gives its own (`ThreadBody`).
   return (
     <InboxOpenContext value={row.kind === "thread" ? openTiming : undefined}>
-      <InboxOpenBylineContext
-        value={row.kind === "ask" ? inboxOpenBylines(openTiming, rowId(row), "ask") : undefined}
-      >
+      <InboxOpenBylineContext value={bylines}>
         <DocumentOwner>
           <ReadingFlow onAnswered={onAnswered} openTiming={openTiming} row={row} viewer={viewer} />
         </DocumentOwner>

@@ -54,29 +54,67 @@ export function useInboxOpenElementTiming(): string | undefined {
   return threadId === undefined ? undefined : inboxOpenElementTiming(threadId, bodyId);
 }
 
-/** The selector of the Inbox open's result the bylines under it are drawn in, set while that open
- *  is timed: each byline takes part in the open as `useInboxOpenByline` says. */
-export const InboxOpenBylineContext = createContext<string | undefined>(undefined);
+/** What the bylines of an Inbox open's result take part in that open by
+ *  (`InboxOpenBylineContext`). */
+export interface InboxOpenBylines {
+  /** The selector of the open's result. */
+  readonly result: string;
+  /** Whether the open still waits for its result's paint: once it has marked, ended over its
+   *  bound or been dropped, a byline holds and renews nothing. */
+  readonly waits: () => boolean;
+}
+
+/** The open of the selected row's result, which the bylines under it take part in as
+ *  `useInboxOpenByline` says: undefined where no press timed one. */
+export const InboxOpenBylineContext = createContext<InboxOpenBylines | undefined>(undefined);
+
+/** The results whose bylines changed in this task: each is walked and its bodies renewed once,
+ *  at the task's end, however many of its bylines settled in it. */
+let renamed: Set<Element> | undefined;
+
+function renewRenamed(result: Element): void {
+  if (renamed === undefined) {
+    const results = new Set<Element>();
+    renamed = results;
+    queueMicrotask(() => {
+      renamed = undefined;
+      for (const around of results) {
+        renewInboxOpenBodies([...around.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)]);
+      }
+    });
+  }
+  renamed.add(result);
+}
 
 /**
- * A session byline's part in the Inbox open whose result it is drawn in. `result` is that result's
- * selector (`InboxOpenBylineContext`), `drawn` what the byline shows - its name and its state mark -
- * and `settled` whether the agent registry has settled for its session. While it has not, the
- * byline is `naming`: it carries `INBOX_OPEN_NAMING_ATTRIBUTE`, and the result watch does not
- * complete while such a byline of the result is in view (`names_pending`). A folded reply, or one
- * still behind a stand-in, draws no byline, so it holds nothing. Once settled, where the byline is
- * in view and draws other than it drew while naming, the result's bodies take a fresh paint, so the
- * open's mark is the paint of what the byline shows now. An answer always changes the state mark,
- * from the dashed unknown to a known state, so a session the registry answers for repaints a byline
- * in view even where its name stays; a failed read leaves the name and the mark as drawn.
+ * A session byline's part in the Inbox open whose result it is drawn in (`bylines`, from
+ * `InboxOpenBylineContext`), while that open still waits for its paint. `drawn` is what the byline
+ * shows - its name and its state mark - and `settled` whether the agent registry has settled for
+ * its session. While it has not, the byline is `naming`: it carries `INBOX_OPEN_NAMING_ATTRIBUTE`,
+ * and the result watch does not complete while such a byline of the result is in view
+ * (`names_pending`). A folded reply, or one still behind a stand-in, draws no byline, so it holds
+ * nothing. Once settled for an open, the byline stays settled for it, even where a later read of
+ * its session's chunk starts again from no failure. Where the byline then draws other than it drew
+ * while naming and is in view, the result's bodies take a fresh paint, so the open's mark is the
+ * paint of what the byline shows now; the bylines that settle in one task renew their result once.
+ * An answer always changes the state mark, from the dashed unknown to a known state, so a session
+ * the registry answers for repaints a byline in view even where its name stays.
+ *
+ * Two renewals leave a body's earlier paint standing: one that keeps its element (a block holding
+ * the selection or the focus) gets no later paint the watch counts, since it keeps an element's
+ * earliest; and the holders of a body that renewed them already in this open's wait are not
+ * renewed again (`queueHolders`). The open then ends at that earlier paint.
  */
-export function useInboxOpenByline(
-  result: string | undefined,
+export function useInboxOpenByline<T extends HTMLElement>(
+  bylines: InboxOpenBylines | undefined,
   drawn: string,
   settled: boolean
-): { readonly naming: boolean; readonly ref: RefObject<HTMLSpanElement | null> } {
-  const naming = result !== undefined && !settled;
-  const ref = useRef<HTMLSpanElement>(null);
+): { readonly naming: boolean; readonly ref: RefObject<T | null> } {
+  const waits = bylines?.waits() === true;
+  const [settledFor, setSettledFor] = useState<InboxOpenBylines | undefined>(undefined);
+  if (waits && settled && settledFor !== bylines) setSettledFor(bylines);
+  const naming = waits && !settled && settledFor !== bylines;
+  const ref = useRef<T>(null);
   const drawnWhileNaming = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     if (naming) {
@@ -86,13 +124,12 @@ export function useInboxOpenByline(
     const before = drawnWhileNaming.current;
     drawnWhileNaming.current = undefined;
     const byline = ref.current;
-    if (before === undefined || before === drawn || result === undefined || byline === null) {
+    if (before === undefined || before === drawn || byline === null || bylines?.waits() !== true) {
       return;
     }
-    const around = byline.closest(result);
-    if (around === null || !visible(byline)) return;
-    renewInboxOpenBodies([...around.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)]);
-  }, [drawn, naming, result]);
+    const around = byline.closest(bylines.result);
+    if (around !== null && visible(byline)) renewRenamed(around);
+  }, [bylines, drawn, naming]);
   return { naming, ref };
 }
 
