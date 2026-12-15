@@ -214,7 +214,7 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 			return []string{"version_from=1&version_to=2"}
 		}
 		return []string{"version_from=1&version_to=2", "from=1&to=2"}
-	case pattern == "/api/v2/reference-reads":
+	case strings.HasSuffix(pattern, "/reference-reads"):
 		// Two single reads of the fixture's rows, each held by its own route's gate.
 		return []string{url.Values{"read": {"/api/v1/comments/" + of.comment, "/api/v1/issues/" + of.issue + "/summary"}}.Encode()}
 	case strings.HasSuffix(pattern, "/handoffs/bodies"):
