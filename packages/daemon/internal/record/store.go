@@ -518,7 +518,8 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 // its phase and its hold for Dispatch's status and Dispatch's API (PhaseCopy), in one statement
 // (putIssueSQL): the one write of an issue, and of issues.phase, held_from, hold_reason and
 // observed_step_role, none of which a field of issue gives. Its one caller is the workflow's one
-// writer (workflow's putStanding).
+// writer (workflow's putStanding). It refuses, naming the field, a standing that function never
+// answers (refuseStanding).
 func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, standing PhaseCopy) error {
 	if standing.Phase == "" {
 		return fmt.Errorf("put issue %s: the standing it is put at names no phase", issue.Key)
@@ -537,6 +538,9 @@ func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stan
 	case issue.NextChange > maxInt64 || issue.TreeGeneration > maxInt64 || issue.ReadmittedGeneration > maxInt64:
 		return fmt.Errorf("put issue %s: next change %d, tree generation %d or re-admitted generation %d does not fit a bigint",
 			issue.Key, issue.NextChange, issue.TreeGeneration, issue.ReadmittedGeneration)
+	}
+	if err := refuseStanding(ctx, tx, issue, standing); err != nil {
+		return err
 	}
 	noteIssueWrite(ctx, issue.Key)
 	// A hold whose origin the record does not know (Hold.From "") writes held_from as null, as the
@@ -652,6 +656,43 @@ func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stan
 		return fmt.Errorf("put issue %s: %w", issue.Key, err)
 	}
 	return s.queueStateChange(ctx, tx, state, issue.Project, issue.Key, changes, due)
+}
+
+// refuseStanding is why PutStanding refuses to write issue at standing, naming the field, and nil
+// where workflow's derivedStanding can answer that standing: a hold at held alone, and held always
+// with one (TaskStanding); awaiting_children on the issue's wait on its children; verifying on its
+// own state verifying; and every phase but admitted, awaiting_person, verifying and done on its
+// generation's task rows, since a run with no plan rows stands where its own states put it over
+// today's walk at no act, which is done on its own state done alone.
+func refuseStanding(ctx context.Context, tx pgx.Tx, issue Issue, standing PhaseCopy) error {
+	at := standing.Phase
+	refused := func(why, field string) error {
+		return fmt.Errorf("put issue %s at %s at generation %d: %s (%s)", issue.Key, at, issue.Generation, why, field)
+	}
+	switch {
+	case standing.Hold != nil && at != phase.Held:
+		return refused("a hold stands at held alone", "PhaseCopy.Hold")
+	case standing.Hold == nil && at == phase.Held:
+		return refused("held stands on a hold, and the standing names none", "PhaseCopy.Hold")
+	case at == phase.AwaitingChildren && !issue.WaitsOnChildren():
+		return refused("awaiting_children stands on the issue's wait on its children, and the issue holds none", "Issue.ChildrenWait")
+	case at == phase.Verifying && issue.OwnState != IssueVerifying:
+		return refused("verifying stands on the issue's own state verifying, and the issue's own state is "+string(issue.OwnState), "Issue.OwnState")
+	case at == phase.Admitted, at == phase.AwaitingPerson, at == phase.Verifying, at == phase.Done && issue.OwnState == IssueDone:
+		return nil
+	}
+	var tasks bool
+	if err := tx.QueryRow(ctx, `select exists (select from plan_tasks where issue = $1 and generation = $2)`,
+		issue.Key, int64(issue.Generation)).Scan(&tasks); err != nil {
+		return fmt.Errorf("put issue %s: read whether its generation %d holds task rows: %w", issue.Key, issue.Generation, err)
+	}
+	switch {
+	case tasks:
+		return nil
+	case at == phase.Done:
+		return refused("with no task rows, done stands on the issue's own state done, and the issue's own state is "+string(issue.OwnState), "Issue.OwnState")
+	}
+	return refused("the issue stands there on its task rows, and its generation holds none", "PhaseCopy.Phase")
 }
 
 // lockedObservedIssue is what Dispatch observes of the issue key as its record stores it, read
