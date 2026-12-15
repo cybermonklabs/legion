@@ -43,8 +43,8 @@ func fillSessionProjects(ctx context.Context, pool *store.Pool, retry time.Durat
 }
 
 // fillSessionProjectsOnce is one try of fillSessionProjects: it reads the event log's safe
-// horizon (events.Horizon), then runs the fill through it in a transaction on pool that commits
-// once it has, rolled back where either fails.
+// horizon (events.Horizon), then runs the fill, which moves its cursor to that horizon, in a
+// transaction on pool that commits once it has, rolled back where either fails.
 func fillSessionProjectsOnce(ctx context.Context, pool *store.Pool) (int64, bool, error) {
 	through, err := events.NewHorizon(pool).SafeOrAwait(ctx)
 	if err != nil {

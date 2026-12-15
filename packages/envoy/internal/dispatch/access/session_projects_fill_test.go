@@ -87,13 +87,11 @@ func sessionPairs(t *testing.T, database *store.Store) map[string]time.Time {
 // acted in, with the time of its first act there. A session acts as itself (its actor carries
 // the proven mark) or for its person (the act names it, marked session_proven), on an issue, on a
 // project's document and on a project itself, so each owner's current project places it. An act
-// with no mark stored before the line - the first marked event plus SessionActsMarkMargin, when a
-// build of the release before could still store a proved act unmarked - records its pair, and one
-// stored after it records none, as a session a body named does not. A pair no stored act shows is
-// removed, and the marker is written.
+// with no mark places nothing, as a session a body named does not, however old it is. A pair no
+// stored act shows is removed, and the marker is written.
 //
-// Control: a first fill that drops the pairs it recorded in private projects, and ses_issue,
-// ses_early and ses_early_person lose their PRIV pairs.
+// Control: a first fill that drops the pairs it recorded in private projects, and ses_issue loses
+// its PRIV pair.
 func TestAFillPlacesEverySessionInTheProjectsItActedIn(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -119,26 +117,20 @@ func TestAFillPlacesEverySessionInTheProjectsItActedIn(t *testing.T) {
 	forPerson := func(id string, proven bool) map[string]any {
 		return map[string]any{"kind": "user", "id": alice, "act": map[string]any{"session": id, "session_proven": proven}}
 	}
-	// line is the first stored event that carries the mark: the fill's line is a margin past it.
-	line := time.Now().UTC().Add(-10 * 24 * time.Hour).Truncate(time.Microsecond)
-	margin := SessionActsMarkMargin
-	storeSessionAct(t, database, "PUB-1", "", "", 1, session("ses_issue", true), line)
-	storeSessionAct(t, database, "PUB-1", "", "", 2, session("ses_issue", true), line.Add(time.Hour))
-	storeSessionAct(t, database, "PRIV-1", "", "", 1, session("ses_issue", true), line.Add(2*time.Hour))
-	storeSessionAct(t, database, "", document, "", 1, forPerson("ses_person", true), line.Add(3*time.Hour))
-	storeSessionAct(t, database, "", "", "PUB", 1, session("ses_project", true), line.Add(4*time.Hour))
-	storeSessionAct(t, database, "PRIV-1", "", "", 2, session("ses_early", false), line.Add(-time.Hour))
-	storeSessionAct(t, database, "PRIV-1", "", "", 3, forPerson("ses_early_person", false), line.Add(margin-time.Minute))
-	storeSessionAct(t, database, "PRIV-1", "", "", 4, session("ses_named", false), line.Add(margin+time.Minute))
-	storeSessionAct(t, database, "PUB-1", "", "", 3, forPerson("ses_named_person", false), line.Add(margin+time.Hour))
+	at := time.Now().UTC().Add(-10 * 24 * time.Hour).Truncate(time.Microsecond)
+	storeSessionAct(t, database, "PUB-1", "", "", 1, session("ses_issue", true), at)
+	storeSessionAct(t, database, "PUB-1", "", "", 2, session("ses_issue", true), at.Add(time.Hour))
+	storeSessionAct(t, database, "PRIV-1", "", "", 1, session("ses_issue", true), at.Add(2*time.Hour))
+	storeSessionAct(t, database, "", document, "", 1, forPerson("ses_person", true), at.Add(3*time.Hour))
+	storeSessionAct(t, database, "", "", "PUB", 1, session("ses_project", true), at.Add(4*time.Hour))
+	storeSessionAct(t, database, "PRIV-1", "", "", 2, session("ses_named", false), at.Add(-time.Hour))
+	storeSessionAct(t, database, "PUB-1", "", "", 3, forPerson("ses_named_person", false), at.Add(time.Hour))
 
 	want := map[string]time.Time{
-		"ses_issue PUB":         line,
-		"ses_issue PRIV":        line.Add(2 * time.Hour),
-		"ses_person OTHER":      line.Add(3 * time.Hour),
-		"ses_project PUB":       line.Add(4 * time.Hour),
-		"ses_early PRIV":        line.Add(-time.Hour),
-		"ses_early_person PRIV": line.Add(margin - time.Minute),
+		"ses_issue PUB":    at,
+		"ses_issue PRIV":   at.Add(2 * time.Hour),
+		"ses_person OTHER": at.Add(3 * time.Hour),
+		"ses_project PUB":  at.Add(4 * time.Hour),
 	}
 	pairs, full := fillSessionProjects(t, database)
 	if !full {
@@ -205,6 +197,15 @@ func TestEachBootCatchesUpTheActsAnOlderBuildStored(t *testing.T) {
 	}
 	if pairs != 2 {
 		t.Errorf("the catch-up answered %d pairs, want the 2 the older build left unplaced", pairs)
+	}
+	var cursor, newest int64
+	if err := database.Pool.QueryRow(ctx, `
+		select coalesce((select through_event_id from session_projects_fill_cursor), 0), (select max(id) from events)
+	`).Scan(&cursor, &newest); err != nil {
+		t.Fatalf("read the fill's cursor: %v", err)
+	}
+	if cursor != newest {
+		t.Errorf("after the catch-up the fill's cursor stands at %d, want the newest event %d it read through", cursor, newest)
 	}
 	if pairs, full = fillSessionProjects(t, database); full || pairs != 0 {
 		t.Errorf("a boot with nothing stored since answered %d pairs, first fill %t; want a catch-up of none", pairs, full)

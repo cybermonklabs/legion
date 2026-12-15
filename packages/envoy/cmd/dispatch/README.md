@@ -6081,7 +6081,8 @@ or give each one an owner with the command above.
 
 ### The projects each session acted in, and the person it acts for
 
-The session rule (`access.SessionClause`) places a session in each project it acted in (`session_projects`), and the session content rule (`access.SessionContentClause`) also reads the person a session acts for (`session_owners`) and the private projects its token listed (`session_reached_projects`).
+The session rule (`access.SessionClause`) reads the projects each session acted in (`session_projects`), and the session content rule (`access.SessionContentClause`) also reads the person a session acts for (`session_owners`) and the private projects its token listed (`session_reached_projects`).
+Only an act a credential proved places a session; an act whose session a request body named, or one stored before the proven mark existed, places nothing.
 
 - The append of each event whose actor, or the act of whose actor, names a session a broker-issued token proved records that session in the project of the event's issue, document or project (`events`' `queueSessionProject`).
 
@@ -6090,7 +6091,7 @@ The session rule (`access.SessionClause`) places a session in each project it ac
   Each process remembers, for the 4096 sessions it saw last, the person it tied each to and the private projects a row records for it, so it writes a tie once; a token whose list names a public project asks on each request, so a project made private since is recorded at the session's next request.
   A write that fails answers the request 500.
 
-- Each boot fills `session_projects` from the stored events, beside serving and in one transaction under its own lock (`access.FillSessionProjects`).
+- Each boot fills `session_projects` from the proven acts of the stored events, beside serving and in one transaction under its own lock (`access.FillSessionProjects`).
   The first fill writes the marker `session_projects_filled`; until it commits, a viewer of a deployment that holds a private project reads no session but its own, which fails closed.
   It logs `dispatch: filled session_projects from the stored session acts` with the `pairs` it recorded.
   Each later boot catches up the events above the fill's place in the log (`session_projects_fill_cursor`, the event log's safe horizon at the last fill), which a build without the live write stores while a release rolls out or after a rollback to it, and logs `dispatch: caught session_projects up with the session acts stored since the last fill`.
