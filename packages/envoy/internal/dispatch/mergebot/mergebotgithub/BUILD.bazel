@@ -61,3 +61,11 @@ go_test(
         "//packages/envoy/internal/githubtest",
     ],
 )
+
+# The recorded drill (testdata/drill/README.md), which mergebot's staging tests judge end to end.
+# keep
+filegroup(
+    name = "drill",
+    srcs = glob(["testdata/drill/**"]),
+    visibility = ["//packages/envoy/internal/dispatch/mergebot:__pkg__"],
+)

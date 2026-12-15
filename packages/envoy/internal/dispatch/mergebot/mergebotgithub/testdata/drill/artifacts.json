@@ -1,0 +1,905 @@
+{
+  "total_count": 45,
+  "artifacts": [
+    {
+      "id": 16947380109,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NzM4MDEwOQ==",
+      "name": "bazel-bep-test-browser-3",
+      "size_in_bytes": 25339084,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16947380109",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16947380109/zip",
+      "expired": false,
+      "digest": "sha256:cf61d2051a7b4289b24f7be935dc9f221c7f6fd6b3031e7c54bf9e3bde9158c8",
+      "created_at": "2026-12-16T00:14:56Z",
+      "updated_at": "2026-12-16T00:14:56Z",
+      "expires_at": "2026-12-23T00:14:52Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946895736,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0Njg5NTczNg==",
+      "name": "bazel-bep-test-browser-6",
+      "size_in_bytes": 33066406,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946895736",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946895736/zip",
+      "expired": false,
+      "digest": "sha256:0849256e0e9d3c9a0cdfdd60327d6a35871e1d85744af5772f8dc1b359875afc",
+      "created_at": "2026-12-16T00:19:11Z",
+      "updated_at": "2026-12-16T00:19:11Z",
+      "expires_at": "2026-12-23T00:19:07Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946885973,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0Njg4NTk3Mw==",
+      "name": "bazel-bep-test-arm64-9",
+      "size_in_bytes": 8914179,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946885973",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946885973/zip",
+      "expired": false,
+      "digest": "sha256:1f6f4de213cef0a407ba56235469ffa8c16c4ede43bd6413fa6a294ea88369da",
+      "created_at": "2026-12-16T00:15:04Z",
+      "updated_at": "2026-12-16T00:15:04Z",
+      "expires_at": "2026-12-23T00:15:03Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946880920,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0Njg4MDkyMA==",
+      "name": "bazel-failed-153009970085",
+      "size_in_bytes": 5807,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946880920",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946880920/zip",
+      "expired": false,
+      "digest": "sha256:991e34fc146a4aeae833e4f44ff8fb86a6838e42fc4877c87d5b4782fe288f8b",
+      "created_at": "2026-12-16T00:14:50Z",
+      "updated_at": "2026-12-16T00:14:50Z",
+      "expires_at": "2026-12-30T00:14:49Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946875610,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0Njg3NTYxMA==",
+      "name": "bazel-bep-test-arm64-5",
+      "size_in_bytes": 1444721,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946875610",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946875610/zip",
+      "expired": false,
+      "digest": "sha256:7cd0efd6cf616d62a80215fc2975051874f16d8e3841c0aa7a71baf6e3d64c31",
+      "created_at": "2026-12-16T00:13:17Z",
+      "updated_at": "2026-12-16T00:13:17Z",
+      "expires_at": "2026-12-23T00:13:16Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946761010,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0Njc2MTAxMA==",
+      "name": "bazel-failed-153009970012",
+      "size_in_bytes": 27802,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946761010",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946761010/zip",
+      "expired": false,
+      "digest": "sha256:c130e1d98a38234b85382ccaaad69aa692b1bd7e17cabd19ba9af044d41e915d",
+      "created_at": "2026-12-16T00:14:28Z",
+      "updated_at": "2026-12-16T00:14:28Z",
+      "expires_at": "2026-12-30T00:14:27Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946742746,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0Njc0Mjc0Ng==",
+      "name": "bazel-bep-test-x86_64-8",
+      "size_in_bytes": 758353,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946742746",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946742746/zip",
+      "expired": false,
+      "digest": "sha256:07d57c87dc78e9f5998a415d47c2e41044060a12b54aeec7f3329ae2b982ff9e",
+      "created_at": "2026-12-16T00:17:10Z",
+      "updated_at": "2026-12-16T00:17:10Z",
+      "expires_at": "2026-12-23T00:17:09Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946700987,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjcwMDk4Nw==",
+      "name": "bazel-failed-153009970011",
+      "size_in_bytes": 330340,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946700987",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946700987/zip",
+      "expired": false,
+      "digest": "sha256:07d9f1a86c089196f8f097d5eca928277df825e752943103f7f667b38e670e41",
+      "created_at": "2026-12-16T00:13:49Z",
+      "updated_at": "2026-12-16T00:13:49Z",
+      "expires_at": "2026-12-30T00:13:48Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946551188,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjU1MTE4OA==",
+      "name": "bazel-failed-153009970010",
+      "size_in_bytes": 5903,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946551188",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946551188/zip",
+      "expired": false,
+      "digest": "sha256:134c65abed22661b058c8cd99a40edbf8d14d7a24132bce0c150f9f6af168bc4",
+      "created_at": "2026-12-16T00:13:34Z",
+      "updated_at": "2026-12-16T00:13:34Z",
+      "expires_at": "2026-12-30T00:13:33Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946507077,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjUwNzA3Nw==",
+      "name": "bazel-bep-test-arm64-2",
+      "size_in_bytes": 8611622,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946507077",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946507077/zip",
+      "expired": false,
+      "digest": "sha256:d71698d156d072c53c25146c6aacb3038cd2d40f258192bf377f788981212a78",
+      "created_at": "2026-12-16T00:19:31Z",
+      "updated_at": "2026-12-16T00:19:31Z",
+      "expires_at": "2026-12-23T00:19:29Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946500755,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjUwMDc1NQ==",
+      "name": "bazel-bep-test-x86_64-6",
+      "size_in_bytes": 1384323,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946500755",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946500755/zip",
+      "expired": false,
+      "digest": "sha256:ad19c4cf744ad61d995af3dfed97fe74527eb3d64e7e3bed5e8e033e68629567",
+      "created_at": "2026-12-16T00:14:01Z",
+      "updated_at": "2026-12-16T00:14:01Z",
+      "expires_at": "2026-12-23T00:14:00Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946320720,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjMyMDcyMA==",
+      "name": "bazel-bep-test-arm64-3",
+      "size_in_bytes": 294192,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946320720",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946320720/zip",
+      "expired": false,
+      "digest": "sha256:fa21149c3a90da2c9abf288320e1b04b3dbf060fa2dfb0b44a6b292f9c2f15e0",
+      "created_at": "2026-12-16T00:03:37Z",
+      "updated_at": "2026-12-16T00:03:37Z",
+      "expires_at": "2026-12-23T00:03:36Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946306569,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjMwNjU2OQ==",
+      "name": "bazel-failed-153009970032",
+      "size_in_bytes": 63286,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946306569",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946306569/zip",
+      "expired": false,
+      "digest": "sha256:7db7594365df3d1ff8b32ac9093c87d2e2e1a872e659af28967a5987a34d550a",
+      "created_at": "2026-12-16T00:16:11Z",
+      "updated_at": "2026-12-16T00:16:11Z",
+      "expires_at": "2026-12-30T00:16:10Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946278590,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjI3ODU5MA==",
+      "name": "bazel-bep-test-arm64-6",
+      "size_in_bytes": 4586006,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946278590",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946278590/zip",
+      "expired": false,
+      "digest": "sha256:0dfc605066555ddc2a4ebaec2ffa141ee6a1551f35fdc748629c96b156a4bef1",
+      "created_at": "2026-12-16T00:15:53Z",
+      "updated_at": "2026-12-16T00:15:53Z",
+      "expires_at": "2026-12-23T00:15:52Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946242545,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjI0MjU0NQ==",
+      "name": "bazel-bep-test-arm64-1",
+      "size_in_bytes": 12502203,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946242545",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946242545/zip",
+      "expired": false,
+      "digest": "sha256:0b0fe40699f370f58a3c0e7b6b108076b045ea81d62db655fa375fe93a4e2e28",
+      "created_at": "2026-12-16T00:10:58Z",
+      "updated_at": "2026-12-16T00:10:58Z",
+      "expires_at": "2026-12-23T00:10:56Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946223428,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjIyMzQyOA==",
+      "name": "bazel-bep-test-x86_64-2",
+      "size_in_bytes": 1679276,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946223428",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946223428/zip",
+      "expired": false,
+      "digest": "sha256:2bc27ad5e985b0c2a3ba6c45e2e18b1c93bc275bb4eaf7da88f261f48678a6a9",
+      "created_at": "2026-12-16T00:32:08Z",
+      "updated_at": "2026-12-16T00:32:08Z",
+      "expires_at": "2026-12-23T00:32:07Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946183522,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjE4MzUyMg==",
+      "name": "bazel-bep-test-browser-5",
+      "size_in_bytes": 23079852,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946183522",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946183522/zip",
+      "expired": false,
+      "digest": "sha256:5828f26640f889cc313d6a6455ead7d150cebc0ce66c38f7797be88c2626a2cb",
+      "created_at": "2026-12-16T00:14:13Z",
+      "updated_at": "2026-12-16T00:14:13Z",
+      "expires_at": "2026-12-23T00:14:11Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946175167,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjE3NTE2Nw==",
+      "name": "go-test-events-153009969939",
+      "size_in_bytes": 561081,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946175167",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946175167/zip",
+      "expired": false,
+      "digest": "sha256:fd5a7b2045816dee51b5e7651b0ca4d4945784ca530987d1d267cd9a1158ffe1",
+      "created_at": "2026-12-16T00:00:03Z",
+      "updated_at": "2026-12-16T00:00:03Z",
+      "expires_at": "2027-03-15T23:22:43Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946111736,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjExMTczNg==",
+      "name": "bazel-bep-test-arm64-11",
+      "size_in_bytes": 766820,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946111736",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946111736/zip",
+      "expired": false,
+      "digest": "sha256:c68eea89a9f4f746938b41860d2d1274f6664e53ef37ce7b84140f917232b0ae",
+      "created_at": "2026-12-16T00:05:57Z",
+      "updated_at": "2026-12-16T00:05:57Z",
+      "expires_at": "2026-12-23T00:05:55Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946044150,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjA0NDE1MA==",
+      "name": "bazel-bep-test-browser-4",
+      "size_in_bytes": 22185826,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946044150",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946044150/zip",
+      "expired": false,
+      "digest": "sha256:aea0547df43ee43547e59284f5d5eb600780bbece38cb698427341fdd1bbbfa8",
+      "created_at": "2026-12-16T00:14:58Z",
+      "updated_at": "2026-12-16T00:14:58Z",
+      "expires_at": "2026-12-23T00:14:56Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16946008573,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NjAwODU3Mw==",
+      "name": "bazel-bep-test-x86_64-7",
+      "size_in_bytes": 2074458,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946008573",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16946008573/zip",
+      "expired": false,
+      "digest": "sha256:f26b4b6a55a2c94c315d05a0d520dad5c266a9a6f3b94a3ea904f2939e1077c4",
+      "created_at": "2026-12-16T00:11:47Z",
+      "updated_at": "2026-12-16T00:11:47Z",
+      "expires_at": "2026-12-23T00:11:46Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945973728,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTk3MzcyOA==",
+      "name": "go-test-events-153009970218",
+      "size_in_bytes": 698844,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945973728",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945973728/zip",
+      "expired": false,
+      "digest": "sha256:868f3a7e7c0de169c147724f3d807f55c16944f2bb4fe71cf6162bbff6581693",
+      "created_at": "2026-12-16T00:12:57Z",
+      "updated_at": "2026-12-16T00:12:57Z",
+      "expires_at": "2027-03-15T23:22:43Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945939500,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTkzOTUwMA==",
+      "name": "bazel-bep-test-browser-2",
+      "size_in_bytes": 24809999,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945939500",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945939500/zip",
+      "expired": false,
+      "digest": "sha256:8dedb1a452df356ca80a89a18569241992fea76c454de2567af755290fad049b",
+      "created_at": "2026-12-16T00:15:54Z",
+      "updated_at": "2026-12-16T00:15:54Z",
+      "expires_at": "2026-12-23T00:15:51Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945769567,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTc2OTU2Nw==",
+      "name": "bazel-bep-test-arm64-7",
+      "size_in_bytes": 1464362,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945769567",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945769567/zip",
+      "expired": false,
+      "digest": "sha256:be5db6949cf7926602066d3d1ba02dd7534f4d90da475c2ea07526eb3ac6692d",
+      "created_at": "2026-12-16T00:13:18Z",
+      "updated_at": "2026-12-16T00:13:18Z",
+      "expires_at": "2026-12-23T00:13:17Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945676013,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTY3NjAxMw==",
+      "name": "bazel-bep-test-x86_64-12",
+      "size_in_bytes": 43898,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945676013",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945676013/zip",
+      "expired": false,
+      "digest": "sha256:e41ed39fb2ca916db71e086c57e5a85270084b074d39aaf1fc2e10105540f107",
+      "created_at": "2026-12-16T00:05:57Z",
+      "updated_at": "2026-12-16T00:05:57Z",
+      "expires_at": "2026-12-23T00:05:57Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945631541,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTYzMTU0MQ==",
+      "name": "bazel-bep-test-x86_64-4",
+      "size_in_bytes": 838108,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945631541",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945631541/zip",
+      "expired": false,
+      "digest": "sha256:592240cf3c15902c5c4e725ef23cfd4133a8ea4551f01d49aedbd06e9250c7f8",
+      "created_at": "2026-12-16T00:10:01Z",
+      "updated_at": "2026-12-16T00:10:01Z",
+      "expires_at": "2026-12-23T00:10:00Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945576825,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTU3NjgyNQ==",
+      "name": "bazel-bep-test-x86_64-9",
+      "size_in_bytes": 2703884,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945576825",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945576825/zip",
+      "expired": false,
+      "digest": "sha256:dbcfab2e059cf3852e94288ce668612f889d2f4e7308ead416b2f2955f4b30e5",
+      "created_at": "2026-12-16T00:11:30Z",
+      "updated_at": "2026-12-16T00:11:30Z",
+      "expires_at": "2026-12-23T00:11:28Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945480714,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTQ4MDcxNA==",
+      "name": "go-test-events-153009970269",
+      "size_in_bytes": 2495326,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945480714",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945480714/zip",
+      "expired": false,
+      "digest": "sha256:da0952b6fe0ceadd888eb0d0e7285bde2a943a93962b3c31614c4391c67d3a33",
+      "created_at": "2026-12-15T23:59:18Z",
+      "updated_at": "2026-12-15T23:59:18Z",
+      "expires_at": "2027-03-15T23:22:43Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945478643,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTQ3ODY0Mw==",
+      "name": "bazel-bep-test-x86_64-5",
+      "size_in_bytes": 1272791,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945478643",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945478643/zip",
+      "expired": false,
+      "digest": "sha256:e217d11f055f375a0139788af46e1d735c4794593d0cb804194d9689342df79c",
+      "created_at": "2026-12-16T00:25:04Z",
+      "updated_at": "2026-12-16T00:25:04Z",
+      "expires_at": "2026-12-23T00:25:02Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945442341,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTQ0MjM0MQ==",
+      "name": "bazel-bep-test-arm64-4",
+      "size_in_bytes": 1750990,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945442341",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945442341/zip",
+      "expired": false,
+      "digest": "sha256:064478da65d750c8683f15920340ab05f4738fd84e6819fef678250dd3b2a306",
+      "created_at": "2026-12-16T00:14:00Z",
+      "updated_at": "2026-12-16T00:14:00Z",
+      "expires_at": "2026-12-23T00:13:59Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945431506,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTQzMTUwNg==",
+      "name": "bazel-bep-test-x86_64-3",
+      "size_in_bytes": 1149865,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945431506",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945431506/zip",
+      "expired": false,
+      "digest": "sha256:b3a2a6eed8833d8f14e032c507c35771bc8ff5a64e5b2914f45f87472a05f24a",
+      "created_at": "2026-12-16T00:08:17Z",
+      "updated_at": "2026-12-16T00:08:17Z",
+      "expires_at": "2026-12-23T00:08:17Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945372543,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTM3MjU0Mw==",
+      "name": "bazel-bep-test-arm64-8",
+      "size_in_bytes": 1036726,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945372543",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945372543/zip",
+      "expired": false,
+      "digest": "sha256:86d4d09ce699853027dc6eb35436a1f8921b00ffbd2ad07b0291b53f605819c5",
+      "created_at": "2026-12-16T00:14:22Z",
+      "updated_at": "2026-12-16T00:14:22Z",
+      "expires_at": "2026-12-23T00:14:21Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945366710,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTM2NjcxMA==",
+      "name": "bazel-bep-test-x86_64-1",
+      "size_in_bytes": 231990,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945366710",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945366710/zip",
+      "expired": false,
+      "digest": "sha256:e49f6c84de080a9bb0fe5a53325044d061ac2c626b974c44d34fbbc9ac8a61b3",
+      "created_at": "2026-12-16T00:08:03Z",
+      "updated_at": "2026-12-16T00:08:03Z",
+      "expires_at": "2026-12-23T00:08:02Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945317479,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTMxNzQ3OQ==",
+      "name": "bazel-bep-test-arm64-12",
+      "size_in_bytes": 1591165,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945317479",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945317479/zip",
+      "expired": false,
+      "digest": "sha256:b92aa99153804ce3864b8846b9c6a5a589a9afd69ad707ed75a40f38f89363b8",
+      "created_at": "2026-12-16T00:12:18Z",
+      "updated_at": "2026-12-16T00:12:18Z",
+      "expires_at": "2026-12-23T00:12:16Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945261143,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTI2MTE0Mw==",
+      "name": "go-test-events-153009970234",
+      "size_in_bytes": 362621,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945261143",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945261143/zip",
+      "expired": false,
+      "digest": "sha256:49edbd5c2b733af5d06106e207e7ed21838accedac75439fc66f62f647ce26d4",
+      "created_at": "2026-12-15T23:58:24Z",
+      "updated_at": "2026-12-15T23:58:24Z",
+      "expires_at": "2027-03-15T23:22:43Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945203542,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTIwMzU0Mg==",
+      "name": "bazel-failed-153009969814",
+      "size_in_bytes": 78599,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945203542",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945203542/zip",
+      "expired": false,
+      "digest": "sha256:0a32926f902e41c1e050e57e0c0d2c3e3f4ad0811772e51fa6cb729412984cff",
+      "created_at": "2026-12-16T00:19:33Z",
+      "updated_at": "2026-12-16T00:19:33Z",
+      "expires_at": "2026-12-30T00:19:32Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945173071,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTE3MzA3MQ==",
+      "name": "bazel-bep-test-x86_64-10",
+      "size_in_bytes": 24617909,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945173071",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945173071/zip",
+      "expired": false,
+      "digest": "sha256:d9bea114d44cd5b6e581e84e56338fb1606b7f13f288054dbb3314948daa1a12",
+      "created_at": "2026-12-16T00:14:20Z",
+      "updated_at": "2026-12-16T00:14:20Z",
+      "expires_at": "2026-12-23T00:14:18Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945119336,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTExOTMzNg==",
+      "name": "bazel-bep-test-arm64-10",
+      "size_in_bytes": 428414,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945119336",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945119336/zip",
+      "expired": false,
+      "digest": "sha256:37d4846e3e7b57f44d34ee0c37a8d2d305450b353c7b8cda62f74a43ea7c3129",
+      "created_at": "2026-12-16T00:04:15Z",
+      "updated_at": "2026-12-16T00:04:15Z",
+      "expires_at": "2026-12-23T00:04:14Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945116950,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTExNjk1MA==",
+      "name": "go-test-events-153009970221",
+      "size_in_bytes": 1836391,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945116950",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945116950/zip",
+      "expired": false,
+      "digest": "sha256:88de2509448ee6d34a9bee2e435dd0a33a9a185ba7cb5c0a65c63919fbe5794f",
+      "created_at": "2026-12-15T23:54:08Z",
+      "updated_at": "2026-12-15T23:54:08Z",
+      "expires_at": "2027-03-15T23:22:43Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16945029508,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0NTAyOTUwOA==",
+      "name": "bazel-bep-test-browser-1",
+      "size_in_bytes": 34823991,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945029508",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16945029508/zip",
+      "expired": false,
+      "digest": "sha256:dd31bb3700a21b919f58b1da39e8a7ae5429ffab8f5ac231fa4e9efacb19be82",
+      "created_at": "2026-12-16T00:09:58Z",
+      "updated_at": "2026-12-16T00:09:58Z",
+      "expires_at": "2026-12-23T00:09:55Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16943844299,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0Mzg0NDI5OQ==",
+      "name": "go-test-events-153009970327",
+      "size_in_bytes": 434232,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16943844299",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16943844299/zip",
+      "expired": false,
+      "digest": "sha256:b22929b1e9463b3c3ef46cca91c512286e18d0254ed7687aa3e53b75e59c950d",
+      "created_at": "2026-12-15T23:52:05Z",
+      "updated_at": "2026-12-15T23:52:05Z",
+      "expires_at": "2027-03-15T23:22:43Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16943723716,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0MzcyMzcxNg==",
+      "name": "go-test-events-153009969898",
+      "size_in_bytes": 512211,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16943723716",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16943723716/zip",
+      "expired": false,
+      "digest": "sha256:8c61b4eee733076c9fa2db3d6e93d67b11d85921154a7495f2c2e188fffd5d1d",
+      "created_at": "2026-12-15T23:57:55Z",
+      "updated_at": "2026-12-15T23:57:55Z",
+      "expires_at": "2027-03-15T23:22:43Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16943649421,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0MzY0OTQyMQ==",
+      "name": "bazel-bep-test-x86_64-11",
+      "size_in_bytes": 1567726,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16943649421",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16943649421/zip",
+      "expired": false,
+      "digest": "sha256:98ea0e6681807503edbb2b4a7a07e4cfdc587beb75b0d96291b560597529d828",
+      "created_at": "2026-12-16T00:06:42Z",
+      "updated_at": "2026-12-16T00:06:42Z",
+      "expires_at": "2026-12-23T00:06:41Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16943633650,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0MzYzMzY1MA==",
+      "name": "go-test-events-153009970385",
+      "size_in_bytes": 1946198,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16943633650",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16943633650/zip",
+      "expired": false,
+      "digest": "sha256:c1f2ab00103820c7b7a8cb3f552ffef5108e75efd90ae14f69fb57e09bc4d06b",
+      "created_at": "2026-12-15T23:59:01Z",
+      "updated_at": "2026-12-15T23:59:01Z",
+      "expires_at": "2027-03-15T23:22:43Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    },
+    {
+      "id": 16943446417,
+      "node_id": "MDg6QXJ0aWZhY3QxNjk0MzQ0NjQxNw==",
+      "name": "ci-targets",
+      "size_in_bytes": 21884,
+      "url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16943446417",
+      "archive_download_url": "https://api.github.com/repos/cybermonklabs/legion/actions/artifacts/16943446417/zip",
+      "expired": false,
+      "digest": "sha256:469ac6977fee223cddde71232a33e56c7bf68724d20332d68f65429af2457ce5",
+      "created_at": "2026-12-15T23:35:43Z",
+      "updated_at": "2026-12-15T23:35:43Z",
+      "expires_at": "2026-12-22T23:35:42Z",
+      "workflow_run": {
+        "id": 49673117369,
+        "repository_id": 1146927990,
+        "head_repository_id": 1146927990,
+        "head_branch": "automation/merge-bot/01a27c03-bc20-709f-8b78-82ba7734cca9/1",
+        "head_sha": "afa1037fc97019d32dd62f41d1ae389680c15d05"
+      }
+    }
+  ]
+}

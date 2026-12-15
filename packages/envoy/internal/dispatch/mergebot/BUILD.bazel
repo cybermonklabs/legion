@@ -117,6 +117,7 @@ go_test(
         "staging_completion_test.go",
         "staging_conclusion_readiness_test.go",
         "staging_cooldown_test.go",
+        "staging_drill_cause_test.go",
         "staging_export_test.go",
         "staging_fetch_token_test.go",
         "staging_fingerprint_test.go",
@@ -155,7 +156,9 @@ go_test(
         "unknown_member_test.go",
         "window_checks_parity_test.go",
     ],
-    data = glob(["testdata/**"]),  # keep
+    data = [
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:drill",
+    ] + glob(["testdata/**"]),  # keep
     embed = [":mergebot"],
     services = ["postgres"],  # keep
     deps = [
