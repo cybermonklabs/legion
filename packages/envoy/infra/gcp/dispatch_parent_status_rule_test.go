@@ -21,25 +21,30 @@ var dispatchSwitchModes = []struct {
 	{"sandbox", dispatchSandboxArgs, false},
 }
 
-// requireSwitchInputRendersOn holds an on-or-off input of gcp:Dispatch to one rule, in each mode
-// of dispatchSwitchModes. Unset, the app carries no variable, so a deployment that leaves it unset
-// renders the pod it always had: each committed golden of the app's pod renders byte for byte
-// (TestDispatchPodWithoutOutsideInputsIsUnchanged). Set (set turns it on), it renders variable=on
-// on the app's container, right after DISPATCH_SERVER_URL. Only envoy-dispatch reads the setting,
-// so the listener's and the front door's pods are the defaults' own.
-func requireSwitchInputRendersOn(t *testing.T, variable string, set func(*gcp.DispatchArgs)) {
-	t.Helper()
+// parentStatusRuleProjects renders DISPATCH_PARENT_STATUS_RULE_PROJECTS on the app's container,
+// the keys joined by commas, right after DISPATCH_SERVER_URL, in each mode that runs Dispatch, and
+// never DISPATCH_PARENT_STATUS_RULE, which Dispatch refuses at startup. Unset or empty renders the
+// pod it always had: the listener's and the front door's pods are the defaults' own.
+func TestTheParentStatusRuleProjectsInputRendersTheSetting(t *testing.T) {
+	t.Parallel()
+	const variable = "DISPATCH_PARENT_STATUS_RULE_PROJECTS"
 	for _, mode := range dispatchSwitchModes {
 		t.Run(mode.name, func(t *testing.T) {
-			unset, err := runDispatch(t, mode.args(), true)
-			require.NoError(t, err)
-			require.NotContains(t, appEnv(t, unset), variable)
+			for _, none := range [][]string{nil, {}} {
+				args := mode.args()
+				args.ParentStatusRuleProjects = none
+				unset, err := runDispatch(t, args, true)
+				require.NoError(t, err)
+				require.NotContains(t, appEnv(t, unset), variable)
+				require.NotContains(t, appEnv(t, unset), "DISPATCH_PARENT_STATUS_RULE")
+			}
 
 			args := mode.args()
-			set(args)
+			args.ParentStatusRuleProjects = []string{"ACME", "BETA"}
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
-			require.Equal(t, "on", appEnv(t, m)[variable])
+			require.Equal(t, "ACME,BETA", appEnv(t, m)[variable])
+			require.NotContains(t, appEnv(t, m), "DISPATCH_PARENT_STATUS_RULE")
 			requireRightAfter(t, m, "DISPATCH_SERVER_URL", variable)
 			if mode.defaults {
 				requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")
@@ -47,12 +52,4 @@ func requireSwitchInputRendersOn(t *testing.T, variable string, set func(*gcp.Di
 			}
 		})
 	}
-}
-
-// parentStatusRule true renders DISPATCH_PARENT_STATUS_RULE=on on the app's container, right
-// after DISPATCH_SERVER_URL, in each mode that runs Dispatch, and unset renders the pod it always
-// had (requireSwitchInputRendersOn).
-func TestTheParentStatusRuleInputRendersTheSetting(t *testing.T) {
-	t.Parallel()
-	requireSwitchInputRendersOn(t, "DISPATCH_PARENT_STATUS_RULE", func(a *gcp.DispatchArgs) { a.ParentStatusRule = true })
 }

@@ -322,19 +322,16 @@ type DispatchArgs struct {
 	// person's, so a Workspace account there could hold a passkey, which Workspace offboarding does
 	// not end. Unset renders nothing.
 	SignInPasskey bool `pulumi:"signInPasskey,optional"`
-	// ParentStatusRule renders DISPATCH_PARENT_STATUS_RULE=on, which turns on Dispatch's
-	// parent-status rule: Dispatch refuses a write that leaves a parent's status out of line with
-	// its children's, and at boot it runs the one-time fix of the pairs that break the rule. Set it
-	// only when two conditions hold. First, each Legion daemon that writes to this Dispatch runs
-	// the releases with the daemon's side of the rule, which send the parent-status options.
-	// Second, each project's instructions retry a failed root architect with a status write of
-	// todo alone, not backlog and then todo, and that project's daemon and controller have read
-	// them. The rule refuses that backlog while an issue under the root is in work. No process of
-	// the earlier setting may serve beside one with the new setting: at one replica the app's
-	// Recreate strategy stops the old pod before the new one starts, and at more replicas the app
-	// is scaled to zero first. Unset renders nothing, so a deployment that leaves it unset renders
-	// what it always rendered.
-	ParentStatusRule bool `pulumi:"parentStatusRule,optional"`
+	// ParentStatusRuleProjects renders DISPATCH_PARENT_STATUS_RULE_PROJECTS, the keys joined by
+	// commas: the projects that Dispatch's parent-status rule holds in. In such a project a closed
+	// issue has no open issue below it: Dispatch refuses a close while an issue below is open, and
+	// a create or a move of an open issue under a closed issue of such a project; a reopen moves
+	// the closed issues above it to in_progress; and at each start Dispatch reopens each closed
+	// issue of such a project with an open issue below it. List a project only once each Legion
+	// daemon that writes to it runs the engine that reads the rule. Dispatch refuses to start with
+	// a key that no project has. Unset or empty renders nothing, so a deployment that leaves it
+	// unset renders what it always rendered.
+	ParentStatusRuleProjects []string `pulumi:"parentStatusRuleProjects,optional"`
 	// IssueCreateScope renders DISPATCH_ISSUE_CREATE_SCOPE=on, requiring person or issue-create
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
 	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
@@ -1146,7 +1143,7 @@ type dispatchSettings struct {
 	signIn                                      struct{ clientID, domain string }
 	signInOutside, signInPasskey                bool
 	signInWorkspaceDomains                      []string
-	parentStatusRule                            bool
+	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
@@ -1516,7 +1513,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInOutside", args.SignInOutside},
 		{"signInPasskey", args.SignInPasskey},
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
-		{"parentStatusRule", args.ParentStatusRule},
+		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -2631,7 +2628,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	// (dispatchDomainName, workspaceDomainRule).
 	s.signIn.domain = strings.TrimSpace(args.SignInDomain)
 	s.signInOutside = args.SignInOutside
-	s.parentStatusRule = args.ParentStatusRule
+	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
 	s.outsideOrigin = outsideOrigin
 	s.signInPasskey = args.SignInPasskey

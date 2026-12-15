@@ -30,8 +30,8 @@ import (
 
 // IssuePatchApplicationName is the application_name each transaction of writeIssue, the PATCH's
 // write core, shows under the test hooks. This includes a PATCH, a status change's step
-// (status_change.go) and the parent status fix's write (parent_status_fix.go). The connection's own
-// name returns when the transaction ends.
+// (status_change.go) and the start-up repair's reopen (parent_status_repair.go). The connection's
+// own name returns when the transaction ends.
 const IssuePatchApplicationName = "dispatch-issue-patch"
 
 // issueUpdatedNow is the value every write that stamps an issue's updated_at itself sets it to:
@@ -158,8 +158,8 @@ type issueWriteCall struct {
 	// the write's own transaction, after the write's own events, so the write and its comment
 	// commit together or not at all. A write that changes nothing leaves no comment.
 	comment *issueComment
-	// step is what the write of one step of a status change (status_change.go) or of R25's fix
-	// (parent_status_fix.go) carries beside the PATCH's fields, or nil for a PATCH.
+	// step is what the write of one step of a status change (status_change.go) or of the start-up
+	// repair (parent_status_repair.go) carries beside the PATCH's fields, or nil for a PATCH.
 	step *issueWriteCallStep
 	// writeID is the UUID of a marked status write (POST /api/v2/issues/{key}/status-writes),
 	// which writeIssue stores on the write's own issue event (model.IssueEventPayload.WriteID) and
@@ -173,18 +173,18 @@ type issueWriteCall struct {
 
 // issueWriteCallStep is what the write of one step of a status change (POST
 // /api/v1/issues/{key}/status-change, or the status-change form of PATCH /api/v2/issues/{key}:
-// changeIssueStatusFrom) or of R25's fix (RunParentStatusFixAtBoot) carries beside
+// changeIssueStatusFrom) or of the start-up repair (RunParentStatusRepairAtBoot) carries beside
 // the PATCH's fields. Each step is a write of its own, and it decides its write from what it reads
 // under its own owner lock, not from the plan that the call read before its first step.
 type issueWriteCallStep struct {
-	// named is the issue that the status change names, or empty for a step of R25's fix, which
+	// named is the issue that the status change names, or empty for a step of the repair, which
 	// names none. A fenced step, or a step of a keyed call (claim), that holds its owner lock reads
 	// back the ids of every event the step appended on it (issueWriteResult.namedEvents).
 	named string
 	// fence is the call's fence on named, or nil for a call that sent no expected_sequence.
 	fence *issueWriteFence
 	// claim is the request key's claim of a keyed status change, nil for a call with no key and
-	// for a step of R25's fix: a step that writes adds its entry to the call's recovery point
+	// for a step of the repair: a step that writes adds its entry to the call's recovery point
 	// under it (queueStatusChangeStep).
 	claim *requestKeyClaim
 	// leaves reports, from the issue as the step reads it under its owner lock, that the step
@@ -194,7 +194,7 @@ type issueWriteCallStep struct {
 	// moved is what the write of a step of an option changes, from the issue as the step reads it
 	// under its owner lock, which the comment on named lists (statusChangeRun.namedComment). A
 	// step of a keyed call that writes keeps it in the call's recovery point (queueStatusChangeStep).
-	// It is nil for the named issue's own step and for a step of R25's fix.
+	// It is nil for the named issue's own step and for a step of the repair.
 	moved func(before model.Issue) statusChangeMove
 	// sweepsLater is that the caller runs the ask sweep of the step's close itself, after the
 	// call's last step (issueWriteResult.closed), so that no fence of the call reads the events of
@@ -269,6 +269,9 @@ type issueWriteResult struct {
 	// blocked-by links (mergeNeeds), which its answer carries (issuePatchAnswer), also where it
 	// changed none. It is nil for every other write.
 	needsChange *issueNeedsChange
+	// reopenedAbove is each closed issue above the issue that its reopen moved to in_progress
+	// (reopenAbove), parent first: nil for every other write.
+	reopenedAbove []string
 }
 
 // writeIssue is the PATCH's write core. It parses the call's fields, takes the owner locks of
@@ -528,9 +531,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// A PATCH takes the owner lock of every issue it names in one lock order before it reads any
 	// of them: the issue, its current parent when a status change or a reparent appends to it, the
 	// proposed parent, the rank neighbours and the issues under it that take their priority from
-	// it (lockPatchOwners, lockPatchOwnersAndParent). It never holds one of those locks while
-	// waiting for another that a second write holds. Validation, the dependency walk and the rank
-	// reads below are plain reads of issues whose locks it holds.
+	// it (lockPatchOwners, lockPatchOwnersAndParent), and, for a reopen while R24 holds in some
+	// project, every issue above it (lockPatchOwnersAndChain), whose closed ones of such a project
+	// the reopen moves (reopenAbove). It never holds one of those locks while waiting for another
+	// that a second write holds. Validation, the dependency walk and the rank reads below are plain
+	// reads of issues whose locks it holds.
 	named := make([]string, 0, 3+len(inheriting))
 	if parent != nil {
 		named = append(named, *parent)
@@ -556,11 +561,19 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	lock := lockPatchOwners
-	if input.Status != nil || parentProvided {
-		lock = lockPatchOwnersAndParent
+	// chain is the issues above a closed issue that a status write other than a close reopens,
+	// parent first, locked here beside it while R24 holds in some project; nil for every other
+	// write.
+	var chain []string
+	switch {
+	case s.deps.ParentStatusRule.On() && input.Status != nil && !closes:
+		chain, err = lockPatchOwnersAndChain(ctx, tx, key, named...)
+	case input.Status != nil || parentProvided:
+		err = lockPatchOwnersAndParent(ctx, tx, key, named...)
+	default:
+		err = lockPatchOwners(ctx, tx, key, named...)
 	}
-	if err := lock(ctx, tx, key, named...); err != nil {
+	if err != nil {
 		return issueWriteResult{}, err
 	}
 	if step != nil && step.fence != nil {
@@ -682,13 +695,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if input.Status != nil {
 		statusAfter = &status
 	}
-	// The parent-status rule, while it is on, judges the plan of every write of the status or the
-	// parent (parentStatusConflictOf); with it off, the PATCH judges no plan. Every writer refuses
-	// the conflict only while the rule is on, but for a dry run of a status change, and the PATCH
-	// asks for it only then. So the rule alone judges a close with include_children, whoever
-	// writes it.
+	// R24, while it holds in some project, judges the plan of every write of the status or the
+	// parent (parentStatusConflictOf): a close of an issue of such a project, and a move under a
+	// closed issue that one of such a project holds. With it off, the PATCH judges no plan. So the
+	// rule alone judges a close with include_children, whoever writes it.
 	if s.deps.ParentStatusRule.On() {
-		conflict, err := parentStatusConflictOf(ctx, tx, issueWritePlanOfPatch(before, statusAfter, parentProvided, parent), callerProject)
+		conflict, err := parentStatusConflictOf(ctx, tx, issueWritePlanOfPatch(before, statusAfter, parentProvided, parent), s.deps.ParentStatusRule, callerProject)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -832,6 +844,16 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	// A reopen while R24 holds in some project moves each closed issue of such a project above
+	// the issue to in_progress in this transaction (reopenAbove), the lock step having locked them
+	// all. Their asks' restoration runs here, beside the issue's own, before the first write.
+	var above reopenAbove
+	if reopening && s.deps.ParentStatusRule.On() {
+		if above, err = s.planReopenAbove(documentCtx, tx, ledger, s.deps.ParentStatusRule, key, chain); err != nil {
+			return issueWriteResult{}, err
+		}
+		restoredEvents = append(restoredEvents, above.restoredEvents()...)
+	}
 	// The advice is read here, before the patch's first write, so its queries hold no transaction
 	// id, and it is read for the issue as the patch leaves it: its status, its labels
 	// and its parent (writeAdviceBefore), and the open asks the close withdraws or the reopen
@@ -870,11 +892,14 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
-	if closing && s.deps.ParentStatusRule.On() {
-		// The close's second read of R24 (openChildrenOfAClose): a create under this issue whose
-		// share lock of its row came first made the update above wait for its commit, and this
-		// read sees that new child.
-		conflict, err := openChildrenOfAClose(ctx, tx, key, callerProject)
+	if err := above.writeRows(ctx, tx); err != nil {
+		return issueWriteResult{}, err
+	}
+	if closing && s.deps.ParentStatusRule.holds(before.Project) {
+		// The close's second read of R24 (openBelowAClose): a create or a move under an issue
+		// below this one whose `for share` read of this row came first made the update above wait
+		// for its commit, and this read sees that new issue.
+		conflict, err := openBelowAClose(ctx, tx, key, callerProject)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -957,6 +982,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	for _, below := range inheriting {
 		addOwner(&below.Key)
+	}
+	for _, owner := range above.owners() {
+		addOwner(owner)
 	}
 	if len(owners) > 1 {
 		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
@@ -1151,6 +1179,13 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 		appended = append(appended, childEvent)
 	}
+	// What the reopen's move of each closed issue above it writes beside the rows: an event of
+	// each, a child.status on each one's parent, and a comment on each.
+	movedAbove, aboveComments, err := s.queueReopenAboveEvents(ctx, tx, ledger, above)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	appended = append(appended, movedAbove...)
 	if parentChanged {
 		if before.Parent != nil {
 			removedEvent, err := s.queueEvent(ledger, issueOwner(*before.Parent).event(
@@ -1265,6 +1300,9 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// The call's comment is a comment like any other, whose body is read in the body mode.
 		s.storeBodyDisplayTrees(ctx, key, commentBody)
 	}
+	for _, moved := range above.keys() {
+		s.storeBodyDisplayTrees(ctx, moved, aboveComments[moved])
+	}
 	if closing && (step == nil || !step.sweepsLater) {
 		// The commit's notification closes the issue's rooms on every process; the sweep catches
 		// the ask blocks written since the close forked each document (sweepClosedIssueAsks).
@@ -1276,6 +1314,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	return issueWriteResult{
 		issue: after, advice: advice, previousLastSeq: before.LastSeq, wrote: true, appended: appended,
 		namedEvents: namedEvents, closed: closing, withdrawn: withdrawn, moved: moved, needsChange: needsChange,
+		reopenedAbove: above.keys(),
 	}, nil
 }
 

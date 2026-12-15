@@ -1212,11 +1212,12 @@ type ForeignChild struct {
 // shares a value between this module and Dispatch's, so the spellings change together.
 const ForeignChildOpen = "FOREIGN_CHILD_OPEN"
 
-// ParentStatusConflict is Dispatch's refusal of a status write that its parent status rule
-// (R24, DISPATCH_PARENT_STATUS_RULE) refuses, which it judges before the open-child check: a done
-// is refused while any child is not done, in any project, an iceboxed child of another project
-// included, which ForeignChildOpen lets through. Its issues name each issue that holds the rule,
-// with its relation to the issue written, "parent" or "child".
+// ParentStatusConflict is Dispatch's refusal of a write that its parent status rule (R24,
+// DISPATCH_PARENT_STATUS_RULE_PROJECTS) refuses, which it judges before the open-child check: a
+// done of an issue of a listed project is refused while any issue below it is not done, in any
+// project, an iceboxed child of another project included, which ForeignChildOpen lets through.
+// Its issues name each issue that holds the rule, with its relation to the issue written: "child"
+// and "descendant" below a close, "parent" above a create or a move.
 const ParentStatusConflict = "PARENT_STATUS_CONFLICT"
 
 // ForeignChildrenOpen is the children that err, Dispatch's refusal of an acceptance write, names

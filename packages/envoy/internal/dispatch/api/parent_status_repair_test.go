@@ -152,11 +152,16 @@ func newRepairRig(t *testing.T) repairRig {
 }
 
 // repairAtBoot runs the start-up repair for projects, the projects
-// DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, as a process's start does, with deps and the lease
-// pool leases, and answers its error.
+// DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, as a process's start does: it makes the rule from
+// them (NewParentStatusRule), which refuses a project no row has, and runs the repair with deps
+// holding it and the lease pool leases. It answers the first error.
 func repairAtBoot(ctx context.Context, deps Deps, leases duty.Leases, projects []string) error {
-	_, err := RunParentStatusFixAtBoot(ctx, deps, leases, len(projects) > 0)
-	return err
+	rule, err := NewParentStatusRule(ctx, deps.Store.Pool, projects)
+	if err != nil {
+		return err
+	}
+	deps.ParentStatusRule = rule
+	return RunParentStatusRepairAtBoot(ctx, deps, leases)
 }
 
 // repair runs the start-up repair for projects with a logger of its own, fails t on its error, and
@@ -445,4 +450,19 @@ func TestTheRepairWaitsForItsSetting(t *testing.T) {
 	}
 	assertUnchanged(t, "the repair with no project listed", before, databaseFingerprint(t, rig.database))
 	rig.requireIssues(t, rig.loaded)
+}
+
+// TestAStartRefusesAProjectNoneHas: a start whose DISPATCH_PARENT_STATUS_RULE_PROJECTS names a
+// project that no row has is refused with an error that names the setting and that key, and
+// writes nothing, the issues of the projects it names beside it included.
+func TestAStartRefusesAProjectNoneHas(t *testing.T) {
+	t.Parallel()
+	rig := newRepairRig(t)
+	before := databaseFingerprint(t, rig.database)
+	err := repairAtBoot(t.Context(), rig.deps, storetest.Leases(t, rig.database.Pool), []string{"ACME", "NOPE"})
+	if err == nil || !strings.Contains(err.Error(), "DISPATCH_PARENT_STATUS_RULE_PROJECTS") || !strings.Contains(err.Error(), "NOPE") ||
+		strings.Contains(err.Error(), "ACME") {
+		t.Errorf("a start listing ACME and the missing NOPE answered %v, want an error that names the setting and NOPE alone", err)
+	}
+	assertUnchanged(t, "a start refused for a missing project", before, databaseFingerprint(t, rig.database))
 }

@@ -396,14 +396,15 @@ if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
   delivery_reconcile_env=(DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL="$DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL")
 fi
 
-# Whether the server keeps a parent's status in line with its children's
-# (DISPATCH_PARENT_STATUS_RULE), read before the sweep below. Unset is the server's own off, which
-# every e2e run keeps, since none sets it. A caller that sets it
-# (`DISPATCH_PARENT_STATUS_RULE=on bun run dispatch:local`) gets that value passed on as it set it,
-# and the server refuses a value other than on or off.
+# The projects where the server keeps the parent-status rule, a closed issue having no open issue
+# below it (DISPATCH_PARENT_STATUS_RULE_PROJECTS, project keys separated by commas), read before
+# the sweep below. Unset is the server's own none, which every e2e run keeps but the acceptance
+# driver's close-rule stack (`e2e/acceptance/writer-refusals.sh`). A caller that sets it
+# (`DISPATCH_PARENT_STATUS_RULE_PROJECTS=CORE bun run dispatch:local`) gets that value passed on as
+# it set it, and the server refuses a value that is not a list of project keys.
 parent_status_rule_env=()
-if [ -n "${DISPATCH_PARENT_STATUS_RULE+set}" ]; then
-  parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE="$DISPATCH_PARENT_STATUS_RULE")
+if [ -n "${DISPATCH_PARENT_STATUS_RULE_PROJECTS+set}" ]; then
+  parent_status_rule_env=(DISPATCH_PARENT_STATUS_RULE_PROJECTS="$DISPATCH_PARENT_STATUS_RULE_PROJECTS")
 fi
 
 # The addresses the server answers at beside its dashboard origin (DISPATCH_SERVED_ORIGINS) and the

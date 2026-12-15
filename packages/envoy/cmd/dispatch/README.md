@@ -338,9 +338,9 @@ So such a check alone is `400 UNKNOWN_CHECK`, the answer for a check that does n
 Then they make the same check for the check's issue once, before anything is written.
 `POST /api/v1/results/{id}/retract` makes it in the project check, beside the check of the result's own issue, before the request's `Idempotency-Key` is read and before the body is read, and again before it takes that issue's owner lock.
 For a check of a private project that the credential does not name, it answers `403 PROJECT_SCOPE` with the message of a result that does not exist, whatever the request holds.
-A status change's cascade can write an issue of another project, since a parent may be one: an ancestor that `include_parent` moves, and an issue under the issue that `include_children` moves or `unlink_children` unlinks.
+A status change's cascade can write an issue of another project, since a parent may be one: an issue under the issue that `include_children` moves or `unlink_children` unlinks.
 `POST /api/v1/issues/{key}/status-change` and its dry run make the same check for each issue a step of the call writes, under the issues' owner locks and before the first step (`planStatusChangeUnderLocks`).
-The call leaves out each issue of a private project that the credential does not name, and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above it): it does not move or unlink those issues, and neither its answer nor its dry run names them.
+The call leaves out each issue of a private project that the credential does not name, and each issue that it reaches only through such an issue (a descendant below it): it does not move or unlink those issues, and neither its answer nor its dry run names them.
 The parent status rule still judges an issue of such a project, and the `issues` of a `409 PARENT_STATUS_CONFLICT` leave it out.
 An acceptance write of `PATCH /api/v1/issues/{key}` (`refuse_open_foreign_children`) is still refused while such an issue is an open child of the issue, and the `issues` and `error` of its `409 FOREIGN_CHILD_OPEN` leave that child out.
 
@@ -2193,7 +2193,7 @@ the migrations the Database migrations section below marks as deployed with no s
 the release that introduced the process registry (`server.started`, below), deployed with no process of the release before it serving beside it;
 and the release that moves live updates to `/ws/live` and adds keyed writes (INFRA-258, immediately below), which deploys with no server of the earlier release running because of its API.
 An exception still to come rather than past is named where it belongs too: an upgrade of ygo that changes its update encoding (Two builds at once, Stored documents, below), which no build can roll through because the build that cannot read the new encoding is already serving when it arrives.
-Turning `DISPATCH_PARENT_STATUS_RULE` on is a crossing of its own, which a setting makes rather than a release (below).
+Adding a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` is a crossing of its own, which a setting makes rather than a release (below).
 
 **A build keeps the earlier build's requests answerable while both serve** (Two builds at once, below, states this surface by surface).
 A route either build serves answers a body either build sends: a member one build does not declare is ignored rather than refused, so a request still does what it asks for, and a member whose loss would change what a request does ships as a route of its own instead, but for the exceptions that Two builds at once, Request bodies, names.
@@ -2220,17 +2220,15 @@ the earlier build's broadcast send reads and writes the table `0141` drops, so e
 A tab opened before the deploy needs a reload:
 `GET /api/v1/events` is gone, so it shows `Live updates unavailable`, and its broadcast body still carries `idempotency_key`, which this release refuses by name (`400 INVALID_JSON`, "idempotency_key is the Idempotency-Key header, not a body member"), so that tab sends no broadcast until it reloads.
 
-**Turning `DISPATCH_PARENT_STATUS_RULE` on (INFRA-4731) deploys with no process of the earlier setting serving**, because of the setting rather than the schema or the API.
-With the setting on, a process refuses a write that leaves a parent's status out of line with its children's (`409 PARENT_STATUS_CONFLICT`, see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), and its boot runs the one-time fix of the pairs that break that rule (below).
-A process with the setting off still takes such a write after the fix ran, and the fix does not run again.
-So no process of the earlier setting may serve once a process with the setting on serves, whether the deploy changes the setting or first brings an image that reads it.
-Turn the setting on only when two conditions hold.
-First, each Legion daemon that writes to this Dispatch runs the releases with the daemon's side of the rule, which send the options of `POST /api/v1/issues/{key}/status-change`.
-Second, each project's instructions retry a failed root architect with a status write of `todo` alone, not `backlog` and then `todo`, and that project's daemon and controller have read them.
-The rule refuses that `backlog` while an issue under the root is in work.
-Stop every process of the earlier setting, or scale it to zero, before a process with the setting on serves.
-At its default one replica, `envoy-infra:gcp:Dispatch` does that with a Kubernetes Deployment's `strategy: Recreate`, which stops the old pod before the new one starts (its input `parentStatusRule`, `packages/envoy/infra/README.md`).
+**Adding a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` (INFRA-3570) deploys with no process of the earlier setting serving**, because of the setting rather than the schema or the API.
+In a listed project, a process keeps the parent-status rule: a closed issue has no open issue below it (`409 PARENT_STATUS_CONFLICT`, see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), a reopen moves the closed issues above it to `in_progress`, and each start repairs the closed issues with an open issue below them (below).
+A process whose list lacks the project still takes a write that leaves a closed issue of it over an open one, and only the next start repairs it.
+So no process of the earlier setting may serve once a process of the new one does, whether the deploy changes the setting or first brings an image that reads it.
+List a project only once each Legion daemon that writes to it runs the engine that reads the rule.
+Stop every process of the earlier setting, or scale it to zero, before a process of the new one serves.
+At its default one replica, `envoy-infra:gcp:Dispatch` does that with a Kubernetes Deployment's `strategy: Recreate`, which stops the old pod before the new one starts (its input `parentStatusRuleProjects`, `packages/envoy/infra/README.md`).
 A deployment that runs more than one replica rolls, so scale it to zero first, as for INFRA-258 above.
+Removing a project from the list needs no such care: the rule then holds in fewer projects, which no process refuses.
 
 **The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
 A switch is the live view's one-line `/model <value>` or `/effort <value>` message.
@@ -2370,22 +2368,17 @@ What the two processes share, and what each keeps to itself:
   The search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below).
   The comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) says which loop is which and why.
 
-- The parent status fix runs once per database, at boot, before the server listens.
-  With `DISPATCH_PARENT_STATUS_RULE=on`, the boot runs it after every caller of the lease pool has reserved its connection, and before it starts the events outbox, any background loop or the HTTP listener (`api.RunParentStatusFixAtBoot`, `cmd/dispatch/startup_application.go`).
-  So the process takes no write, and no loop writes, until the fix ends.
-  One process takes the lease `parent-status-fix` and runs the fix: it unlinks each open issue from its `done` parent, then moves each not-started ancestor of an issue in work to `in_progress`, the highest first.
-  Each change is one write through the `PATCH`'s write core with the rule on, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue it changes.
-  That process then writes the record of the fix, the one row of `parent_status_fix` (Database migrations, below).
-  A process that finds the lease held waits for the record: it reads the record again every second, logs `msg="dispatch: the boot waits for the parent status fix, which another process runs under its lease"` at INFO every 15 seconds, and serves only once the record is there.
-  A boot that finds the record runs nothing, also after the setting was off for a time, so turning the setting off and on again runs no second fix.
-  A SIGTERM or Ctrl-C during the wait is a clean stop: the process logs `msg="dispatch: stopped while waiting for the parent status fix"` at INFO and exits 0.
-  A change that fails ends the boot with exit 1 and no record, and the next boot plans the fix again from what stands.
-  Each change and its comment commit together, so no issue is changed or commented twice.
-  With the setting off, the boot reads and writes nothing for the fix, and the fix's connection of the lease pool stays reserved, so the process holds the same count of connections either way.
-  Since no second fix runs, a parent and a child that came to break the rule while the setting was off still break it once the setting is on again.
-  The rule judges each status change of such a child against its parent, a move within a group too (`parentStatusConflictOf`, `api/parent_status_rule.go`), so a daemon's move of the child from `in_progress` to `testing` under a `done` parent is refused with `409 PARENT_STATUS_CONFLICT`.
-  Each such move is refused until a person takes the child off that parent, with `dispatch issue-update <child> --parent ""` or a move under another parent, or closes the child.
-  `--unlink-children` on the parent does not do it: the option goes with a status, `done` on the closed parent is `409 ISSUE_CLOSED`, and any other status reopens the parent.
+- The parent status repair runs at each start, before the server listens.
+  With `DISPATCH_PARENT_STATUS_RULE_PROJECTS` naming a project, the boot first refuses a key that no project has, naming it (`api.NewParentStatusRule`), and then, after it builds the app context and before it starts the events outbox, any background loop or the HTTP listener, runs the repair (`api.RunParentStatusRepairAtBoot`, `cmd/dispatch/startup_application.go`).
+  So the process takes no write, and no loop writes, until the repair ends.
+  One process takes the lease `parent-status-repair` and runs it: it reopens to `in_progress` each closed issue of a listed project that has an open issue below it, at any depth and in any project, the one nearest an open issue first.
+  Each reopen is one write through the `PATCH`'s write core, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue that names the open issue below it, and it moves each closed issue of a listed project above it in the same transaction, as a person's reopen does (`reopenAbove`, `api/parent_status_rule.go`).
+  It changes no link and moves no issue that is open, so a held issue stays held.
+  The process logs `msg="dispatch: the parent status repair reopened each closed issue above an open one"` at INFO with `reopened`, the count.
+  A process that finds the lease held leaves the repair to the process that holds it and serves.
+  A SIGTERM or Ctrl-C during the repair is a clean stop: the process logs `msg="dispatch: stopped during the parent status repair"` at INFO and exits 0.
+  A reopen that fails ends the boot with exit 1, and the next start finds what is left: each reopen and its comment commit together, so no issue is reopened or commented twice, and a start after a repair that finished finds nothing.
+  With no project named, the boot reads and writes nothing for the repair, and the repair's connection of the lease pool stays reserved, so the process holds the same count of connections either way.
 
 - The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the document rooms' room sync shares the process's listener hub with the woken background loops (`docs/room_sync.go`, Background loops, above).
   Each process serves its own browser sockets - the Delivery and Pipeline pages' `GET /ws/delivery`, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
@@ -5418,13 +5411,12 @@ The contracting release ships no earlier than then.
 `20261203183106_issue_role_holders_by_session.up.sql`'s header holds the by-hand way back, with this release's servers stopped:
 it drops the trigger, its function and `issue_role_session_holders`, leaves `issue_role_holders` untouched, and deletes the version row so the roll forward runs the file again.
 
-Migration `20261120131444_parent_status_fix` creates `parent_status_fix`, the record that the one-time parent status fix ran on this database (Running more than one process, above).
+Migration `20261120131444_parent_status_fix` creates `parent_status_fix`, the record that the one-time parent status fix ran on this database, a fix that the start-up parent status repair replaced (Running more than one process, above).
 It holds one row at most: `id` is always true, which its primary key and its check hold it to.
 `ran_at` is when the fix wrote the row, by the database's clock.
 `unlinked` counts the issues that the fix unlinked from a `done` parent, and `moved` counts the issues that it moved to `in_progress`.
-With `DISPATCH_PARENT_STATUS_RULE` on, the process that runs the fix writes the row after the fix's last change commits, and every process serves only once the row is there (`api.RunParentStatusFixAtBoot`).
-A boot that finds the row runs no fix, also after the setting was off for a time.
 A new table: nothing existing is read, locked or rewritten, and the previous release neither reads nor writes it.
+From the release that replaced the fix with the repair, no process writes or reads `parent_status_fix`, and a later release drops it.
 
 Migration `20261120204136_spec_writer_guard` adds `projects.proven_sessions`, `boolean not null default false`, the project's proven-sessions setting (`PUT` and `DELETE` for `/api/v1/projects/{key}/proven-sessions` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), and creates `project_role_holder_marks`, one row for each project whose role holders Dispatch has taken a publication of (`PUT /api/v1/issues/{key}/role-holders`).
 Before the release that stopped judging a Legion issue's writer by its role and its scope, the check of who writes the spec and the Verification document of an issue that Legion runs read both (`403 DOCUMENT_WRITER_NOT_ARCHITECT`): it held only the issues of a marked project, and the setting decided whether an architect's session had to be proven.

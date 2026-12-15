@@ -210,10 +210,10 @@ func (startup *startupState) reserveLeases() {
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	leases.textTreeFill = reserve("text tree fill")
-	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, in
-	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is
-	// reserved here so that this process's count is the same with the setting off.
-	leases.parentStatusFix = reserve("parent status fix")
+	// The parent-status rule's repair at each start (api.RunParentStatusRepairAtBoot, in
+	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE_PROJECTS naming a
+	// project, and is reserved here so that this process's count is the same with it empty.
+	leases.parentStatusRepair = reserve("parent status repair")
 	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whatever work it finds.
 	leases.legionFacts = reserve("Legion facts")

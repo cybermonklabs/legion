@@ -543,21 +543,20 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// R24 with the rule on: a new issue is in triage, so only a done parent holds the rule
-	// against it (createParentConflict). A create holds no owner lock of its parent, so the
-	// parent's row is read `for share`, as the statement just before the insert. A close of the
-	// parent whose update ran first makes this read wait for its commit and read done. A close
-	// whose update comes after this read waits for this create to commit, and its second read
-	// sees the new child (openChildrenOfAClose). With the rule off the create reads nothing here.
+	// R24 while it holds in some project: a new issue is in triage and so open, which a closed
+	// parent refuses when it, or an issue above it, is a closed issue of such a project
+	// (createParentConflict). A create holds no owner lock of its parent or of the issues above
+	// it, so it reads their rows `for share`, as the statement just before the insert. A close of
+	// one of them whose update ran first makes this read wait for its commit and read it done. A
+	// close whose update comes after this read waits for this create to commit, and its second
+	// read sees the new issue (openBelowAClose). With the rule off the create reads nothing here.
 	if parentKey != "" && s.deps.ParentStatusRule.On() {
-		var parentTitle, parentStatus string
-		if err := tx.QueryRow(r.Context(), `
-			select title, status from issues where key = $1 for share
-		`, parentKey).Scan(&parentTitle, &parentStatus); err != nil {
+		conflict, err := createParentConflict(r.Context(), tx, parentKey, s.deps.ParentStatusRule)
+		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if conflict := createParentConflict(parentKey, parentTitle, parentStatus); conflict != nil {
+		if conflict != nil {
 			s.writeHandlerError(w, r, conflict)
 			return
 		}

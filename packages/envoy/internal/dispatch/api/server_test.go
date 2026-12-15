@@ -386,7 +386,8 @@ type testServerOptions struct {
 	metrics *metrics.Registry
 	// issueCreateScope is Deps.IssueCreateScope; false keeps the default create behavior.
 	issueCreateScope bool
-	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
+	// parentStatusRule holds DISPATCH_PARENT_STATUS_RULE_PROJECTS's rule in every project for the
+	// server (Deps.ParentStatusRule).
 	parentStatusRule bool
 	// parentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the projects the parent
 	// status rule holds in.
@@ -657,7 +658,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Metrics:                options.metrics,
 		IssueCreateScope:       options.issueCreateScope,
 		SearchHedgeAfter:       options.searchHedgeAfter,
-		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule || len(options.parentStatusRuleProjects) > 0},
+		ParentStatusRule:       ParentStatusRule{every: options.parentStatusRule, projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached: options.listenerRosterUncached,
 		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
 		Clock:                  options.clock,

@@ -1,0 +1,25 @@
+kind: Changed
+custom:
+  Issue: INFRA-3570
+body: |-
+  Dispatch's parent-status rule holds per project, and it is rule 1 of the issue tree: a closed
+  issue has no open issue below it. `DISPATCH_PARENT_STATUS_RULE_PROJECTS` lists the projects,
+  their keys separated by commas, and replaces `DISPATCH_PARENT_STATUS_RULE`, which now refuses
+  startup; so does a key that no project has. In a listed project, a close while an issue below
+  it is open, at any depth and in any project, is `409 PARENT_STATUS_CONFLICT`, whose `issues`
+  name each open child (`relation` `child`) and the nearest open issue below each closed child
+  (`descendant`); a create or a move of an open issue under a closed issue that is, or has above
+  it, a closed issue of a listed project is refused too (`parent`), and its message says to
+  reopen that parent first or to file the issue under an open parent or none. A reopen of an
+  issue moves each closed issue of a listed project above it to `in_progress` in the same
+  transaction, with a comment of Dispatch's system actor `parent-status-rule` on each. A hold
+  (`triage`, `icebox`, `backlog`) of a parent is no longer refused, nothing moves an ancestor
+  into work, and no write under a parent is refused for the parent's status. At each start,
+  under the lease `parent-status-repair`, Dispatch reopens to `in_progress` each closed issue of
+  a listed project with an open issue below it, through the same reopen, logs how many it
+  reopened, changes no link and moves no open issue; the one-time fix at boot, its unlinks and
+  its moves into work are gone, and no process reads or writes its record `parent_status_fix`.
+  The status change's `include_parent` is removed: `POST /api/v1/issues/{key}/status-change` and
+  `PATCH /api/v2/issues/{key}` refuse a body that sends it `true` with `400 STATUS_CHANGE_INPUT`,
+  and one that sends it `false` asks for nothing. The component `envoy-infra:gcp:Dispatch` takes
+  `parentStatusRuleProjects` in place of `parentStatusRule`.

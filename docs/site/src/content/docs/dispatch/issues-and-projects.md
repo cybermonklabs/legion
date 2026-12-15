@@ -66,22 +66,31 @@ Board and its components; a linked GitHub issue or pull request can be taken off
 
 Legion, when it works an issue, moves that issue's status itself.
 
-Dispatch keeps a parent's status in line with its children's. A parent is done only when each child
-is done. While a child is in work (Todo, In progress, Testing, Needs review or Retro), its parent is
-in work too. Before the page changes the status of an issue that has a parent or an open child, it
-asks Dispatch what the change would do. When the change needs no question, the page saves it, even
-if you leave the page before Dispatch answers. When the change would break this rule, a dialog
-names the issues that stop it and offers a choice:
+In a project where Dispatch keeps the parent-status rule, a closed issue has no open issue below
+it, at any depth and in any project. The deployment lists those projects
+(`DISPATCH_PARENT_STATUS_RULE_PROJECTS`). Under the rule:
 
-- **Move them with it**: each open issue under it whose status is in another group takes the new
-  status too. The groups are not started (Triage, Icebox, Backlog), in work and done. So a child in
-  Icebox stays there when its parent moves to Backlog.
-- **Unlink them**: each open child stops being a child of this issue and keeps its status.
-- **Move the parents into work too**: each parent that is not in work moves to In progress.
+- Dispatch refuses to close an issue while an issue below it is open.
+- Dispatch refuses to create an issue, or to move an open issue, under a closed issue when that
+  issue, or a closed issue above it, is in a listed project. Reopen it first, or put the issue
+  under an open parent or under none.
+- Reopening an issue also moves each closed issue above it in a listed project to In progress.
+  Nothing asks first.
+
+No other status change is refused: a parent can stay in Triage, Icebox or Backlog while its
+children move through Todo, In progress and the statuses after it.
+
+Before the page closes an issue that has an open child, in any project, it asks Dispatch what the
+close would do. When the close needs no question, the page saves it, even if you leave the page
+before Dispatch answers. When an open issue below would stop the close, a dialog names each such
+issue, as a child or as an issue below a closed child, and offers a choice:
+
+- **Move them with it**: each open issue below it closes too.
+- **Unlink them**: each open child stops being a child of this issue and keeps its status. The
+  page offers it only when each issue that stops the close is a child.
 - **Keep as it is** or **Cancel**: nothing changes. Escape does the same, and so does leaving the
   page while the dialog is open: a question nobody answers changes nothing.
 
-The page offers the first two when a child stops the change, and the third when a parent stops it.
 Each choice lists the changes it makes before you choose it. Dispatch leaves a comment on each
 other issue a choice changes. When a choice changed at least one other issue, the issue you moved
 gets one more comment that lists those changes.
@@ -125,12 +134,11 @@ An epic group's **Epic actions** can rename it, merge its open work into another
 Merge moves open direct children and open descendants reached through only closed intermediates. It posts the reason and closes the source only after every move succeeds; otherwise the source stays open and the notice identifies the failed moves.
 Closed issues keep their original parent and history.
 Move, Take out and New epic skip selected closed issues and report how many were skipped; New epic requires at least one open selection.
-Move, New epic and Merge keep a parent's status in line with its children's.
-When an issue you move is in work and the epic is not, the table asks first. **Move into work too** moves the epic, and each parent above it that is not in work, to In progress, and then makes the move.
-When the epic is done, the table asks to reopen it into In progress the same way (**Reopen it too**).
+Move and Merge put no open issue under a closed epic.
+When the epic is done, the table asks first. **Reopen it too** moves the epic to In progress, and Dispatch moves each closed issue above it in a listed project to In progress too; then the table makes the move.
 The question lists each change it makes. **Cancel** changes nothing.
-**Finish** of an interrupted New epic or Merge asks the same question before it moves the epic, and refuses to move issues under an epic that has closed since.
-A new epic is not in work, so New epic asks before it makes the epic.
+An open epic takes open issues at any status, so the table asks nothing then, and New epic never asks.
+**Finish** of an interrupted New epic or Merge refuses to move issues under an epic that has closed since.
 Naming and renaming an epic happen in a dialog in the page, like creating an issue.
 If a new epic may duplicate another issue, **Create anyway** is an explicit choice.
 If Dispatch created the epic but lost its answer, the table says so and leaves the selected issues in place rather than guessing the new epic's key.
@@ -158,11 +166,11 @@ Dropping a card in Done closes the issue. Moving it out of Done reopens it.
 Icebox and Done start as narrow folded columns. They still take drops. **Show Icebox & Done**
 opens them in full, and Dispatch remembers that choice.
 
-A card with a parent or an open child stays where it is while Dispatch checks the move. When the
-move would break the parent-status rule, the Board asks the same question as the issue page (see
-[Statuses](#statuses)). The card moves only after you confirm a choice. A card with no parent and
-no open child that you drop while Dispatch checks another move, before that move's question opens,
-moves at once, but Dispatch saves its move only after the other move ends.
+A card with an open child that you drop in Done stays where it is while Dispatch checks the close.
+When an open issue below it would stop the close, the Board asks the same question as the issue
+page (see [Statuses](#statuses)). The card moves only after you confirm a choice. Any other card
+that you drop while Dispatch checks a close, before that close's question opens, moves at once, but
+Dispatch saves its move only after the close ends.
 
 If someone else moved cards while you were dragging, the move fails with "The board changed while
 you were moving this card - refreshed, try again." The Board shows the fresh order.

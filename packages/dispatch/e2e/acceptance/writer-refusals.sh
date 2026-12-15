@@ -20,12 +20,15 @@
 #                                                       with fresh sequences and write IDs; reads status and writer
 #                 v1-status-change-include-children     POST /api/v1/issues/{key}/status-change include_children
 #                 v1-status-change-include-children-dry-run  same as a dry run
-#                 v1-status-change-include-parent       POST /api/v1/issues/{key}/status-change include_parent
+#                 v1-status-change-include-parent-refused  POST /api/v1/issues/{key}/status-change with
+#                                                       include_parent, which Dispatch removed: 400
+#                                                       STATUS_CHANGE_INPUT naming it, and nothing reopened
 #                 cli-issue-update-include-children     dispatch issue-update --status done --include-children
-#                 close-rule                            spawns a separate DISPATCH_PARENT_STATUS_RULE=on
-#                                                       stack on a fresh database and runs `close-rule`
-#   close-rule  c-close's parent-status-rule child section (run on a DISPATCH_PARENT_STATUS_RULE=on
-#               stack):
+#                 close-rule                            spawns a separate stack that keeps the parent-status
+#                                                       rule in one project, on a fresh database, and runs
+#                                                       `close-rule` in that project
+#   close-rule  c-close's parent-status-rule child section, run on a stack whose
+#               DISPATCH_PARENT_STATUS_RULE_PROJECTS lists the project WRITER_REFUSALS_PROJECT names:
 #                 parent-status-conflict                closing a parent with an open child without
 #                                                       include_children answers 409 PARENT_STATUS_CONFLICT
 #   spec        c-spec: for the child's `spec.md` and `verification.md`, each in its own fixture
@@ -250,7 +253,8 @@ usage: writer-refusals.sh <section>
 
 sections:
   close         close/reopen/status-change rows plus the parent-status-rule child run
-  close-rule    parent-status-rule refusal check (DISPATCH_PARENT_STATUS_RULE=on)
+  close-rule    parent-status-rule refusal check (DISPATCH_PARENT_STATUS_RULE_PROJECTS lists the
+                project WRITER_REFUSALS_PROJECT names)
   spec          spec.md and verification.md writes on /api/v1 and /api/v2 plus spec-inventory
   tree          create, reparent, label removal and unlink_children on a labelled tree
   person-scope  rename, suggestion accept/reject and reopen by the shared token and its
@@ -607,8 +611,11 @@ curl -sS -o /dev/null -c "$work/jar" "${base}/auth/_dev/signin?login=$(q "$dev_l
   2>"$work/curl" || fixture_fail "sign in $dev_login" "$(<"$work/curl")"
 [[ -s "$work/jar" ]] || fixture_fail "sign in $dev_login" "dev sign-in set no cookie"
 
-# Create a fresh project key made from the time (valid ^[A-Z][A-Z0-9]{1,9}$).
-project="$(printf 'WR%06d%02d' "$(( $(date +%s) % 1000000 ))" "$(( $$ % 100 ))")"
+# The project every row writes in: a fresh key made from the time (valid ^[A-Z][A-Z0-9]{1,9}$),
+# unless WRITER_REFUSALS_PROJECT names one. close's close-rule run names the key its stack lists in
+# DISPATCH_PARENT_STATUS_RULE_PROJECTS, which the server reads at its start, before the project is
+# made.
+project="${WRITER_REFUSALS_PROJECT:-$(printf 'WR%06d%02d' "$(( $(date +%s) % 1000000 ))" "$(( $$ % 100 ))")}"
 readonly project
 
 person_send POST "/api/v1/projects" "$(jq -cn --arg k "$project" --arg n "Writer refusals $project" --arg d "$dev_login" \
@@ -971,18 +978,32 @@ run_close() {
     fi
   fi
 
-  # 7. POST /api/v1/issues/{key}/status-change with include_parent (reopening done parent + child)
-  row="v1-status-change-include-parent"
+  # 7. POST /api/v1/issues/{key}/status-change with include_parent, which Dispatch removed: a reopen
+  # moves the closed issues above it itself. Refused 400 STATUS_CHANGE_INPUT with an error that
+  # names include_parent, and nothing is reopened.
+  row="v1-status-change-include-parent-refused"
   make_tree 1
   person_send POST "/api/v1/issues/${tree_root}/status-change" '{"status":"done","include_children":true}'
-  fixture_want_status 200 "alice closes ${tree_root} and ${tree_child} for include_parent"
+  fixture_want_status 200 "alice closes ${tree_root} and ${tree_child} before include_parent"
   send POST "/api/v1/issues/${tree_child}/status-change" "$(jq -cn --argjson a "$(actor_json)" \
     '{status: "in_progress", include_parent: true, actor: $a}')"
-  if [[ "$status" != "200" ]]; then
-    row_fail_http "$row"
-  elif check_issue_status_and_actor "$row" "$tree_root" "in_progress" &&
-       check_issue_status_and_actor "$row" "$tree_child" "in_progress"; then
-    row_pass "$row"
+  if [[ "$status" != "400" || "$(api_code)" != "STATUS_CHANGE_INPUT" ]]; then
+    row_fail "$row" "$status" "$(api_code)" "want 400 STATUS_CHANGE_INPUT, got $(api_error)"
+  elif [[ "$(api_error)" != *include_parent* ]]; then
+    row_fail "$row" "$status" "ASSERT_ERROR" "the refusal does not name include_parent: $(api_error)"
+  else
+    local reopened="" issue_key
+    for issue_key in "$tree_child" "$tree_root"; do
+      get "/api/v1/issues/${issue_key}"
+      if [[ "$status" != "200" || "$(jq -r '.status // ""' "$work/body")" != "done" ]]; then
+        reopened+="${issue_key} (HTTP ${status}, status $(jq -r '.status // "none"' "$work/body" 2>/dev/null)) "
+      fi
+    done
+    if [[ -n "$reopened" ]]; then
+      row_fail "$row" "400" "ASSERT_STATUS" "the refused call left these not done: ${reopened}"
+    else
+      row_pass "$row"
+    fi
   fi
 
   # 8. dispatch issue-update --status done --include-children on a root with an open child
@@ -998,8 +1019,12 @@ run_close() {
     row_pass "$row"
   fi
 
-  # 9. close-rule on a separate stack with DISPATCH_PARENT_STATUS_RULE=on and a new database
+  # 9. close-rule on a separate stack, on a new database, that keeps the parent-status rule in the
+  # project the child run writes in: the server reads DISPATCH_PARENT_STATUS_RULE_PROJECTS at its
+  # start, so the key is made here and handed to the child run (WRITER_REFUSALS_PROJECT).
   row="close-rule"
+  local rule_project
+  rule_project="$(printf 'CR%06d%02d' "$(( $(date +%s) % 1000000 ))" "$(( $$ % 100 ))")"
   make_child_db e2e_6654_cr
 
   local child_rc=0
@@ -1024,7 +1049,8 @@ run_close() {
       -u PLAIN_HTTP_PORT \
       -u REAL_BROKER_PORT \
       -u DISPATCH_E2E_SIGNIN_ISSUER_PORT \
-      DISPATCH_PARENT_STATUS_RULE=on \
+      DISPATCH_PARENT_STATUS_RULE_PROJECTS="$rule_project" \
+      WRITER_REFUSALS_PROJECT="$rule_project" \
       DATABASE_URL="$child_db_url" \
       bash e2e/acceptance/with-harness.sh bash e2e/acceptance/writer-refusals.sh close-rule
   ) >"$work/close-rule.out" 2>&1 || child_rc=$?

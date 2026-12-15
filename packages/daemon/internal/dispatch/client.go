@@ -1516,10 +1516,12 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 		if json.Unmarshal(response.Issues, &holding) != nil {
 			return refusal
 		}
-		// The rule names the parent too where it holds the rule, which holds no child: only the
-		// child entries are the children that hold the write.
+		// A close is refused for the open issues below it: each open child, and the nearest open
+		// issue below each closed child (relation descendant). A create or a move names the closed
+		// parent instead, which holds no issue below the write: only the entries below are the
+		// issues that hold the close.
 		for _, issue := range holding {
-			if issue.Relation == "child" {
+			if issue.Relation == "child" || issue.Relation == "descendant" {
 				refusal.Issues = append(refusal.Issues, ForeignChild{Key: issue.Key, Project: claim.ProjectOfKey(issue.Key), Status: issue.Status})
 			}
 		}

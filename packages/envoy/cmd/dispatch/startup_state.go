@@ -139,7 +139,7 @@ type startupLeases struct {
 	meaningVectorsFill      duty.Leases
 	searchItemsFill         duty.Leases
 	textTreeFill            duty.Leases
-	parentStatusFix         duty.Leases
+	parentStatusRepair      duty.Leases
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
 	legionIntake            delivery.DurableLeases

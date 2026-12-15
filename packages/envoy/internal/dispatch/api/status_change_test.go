@@ -38,8 +38,8 @@ import (
 )
 
 // statusChangeRule is the rule as each comment of an option states it.
-const statusChangeRule = "Dispatch keeps a parent's status in line with its children's: a parent is done only when each " +
-	"child is done."
+const statusChangeRule = "Dispatch keeps a parent's status in line with its children's: a closed issue has no open " +
+	"issue below it."
 
 // statusChangeRig is ruleRig with the server Register mounted, whose step hook a test sets
 // (statusChangeAfterStep), and the fake clock its document service runs on (documentClock), which
@@ -1470,15 +1470,25 @@ func (rig ruleRig) statesOf(t *testing.T, keys ...string) map[string]ruleState {
 	return states
 }
 
-// breaches is each pair of states that breaks R24, as "<child> under <parent>".
+// breaches is each open issue of states with a done issue of states above it, which breaks R24
+// in a project the rule holds in, as "<issue> below <closed issue>".
 func breaches(states map[string]ruleState) []string {
 	var broken []string
 	for key, state := range states {
-		if state.parent == nil {
+		if state.status == "done" {
 			continue
 		}
-		if parent, ok := states[*state.parent]; ok && pairBreaksTheRule(state.status, parent.status) {
-			broken = append(broken, fmt.Sprintf("%s (%s) under %s (%s)", key, state.status, *state.parent, parent.status))
+		walked := map[string]bool{key: true}
+		for above := state.parent; above != nil && !walked[*above]; {
+			walked[*above] = true
+			ancestor, ok := states[*above]
+			if !ok {
+				break
+			}
+			if ancestor.status == "done" {
+				broken = append(broken, fmt.Sprintf("%s (%s) below %s (%s)", key, state.status, *above, ancestor.status))
+			}
+			above = ancestor.parent
 		}
 	}
 	slices.Sort(broken)

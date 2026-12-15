@@ -6612,6 +6612,15 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
   ).toEqual(landings.map(() => true));
 });
 
+/** Opens the Board's Icebox and Done in full, which Dispatch remembers for the login: a card a row
+ *  closes is drawn in Done then, where a folded column draws only its count. */
+async function showDoneInFull(page: Page): Promise<void> {
+  await expect(page.getByRole("button", { name: /^(Show|Hide) Icebox & Done$/ })).toBeVisible();
+  const show = page.getByRole("button", { name: "Show Icebox & Done" });
+  if (await show.isVisible()) await show.click();
+  await expect(page.getByRole("button", { name: "Hide Icebox & Done" })).toBeVisible();
+}
+
 // INFRA-3135, round 26 (the tester's), by the architect's ruling of 2026-11-25 04:59Z: a click of
 // the reader's that puts the focus on the body while a Board move's dry run is out is the reader
 // going elsewhere, so nothing moves the focus once the move lands; the body is the place the press
@@ -6626,7 +6635,8 @@ test("Take out of epic with the row marked last cut by the table box's bottom ed
 // there. The move's focus effect counts any focus on the body, once the card it moved has left
 // the page, as where the press left it (features/project/IssueBoard.tsx:521), so it cannot tell
 // the reader's own click from the card's going. Firefox kept the focus on the card at the click
-// the first Jobs sent, so the row runs in Chromium and WebKit, as the ruling asks.
+// the first Jobs sent, so the row runs in Chromium and WebKit, as the ruling asks. Since INFRA-3570
+// the rule's dry run checks a close alone, so the move the row holds is a parent's close.
 // Its engines: the clause of the `webkit` project that names the rows INFRA-3135's round-26
 // tester pinned (e2e/README.md, "The Playwright configuration").
 // SLOW(>=2s): two projects of three issues on the Board, and two keyboard moves with held dry runs.
@@ -6677,16 +6687,24 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
     });
   for (const press of ["no click", "a click on a blank spot"] as const) {
     const where = `Board at 390x664 with ${press} while the dry run is out`;
-    // One project per press: a parent in work and a child under it, so the child's move is one
-    // the rule's dry run checks first, and one more card in the same column.
+    // One project per press: a parent in Retro with an open child, so the parent's close is one
+    // the rule's dry run checks first, and one more card in the same column. The child closes
+    // while the dry run is held, so the dry run answers that the rule asks nothing.
     const key = press === "no click" ? "BDNC" : "BDCL";
     await createProject({ key, name: `Board ${press}` });
     const parent = await createIssue({ project: key, title: `Parent ${key}` });
     const child = await createIssue({ parent: parent.key, project: key, title: `Child ${key}` });
     const other = await createIssue({ project: key, title: `Other ${key}` });
-    for (const issue of [parent, child, other]) await patchIssue(issue.key, { status: "todo" });
+    for (const [issue, status] of [
+      [parent, "retro"],
+      [child, "todo"],
+      [other, "retro"],
+    ] as const) {
+      await patchIssue(issue.key, { status });
+    }
     await openIssuesTab(page, key, "Board");
-    const card = page.locator(`[data-board-card="${child.key}"]`);
+    await showDoneInFull(page);
+    const card = page.locator(`[data-board-card="${parent.key}"]`);
     await card.focus();
     await expect(card).toBeFocused();
     holding = true;
@@ -6694,6 +6712,7 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
     await expect
       .poll(() => held.length, { message: `${where}: the move sent no dry run` })
       .toBeGreaterThan(0);
+    await patchIssue(child.key, { status: "done" });
     let afterClick = "";
     if (press === "a click on a blank spot") {
       // The reader scrolls the window back to the top, which moves no focus, and clicks a blank
@@ -6714,8 +6733,8 @@ test("a click that puts the focus on the body while a Board move's dry run is ou
     holding = false;
     for (const route of held.splice(0)) await route.continue();
     await expect(
-      page.locator(`[data-board-column="in_progress"] [data-board-card="${child.key}"]`),
-      `${where}: the card did not move to In progress`
+      page.locator(`[data-board-column="done"] [data-board-card="${parent.key}"]`),
+      `${where}: the card did not move to Done`
     ).toHaveCount(1);
     // The move's focus effect runs with the render that draws the card in its column, so it is
     // done after these frames.
@@ -7001,9 +7020,10 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
     for (const move of ["moved at once", "asked, then Unlink them"] as const) {
       for (const press of ["no Tab", "a Tab onto the card's own link"] as const) {
         const where = `Board at ${size.width}x${size.height}, a move ${move}, with ${press} while the dry run is out`;
-        // One project per case: a parent and a child under it, both in To do, so the child's
-        // move into work is one the rule's dry run checks and moves at once, and the parent's
-        // move to the backlog, with its child in To do, is one it asks about.
+        // One project per case: a parent in Retro with an open child in To do, so the parent's
+        // close is one the rule's dry run checks. For a move made at once the child closes while
+        // the dry run is held, so the dry run answers that the rule asks nothing; else the open
+        // child makes the close one it asks about.
         made += 1;
         const key = `BT${String.fromCharCode(64 + made)}`;
         await createProject({ key, name: `Board Tab ${made}` });
@@ -7014,17 +7034,25 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
           title: `Child ${key}`,
         });
         const other = await createIssue({ project: key, title: `Other ${key}` });
-        for (const issue of [parent, child, other]) await patchIssue(issue.key, { status: "todo" });
+        for (const [issue, status] of [
+          [parent, "retro"],
+          [child, "todo"],
+          [other, "retro"],
+        ] as const) {
+          await patchIssue(issue.key, { status });
+        }
         await openIssuesTab(page, key, "Board");
-        const moved = move === "moved at once" ? child.key : parent.key;
+        await showDoneInFull(page);
+        const moved = parent.key;
         const card = page.locator(`[data-board-card="${moved}"]`);
         await card.focus();
         await expect(card).toBeFocused();
         holding = true;
-        await page.keyboard.press(move === "moved at once" ? "Shift+L" : "Shift+H");
+        await page.keyboard.press("Shift+L");
         await expect
           .poll(() => held.length, { message: `${where}: the move sent no dry run` })
           .toBeGreaterThan(0);
+        if (move === "moved at once") await patchIssue(child.key, { status: "done" });
         if (press === "a Tab onto the card's own link") {
           await page.keyboard.press("Tab");
           await expect(
@@ -7035,14 +7063,13 @@ test("a Tab onto the moving card's own link while a Board move's dry run is out 
         holding = false;
         for (const route of held.splice(0)) await route.continue();
         if (move === "asked, then Unlink them") {
-          const question = page.getByRole("dialog", { name: `Move ${moved} to Backlog?` });
+          const question = page.getByRole("dialog", { name: `Move ${moved} to Done?` });
           // The choice is disabled until its own dry run answers, and the click waits for that.
           await question.getByRole("button", { name: "Unlink them" }).click();
           await expect(question).toHaveCount(0);
         }
-        const column = move === "moved at once" ? "in_progress" : "backlog";
         await expect(
-          page.locator(`[data-board-column="${column}"] [data-board-card="${moved}"]`),
+          page.locator(`[data-board-column="done"] [data-board-card="${moved}"]`),
           `${where}: the card did not move`
         ).toHaveCount(1);
         // The move's focus effect runs with the render that draws the card in its column, and

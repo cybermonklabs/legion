@@ -206,8 +206,9 @@ func requireParentStatusConflict(t *testing.T, request string, response *httptes
 // ruleProject is the project that the rule's tests file their issues in.
 const ruleProject = "ACME"
 
-// ruleRig is a server for R24's tests, with DISPATCH_PARENT_STATUS_RULE on or off, and its
-// project. Every write goes as alice, a person signed in.
+// ruleRig is a server for R24's tests, with the rule in every project or in none (newRuleRig), or
+// in ruleProject alone (newListedRuleRig), and its projects. Every write goes as alice, a person
+// signed in.
 type ruleRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -380,7 +381,7 @@ func ruleRefusalBody(holders []ruleHolder) map[string]any {
 	return map[string]any{
 		"code": "PARENT_STATUS_CONFLICT",
 		"error": "this change would leave a parent's status out of line with its children's. " + strings.Join(sentences, " ") +
-			" A parent is done only when each child is done." + waysOn.String(),
+			" A closed issue has no open issue below it." + waysOn.String(),
 		"issues": issues,
 	}
 }

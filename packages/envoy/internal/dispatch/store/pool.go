@@ -573,8 +573,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the search items fill followed by the BM25 counts fill, sequentially
 //     under one reservation and lease (api.RunSearchItemsFill, api.RunBM25CountsFill).
-//   - parent-status-fix: the boot's one-time fix of parents' statuses
-//     (api.RunParentStatusFixAtBoot).
+//   - parent-status-repair: the parent-status rule's repair at each start
+//     (api.RunParentStatusRepairAtBoot).
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //

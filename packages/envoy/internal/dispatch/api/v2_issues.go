@@ -315,12 +315,11 @@ type patchIssueV2Input struct {
 	// so a false one is taken as absent.
 	IncludeChildren *bool `json:"include_children,omitempty"`
 	UnlinkChildren  *bool `json:"unlink_children,omitempty"`
-	IncludeParent   *bool `json:"include_parent,omitempty"`
 	DryRun          *bool `json:"dry_run,omitempty"`
 }
 
 func (body patchIssueV2Input) isStatusChange() bool {
-	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.IncludeParent, body.DryRun} {
+	for _, option := range []*bool{body.IncludeChildren, body.UnlinkChildren, body.DryRun} {
 		if option != nil && *option {
 			return true
 		}
@@ -353,7 +352,6 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	}
 	input.IncludeChildren = body.IncludeChildren != nil && *body.IncludeChildren
 	input.UnlinkChildren = body.UnlinkChildren != nil && *body.UnlinkChildren
-	input.IncludeParent = body.IncludeParent != nil && *body.IncludeParent
 	input.DryRun = body.DryRun != nil && *body.DryRun
 	return input, nil
 }
@@ -837,6 +835,12 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 // (changeIssueStatusFrom) instead.
 func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	// include_parent true, an option a release removed, is refused before either form runs
+	// (refuseRemovedStatusChangeOptions), so it never reaches the plain PATCH as a status alone.
+	if err := refuseRemovedStatusChangeOptions(v2BodyBytes(r)); err != nil {
+		s.writeStatusChangeRefusal(w, r, err, nil)
 		return
 	}
 	body := v2Body[patchIssueV2Input](r)
