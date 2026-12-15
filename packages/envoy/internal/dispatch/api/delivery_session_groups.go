@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -26,10 +27,13 @@ import (
 // sessionGroupWriter).
 
 // sessionGroupSightText is what the session-group writes of both versions say of a caller who
-// does not see every row (sessionGroupWriter).
+// does not see every row (sessionGroupWriter), and of the one answer that is the same for it as
+// for every caller (delivery's refuseTakenName).
 const sessionGroupSightText = "A caller who does not see every row writes as if the sessions it does not see did " +
 	"not exist: it names, adds and removes none of them, a group holding none it sees answers as an id no group " +
-	"carries, a delete takes out only the sessions it sees, and the answer names none it does not see."
+	"carries, a delete takes out only the sessions it sees, and the answer names none it does not see. A name " +
+	"another group holds is still 409 SESSION_GROUP_NAME_TAKEN, naming the name sent, where the caller sees none " +
+	"of that group's sessions: names are unique across the deployment."
 
 // createDeliverySessionGroupInput is the body of POST /api/v1/delivery/session-groups and of POST
 // /api/v2/session-groups (createSessionGroupV2).
@@ -82,6 +86,10 @@ func (s *server) createDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 	group, err := delivery.CreateSessionGroup(r.Context(), tx, name, sessions, actor)
 	if err != nil {
 		s.writeSessionGroupError(w, r, err)
+		return
+	}
+	if err := groupWritersSeen(r.Context(), tx, actor.Viewer, &group); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -152,6 +160,10 @@ func (s *server) updateDeliverySessionGroupFrom(w http.ResponseWriter, r *http.R
 		s.writeSessionGroupError(w, r, err)
 		return
 	}
+	if err := groupWritersSeen(r.Context(), tx, actor.Viewer, &group); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -215,6 +227,16 @@ func (s *server) sessionGroupWriter(w http.ResponseWriter, r *http.Request) (wri
 		return nil, true
 	}
 	return &viewer, true
+}
+
+// groupWritersSeen blanks the writers of group that are sessions writer does not see
+// (actorsSeenBy), as the timeline answers the group to that caller; with writer nil, a caller who
+// sees every row, it reads nothing.
+func groupWritersSeen(ctx context.Context, q queryer, writer *model.Viewer, group *delivery.SessionGroup) error {
+	if writer == nil {
+		return nil
+	}
+	return actorsSeenBy(ctx, q, *writer, []*model.Actor{&group.CreatedBy, &group.UpdatedBy})
 }
 
 // sessionGroupID is the {id} path value, refusing one that is not a uuid before it reaches the
