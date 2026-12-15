@@ -1,7 +1,17 @@
 import {
   type ElementTimingSupport,
+  INBOX_ENTRY_CHECK,
   INBOX_OPEN_BODY_ATTRIBUTE,
+  INBOX_OPEN_INCOMPLETE,
   INBOX_OPEN_LATER_ATTRIBUTE,
+  INBOX_OPEN_RECORD_LIMIT,
+  type InboxEntryCheck,
+  type InboxOpenIncomplete,
+  type InboxOpenMissedPaint,
+  type InboxRenewalOutcome,
+  type InboxRenewalReason,
+  type InboxTargetChange,
+  inboxOpenRecordId,
   PRESS_LIMIT_MS,
   RENDER_SOURCE,
   type RenderTiming,
@@ -20,11 +30,21 @@ export interface InboxPaint {
 
 /** Entries collected from an Inbox press, before its result watch can arm. A clipped paint is
  *  never replayed as a visible one: its body needs a fresh target and a new native paint. Each
- *  clipped element keeps the render time of its latest clipped paint. */
+ *  clipped element keeps the render time of its latest clipped paint. `renewals` are the body
+ *  renewals made from the press, which a missed-paint record names. */
 export interface InboxPaintHold {
   readonly entries: ElementPaint[];
   readonly clipped: WeakMap<Element, number>;
+  readonly renewals: InboxOpenRenewalEvent[];
   watchers: number;
+}
+
+/** One renewal of a body while an open waited for its paint (`inbox-open-paint.tsx`). */
+export interface InboxOpenRenewalEvent {
+  readonly at: number;
+  readonly identifier: string;
+  readonly reason: InboxRenewalReason;
+  readonly outcome: InboxRenewalOutcome;
 }
 
 /** A shown Inbox body without a visible witness, or one whose visible target's latest paint was
@@ -46,6 +66,35 @@ export function latestInboxPaint(
     latest = Math.max(latest, paint.at);
   }
   return latest;
+}
+
+/** At most `INBOX_OPEN_RECORD_LIMIT` of `items`, in their order, taken by rank, lowest first: the
+ *  rank that does not fit whole gives its first and its latest. */
+function keepRecords<T>(
+  items: readonly T[],
+  rank: (item: T) => number
+): { kept: T[]; more: number } {
+  const ranked = new Map<number, number[]>();
+  items.forEach((item, index) => {
+    const level = rank(item);
+    const indices = ranked.get(level) ?? [];
+    ranked.set(level, indices);
+    indices.push(index);
+  });
+  const chosen: number[] = [];
+  for (const level of [...ranked.keys()].sort((a, b) => a - b)) {
+    const indices = ranked.get(level) ?? [];
+    const room = INBOX_OPEN_RECORD_LIMIT - chosen.length;
+    if (indices.length <= room) {
+      chosen.push(...indices);
+      continue;
+    }
+    const latest = Math.floor(room / 2);
+    chosen.push(...indices.slice(0, room - latest), ...indices.slice(indices.length - latest));
+    break;
+  }
+  chosen.sort((a, b) => a - b);
+  return { kept: chosen.map((index) => items[index] as T), more: items.length - chosen.length };
 }
 
 export interface Draw {
@@ -175,7 +224,7 @@ export class BrowserDraws {
   #layoutChanges = 0;
 
   holdInboxPaints(): InboxPaintHold {
-    const hold: InboxPaintHold = { clipped: new WeakMap(), entries: [], watchers: 0 };
+    const hold: InboxPaintHold = { clipped: new WeakMap(), entries: [], renewals: [], watchers: 0 };
     this.#inboxHolds.add(hold);
     return hold;
   }
@@ -183,6 +232,7 @@ export class BrowserDraws {
   releaseInboxPaints(hold: InboxPaintHold): void {
     this.#inboxHolds.delete(hold);
     hold.entries.length = 0;
+    hold.renewals.length = 0;
   }
 
   observe(): void {
@@ -221,7 +271,7 @@ export class BrowserDraws {
     sample: () => void,
     watchScroll: boolean,
     attributeFilter = DRAW_ATTRIBUTES,
-    onMutation?: () => void,
+    onMutation?: (records: readonly MutationRecord[]) => void,
     settled?: () => void
   ) {
     let frame = 0;
@@ -237,8 +287,8 @@ export class BrowserDraws {
     const observer = new MutationObserver(
       onMutation === undefined
         ? queue
-        : () => {
-            onMutation();
+        : (records) => {
+            onMutation(records);
             queue();
           }
     );
@@ -252,6 +302,7 @@ export class BrowserDraws {
     this.#drawings.set(drawn, settled);
     observer.observe(root, {
       attributeFilter,
+      attributeOldValue: onMutation !== undefined,
       attributes: true,
       characterData: true,
       childList: true,
@@ -275,7 +326,7 @@ export class BrowserDraws {
     since: number,
     root: ParentNode & Node,
     selector: string,
-    done: (draw: Draw, estimateAt?: number) => void,
+    done: (draw: Draw, estimateAt?: number, missed?: InboxOpenMissedPaint) => void,
     {
       started = since,
       stopped,
@@ -293,6 +344,8 @@ export class BrowserDraws {
         /** The selector of a body's candidate holders, whose visibility the watch observes. */
         readonly candidates: string;
         readonly recover: (requests: readonly InboxOpenRecovery[], layout: number) => void;
+        /** The renewals reported to the watch's own claim on renewal, from its arming. */
+        readonly renewals: readonly InboxOpenRenewalEvent[];
       };
     }
   ): () => void {
@@ -305,6 +358,76 @@ export class BrowserDraws {
         ? undefined
         : (inboxOpen.held?.clipped ?? new WeakMap<Element, number>());
     const owner = root.ownerDocument ?? document;
+    // What an estimate's missed-paint record names, kept only for an Inbox open: every entry from
+    // the press with the check it stopped at, the target changes and recoveries the watch saw, and
+    // the check its last pass stopped at.
+    const journal =
+      inboxOpen === undefined
+        ? undefined
+        : {
+            checks: new Map<ElementPaint, InboxEntryCheck>(),
+            received: [...(inboxOpen.held?.entries ?? [])],
+            held: inboxOpen.held?.entries.length ?? 0,
+            renewals: [...(inboxOpen.held?.renewals ?? [])],
+            changes: [] as { at: number; change: InboxTargetChange; identifier: string }[],
+            recover: { bodies: 0, clipped: 0 },
+            layoutFrom: 0,
+            last: undefined as { at: number; check: InboxOpenIncomplete } | undefined,
+          };
+    const ownTarget = (identifier: string | null | undefined): string | undefined =>
+      inboxOpen !== undefined &&
+      identifier?.startsWith(inboxOpen.identifierPrefix) === true &&
+      identifier.length > inboxOpen.identifierPrefix.length
+        ? identifier
+        : undefined;
+    const targetsIn = (node: Node): string[] => {
+      if (!(node instanceof Element)) return [];
+      const found: string[] = [];
+      const own = ownTarget(node.getAttribute("elementtiming"));
+      if (own !== undefined) found.push(own);
+      if (node.childElementCount === 0) return found;
+      for (const element of node.querySelectorAll("[elementtiming]")) {
+        const inside = ownTarget(element.getAttribute("elementtiming"));
+        if (inside !== undefined) found.push(inside);
+      }
+      return found;
+    };
+    const noteChanges = (records: readonly MutationRecord[]) => {
+      if (journal === undefined) return;
+      const at = performance.now();
+      const note = (change: InboxTargetChange, identifier: string) =>
+        journal.changes.push({ at, change, identifier });
+      // An identifier's value after one record is its value before the next record of the same
+      // element, and its current value after the last.
+      const after = new Map<MutationRecord, string | null>();
+      const before = new Map<Node, string | null>();
+      for (let index = records.length - 1; index >= 0; index--) {
+        const record = records[index];
+        if (record?.attributeName !== "elementtiming" || !(record.target instanceof Element)) {
+          continue;
+        }
+        const value = before.has(record.target)
+          ? (before.get(record.target) ?? null)
+          : record.target.getAttribute("elementtiming");
+        after.set(record, value);
+        before.set(record.target, record.oldValue);
+      }
+      for (const record of records) {
+        if (record.type === "childList") {
+          for (const node of record.addedNodes) for (const id of targetsIn(node)) note("added", id);
+          for (const node of record.removedNodes) {
+            for (const id of targetsIn(node)) note("removed", id);
+          }
+          continue;
+        }
+        if (!after.has(record)) continue;
+        const was = ownTarget(record.oldValue);
+        const now = ownTarget(after.get(record));
+        if (was === now) continue;
+        if (was !== undefined) note("untagged", was);
+        if (now !== undefined) note("tagged", now);
+      }
+    };
     // Mutations, a candidate holder crossing into or out of view, an image loading, and an opacity
     // or visibility transition or animation ending can each change which holder is usable;
     // selection and focus changes only queue a sample, whose renewal owner judges them against the
@@ -395,8 +518,12 @@ export class BrowserDraws {
       stopped();
       return true;
     };
-    const output = (draw: Draw) => {
-      if (finish()) done(draw, frameBound?.at);
+    const output = (draw: Draw, missed?: InboxOpenMissedPaint) => {
+      if (finish()) done(draw, frameBound?.at, missed);
+    };
+    const stopAt = (check: InboxOpenIncomplete): false => {
+      if (journal !== undefined) journal.last = { at: performance.now(), check };
+      return false;
     };
     const completeContent = (): boolean => {
       if (inboxOpen === undefined || paints === undefined || visibleTargets === undefined) {
@@ -427,7 +554,9 @@ export class BrowserDraws {
         }
         const body = element.closest(INBOX_OPEN_BODIES);
         if ((body !== null && !bodyShown(body)) || !visible(element, true)) continue;
-        if (element.closest("[data-markdown-pending]") !== null) return false;
+        if (element.closest("[data-markdown-pending]") !== null) {
+          return stopAt(INBOX_OPEN_INCOMPLETE.pendingMarkdown);
+        }
         visibleTargets.set(element, identifier);
       }
       // A visible body can precede the final text that Chromium is allowed to time.
@@ -436,9 +565,11 @@ export class BrowserDraws {
       for (const body of root.querySelectorAll(INBOX_OPEN_BODIES)) {
         if (!bodyShown(body)) continue;
         bodies++;
-        if (body.closest("[data-markdown-pending]") !== null) return false;
+        if (body.closest("[data-markdown-pending]") !== null) {
+          return stopAt(INBOX_OPEN_INCOMPLETE.pendingMarkdown);
+        }
         for (const pending of body.querySelectorAll("[data-markdown-pending]")) {
-          if (visible(pending, true)) return false;
+          if (visible(pending, true)) return stopAt(INBOX_OPEN_INCOMPLETE.pendingMarkdown);
         }
         let witnessed = false;
         for (const element of visibleTargets.keys()) {
@@ -455,11 +586,14 @@ export class BrowserDraws {
           unwitnessed.map((body) => ({ body })),
           this.#layoutChanges
         );
-        return false;
+        if (journal !== undefined) journal.recover.bodies += unwitnessed.length;
+        return stopAt(INBOX_OPEN_INCOMPLETE.bodyWithoutTarget);
       }
-      if (bodies === 0) return false;
+      if (bodies === 0) return stopAt(INBOX_OPEN_INCOMPLETE.noBody);
       for (const later of root.querySelectorAll(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)) {
-        if (later.closest(selector) !== null && visible(later, true)) return false;
+        if (later.closest(selector) !== null && visible(later, true)) {
+          return stopAt(INBOX_OPEN_INCOMPLETE.laterShown);
+        }
       }
       const at = latestInboxPaint(visibleTargets, paints);
       if (at === undefined) {
@@ -473,48 +607,127 @@ export class BrowserDraws {
           }
         }
         if (rejected.length > 0) inboxOpen.recover(rejected, this.#layoutChanges);
-        return false;
+        if (journal !== undefined) journal.recover.clipped += rejected.length;
+        return stopAt(INBOX_OPEN_INCOMPLETE.targetUnpainted);
       }
       output({ at, context: { render_source: RENDER_SOURCE.element } });
       return true;
     };
-    const drawn = (entry: ElementPaint) => {
+    /** The first check `entry` fails, in the order the watch makes them; none for a paint of the
+     *  result that the watch may take once it is visible. */
+    const rejection = (entry: ElementPaint): InboxEntryCheck | undefined => {
       const { element, renderTime } = entry;
-      if (
-        isCurrent() &&
-        Number.isFinite(renderTime) &&
-        renderTime > since &&
-        element?.isConnected &&
-        root.contains(element) &&
-        (inboxOpen === undefined
-          ? element.matches(selector)
-          : element.closest(selector) !== null &&
-            entry.identifier.startsWith(inboxOpen.identifierPrefix) &&
-            entry.identifier.length > inboxOpen.identifierPrefix.length &&
-            entry.identifier === element.getAttribute("elementtiming") &&
-            renderTime <= performance.now() &&
-            renderTime - started < PRESS_LIMIT_MS)
-      ) {
-        if (!visible(element)) {
-          clipped?.set(element, renderTime);
-          return;
-        }
-        if (paints === undefined) {
-          output(elementDraw(entry));
-        } else {
-          const prior = paints.get(element);
-          if (
-            prior === undefined ||
-            prior.identifier !== entry.identifier ||
-            renderTime < prior.at
-          ) {
-            paints.set(element, { at: renderTime, identifier: entry.identifier });
-          }
-          // The content is checked once the batch has passed, not per entry: Chromium hands over
-          // a long thread's paints in batches of thousands.
-          painted = true;
-        }
+      if (!isCurrent()) return INBOX_ENTRY_CHECK.notCurrent;
+      if (!Number.isFinite(renderTime)) return INBOX_ENTRY_CHECK.noRenderTime;
+      if (renderTime <= since) return INBOX_ENTRY_CHECK.beforeCommit;
+      if (!element?.isConnected) {
+        return element ? INBOX_ENTRY_CHECK.disconnected : INBOX_ENTRY_CHECK.noElement;
       }
+      if (!root.contains(element)) return INBOX_ENTRY_CHECK.outsideRoot;
+      if (inboxOpen === undefined) {
+        return element.matches(selector) ? undefined : INBOX_ENTRY_CHECK.outsideResult;
+      }
+      if (element.closest(selector) === null) return INBOX_ENTRY_CHECK.outsideResult;
+      if (
+        !entry.identifier.startsWith(inboxOpen.identifierPrefix) ||
+        entry.identifier.length <= inboxOpen.identifierPrefix.length
+      ) {
+        return INBOX_ENTRY_CHECK.otherIdentifier;
+      }
+      if (entry.identifier !== element.getAttribute("elementtiming")) {
+        return INBOX_ENTRY_CHECK.identifierChanged;
+      }
+      if (renderTime > performance.now()) return INBOX_ENTRY_CHECK.afterNow;
+      if (renderTime - started >= PRESS_LIMIT_MS) return INBOX_ENTRY_CHECK.pastBound;
+    };
+    const drawn = (entry: ElementPaint) => {
+      const check = rejection(entry);
+      const { element, renderTime } = entry;
+      if (check !== undefined || element === null) {
+        journal?.checks.set(entry, check ?? INBOX_ENTRY_CHECK.noElement);
+        return;
+      }
+      if (!visible(element)) {
+        clipped?.set(element, renderTime);
+        journal?.checks.set(entry, INBOX_ENTRY_CHECK.notVisible);
+        return;
+      }
+      journal?.checks.set(entry, INBOX_ENTRY_CHECK.accepted);
+      if (paints === undefined) {
+        output(elementDraw(entry));
+      } else {
+        const prior = paints.get(element);
+        if (prior === undefined || prior.identifier !== entry.identifier || renderTime < prior.at) {
+          paints.set(element, { at: renderTime, identifier: entry.identifier });
+        }
+        // The content is checked once the batch has passed, not per entry: Chromium hands over
+        // a long thread's paints in batches of thousands.
+        painted = true;
+      }
+    };
+    const missedPaint = (): InboxOpenMissedPaint | undefined => {
+      const last = journal?.last;
+      if (
+        journal === undefined ||
+        last === undefined ||
+        inboxOpen === undefined ||
+        paints === undefined ||
+        visibleTargets === undefined
+      ) {
+        return;
+      }
+      const prefix = inboxOpen.identifierPrefix;
+      const id = (identifier: string) => inboxOpenRecordId(prefix, identifier);
+      const ms = (at: number) => Math.round((at - started) * 10) / 10;
+      const checks: Partial<Record<InboxEntryCheck, number>> = {};
+      const judged = journal.received.map((entry, index) => {
+        const check = journal.checks.get(entry) ?? INBOX_ENTRY_CHECK.unjudged;
+        checks[check] = (checks[check] ?? 0) + 1;
+        return { check, entry, held: index < journal.held };
+      });
+      const entries = keepRecords(judged, ({ check, entry }) =>
+        !entry.identifier.startsWith(prefix) ? 2 : check === INBOX_ENTRY_CHECK.accepted ? 1 : 0
+      );
+      const unpainted: string[] = [];
+      for (const [element, identifier] of visibleTargets) {
+        if (paints.get(element)?.identifier !== identifier) unpainted.push(id(identifier));
+      }
+      const unpaintedKept = keepRecords(unpainted, () => 0);
+      const changes = keepRecords(journal.changes, () => 0);
+      const renewals = keepRecords([...journal.renewals, ...inboxOpen.renewals], (renewal) =>
+        renewal.identifier.startsWith(prefix) ? 0 : 1
+      );
+      return {
+        changes: changes.kept.map(({ at, change, identifier }) => ({
+          at_ms: ms(at),
+          change,
+          id: id(identifier),
+        })),
+        ...(changes.more > 0 ? { changes_more: changes.more } : {}),
+        checked_ms: ms(last.at),
+        checks,
+        commit_ms: ms(since),
+        entries: entries.kept.map(({ check, entry, held }) => ({
+          ...(held ? { before_watch: true as const } : {}),
+          check,
+          id: id(entry.identifier),
+          render_ms: ms(entry.renderTime),
+        })),
+        ...(entries.more > 0 ? { entries_more: entries.more } : {}),
+        incomplete: last.check,
+        layout_changes: this.#layoutChanges - journal.layoutFrom,
+        recover: { ...journal.recover },
+        renewals: renewals.kept.map(({ at, identifier, outcome, reason }) => ({
+          at_ms: ms(at),
+          id: id(identifier),
+          outcome,
+          reason,
+        })),
+        ...(renewals.more > 0 ? { renewals_more: renewals.more } : {}),
+        targets: visibleTargets.size,
+        unpainted: unpaintedKept.kept,
+        ...(unpaintedKept.more > 0 ? { unpainted_more: unpaintedKept.more } : {}),
+      };
     };
     const bound = twoFrameBound(since);
     const sample = () => {
@@ -533,18 +746,28 @@ export class BrowserDraws {
       frameBound = draw;
       clearTimeout(timeout);
       timeout = setTimeout(() => {
-        if (isCurrent()) output(draw);
+        if (isCurrent()) output(draw, missedPaint());
         else finish();
       }, FIRST_SCREEN_ELEMENT_WAIT_MS);
       inboxOpen.estimated();
     };
     const watch = this.watchFrames(
       root,
-      drawn,
+      journal === undefined
+        ? drawn
+        : (entry) => {
+            journal.received.push(entry);
+            drawn(entry);
+          },
       sample,
       watchScroll,
       inboxOpen === undefined ? DRAW_ATTRIBUTES : INBOX_OPEN_ATTRIBUTES,
-      inboxOpen === undefined ? undefined : relayout,
+      inboxOpen === undefined
+        ? undefined
+        : (records) => {
+            relayout();
+            noteChanges(records);
+          },
       () => {
         if (!painted) return;
         painted = false;
@@ -555,16 +778,12 @@ export class BrowserDraws {
     if (inboxOpen !== undefined) {
       // The page may have changed while no watch observed it.
       relayout();
+      if (journal !== undefined) journal.layoutFrom = this.#layoutChanges;
       owner.addEventListener("selectionchange", watch.queue);
       owner.addEventListener("focusin", watch.queue, true);
       owner.addEventListener("focusout", watch.queue, true);
     }
-    // No completion runs synchronously from replay: the first sample judges completeness, once
-    // the caller has the watch's cancel handle. The commit's lower bound and all live checks apply.
-    for (const entry of inboxOpen?.held?.entries ?? []) {
-      if (entry.element !== null && clipped?.has(entry.element)) continue;
-      drawn(entry);
-    }
+    // Throwaway control: the post-press paint retention (the replay of held entries) removed.
     return finish;
   }
 
