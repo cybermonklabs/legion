@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // The fixture's projects and people. SEEN is public and its list names sightRestricted, a
@@ -506,7 +505,10 @@ func TestAHiddenCheckAWriteNamesAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
 	verification := f.lookup(`select ref_key from artifacts where issue_key = $1 and name = 'verification.md'`, f.hidden.issue)
-	hiddenCheck, missingCheck := refs.BlockRef(verification, "k1"), refs.BlockRef(verification+"-nobody", "k1")
+	// The check k1's block, by the node id the routes read a block by: `<ref_key>#<block id>`.
+	block := f.lookup(`select d.block_id from document_blocks d join artifacts a on a.id = d.artifact_id
+		where a.ref_key = $1 and d.block_id like '%k1' order by d.block_id limit 1`, verification)
+	hiddenCheck, missingCheck := verification+"#"+block, verification+"-nobody#"+block
 	who := model.Actor{Kind: "user", ID: sightOutsider}
 	resolve := func(viewer *model.Viewer, address string) error {
 		ctx := context.Background()

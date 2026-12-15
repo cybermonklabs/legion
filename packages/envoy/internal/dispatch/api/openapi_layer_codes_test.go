@@ -33,6 +33,13 @@ type layerRefusal struct {
 func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
+	// The upload layers are reached through a conversation upload, whose session the sight gate
+	// holds to its caller (projectPathSession): session-layer acted in a public project, so alice
+	// sees it while the tour holds a private one.
+	seedExec(t, tour.database, "place session-layer in a public project", `insert into session_projects (session_id, project_key)
+		select 'session-layer', key from projects where visibility = 'public' order by key limit 1`)
+	seedExec(t, tour.database, "mark the session pairs filled", `insert into session_projects_filled
+		select from (select 1) one where not exists (select 1 from session_projects_filled)`)
 	_, document := readOpenAPI(t, apiV2)
 	asPerson := func(request *http.Request) *http.Request {
 		request.Header.Set("X-Dispatch-User", "alice")
