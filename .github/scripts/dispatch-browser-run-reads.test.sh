@@ -344,8 +344,7 @@ page() {
 # caller's prefix names. The fixture also holds both callers' jobs under the same job names
 # to prove the read keeps them apart, including caller names that share a prefix.
 happy_page() {
-  page "10|dispatch-browser / binaries|success" \
-    "11|dispatch-browser / shard-share (1)|success" \
+  page "11|dispatch-browser / shard-share (1)|success" \
     "12|dispatch-browser / shard-share (2)|failure" \
     "13|dispatch-browser / alone-share (webkit-alone)|success" \
     "14|dispatch-browser / multiprocess|skipped" \
@@ -353,7 +352,6 @@ happy_page() {
     "16|lint|success" \
     "17|dispatch-multiprocess|success" \
     "18|dispatch-browser / visual|failure" \
-    "21|dispatch-browser / dashboard|failure" \
     "19|dispatch-browser-pr / shard-share (1)|failure" \
     "20|dispatch-browser-pr / merge|null"
 }
@@ -367,8 +365,7 @@ happy_page() {
 # caller's name starts with this lane's.
 # One leg has two outer names, deeper than the filter reads, as a separate isolation control.
 outer_page() {
-  page "30|approval / dispatch-browser / binaries|success" \
-    "31|approval / dispatch-browser / shard-share (1)|success" \
+  page "31|approval / dispatch-browser / shard-share (1)|success" \
     "32|approval / dispatch-browser / shard-share (2)|failure" \
     "33|approval / dispatch-browser / alone-share (webkit-alone)|success" \
     "34|approval / dispatch-browser / multiprocess|success" \
@@ -463,8 +460,8 @@ echo "case: this attempt's jobs become the four fields the readings consume"
 fixture 0
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "reports exactly this lane's eight job ids, each once" \
-  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[10,11,12,13,14,15,18,21]')"
+check "reports exactly this lane's six job ids, each once" \
+  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[11,12,13,14,15,18]')"
 check "each entry holds the four fields and no other" \
   "$(is "$(jq -r '.[0] | keys | join(",")' "$work/out.json")" "conclusion,id,leg,name")"
 check "a shard job's id, name and conclusion travel unchanged" \
@@ -482,11 +479,6 @@ check "and its conclusion, which is null while it runs" "$(is "$(field 15 .concl
 check "the visual job is kept, with a null leg" "$(is "$(field 18 .leg)" null)"
 check "and keeps its conclusion, so reading three can name it when it is red" \
   "$(is "$(field 18 .conclusion)" failure)"
-check "the binaries job is kept, with a null leg" "$(is "$(field 10 .leg)" null)"
-check "and keeps its conclusion, so reading three can name a build that failed" \
-  "$(is "$(field 10 .conclusion)" success)"
-check "a failed dashboard producer is reported by name, not as a browser leg" \
-  "$(is "$(field 21 '"\(.name) \(.conclusion) \(.leg)"')" 'dispatch-browser / dashboard failure null')"
 check "the caller's own jobs are dropped" \
   "$(is "$(jq -r '[.[] | select(.id == 16 or .id == 17)] | length' "$work/out.json")" 0)"
 check "and so are the other caller's" \
@@ -512,7 +504,7 @@ echo "case: an attempt of more jobs than a page: thirty to a page, and every pag
 # jobs on the pages after it: the lane's five are on pages 1 to 5 of 30.
 fixture 0
 jq -n '[range(1; 123) as $n | {id: $n, name: "ci job \($n)", conclusion: "success", run_attempt: 2}]
-  | .[0].name = "dispatch-browser / binaries"
+  | .[0].name = "dispatch-browser / multiprocess"
   | .[44].name = "dispatch-browser / shard-share (1)"
   | .[74] += {name: "dispatch-browser / shard-share (2)", conclusion: "failure"}
   | .[104].name = "dispatch-browser / alone-share (webkit-alone)"
@@ -550,14 +542,13 @@ fixture 0
 outer_page
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "writes every job of this workflow under the outer name and no other" "$(is "$(entries)" 8)"
+check "writes every job of this workflow under the outer name and no other" "$(is "$(entries)" 7)"
 check "a shard job's id, name and conclusion travel unchanged" \
   "$(is "$(field 32 '"\(.id) \(.name) \(.conclusion)"')" \
     '32 approval / dispatch-browser / shard-share (2) failure')"
 check "the first shard leg reads shard-1" "$(is "$(field 31 .leg)" shard-1)"
 check "the second reads shard-2" "$(is "$(field 32 .leg)" shard-2)"
 check "the alone leg reads alone-webkit-alone" "$(is "$(field 33 .leg)" alone-webkit-alone)"
-check "the binaries job is kept, with a null leg" "$(is "$(field 30 .leg)" null)"
 check "the multiprocess job is kept, with a null leg" "$(is "$(field 34 .leg)" null)"
 check "the embedder job is kept, with a null leg" "$(is "$(field 35 .leg)" null)"
 check "the visual job is kept, with a null leg and its conclusion" \
@@ -605,7 +596,7 @@ check "exits 0" "$(is "$status" 0)"
 check "reads one leg" "$(is "$(entries)" 1)"
 check "holding the project whole" "$(is "$(field 21 .leg)" 'alone-Edge / 2 alone')"
 
-echo "case: retired names, extra suffixes and sibling caller segments are not this lane's jobs"
+echo "case: other job names, extra suffixes and sibling caller segments are not this lane's jobs"
 fixture 0
 page "1|dispatch-browser / shard (1)|failure" \
   "2|dispatch-browser / alone (webkit-alone)|failure" \
@@ -618,10 +609,14 @@ page "1|dispatch-browser / shard (1)|failure" \
   "9|approval / dispatch-browser-pr / alone-share (webkit-alone)|failure" \
   "10|approval / nightly / dispatch-browser / shard-share (1)|failure" \
   "11|dispatch-browser / shard-share (1) / merge|failure" \
+  "13|dispatch-browser / binaries|failure" \
+  "14|dispatch-browser / dashboard|failure" \
   "12|dispatch-browser / shard-share (1)|success"
 drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
-check "keeps only the exact renamed suffix under the exact caller" \
+check "a job under the caller whose name is none of this workflow's jobs is not kept" \
+  "$(is "$(jq -c '[.[] | select(.id == 1 or .id == 2 or .id == 13 or .id == 14)] | length' "$work/out.json")" 0)"
+check "keeps only an exact job name under the exact caller" \
   "$(is "$(jq -c 'map(.id)' "$work/out.json")" '[12]')"
 check "the artifact key stays shard-1" "$(is "$(field 12 .leg)" shard-1)"
 

@@ -568,8 +568,11 @@ func storedClaim(t *testing.T, cfg config.Config, token claim.Token) supervise.C
 // the returned channel, -1 when it got none.
 func operatorRequest(d *daemon, method, path string, body []byte) <-chan int {
 	answered := make(chan int, 1)
+	replies, cancel := replyContext(d.t)
+	d.t.Cleanup(cancel)
 	go func() {
-		req, err := http.NewRequest(method, d.base+path, bytes.NewReader(body))
+		defer cancel()
+		req, err := http.NewRequestWithContext(replies, method, d.base+path, bytes.NewReader(body))
 		if err != nil {
 			answered <- -1
 			return

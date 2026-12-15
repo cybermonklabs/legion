@@ -226,6 +226,11 @@ type testServerOptions struct {
 	// default logger, and a test that reads the service's lines passes one of its own, so it runs
 	// beside the others.
 	documentLogger *slog.Logger
+	// logger is where the server writes its lines (Deps.Logger): its access-log lines, its mention
+	// sender's and those of the routes and loops that write through it. Nil is the default logger,
+	// and a test that reads the server's lines passes one of its own (serverLog), so it runs beside
+	// the others.
+	logger *slog.Logger
 	// agentStream is the live agent conversation relay; nil is the deployment with no NATS,
 	// where an agent view is refused STREAM_UNAVAILABLE.
 	agentStream agentstream.Source
@@ -649,6 +654,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ListenerRosterUncached: options.listenerRosterUncached,
 		MergeWindowQueueCaps:   options.mergeWindowQueueCaps,
 		Clock:                  options.clock,
+		Logger:                 options.logger,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
@@ -890,16 +896,18 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	if len(tables) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
+	digests := make([]string, len(tables))
+	for index, table := range tables {
+		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t)`,
+			pgx.Identifier{table}.Sanitize())
+	}
+	var values []string
+	if err := database.Pool.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
+		t.Fatalf("fingerprint the tables: %v", err)
+	}
 	fingerprint := make(map[string]string, len(tables))
-	for _, table := range tables {
-		var digest string
-		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(
-			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
-			pgx.Identifier{table}.Sanitize(),
-		)).Scan(&digest); err != nil {
-			t.Fatalf("fingerprint %s: %v", table, err)
-		}
-		fingerprint[table] = digest
+	for index, table := range tables {
+		fingerprint[table] = values[index]
 	}
 	return fingerprint
 }

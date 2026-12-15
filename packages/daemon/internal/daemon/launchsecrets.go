@@ -91,11 +91,12 @@ func launchSecretNames(cfg config.Config, lookup func(string) (string, bool)) []
 // Sandbox runtime's own refusals (sandbox.CheckPod), over the roles the runtime would run: the
 // issue roles of the deployment (config.Config.IssueRoles), and the controller, which CheckPod
 // adds; the exchange identity's names are among them only where runtime.kubernetes.agent_secrets
-// names an exchange_audience, and DISPATCH_TOKEN_BROKER only under dispatch_token_broker. CheckPod
-// refuses a provider key named DISPATCH_TOKEN or DISPATCH_TOKEN_FILE with or without
-// dispatch_token_broker, and under it gives the broker's reason: a shared Dispatch token. A pod
-// it takes can still hold a volume that the daemon takes and warns of (sandbox.PodVolumeWarnings,
-// over the roles of an issue the deployment defines): it answers those warnings.
+// names an exchange_audience, and DISPATCH_TOKEN_BROKER only under dispatch_token_broker or
+// controller_only_exchange. CheckPod refuses a provider key named DISPATCH_TOKEN or
+// DISPATCH_TOKEN_FILE with or without dispatch_token_broker, and under it gives the broker's
+// reason: a shared Dispatch token. A pod it takes can still hold a volume that the daemon takes
+// and warns of (sandbox.PodVolumeWarnings, over the roles of an issue the deployment defines): it
+// answers those warnings.
 func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) ([]string, error) {
 	names := launchSecretNames(cfg, lookup)
 	for _, key := range cfg.ProviderKeys {
@@ -113,7 +114,7 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 	pod := sandbox.Pod(cfg.Runtime.Kubernetes.Pod)
 	roles := cfg.IssueRoles()
 	if err := sandbox.CheckPod(pod, roles, providerSecretKeys(cfg.ProviderKeys), workerImageTools, names, providersSecrets(cfg, lookup),
-		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker)); err != nil {
+		cfg.Runtime.Kubernetes.SessionStore, sandbox.ExchangeOf(audience, cfg.DispatchTokenBroker, cfg.ControllerOnlyExchange)); err != nil {
 		return nil, err
 	}
 	return sandbox.PodVolumeWarnings(pod, roles), nil

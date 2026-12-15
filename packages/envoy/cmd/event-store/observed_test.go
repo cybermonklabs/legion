@@ -10,7 +10,8 @@ import (
 )
 
 func TestFetchedSequenceIsCheckpointedBeforeInsert(t *testing.T) {
-	nc := testnats.Connect(t, testnats.URL(t))
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
 	defer nc.Close()
 	js, err := nc.JetStream()
 	if err != nil {
@@ -18,15 +19,16 @@ func TestFetchedSequenceIsCheckpointedBeforeInsert(t *testing.T) {
 	}
 	notificationStream(t, js, "observed")
 	msgs := fetchAll(t, js, "payload")
-	tables := newFakeTables()
-	replica, server := serveReplica(t, tables)
+	replica := newFakeCluster(t).replica("first")
 	replica.set(false, true)
-	w := writer{js: js, stream: checkpointKey("observed"), clickhouse: clickhouse{urls: []string{server.URL}, client: server.Client()}}
+	w := stepWriter(t, js, url, replica)
+	identifyReplicas(t, &w)
+	w.stream = checkpointKey("observed")
 	if err = w.insertAndAck(context.Background(), msgs); err == nil {
 		t.Fatal("expected insert failure")
 	}
-	if last := tables.checkpoint().LastSeen; last != 1 || w.lastSeen != 1 {
-		t.Fatalf("checkpoint last_seen=%d, memory=%d; want 1", last, w.lastSeen)
+	if last := replica.own().LastSeen; last != 1 || w.lastSeen != 1 {
+		t.Fatalf("own row last_seen=%d, memory=%d; want 1", last, w.lastSeen)
 	}
 	info, err := js.ConsumerInfo(streamName, "event-store")
 	if err != nil || info.NumAckPending != 1 {

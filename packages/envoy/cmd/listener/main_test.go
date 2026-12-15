@@ -1014,7 +1014,7 @@ func TestSendHandler_AcceptsHumanSource(t *testing.T) {
 // (sessionDelivery.deleteConsumer), as it does on a listener whose session-consumer connection
 // never opened.
 func deregisterHandler(sessions *session.SessionRegistry) http.HandlerFunc {
-	return deleteSessionHandler(&listenerDeps{sessions: sessions}, logging.New("test"))
+	return deleteSessionHandler(holdRouteBounds(&listenerDeps{sessions: sessions}), logging.New("test"))
 }
 
 // A deregistration that names no client instance deletes the registration whoever wrote it, and

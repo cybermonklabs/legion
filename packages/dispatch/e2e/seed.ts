@@ -392,6 +392,8 @@ const kept: Readonly<Record<string, string>> = {
     "marks a fill done, without which GET /api/v1/search/coverage answers 503",
   parent_status_fix: "records a boot fix",
   text_tree_rebuild: "records the hourly display-tree fill of each version",
+  text_tree_builds:
+    "each serving build records its display-tree version and latest start at boot; retention needs those records across resets",
   access_events_scrubbed:
     "a marker no code reads yet (migration 20261116085957_project_access_changes)",
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
@@ -401,6 +403,8 @@ const kept: Readonly<Record<string, string>> = {
     "a cache keyed by the text's own SHA-256, which answers the same text with the same tree whoever wrote it (internal/dispatch/pmdoc/display_json.go)",
   comment_watermarks:
     "its deferred triggers on comments write a list's row again at the reset's commit, so a delete here would not hold; the comment list's validator hashes the issue's created_at for that reason (internal/dispatch/api/comment_queries.go)",
+  comment_list_marks:
+    "its deferred triggers on comments write a comment's mark again at the reset's commit, as they write comment_watermarks, so a delete here would not hold; a list a server kept is built whole again for an issue under a key taken again, since its created_at differs (internal/dispatch/api/comment_list_rows.go)",
   question_document_revisions: keptQuestionRevisions,
   question_owner_revisions: keptQuestionRevisions,
   question_project_revisions: keptQuestionRevisions,

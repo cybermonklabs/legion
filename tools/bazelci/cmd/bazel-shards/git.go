@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -72,6 +73,31 @@ func impactedTargets(root, bazel, scratch, base, head string, log io.Writer) (ma
 		labels[label] = true
 	}
 	return labels, nil
+}
+
+// bazelrcNoOption matches a line of .bazelrc that sets no option: a comment or a blank line, the
+// lines .github/actions/bazel-test leaves out of the runtime identity too.
+var bazelrcNoOption = regexp.MustCompile(`^[[:space:]]*(#|$)`)
+
+// bazelrcOptionsChanged says whether a line of .bazelrc that sets an option differs between base
+// and head. Such a line can change what any test runs, and no test's data holds the file, so the
+// graph's reach does not see it.
+func bazelrcOptionsChanged(root, base, head string) (bool, error) {
+	text, err := gitOutput(root, "diff", "--no-ext-diff", "--no-color", "--unified=0", base, head, "--", ".bazelrc")
+	if err != nil {
+		return false, err
+	}
+	inHunk := false
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "@@") {
+			inHunk = true
+			continue
+		}
+		if inHunk && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")) && !bazelrcNoOption.MatchString(line[1:]) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func changedWorkflows(root, base, head string) (map[string]bool, error) {

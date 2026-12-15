@@ -34,7 +34,7 @@ outside a Legion pane or the operator's controller its entry gives the session o
   The controller also gets its default repository's skills through registration because it works no checkout.
   `src/repository-skills.ts` writes those files, including references, into a private directory.
   `resources_discover` returns that directory beside the role's row.
-  Both controller launch forms enable the inbound filter and notice read-back.
+  Both controller launch forms set `controllerProcess` on the shared bridge.
 
 - Legion's role prompts name the task agents of `agents/` and the Legion skills; `skills/AGENTS.md`, "Links and names", says how a prompt names them, which the daemon's boot gate checks.
 

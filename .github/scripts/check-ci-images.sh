@@ -17,7 +17,7 @@
 # no mode, or that names more than one, fails naming both.
 #
 #   tree     every refusal that reads the files of this tree alone. It makes no network read, so
-#            ci.yaml's lint job runs it, and lint runs on every non-draft run. A change that
+#            ci.yaml's lint-fast job runs it on pull requests and merge groups. A change that
 #            names a third-party registry again can touch any file of the tree, and an image
 #            job's targets hold few of those files, so this half must read every change.
 #   package  the two refusals that read the package, over the network. ci.yaml's ci-images job
@@ -396,8 +396,8 @@ REACH = (
     "scripts/e2e/lib/kind-sandbox.sh",
     "scripts/e2e/tar-pin.sh",
     "scripts/e2e/broker-boot-recovery.sh",
-    # The quality report's two image constants, ShellCheckImage and SqruffImage, which the lint
-    # job's report runs with docker.
+    # The quality report's two image constants, ShellCheckImage and SqruffImage, which the report
+    # runs with docker.
     "tools/quality/internal/tools/shellcheck.go",
     "tools/quality/internal/tools/sqruff.go",
 )
@@ -443,8 +443,9 @@ IMAGE_FROM = {
         "which this check reads in that file"
     ),
     (".github/workflows/ci-job-envoy-smoke.yaml", "ENVOY_SMOKE_IMAGE"): (
-        "the local tag the envoy-smoke job's own build loaded (the job sets it to "
-        "legion-envoy-smoke:<sha>); no registry holds it, so the run fetches nothing"
+        "the local tag the envoy-smoke job's own build loaded (a step of the job sets it to "
+        "legion-envoy-smoke:<the digest of the image target's declared inputs>); no registry holds "
+        "it, so the run fetches nothing"
     ),
 }
 

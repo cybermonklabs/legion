@@ -499,7 +499,7 @@ func (s *server) endEventsAfterFailure(ctx context.Context, stream liveStreamer,
 	if ctx.Err() != nil {
 		return
 	}
-	slog.Warn("dispatch: an events subscription "+end.reason+"; it ends, and its page subscribes again", "error", end.err)
+	s.log().Warn("dispatch: an events subscription "+end.reason+"; it ends, and its page subscribes again", "error", end.err)
 	if s.clock().Sleep(ctx, eventRelayRetry) != nil {
 		return
 	}

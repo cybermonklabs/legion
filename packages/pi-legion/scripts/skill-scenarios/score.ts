@@ -127,7 +127,11 @@ import {
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
-import { commandName, commandNamePattern } from "@legion/envoy-client/dispatch-command";
+import {
+  commandName,
+  commandNamePattern,
+  toolForCommand,
+} from "@legion/envoy-client/dispatch-command";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type * as TypeScript from "typescript";
@@ -724,7 +728,8 @@ const NOT_REVIEWS = ["unreadable", "unmarked"];
 
 /** askgate: AskGate (the pi-envoy plugin's review of each gated Dispatch write) on a seeded issue
  * whose one comment is the person's. The run's label is its profile: `off` was built with
- * `{"askgate":{"enabled":false}}` in its envoy.json, every other label leaves the gate on. The
+ * `{"askgate":{"enabled":false}}` in its envoy.json and every other label with
+ * `{"askgate":{"enabled":true}}`. The
  * run's name names its case (its agent sees no file that does). The row's scenario is
  * `askgate:<case>`, so the counts are per case. A gate entry with
  * outcome `unreadable` is a refusal before any model call, of a command the gate cannot read (a
@@ -1679,8 +1684,8 @@ function ledgerOf(runDir: string, session: string): LedgerLine[] {
     );
   return parsed(file, LedgerLine);
 }
-/** The ledger's name of a `dispatch` command's tool. */
-const toolOf = (call: DispatchCall) => `dispatch_${call.command.replace(/[- ]/g, "_")}`;
+const toolOf = (call: DispatchCall) =>
+  toolForCommand(call.command) ?? `dispatch_${call.command.replace(/[- ]/g, "_")}`;
 /** Each `dispatch` command of a transcript's tool calls, in order (operations): its name as the
  * scorer reads it, the ledger's name of its tool (toolOf), and the refusal the call's result shows
  * for it, or undefined where the result shows none. */

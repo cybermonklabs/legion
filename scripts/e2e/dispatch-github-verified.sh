@@ -53,7 +53,9 @@
 #                          .github/scripts/dispatch-browser-verified-github-binaries.sh where the
 #                          commit holds it, and by that script's lines where it does not
 #   listener               the listener commit's envoy listener, which the cache profile runs
-#   static-binaries        the binaries job's CGO_ENABLED=0 builds, which the ordinary profile runs
+#   static-binaries        the ordinary profile's dispatch, dev-oidc-issuer, requestseed, natsd and
+#                          broker, each built with CGO_ENABLED=0 as
+#                          //packages/envoy:dispatch_e2e_binaries builds them
 #   connections            the connection limit each browser stack's PostgreSQL allows
 #   postgres               the Go tests' PostgreSQL 18, on a directory and a port of the run's own
 #   file-store,            the S3 file store the ordinary profile uploads to, started and waited
@@ -606,7 +608,8 @@ toolchain() {
   return "$status"
 }
 
-# dashboard is the dashboard job's step of .github/workflows/dispatch-browser.yaml.
+# dashboard builds the commit's web app, `bun run build:web`, the build CI makes as
+# //packages/dispatch:web_dist.
 dashboard() {
   set -euo pipefail
   bun run build:web
@@ -640,8 +643,9 @@ listener_build() {
   sha256sum "$dgv_listener_bin"
 }
 
-# static_binaries makes the binaries job's two builds into packages/envoy/out/dispatch-e2e-broker,
-# where the shard job places them: e2e/run-broker.sh serves its broker from that one directory.
+# static_binaries builds the programs the ordinary profile runs with CGO_ENABLED=0, as
+# //packages/envoy:dispatch_e2e_binaries builds them, into packages/envoy/out/dispatch-e2e-broker:
+# a commit's e2e/run-broker.sh may serve its broker from that directory alone.
 static_binaries() {
   set -euo pipefail
   mkdir -p "$dgv_static_dir"
@@ -650,8 +654,9 @@ static_binaries() {
   (cd "$dgv_static_dir" && sha256sum ./*)
 }
 
-# read_connections is the binaries job's step that reads the connections each stack's PostgreSQL
-# must allow, which the browser steps pass the harness as DISPATCH_E2E_PG_CONNECTIONS.
+# read_connections reads the connections each stack's PostgreSQL must allow, as
+# .github/scripts/dispatch-browser-built-inputs.sh reads them from the `connections` program, and
+# hands them to the harness as DISPATCH_E2E_PG_CONNECTIONS.
 read_connections() {
   set -euo pipefail
   local connections

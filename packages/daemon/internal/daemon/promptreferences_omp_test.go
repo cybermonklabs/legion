@@ -133,7 +133,7 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 
 // The plugins this checkout releases, packed as the release packs them and installed into a
 // pane's profile on the real Oh My Pi. With pi-envoy alone — every session that is not a Legion
-// pane — the probe reads no Legion marker and the Envoy interface at version 10, and the gate
+// pane — the probe reads no Legion marker and the Envoy interface at version 11, and the gate
 // refuses, naming the pi-legion release to install; with both, it reads pi-legion loaded,
 // speaking the interface version pi-envoy publishes, and the gate passes on the skills and agents
 // the two packages ship between them. Only the real bundles show that the symbol strings the probe
@@ -150,9 +150,9 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 		answer  []string
 		refusal string
 	}{
-		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=10\n"},
+		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=11\n"},
 			"pi-legion manifest at @MANIFEST could not be read"},
-		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=10\n", "LEGION_ENVOY_INTERFACE=10\n"}, ""},
+		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=11\n", "LEGION_ENVOY_INTERFACE=11\n"}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			dir := testbin.OMPDir(t)
@@ -356,10 +356,6 @@ type packedTarball struct {
 // test that is not waiting on it.
 func packRelease(name, repository, dir string) (tarball string, err error) {
 	pack := exec.Command("bash", filepath.Join(repository, "scripts", "e2e", "lib", "pack-plugin.sh"), name, dir)
-	// The script stages its copy of the package under ${TMPDIR:-/tmp} and runs Bun's build in that
-	// copy, which fails under a TMPDIR holding a '\' (Bun reads it as a path separator) or a '?'
-	// (Bun loads no module from such a path). dir holds neither.
-	pack.Env = append(os.Environ(), "TMPDIR="+dir)
 	var stderr bytes.Buffer
 	pack.Stderr = &stderr
 	// The script's one line of standard output is the tarball's path; every step's own output is

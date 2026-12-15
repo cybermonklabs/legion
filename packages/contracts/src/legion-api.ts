@@ -2857,9 +2857,8 @@ export const LegionControllerNoticeRequest = z.strictObject({
 
 /** `api.ControllerNoticeResponse`, the notice the daemon published under the key, as it published
  * it (`origin`, `class` and `key` beside the notice's own fields), and the issue it is of: a
- * project key for a notice of no one issue. The controller's plugin shows the session this notice
- * in place of the Envoy delivery that named the key (pi-envoy's `controllerInbound`), so it reads
- * both fields (`LEGION_ANSWER_READS`). */
+ * project key for a notice of no one issue. No plugin code reads it; `LEGION_ANSWER_READS` names
+ * both fields, which the daemon always writes, so the reader keeps them required. */
 export const LegionControllerNoticeResponse = z.object({
   issue: nonEmptyString,
   notice: z.record(z.string(), z.unknown()),
@@ -3950,8 +3949,9 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "repositorySkills[].executable",
   ],
   LegionGrantResponse: ["grantId"],
-  // `controller-notice-reader.ts` hands the notice it read back to pi-envoy, which shows the
-  // controller that notice under a summary naming its issue.
+  // The client parses the controller notice answer of the route the daemon serves, and no plugin
+  // code reads it; the set names both fields, which the daemon always writes, so the reader keeps
+  // them required.
   LegionControllerNoticeResponse: ["issue", "notice"],
   // `daemon-client.ts` reads both fields of a refusal: the code is the refusal's stable name, which
   // its message carries and the record read decides by, and the sentence is what the role is

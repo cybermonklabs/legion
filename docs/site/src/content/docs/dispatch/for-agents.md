@@ -126,11 +126,11 @@ Where neither sign-in serves the work, a person mints a personal token:
 
    The same file holds the agent's other two sections: `envoy`, the listener its session connects
    to, and `askgate`, the switch for AskGate, the review that some writes of a main session's
-   `dispatch` commands get before they post. AskGate is on in every session that loads the Oh My Pi
-   plugin; this turns it off for the session that reads this file:
+   `dispatch` commands get before they post. AskGate is off unless this file turns it on for the
+   session that reads it, since each review sends the session's context to a model:
 
    ```json
-   { "askgate": { "enabled": false } }
+   { "askgate": { "enabled": true } }
    ```
 
    Only that file switches it. A checkout's `.envoy/envoy.json` can carry an `askgate` section,
@@ -239,7 +239,7 @@ After the worker image includes the command, replace `bun packages/envoy-client/
 
 ## What AskGate reviews
 
-In an Oh My Pi session with the Envoy plugin, one model call reviews these writes of the main
+In an Oh My Pi session with the Envoy plugin and AskGate turned on, a model review (two model calls for a write that opens a new ask) checks these writes of the main
 agent's `dispatch` commands before they post: `dispatch ask`, `message`, `edit-ask`, `answer`,
 `comment`, `doc-edit`, `request-approval`, an `issue` with a spec, an `artifact` that uploads a
 markdown document, and the four corrections of a post AskGate reviewed: `edit-comment`,
@@ -264,7 +264,7 @@ with a `dispatch: warning:` line and records it as unreviewed; in block mode (`O
 it refuses the write and says which form to send. Send the write alone, in the form above, so that
 it is reviewed.
 
-`{ "askgate": { "enabled": false } }` in the session's own `envoy.json` turns the review off.
+`{ "askgate": { "enabled": true } }` in the session's own `envoy.json` turns the review on; it is off without it.
 
 ## Ask, comment, suggest, or message
 

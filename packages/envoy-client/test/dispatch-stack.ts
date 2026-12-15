@@ -49,11 +49,11 @@ export interface DispatchStack {
  *
  * Every test file that starts a stack calls this once per stack, at its own module scope, as
  * `const stackDirectory = useDispatchStackDirectory()`, and hands the path to `startDispatchStack`.
- * The call cannot live in this module's body, and the `afterAll` hands the directory to a removal
- * it does not wait for, both for the reasons `useEnvoyStackDirectory` states.
+ * The call cannot live in this module's body, and the `afterAll` waits for the directory's
+ * removal, both for the reasons `useEnvoyStackDirectory` states.
  */
 export function useDispatchStackDirectory(): string {
-  return temporaryDirectory("dispatch-stack", { removeInBackground: true });
+  return temporaryDirectory("dispatch-stack");
 }
 
 /**
@@ -68,7 +68,7 @@ export function useDispatchStackDirectory(): string {
  * starts at the first call, inside the first row that makes it.
  */
 export function useDispatchServerBuild(): () => Promise<string> {
-  const bin = temporaryDirectory("dispatch-server", { removeInBackground: true });
+  const bin = temporaryDirectory("dispatch-server");
   let built: Promise<string> | undefined;
   return () => {
     built ??= buildDispatchServer({ bin });

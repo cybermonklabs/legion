@@ -10,8 +10,8 @@
 # hands the base it prints to bazel-shards plan as --base, the commit bazel-diff compares the head
 # with on pull requests and history checks read on every run.
 # The text-checks job runs it
-# too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
-# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the
+# too (.github/workflows/ci-job-text-checks.yaml, the step "Fetch the commit this run's tree lands
+# onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the
 # lint job's step "Find main's commit under this merge group" runs it once for the daemon API
 # contract check and the ShellCheck step, the tool-fallback job checks the base it prints out for
 # its negative control, dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)

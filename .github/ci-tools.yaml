@@ -831,7 +831,7 @@ no_second_source:
   # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
   # this digest in one commit.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: 9cdff773930a040180504985595fe1e27c2cf15148ccb0dca45e6b6e0b720ff8
+    digest: 9ba107d894af0c9576fee0afdd9068ad1121efb50f9724628222f876986c40d4
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-

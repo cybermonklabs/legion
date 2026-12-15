@@ -72,6 +72,8 @@ step_test(
         "//scripts/e2e/lib:held-port.py",
         "//skills:tree",
     ],
+    # The job's Postgres the screenshots' Dispatch boots on; this external target alone reads it.
+    env_inherit = ["DATABASE_URL"],
     tags = [
         "no-sandbox",
         "requires-network",

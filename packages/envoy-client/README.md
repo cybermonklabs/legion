@@ -940,10 +940,11 @@ that an Envoy that is on takes no inbound messages: `Envoy's inbound messages ar
 section for it, says nothing.
 `askgateSetting(file)` resolves to the session file's top-level `askgate` section, read now, on
 its own, so a section that does not parse never fails the Dispatch or Envoy read:
-`{"askgate":{"enabled":false}}` turns AskGate off (`{ enabled: false, error: null }`); no file, no
-section or `enabled: true` leaves it on. A section that does not parse, or a file that cannot be
-read or is not JSON, leaves it on with an `error` naming the file and `askgate.enabled` and ending
-`AskGate stays on`. A checkout's `.envoy/envoy.json` cannot set it.
+`{"askgate":{"enabled":true}}` turns AskGate on (`{ enabled: true, error: null }`); no file, no
+section or `enabled: false` leaves it off, since each review sends the session's context to a
+model. A section that does not parse, or a file that cannot be read or is not JSON, leaves it off
+with an `error` naming the file and `askgate.enabled` and ending `AskGate stays off`. A checkout's
+`.envoy/envoy.json` cannot set it.
 `askNudgeSetting(file)` reads the session file's top-level `askNudge` section independently, with the same validation rules.
 `{"askNudge":{"enabled":false}}` turns pi-envoy's run-end self-check off.
 A missing file or section leaves it on.

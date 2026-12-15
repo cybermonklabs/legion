@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1993,6 +1994,160 @@ func TestAnEarlierPromptsErrorEndsNoDoubtALaterSendLeft(t *testing.T) {
 	h.m.Wait()
 	if p := h.claim().Pending; p == nil || p.ID != second || !p.ConfirmedAt.IsZero() {
 		t.Fatalf("after the re-send's acknowledgement the claim holds %+v, want %s owed and unconfirmed", p, second)
+	}
+}
+
+// adoptionGatedReady is a ready implementer whose phase tasks adopt the working copy, each adoption
+// held at the gate until the test lets it through, so a stream event can land while a send is
+// still adopting, ahead of its prompt. handle posts one event and does not wait for a send the gate
+// holds, as must would.
+func adoptionGatedReady(t *testing.T) (*harness, *gatedAdoption, func(Event)) {
+	t.Helper()
+	h := newBareHarness(t)
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
+	}
+	gated := &gatedAdoption{Runtime: h.rt, entered: make(chan string, 2), release: make(chan struct{}, 2)}
+	h.deps.Runtime = gated
+	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		t.Fatal(err)
+	}
+	h.start(queuedClaim())
+	h.reach(StateReady)
+	handle := func(ev Event) {
+		t.Helper()
+		if err := h.m.Handle(h.ctx, ev); err != nil {
+			t.Fatalf("handle %T: %v", ev, err)
+		}
+	}
+	return h, gated, handle
+}
+
+// The wait for a phase task's prompt runs out after its frame was written, so the daemon reads the
+// prompt as lost to the transport; Oh My Pi admits it late and runs its turn. That turn's start
+// names no delivery, so it is matched to no prompt, and it ends before the prompt's result comes.
+// The end sends the task again, and that send is still adopting the working copy when the result
+// says the first prompt ran a turn: the result confirms the task and retires it. The second send's
+// prompt is then not written: the result answered that send (sending.resulted), and a task a turn
+// has confirmed is never sent.
+func TestAResultThatConfirmsTheTaskWhileItsResendAdoptsLeavesThatPromptUnsent(t *testing.T) {
+	t.Parallel()
+	h, gated, handle := adoptionGatedReady(t)
+
+	h.conn.FailPrompt(unansweredPrompt)
+	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
+	waitFor(t, "the first send's adoption", gated.entered)
+	gated.release <- struct{}{}
+	h.m.Wait()
+	id := h.wantPrompts(1)[0].DeliveryID
+	if lines := h.logs.lines("the prompt was lost to the transport", id); len(lines) != 1 {
+		t.Fatalf("lines of the lost prompt = %v, want one", lines)
+	}
+	h.conn.FailPrompt(nil)
+
+	handle(StreamTurnStart{Claim: testToken})
+	if p := h.pending(); p.ID != id || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending in the late turn = %+v, want %s unconfirmed: the turn's start names no delivery", p, id)
+	}
+	handle(StreamTurnEnd{Claim: testToken})
+	waitFor(t, "the turn end's send's adoption", gated.entered)
+	handle(StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: true})
+	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+		t.Fatalf("after the first prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+	}
+
+	gated.release <- struct{}{}
+	h.m.Wait()
+	if prompts := h.prompts(); len(prompts) != 1 {
+		t.Fatalf("the task was prompted %d times, %+v, want once: a prompt went out after the result confirmed the task and retired it", len(prompts), prompts)
+	}
+	if c := h.claim(); c.Pending != nil {
+		t.Fatalf("after the second send's outcome the claim holds %+v, want nothing", c.Pending)
+	}
+}
+
+// The other road to the same window: the acknowledged first prompt's wait for its turn runs out,
+// which takes the task back under a new id (noTurn), and the sweep's send of that id is still
+// adopting the working copy when the first prompt's late turn runs and its result comes. The result
+// confirms the task and retires it, and answers the send in flight (sending.resulted), so its
+// prompt is not written: under its new id the shim holds no record of it, and Oh My Pi would run
+// the task a second time.
+func TestAnEarlierPromptsResultWhileTheResendAdoptsLeavesThatPromptUnsent(t *testing.T) {
+	t.Parallel()
+	h, gated, handle := adoptionGatedReady(t)
+
+	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
+	waitFor(t, "the first send's adoption", gated.entered)
+	gated.release <- struct{}{}
+	h.m.Wait()
+	first := h.wantPrompts(1)[0].DeliveryID
+	h.advance(testRPC) // the first prompt's turn does not start in time: the task moves to a new id
+	if p := h.pending(); p.ID == first {
+		t.Fatalf("the task kept the id %s its waited-out prompt carried", first)
+	}
+	handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
+	waitFor(t, "the sweep's send's adoption", gated.entered)
+
+	handle(StreamTurnStart{Claim: testToken})
+	handle(StreamTurnEnd{Claim: testToken})
+	handle(StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: true})
+	if c := h.claim(); c.Pending != nil || c.ServingGeneration != 7 {
+		t.Fatalf("after the first prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
+	}
+
+	gated.release <- struct{}{}
+	h.m.Wait()
+	if prompts := h.prompts(); len(prompts) != 1 {
+		t.Fatalf("the task was prompted %d times, %+v, want once: the resend's prompt went out after the first prompt's result retired the task", len(prompts), prompts)
+	}
+}
+
+// The same road, where the store refuses the write of the result's mark (Delivery.Ran): the
+// decision ends by building the machine again over the row (settleRefusal), which forgets the
+// send still adopting (giveBackHeld) and holds the task confirmed with no result of it. The send
+// then writes no prompt (errSendAnswered), and its outcome is of a send the machine no longer
+// holds. No prompt went out, so the outcome is no transport loss, records no send failure and
+// leaves the task as the rebuild left it.
+func TestASendAnAnswerMadeMootIsNoTransportLossAfterARefusedWriteForgetsIt(t *testing.T) {
+	t.Parallel()
+	h, gated, handle := adoptionGatedReady(t)
+
+	handle(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 7})
+	waitFor(t, "the first send's adoption", gated.entered)
+	gated.release <- struct{}{}
+	h.m.Wait()
+	first := h.wantPrompts(1)[0].DeliveryID
+	h.advance(testRPC) // the first prompt's turn does not start in time: the task moves to a new id
+	handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
+	waitFor(t, "the sweep's send's adoption", gated.entered)
+
+	handle(StreamTurnStart{Claim: testToken})
+	handle(StreamTurnEnd{Claim: testToken})
+	h.store.fail("MarkDeliveryRan", checkRefusal())
+	_ = h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: first, AgentInvoked: true})
+	h.store.fail("MarkDeliveryRan", nil)
+	if lines := h.logs.lines(RereadLine); len(lines) != 1 {
+		t.Fatalf("lines of the read after the refused write = %v, want one", lines)
+	}
+	rebuilt := h.pending()
+	if rebuilt.ID == first || rebuilt.ConfirmedAt.IsZero() || rebuilt.Ran {
+		t.Fatalf("after the rebuild the claim holds %+v, want the task under its new id, confirmed with no result", rebuilt)
+	}
+
+	gated.release <- struct{}{}
+	h.m.Wait()
+	if lines := h.logs.lines("the prompt was lost to the transport"); len(lines) != 0 {
+		t.Fatalf("lines of a lost prompt = %v, want none: the send wrote no prompt", lines)
+	}
+	p := h.pending()
+	if p.SendFailures != 0 {
+		t.Fatalf("the task records %d send failures, the last %q, want none: the send wrote no prompt", p.SendFailures, p.LastSendError)
+	}
+	if p.ID != rebuilt.ID || !p.ConfirmedAt.Equal(rebuilt.ConfirmedAt) {
+		t.Fatalf("after the send's outcome the claim holds %+v, want %s confirmed at %v as the rebuild left it", p, rebuilt.ID, rebuilt.ConfirmedAt)
+	}
+	if prompts := h.prompts(); len(prompts) != 1 {
+		t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
 	}
 }
 

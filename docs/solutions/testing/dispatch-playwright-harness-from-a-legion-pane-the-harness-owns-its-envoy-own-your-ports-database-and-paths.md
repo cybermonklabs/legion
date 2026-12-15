@@ -183,9 +183,15 @@ this user even though another user's Chromium was present.
 
 ## Reading a local failure
 
-A local failure's trace is at `e2e/test-results/<scenario-dir>/trace.zip`; unzip it and read
-`test.trace`, `*-trace.network`, and the frames under `resources/` exactly as for a CI artifact
-(see
+A local failure's trace is at `e2e/test-results/<scenario-dir>/trace.zip`, beside its failure
+screenshot `test-failed-<n>.png`. The suite's trace holds no network log and no screencast
+frames (`snapshots: false` and `screenshots: false` in `e2e/playwright.config.ts`), so its
+`*-trace.network` is empty, and an empty one is no evidence that no request failed. For the HAR
+and the frames, rerun the scenario with the full trace that the paragraph of `trace` in
+`packages/dispatch/e2e/README.md` gives (`screenshots: true` and `snapshots: true` in the
+config's `trace`, then `--retries=0 --trace on`), and read `test.trace`, `*-trace.network`, and
+the frames under `resources/` exactly as for a CI artifact (see
 [`a-flake-spec-names-no-cause-before-the-retained-trace-is-read.md`](./a-flake-spec-names-no-cause-before-the-retained-trace-is-read.md)).
-Before reading the code under test, look for a 503 in the HAR and a red banner in the frames: on
-a pane, the harness is the first suspect.
+Before reading the code under test, look for a red banner in the failure screenshot, and then
+for a 503 in that full trace's HAR and a red banner in its frames: on a pane, the harness is the
+first suspect.

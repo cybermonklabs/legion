@@ -218,6 +218,9 @@ func TestADuplicateVerdictThatNamesNoCopyAnswers503AtOnce(t *testing.T) {
 	}
 
 	rig := newSenderLimitRig(t)
+	// The routes are put back on the real clock, which the rig holds: the last control waits for
+	// the role send's window to end (publishDeliveryWindow), which only the clock ends.
+	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
 	rig.limit(60, 10)
 	// roleSend publishes one role message whose forwards the stream answers with verdict, handed
 	// each forward's number from 1, and returns the route's answer and the forwards it made.

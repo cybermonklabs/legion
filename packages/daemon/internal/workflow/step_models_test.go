@@ -182,7 +182,8 @@ func shownAnswers(answers *[]record.ModelCalls) string {
 // too. A launch absent at the start, whose row the store wrote only after it, counts from zero. A
 // live launch's end is the fact's read, or the newer read a committed fact kept. A live launch the
 // fact did not read ends at its final totals where its shim sent them before it closed. An ended
-// launch's end is its final totals. A launch still starting at the end has no end. finals says,
+// launch's end is its final totals, and one the fact read while it was live, whose final totals
+// are not kept yet, ends at that read. A launch still starting at the end has no end. finals says,
 // for each read the end used, whether it is final totals.
 func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 	t.Parallel()
@@ -235,6 +236,19 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 				{setModel: modelA, start: &read(1, calls(modelA, 1)).Totals, end: &read(3, calls(modelA, 2)).Totals},
 				{setModel: modelA, start: fromZero, end: &read(1, calls(modelA, 1)).Totals}},
 			finals: []bool{true, false}},
+		{name: "a launch the fact read that ended before its transaction ends at that read",
+			began:  record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
+			now:    record.AgentLaunches{Generation: 2, Launches: []record.Launch{{Generation: 2}}},
+			reads:  FactReads{key(2): *read(4, calls(modelA, 3))},
+			want:   []launchSpan{{setModel: modelA, start: &read(1, calls(modelA, 1)).Totals, end: &read(4, calls(modelA, 3)).Totals}},
+			finals: []bool{false}},
+		{name: "a launch the fact read that ended with its final totals kept ends at them",
+			began: record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
+			now: record.AgentLaunches{Generation: 2, Launches: []record.Launch{
+				{Generation: 2, Final: read(5, calls(modelA, 4))}}},
+			reads:  FactReads{key(2): *read(4, calls(modelA, 3))},
+			want:   []launchSpan{{setModel: modelA, start: &read(1, calls(modelA, 1)).Totals, end: &read(5, calls(modelA, 4)).Totals}},
+			finals: []bool{true}},
 		{name: "a launch that ended before the step is not the step's",
 			began:  record.StartTotals{Generation: 2, FromZero: 3},
 			now:    record.AgentLaunches{Generation: 3, Live: true, Launches: []record.Launch{{Generation: 2, Final: read(3)}, {Generation: 3}}},

@@ -4478,7 +4478,7 @@ test("the Inbox's Decline dialog keeps the keyboard focus inside itself while it
     await pressMenuItem(card, "decline");
     const dialog = page.getByRole("dialog", { name: "Decline to answer" });
     await expect(dialog).toBeVisible();
-    // The dialog puts the focus in its note a frame after it opens.
+    // The dialog focuses its note in the commit that opens it.
     await expect(dialog.getByLabel("Note (optional)")).toBeFocused();
     await page.keyboard.type("Not ours to decide.");
     await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).focus();

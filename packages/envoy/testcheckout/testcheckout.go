@@ -5,7 +5,7 @@
 // package's directory. Under Bazel a test runs in its package's directory of its runfiles tree,
 // which holds links to the files its target declares and nothing else, so a go command run there
 // finds no module and none of the sources the package imports, and go:embed refuses a link. Dir is
-// then the checkout's own directory of the package: the directory of the checkout's .bazelrc,
+// then the checkout's own directory of the package: the directory of the checkout's .bazelversion,
 // which the runfiles of every test target link to (//:bazel_pins), joined with the package of
 // the test target Bazel runs ($TEST_TARGET), as bazel/sh/checkout.sh finds the checkout. A copy
 // of the test binary the test starts inherits both, wherever it runs. Such a target runs outside
@@ -67,7 +67,7 @@ func Find() (string, error) {
 		return wd, nil
 	}
 	root := filepath.Join(srcdir, workspace)
-	pins, err := filepath.EvalSymlinks(filepath.Join(root, ".bazelrc"))
+	pins, err := filepath.EvalSymlinks(filepath.Join(root, ".bazelversion"))
 	if err != nil {
 		return "", fmt.Errorf("find the checkout the runfiles %s link to: %w", root, err)
 	}

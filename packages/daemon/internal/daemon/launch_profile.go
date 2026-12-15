@@ -37,7 +37,10 @@ func launchEventID(token claim.Token, generation uint64) string {
 	return fmt.Sprintf("launch-started:%s:%d", token, generation)
 }
 
+// applyLaunch applies an actual launch's fact, after its wait for each write of its claim's final
+// totals already under way (awaitFinals): the fact can end the step the claim's last launch ran in.
 func (w *workflowRuntime) applyLaunch(ctx context.Context, fact intake.ClaimLaunched) error {
+	w.awaitFinals(ctx, fact.Claim)
 	_, err := intake.ApplyFact(ctx, w.pool, terminalSource, launchEventID(fact.Claim, fact.Generation), fact, w.handlers...)
 	return err
 }

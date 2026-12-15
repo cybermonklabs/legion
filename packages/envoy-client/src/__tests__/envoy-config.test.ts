@@ -2109,53 +2109,55 @@ describe("the ask self-check switch", () => {
 });
 
 describe("askgateSetting", () => {
-  test("is on with no file, no section, or enabled: true, and off with enabled: false", async () => {
+  test("is off with no file, no section, or enabled: false, and on only with enabled: true", async () => {
     const dir = tempDir();
     expect(await askgateSetting(path.join(dir, "none.json"))).toEqual({
-      enabled: true,
+      enabled: false,
       error: null,
     });
     const file = path.join(dir, "envoy.json");
     writeFile(file, { dispatch: { enabled: true } });
-    expect(await askgateSetting(file)).toEqual({ enabled: true, error: null });
+    expect(await askgateSetting(file)).toEqual({ enabled: false, error: null });
     writeFile(file, { askgate: { enabled: true } });
     expect(await askgateSetting(file)).toEqual({ enabled: true, error: null });
     writeFile(file, { askgate: { enabled: false } });
     expect(await askgateSetting(file)).toEqual({ enabled: false, error: null });
+    writeFile(file, { askgate: {} });
+    expect(await askgateSetting(file)).toEqual({ enabled: false, error: null });
   });
 
-  test("a section that does not parse leaves it on and names the file and the key", async () => {
+  test("a section that does not parse leaves it off and names the file and the key", async () => {
     const file = path.join(tempDir(), "envoy.json");
-    writeFile(file, { askgate: { enabled: "no" } });
+    writeFile(file, { askgate: { enabled: "yes" } });
     expect(await askgateSetting(file)).toEqual({
-      enabled: true,
-      error: `${file}: askgate.enabled must be true or false; AskGate stays on`,
+      enabled: false,
+      error: `${file}: askgate.enabled must be true or false; AskGate stays off`,
     });
-    writeFile(file, { askgate: { on: false } });
+    writeFile(file, { askgate: { on: true } });
     expect(await askgateSetting(file)).toEqual({
-      enabled: true,
-      error: `${file}: unrecognized askgate key(s): askgate.on; the one askgate key is askgate.enabled, true or false; AskGate stays on`,
+      enabled: false,
+      error: `${file}: unrecognized askgate key(s): askgate.on; the one askgate key is askgate.enabled, true or false; AskGate stays off`,
     });
-    for (const section of [false, null]) {
+    for (const section of [true, null]) {
       writeFile(file, { askgate: section });
       expect(await askgateSetting(file)).toEqual({
-        enabled: true,
-        error: `${file}: askgate.enabled must be true or false; AskGate stays on`,
+        enabled: false,
+        error: `${file}: askgate.enabled must be true or false; AskGate stays off`,
       });
     }
   });
 
-  test("a file that cannot be read or is not JSON leaves it on", async () => {
+  test("a file that cannot be read or is not JSON leaves it off", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), "{");
     expect(await askgateSetting(file)).toEqual({
-      enabled: true,
-      error: `${file}: invalid JSON at line 1, column 2; askgate.enabled is not read; AskGate stays on`,
+      enabled: false,
+      error: `${file}: invalid JSON at line 1, column 2; askgate.enabled is not read; AskGate stays off`,
     });
     const dir = tempDir();
     const unreadable = await askgateSetting(dir);
-    expect(unreadable.enabled).toBe(true);
+    expect(unreadable.enabled).toBe(false);
     expect(unreadable.error).toStartWith(`${dir}: could not be read (`);
-    expect(unreadable.error).toEndWith("askgate.enabled is not read; AskGate stays on");
+    expect(unreadable.error).toEndWith("askgate.enabled is not read; AskGate stays off");
   });
 
   test("the section never changes Dispatch's settings", async () => {
@@ -2269,9 +2271,9 @@ describe("a file the settings read reads", () => {
 
   test("AskGate's switch in envoy.json is read while the process goes on serving its timers", async () => {
     const file = path.join(tempDir(), "envoy.json");
-    const stop = raceForFifo(file, { askgate: { enabled: false } }, { askgate: { enabled: true } });
+    const stop = raceForFifo(file, { askgate: { enabled: true } }, { askgate: { enabled: false } });
     try {
-      expect(await askgateSetting(file)).toEqual({ enabled: false, error: null });
+      expect(await askgateSetting(file)).toEqual({ enabled: true, error: null });
     } finally {
       stop();
     }

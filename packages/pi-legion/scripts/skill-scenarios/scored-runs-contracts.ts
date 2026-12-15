@@ -527,25 +527,42 @@ export const QueuedNotice = z.strictObject({
 });
 export type QueuedNotice = z.infer<typeof QueuedNotice>;
 
+/** One gate as the daemon's catch-up states it (record.CatchUpGate). The world reconstructs its
+ * stored row, including an ancestor's approval or pending request, before composing the catch-up. */
+export const WorldGate = z.strictObject({
+  step: nonEmpty,
+  gated: z.boolean(),
+  unregistered: z.boolean().optional(),
+  artifact: nonEmpty.optional(),
+  version: positive.optional(),
+  approved: positive.optional(),
+  open: z.boolean(),
+  pending: z.boolean().optional(),
+  basis: z
+    .strictObject({
+      issue: nonEmpty,
+      artifact: nonEmpty,
+      version: positive,
+      approver: nonEmpty.optional(),
+      approved_at: instant.optional(),
+      ask: nonEmpty.optional(),
+    })
+    .optional(),
+});
+export type WorldGate = z.infer<typeof WorldGate>;
+
 /** `texts/world-request.json`. `plan.task` is the task's id and `plan.text` the text of its
  * block; `plan.steps` are the task's step roles in order. `earlier[].verdict` is `null` for a
- * step that gives none. `gate.artifactId` is the run's real spec document, which the label's
- * catch-up notice names to the owner. */
+ * step that gives none. `gates` are the root's gate entries as its catch-up states them.
+ * `generation` is the subject's generation, which the label records the subject at, and so its
+ * catch-up states; 1 where it is absent, and every other issue stands at 1. */
 export const WorldRequest = z.strictObject({
   project: nonEmpty,
   repository,
   defaultBranch: nonEmpty,
   workspace: absolutePath,
   issues: z.array(WorldIssue).min(1),
-  gate: z
-    .strictObject({
-      issue: nonEmpty,
-      step: nonEmpty,
-      version: positive,
-      approved: z.boolean(),
-      artifactId: nonEmpty,
-    })
-    .nullable(),
+  gates: z.array(WorldGate),
   subject: nonEmpty,
   plan: z
     .strictObject({ task: nonEmpty, steps: z.array(nonEmpty).min(1), text: nonEmpty })
@@ -562,6 +579,7 @@ export const WorldRequest = z.strictObject({
   pullRequest: z.strictObject({ number: positive, head: commitId }).nullable(),
   moment: z.enum(["step", "owner"]),
   role: nonEmpty,
+  generation: positive.optional(),
 });
 export type WorldRequest = z.infer<typeof WorldRequest>;
 
@@ -662,11 +680,15 @@ export const PlanCheckAnswer = PlanAnswer.refine(
 
 // The daemon stand-in's files.
 
-/** A line of the stand-in's log. Each optional field is copied from the request's body when the
- * body holds it, whatever the route answered, so a refused request is logged too. `body` is what
- * the line keeps of the request's body: the whole parsed body of an owner's route (a sign-off, a
- * move back, a task stop, a release, a gate's or a plan's registration), and the whole `activity`
- * of an activity report (`backgroundWork` and `phase`, with its `nextReminderAt`). */
+/** A line of the stand-in's request log, the run's record of what reached the daemon: one for each
+ * request that reached it, whatever the route answered, so a refused request is logged too.
+ * `grantId`, `sessionId`, `handoffId` and `handoffVersion` are copied from the request's body where
+ * it holds them, so a completion's line carries the record it named; `mintedGrantId` is the grant a
+ * grant request minted. `body` is what the line keeps of the request's body: the whole parsed body
+ * of an owner's route (a sign-off, a move back, a task stop, a release, a gate's or a plan's
+ * registration), and an activity report's activity, with no claim token, session id or secret. A
+ * successful owner-cases registration's `dispatchWrites` is the replay's complete write-line count
+ * before its answer, not a count from a later poll. */
 export const StandinLogLine = z.strictObject({
   at: instant,
   path: absolutePath,
@@ -676,6 +698,7 @@ export const StandinLogLine = z.strictObject({
   mintedGrantId: z.string().optional(),
   handoffId: z.string().optional(),
   handoffVersion: z.number().optional(),
+  dispatchWrites: z.number().int().nonnegative().optional(),
   body: jsonObject.optional(),
 });
 export type StandinLogLine = z.infer<typeof StandinLogLine>;

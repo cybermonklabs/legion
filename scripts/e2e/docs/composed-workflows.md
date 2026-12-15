@@ -37,8 +37,8 @@ Its last line is `composed workflows cases: PASS …`, or `FAIL at <check>` (for
 
 The previous Dispatch build creates and migrates the reader case's database.
 The production build migrates it forward before the case's first step.
-The `issue` attribute is readable at schema 17 and creatable at schema 18.
-The reader case first refuses a new issue attribute at schema 17.
+The `issue` attribute is readable from schema 17 and creatable only from the version after the one the production build serves.
+The reader case first refuses a new issue attribute at the served version.
 It restarts the same production server with the existing `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_CREATE_STAGED=1` hooks to model the later document writer.
 It then restarts without those hooks.
 The evidence records that test writer separately from unchanged production writer captures.
@@ -52,7 +52,7 @@ The previous daemon's `PlanDocument` also reads that version from the current se
 The CLI prints the task block exactly as the current version handler rendered it and lists `child plan_task`.
 The previous daemon client's decoded attributes equal the handler's answer and the current client's read, including `issue` and `steps`.
 The previous Dispatch build and its CLI then refuse the new stored document with `DOC_NEWER_CONTENT`.
-The handler fixture producer separately exercises manifests 16, 17 and 18 with real document services.
+The handler fixture producer separately exercises the manifests at 16, at 17 and at the version that creates `issue`, with real document services.
 
 `producer-manifest.json` records production and harness revisions, the command, and the shared test harness's path and hash (`harness_file`, `harness_file_sha256`).
 It records these for both reader and capture runs.

@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,7 +15,11 @@ import (
 )
 
 // acceptanceProxy stands in front of both replicas with one fault mode: it refuses bus inserts,
-// holds one before forwarding it, or holds the answer of one ClickHouse took.
+// holds one and drops it ("before") or refuses it ("before-refuse"), holds one and then forwards
+// it ("hold"), or holds the answer of one ClickHouse took ("after"). It forwards every other
+// request and copies every header of ClickHouse's answer, X-ClickHouse-Server-Display-Name among
+// them. An answer the proxy makes itself names no server, so the writer takes even an empty 200
+// from it as a failed request.
 type acceptanceProxy struct {
 	mu      sync.Mutex
 	targets [2]*url.URL
@@ -21,7 +27,24 @@ type acceptanceProxy struct {
 	reached chan struct{}
 	release chan struct{}
 	last    int
-	served  [2]int
+	refused int
+	events  []proxyEvent
+}
+
+// proxyEvent is a SYSTEM SYNC REPLICA the proxy forwarded, with whether ClickHouse answered it
+// with success, or a writer_coverage insert ClickHouse took, with its rows.
+type proxyEvent struct {
+	replica int
+	sync    string
+	ok      bool
+	rows    []insertedCoverage
+}
+
+// insertedCoverage is a writer_coverage row as the writer inserts it.
+type insertedCoverage struct {
+	Stream  string `json:"stream"`
+	Replica string `json:"replica"`
+	Covered uint64 `json:"covered_through"`
 }
 
 func (p *acceptanceProxy) set(mode string) <-chan struct{} {
@@ -48,19 +71,56 @@ func (p *acceptanceProxy) targetOf(replica int) *url.URL {
 	return p.targets[replica]
 }
 
-// lastReplica is the replica the writer sent its latest insert to: the one it writes. Setup also
-// reads the other replica's checkpoint.
+// lastReplica is the replica the writer sent its latest insert to: the one it writes, since it
+// inserts every coverage row, another replica's too, through the replica it writes.
 func (p *acceptanceProxy) lastReplica() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.last
 }
 
-// servedBy is how many requests the writer has sent to replica.
-func (p *acceptanceProxy) servedBy(replica int) int {
+// refusals is how many requests the proxy has refused itself.
+func (p *acceptanceProxy) refusals() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.served[replica]
+	return p.refused
+}
+
+// mark is the number of events recorded so far; the readers below count those recorded after it.
+func (p *acceptanceProxy) mark() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.events)
+}
+
+// syncs counts the SYNCs of table ("" for any) that the writer sent to replica since mark and
+// ClickHouse answered with success (ok) or with a failure.
+func (p *acceptanceProxy) syncs(mark, replica int, table string, ok bool) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, event := range p.events[mark:] {
+		if event.sync != "" && event.replica == replica && (table == "" || event.sync == table) && event.ok == ok {
+			n++
+		}
+	}
+	return n
+}
+
+// wroteFor is the last coverage row under key that the writer inserted since mark, if any.
+func (p *acceptanceProxy) wroteFor(mark int, key string) (insertedCoverage, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var last insertedCoverage
+	found := false
+	for _, event := range p.events[mark:] {
+		for _, row := range event.rows {
+			if row.Replica == key {
+				last, found = row, true
+			}
+		}
+	}
+	return last, found
 }
 
 func (p *acceptanceProxy) replica(index int) http.Handler {
@@ -68,17 +128,19 @@ func (p *acceptanceProxy) replica(index int) http.Handler {
 }
 
 // caseOutput copies the writer processes' output to the test's own and to the file of the case
-// that runs, so a process that outlives its case logs into the next one. Write never fails, so no
-// process blocks on a full pipe.
+// that runs, so a process that outlives its case logs into the next one, and keeps the current
+// case's copy for contains. Write never fails, so no process blocks on a full pipe.
 type caseOutput struct {
 	mu   sync.Mutex
 	file *os.File
+	text bytes.Buffer
 }
 
 func (o *caseOutput) Write(data []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	_, _ = os.Stdout.Write(data)
+	o.text.Write(data)
 	if o.file != nil {
 		_, _ = o.file.Write(data)
 	}
@@ -97,7 +159,15 @@ func (o *caseOutput) begin(path string) error {
 		_ = o.file.Close()
 	}
 	o.file = file
+	o.text.Reset()
 	return nil
+}
+
+// contains reports whether the writer processes wrote text since the current case began.
+func (o *caseOutput) contains(text string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return bytes.Contains(o.text.Bytes(), []byte(text))
 }
 
 // note writes line to the current case's file alone.
@@ -118,7 +188,45 @@ func (o *caseOutput) close() {
 	}
 }
 
+func (p *acceptanceProxy) refuse(w http.ResponseWriter, why string) {
+	p.mu.Lock()
+	p.refused++
+	p.mu.Unlock()
+	http.Error(w, why, http.StatusServiceUnavailable)
+}
+
+// record keeps a forwarded SYNC with its answer, and the rows of a writer_coverage insert
+// ClickHouse took.
+func (p *acceptanceProxy) record(index int, query string, body []byte, ok bool) {
+	event := proxyEvent{replica: index, ok: ok}
+	switch {
+	case query == "":
+		match := syncQuery.FindSubmatch(bytes.TrimSpace(body))
+		if match == nil {
+			return
+		}
+		event.sync = string(match[1])
+	case strings.HasPrefix(query, "INSERT INTO events.writer_coverage ") && ok:
+		for line := range bytes.SplitSeq(body, []byte("\n")) {
+			var row insertedCoverage
+			if json.Unmarshal(line, &row) == nil {
+				event.rows = append(event.rows, row)
+			}
+		}
+	default:
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.events = append(p.events, event)
+}
+
 func (p *acceptanceProxy) serve(index int, w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	query := r.URL.Query().Get("query")
 	isBus := strings.HasPrefix(query, "INSERT INTO events.bus ")
 	p.mu.Lock()
@@ -126,28 +234,31 @@ func (p *acceptanceProxy) serve(index int, w http.ResponseWriter, r *http.Reques
 	if strings.HasPrefix(query, "INSERT ") {
 		p.last = index
 	}
-	p.served[index]++
 	p.mu.Unlock()
 	if mode == "refuse-bus" && isBus {
-		http.Error(w, "insert refused", http.StatusServiceUnavailable)
+		p.refuse(w, "insert refused")
 		return
 	}
-	if (mode == "before" || mode == "before-refuse") && isBus {
+	if (mode == "before" || mode == "before-refuse" || mode == "hold") && isBus {
 		select {
 		case ch <- struct{}{}:
 		default:
 		}
 		select {
 		case <-r.Context().Done():
+			return
 		case <-release:
 		}
-		if mode == "before-refuse" {
-			http.Error(w, "held insert refused", http.StatusServiceUnavailable)
+		switch mode {
+		case "before-refuse":
+			p.refuse(w, "held insert refused")
+			return
+		case "before":
+			return
 		}
-		return
 	}
 	endpoint.RawQuery = r.URL.RawQuery
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, endpoint.String(), r.Body)
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, endpoint.String(), bytes.NewReader(body))
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return
@@ -159,11 +270,12 @@ func (p *acceptanceProxy) serve(index int, w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	answer, err := io.ReadAll(resp.Body)
 	if err != nil {
 		http.Error(w, err.Error(), 502)
 		return
 	}
+	p.record(index, query, body, resp.StatusCode == http.StatusOK)
 	if mode == "after" && isBus && resp.StatusCode == http.StatusOK {
 		select {
 		case ch <- struct{}{}:
@@ -179,5 +291,5 @@ func (p *acceptanceProxy) serve(index int, w http.ResponseWriter, r *http.Reques
 		w.Header()[k] = v
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = w.Write(body)
+	_, _ = w.Write(answer)
 }

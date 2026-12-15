@@ -104,9 +104,14 @@ func loadSourceProgram(root, target string) (*sourceProgram, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load %s: %w", root, err)
 	}
+	// go/packages keeps what a go list that failed in export mode printed, so
+	// a go command that died partway gives some of paths and no error.
+	if missing := missingPaths(paths, loaded); len(missing) > 0 || len(loaded) != len(paths) {
+		return nil, fmt.Errorf("load %s: the go command gave %d packages for %d input paths, none for: %s", root, len(loaded), len(paths), strings.Join(missing, ", "))
+	}
 	for _, pkg := range loaded {
-		if len(pkg.Errors) > 0 {
-			return nil, fmt.Errorf("load %s: %s", pkg.PkgPath, pkg.Errors[0])
+		if failed := loadFailure(pkg); failed != nil {
+			return nil, fmt.Errorf("load %s: %s", failed.PkgPath, failed.Errors[0])
 		}
 	}
 	program, bodies := ssautil.Packages(loaded, ssa.BuildSerially|ssa.InstantiateGenerics|ssa.GlobalDebug)
@@ -196,6 +201,41 @@ func loadSourceProgram(root, target string) (*sourceProgram, error) {
 	out.collectEntrySignatures()
 	out.indexFunctionFlow()
 	return out, nil
+}
+
+// loadFailure is the package whose error fails the load of pkg, a package of
+// the input, or nil when pkg loaded whole. pkg fails when it holds an error,
+// and when it is ill-typed because a package it imports, directly or not,
+// holds one: go list records a build that failed, such as a compiler the host
+// could not start, on the package it built, not on the input package that
+// imports it. Of the packages ill-typed by an error of their own, loadFailure
+// takes the first, dependencies first, so the error it names is the cause.
+func loadFailure(pkg *packages.Package) *packages.Package {
+	if len(pkg.Errors) == 0 && !pkg.IllTyped {
+		return nil
+	}
+	for failed := range packages.Postorder([]*packages.Package{pkg}) {
+		if len(failed.Errors) > 0 && (failed.IllTyped || failed == pkg) {
+			return failed
+		}
+	}
+	return nil
+}
+
+// missingPaths lists, in the order of paths, each path that no package of
+// loaded has.
+func missingPaths(paths []string, loaded []*packages.Package) []string {
+	got := make(map[string]bool, len(loaded))
+	for _, pkg := range loaded {
+		got[pkg.PkgPath] = true
+	}
+	var missing []string
+	for _, path := range paths {
+		if !got[path] {
+			missing = append(missing, path)
+		}
+	}
+	return missing
 }
 
 func functionPackage(function *ssa.Function) *types.Package {

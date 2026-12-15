@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -109,53 +110,60 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		vectors[index] = embed.Literal(vector)
 	}
 	identity := (&fakeEmbedder{}).Identity()
-	for _, step := range []struct {
-		sql  string
-		args []any
-		want int64
-	}{
-		{`insert into projects (key, name, default_assignee)
-		  select key, key, 'alice' from (
-		    select 'CACHE' as key union all
-		    select 'CACHES' || n from generate_series(1, 100) n
-		  ) p`, nil, 101},
-		{`insert into issues (key, project_key, number, title, created_by, rank)
-		  select key || '-1', key, 1, 'A cache-plan owner', '{"kind":"user","id":"alice"}', 'A'
-		  from projects where key = 'CACHE' or key like 'CACHES%'`, nil, 101},
-		{`insert into messages (issue_key, author, body)
-		  select 'CACHE-1', '{"kind":"user","id":"alice"}'::jsonb, 'A cached window ' || n
-		  from generate_series(1, 5000) n
-		  union all
-		  select key || '-1', '{"kind":"user","id":"alice"}', 'A small scope'
-		  from projects where key like 'CACHES%'`, nil, 5100},
-		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-		  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
-		         $1, ($2::text[])[(row_number() over (order by m.issue_key, m.body))::int]::vector, now(), array['b1']
-		  from messages m join issues i on i.key = m.issue_key
-		  where i.project_key = 'CACHE' or i.project_key like 'CACHES%'
-		  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
-		{`update embeddings e set embedding = v.embedding::vector, model = $1,
-		         embedded_hash = e.content_hash, embedded_at = now()
-		  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
-		          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
-		  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
-		{`insert into comments (issue_key, author, body)
-		  select 'CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind ' || n
-		  from generate_series(1, 20000) n`, nil, 20000},
-		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-		  select 'comment_block', 'comment/' || c.id || '#b1', c.body, md5(c.body), md5(c.body),
-		         $1, ($2::text[])[(row_number() over (order by c.body))::int]::vector, now(), array['b1']
-		  from comments c where c.issue_key = 'CACHE-1'
-		  order by c.body`, []any{identity, vectors[5201:]}, 20000},
-	} {
-		tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
-		if err != nil {
-			t.Fatal(err)
+	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
+		for _, step := range []struct {
+			sql  string
+			args []any
+			want int64
+		}{
+			{`insert into projects (key, name, default_assignee)
+			  select key, key, 'alice' from (
+			    select 'CACHE' as key union all
+			    select 'CACHES' || n from generate_series(1, 100) n
+			  ) p`, nil, 101},
+			{`insert into issues (key, project_key, number, title, created_by, rank)
+			  select key || '-1', key, 1, 'A cache-plan owner', '{"kind":"user","id":"alice"}', 'A'
+			  from projects where key = 'CACHE' or key like 'CACHES%'`, nil, 101},
+			{`insert into messages (issue_key, author, body)
+			  select 'CACHE-1', '{"kind":"user","id":"alice"}'::jsonb, 'A cached window ' || n
+			  from generate_series(1, 5000) n
+			  union all
+			  select key || '-1', '{"kind":"user","id":"alice"}', 'A small scope'
+			  from projects where key like 'CACHES%'`, nil, 5100},
+			// A subscript of the array parameter walks the array to its element for each row,
+			// which doubled the time the twenty thousand comment vectors took to write.
+			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+			  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
+			         $1, v.embedding::vector, now(), array['b1']
+			  from (select m.*, row_number() over (order by m.issue_key, m.body) as n
+			          from messages m join issues i on i.key = m.issue_key
+			         where i.project_key = 'CACHE' or i.project_key like 'CACHES%') m
+			  join unnest($2::text[]) with ordinality v(embedding, n) using (n)
+			  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
+			{`update embeddings e set embedding = v.embedding::vector, model = $1,
+			         embedded_hash = e.content_hash, embedded_at = now()
+			  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
+			          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
+			  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
+			{`insert into comments (issue_key, author, body)
+			  select 'CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind ' || n
+			  from generate_series(1, 20000) n`, nil, 20000},
+			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+			  select 'comment_block', 'comment/' || c.id || '#b1', c.body, md5(c.body), md5(c.body),
+			         $1, v.embedding::vector, now(), array['b1']
+			  from (select c.*, row_number() over (order by c.body) as n from comments c where c.issue_key = 'CACHE-1') c
+			  join unnest($2::text[]) with ordinality v(embedding, n) using (n)
+			  order by c.body`, []any{identity, vectors[5201:]}, 20000},
+		} {
+			tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tag.RowsAffected() != step.want {
+				t.Fatalf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
+			}
 		}
-		if tag.RowsAffected() != step.want {
-			t.Fatalf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
-		}
-	}
+	})
 	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatal(err)
 	}
@@ -215,6 +223,59 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		if !found {
 			t.Errorf("%s: the large project's message arm never walked embeddings_cosine_message_block:\n%s", candidate.name, candidate.plan)
 		}
+	}
+}
+
+// withEmbeddingsGraphsBuiltAfter runs write with each HNSW index of embeddings dropped, then
+// builds each again from the definition the catalog held for it. pgvector inserts a row into a
+// live graph by searching the graph's pages for the row's neighbours, which is most of what
+// writing a fixture of thousands of vectors costs; a build links the same rows in memory.
+// maintenance_work_mem holds such a fixture's whole graph, and one process builds it: a parallel
+// build keeps its graph in shared memory, of which the CI Postgres service has one gigabyte for
+// every test beside this one.
+func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database *store.Store, write func()) {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `
+		select c.relname, pg_get_indexdef(c.oid)
+		  from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam
+		 where i.indrelid = 'embeddings'::regclass and a.amname = 'hnsw'
+		 order by c.relname`)
+	if err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	indexes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var index [2]string
+		return index, row.Scan(&index[0], &index[1])
+	})
+	if err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	if len(indexes) == 0 {
+		t.Fatal("embeddings has no HNSW index to build after the write")
+	}
+	for _, index := range indexes {
+		if _, err := database.Pool.Exec(ctx, "drop index "+pgx.Identifier{index[0]}.Sanitize()); err != nil {
+			t.Fatalf("drop %s: %v", index[0], err)
+		}
+	}
+	write()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the build of the HNSW indexes: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, statement := range []string{"set local maintenance_work_mem = '1GB'", "set local max_parallel_maintenance_workers = 0"} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	for _, index := range indexes {
+		if _, err := tx.Exec(ctx, index[1]); err != nil {
+			t.Fatalf("build %s again: %v", index[0], err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the build of the HNSW indexes: %v", err)
 	}
 }
 
@@ -545,7 +606,7 @@ func meaningStatementAsSearchPicksIt(t *testing.T, database *store.Store, projec
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// The statements of a search naming no kind, which is what this helper's callers run.
-	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, embeddingProjectKeysFilled(ctx, tx), false)
+	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, (&server{}).embeddingProjectKeysFilled(ctx, tx), false)
 	return statement
 }
 
@@ -750,9 +811,7 @@ func seesEveryRow(nodeType string) bool {
 // bitmap heap scan makes, or a filter - and the issue arm's test below asks which, so all three
 // are read, with the join filter a node that names no relation of its own carries. Relation is
 // the table a scan reads, which is how a test asks what stands inside an arm's own limit
-// (TestTheScopedMeaningStatementReadsTheProjectIndex) rather than above it. Rows is the planner's
-// estimate of the rows the node answers, which TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs
-// reads of the count's scan.
+// (TestTheScopedMeaningStatementReadsTheProjectIndex) rather than above it.
 type planNode struct {
 	NodeType    string     `json:"Node Type"`
 	Alias       string     `json:"Alias,omitempty"`
@@ -763,7 +822,6 @@ type planNode struct {
 	Filter      string     `json:"Filter,omitempty"`
 	JoinFilter  string     `json:"Join Filter,omitempty"`
 	SubplanName string     `json:"Subplan Name,omitempty"`
-	Rows        float64    `json:"Plan Rows,omitempty"`
 	Plans       []planNode `json:"Plans,omitempty"`
 }
 

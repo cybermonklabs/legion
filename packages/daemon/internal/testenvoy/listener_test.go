@@ -20,9 +20,11 @@ func TestMain(m *testing.M) {
 
 // startCheckoutListener runs this checkout's listener rather than the pinned release. The
 // listener does not create copied buckets, so the test provisions its server before startup.
+// The server is the in-process pool's, which runs in the test's own process: the container pool
+// would reach the host's Docker daemon, which the sandbox refuses and no key of the test holds.
 func startCheckoutListener(t *testing.T, options testenvoy.Options) *testenvoy.Listener {
 	t.Helper()
-	url := testnats.URL(t)
+	url := testnats.InProcessURL(t)
 	testbuild.ProvisionFixtureBuckets(t, url)
 	return testenvoy.Start(t, testbuild.EnvoyBinary(t, "./cmd/listener"), url, options)
 }

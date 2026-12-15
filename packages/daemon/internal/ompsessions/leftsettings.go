@@ -4,7 +4,7 @@ package ompsessions
 type Kind string
 
 const (
-	// SetInOpening is an entry OpenRead and OpenWrite set, by SET LOCAL or by their last
+	// SetInOpening is an entry the four messages in open.go set, by SET LOCAL or by their last
 	// statement, set_config, which is SET LOCAL's function form.
 	SetInOpening Kind = "set in the opening message"
 	// SetByBegin is an entry the openings' BEGIN clause sets.
@@ -49,7 +49,7 @@ type LeftSetting struct {
 	Kind Kind
 	// Form is how the openings set a SetInOpening entry, and "" for an entry of another kind.
 	Form Form
-	// ReadValue and WriteValue are the text after SET LOCAL <Name> in OpenRead and in OpenWrite:
+	// ReadValue and WriteValue are the text after SET LOCAL <Name> in each read and write message:
 	// "TO DEFAULT" for a SetConfig entry, whose statement sets the parameter's reset value, and ""
 	// for an entry the openings do not set.
 	ReadValue, WriteValue string
@@ -180,7 +180,7 @@ func temporary(table string) LeftSetting {
 //
 // Each entry is one of four kinds:
 //
-//   - SetInOpening: OpenRead and OpenWrite set it, by SET LOCAL with its ReadValue or WriteValue,
+//   - SetInOpening: the four opening messages set it, by SET LOCAL with its ReadValue or WriteValue,
 //     or, for a parameter some supported server lacks, by their last statement,
 //     set_config(s.name, s.reset_val, true), which sets it as SET LOCAL … TO DEFAULT does where
 //     the server has it and sets nothing where it does not. A SET LOCAL of a parameter the server
@@ -356,7 +356,7 @@ var LeftSettings = []LeftSetting{
 		"clause.", "0.001"),
 	setLocal("restrict_nonsystem_relation_kind", "= 'view, foreign-table'", "It refuses each statement that would "+
 		"read or write a view or a foreign table, so a view another login made at a store table's name runs none of "+
-		"its code; PostgreSQL has it from 16.4 on, the oldest server the client supports.", "''"),
+		"its code; 16.4 is the first 16 release with it, and the opening for a server below 17 sets two settings that 16 added, so the oldest server the client supports is 16.4.", "''"),
 	{
 		Name: "row_security", Kind: SetInOpening, Form: SetLocal, ReadValue: "= off", WriteValue: "TO DEFAULT",
 		Reason: "Off in a read, a statement on a table with a row-security policy fails rather than run the policy's " +
@@ -466,9 +466,10 @@ var LeftSettings = []LeftSetting{
 	exempt("md5_password_warnings", "it only adds a warning when CREATE ROLE or ALTER ROLE sets an MD5 password, and "+
 		"no statement of the client sets a password.", "off").on(PostgreSQL18AndLater),
 	setConfig("transaction_timeout", "It ends the session when a transaction of the client runs longer than this. "+
-		"BEGIN starts its timer with the session's value, and a new value stops a running timer only at 0, so the "+
-		"openings set it to 0 right after their search_path, restrict_nonsystem_relation_kind and row_security "+
-		"pins, before the other resets, and the set_config statement sets it back.", "'100ms'", PostgreSQL17AndLater),
+		"The capable openings stop the inherited timer with SET LOCAL transaction_timeout = 0 as their first "+
+		"SQL statement, before BEGIN or any pin executes; the final set_config restores its local reset value. "+
+		"The timer starts before the Query is parsed, so SQL cannot prevent a pre-execution timeout.",
+		"'100ms'", PostgreSQL17AndLater),
 	exempt("vacuum_max_eager_freeze_failure_rate", vacuumOnly, "0").on(PostgreSQL18AndLater),
 	exempt("vacuum_truncate", vacuumOnly, "off").on(PostgreSQL18AndLater),
 

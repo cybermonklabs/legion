@@ -176,10 +176,11 @@ type historyFixture struct {
 }
 
 func newHistoryFixture(t *testing.T) *historyFixture {
-	first, second := os.Getenv("EVENTSTORE_FIRST_URL"), os.Getenv("EVENTSTORE_SECOND_URL")
-	if first == "" || second == "" {
-		t.Fatal("EVENTSTORE_FIRST_URL and EVENTSTORE_SECOND_URL are required")
+	project := os.Getenv("EVENTSTORE_COMPOSE_PROJECT")
+	if project == "" {
+		t.Fatal("EVENTSTORE_COMPOSE_PROJECT is required")
 	}
+	first, second := composeReplica(t, project, "first"), composeReplica(t, project, "second")
 	f := &historyFixture{t: t, ctx: context.Background(), start: time.Now(), first: first, second: second,
 		client: &http.Client{Timeout: time.Minute}, times: newHistoryTimes(), logDir: os.Getenv("EVENTSTORE_LOG_DIR")}
 	if f.logDir == "" {
@@ -190,6 +191,29 @@ func newHistoryFixture(t *testing.T) *historyFixture {
 	f.readExpected()
 	f.startDoor()
 	return f
+}
+
+// composeReplica starts a replica's compose service, which the writer's acceptance can leave
+// stopped, and answers its URL, read from compose, since a start can move its port.
+func composeReplica(t *testing.T, project, service string) string {
+	t.Helper()
+	compose := func(args ...string) string {
+		out, err := exec.Command("docker", append([]string{"compose", "-p", project, "-f", "testdata/compose.yaml"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("compose %s: %v: %s", strings.Join(args, " "), err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	compose("start", service)
+	endpoint := "http://" + compose("port", service, "8123")
+	c := clickhouse{urls: []string{endpoint}, user: "test", password: "test", client: &http.Client{Timeout: 10 * time.Second}}
+	for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(time.Second) {
+		if _, err := c.query(context.Background(), "SELECT 1"); err == nil {
+			return endpoint
+		} else if time.Now().After(deadline) {
+			t.Fatalf("the %s replica does not answer at %s: %v", service, endpoint, err)
+		}
+	}
 }
 
 func (f *historyFixture) as(endpoint, user, password, sql string) (string, error) {
