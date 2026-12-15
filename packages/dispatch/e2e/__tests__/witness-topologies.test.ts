@@ -203,7 +203,7 @@ test("d-api-typist: the API's word a Tab's element takes with it is asserted los
     for (const variant of ["default", "api-b"] as const) {
       const row = plan("K-tab-api-word", order, variant);
       const wanted = rowExpectation(row);
-      expect({ class: wanted.class, lost: wanted.lostAsAtMain }).toEqual({
+      expect({ class: wanted.class, lost: wanted.namedLosses }).toEqual({
         class: "preserved",
         lost: ["word KAPI"],
       });
@@ -216,50 +216,124 @@ test("d-api-typist: the API's word a Tab's element takes with it is asserted los
   }
 });
 
-test("side by side lists: the page's word and box stay in the kept items as at main, and the item written again carries its word", () => {
-  const seed = fixture("witness-K-two-lists-adjacent").pm_json;
-  const edited = (texts: Record<string, string>, checked: string): DocumentJSON => {
-    const visit = (node: DocumentJSON): DocumentJSON => {
-      const first = node.content?.[0]?.content?.[0]?.text;
-      const attrs =
-        node.type === "list_item" ? { ...node.attrs, checked: first === checked } : node.attrs;
-      return {
-        ...node,
-        ...(attrs === undefined ? {} : { attrs }),
-        ...(node.text === undefined ? {} : { text: texts[node.text] ?? node.text }),
-        ...(node.content === undefined ? {} : { content: node.content.map(visit) }),
-      };
+/** `seed` as the API's move of list A leaves it, last in the document, with each text `texts`
+ *  names changed and only the items `checked` names checked. */
+function afterListMove(
+  seed: string,
+  texts: Readonly<Record<string, string>>,
+  checked: readonly string[]
+): DocumentJSON {
+  const tree = fixture(seed).pm_json;
+  const visit = (node: DocumentJSON): DocumentJSON => {
+    const first = node.content?.[0]?.content?.[0]?.text ?? "";
+    const attrs =
+      node.type === "list_item" ? { ...node.attrs, checked: checked.includes(first) } : node.attrs;
+    return {
+      ...node,
+      ...(attrs === undefined ? {} : { attrs }),
+      ...(node.text === undefined ? {} : { text: texts[node.text] ?? node.text }),
+      ...(node.content === undefined ? {} : { content: node.content.map(visit) }),
     };
-    return visit(seed);
   };
-  const atMain = edited({ ATHIRD: "ATHIRDKNEW", BFIRST: "BFIRSTKEPT" }, "BSECOND");
-  const inOwnItems = edited({ AFIRST: "AFIRSTKEPT", ATHIRD: "ATHIRDKNEW" }, "ASECOND");
+  const content = tree.content ?? [];
+  const listA = content.filter(
+    (node) => node.content?.[0]?.content?.[0]?.content?.[0]?.text === "AFIRST"
+  );
+  return visit({
+    ...tree,
+    content: [...content.filter((node) => !listA.includes(node)), ...listA],
+  });
+}
+
+test("side by side lists: the page's word and box stay in the kept items as at main, and the item written again carries its word", () => {
+  const seed = "witness-K-two-lists-adjacent";
+  const atHead = afterListMove(seed, { ATHIRD: "ATHIRDKNEW", BFIRST: "BFIRSTKEPT" }, ["BSECOND"]);
+  const inOwnItems = afterListMove(seed, { AFIRST: "AFIRSTKEPT", ATHIRD: "ATHIRDKNEW" }, [
+    "ASECOND",
+  ]);
+  const unkept = afterListMove(seed, { ATHIRD: "ATHIRDKNEW" }, ["BSECOND"]);
   // Beside a page of the previous release too: the kept items need no carry.
   for (const order of ["api-while-held", "page-before-api"] as const) {
     for (const crossBuild of [false, true]) {
       const row = plan("K-api-move-list-adjacent", order, "default", crossBuild);
       const wanted = rowExpectation(row);
       expect(wanted.class).toBe("preserved");
-      expect(resultFailures(wanted, judged(row.case, atMain))).toEqual([]);
-      expect(misplaced(atMain, wanted)).toEqual([]);
+      expect(resultFailures(wanted, judged(row.case, atHead))).toEqual([]);
+      expect(misplaced(atHead, wanted)).toEqual([]);
       expect(resultFailures(wanted, judged(row.case, inOwnItems))).not.toEqual([]);
       expect(misplaced(inOwnItems, wanted)).not.toEqual([]);
+      // List B is outside the target's list: only the whole document holds its word.
+      expect(misplaced(unkept, wanted).map(({ kind }) => kind)).toEqual(["document shape"]);
     }
   }
 });
 
-test("D1 with two typists: the previous release's page loses its own words, and the case is preserved where no typist is old", () => {
-  const old = rowExpectation(plan("K-api-move-list", "api-while-held", "default"));
-  expect({ class: old.class, lost: old.lost }).toEqual({
-    class: "typed-word loss asserted; rest recorded",
-    lost: ["KEPT"],
-  });
-  for (const [variant, crossBuild] of [
-    ["api-b", true],
-    ["default", false],
-  ] as const) {
-    const row = plan("K-api-move-list", "page-before-api", variant, crossBuild);
-    expect(rowExpectation(row).class, `${variant} ${crossBuild}`).toBe("preserved");
+test("merge base: each whole-list row asserts main's measured document and losses, which the head's fail", () => {
+  const rows = [
+    [
+      "K-api-move-list",
+      afterListMove("witness-K-two-lists", {}, []),
+      afterListMove("witness-K-two-lists", { AFIRST: "AFIRSTKEPT", ATHIRD: "ATHIRDKNEW" }, [
+        "ASECOND",
+      ]),
+    ],
+    [
+      "K-api-move-list-adjacent",
+      afterListMove("witness-K-two-lists-adjacent", { BFIRST: "BFIRSTKEPT" }, ["BSECOND"]),
+      afterListMove(
+        "witness-K-two-lists-adjacent",
+        { ATHIRD: "ATHIRDKNEW", BFIRST: "BFIRSTKEPT" },
+        ["BSECOND"]
+      ),
+    ],
+  ] as const;
+  for (const [id, atMain, atHead] of rows) {
+    for (const order of ["api-while-held", "page-before-api"] as const) {
+      for (const [variant, crossBuild] of [
+        ["default", false],
+        ["default", true],
+        ["api-b", true],
+      ] as const) {
+        const row = { ...plan(id, order, variant, crossBuild), mergeBase: true };
+        const wanted = rowExpectation(row);
+        expect(wanted.class, `${id} ${order} ${variant}`).toBe("lost as at main");
+        expect(resultFailures(wanted, judged(row.case, atMain))).toEqual([]);
+        expect(misplaced(atMain, wanted)).toEqual([]);
+        expect(resultFailures(wanted, judged(row.case, atHead))).not.toEqual([]);
+        expect(misplaced(atHead, wanted)).not.toEqual([]);
+      }
+    }
+  }
+});
+
+test("D1 with two typists: the previous release's page loses its own edits, the other page's word is carried, and the case is preserved where no typist is old", () => {
+  const seed = "witness-K-two-lists";
+  const oldB = afterListMove(seed, { ATHIRD: "ATHIRDKNEW" }, []);
+  const carried = afterListMove(seed, { AFIRST: "AFIRSTKEPT", ATHIRD: "ATHIRDKNEW" }, ["ASECOND"]);
+  const atMain = afterListMove(seed, {}, []);
+  for (const order of ["api-while-held", "page-before-api"] as const) {
+    const row = plan("K-api-move-list", order, "default");
+    const old = rowExpectation(row);
+    expect({ class: old.class, lost: old.namedLosses }).toEqual({
+      class: "lost to a limit",
+      lost: ["box checked=true of the item holding ASECOND", "word KEPT"],
+    });
+    expect(resultFailures(old, judged(row.case, oldB))).toEqual([]);
+    expect(misplaced(oldB, old)).toEqual([]);
+    expect(resultFailures(old, judged(row.case, atMain))).not.toEqual([]);
+    expect(misplaced(atMain, old)).not.toEqual([]);
+    expect(resultFailures(old, judged(row.case, carried))).not.toEqual([]);
+    for (const [variant, crossBuild] of [
+      ["api-b", true],
+      ["default", false],
+    ] as const) {
+      const current = plan("K-api-move-list", order, variant, crossBuild);
+      const wanted = rowExpectation(current);
+      expect(wanted.class, `${variant} ${crossBuild}`).toBe("preserved");
+      expect(resultFailures(wanted, judged(current.case, carried))).toEqual([]);
+      expect(misplaced(carried, wanted)).toEqual([]);
+      expect(misplaced(oldB, wanted)).not.toEqual([]);
+    }
   }
 });
 

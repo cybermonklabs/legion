@@ -67,12 +67,19 @@ export interface CellPlacement extends PlacedText {
   readonly table: TableShape;
 }
 
+/** A top-level block of a document as a placement names it: a paragraph's exact text, or a list's
+ *  shape. */
+export type DocumentBlock = string | ListShape;
+
 /** The list item whose first paragraph's text starts with `item`, text of the item that no step
  *  changes. Its exact text and box are those of the one item of `list` whose text starts so, and
  *  `list` is the outermost list that holds it. */
 export interface ItemPlacement extends PlacedText {
   readonly item: string;
   readonly list: ListShape;
+  /** Where it names them, the document's top-level blocks in order, `list` among them: every
+   *  other list's items with their text and boxes, and every other block's text. */
+  readonly document?: readonly DocumentBlock[];
 }
 
 /** The top-level paragraph whose text starts with `paragraph`, text of it that no step changes.
@@ -101,9 +108,10 @@ export type PlacementExpectation = CellPlacement | ItemPlacement | ParagraphPlac
  *  - `list shape`: the list around the item differs in its type, its items' text, boxes or
  *    nesting, or the item's place in it;
  *  - `document shape`: another top-level block reads other text, or the document has other
- *    top-level blocks, or the paragraph stands elsewhere among them;
- *  - `duplicate`: a word the placement names stands in the tree more often than in its table or
- *    list;
+ *    top-level blocks, or the paragraph stands elsewhere among them; for an item placement that
+ *    names its document, another list differs in its type, its items' text or boxes, too;
+ *  - `duplicate`: a word the placement names stands in the tree more often than in its table,
+ *    list or document;
  *  - `deleted word kept`: a word the order deletes on purpose stands in the tree. */
 export type PlacementFailureKind =
   | "missing target"
@@ -506,7 +514,11 @@ function shapeRead(list: ListShape, target: ItemShape): string {
   return `${list.type}[${items.join(", ")}]`;
 }
 
-function itemFailures(target: Target, placement: ItemPlacement): PlacementFailure[] {
+function itemFailures(
+  target: Target,
+  placement: ItemPlacement,
+  tree: DocumentJSON
+): PlacementFailure[] {
   const wanted = wantedItem(placement.list, placement.item);
   const failures: PlacementFailure[] = [];
   const checked = checkedOf(target.node);
@@ -518,6 +530,23 @@ function itemFailures(target: Target, placement: ItemPlacement): PlacementFailur
   const shape = shapeRead(placement.list, wanted);
   if (actual !== shape) {
     failures.push(failure("list shape", `the list reads ${actual} where ${shape} was wanted`));
+  }
+  const { document } = placement;
+  if (document === undefined) return failures;
+  if (!document.includes(placement.list)) {
+    throw new Error("the placement's document does not hold its list");
+  }
+  const read = (tree.content ?? []).map((node) =>
+    Object.hasOwn(LISTS, node.type)
+      ? listRead(node, target.node)
+      : JSON.stringify(textWithin(node).text)
+  );
+  const named = document.map((block) =>
+    typeof block === "string" ? JSON.stringify(block) : shapeRead(block, wanted)
+  );
+  if (JSON.stringify(read) !== JSON.stringify(named)) {
+    const detail = `the document's top-level blocks read ${read.join(" | ")} where ${named.join(" | ")} was wanted`;
+    failures.push(failure("document shape", detail));
   }
   return failures;
 }
@@ -544,7 +573,7 @@ function occurrences(text: string, word: string): number {
 }
 
 /** Each of `words` that the tree's text blocks hold more often than `texts`, the texts of the
- *  placement's table or list, hold it. */
+ *  placement's table, list or document, hold it. */
 function duplicateFailures(
   blocks: readonly Placed[],
   words: readonly string[],
@@ -576,13 +605,13 @@ function deletedFailures(
 }
 
 /** The failures of `tree` against `placement`: its target found by `find`, the shape around it
- *  read by `around`, and `texts`, every text of the placement's table or list. */
+ *  read by `around`, and `texts`, every text of the placement's table, list or document. */
 function placementFailures<Of extends PlacementExpectation>(
   tree: DocumentJSON,
   placement: Of,
   texts: readonly string[],
   find: (tree: DocumentJSON, placement: Of) => Target | PlacementFailure,
-  around: (target: Target, placement: Of) => PlacementFailure[]
+  around: (target: Target, placement: Of, tree: DocumentJSON) => PlacementFailure[]
 ): PlacementFailure[] {
   const wanted = wantedText(placement);
   const starts = wordStarts(wanted, placement.words);
@@ -595,7 +624,7 @@ function placementFailures<Of extends PlacementExpectation>(
   return [
     ...textFailures(target, wanted, placement.words, blocks),
     ...markFailures(target, wanted, placement.words, starts),
-    ...around(target, placement),
+    ...around(target, placement, tree),
     ...duplicateFailures(blocks, named, texts),
     ...deleted,
   ];
@@ -611,7 +640,10 @@ export function placementOf(
   placement: PlacementExpectation
 ): PlacementFailure[] {
   if ("item" in placement) {
-    const texts = itemsOf(placement.list).map((item) => item.text);
+    const blocks = placement.document ?? [placement.list];
+    const texts = blocks.flatMap((block) =>
+      typeof block === "string" ? [block] : itemsOf(block).map((item) => item.text)
+    );
     return placementFailures(tree, placement, texts, itemTarget, itemFailures);
   }
   if ("paragraph" in placement) {

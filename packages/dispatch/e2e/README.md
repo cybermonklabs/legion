@@ -1039,6 +1039,8 @@ An API write on b is a previous-release write.
 A new typist carries beside either release's page or server, except an API list-type replace on the previous server:
 that server mints fresh IDs, so the new page finds no target (R4's limit).
 An old typist carries nothing (D1).
+Where a case names the result D1 gives (`whenOld` in `witness/cases.ts`), the row asserts exactly its losses and its whole document (`lost to a limit`):
+in `K-api-move-list` beside an old page B, B's `KEPT` and box are lost and page A's `KNEW` is carried.
 A new page promoter leaves one copy of matching runs (R2); only an API and an old page promoting leave `AA1` and `AA2` (D6).
 The marker-only producer's `page-before-api` rows follow the same limits:
 neither of its reads shows `KEPT`, so a previous-release typist (D1) or the API on the previous server (R4) loses it.
@@ -1077,6 +1079,7 @@ The record's `expectation` and the list reporter's title (`[main: <class>]`) say
 
 - `lost as at main`: exactly #8471's recorded word losses, on every judged surface, including
   `K-markdown-replace page-before-api`, where item 2 reads `KTARGET` and `KEPT` is lost;
+  for a case #8471 did not record, exactly the losses and the whole document measured at the merge base (`atMergeBase` in `witness/cases.ts`), as in `K-api-move-list` and `K-api-move-list-adjacent`;
 
 - `doubled header`: `AA1` and `AA2` in the two-header-delete rows;
 

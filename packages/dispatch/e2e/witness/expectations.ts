@@ -7,10 +7,11 @@
  *  an API beside an old page, with no new page promoter, leaves AA1 and AA2 (D6).
  *
  *  mainResults keeps the losses the witness child recorded at main, separate from knownLoss's
- *  skip list. Unmeasured compatibility variants assert typed-word loss and record the rest.
- *  Merge-base mode asserts recorded losses, doubled headers, deliberate deletes and the
- *  typed-word loss of the marker-only producer's page-before-api rows; every other row records
- *  and passes.
+ *  skip list; a case's `atMergeBase` keeps main's result measured for a case it did not record.
+ *  Unmeasured compatibility variants assert typed-word loss and record the rest.
+ *  Merge-base mode asserts recorded and measured losses, doubled headers, deliberate deletes and
+ *  the typed-word loss of the marker-only producer's page-before-api rows; every other row
+ *  records and passes.
  *  The README gives the run commands and the full topology/expectation table. */
 
 import { binaryB, harnessProcessCount } from "../harness-processes";
@@ -183,13 +184,17 @@ export const doubledHeader: PlacementExpectation = {
  *    the change's result, a carried word among them;
  *  - `one copy`: the same, for two header-row promotions that a page of this release dedupes (R2);
  *  - `doubled header`: no loss, and the header cells `AA1` and `AA2` (`doubledHeader`);
- *  - `lost as at main`: exactly the words `main` lost, on every surface the judge read;
+ *  - `lost as at main`: exactly the words `main` lost, on every surface the judge read; or, where
+ *    the case names `main`'s measured result (`WitnessCase.atMergeBase`), exactly its losses and
+ *    its placement;
  *  - `deletion control`: the same delete as with the change: its placement, its deleted words, and
  *    no word a step deletes on purpose standing anywhere;
  *  - `typed-word loss asserted; rest recorded`: a limit with no main record (an unmeasured
  *    compatibility variant, or the marker-only producer's page-before-api row at merge base)
  *    asserts only that the typist's net added words are absent; its other observations have no
  *    main oracle;
+ *  - `lost to a limit`: a limit whose result the case names (`WitnessCase.whenOld`): exactly its
+ *    losses on every surface, and its placement;
  *  - `recorded only`: its verdict is recorded and the row passes;
  *  - `not producible`: the schema result. */
 export type RowClass =
@@ -199,6 +204,7 @@ export type RowClass =
   | "lost as at main"
   | "deletion control"
   | "typed-word loss asserted; rest recorded"
+  | "lost to a limit"
   | "recorded only"
   | "not producible";
 
@@ -207,11 +213,14 @@ export interface RowExpectation {
   /** Which line of the table, decision or record gives it. */
   readonly why: string;
   readonly placement?: PlacementExpectation;
-  /** For `lost as at main`: the words `main` lost on every surface. */
+  /** For `lost as at main` from the witness child's record: the words `main` lost on every
+   *  surface; for `typed-word loss asserted; rest recorded`: the typed words asserted absent. */
   readonly lost?: readonly string[];
-  /** For `preserved`: the losses every surface shows as at `main`, each `<kind> <what>` as the
-   *  judge names it (`WitnessCase.asAtMain`). */
-  readonly lostAsAtMain?: readonly string[];
+  /** The losses every surface shows beyond `lost`'s words, each `<kind> <what>` as the judge
+   *  names it: for `preserved`, those the spec leaves as `main` gives them
+   *  (`WitnessCase.asAtMain`); otherwise the measured result's (`WitnessCase.atMergeBase`,
+   *  `WitnessCase.whenOld`). */
+  readonly namedLosses?: readonly string[];
 }
 
 /** A row as `rowExpectation` reads it. */
@@ -315,6 +324,15 @@ export function rowExpectation(row: RowPlace): RowExpectation {
       return { class: "deletion control", why, ...placed(placement) };
     }
     if (main !== undefined) return { class: "lost as at main", lost: main.lost, why: main.record };
+    const measured = witnessCase.atMergeBase?.[order];
+    if (measured !== undefined) {
+      return {
+        class: "lost as at main",
+        namedLosses: measured.lost,
+        placement: measured.placement,
+        why: "main's result, measured at the merge base",
+      };
+    }
     // The fixture producer's rows have main records, so this row is the marker-only producer's.
     if (structural && retypedByApi && order === "page-before-api") {
       return limit(
@@ -350,10 +368,19 @@ export function rowExpectation(row: RowPlace): RowExpectation {
       ? typistsOf(witnessCase).filter(previous)
       : [];
   if (oldTypists.length > 0) {
-    return limit(
-      "decision D1: a typist's page runs the previous release, so it carries nothing",
-      oldTypists
-    );
+    const why = "decision D1: a typist's page runs the previous release, so it carries nothing";
+    const [only, ...more] = oldTypists;
+    const measured =
+      only === undefined || more.length > 0 ? undefined : witnessCase.whenOld?.[only]?.[order];
+    if (measured !== undefined) {
+      return {
+        class: "lost to a limit",
+        namedLosses: measured.lost,
+        placement: measured.placement,
+        why,
+      };
+    }
+    return limit(why, oldTypists);
   }
   const apiPrevious = row.crossBuild && topology.writers.api === "b";
   if (structural && retypedByApi && apiPrevious) {
@@ -367,7 +394,7 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     class: "preserved",
     why: preservedWhy(row),
     ...placed(placement),
-    ...(atMain === undefined ? {} : { lostAsAtMain: atMain.lost }),
+    ...(atMain === undefined ? {} : { namedLosses: atMain.lost }),
   };
 }
 
@@ -404,7 +431,7 @@ export function resultFailures(want: RowExpectation, read: Judgement | null): st
   const wanted = read.surfaces
     .flatMap((surface) => [
       ...words.map((word) => `${surface}: word ${word}`),
-      ...(want.lostAsAtMain ?? []).map((loss) => `${surface}: ${loss}`),
+      ...(want.namedLosses ?? []).map((loss) => `${surface}: ${loss}`),
     ])
     .sort();
   if (want.class === "typed-word loss asserted; rest recorded") {

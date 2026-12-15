@@ -42,7 +42,15 @@
  *  and each seed to the words, marks and box states its case names. */
 
 import type { BoxExpectation, Deletion, FixtureExpectation, MarkExpectation } from "./judge";
-import type { ItemShape, ListShape, ListType, PlacedWord, PlacementExpectation } from "./placement";
+import type {
+  DocumentBlock,
+  ItemPlacement,
+  ItemShape,
+  ListShape,
+  ListType,
+  PlacedWord,
+  PlacementExpectation,
+} from "./placement";
 
 /** The class a case belongs to; `report.ts` groups records by class and process count. */
 export type WitnessClass =
@@ -326,6 +334,15 @@ export interface WitnessCase {
    *  `main` does with them in each order, as measured at the merge base; a row of this release
    *  asserts the same beside its placement (`rowExpectation`, `run.ts`). */
   readonly asAtMain?: Readonly<Partial<Record<OrderId, ResultAtMain>>>;
+  /** For a case the witness child recorded no result of: what `main` gives in each order, the
+   *  same in every topology, as measured at the merge base. A merge-base run asserts it. */
+  readonly atMergeBase?: Readonly<Partial<Record<OrderId, MeasuredResult>>>;
+  /** What each order gives where the named typist's page alone runs the previous release and so
+   *  carries nothing (decision D1), as measured. Such a row asserts it in place of the loss of
+   *  that typist's words alone. */
+  readonly whenOld?: Readonly<
+    Partial<Record<"A" | "B", Readonly<Partial<Record<OrderId, MeasuredResult>>>>>
+  >;
 }
 
 /** What `main` does with the edits `WitnessCase.asAtMain` names. */
@@ -336,6 +353,13 @@ export interface ResultAtMain {
   /** Whether the server refuses the API's write with `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as
    *  the page's replacement, applied while the write was parked, removed the text it writes. */
   readonly refused?: true;
+}
+
+/** A run's whole result: each loss every surface shows, named as `ResultAtMain.lost` names it,
+ *  and where the text stands (`placementOf`). */
+export interface MeasuredResult {
+  readonly lost: readonly string[];
+  readonly placement: PlacementExpectation;
 }
 
 /** The kinds of list item: plain, checked and unchecked. */
@@ -402,13 +426,13 @@ function deleting(words: readonly string[], more: Partial<Deletion> = {}): Delet
   return { boxes: more.boxes ?? [], marks: more.marks ?? [], words };
 }
 
-/** `placement` in each order `orders` names, on one process and on two. */
-function inEveryOrder(
+/** `value` in each order `orders` names, on one process and on two. */
+function inEveryOrder<Value>(
   orders: WitnessCase["orders"],
-  placement: PlacementExpectation
-): Partial<Record<OrderId, PlacementExpectation>> {
+  value: Value
+): Partial<Record<OrderId, Value>> {
   const every = [...orders.oneProcess, ...orders.twoProcesses];
-  return Object.fromEntries(every.map((order) => [order, placement]));
+  return Object.fromEntries(every.map((order) => [order, value]));
 }
 
 /** A word of a placement's target with the marks each of its characters carries. */
@@ -1356,6 +1380,62 @@ function listA(first: string, second: ItemShape, third: string): ListShape {
   return { items: [item(first, false), second, item(third, false)], type: "bullet_list" };
 }
 
+/** The item ATHIRD, with KNEW typed after it where `knew` holds, in list A of `first` and
+ *  `second`, which stands last in the document after the top-level blocks `before`. */
+function athird(
+  before: readonly DocumentBlock[],
+  first: string,
+  second: ItemShape,
+  knew: boolean
+): ItemPlacement {
+  const list = listA(first, second, knew ? "ATHIRDKNEW" : "ATHIRD");
+  return {
+    document: [...before, list],
+    item: "ATHIRD",
+    list,
+    words: knew ? [placed("ATHIRD"), placed("KNEW")] : [placed("ATHIRD")],
+  };
+}
+
+/** The blocks above the moved list A on `witness-K-two-lists`: Intro, Middle and list B,
+ *  untouched. */
+const listBAfterMiddle: readonly DocumentBlock[] = [
+  "Intro",
+  "Middle",
+  { items: [item("BFIRST", false), item("BSECOND", false)], type: "bullet_list" },
+];
+
+/** The blocks above the moved list A on `witness-K-two-lists-adjacent`: Intro and the element
+ *  the rewrite kept, which reads list B and holds page B's word and box. */
+const keptListB: readonly DocumentBlock[] = [
+  "Intro",
+  { items: [item("BFIRSTKEPT", false), item("BSECOND", true)], type: "bullet_list" },
+];
+
+/** The judge's names for the whole-list move's box changes a run loses: ASECOND's check, and
+ *  BSECOND, which page B's check reaches in the kept element. */
+const ASECOND_CHECKED = "box checked=true of the item holding ASECOND";
+const BSECOND_UNCHECKED = "box checked=false of the item holding BSECOND";
+
+/** Each writer of the whole-list move alone, where it leaves list A. */
+const listMoveAlone: WriterPlacements = {
+  A: {
+    item: "ATHIRD",
+    list: listA("AFIRST", item("ASECOND", false), "ATHIRDKNEW"),
+    words: [placed("ATHIRD"), placed("KNEW")],
+  },
+  api: {
+    item: "ATHIRD",
+    list: listA("AFIRST", item("ASECOND", false), "ATHIRD"),
+    words: [placed("ATHIRD")],
+  },
+  B: {
+    item: "ATHIRD",
+    list: listA("AFIRSTKEPT", item("ASECOND", true), "ATHIRD"),
+    words: [placed("ATHIRD")],
+  },
+};
+
 const typeKeptInsideStrongItem: WitnessStep = {
   adds: [KEPT],
   deletes: deleting([]),
@@ -1543,7 +1623,8 @@ const apiDeleteLastItem: WitnessStep = {
 
 /** One list variant: its seed (`witness-K-bullet` unless named), its held steps and the steps
  *  before and after them, the orders it runs in (the API's where it writes and the pages'
- *  otherwise, unless named), held in each to `placement`, on line 5 of the table unless named. */
+ *  otherwise, unless named), held in each to `placement`, on line 5 of the table unless named,
+ *  and to `atMergeBase` and `whenOld` where named. */
 function listScenario(spec: {
   readonly id: string;
   readonly seed?: Seed;
@@ -1556,16 +1637,30 @@ function listScenario(spec: {
   readonly placement: PlacementExpectation;
   readonly alone: WriterPlacements;
   readonly asAtMain?: WitnessCase["asAtMain"];
+  readonly atMergeBase?: MeasuredResult;
+  readonly whenOld?: Partial<Record<"A" | "B", MeasuredResult>>;
 }): Scenario {
   const api = spec.steps.some((step) => step.writer === "api");
   const orders = spec.orders ?? (api ? apiOrders : pageOrders);
   const seed = spec.seed ?? bulletSeed;
+  const { atMergeBase, whenOld } = spec;
   return {
     alone: spec.alone,
     case: {
       ...(spec.after === undefined ? {} : { after: spec.after }),
       ...(spec.before === undefined ? {} : { before: spec.before }),
       ...(spec.asAtMain === undefined ? {} : { asAtMain: spec.asAtMain }),
+      ...(atMergeBase === undefined ? {} : { atMergeBase: inEveryOrder(orders, atMergeBase) }),
+      ...(whenOld === undefined
+        ? {}
+        : {
+            whenOld: Object.fromEntries(
+              Object.entries(whenOld).map(([typist, result]) => [
+                typist,
+                inEveryOrder(orders, result),
+              ])
+            ),
+          }),
       className: "list-kind-and-tab",
       expected: "no loss",
       fixture: seed.fixture,
@@ -1847,56 +1942,43 @@ const listScenarios: readonly Scenario[] = [
   // The API moves a whole list past a shorter one while page B types into one of its items and
   // checks another's box and page A types into a third. With a paragraph between the lists, both
   // servers write the moved list again, each item with its block id, and the carry keeps every
-  // edit in its own item, which main loses. With the lists side by side, the rewrite keeps the
-  // moved list's element and writes the other list's items into it: B's word and box stay in the
-  // kept items, which then read BFIRST and BSECOND, as at main, and ATHIRD, written again with its
-  // block id, takes A's word back, which main loses.
-  ...(
-    [
-      [
-        "K-api-move-list",
-        twoListsSeed,
-        listA("AFIRSTKEPT", item("ASECOND", true), "ATHIRDKNEW"),
-        undefined,
-      ],
-      [
-        "K-api-move-list-adjacent",
-        adjacentListsSeed,
-        listA("AFIRST", item("ASECOND", false), "ATHIRDKNEW"),
-        [
-          "box checked=true of the item holding ASECOND",
-          "box checked=false of the item holding BSECOND",
-        ],
-      ],
-    ] as const
-  ).map(([id, seed, moved, lost]) =>
-    listScenario({
-      alone: {
-        A: {
-          item: "ATHIRD",
-          list: listA("AFIRST", item("ASECOND", false), "ATHIRDKNEW"),
-          words: [placed("ATHIRD"), placed("KNEW")],
-        },
-        api: {
-          item: "ATHIRD",
-          list: listA("AFIRST", item("ASECOND", false), "ATHIRD"),
-          words: [placed("ATHIRD")],
-        },
-        B: {
-          item: "ATHIRD",
-          list: listA("AFIRSTKEPT", item("ASECOND", true), "ATHIRD"),
-          words: [placed("ATHIRD")],
-        },
+  // edit in its own item, which main loses; a page of the previous release carries nothing (D1).
+  // With the lists side by side, the rewrite keeps the moved list's element and writes the other
+  // list's items into it: B's word and box stay in the kept items, which then read BFIRST and
+  // BSECOND, as at main, and ATHIRD, written again with its block id, takes A's word back, which
+  // main loses. Each document is the one measured at the head and at the merge base.
+  listScenario({
+    alone: listMoveAlone,
+    atMergeBase: {
+      lost: [ASECOND_CHECKED, `word ${KEPT}`, "word KNEW"],
+      placement: athird(listBAfterMiddle, "AFIRST", item("ASECOND", false), false),
+    },
+    id: "K-api-move-list",
+    placement: athird(listBAfterMiddle, "AFIRSTKEPT", item("ASECOND", true), true),
+    seed: twoListsSeed,
+    steps: [apiMoveLongerList, typeKeptAndCheckASecond, typeNewAfterAThird],
+    whenOld: {
+      B: {
+        lost: [ASECOND_CHECKED, `word ${KEPT}`],
+        placement: athird(listBAfterMiddle, "AFIRST", item("ASECOND", false), true),
       },
-      ...(lost === undefined
-        ? {}
-        : { asAtMain: { "api-while-held": { lost }, "page-before-api": { lost } } }),
-      id,
-      placement: { item: "ATHIRD", list: moved, words: [placed("ATHIRD"), placed("KNEW")] },
-      seed,
-      steps: [apiMoveLongerList, typeKeptAndCheckASecond, typeNewAfterAThird],
-    })
-  ),
+    },
+  }),
+  listScenario({
+    alone: listMoveAlone,
+    asAtMain: {
+      "api-while-held": { lost: [ASECOND_CHECKED, BSECOND_UNCHECKED] },
+      "page-before-api": { lost: [ASECOND_CHECKED, BSECOND_UNCHECKED] },
+    },
+    atMergeBase: {
+      lost: [ASECOND_CHECKED, BSECOND_UNCHECKED, "word KNEW"],
+      placement: athird(keptListB, "AFIRST", item("ASECOND", false), false),
+    },
+    id: "K-api-move-list-adjacent",
+    placement: athird(keptListB, "AFIRST", item("ASECOND", false), true),
+    seed: adjacentListsSeed,
+    steps: [apiMoveLongerList, typeKeptAndCheckASecond, typeNewAfterAThird],
+  }),
   ...[deleteLastItem, apiDeleteLastItem].map((remove) =>
     listScenario({
       alone: {
