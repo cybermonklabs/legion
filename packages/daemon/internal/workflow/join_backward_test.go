@@ -12,8 +12,8 @@ import (
 )
 
 // A step of a join sends the work back with its own report, never with a move: the task returns
-// once, after each step of the join reported, to the earliest step the reports name (R25 of
-// dispatch://INFRA-3570/spec), and a move back from the tester or the reviewer while the join runs
+// once, after each step of the join reported, to the earliest step the reports name, and a move
+// back from the tester or the reviewer while the join runs
 // would return it before the other step reported. So the move is refused BACKWARD_REFUSED
 // (backwardRefusal), whichever step of either order sends it and whichever earlier step it names,
 // by its phase or by its place (returnTo): the task stays at the join with both steps running,

@@ -28,8 +28,8 @@ type exampleStand struct {
 // of a role share one key and one agent in every task, and each key's agent holds the name
 // record.NameAgents gives the first agent of its role, the role's own (claim.RoleAgentName), so
 // each step starts on that name's claim and that agent's completion is the run's worker's. Each
-// task works on the branch the starts of a plan give it, a on the issue's own legion/LEGION-208
-// and each other task on legion/LEGION-208.<id>, where its own pull request is open at
+// task works on the branch the starts of a plan give it, a on the issue's own legion/<KEY>
+// and each other task on legion/<KEY>.<id>, where its own pull request is open at
 // head-<id>: #1 for a (which takes the place of stepRoot's #42 on that branch) to #5 for e, in
 // task order.
 func seedExamplePlan(t *testing.T, pool *pgxpool.Pool, at phase.Phase, stands map[string]exampleStand) record.Issue {

@@ -180,7 +180,7 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 	resumes := []ReleasedWake{
 		// Woken a minute ago: the replacement pod is still being built.
 		{Claim: fresh.Token, ClockAt: strandedNow.Add(-time.Minute)},
-		// Woken well past the bound with no turn, for both claims of LEGION-3's pod.
+		// Woken well past the bound with no turn, for both claims of the stuck pod.
 		{Claim: stuck.Token, ClockAt: strandedNow.Add(-30 * time.Minute)},
 		{Claim: architect.Token, ClockAt: strandedNow.Add(-30 * time.Minute)},
 		// The same fact already recorded by the stuck pass, whatever the wake's age reads as now.

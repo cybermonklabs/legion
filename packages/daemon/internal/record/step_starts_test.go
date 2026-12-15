@@ -605,7 +605,7 @@ func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
 
 // A claim's run is a run that stores that claim (Run.Claim), never a run of a step whose plan step
 // names the claim's agent: a keyed agent of another role runs that step on the step's role's own
-// claim (PlaceAgents). Under LEGION-1's plan `implementer:a tester:a reviewer`, key a's agent is
+// claim (PlaceAgents). Under the issue's plan `implementer:a tester:a reviewer`, key a's agent is
 // named implementer, and the tester step it is named on runs on the tester's own claim. The
 // implementer's run of step 1 raised entry 1 and ended; the tester's run of step 2 raised the
 // tester's entry 1 and runs. The implementer's claim reads its own ended run, at entry 1 too, and
@@ -690,7 +690,7 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 			worker := claim.Token("legion-legion-legion-1-" + string(tc.role))
 			place2 := StepPlace{Task: "a", Kind: PlaceStep, Place: 2}
 			at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
-			// give writes version of LEGION-1's plan at generation 1: its one task a, running at
+			// give writes version of the issue's plan at generation 1: its one task a, running at
 			// step 2, with a step of each of roles in order.
 			give := func(tx pgx.Tx, version int, roles ...string) {
 				t.Helper()

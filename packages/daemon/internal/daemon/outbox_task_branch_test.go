@@ -231,12 +231,12 @@ func TestATaskWithNoNeedsStartsAtTheDefaultBranch(t *testing.T) {
 }
 
 // A next change starts its tasks on the work its issue's earlier generation merged, so a task of
-// the change starts at its base's head now. Generation 1 gave task b legion/LEGION-208.b, which
+// the change starts at its base's head now. Generation 1 gave task b a branch, which
 // GitHub keeps at b's head of then, and main moved on with the merge. At generation 2, the issue's
 // next change, b's start gives it a branch GitHub does not have, and its branch row makes that
-// branch at main's head, leaving legion/LEGION-208.b where it stood.
+// branch at main's head, leaving generation 1's branch of b where it stood.
 //
-// The fault it catches is the next change's b handed legion/LEGION-208.b again, which its row finds
+// The fault it catches is the next change's b handed generation 1's branch again, which its row finds
 // on GitHub and leaves at generation 1's head (its control: TestATaskWithNoNeedsStartsAtTheDefaultBranch,
 // where a generation that gave the name no task before makes the branch at main's head).
 func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {

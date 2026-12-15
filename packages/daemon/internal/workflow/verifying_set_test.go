@@ -214,7 +214,7 @@ func TestTheCloseWaitsNoticeNamesTheMergeItsChecksRead(t *testing.T) {
 	}
 }
 
-// relinkedEarlierRunMerge runs LEGION-209, a member of r's tree, into a next change whose own pull
+// relinkedEarlierRunMerge runs a member of r's tree into a next change whose own pull
 // request merged in the run before: it starts its run with its own #43 open and links it, a person
 // sets it done, GitHub then merges #43 into main, and a person sets it back to todo. Its work
 // merged, so the todo starts one next change of it rather than a new run (nextChangeOf43),
@@ -263,7 +263,7 @@ func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
 	return merge
 }
 
-// nextChangeOf43 fails the test unless LEGION-209, closed with its own sjawhar/legion#43 merged and
+// nextChangeOf43 fails the test unless the child, closed with its own sjawhar/legion#43 merged and
 // then set back to todo by a person, stands on the next change that todo started, as
 // StartNextChange writes it: generation 4, admitted with the status todo, its one change open, and
 // following #43's merge at merge-43 (record.Issue.NextChangeFollows). A request for new work on a
@@ -320,13 +320,13 @@ func lateMergeRecordedNothing(t *testing.T, r *retroRig, what string, standing p
 
 // The issue's own merge that GitHub made before the run began is no merge of that run
 // (dispatch://INFRA-5910 D6): no fact of the run records it, so no read there opens the check of a
-// merge of an earlier run. Three rows bring LEGION-209's next run, or its next change, its own #43,
+// merge of an earlier run. Three rows bring the child's next run, or its next change, its own #43,
 // merged before the run began:
 //
 //   - a link removed and added again (relinkedEarlierRunMerge): a person's todo after #43 merged
-//     into main starts LEGION-209's next change rather than a new run,
+//     into main starts the child's next change rather than a new run,
 //     and the read of the new link records nothing of #43, merged at 11:00 in the run before, the
-//     change's run having begun at 13:00; the change opens its own #44 on legion/LEGION-209, and
+//     change's run having begun at 13:00; the change opens its own #44 on the child's branch, and
 //     the architect is told nothing of #43;
 //   - a merge event of a row the clear kept open: a person sets LEGION-209 done while #43 is open,
 //     GitHub merges it at 11:00 and its event does not reach the daemon then, and a person sets
@@ -744,12 +744,11 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 // The owning architect's done on a child's next change that a person's request started is set
 // back (D16, door 7; closesByChecks): the change's work is the merged work, which its checks or a
 // person close, and the owning architect does not end a person's request alone.
-// LEGION-209's own #43 merged after a person's done, and a person's
+// The child's own #43 merged after a person's done, and a person's
 // todo then started its next change rather than a new run (R1). A link of #43 removed and added
 // again is read with nothing recorded of #43, which GitHub merged before the change's run began
-// (relinkedEarlierRunMerge; decision
-// dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64). The root's architect then
-// writes done on LEGION-209: the done is set back, LEGION-209 stays out of done, the root's
+// (relinkedEarlierRunMerge). The root's architect then
+// writes done on the child: the done is set back, the child stays out of done, the root's
 // architect is told so (architectsDoneSetBack), and the set-back opens no check of #43.
 //
 // The faults it catches: a read that records the child's merge of the run before; a door that lets

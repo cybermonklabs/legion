@@ -1339,7 +1339,7 @@ func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase
 // the current generation's pull requests have such a row. The issue's own merge, whose report may
 // name no merged_at, is written so at its report, and the merge of the issue's set that its checks
 // read, a linked pull request's included, at the move of the issue's merge into verifying
-// (workflow's keepMergeOfRun, dispatch://INFRA-5910 D6). Of a planned run's task pull requests,
+// (workflow's keepMergeOfRun). Of a planned run's task pull requests,
 // callers give only the merge task's merge (StoredPlan.MergingTask); a sibling task's externally
 // merged pull request is no merge of the issue. A clear can delete several merged rows of
 // an issue at once, each standing until the delete, so it saves the merge of one alone, by a rule

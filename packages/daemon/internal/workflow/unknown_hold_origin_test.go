@@ -119,7 +119,7 @@ func legacyTaskAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 //
 // The fault it catches is an unknown origin read as the admitted of no act (its control:
 // record.TaskStanding's `from = ""` read as `from = phase.Admitted`,
-// under which LEGION-321 stands held from admitted, at admitted, and keeps no slot under the rule
+// under which that issue stands held from admitted, at admitted, and keeps no slot under the rule
 // where held keeps one).
 func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *testing.T) {
 	t.Parallel()
@@ -211,7 +211,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 //
 // The fault it catches is a release of a hold at no act that leaves the task running at no act,
 // where no role works. Its control replaces ReleaseTask's expression below with 'running', under
-// which LEGION-331's task runs at no act:
+// which the released issue's task runs at no act:
 //
 //	case when running_kind = '' then 'waiting' else 'running' end
 func TestTheUnknownOriginOfALegacyHoldLivesAsLongAsItsHold(t *testing.T) {

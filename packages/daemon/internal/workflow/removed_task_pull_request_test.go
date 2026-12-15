@@ -65,10 +65,10 @@ func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *
 
 // A task that a later version removes closes its pull request, and its row goes in the version's
 // transaction. Task a runs its tester's step on the issue's branch, b stopped at its implementer's
-// step with its open pull request #2 on legion/LEGION-208.b, and z, the task that merges, waits on
+// step with its open pull request #2 on its own branch, and z, the task that merges, waits on
 // both. Version 2 removes b: one row closes #2 with the comment `Task b was removed from the plan.`,
 // and the record holds no row of #2. Version 3 adds b back: b is a new task, which starts on
-// legion/LEGION-208.b.2, a branch the generation gave to no task before. GitHub's close of #2,
+// a second branch, one the generation gave to no task before. GitHub's close of #2,
 // which the row asked for, finds no row, before b's implementer opens #3 there and after it: it
 // moves no task, and writes no row of b and no outbox row; and once #3 is open, b's row holds #3.
 //
@@ -146,8 +146,8 @@ func TestARemovedTaskClosesItsPullRequest(t *testing.T) {
 }
 
 // The row of a removed task's pull request goes whatever its state, so no task reads it as its
-// own. Task a holds the issue's branch, legion/LEGION-208, where its pull request #42 is open or
-// closed, and stopped at its implementer's step; b runs its tester's step on legion/LEGION-208.b;
+// own. Task a holds the issue's branch, where its pull request #42 is open or
+// closed, and stopped at its implementer's step; b runs its tester's step on its own branch;
 // z, the task that merges, waits on both, with no branch yet. Version 2 removes a: #42's row goes,
 // so neither z's pull request nor the issue's merge reads #42, and the open #42 alone is closed,
 // with the comment `Task a was removed from the plan.`.
@@ -207,10 +207,10 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 
 // A version that replaces the stopped one task of a plan of one task keeps the issue's open pull
 // request on legion/<KEY> open, and its row, as the task's own. Task x, an implementer's, runs on
-// legion/LEGION-208, the branch its start gave it as the one task of a plan of one
+// the issue's branch, the one its start gave it as the one task of a plan of one
 // (record.Store.AssignTaskBranch), with its open pull request #42 there; its owner stops it, and
 // version 2 gives task y in its place. No row closes #42, #42's row stands, y starts on
-// legion/LEGION-208, and #42 is y's pull request and the issue's merge: the issue goes on on its
+// that branch, and #42 is y's pull request and the issue's merge: the issue goes on on its
 // branch and its pull request, as an issue of one task does whose version replaces its task.
 //
 // The fault it catches is a replacement that closes the one pull request of an issue of one task

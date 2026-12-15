@@ -1323,7 +1323,7 @@ type ClaimView struct {
 	// behind is already rewriting a working copy the issue's roles may share. So a reader
 	// deciding who may adopt that working copy counts a send in flight as a turn (the daemon's
 	// claimInTurn, supervise's Deps.IssueInTurn, TurnIn): two roles of one issue that each read
-	// the other as idle would otherwise adopt it at the same moment (dispatch://INFRA-314).
+	// the other as idle would otherwise adopt it at the same moment.
 	SendInFlight bool
 	// SendCopy is the working copy the send in flight adopts and asks for a turn in, by its branch
 	// (Delivery.BranchOf): the copy of the phase task it sends (sending.copy). It is "" while no
@@ -3797,7 +3797,7 @@ func (c Claim) ServingEntry(role claim.Role) int64 {
 
 // ServingAt is the run and the phase entry of role this claim serves while its issue stands at run
 // generation in phase at. It is the one reading of them that every reader of what a claim owes its
-// phase takes (dispatch://INFRA-2746 R1): the owed answer and the completion route (api's
+// phase takes: the owed answer and the completion route (api's
 // claimServes), the idle release's reminder hold, through the idle view
 // (pods.IdleClaim.ReadServing, workflow's IdleRelease), and the three writers of a released or
 // pause-stopped worker's backstop (internal/daemon's getsBackstop). Each of them knows the issue,

@@ -24,7 +24,7 @@ const (
 )
 
 // serialRunKey is the key of the n-th issue of seedJoinedReviewRuns whose plan joins nothing, from
-// LEGION-10000 up, clear of joinedReviewIssue and joinedCheckIssue whatever the count.
+// number 10000 up, clear of joinedReviewIssue and joinedCheckIssue whatever the count.
 func serialRunKey(n int) string { return fmt.Sprintf("LEGION-%d", 10000+n) }
 
 // seedJoinedReviewRuns stores serial issues in testing whose plans join nothing, each

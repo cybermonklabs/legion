@@ -179,7 +179,7 @@ var retroAfterCloseDoors = []struct {
 //
 // The retro is its tree's last, and a retro's wake has brought the root architect back, so its end
 // would stop that architect and queue its stop for the hour after, were the tree still read as
-// lingering (review round 4 of #5630). Each door ends the retro once it has written the root's new
+// lingering. Each door ends the retro once it has written the root's new
 // generation, readmit the re-admitted root and StartNextChange the change's, so the end finds
 // the tree running again and stops nothing of it: no suspend of the root architect and no
 // linger_close row for the hour after the end.
@@ -236,8 +236,8 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 
 // A person's todo on a done child while its tree is past its linger takes the child into a tree of
 // its own at its next generation, an orphan of a tree that is not live, and ends the retro after
-// the child's close, the last open retro of the tree it left (review thread PRRT_kwDORFy7ds69DTRE
-// of #5630). The todo takes either door (retroAfterCloseDoors), a row each: "never merged"
+// the child's close, the last open retro of the tree it left. The todo takes either door
+// (retroAfterCloseDoors), a row each: "never merged"
 // re-admits the child (readmit), and "merged" starts its next change as a root of its own
 // (continueChange). The linger's end applied at its deadline with that retro open and left the
 // child's claims and workspace to it, and reserved none of the tree's cleanup (lingerExpired). The

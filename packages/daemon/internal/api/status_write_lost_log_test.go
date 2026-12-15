@@ -118,7 +118,7 @@ const writeBackUnsettledLine = "api: an acceptance's fact did not take, and Disp
 func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t *testing.T) {
 	failedAfterCommit := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "the server failed after its commit"}
 	starting := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is starting"}
-	// heldAcceptance is another status write's row standing at LEGION-208's reading, which the
+	// heldAcceptance is another status write's row standing at the issue's reading, which the
 	// sign-off's request finds there.
 	heldAcceptance := record.OwnWriteAsker{Issue: "LEGION-208", ReadingSeq: 7, Status: "backlog", Operation: "legion:outbox:7"}
 	committed := &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the request under this key already ran"}
@@ -280,7 +280,7 @@ func loggedAcceptanceHarness(t *testing.T, over func(*statusRecorder) dispatch.C
 	return h, facts, statuses
 }
 
-// signOffOf is the sign_off of LEGION-208 by the architect of its tree.
+// signOffOf is the sign_off of the issue by the architect of its tree.
 func signOffOf(t *testing.T, h *harness) *httptest.ResponseRecorder {
 	t.Helper()
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)

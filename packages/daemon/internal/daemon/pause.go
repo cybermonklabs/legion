@@ -157,7 +157,7 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // (store.PodRecords.TakePodWake with pods.WakePause, which cancels that claim's own backstop)
 // with its start row (workflow.PauseWakeRow) — or, owed none as the worker of one of the issue's
 // steps that take work, its backstop, where it gets one by the rule a release's backstop reads
-// (getsBackstop, handed the issue with its running steps, dispatch://INFRA-2746 R1). That rule
+// (getsBackstop, handed the issue with its running steps). That rule
 // selects the claim's stored run (record.Store.RunOfClaim, StepStands) and reads the run and entry
 // the worker serves from the whole claim, as the owed answer does (supervise.Claim.ServingAt).
 // The stop need not resolve a worker by role first: a fresh claim whose first task

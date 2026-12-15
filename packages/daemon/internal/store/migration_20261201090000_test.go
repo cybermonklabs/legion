@@ -261,7 +261,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 // done that closes the issue and refuses to open on a run that holds one (its
 // OpenRetroAfterClose). The way back of 20261201090000 takes each such retro off its run, here as
 // the record's and the store's own writers seed them, each run at generation 1, each issue standing
-// at its phase (recordtest.SeedAt). LEGION-212's
+// at its phase (recordtest.SeedAt). The first issue's
 // retro ended in merging and keeps its retro's start, so the release before reads a run that had
 // its retro, whose close owes none. LEGION-213's ended on a parent held from merging for its
 // children, its task held for its children at its merge's place as this release holds it,

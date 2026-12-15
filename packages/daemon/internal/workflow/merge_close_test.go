@@ -563,7 +563,7 @@ func slottedIssues(t *testing.T, pool *pgxpool.Pool) []string {
 	return got
 }
 
-// seedMergingChild seeds root standing where its phase says (seedAt), its child LEGION-209 awaiting
+// seedMergingChild seeds root standing where its phase says (seedAt), its child awaiting
 // its merge at generation 7 with status retro, the child's merger row and its open pull request
 // sjawhar/legion#43.
 func seedMergingChild(t *testing.T, pool *pgxpool.Pool, root record.Issue) {

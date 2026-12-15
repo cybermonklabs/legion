@@ -25,7 +25,7 @@ type taskKept struct {
 	entry  int64
 }
 
-// keptOf is what task of LEGION-208's plan holds now, including the entry of its own stored
+// keptOf is what task of the seeded issue's plan holds now, including the entry of its own stored
 // run at its current place.
 func keptOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, task string) taskKept {
 	t.Helper()

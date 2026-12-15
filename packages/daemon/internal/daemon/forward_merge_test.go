@@ -40,7 +40,7 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		pushedHead   = "2222222222222222222222222222222222222222"
 	)
 
-	// seedPending stands LEGION-208 in merging on today's plan (seedIssueAt), so the read and its
+	// seedPending stands the issue in merging on today's plan (seedIssueAt), so the read and its
 	// pull request's row name the plan's one task, planwords.DefaultTask, and records #42 with pending as
 	// its forward read and the read's outbox row leased.
 	seedPending := func(t *testing.T, pool *store.Pool, records record.Store, pending record.ForwardMergeRead) record.OutboxRow {

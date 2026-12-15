@@ -1651,12 +1651,12 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 // phase it stands in, on the newest open member of its review round else its merge (roundPullRequest),
 // with its reviewer's row now on its task (record.TaskRowNow), as before plans. The record holds such an issue in
 // reviewing only as a release before plans left it: every run of this release writes its plan rows
-// at its first step, as recordtest.SeedAt does, so the fixture is that release's record. LEGION-230
+// at its first step, as recordtest.SeedAt does, so the fixture is that release's record. The issue
 // stands in reviewing, its reviewer's row approved the head of #42, its one pull request, and GitHub
 // answers that head blocked: its round waits on GitHub.
 //
 // The fault it catches is the wait of the phase deleted for every issue, rather than kept for an
-// issue with no plan rows alone: LEGION-230 would serve no wait.
+// issue with no plan rows alone: the issue would serve no wait.
 func TestAnIssueWithNoPlanRowsServesTheWaitOfThePhaseItStandsIn(t *testing.T) {
 	store := projectionStore{
 		issues: []record.Issue{{Key: "LEGION-230", Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main",
@@ -1765,7 +1765,7 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 			"LEGION-73": {{Issue: "LEGION-73", Role: checker, Claim: realToken("LEGION-73", checker)}},
 		},
 		// The run of each issue's running step, open, whose start raised its role's entry, and
-		// LEGION-70's implementer's run of the step before it, which the move to the checker's ended.
+		// the one implementer's run, of the step before its checker's, which the move to the checker's ended.
 		runs: storedRuns(t,
 			startedRun{key: "LEGION-70", task: "a", line: []claim.Role{claim.RoleImplementer, checker}, place: 1,
 				token: realToken("LEGION-70", claim.RoleImplementer), entry: 2, ended: true},

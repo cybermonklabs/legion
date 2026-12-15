@@ -27,7 +27,7 @@ import (
 // the starts of a's agent and b's agent are queued, each under its own claim, the agent its step
 // names. b passes: c runs and d waits. a passes, on stepRoot's #42 on the issue's branch, which a
 // took: d still waits, for c. c passes: d runs. d passes: e runs. e passes: its merge, with its
-// retro beside it, since e merges and the run walks the retro beside the merge (main's #6689). b,
+// retro beside it, since e merges and the run walks the retro beside the merge. b,
 // c and d each pass on a pull request of its own, on the branch its first start takes (seedTaskPRs
 // gives c and d theirs before they start: the names their starts would give).
 //

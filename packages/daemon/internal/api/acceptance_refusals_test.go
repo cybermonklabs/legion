@@ -55,7 +55,7 @@ func (s setBackUnqueued) EnqueueID(context.Context, pgx.Tx, record.OutboxRow) (i
 // (applyFact), whose answers are the fact routes' own and no row of this test. A read after
 // Dispatch refused the write ISSUE_CHANGED that fails is answered as that read's failure,
 // DISPATCH_FAILED, whatever code the read carries: Dispatch refused no write for it. Dispatch shows
-// LEGION-208 in needs_review at sequence 7 to each act, and the record has taken that event
+// the issue in needs_review at sequence 7 to each act, and the record has taken that event
 // (newAcceptanceHarness), until a row's arrange changes it. A fact whose apply fails is none the
 // fake keeps (factRecorder.err), so every row holds that no fact was applied. A refusal that loses
 // its cause still has its step checked, so a row reports each one it lost.

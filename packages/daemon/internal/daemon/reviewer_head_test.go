@@ -315,7 +315,7 @@ func planRolesFixture(issue string, deployed, planned map[claim.Role]stepplan.Ty
 }
 
 // planCriticCommits is the daemon's reader of whether a role commits in its phase (roleCommits)
-// over a deployment that defines critic of the type deployed and the plan of LEGION-208, which
+// over a deployment that defines critic of the type deployed and the plan of the issue, which
 // defines critic of the type planned (planRolesFixture).
 func planCriticCommits(deployed, planned stepplan.Type) stepplan.RoleCommits {
 	return roleCommits(planRolesFixture("LEGION-208", map[claim.Role]stepplan.Type{"critic": deployed}, map[claim.Role]stepplan.Type{"critic": planned}, nil))
@@ -364,7 +364,7 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 	})
 }
 
-// heldLanding is a merge forward's landed message of LEGION-208 held for role, whose claim is idle
+// heldLanding is a merge forward's landed message of the issue held for role, whose claim is idle
 // in a process launched at sha-1 while the record holds sha-2, with what a test reads of it: the
 // built-in reviewer's process is an earlier release's, which records no launch head. commits is
 // the reader of whether a role commits in its phase (nil reads the built-in roles), which the

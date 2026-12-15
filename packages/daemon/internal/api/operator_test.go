@@ -643,7 +643,7 @@ func (r *heldRetrier) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (i
 	return result, err
 }
 
-// heldIssue records LEGION-209, a child of LEGION-208, held from the phase from (recordtest.SeedAt).
+// heldIssue records a child of the root, held from the phase from (recordtest.SeedAt).
 func heldIssue(t *testing.T, h *harness, from phase.Phase) {
 	t.Helper()
 	parent := "LEGION-208"

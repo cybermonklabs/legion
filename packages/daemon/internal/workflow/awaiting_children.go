@@ -117,8 +117,8 @@ type childrenHold struct {
 //   - writes the status of where the issue's tasks then put it (tasksStanding, derivedStanding):
 //     in_progress for awaiting_children, where the owner waits and no other task runs, and the
 //     status of another task's work where it runs, which the issue keeps (Engine.status writes
-//     only a status the record does not show): the parent's work is under way in its children
-//     (dispatch://INFRA-3320 R11). Where that write would replace a status that accepts the parent
+//     only a status the record does not show): the parent's work is under way in its children.
+//     Where that write would replace a status that accepts the parent
 //     (record.AcceptedStatus, retro), it first ends every step of another root that waits on the
 //     parent's approval request (endsAcceptedBases);
 //   - writes the issue once there (putScopeAt), the owner standing at the place of the held start:

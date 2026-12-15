@@ -19,9 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The replay of INFRA-1276, in a neutral repository: LEGION-1276 is a root of acme/deploy on the
+// The replay of an incident, in a neutral repository: replayIssue is a root of acme/deploy on the
 // default plan, the plan of one task the step runs' upgrade gives a run with no plan rows (seedAt).
-// GitHub held #3654 from legion/LEGION-1276 onto main, and then the draft #3955 from the same
+// GitHub held acme/deploy#3654 from replayBranch onto main, then the draft acme/deploy#3955 from that
 // branch onto a scratch base.
 const (
 	replayIssue  = "LEGION-1276"

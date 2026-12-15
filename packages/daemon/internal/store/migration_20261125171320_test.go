@@ -67,7 +67,7 @@ func storedStepRecord(t *testing.T, store *Store) record.StepRecord {
 	return got
 }
 
-// storedStart is the latest run of LEGION-208's place as the record reads it (record.Store.LatestRun),
+// storedStart is the latest run of the issue's place as the record reads it (record.Store.LatestRun),
 // in startWords.
 func storedStart(t *testing.T, store *Store, place record.StepPlace) string {
 	t.Helper()

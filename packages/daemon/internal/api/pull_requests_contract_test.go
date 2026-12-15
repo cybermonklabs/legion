@@ -162,8 +162,8 @@ func stateServedAt(t *testing.T, handler http.Handler, target string, contract i
 // store, served through the route each plugin reads, and the record route serves each issue as the
 // state does.
 //
-// LEGION-401, LEGION-403 and LEGION-404 have no plan rows, so the pull request on an issue's own
-// branch is its task's own, its merge. LEGION-405 stands in reviewing on its run, which the seed of
+// Three of the four issues have no plan rows, so the pull request on an issue's own
+// branch is its task's own, its merge. The fourth stands in reviewing on its run, which the seed of
 // that phase writes (recordtest.SeedAt): its plan is the default plan, whose one task, default,
 // holds the issue's own branch, so the pull request there is that task's own. Each pull request of
 // another repository is one its issue links:
@@ -185,7 +185,7 @@ func stateServedAt(t *testing.T, handler http.Handler, target string, contract i
 //
 // A caller at the entry reads each issue's set under `pullRequests`, in the order of repositories
 // and numbers, each marked linked or not, with the task whose branch it is on: default for
-// LEGION-405's own #45, and no task for every other pull request, since a linked pull request of
+// the reviewing issue's own #45, and no task for every other pull request, since a linked pull request of
 // another repository is no task's and the other issues have no plan rows.
 //
 // The faults it catches are a `pullRequest` that is a newer open pull request of the set in place of
@@ -193,7 +193,7 @@ func stateServedAt(t *testing.T, handler http.Handler, target string, contract i
 // of the set rather than the newest, where the issue has none of its own (LEGION-404); a
 // `pullRequest` built from another pull request than the task's own, a `mergeWait` on a linked
 // pull request's head served for a planned issue whose merging task waits on nothing, or the task's
-// own served with the decision of a linked pull request's round (LEGION-405); and a body below the
+// own served with the decision of a linked pull request's round (the issue in reviewing); and a body below the
 // entry that carries `pullRequests`, which that reader refuses whole.
 func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 	entry := pullRequestsEntry(t)

@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// plannedReviewRoundOne is entersRoundOne on a run with plan rows: LEGION-208 in testing on the
+// plannedReviewRoundOne is entersRoundOne on a run with plan rows: the root in testing on the
 // owner's plan `implementer tester reviewer` with task a running at step 2 (testing, standsInOn),
 // with its pull request at headOne (seedReviewHead), and the tester's pass that takes it into its
 // first review step, step 3.

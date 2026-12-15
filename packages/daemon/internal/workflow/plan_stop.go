@@ -255,7 +255,7 @@ func (e *Engine) stopUnreturned(ctx context.Context, tx pgx.Tx, s TaskScope, end
 // open children holds while no other task runs, so the parent waits in awaiting_children, which no
 // hold is from either (issues_held_from_check): its stop is refused WAITING_ON_CHILDREN, naming
 // the open children and the architect's levers over them, as the sign-off and the move back are
-// (waitingRefusal, dispatch://INFRA-3320 R11). Every other task of the parent stops where it
+// (waitingRefusal). Every other task of the parent stops where it
 // stands, whatever the wait: its own standing, not the parent's, says whether it can stop.
 //
 // The stop of the task whose start the issue's wait on its open children holds (the wait's owner,

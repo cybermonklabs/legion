@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// implementersOfTwoTasks records LEGION-209, a child of LEGION-208, standing in implementing at
+// implementersOfTwoTasks records a child of a root, standing in implementing at
 // generation 1, whose plan holds tasks a and b, each `implementer`, a's step under the agent impl-a
 // and b's under impl-b, and c, `tester`, which needs both and waits. b runs at its implementer's
 // step, and so does a where aRuns; otherwise a waits.
@@ -74,7 +74,7 @@ func implementersOfTwoTasks(t *testing.T, h *harness, aRuns bool) {
 }
 
 // A request that names a claim by its issue and role reaches the agent of one task's step: on
-// LEGION-209, whose plan's tasks a and b each run a step of the implementer under agents of their
+// the child, whose plan's tasks a and b each run a step of the implementer under agents of their
 // own (implementersOfTwoTasks), the operator's spawn of the implementer that names no task, and
 // the controller's retry of the implementer that names neither a task nor a claim, are refused
 // 409, naming tasks a and b, and launch nothing; the spawn that names task b launches b's agent

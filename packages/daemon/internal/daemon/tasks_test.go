@@ -1,4 +1,4 @@
-// The whole-daemon tests of the spec's example plan (dispatch://INFRA-3570/spec): tasks a and b
+// The whole-daemon tests of the spec's example plan: tasks a and b
 // run `implementer reviewer` with no key, c needs b, d needs a and c, c and d run
 // `implementer:cd reviewer:r`, and e, which needs d, runs `tester` alone, so e is the task that
 // merges. Each test boots the daemon under the Kubernetes runtime's fake with a real git
@@ -146,9 +146,8 @@ func TestAJoinThatConflictsIsRepairedByTheFirstStep(t *testing.T) {
 }
 
 // The retro of task e, which merges and has no implementation step, is its owner's
-// (dispatch://INFRA-3570/spec, "The retro and the merge": where the task has no implementation
-// step, the owner of the task does it; the architect's decision,
-// dispatch://INFRA-4113/comment/a4aa5ab4-42a4-46e1-b90d-af9a4ef0ff8c). The example plan runs to
+// (the spec, "The retro and the merge": where the task has no implementation step, the owner of
+// the task does it). The example plan runs to
 // its merge: the retro's task goes to the claim of the issue's own architect, which completes it
 // with a rating of the plan, the daemon takes that completion (retroOf holds it to 200), and the
 // issue goes on to its merge and reaches done. Before that completion, the owner's session asks

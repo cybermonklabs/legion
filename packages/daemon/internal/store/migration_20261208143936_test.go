@@ -27,7 +27,7 @@ const stepCommitsRelease = "the release that names the commits of each step's ru
 // and EndCommit).
 var stepCommitsAddedFields = []string{"StartCommit", "EndCommit"}
 
-// storedCommits is the start and the end commit of LEGION-208's latest run of place as the record
+// storedCommits is the start and the end commit of the issue's latest run of place as the record
 // reads them (record.Run.StartCommit and EndCommit).
 func storedCommits(t *testing.T, store *Store, place record.StepPlace) (string, string) {
 	t.Helper()
@@ -219,7 +219,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	started := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
 	testing3 := record.StepPlace{Task: "default", Kind: "step", Place: 3}
 	reviewing4 := record.StepPlace{Task: "default", Kind: "step", Place: 4}
-	// LEGION-208 reviews as main's release left it, with no plan rows: its tester's run ended,
+	// The issue reviews as main's release left it, with no plan rows: its tester's run ended,
 	// naming the commits its start and its end named, its reviewer's run open, naming its start's
 	// commit alone, and the issue's own pull request on its branch.
 	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values

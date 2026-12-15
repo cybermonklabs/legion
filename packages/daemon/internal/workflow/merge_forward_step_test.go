@@ -306,7 +306,7 @@ func TestAMergeForwardTellsNoRoleTheDeploymentLost(t *testing.T) {
 	}
 }
 
-// coderThen is the ownPlan of seedConflictIssueOn that writes the plan of LEGION-208 whose task a
+// coderThen is the ownPlan of seedConflictIssueOn that writes the plan of the issue whose task a
 // has the steps `coder <then>`, coder a role the plan defines of the type implementation, with that
 // task running at step place: a seed at step stands on such a plan (recordtest.SeedAt).
 func coderThen(t *testing.T, pool *pgxpool.Pool, then string, place int) {

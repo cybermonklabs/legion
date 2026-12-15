@@ -17,8 +17,8 @@ import (
 // are the ones a current decision gives. A member that decision does not rank waits behind the
 // ones it ranks until the next decision, and says so. The control is the same decision current.
 //
-// The line: LEGION-20, a P0 root that has not started; LEGION-10, whose design gate opened and
-// which holds its slot; LEGION-11, LEGION-10's child, which has not started.
+// The line: a P0 root that has not started; a root whose design gate opened and
+// which holds its slot; that root's child, which has not started.
 func TestARankedLineWithAFreshReadDueReadsItsPlacesFromTheLastDecision(t *testing.T) {
 	t.Parallel()
 	opened := projectedAt.Add(-3 * time.Hour)

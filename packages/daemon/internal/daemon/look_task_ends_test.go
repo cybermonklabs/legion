@@ -172,7 +172,7 @@ func (r *lookEndsRig) boot() {
 
 // seedChildCheck creates a running root (with slot and open lifecycle), a done child LEGION-209
 // with an open look 1 production check of pull request 42 carrying lookEndsFirstLookID, and a
-// ready tester claim on LEGION-209.
+// ready tester claim on the child.
 func (r *lookEndsRig) seedChildCheck(opened time.Time) (claim.Token, *supervise.Machine, *fake.Conn, record.ProductionCheck) {
 	r.t.Helper()
 	return r.seedChildCheckOf(opened, 42)
@@ -208,7 +208,7 @@ func (r *lookEndsRig) seedChildCheckOf(opened time.Time, number int) (claim.Toke
 	return token, machine, conn, check
 }
 
-// seedRootCheck creates the lingering root LEGION-208, closed at generation 1, its tree open, with
+// seedRootCheck creates the lingering root, closed at generation 1, its tree open, with
 // an open look 1 production check of pull request number (0 names none, so the check is no
 // evidence of a merge) carrying lookEndsFirstLookID, and answers that check.
 func (r *lookEndsRig) seedRootCheck(opened time.Time, number int) record.ProductionCheck {

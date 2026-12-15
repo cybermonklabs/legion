@@ -537,9 +537,9 @@ func seedAgentWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 	return token
 }
 
-// readyTaskPulls is, by task, the pull request seedReadyAsks records for each of LEGION-208's two
+// readyTaskPulls is, by task, the pull request seedReadyAsks records for each of the issue's two
 // running tasks a and b, as ownTaskIssue records them, and the other of the two tasks: a took the
-// issue's own branch, whose pull request is #42 at ownTaskHeadA, and b legion/LEGION-208.b, whose
+// issue's own branch, whose pull request is #42 at ownTaskHeadA, and b a branch of its own, whose
 // pull request is #45 at ownTaskHeadB.
 var readyTaskPulls = map[string]struct {
 	number       int
@@ -550,8 +550,8 @@ var readyTaskPulls = map[string]struct {
 	"b": {number: 45, branch: "legion/LEGION-208.b", head: ownTaskHeadB, other: "a"},
 }
 
-// seedReadyTasks gives LEGION-208's tasks a and b, which seedTasks wrote waiting, their branches
-// by their stored identities (record.TaskID), a the issue's own and b legion/LEGION-208.b, and then
+// seedReadyTasks gives the issue's tasks a and b, which seedTasks wrote waiting, their branches
+// by their stored identities (record.TaskID), a the issue's own and b one of its own, and then
 // moves each to running at place, as twoAgentTasks does. The runs seeded after it run on each
 // task's branch, and the pull request seedReadyAsks records on that branch is that task's
 // (record.PullRequest.Task).
@@ -585,7 +585,7 @@ func seedReadyAsks(t *testing.T, pool *pgxpool.Pool, key string, ask record.Merg
 	}
 }
 
-// otherTask is what the ready of one task's agent must leave of the other task of LEGION-208, each
+// otherTask is what the ready of one task's agent must leave of the other task of the issue, each
 // part read as it stands: the claim of that task's agent of the ready's role, as JSON, as
 // memberRows reads the claims a root's next change must leave; each run of the task (runRows); and
 // the task's pull request as the record holds it (ownTaskPullRequest), with its merge forward.
@@ -639,7 +639,7 @@ func assertOtherTaskAsItStood(t *testing.T, pool *pgxpool.Pool, agent claim.Agen
 
 // Each ready of a role is read against the claim of the open run of its own task's step, never
 // against the claim of the role's run of its highest entry (record.RoleEntryRun), and acts on its
-// own task alone. LEGION-208's tasks a and b each run the role's step under an agent of their own,
+// own task alone. The issue's tasks a and b each run the role's step under an agent of their own,
 // and each task's pull request holds the implementer's ask of the merge forward of its own head
 // (seedReadyAsks). Each ready resumes its own task, asks again or holds on its own task's pull
 // request where its step owes that ask or is held by it, and leaves the other task's agent's claim,

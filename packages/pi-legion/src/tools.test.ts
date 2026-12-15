@@ -3239,7 +3239,7 @@ test("a refused completion surfaces the daemon's code", async () => {
   });
 });
 
-/** The tester's session on LEGION-208 whose claim the daemon's wait golden names (`wait.json`,
+/** The tester's session whose claim the daemon's wait golden names (`wait.json`,
  * which TestStepRunWaitAnswerGoldens in `packages/daemon/internal/api` writes): that golden's
  * daemon runs project `legion`, where claimSession's runs `omp`. */
 const WAITING_TESTER = {

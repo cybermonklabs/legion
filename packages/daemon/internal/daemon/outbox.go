@@ -6787,7 +6787,7 @@ func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, iss
 //     reconcile weighed the claim against its own run's entry (record.ReadOwedHolders), so another
 //     task's run of the role at a later entry is never read. A root's architect is read from its
 //     phases row (record.ArchitectRow), since that row states the work it is owed, as a phase
-//     worker's run does (dispatch://INFRA-2614): an architect behind its row's entry is owed that
+//     worker's run does: an architect behind its row's entry is owed that
 //     entry's start, which carries its summary. It never creates a claim, revives one or resumes an
 //     agent such a suspension holds, and one it may not reach finishes it, since the start that
 //     brings that agent back carries the news. The generation, the phase, the workflow and the
@@ -6864,7 +6864,7 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 
 // firstPhaseStart says whether payload, a start of a role, is the start of its issue's first
 // phase, by a rule over run, the run the start's claim runs or last ran at the issue's generation
-// (startEntry), rather than a field of the start (R4 of dispatch://INFRA-6065): a start that names
+// (startEntry), rather than a field of the start: a start that names
 // a phase and the entry its task is of, that hands the role no entry it already stood on
 // (record.SuperviseRequest.ResendEntry, the held phase's retry), and whose claim's run stands on
 // that entry, raised by the move out of admitted

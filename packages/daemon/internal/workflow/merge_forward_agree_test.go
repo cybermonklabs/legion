@@ -12,7 +12,7 @@ import (
 
 // The hold a start makes of the worker of a phase while a merge is owed to another role (holdOf)
 // and the completion's fence of that worker (oneAgent, which mergedForwardRefusalOf decides by)
-// decide whether one agent works both steps alike, from the same rows, with no database: LEGION-208
+// decide whether one agent works both steps alike, from the same rows, with no database: the issue
 // stands in testing, its task a running at its tester's step (record.Issue.Running, as the issue's
 // read gives it), with the implementer's ask of the head open, so the tester is the worker held.
 // An issue key whose tester and implementer rows name one claim is one agent on both steps; one

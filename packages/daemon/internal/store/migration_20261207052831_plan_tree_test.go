@@ -34,9 +34,9 @@ const planTreeColumnsBefore = "children_wait_readmission,children_wait_reason,ch
 // the same read then answers every one of them, so a migration that kept or added back any of them
 // fails that read after the migrations, naming the column. The faults it catches beside it are a
 // migration that drops a task's held start it holds (its control: the migration without its
-// refusal, under which LEGION-208's start of reviewing is dropped with its column), and a way back
+// refusal, under which the task's start of reviewing is dropped with its column), and a way back
 // that leaves a column out or its check (its controls: the way back without one of its adds, under
-// which planTreeColumns read after the way back lacks that column and the read of LEGION-208's task
+// which planTreeColumns read after the way back lacks that column and the read of the issue's task
 // names a column plan_tasks does not hold, and the way back without the checks, under which a task
 // beside no start takes a task text).
 func TestThePlanTreeAndATasksHeldStartAreStoredInNoColumn(t *testing.T) {
@@ -47,7 +47,7 @@ func TestThePlanTreeAndATasksHeldStartAreStoredInNoColumn(t *testing.T) {
 	if got := rowsAsText(t, store, planTreeColumns); !reflect.DeepEqual(got, []string{planTreeColumnsBefore}) {
 		t.Fatalf("the columns of the task tree and the held start before the migration = %v, want %s", got, planTreeColumnsBefore)
 	}
-	// LEGION-208's task a holds a start of its own, as a release before wrote one on a task of a plan
+	// The issue's task a holds a start of its own, as a release before wrote one on a task of a plan
 	// of several, with a parent its block named.
 	execAll(t, store,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)

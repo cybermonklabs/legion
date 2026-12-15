@@ -1042,8 +1042,8 @@ func (m *markRows) add(payload record.OutboxPayload, boundary bool) error {
 // (workflow.LeftPodClose): one row, and no other, the workspace check (record.IssueWorkspaceCheck),
 // which queues the stops and the suspension only where its read finds nothing that origin does not
 // hold (checkLeftPodWorkspace), since those delete the disk. A close that is Read runs no role to
-// read through, so its pod's launcher reads the pod (launcherCheck, with Close: R6 of
-// #5285). Other closes address a live worker, or the first live claim, through checkOf. Either
+// read through, so its pod's launcher reads the pod (launcherCheck, with Close). Other closes
+// address a live worker, or the first live claim, through checkOf. Either
 // check names the pod the pass read the runtime holding (view.PodUID), which binds its read and
 // the suspension a clean read or a person's confirmation lets through (readOtherPod, readPod). No
 // release is recorded for these close rows.

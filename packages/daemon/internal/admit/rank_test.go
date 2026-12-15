@@ -266,8 +266,8 @@ func rankRuleLine(t *testing.T, revisions bool) {
 }
 
 // An unchanged answer asks for no further read when returned work stands in two bands against the
-// line's own order. LEGION-31 came back first at P2 and LEGION-32 after it at P1, both behind a
-// full cap, so the line holds them oldest first and Dispatch ranks LEGION-32 first; then a new
+// line's own order. The older issue came back first at P2 and the newer after it at P1, both behind a
+// full cap, so the line holds them oldest first and Dispatch ranks the newer first; then a new
 // root joins, which the decision does not rank, and the pass asks. The control puts both in one
 // band.
 func TestAnUnchangedAnswerAsksNoFurtherReadForReturnedWorkInTwoBands(t *testing.T) {

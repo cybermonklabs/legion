@@ -352,8 +352,8 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	// The rest is the part of a move the release shares with the pass of the last step (startMove,
 	// as transition calls it), whose end of the waits on an accepted issue ends every wait of a step
 	// of another root on the parent as an ancestor: the parent now stands in its retro or its merge,
-	// with no hold, so it is accepted (record.Accepted) as the pass of its last step makes it
-	// (dispatch://INFRA-3320). The role it starts, and whose handoff it clears, is read as
+	// with no hold, so it is accepted (record.Accepted) as the pass of its last step makes it.
+	// The role it starts, and whose handoff it clears, is read as
 	// transition reads it, on the task's walk (Walk.endingRole): the implementer of the retro, or
 	// the merger of the merge. It differs in two ways, each for its own reason. The release sends no
 	// notice of its move: the notice of the hold told the owner what its release starts

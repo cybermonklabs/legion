@@ -437,7 +437,7 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 
 // The boot reads the look task that the claim of the check's looks holds: the claim of the
 // checking role's run at the check's generation (checkWorker), which after the merge is an ended
-// run. LEGION-209's tester step ran on its numbered agent `…-tester-2`, that run ended, and the
+// run. The child's tester step ran on its numbered agent `…-tester-2`, that run ended, and the
 // child closed at its merge, which opened the check and started its look 1 with a look id of its
 // own (lookLifeSecondAgent). The outbox has run the look's start, so the look's task is the one
 // pending on the numbered claim. Where that task's delivery holds no look id, the boot gives the

@@ -2132,8 +2132,8 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 // The retro after the close, or beside the merge, of run generation (record.RunRetro.Open) keeps
 // its run open while the issue has left its phases, and decides a task of the retro phase on its
 // own: such a task stands where that retro was running at the close (its Entry set). The close
-// keeps that retro's turn and sends it no task of its own (workflow's retroAtClose, P4 of
-// dispatch://INFRA-5602), so this task is the retro's whole work: one the claim holds and no turn
+// keeps that retro's turn and sends it no task of its own (workflow's retroAtClose), so
+// this task is the retro's whole work: one the claim holds and no turn
 // has taken yet, its claim booting after a resume, queued behind a turn of the agent's own or in a
 // send's backoff, and one a provider error took back from the turn that had it, which goes again
 // on the ladder. Dropped, it would leave the retro to end at its bound with no rating; held, its

@@ -42,7 +42,7 @@ func storedLinks(t *testing.T, pool *pgxpool.Pool, key string) []record.PullRequ
 	return links
 }
 
-// planRoot seeds LEGION-208 in testing on a single-task plan whose task a holds legion/LEGION-208.a.
+// planRoot seeds a root in testing on a single-task plan whose task a holds a branch of its own.
 // The plan and a's branch are written first, so the seed at testing (seedTestingRoot) places a at
 // its tester's step, with the runs of its walk, and writes no default plan beside it.
 func planRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {

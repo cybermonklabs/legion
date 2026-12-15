@@ -27,7 +27,7 @@ const (
 	// actionsProject is the project whose default repository is the probe run's.
 	actionsProject    = "LEGION"
 	actionsRepository = "cybermonklabs/legion"
-	// actionsPullHead is the head of the probe's pull request, #7706: the head_sha GitHub names
+	// actionsPullHead is the head of the probe's pull request: the head_sha GitHub names
 	// for each of the probe's check runs.
 	actionsPullHead = "7fe5554d7e23678ed99b940e41b4f22beef2d66c"
 	// actionsMergeCommit is the commit the probe's run tested, refs/pull/7706/merge: its sha,
@@ -54,9 +54,9 @@ const (
 	// results of, and actionsCalledWorkflowPath the file its job envoy-go calls.
 	actionsCIWorkflowPath     = ".github/workflows/ci.yaml"
 	actionsCalledWorkflowPath = ".github/workflows/ci-job-envoy-go.yaml"
-	// The probe of a pull request review's run, #7753: its head, the head_sha of its check runs;
+	// The probe of a pull request review's run: its head, the head_sha of its check runs;
 	// the merge commit its run 47834167184 tested, refs/pull/7753/merge, its sha, workflow_sha and
-	// job_workflow_sha, whose two parents are the head of #7753's base branch, which is no commit
+	// job_workflow_sha, whose two parents are the head of that pull request's base branch, which is no commit
 	// of main, and then that head; that first parent; and a commit of main.
 	actionsReviewHead       = "0e20692077878cae84db1ebb00b43d5a269f7daa"
 	actionsReviewMerge      = "f78705c95cf078c4d3a57e57b9b884b22b3d27b5"
@@ -80,7 +80,7 @@ const (
 	actionsSharedPath  = ".github/workflows/ci-job-shared.yaml"
 )
 
-// The claims GitHub minted for two jobs of the probe run 47761148249 (draft pull request #7706),
+// The claims GitHub minted for two jobs of the probe run 47761148249 (of a draft pull request),
 // as the run printed them but for the enterprise's two claims, which no reader takes: a job of the
 // run's own file (check run 146435644447), and a job of the file it called (check run
 // 146435644869). A test changes the audience, the issuer and the times, and the two workflow refs
@@ -153,7 +153,7 @@ const (
   "workflow_sha": "186752ec00fa5a3b20b9db1cfeed0499764020d4"
 }`
 	// The claims GitHub minted for the probe's leg of the pull_request_review run 47834167184 of
-	// large-pr-lanes.yaml, at the approval of pull request #7753, check run 146686249952, `approval
+	// large-pr-lanes.yaml, at the approval of that pull request, check run 146686249952, `approval
 	// / probe / probe (leg 1)`, as the run printed them but for the enterprise's two claims, which
 	// no reader takes. GitHub names no base_ref and no head_ref on this event, and its sha,
 	// workflow_sha and job_workflow_sha are the merge commit's.
@@ -464,7 +464,7 @@ func eventRun(event, ref, commit string, checkRun int64) func(claims map[string]
 	}
 }
 
-// The merge queue's run of #7706 and a scheduled run on main, each of ci.yaml.
+// The merge queue's run of the probe's pull request and a scheduled run on main, each of ci.yaml.
 var (
 	actionsQueueRef = "refs/heads/gh-readonly-queue/main/pr-7706-" + actionsPullHead
 	queueRun        = eventRun("merge_group", actionsQueueRef, actionsQueueCommit, actionsQueueCheckRun)

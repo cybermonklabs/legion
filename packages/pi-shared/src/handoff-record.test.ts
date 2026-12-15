@@ -1195,7 +1195,7 @@ const scratchDir = temporaryDirectories("legion-handoff");
 afterEach(forgetBrokerClients);
 afterEach(forgetHeldSecrets);
 
-/** A handoff of LEGION-208 as Dispatch lists it, without its body. */
+/** A handoff of the test's issue as Dispatch lists it, without its body. */
 interface ListedHandoff {
   readonly id: string;
   readonly issue_key: string;
@@ -1205,7 +1205,7 @@ interface ListedHandoff {
   readonly created_at: string;
 }
 
-/** A handoff of LEGION-208 as Dispatch lists it: its phase `word` at `version`, written by the
+/** A handoff of the test's issue as Dispatch lists it: its phase `word` at `version`, written by the
  * session `author`. */
 function listed(word: string, version: number, author: string): ListedHandoff {
   return {
@@ -1218,7 +1218,7 @@ function listed(word: string, version: number, author: string): ListedHandoff {
   };
 }
 
-/** A pane's Dispatch holding `handoffs` of LEGION-208, newest first, each with a body naming
+/** A pane's Dispatch holding `handoffs` of the test's issue, newest first, each with a body naming
  * `heads[id]`: the issue's handoffs route lists them without bodies and the handoff route answers
  * one by its id. Each request is recorded with its credential and its user agent. */
 function handoffsDispatch(

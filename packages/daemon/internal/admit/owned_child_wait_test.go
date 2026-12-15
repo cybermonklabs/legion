@@ -217,7 +217,7 @@ func owAdmitted(t *testing.T, rule record.SlotRule) (*pgxpool.Pool, *Admission, 
 }
 
 // A task its issue's wait on open Dispatch children does not hold keeps admission while the task the
-// wait holds waits (dispatch://INFRA-4113 R29 and R31). spParent, a released parent of one task,
+// wait holds waits. spParent, a released parent of one task,
 // waits in awaiting_children with no slot on its open child, holding the start of its task a's
 // implementing, a the wait's owner (owSeedWaiting). Its architect's version 2 adds b and c, each
 // running at implementing on an agent of its own, the phase of a's held start among them: each
@@ -443,8 +443,8 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 // The re-admission of a carried hand-over, admission's own move that opens a generation (readmit),
 // clears the wait on open children of the generation it leaves with the wait's owner: no task of the
 // new generation, a's namesake among them, takes the wait or its start, task text, reason or moment.
-// LEGION-209, a child of LEGION-208, whose tree lingers after its close, waits in awaiting_children
-// on its open child LEGION-210, holding the start of its one task a's reviewing; LEGION-208 handed
+// A child of the root, whose tree lingers after its close, waits in awaiting_children
+// on its own open child, holding the start of its one task a's reviewing; the root handed
 // it over, and Dispatch's todo of it re-admits it as a root of its own at generation 2, carrying its
 // run. Any wait it holds there is one that generation began, of a task of that generation. The
 // workflow's moves that open a generation are held in internal/workflow's test of this name.

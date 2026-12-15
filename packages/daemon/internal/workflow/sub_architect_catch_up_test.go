@@ -17,8 +17,8 @@ import (
 )
 
 // seedSubArchitectTree records a live tree with root LEGION-1, its child LEGION-2 at generation
-// 2, LEGION-2's own child LEGION-3, and LEGION-2's sibling LEGION-4, each in the workflow and each
-// standing at its phase (seedAt). edit changes LEGION-2's record and root the root's before they
+// 2, the child's own child, and the child's sibling, each in the workflow and each
+// standing at its phase (seedAt). edit changes the child's record and root the root's before they
 // are written.
 func seedSubArchitectTree(t *testing.T, pool *pgxpool.Pool, root, edit func(*record.Issue)) {
 	t.Helper()

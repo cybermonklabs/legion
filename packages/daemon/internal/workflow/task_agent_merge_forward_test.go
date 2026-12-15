@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoAgentTasks seeds LEGION-208 at generation 1 with a and b running `implementer tester
+// twoAgentTasks seeds an issue at generation 1 with a and b running `implementer tester
 // reviewer` at the step of at, and c waiting for both. Each reached step has a stored run under
 // its own agent; b's runs raise entry 1 and a's raise entry 2. Earlier runs are ended, and each
 // current step's run stays open. a owns #42 on the issue branch and b owns #45 on its task branch,
@@ -93,7 +93,7 @@ func mergeForwardMessagesOf(t *testing.T, pool *pgxpool.Pool, step record.MergeF
 	return of
 }
 
-// onTaskB runs act on the scope of task b of LEGION-208 (onTask), with b's pull request #45 as the
+// onTaskB runs act on the scope of the issue's task b (onTask), with b's pull request #45 as the
 // record holds it.
 func onTaskB(t *testing.T, pool *pgxpool.Pool, engine *Engine, act func(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error) {
 	t.Helper()
@@ -172,7 +172,7 @@ func TestTheAskOfATasksMergeForwardReachesItsOwnAgent(t *testing.T) {
 }
 
 // b's step enters testing while #45 holds the implementer's ask of implementing, which the entry
-// withdraws (withdrawUnowed, by main's rule since #6233): the implementer is told so under b's
+// withdraws (withdrawUnowed, by main's rule): the implementer is told so under b's
 // implementer agent impl-b.
 //
 // The fault it catches is the withdrawn word read from the role's row (its control: tellRole's

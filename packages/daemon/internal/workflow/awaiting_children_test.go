@@ -834,12 +834,12 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 
 // A retried start of a task's step is held by an open Dispatch child unless the entry of that
 // step's own role is one a move out of retro or merging raised (samePhaseExempt, R9's exemption),
-// whatever entry the role of an earlier step at the same phase stands on. LEGION-208's one task
+// whatever entry the role of an earlier step at the same phase stands on. The issue's one task
 // runs `checker linter`, two steps of roles the deployment defines (deploymentEngine's checker and
 // linter) at the one phase step, and is held at the linter's step 2 for a failed claim under an
 // open child. The architect's retry starts the linter's step again. Where the checker's ended run
 // stands on an entry a move out of retro raised and the linter's on none, the child holds the
-// start: LEGION-208 waits in awaiting_children holding step, and no linter is started. Where the
+// start: the issue waits in awaiting_children holding step, and no linter is started. Where the
 // linter's run stands on such an entry and the checker's on none, R9 leaves the start alone, and
 // the linter is started again while the child is open. An unbound child holds no start of a plan
 // of several tasks (unboundChildrenHold), so the two steps are one task's.
@@ -995,15 +995,15 @@ func TestAReturnFromChildrenNamesNoChildWhosePullRequestMergedIntoAnotherIssuesB
 
 // A move of one task writes the one Dispatch status of where its tasks put the issue, by the rule
 // the issue's write keeps (tasksStanding, derivedStanding), so Dispatch is shown no status the
-// issue never stood in. LEGION-208 runs task a, `implementer tester`, at its implementer's step,
+// issue never stood in. The root runs task a, `implementer tester`, at its implementer's step,
 // and task b, `implementer reviewer`, each step its own agent's, b with its own pull request and a
 // with stepRoot's #42 on the issue's branch, and c, which needs both, waits. With a Dispatch child
-// of LEGION-208 open, b is the owner of the wait a released parent of one task held, holding its
+// of the root open, b is the owner of the wait a released parent of one task held, holding its
 // start of implementing at its step 1, which a later version gave its other tasks (cwOwnedWait):
-// LEGION-208 stands in implementing, where a's work puts it. a's implementation moves a on to its
-// tester's step, and LEGION-208 then stands in testing, where a's work puts it beside b's wait,
+// the root stands in implementing, where a's work puts it. a's implementation moves a on to its
+// tester's step, and the root then stands in testing, where a's work puts it beside b's wait,
 // with the one status of testing. The twin, with no child: b runs at its step 1, and a's move puts
-// LEGION-208 in implementing, b's phase, coming first in today's order, with no status written.
+// the root in implementing, b's phase, coming first in today's order, with no status written.
 //
 // The fault it catches is a move that writes the status of a phase its tasks do not put the issue
 // in.

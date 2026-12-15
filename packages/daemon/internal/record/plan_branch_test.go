@@ -388,13 +388,13 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 // A next change starts from the work an earlier generation merged, and GitHub keeps each branch that
 // generation gave at the head it stood at then, a head the merge left behind. So a task of a next
 // change takes no name an earlier generation of the issue gave, and its branch is made anew at its
-// base: b, whose slug's branch legion/LEGION-208.b went to b at generation 1, takes
-// legion/LEGION-208.b.2 at generation 2. The first task to start still takes the issue's own
+// base: b, whose slug's branch, the issue's branch and .b, went to b at generation 1, takes
+// that name and .2 at generation 2. The first task to start still takes the issue's own
 // branch, which the next change's issue_branch row moves to the head of its base. A generation that
-// is no next change, a re-admission's, gives the names as before, and b takes legion/LEGION-208.b
+// is no next change, a re-admission's, gives the names as before, and b takes the .b branch
 // again.
 //
-// The fault it catches is the next change's task handed legion/LEGION-208.b, which stands where
+// The fault it catches is the next change's task handed the .b branch, which stands where
 // generation 1 left it (its control: the same plan at a generation that is no next change).
 func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
 	for _, tc := range []struct {
@@ -432,12 +432,12 @@ func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
 // A re-admission after a next change gives no name a generation before that change gave: GitHub
 // keeps those branches at the heads the change's merge left behind, as it does through the change
 // itself. The re-admission clears the open change (Issue.NextChange), and the issue keeps which
-// generation its newest next change opened. So b, which took legion/LEGION-208.b at generation 1
-// and legion/LEGION-208.b.2 at generation 2, the next change, takes legion/LEGION-208.b.2 again at
+// generation its newest next change opened. So b, which took the .b branch at generation 1
+// and the .b.2 branch at generation 2, the next change, takes the .b.2 branch again at
 // generation 3, the re-admission, as a re-admission gives a task the name it held before; a, the
 // first task to start, takes the issue's own branch.
 //
-// The fault it catches is the re-admission's b handed legion/LEGION-208.b, which stands at
+// The fault it catches is the re-admission's b handed the .b branch, which stands at
 // generation 1's head from before the merge (its control: AssignTaskBranch counting the earlier
 // generations' names only while issues.next_change names the generation, which the re-admission
 // cleared).

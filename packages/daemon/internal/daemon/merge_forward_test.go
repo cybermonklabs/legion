@@ -44,8 +44,8 @@ func mergeForwardRunnerIn(t *testing.T, publisher outboxNotices, state record.Pu
 	return mergeForwardRunnerAt(t, publisher, phase.Testing, "testing", state, asked)
 }
 
-// mergeForwardRunnerAt is mergeForwardRunnerIn with LEGION-208 standing in at with status, a phase
-// after implementing. #86 is recorded while LEGION-208 stands in implementing, so the implementer's
+// mergeForwardRunnerAt is mergeForwardRunnerIn with the issue standing in at with status, a phase
+// after implementing. #86 is recorded while the issue stands in implementing, so the implementer's
 // open run names it, and the seed at at then ends that run, which keeps it, and starts each later
 // run naming it, as newOwedAskRig's move into testing does.
 func mergeForwardRunnerAt(t *testing.T, publisher outboxNotices, at phase.Phase, status string, state record.PullRequestState, asked *record.MergeForward) (*outbox, *supervisor, *store.Pool, *syncBuffer) {

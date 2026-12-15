@@ -965,7 +965,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// `dispatchCredential`, the four keys of a repository correction, the basis keys of
 		// gateBasisContract, the daemon block's `stateSeq`, each issue's `startWaitsForPod`, each issue's
 		// `phaseEntryRole` and the roles of the deployment are the seventeen bands left above it. 123,
-		// INFRA-3146's contract, moves no shape of the state. The strip of 132 takes a word of the
+		// for its part, moves no shape of the state. The strip of 132 takes a word of the
 		// line's `kind` and no key, so it changes no column of this table; waiting_on_issue_test.go
 		// reads that word.
 		{name: "a pod at quietTimeContract", remote: statePodAddr + ":41000", claims: podClaims(quietTimeContract), rounds: true, wakes: true, stall: true, refresh: true, answers: true, leak: true, entries: true, held: true, quiet: true, contract: quietTimeContract},

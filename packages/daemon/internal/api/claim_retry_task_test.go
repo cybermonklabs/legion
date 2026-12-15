@@ -26,7 +26,7 @@ import (
 // heldTaskSeed is what heldTasks seeds LEGION-209 with: the phase it stands in and its hold, the
 // steps of its plan's tasks a, b and c, where c needs a and b and waits (heldTasks stamps each
 // step with the issue and its generation), the step each of a and b runs at and whether a failed
-// claim held it there or its owner stopped it there, and the agent of LEGION-209's claim a retry
+// claim held it there or its owner stopped it there, and the agent of the issue's claim a retry
 // reaches, with that claim's role.
 type heldTaskSeed struct {
 	phase   phase.Phase
@@ -50,7 +50,7 @@ type heldTaskAt struct {
 }
 
 // retryHarness applies route facts through the real workflow engine and records them. It records
-// LEGION-208 at planning, the root of the held child seeded by seedHeldChild.
+// the root of the held child seeded by seedHeldChild, at planning.
 func retryHarness(t *testing.T) (*harness, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -69,7 +69,7 @@ func retryHarness(t *testing.T) (*harness, *factRecorder) {
 	return h, facts
 }
 
-// seedHeldChild records LEGION-209 and its plan from seed, stamping its steps with the issue and
+// seedHeldChild records the held child and its plan from seed, stamping its steps with the issue and
 // generation. It shares the task, stop and hold writes used by both reviewer and implementer
 // retries.
 func seedHeldChild(t *testing.T, h *harness, seed heldTaskSeed) {
@@ -275,7 +275,7 @@ func TestARetryOfAClaimRetriesTheHeldTaskOfItsRole(t *testing.T) {
 	}
 }
 
-// A retry of a claim whose role stands at no held step names no task: LEGION-209's owner stopped
+// A retry of a claim whose role stands at no held step names no task: the child's owner stopped
 // task a, `implementer`, at its implementer's step, which ended that step's run, and a failed
 // claim held task b, `implementer reviewer`, at its reviewer's step, so no task runs and the issue
 // stands held from implementing, a's phase, which comes first, for the stop (workflow's
@@ -327,7 +327,7 @@ func TestARetryOfAClaimWithNoHeldTaskOfItsRoleNamesNoTask(t *testing.T) {
 	}
 }
 
-// heldTasksOfOneRole is the retry harness (retryHarness) and LEGION-209, a child of LEGION-208,
+// heldTasksOfOneRole is the retry harness (retryHarness) and a child of the harness's root,
 // whose plan holds tasks a, `implementer`, under agent implementer, b, `implementer`, under agent
 // implementer-2, and c, `tester`, which needs both and waits (seedHeldChild). A failed claim held b
 // at its implementer's step. Where aRuns, a runs at its implementer's step, so the issue stands in
@@ -383,7 +383,7 @@ func heldTasksOfOneRole(t *testing.T, aRuns bool) (*harness, *factRecorder, clai
 	return h, facts, tokenA, tokenB
 }
 
-// A retry of a held claim retries the held task of its own agent: tasks a and b of LEGION-209 are
+// A retry of a held claim retries the held task of its own agent: tasks a and b of the held child are
 // both held at steps of one role, implementer, under two agents whose names differ (implementer
 // and implementer-2). A retry of one agent's claim, through the operator's retry
 // (`POST /legion/v1/operator/claims/{token}/retry`) or the controller's retry naming the claim

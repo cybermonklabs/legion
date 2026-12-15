@@ -189,7 +189,7 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	}
 
 	answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
-	// The decision read while the root held its slot ranks LEGION-300 and not the root, which
+	// The decision read while the root held its slot ranks the issue waiting in line and not the root, which
 	// stands behind it until the next pass reads Dispatch again.
 	assertWaiting(t, pool, []string{"LEGION-300", "LEGION-208"})
 

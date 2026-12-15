@@ -60,7 +60,7 @@ func newRetroRig(t *testing.T) *retroRig {
 // at moves the rig's clock to d past retroOpened.
 func (r *retroRig) at(d time.Duration) { r.clock.now = retroOpened.Add(d) }
 
-// root seeds the tree's root LEGION-208 standing at at (seedAt), generation 1, its open pull
+// root seeds the tree's root standing at at (seedAt), generation 1, its open pull
 // request #42 at headOne and its tree lifecycle under the workflow (stepRoot).
 func (r *retroRig) root(t *testing.T, at phase.Phase) {
 	t.Helper()
@@ -71,7 +71,7 @@ func (r *retroRig) root(t *testing.T, at phase.Phase) {
 	seedAt(t, r.pool, root, at)
 }
 
-// member seeds key, a member of LEGION-208's tree beneath parent, standing at at (seedAt),
+// member seeds key, a member of the root's tree beneath parent, standing at at (seedAt),
 // generation 3, titled by its key, and its open pull request numbered pr (none for 0). Its valid
 // head is derived from the PR number so different issues keep distinct heads.
 func (r *retroRig) member(t *testing.T, key, parent string, at phase.Phase, pr int) {

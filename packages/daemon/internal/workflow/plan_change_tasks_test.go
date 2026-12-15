@@ -494,7 +494,7 @@ func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
 	}
 }
 
-// keyedTesterStep seeds LEGION-208 standing in testing at generation 1, whose plan holds tasks a,
+// keyedTesterStep seeds the root standing in testing at generation 1, whose plan holds tasks a,
 // `implementer reviewer:k`, which needs b and so is the task that merges, and b, `implementer
 // tester:k`, the agent of key k named k (seedKeyed): a waits and b runs at its tester's step,
 // step 2. The fixture explicitly starts that stored run under k's claim at entry 1, and writes

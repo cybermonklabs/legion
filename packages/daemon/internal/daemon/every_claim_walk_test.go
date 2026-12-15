@@ -531,7 +531,7 @@ func releaseReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// twoReleasedImplementers stores, on the pause rig's LEGION-208 in implementing, two claims of the
+// twoReleasedImplementers stores, on the pause rig's issue in implementing, two claims of the
 // implementer left `released` by an idle release — the role's own and a numbered agent's, each
 // having served and been given the role's entry 1 — and records the numbered agent's claim on the
 // open run of the implementer's step (seedStepWorker), so the second claim is the step's worker and
@@ -609,9 +609,9 @@ func pausedCancelReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// removeTaskCopyWaitsForSecondClaim seeds the copy rig's LEGION-208 with two claims of its
+// removeTaskCopyWaitsForSecondClaim seeds the copy rig's issue with two claims of its
 // implementer: the role's own, queued and holding no delivery, and a numbered agent's, started on
-// the branch of task b (legion/LEGION-208.b) by a start that names its claim, so its pending
+// the branch of task b by a start that names its claim, so its pending
 // delivery is on that branch. The removal of b's working copy (removeTaskCopy) waits while any
 // claim of the issue that is not retired holds a pending delivery on the branch, so it waits on
 // the second claim and removes nothing. A guard narrowed to the role's own token sees only the own
@@ -652,7 +652,7 @@ func removeTaskCopyWaitsForSecondClaim(t *testing.T) {
 	}
 }
 
-// pauseCatchUpReachesSecondClaim seeds the pause rig's LEGION-208 with the role's own implementer
+// pauseCatchUpReachesSecondClaim seeds the pause rig's issue with the role's own implementer
 // claim stored idle, so the pause's transaction asks its stop, and two live machines of the
 // implementer: the role's own and a numbered agent's, a launch that passed the gate before the
 // pause's flag was set and that the store does not hold, so the transaction names no stop of it.

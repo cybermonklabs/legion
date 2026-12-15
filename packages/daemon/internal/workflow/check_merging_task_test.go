@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoTestingTasks is a waitRig whose root LEGION-208, in a tree that runs, holds a plan of two
+// twoTestingTasks is a waitRig whose root, in a tree that runs, holds a plan of two
 // tasks that each ran the tester, the project's production check (seedTwoTestingTasks), its #42
 // being the pull request of the task that merges. It answers the rig and the claim of that task's
 // tester.
@@ -27,7 +27,7 @@ func twoTestingTasks(t *testing.T) (*waitRig, claim.Token) {
 	return rig, tester2
 }
 
-// twoTestingTasksUnder is twoTestingTasks for the child LEGION-209 of the root, which stands in
+// twoTestingTasksUnder is twoTestingTasks for the child of the root, which stands in
 // implementing on its default plan: the child's #43 is the pull request of its task that merges.
 func twoTestingTasksUnder(t *testing.T) (*waitRig, claim.Token) {
 	t.Helper()

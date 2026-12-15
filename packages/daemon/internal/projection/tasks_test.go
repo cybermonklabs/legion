@@ -335,13 +335,13 @@ func requireRankedAndRunOwned(t *testing.T, tx pgx.Tx, records record.Store, key
 // and none where that view holds none. The task's own pull request and the issue's merge part here
 // as record's TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames parts them
 // (seedRunOwnedAndRanked): task a's own is #41, and the issue's merge, and the newest open pull
-// request of its set, is #42. One approval stands on the head both carry. LEGION-401's #41 is
-// clean, which ends its task's round, and its #42 is blocked: it serves no wait. LEGION-402's are
+// request of its set, is #42. One approval stands on the head both carry. The first case's #41 is
+// clean, which ends its task's round, and its #42 is blocked: it serves no wait. The second case's are
 // the other way round: it serves the wait on #41.
 //
 // The fault it catches is an issue of one task served the wait of the phase it stands in, on the
-// newest open pull request of its set, as the plan's count of tasks chose before: LEGION-401 would
-// serve #42's blocked wait, and LEGION-402 none.
+// newest open pull request of its set, as the plan's count of tasks chose before: the first case would
+// serve #42's blocked wait, and the second none.
 func TestAnIssueOfOneTaskServesItsTasksMergeWait(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -395,7 +395,7 @@ func TestAnIssueOfOneTaskServesItsTasksMergeWait(t *testing.T) {
 }
 
 // An issue whose plan holds several tasks serves the merge wait of its merging task, the one task
-// no task needs (record.StoredPlan.MergingTask), found by its id. LEGION-403's task m merges and
+// no task needs (record.StoredPlan.MergingTask), found by its id. The issue's task m merges and
 // stands at its reviewer's step once task a's work is done. Its own pull request and the issue's
 // merge part (seedRunOwnedAndRanked): m's reviewer's run named #41, which is blocked under the
 // approval of its head, and the record ranks #42, which is clean, as the merge. The issue serves
@@ -521,7 +521,7 @@ func readImplementer(t *testing.T, st *store.Store, records record.Store, key st
 // plan with each task's counts, and the runs that raised its entries. Until the implementer's next
 // entry moves that row to its step, the run of task a, which raised the implementer's highest
 // entry, chooses the folded row as the role's row now (record.RoleRowNowRun, record.StepRowOf), so
-// the implementer's view of LEGION-311 counts task a, one task of a plan of two.
+// the implementer's view of the child counts task a, one task of a plan of two.
 //
 // The fault it catches is a row of no step counted with no task the row-now selection proves: the
 // view would serve the counts the fold left on the row.
@@ -572,7 +572,7 @@ func TestAFoldedRowCountsTheTaskOfTheRunThatChoseIt(t *testing.T) {
 
 // A row of no step that holds an entry a release before this one raised on it (record.PhaseRowsEntry)
 // above every entry its role's runs raised is the role's row now by that entry, and no run chose it
-// (record.RoleRowNowRun). LEGION-320's implementer row of no step holds entry 3 and the counts that
+// (record.RoleRowNowRun). The issue's implementer row of no step holds entry 3 and the counts that
 // release kept there, and the implementer's run of task a, the one task of its plan, raised entry
 // 2: the view keeps the row's own counts.
 //
@@ -623,7 +623,7 @@ func TestARowAHigherEntryChoseKeepsItsOwnCounts(t *testing.T) {
 }
 
 // A run of an earlier generation is a run of that generation's task, whatever id it shares with a
-// task of the plan in force. LEGION-330's implementer ran task a at generation 1, raising entry 2;
+// task of the plan in force. The issue's implementer ran task a at generation 1, raising entry 2;
 // the issue's next generation folded the implementer's rows into one of no step
 // (record.Store.ClearGeneration) and was given a plan whose one task is named a again, which has
 // not started. The run of generation 1 still chooses the folded row (record.RoleRowNowRun), and the

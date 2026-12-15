@@ -234,7 +234,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 // A run names the own pull request of its task's branch by its repository and its number
 // (Run.PullRequest), chosen as every read of that branch's pull request chooses it (ownOnBranch),
 // and the reads of a run's pull request (PullRequestOfRun, PullRequestRowOfRun) read that one pull
-// request, never the branch again. LEGION-208's task a holds the issue's own branch in
+// request, never the branch again. The issue's task a holds the issue's own branch in
 // acme/widgets, and a start while only acme/gadgets#41, of another repository, stands on that
 // branch names none. A write of acme/widgets#40, onto a base of its own, names it on the open run,
 // which began before any pull request of its own, and a write of acme/widgets#41, onto the issue's

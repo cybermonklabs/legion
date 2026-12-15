@@ -32,7 +32,7 @@ func (noOpenRuns) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, err
 }
 
 // A phase worker holds a member's phase, and only a phase worker does (record.PhaseHolder):
-// admitted, which the tree's architect works since #3711, has no phase holder, since a member
+// admitted, which the tree's architect works, has no phase holder, since a member
 // there has not started its work and its first phase's start carries its news; accepting, which
 // the owning architect holds, is named through record.NewsClaims.HolderOf and not here; a phase no
 // role works names none. A member in reviewing names its reviewer's claim, the claim its step's

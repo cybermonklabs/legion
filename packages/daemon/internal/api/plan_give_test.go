@@ -509,7 +509,7 @@ func TestAGiversGiveAgainAtGenerationZeroWritesNothing(t *testing.T) {
 }
 
 // handedOver writes LEGION-209 as a hand-over writes it (admit's readmit): a root of its own, at
-// generation 2, recorded as having left the tree LEGION-208. With its run, its plan of generation 1
+// generation 2, recorded as having left its old tree. With its run, its plan of generation 1
 // is carried to generation 2 with each task where it stood (record.Store.CarryPlan, carried), and
 // it stands over those rows in the phase it ran in; without, it stands at admitted and nothing is
 // carried (recordtest.SeedAt).

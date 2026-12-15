@@ -422,7 +422,7 @@ func runnerIn(t *testing.T, at phase.Phase, status string, publisher outboxNotic
 	return runner, sup, pool
 }
 
-// runnerOn is runnerIn over pool and records, for a caller that writes LEGION-208's plan at
+// runnerOn is runnerIn over pool and records, for a caller that writes the issue's plan at
 // generation 1 first: an issue at a step of a role the deployment defines stands there only on a
 // plan that names that step (seedCheckerStep), which the seed of the issue then places.
 func runnerOn(t *testing.T, pool *store.Pool, records record.Store, at phase.Phase, status string, publisher outboxNotices, log *slog.Logger) (*outbox, *supervisor) {

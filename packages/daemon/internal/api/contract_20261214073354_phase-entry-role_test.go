@@ -8,8 +8,8 @@ import (
 // A caller at the phase-entry-role entry is served each running task's own phase entry and role
 // (TaskView.PhaseEntry, GivenEntry and PhaseEntryRole) and the issue's role where its pair is no
 // task's; a caller below it is served neither, is told so, and the state the source answered keeps
-// both. The task fixture's LEGION-208 runs tasks b and d at once, each with its own entry and
-// role, and LEGION-209 stands at admitted, whose pair is its architect's.
+// both. The task fixture's issue of several tasks runs tasks b and d at once, each with its own
+// entry and role, and its other issue stands at admitted, whose pair is its architect's.
 //
 // The fault it catches is a band that strips the issue's role alone, which leaves a caller that
 // knows no task entry the three keys of each task, or a band that writes its strip through to the

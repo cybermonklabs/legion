@@ -35,10 +35,10 @@ var (
 	taskRowsFirstRead = time.Date(2026, 10, 16, 11, 59, 0, 0, time.UTC)
 )
 
-// taskRowsIssue seeds LEGION-209 under openTree's root, whose plan at generation 1 holds task c;
+// taskRowsIssue seeds a child under openTree's root, whose plan at generation 1 holds task c;
 // task b, which needs c; and task a, which needs b, so a is the task that merges and b is not.
-// Each took its branch at its start, in that order: c legion/LEGION-209, b legion/LEGION-209.b, a
-// legion/LEGION-209.a; c and b are done, and a stands at its merge, so the issue stands in merging
+// Each took its branch at its start, in that order: c the issue's own, b the b branch, a the a
+// branch; c and b are done, and a stands at its merge, so the issue stands in merging
 // (standAsRows). a's pull request is #41 and b's #42, each open with the merge forward and the
 // first conflicting read given (none for nil).
 func taskRowsIssue(t *testing.T, pool *pgxpool.Pool, a, b taskRow) {

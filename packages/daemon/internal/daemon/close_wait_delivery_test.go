@@ -91,7 +91,7 @@ func byHand(moves ...record.Issue) func(*closeWaitRig) {
 	}
 }
 
-// personMoves applies a person's Dispatch move of LEGION-2 through the runner's workflow, as the
+// personMoves applies a person's Dispatch move of the child through the runner's workflow, as the
 // daemon applies that event (workflow's dispatchIssue, then leave), and answers the record it
 // left.
 func personMoves(r *closeWaitRig, id, kind, status string) record.Issue {
@@ -120,7 +120,7 @@ func closedByAPersonOnANextChange(r *closeWaitRig) {
 	}
 }
 
-// parkedByAPersonOnANextChange takes LEGION-2 into its first next change, written by hand, and
+// parkedByAPersonOnANextChange takes the child into its first next change, written by hand, and
 // has a person park it there: Dispatch's issue.updated with status backlog. No leave ends a
 // change, so the record it leaves is done with that change still open, under a lifecycle status
 // the workflow runs in: a delivery that read the open change, or the status, rather than the

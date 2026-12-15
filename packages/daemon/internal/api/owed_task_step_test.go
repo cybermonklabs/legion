@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// LEGION-208 stands at step, on a plan whose tasks a, `implementer checker`, and b, `implementer
+// The issue stands at step, on a plan whose tasks a, `implementer checker`, and b, `implementer
 // critic`, each run at their step 2, a step of a role the deployment defines, whose agents are
 // named checker and critic, and whose task c, `implementer`, needs both and so merges. b's pull
 // request #45 holds the implementer's ask of the merge forward of its head, made at step and not

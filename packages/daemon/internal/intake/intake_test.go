@@ -742,7 +742,7 @@ func TestDecodeADequeuedPullRequest(t *testing.T) {
 // on (workflow's TestAPullRequestOpenedIsRecordedForTheTaskWhoseBranchItIsOn), beside the pull
 // request on the issue's own branch. The same events on the issue's own branch are the issue's
 // facts too. Each decodes to the fact of its action, opened or synchronize, whose Branch is the
-// event's head_ref exactly, the later give's suffix kept, and names LEGION-208 (claim.BranchIssue):
+// event's head_ref exactly, the later give's suffix kept, and names the branch's issue (claim.BranchIssue):
 // neither fact carries an issue of its own, so its branch is what names the issue.
 func TestAPullRequestEventFromATasksBranchIsAFactOfItsIssue(t *testing.T) {
 	t.Parallel()

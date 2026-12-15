@@ -2895,7 +2895,7 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 		`"headUpdatedAt":"2026-10-18T12:00:00Z","checkRuns":1}}`
 	// An issue whose record holds no `mergeWait`.
 	working := `"LEGION-207":{"key":"LEGION-207","generation":1,"phase":"implementing","status":"in_progress"}`
-	// LEGION-215 has no plan rows: its `pullRequest` is its own acme/widgets#1310 and its set
+	// The linked-set issue has no plan rows: its `pullRequest` is its own acme/widgets#1310 and its set
 	// holds that one and acme/deploy#77, which it links in Dispatch. `pullRequest` stays the own
 	// pull request whichever of the two the round waits on (projection's Project), while
 	// `mergeWait` follows the newest open pull request of the set (mergeWaitView).

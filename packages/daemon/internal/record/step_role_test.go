@@ -306,15 +306,15 @@ func TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope(t *testing.T) {
 // for each task, the checker's run of its task open, and its copy is written over by hand to name
 // another phase than its rows put it at:
 //
-//   - LEGION-216's one task a stands at its checker's step, so its rows put it at step: its copy
+//   - The first issue's one task a stands at its checker's step, so its rows put it at step: its copy
 //     says implementing, and it reads checker;
-//   - LEGION-217's task a stands at its implementer's step and b at its checker's: step ranks as
+//   - The second issue's task a stands at its implementer's step and b at its checker's: step ranks as
 //     implementing and a comes first in task id order, so its rows put it at implementing (the
 //     workflow's issuePhaseOfTasks): its copy says step, and it reads no step role.
 //
 // The fault it catches is the step role's gate read from issues.phase (its control:
-// observedStepRoleColumn as the release before wrote it, under which LEGION-216 reads none and
-// LEGION-217 reads checker).
+// observedStepRoleColumn as the release before wrote it, under which the first issue reads none and
+// the second reads checker).
 func TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()

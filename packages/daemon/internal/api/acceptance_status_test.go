@@ -153,7 +153,7 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	if want := []string{"LEGION-208 retro with "}; !reflect.DeepEqual(seen, want) {
 		t.Fatalf("the seam saw %q, want Dispatch at retro and no fact applied yet: %q", seen, want)
 	}
-	// The fact names the run of the step the record stands LEGION-208 in (openStep), the planner's
+	// The fact names the run of the step the record stands the issue in (openStep), the planner's
 	// open run of planning, which the seed's start opened (seedTree, recordtest.SeedAt).
 	entry := openStepOf(t.Context(), t, h, "LEGION-208")
 	if entry == (record.StepEntry{}) {

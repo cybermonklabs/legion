@@ -20,16 +20,16 @@ import (
 )
 
 // recordSeed is the rows the record's plan rows read beside pgplan.ClaimsFixture: the slot of
-// LEGION-7 and a queued start of its merger, which no claim holds (the slot holders); a name
-// LEGION-7's architect left behind, which claim_sessions holds (the left arm of SessionOfTree);
+// the first planned issue and a queued start of its merger, which no claim holds (the slot holders); a name
+// that issue's architect left behind, which claim_sessions holds (the left arm of SessionOfTree);
 // and the plans of three issues at their generation 0, whose steps name agents of the fixture's
-// claims, the claims each read of plan steps probes by token (pods.AgentRoleSQL). LEGION-7, filled
+// claims, the claims each read of plan steps probes by token (pods.AgentRoleSQL). The first, filled
 // with its repository and its GitHub spelling, runs task a at its tester's step and task b at its
-// implementer's, whose handoff no pull request holds. LEGION-8, filled with its repository but not
+// implementer's, whose handoff no pull request holds. The second, filled with its repository but not
 // its GitHub spelling, runs task b at its implementer's step, and its task a stopped at its
 // reviewer's. In both plans the implementer, the tester and the reviewer are keyed agents, each one
-// agent across both tasks, and the acceptance is the key owner's. LEGION-41, a queued root under
-// LEGION-5 with no repository, runs task a at its keyed implementer's step, task b's step waits for
+// agent across both tasks, and the acceptance is the key owner's. The third, a queued root under
+// another issue and with no repository, runs task a at its keyed implementer's step, task b's step waits for
 // that implementer, and task c runs at the step of an implementer of its own, implementer-2, the
 // name NameAgents gives a second agent of the role. Each step whose start was delivered has its
 // open run, a stop ended its run, and each key holds its name, as PutPlan, StartRun and StopTask
@@ -281,8 +281,8 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 		// they reach (pods.AgentRolesSQL), one probe of claims_pkey for each, on the plans of
 		// recordSeed among the fixture's 10,000 retired claims of other issues, each bounded by the
 		// distinct agent tokens those steps name (agentTokens). The running steps of an issue
-		// (pods.RunningColumn) are LEGION-7's tester and implementer, LEGION-8's implementer, and
-		// LEGION-41's implementer and implementer-2: its task b waits for its implementer, and so is
+		// (pods.RunningColumn) are the first issue's tester and implementer, the second's implementer, and
+		// the third's implementer and implementer-2: its task b waits for its implementer, and so is
 		// no running step.
 		recordOne("internal/record Postgres.Issue 1", agentTokens(2), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.Issue(ctx, tx, "LEGION-7")
@@ -335,12 +335,12 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.RunningSteps(ctx, tx, Issue{Key: "LEGION-7"}, PhaseCopy{Phase: phase.Implementing})
 			return err
 		}),
-		// The step LEGION-8's stopped task a stands at is its reviewer's.
+		// The step the second issue's stopped task a stands at is its reviewer's.
 		recordOne("internal/record Postgres.StoppedStep 1", agentTokens(1), func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := s.StoppedStep(ctx, tx, Issue{Key: "LEGION-8"}, "a")
 			return err
 		}),
-		// The one step that waits for its agent is LEGION-41's task b's, its implementer's.
+		// The one step that waits for its agent is the third issue's task b's, its implementer's.
 		recordOne("internal/record Postgres.AgentWaiters 1", agentTokens(1), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.AgentWaiters(ctx, tx, "LEGION-41", 0)
 			return err
@@ -349,14 +349,14 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.IssuesWithAgentWaiters(ctx, tx, []string{"LEGION-7", "LEGION-41"})
 			return err
 		}),
-		// Each task at an act: LEGION-7's tester and implementer, LEGION-8's reviewer and implementer,
-		// and LEGION-41's implementer, the agent of tasks a and b, and implementer-2.
+		// Each task at an act: the first issue's tester and implementer, the second's reviewer and implementer,
+		// and the third's implementer, the agent of tasks a and b, and implementer-2.
 		recordOne("internal/record Postgres.TaskActsOf 1", agentTokens(6), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.TaskActsOf(ctx, tx, "legion")
 			return err
 		}),
-		// Each distinct agent of a plan's steps but the owner's: LEGION-7's implementer, tester and
-		// reviewer, each the agent of a step of both its tasks, and LEGION-41's implementer, of
+		// Each distinct agent of a plan's steps but the owner's: the first issue's implementer, tester and
+		// reviewer, each the agent of a step of both its tasks, and the third's implementer, of
 		// tasks a and b, and implementer-2.
 		recordOne("internal/record Postgres.Plan 1", agentTokens(3), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.Plan(ctx, tx, "LEGION-7", 0)
@@ -366,7 +366,7 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.PlansOf(ctx, tx, []string{"LEGION-7", "LEGION-41"})
 			return err
 		}),
-		// The record's running steps are LEGION-7's tester and implementer. Its handed-off task
+		// The record's running steps are the first issue's tester and implementer. Its handed-off task
 		// needs only its ordered roles and keys, so it reads no agent claim of its own.
 		recordOne("internal/record Postgres.HandedOffWithoutOpenOrMergedPullRequest 1", agentTokens(2),
 			func(ctx context.Context, tx pgx.Tx) error {

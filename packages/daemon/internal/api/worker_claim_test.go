@@ -53,7 +53,7 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 	}
 }
 
-// keyedTester records LEGION-209, a child of LEGION-208 testing, and the open run of its tester's
+// keyedTester records a child of a root, testing, and the open run of its tester's
 // step, step 2 of task a of `implementer:a tester:a reviewer`, under key a's claim, `…-implementer`,
 // on the tester's entry 2: the plan's rows and the run first, and the issue seeded over them
 // (recordtest.SeedAt).
@@ -206,7 +206,7 @@ func TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim(t *testing.T) {
 	})
 }
 
-// movesTheTesterStep starts the tester's next run of LEGION-209's task a under another agent,
+// movesTheTesterStep starts the tester's next run of the child's task a under another agent,
 // `…-reviewer`, at entry 3: the fact that overtakes a route between its read of the step's claim
 // and its act on that claim.
 func movesTheTesterStep(t *testing.T, h *harness) claim.Token {
@@ -367,7 +367,7 @@ func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {
 }
 
 // A completion from a claim that does not work its role's step is refused before the route reads
-// GitHub (intake.StepWorkerFence). The implementer's run of LEGION-208 names `…-planner`.
+// GitHub (intake.StepWorkerFence). The implementer's run of the issue names `…-planner`.
 // The implementer's own claim, of an earlier plan version, completes while its branch has an open
 // pull request the daemon has not recorded: the
 // completion is refused HANDOFF_NOT_THE_STEPS_WORKER, GitHub is asked nothing and no pull request
@@ -395,7 +395,7 @@ func TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest(t *test
 }
 
 // A completion from a numbered agent of a role whose phases row names no claim is refused before
-// the route reads GitHub (intake.StepWorkerFence). The implementer's run of LEGION-208 names the
+// the route reads GitHub (intake.StepWorkerFence). The implementer's run of the issue names the
 // role's own claim, while its phases row has Claim "". The numbered agent `…-implementer-2`
 // completes while the branch has an open pull request the daemon has not recorded: the completion
 // is refused HANDOFF_NOT_THE_STEPS_WORKER, GitHub is asked nothing and no pull request is recorded.

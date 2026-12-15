@@ -50,7 +50,7 @@ func reviewApprovedNow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 
 }
 
-// defaultAtJoin is LEGION-208 on an explicitly stored joined plan. It walks planning and
+// defaultAtJoin is the root on an explicitly stored joined plan. It walks planning and
 // implementing to testing, the join of tester+reviewer at steps 3 and 4 of task default, where
 // its reviewer's step runs beside the tester's, with its reviewer's claim.
 func defaultAtJoin(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, claim.Token) {

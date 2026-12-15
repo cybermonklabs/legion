@@ -162,7 +162,7 @@ func TestTheEndOfAJoinWhoseAgentIsBusyWaitsForTheAgent(t *testing.T) {
 	assertNothingStarted(t, pool, root.Key, "d", stepPlace(1))
 }
 
-// ownerAndAddedTask seeds LEGION-208 whose task a, `implementer:a reviewer`, the owner of its wait
+// ownerAndAddedTask seeds the root whose task a, `implementer:a reviewer`, the owner of its wait
 // on its open child, holds its start of reviewing at its step 2, the wait a released parent of one
 // task held (cwOwnedWait), with z, which needs a, waiting; and gives version 2 of its plan, which
 // adds f, `implementer:f`, needing nothing, z needing a and f, through apply, which ends no join by

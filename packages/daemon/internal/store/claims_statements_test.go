@@ -23,9 +23,10 @@ import (
 // of LEGION-5 that left the workflow done, its claims stopped (the issue suspension, the left
 // pods); LEGION-45, a child in the workflow whose claims a release suspended, with an unowned
 // release mark (the release decisions, the unowned pods); LEGION-46 and LEGION-47, the second
-// candidate of each probe; a pause holding the pods of LEGION-7 and LEGION-8; a confirmed
-// pending delivery of LEGION-7's implementer (the put back of a retaken confirmation); and the plan
-// of LEGION-41 at its generation 0, whose steps name the agents of the fixture's two claims of it,
+// candidate of each probe; a pause holding the pods of planIssue and another issue of planTree;
+// a confirmed pending delivery of planIssue's implementer (the put back of a retaken
+// confirmation); and the plan of the issue the fixture gives two live claims of one role, at its
+// generation 0, whose steps name the agents of those two claims,
 // the claims each read of plan steps probes by token (pods.AgentRoleSQL): task a runs at the step
 // of its keyed implementer, task b's step waits for that implementer, task c runs at the step of an
 // implementer of its own, implementer-2, the name NameAgents gives a second agent of the role, and
@@ -234,7 +235,7 @@ func byIssue(rows int64) pgplan.Bound { return scans(byIssueScan(rows)) }
 // byAgentTokens is the token kind's bound of a read of plan steps that resolves the own role of
 // each distinct named agent those steps name (pods.AgentRolesSQL, pods.AgentRoleSQL): claims_pkey,
 // one probe for each of the n distinct agent tokens, its loops summed, and one row for each. Every
-// agent token LEGION-41's plan names has its claim, so a read that probes a token again, for
+// agent token planSeed's plan names has its claim, so a read that probes a token again, for
 // another step that names it, reads that claim twice and exceeds the bound.
 func byAgentTokens(n int64) pgplan.Bound {
 	scan := byTokenScan()
@@ -664,7 +665,7 @@ func fixtureRows(t *testing.T) []planRow {
 				return err
 			}),
 		},
-		// The reads of LEGION-41's plan steps, which resolve the own role of each distinct named
+		// The reads of planSeed's plan steps, which resolve the own role of each distinct named
 		// agent of the steps they reach (pods.AgentRolesSQL), among the fixture's 10,000 retired
 		// claims of other issues: the keep of its pod reads its running steps, its implementer's
 		// (task a) and implementer-2's (task c), since task b waits for its implementer; PlanAgents

@@ -100,7 +100,7 @@ func TestTheUpgradedStartOfANumberedStepReadsItsOwnClaim(t *testing.T) {
 	}
 }
 
-// movedWorkerIssue seeds LEGION-208 at the implementer's step 1, whose plan now names the role's
+// movedWorkerIssue seeds the root at the implementer's step 1, whose plan now names the role's
 // own agent, with an open run still naming its numbered agent. Entering the step ends that run
 // and opens the next under the role's own claim (record.StepRunClaim, RoleWorker).
 func movedWorkerIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, claim.Token) {

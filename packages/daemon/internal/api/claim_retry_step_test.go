@@ -37,7 +37,7 @@ func heldReviewerSteps(t *testing.T, aHeld bool, retried claim.Agent) (*harness,
 }
 
 // A retry of a claim retries the held task of the step that claim runs (record.Store.RunOfClaim),
-// not the held task of its role: tasks a and b of LEGION-209
+// not the held task of its role: tasks a and b of the held child
 // each stand at a reviewer step, a's on the reviewer's own claim and b's on reviewer-2's
 // (heldReviewerSteps). With b held and a running, the operator's retry of the reviewer's own claim
 // names no held task: its step, a's, runs, so it restarts the phase (intake.RestartPhase), and b

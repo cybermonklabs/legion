@@ -852,7 +852,7 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // request merged with that decision (record.PullRequest.MergedIntoIssueBase), writes no merge
 // snapshot, and tells the owning architect once (otherIssueBaseReason). The merge there of a pull
 // request the issue links holds the issue's close no longer, as every merge of a linked pull
-// request does (dispatch://INFRA-5910 D4): the review round is asked again (reaskRound) and the
+// request does: the review round is asked again (reaskRound) and the
 // wait of the issue's merge is judged again (judgeMergeWait), and it opens no production check of
 // its own, since its change reaches the default branch only through the merge of that branch. Any
 // other merge there takes no merge, here or at a later move into merging (mergeClosesAtMove),
@@ -1414,8 +1414,8 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // and the first read — and tells nobody child-closed, since the member has not closed. It retires
 // nobody and suspends nothing: the linger's own rows already did. Its next change, if one comes,
 // waits until the tree runs again (D10), and its close on its checks comes from the judge, as in a
-// running tree (judgeClose). The set holds the move in a lingering tree as in a running one
-// (dispatch://INFRA-5910 decision 9). The boot's sweep takes a migrated issue's merge the same way
+// running tree (judgeClose). The set holds the move in a lingering tree as in a running one.
+// The boot's sweep takes a migrated issue's merge the same way
 // (sweepMerged). Until this process's boot has taken the links of the running issues (AwaitBoot),
 // the merge moves the issue nowhere either: it waits in merging, and the boot's sweep takes it.
 // Its callers never pass a merge recorded as one into another issue's branch
@@ -1715,8 +1715,8 @@ func (e *Engine) earlierRunChange(ctx context.Context, tx pgx.Tx, pr record.Pull
 // tellOthersOpen tells the architect of s's issue that the pull request named closed, of its set,
 // was closed without a merge while others, the pull requests of the set still open (openOthers),
 // stand open, one of them at least holding the close: a notice of its own kind,
-// `pr-closed-others-open`, which names each of them, and the one thing that close does
-// (dispatch://INFRA-5910 D5). s names the closed pull request's task and its standing phase.
+// `pr-closed-others-open`, which names each of them, and the one thing that close does.
+// s names the closed pull request's task and its standing phase.
 func (e *Engine) tellOthersOpen(ctx context.Context, tx pgx.Tx, s TaskScope, closed string, others []string) error {
 	issue := s.issue
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-closed-others-open", Role: claim.RoleArchitect,

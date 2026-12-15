@@ -605,7 +605,7 @@ func needing(block dispatch.DocumentBlock, needs string) dispatch.DocumentBlock 
 // and b as two tasks that no task needs, and records nothing. The fault is a route that checks,
 // and records, the words as the blocks write them; the control is a FromBlocks that keeps each
 // word whole, under which the first plan is refused, its need of
-// `dispatch://LEGION-208/artifact/plan-md#b-a` naming no task of the plan.
+// a, written as a reference, naming no task of the plan.
 func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -636,7 +636,7 @@ func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
 }
 
 // childRef is the reference to the block id of childDoc filed under the slug plan-md, as Dispatch
-// writes a reference to a block of LEGION-209's plan.
+// writes a reference to a block of the child's plan.
 func childRef(id string) string { return "dispatch://LEGION-209/artifact/plan-md#b-" + id }
 
 // givesWithSlug files childDoc under the slug plan-md, so a need of its blocks written as a
@@ -645,7 +645,7 @@ func (w planWorld) givesWithSlug() {
 	w.h.handoffs.approvals[childDoc] = dispatch.Approval{State: "none", LatestVersion: 3, Slug: "plan-md"}
 }
 
-// register_plan of the plan of tasks a to e for LEGION-209, each need written as Dispatch writes a
+// register_plan of the plan of tasks a to e for the child, each need written as Dispatch writes a
 // reference to a block (c needs b, d needs a and c, e needs d), is taken by the daemon's own
 // workflow: it stores each need as the id of the task it names, so plan_tasks.needs of d reads
 // {a,c}, and the answer names each task's needs by id, d's ["a","c"] and [] for a task that needs
@@ -681,7 +681,7 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 }
 
 // registeredAdded is the `added` of register_plan's answer to giver's give of version of childDoc
-// for LEGION-209: the test fails unless the answer is 200 naming that version and a list.
+// for the child: the test fails unless the answer is 200 naming that version and a list.
 func (w planWorld) registeredAdded(t *testing.T, giver liveClaim, version int) []string {
 	t.Helper()
 	taken := registerPlan(w.h, giver.grant(t), "LEGION-209", childDoc, version)

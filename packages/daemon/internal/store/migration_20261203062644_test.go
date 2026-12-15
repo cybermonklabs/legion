@@ -15,7 +15,7 @@ const planStepTogetherVersion = 20261203062644
 // failure to read that block names it.
 const planStepTogetherRelease = "the release that runs the steps a plan joins with + together"
 
-// planStepsBelow is the write of the steps of task $1 of LEGION-208's plan at generation 1 in the
+// planStepsBelow is the write of the steps of task $1 of the test's plan at generation 1 in the
 // columns of plan_steps below this migration: an insert in the columns the release before's
 // PutPlan names and no other, the tester then the reviewer.
 var planStepsBelow = []string{
@@ -25,12 +25,12 @@ var planStepsBelow = []string{
 	values ('LEGION-208', 1, $1, 2, 'reviewer', 'review', '', 'reviewer')`,
 }
 
-// planStepsStand is each step of LEGION-208, as text in task and place order, by the columns below
+// planStepsStand is each step of the plan, as text in task and place order, by the columns below
 // this migration: its place, its role, its type and its agent.
 const planStepsStand = `select task || ' ' || position::text || ' ' || role || ' ' || type || ' ' || quote_literal(agent)
 	from plan_steps where issue = 'LEGION-208' order by task, position`
 
-// planStepsJoined is whether each step of LEGION-208 runs together with the step before it, as text
+// planStepsJoined is whether each step of the plan runs together with the step before it, as text
 // in task and place order.
 const planStepsJoined = `select task || ' ' || position::text || ' together ' || together::text
 	from plan_steps where issue = 'LEGION-208' order by task, position`

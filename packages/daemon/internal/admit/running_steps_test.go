@@ -110,7 +110,7 @@ func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
 	held := member("LEGION-703", phase.Held)
 	held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
 	seeded := []record.Issue{member("LEGION-701", phase.Implementing), member("LEGION-702", phase.Testing), held, member("LEGION-704", phase.Accepting)}
-	// The plan of three tasks is written first, so the seed of LEGION-701 places it in that plan
+	// The plan of three tasks is written first, so the seed of the implementing member places it in that plan
 	// (seedPut) rather than in the task default it writes for a generation with no plan rows.
 	putThreeTasks(t, pool, "LEGION-701")
 	inTx(t, pool, func(tx pgx.Tx) {

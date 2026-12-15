@@ -521,7 +521,7 @@ func TestTheClaimedRecordNamesThePhaseOfTheRunItsStoredClaimRan(t *testing.T) {
 	wantCompletionRetroReport(t, current, "false")
 }
 
-// An open run of an earlier generation names no phase at the issue's generation: LEGION-208's
+// An open run of an earlier generation names no phase at the issue's generation: the issue's
 // tester ran testing, step 3 of the default plan, at generation 1, and the issue was then entered
 // at generation 2 in implementing while the store still holds that run open. The claimed record
 // of the tester's claim names no completionPhase, as for any claim other than an architect's that

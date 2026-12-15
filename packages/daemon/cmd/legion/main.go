@@ -1581,7 +1581,7 @@ type entryBehind struct {
 // issue whose tree is its own key (api.Issue.Tree, claim.IsTreeRoot), and the numbers it carries
 // past its architect's phases are its phase workers', which the line names for no root. The
 // numbers are named for each role a phase worker works on any other issue, which is
-// dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, whose
+// what the plain line is for; a role of the architect's, a child at admitted among them, whose
 // phase the architect works, is named for nothing. Each pair is read with the role the state
 // serves beside it, which the daemon read from the step whose run raised the entry, never from the
 // phase alone: the issue's own pair where it names a role (api.Issue.PhaseEntryRole: the architect

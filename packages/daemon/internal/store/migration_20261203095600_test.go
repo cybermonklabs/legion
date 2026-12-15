@@ -15,17 +15,17 @@ const joinReportsVersion = 20261203095600
 // to read that block names it.
 const joinReportsRelease = "the release that keeps the reports of the steps that run together"
 
-// planTaskBelow is the write of task $1 of LEGION-208's plan at generation 1 in the columns of
+// planTaskBelow is the write of task $1 of the test's plan at generation 1 in the columns of
 // plan_tasks the release before names and no other: a task running at its step $2.
 const planTaskBelow = `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, pass)
 	values ('LEGION-208', 1, $1, 1, 'Test and review the widget.', 'running', 'step', $2, 0)`
 
-// planTasksStand is each task of LEGION-208, as text in task order, by the columns below this
+// planTasksStand is each task of the plan, as text in task order, by the columns below this
 // migration: its state and its place.
 const planTasksStand = `select task || ' ' || state || ' ' || running_kind || ' ' || position::text
 	from plan_tasks where issue = 'LEGION-208' order by task`
 
-// planTasksJoin is what each task of LEGION-208 keeps of the reports of the join at its place, as
+// planTasksJoin is what each task of the plan keeps of the reports of the join at its place, as
 // text in task order: the places whose report the join took, and the step a failed report named.
 const planTasksJoin = `select task || ' reported ' || join_reported::text || ' returns to ' || join_return_to::text
 	from plan_tasks where issue = 'LEGION-208' order by task`

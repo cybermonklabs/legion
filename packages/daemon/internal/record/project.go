@@ -2164,8 +2164,8 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // tree, starts its architect (admit's LineQueuedRoot branch) and brings the members back
 // (admit's returnOwedMembers). One is a tree whose lifecycle is not open under the workflow: its
 // cleanup reserved or confirmed, as after a linger that ended, or no lifecycle at all. Such a
-// tree has nothing open to run in, and only the promotion opens its next epoch
-// (dispatch://INFRA-5471). The other is a root on the next change a request started (OnNextChange,
+// tree has nothing open to run in, and only the promotion opens its next epoch.
+// The other is a root on the next change a request started (OnNextChange,
 // admit's continueChange, the one writer of the mark that leaves a change open: a re-admission
 // ends any), whatever its lifecycle says. That change keeps the gate the generation before it
 // opened, so the gate says nothing of the change's own generation. A request inside the linger,

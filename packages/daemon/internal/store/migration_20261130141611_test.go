@@ -43,7 +43,7 @@ func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing
 	}
 	// Each plan is `implementer <role>`, its one task at step 2: the checker's for LEGION-1, LEGION-2
 	// (stopped there, as a hold from step keeps it) and LEGION-4 (at generation 1, which LEGION-4 has
-	// left), the tester's for LEGION-3. Each is written with plain SQL in the columns the plan tables
+	// left), the tester's for the issue in testing. Each is written with plain SQL in the columns the plan tables
 	// hold below this migration, as the release before's PutPlan writes them, and not through
 	// today's record.Store.PutPlan, which names columns later migrations add (plan_steps.together
 	// among them).

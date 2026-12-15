@@ -395,7 +395,7 @@ type Issue struct {
 	ChildrenWaitedAt *time.Time
 	// MembersOwed says that a re-admission, or the next change a request started, started this
 	// root's generation and its tree has not yet run in it, so the members left mid-phase, and the
-	// members reopened at done, are still to be brought back (dispatch://INFRA-5471). admit's
+	// members reopened at done, are still to be brought back. admit's
 	// readmit and continueChange set it. It is cleared
 	// in three places. Two bring the members back in the same transaction (admit's
 	// returnOwedMembers): the root's promotion from the waiting line, and the first admission pass
@@ -3878,7 +3878,7 @@ type Store interface {
 	// three on a recorded issue, whatever the copy it is given holds: an observation prepared before
 	// a correction writes no old repository back. CorrectIssueRepository is what moves an issue onto
 	// another repository, and this release's rename pass writes a configured rename's new name on a
-	// recorded issue through RenameIssueRepository beside it, which dispatch://INFRA-3532's own
+	// recorded issue through RenameIssueRepository beside it, which a planned
 	// change removes. It neither writes nor clears the merge snapshot (Issue.Merge): a whole new
 	// record of the issue keeps it. It writes the start merge of a next change
 	// (Issue.NextChangeStart) only where it records a new issue, and leaves a recorded issue's to

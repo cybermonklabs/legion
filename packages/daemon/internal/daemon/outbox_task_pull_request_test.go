@@ -17,8 +17,8 @@ import (
 
 // legionPullRequest says what is wrong with pull, the one pull request the fake holds, as the one
 // Legion opens for task of taskBranchIssue against base: "" where it is that one, on the task's
-// branch head, against base, titled `LEGION-208: <task>`, its body holding the line
-// `Dispatch: LEGION-208`, opened with the implement App's token.
+// branch head, against base, titled `<issue>: <task>`, its body holding the line
+// `Dispatch: <issue>`, opened with the implement App's token.
 func legionPullRequest(pull githubtest.PullRequest, task, head, base string) string {
 	switch {
 	case pull.Head != head || pull.Base != base:
@@ -45,7 +45,7 @@ func legionPullRequest(pull githubtest.PullRequest, task, head, base string) str
 //
 // The fault it catches is a pull request Legion opens for every task with no implementation step
 // (its control: openTaskPullRequest without its compare's AheadBy, under which b's row fails on
-// GitHub's 422 No commits between main and legion/LEGION-208.b), and one for a task its implementer
+// GitHub's 422 No commits between main and b's branch), and one for a task its implementer
 // serves (its control: taskBranch without its read of record.StoredPlan.Implements, under which f
 // gets one).
 func TestEachShapeOfTaskGetsThePullRequestR2Names(t *testing.T) {
@@ -103,8 +103,8 @@ func TestEachShapeOfTaskGetsThePullRequestR2Names(t *testing.T) {
 // once its join leaves its branch with a commit its base lacks: e, a reviewer's alone, needs d and
 // is the task that merges, so its pull request is against the default branch. The default branch
 // moves after d's work, so GitHub's compare of e's branch reads diverged, with ahead_by above 0,
-// and the pull request is opened all the same: head legion/LEGION-208.e, base main, the title
-// naming the issue and the task and the body holding the line `Dispatch: LEGION-208`. A row that
+// and the pull request is opened all the same: head e's branch, base main, the title
+// naming the issue and the task and the body holding the issue's `Dispatch:` line. A row that
 // runs again opens none. A task with no implementation step whose branch holds no commit its base
 // lacks gets none.
 //

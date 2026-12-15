@@ -620,7 +620,7 @@ func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string, pull 
 // with its opened lost, named by the task of its stored run; and each task of an issue in the
 // workflow that has begun and whose branch the record holds no open or merged pull request on
 // (taskBranchesUnrecorded), named by its stored task, whose branch GitHub may hold an open pull
-// request on with its opened lost (dispatch://INFRA-5910 D3). The stored task supplies the task's
+// request on with its opened lost. The stored task supplies the task's
 // identity for one-task, default and multi-task plans alike, so the two lists name a task the same
 // way and one read reads it. An issue with none of these - one still being planned - has no pull
 // request to read, and costs no GitHub call.

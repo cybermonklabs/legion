@@ -71,7 +71,7 @@ func lateChangesNothing(t *testing.T, pool *pgxpool.Pool, apply func(string, int
 	}
 }
 
-// seedLateIssue seeds LEGION-208 in ph (seedAt) with status, at generation 1, with its reviewer's,
+// seedLateIssue seeds a root in ph (seedAt) with status, at generation 1, with its reviewer's,
 // tester's and implementer's rows and each of rows, and pr as the pull request of its branch when
 // pr is not nil.
 func seedLateIssue(t *testing.T, pool *pgxpool.Pool, ph phase.Phase, status string, pr *record.PullRequest, rows ...record.PhaseRow) {

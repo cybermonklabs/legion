@@ -838,8 +838,8 @@ func pullRequestBase(base string) string {
 
 // pullRequestPart is what the worker of a task at phase at is told of its pull requests
 // (Standing.pull), pr being its task's own and pulls the linked ones beside it
-// (issuePullRequests): each pull request named as owner/name#number (dispatch://INFRA-5910
-// decision 21). After its own, or `none of its own` where it has none, come the open linked pull
+// (issuePullRequests): each pull request named as owner/name#number.
+// After its own, or `none of its own` where it has none, come the open linked pull
 // requests, with drafts marked outside the round, then holding links with no open row. In merging,
 // each ready linked pull request also says whether an approval stands at its head (approvalStands).
 // With no pulls it is the line of the task's own pull request alone (Standing.own), "" for none.

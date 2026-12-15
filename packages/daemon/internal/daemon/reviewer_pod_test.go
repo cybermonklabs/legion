@@ -298,7 +298,7 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 }
 
 // A conflict notice addressed to a numbered agent of a review role is held by the claim's role, as
-// every message to a review role is (deliverHeld). On LEGION-208's plan `critic critic`, of the
+// every message to a review role is (deliverHeld). On the issue's plan `critic critic`, of the
 // deployment's critic of type review, the running step 2 is the second agent's of the role,
 // critic-2 (record.NameAgents), which works it on a claim of its own, and the record owes that
 // claim the notice of the conflict of the pull request's head sha-2 (workflow.ConflictNoticeAt).

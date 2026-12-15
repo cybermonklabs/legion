@@ -168,7 +168,7 @@ func TestAHeadThatReturnsIsToldOfItsConflictAgain(t *testing.T) {
 // twoRepositoryTasks is twoAgentTasks at testing, with b's agents impl-b, test-b and rev-b, and a
 // pull request the issue links (record.Store.ReplacePullRequestLinks), acme/other#45, open at b's
 // head ownTaskHeadB on the issue's branch and confirmed conflicting with main: two repositories of
-// LEGION-208 each hold an open pull request of that one number at that one head, b's own #45 in
+// the issue each hold an open pull request of that one number at that one head, b's own #45 in
 // sjawhar/legion, the issue's repository, and the link in acme/other. The link is no task's,
 // whatever its branch's name (record.StoredPlan.TaskOfBranch holds a task's branch to the issue's
 // repository), so a's own pull request stays #42 in sjawhar/legion. Neither #45 holds a notice.
@@ -189,7 +189,7 @@ func twoRepositoryTasks(t *testing.T, pool *pgxpool.Pool) *Engine {
 	return engine
 }
 
-// noticeOnItsOwnRowAlone fails the test unless, after what after names, LEGION-208's pull request
+// noticeOnItsOwnRowAlone fails the test unless, after what after names, the issue's pull request
 // #45 in repo, read by its repository and number, holds the notice want, and its #45 in peer, read
 // the same way at the same head, holds none; and unless each of tasks a's and b's own pull requests
 // (ownTaskPullRequest) holds want where it is that row of repo and none otherwise.
@@ -221,7 +221,7 @@ func noticeOnItsOwnRowAlone(t *testing.T, pool *pgxpool.Pool, repo, peer string,
 	}
 }
 
-// Two repositories of LEGION-208 each hold an open pull request numbered 45 at ownTaskHeadB whose
+// Two repositories of the issue each hold an open pull request numbered 45 at ownTaskHeadB whose
 // conflict with main is confirmed: task b's own in sjawhar/legion, the issue's repository, and a
 // pull request the issue links in acme/other, which is no task's (twoRepositoryTasks). The conflict
 // of one of them is told as the read that confirms it tells it (mergeability): its row read by its
@@ -232,7 +232,7 @@ func noticeOnItsOwnRowAlone(t *testing.T, pool *pgxpool.Pool, repo, peer string,
 // testing, where b stands. The link is read on the scope of c, the task that merges
 // (pullRequestScope, for a pull request no task holds), and told where c stands (conflictAt): c
 // waits for a and b at no act, in admitted, which the architect works, so the notice goes to the
-// architect that owns the issue, LEGION-208's own, at admitted. The notice names that pull
+// architect that owns the issue, at admitted. The notice names that pull
 // request's repository and number, and stays on that one pull request: its row holds the notice
 // owned by its scope's recipient, the fence answers that row, its row then holds the notice
 // delivered at launch 1, and the row of the other repository holds no notice throughout, nor does

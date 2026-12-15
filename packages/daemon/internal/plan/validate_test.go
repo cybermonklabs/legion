@@ -751,7 +751,7 @@ func stepsNeeding(id, steps string, needs ...string) Block {
 	return block
 }
 
-// R24 of dispatch://INFRA-3570/spec: a step of testing or review attests the implementation steps
+// A step of testing or review attests the implementation steps
 // of its task, and in a task that has none, each task that its task needs. So a task that needs
 // other tasks may have no step implementer: its tester, reviewer or acceptance reads the pull
 // request Legion opens for it. The spec's example plan is taken (tasks a and b `implementer

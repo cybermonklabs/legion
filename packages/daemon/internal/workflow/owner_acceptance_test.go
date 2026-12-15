@@ -390,7 +390,7 @@ func failOwner(t *testing.T, pool *pgxpool.Pool, engine *Engine, n int) (starts 
 	return starts, died
 }
 
-// failedOwnerChild is LEGION-209 at generation 3 standing at its acceptance under LEGION-208
+// failedOwnerChild is a child at generation 3 standing at its acceptance under the root
 // (seedAt), its own architect's claim failed with session: "" for a claim whose session no store
 // holds. The child walks the plan acceptingChildPlan writes where planned, which needs the child's
 // record first, and today's plan otherwise.

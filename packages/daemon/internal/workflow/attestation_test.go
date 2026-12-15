@@ -1008,7 +1008,7 @@ func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 	}
 }
 
-// A step of the type implementation before the implementer passes with no commit. LEGION-208's
+// A step of the type implementation before the implementer passes with no commit. The root's
 // one task a, which needs none, walks `coder implementer` (a plan plan/validate.go accepts) under a
 // deployment that defines the coder as a role of the type implementation, on a run that selects
 // task attestation, and no pull request exists yet. The coder's pass carries no commit, as
@@ -1020,8 +1020,8 @@ func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 //
 // The fault it catches is the pass of every step of the type implementation read as the task's
 // implementation pass (its control: transition's attestation pass testing `step.Type ==
-// plan.TypeImplementation`, under which the coder's pass errors with "record the passed head of
-// task a of LEGION-208: no commit" and the task never leaves the coder's step).
+// plan.TypeImplementation`, under which the coder's pass errors, as task a has no commit to record
+// as its passed head, and the task never leaves the coder's step).
 func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testing.T) {
 	t.Parallel()
 	pool := attestationPool(t)

@@ -439,7 +439,7 @@ func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
 	if holdsSlot(t, pool, "LEGION-983") {
 		t.Fatal("LEGION-983, at its own P1 under a P0 tree root, holds a slot: the tree root's P0 started it")
 	}
-	// The grant to LEGION-981 changed the holders the decision was read for, so the pass asked for
+	// The grant to the member that inherits P0 changed the holders the decision was read for, so the pass asked for
 	// a fresh read (record.LineFacts.RankRefresh), which the next pass orders the line by.
 	tick(t, pool, admission, "tick-2")
 	if holdsSlot(t, pool, "LEGION-983") {

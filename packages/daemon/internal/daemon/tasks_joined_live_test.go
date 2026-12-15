@@ -1,6 +1,6 @@
 //go:build e2e
 
-// The joined case of tasks.sh's proof (check v-owner-example of dispatch://INFRA-4113): the owner
+// The joined case of tasks.sh's proof (check v-owner-example): the owner
 // of an issue gives Legion a plan of three tasks, a and b each `implementer` and c, which needs
 // both, `tester reviewer`. a and b run at one time in two directories of the issue's one pod; once
 // their own steps pass, they stand passed, neither done nor merge-ready, and c starts on the join of

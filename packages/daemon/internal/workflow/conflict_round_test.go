@@ -71,7 +71,7 @@ func standsInOn(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string,
 	}
 }
 
-// standingRoot is the record of LEGION-208, a root at generation 1, standing in at with Dispatch
+// standingRoot is the record of a root at generation 1, standing in at with Dispatch
 // status status.
 func standingRoot(at phase.Phase, status string) record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",

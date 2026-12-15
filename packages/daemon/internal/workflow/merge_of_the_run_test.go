@@ -179,22 +179,22 @@ func TestALinkedMergeOfAnEarlierRunOpensNoCheckInTheNextRun(t *testing.T) {
 // A run with no plan rows takes the pull request on its issue's own branch in the issue's
 // repository as its own, linked or not (dispatch://INFRA-5910 D2, which holds in every run): its
 // merge is the run's own merge, and the issue, in merging with nothing else holding its close,
-// closes at it. LEGION-208 is written as the release before the step runs leaves it, in that
+// closes at it. The root is written as the release before the step runs leaves it, in that
 // release's columns (storeBeforeTheStepRuns, legacyRoot): in merging, with no plan rows, and its own
-// #42 open on legion/LEGION-208. The deploy's migrate then upgrades the store, and its fill gives a
+// #42 open on its own branch. The deploy's migrate then upgrades the store, and its fill gives a
 // run with no plan rows its plan of one task, default, on the issue's own branch
-// (step_runs_unplanned). LEGION-208 then links its own #42. In the second row an open pull request
-// of an earlier run, #41 on legion/LEGION-208.a, a branch no task holds now and the issue does not
+// (step_runs_unplanned). The root then links its own #42. In the second row an open pull request
+// of an earlier run, #41 on legion/<KEY>.a, a branch no task holds now and the issue does not
 // link, stands beside it, at a lower number and onto main.
 //
 // The faults it catches: an upgrade whose fill passes over a run that stands in a working phase
 // with no plan rows (its control: step_runs_unplanned's
 // `or i.phase not in ('admitted', 'awaiting_person', 'verifying', 'done'))` read as `or false)`),
-// under which LEGION-208 holds no plan rows after the upgrade and stands at admitted, so #42's
+// under which the root holds no plan rows after the upgrade and stands at admitted, so #42's
 // merge does not close it; a run whose own pull request is chosen among each unlinked pull request
 // of its repository, whatever its branch, beside those on its own branch (record's
 // ownPullRequest), under which #41 is the run's own, #42's merge is handled as the merge of a
-// linked pull request that is not the run's own, and LEGION-208 waits in merging for #41; and a run
+// linked pull request that is not the run's own, and the root waits in merging for #41; and a run
 // that takes only unlinked pull requests as its own, under which #42 is the run's own in neither
 // row.
 func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {

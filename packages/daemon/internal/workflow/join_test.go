@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// joinRoot is LEGION-208 on explicitly stored planner implementer tester+reviewer
+// joinRoot is the root on explicitly stored planner implementer tester+reviewer
 // acceptance:owner steps, its pull request #42 open at headOne and its reviewer's claim recording
 // the session ses-reviewer, moved through its planner into implementing, on engine, where the
 // next fact is the implementer's report.

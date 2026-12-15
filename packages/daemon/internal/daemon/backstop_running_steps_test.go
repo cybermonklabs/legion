@@ -17,7 +17,7 @@ import (
 )
 
 // A release arms a backstop for the released worker of each running step of its issue
-// (outbox.armBackstops over the steps that take work, getsBackstop): LEGION-208, in implementing with
+// (outbox.armBackstops over the steps that take work, getsBackstop): the issue, in implementing with
 // task a at the implementer's step and task b at the reviewer's, on a plan of two tasks whose
 // agents are implementer-a, reviewer-a, implementer-b and reviewer-b. Claims go by task, so the
 // worker of a's step is implementer-a's claim, and b's is reviewer-b's (getsBackstop reads each

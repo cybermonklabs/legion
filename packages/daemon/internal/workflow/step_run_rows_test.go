@@ -363,8 +363,8 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 				jsonb_build_object('task', task, 'kind', kind, 'step', place, 'agent', agent, 'generation', 1)
 			from (values `+strings.Join(values, ", ")+`) s (issue, task, kind, place, starts, agent, run)`)
 	}
-	// LEGION-310, a released parent with no plan rows that the release before left waiting in
-	// awaiting_children on its open Dispatch child LEGION-311, holding the start of testing, its
+	// waitingKey, a released parent with no plan rows that the release before left waiting in
+	// awaiting_children on its open Dispatch child waitingChild, holding the start of testing, its
 	// implementer's run ended: the issue and its runs are written in plain SQL in the release
 	// before's columns (no writer of this release made them), the wait's task text, reason, moment
 	// and children among them.

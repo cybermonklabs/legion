@@ -754,7 +754,7 @@ func seedReviewReporting(t *testing.T, pool *pgxpool.Pool, head, verdict string,
 	seedReviewHead(t, pool, head, verdict, checks...)
 }
 
-// reviewRoot is the record of LEGION-208 these review tests seed, a root at generation 1 whose
+// reviewRoot is the record these review tests seed, a root at generation 1 whose
 // Dispatch status is needs_review.
 func reviewRoot() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",

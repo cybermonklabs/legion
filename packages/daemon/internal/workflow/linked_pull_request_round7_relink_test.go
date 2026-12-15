@@ -15,14 +15,14 @@ import (
 // began (decision dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64, in place of
 // 8ab5708d's "its read records what GitHub shows" for such a pull request). LEGION-209 starts its
 // run with its own #43 open on legion/LEGION-209 and links it. A person sets LEGION-209 done while
-// #43 is open, which opens no check, and GitHub then merges #43 into main. A person sets LEGION-209
+// #43 is open, which opens no check, and GitHub then merges #43 into main. A person sets the issue
 // back to todo: its work merged, so the todo starts one next change of it rather than a new run
 // (StartNextChange). The change's start clears the generation before
 // (record.Store.ClearChangeGeneration), which deletes the merged row, and the read of the link that
 // the clear queues records nothing of it. The change starts its first phase, which begins its run.
 // A person then removes the link of #43 in Dispatch and adds it again, and the read of the new link
 // records nothing of #43 either, since GitHub merged it before the change's run began. A person
-// sets LEGION-209 done with no merge in the change: no check opens.
+// sets the issue done with no merge in the change: no check opens.
 //
 // The faults it catches: a read of the new link that records the merge GitHub made before the run
 // began, and a leave that counts the issue's own merge whenever GitHub made it (mergesOfRun),

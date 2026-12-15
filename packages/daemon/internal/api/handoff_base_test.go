@@ -204,11 +204,11 @@ func TestACompletionOnAPullRequestAgainstAnotherBaseIsRefused(t *testing.T) {
 
 // The one task of a plan, and a task that needs none, may open its pull request against the
 // branch of another issue, as a stacked change does: neither has a need's branch or a join branch
-// for its base, so its implementer's completion reads no base (departure 2 of the plan of
-// dispatch://INFRA-4113). The one task a of a plan of one, with its open pull request on
-// legion/LEGION-214 against legion/LEGION-300, completes, a completion of task a; task b of a plan
-// of several, which needs nothing, with its open pull request on legion/LEGION-215.b against
-// legion/LEGION-300, completes too, a completion of task b.
+// for its base, so its implementer's completion reads no base.
+// The one task a of a plan of one, with its open pull request on
+// its issue's branch against another issue's branch, completes, a completion of task a; task b of a plan
+// of several, which needs nothing, with its open pull request on its task's branch against
+// that same other issue's branch, completes too, a completion of task b.
 //
 // The fault it catches is a task that needs none held to the default branch as its base, so its
 // stacked pull request is refused HANDOFF_PULL_REQUEST_BASE (its control: the position's base read
@@ -251,9 +251,9 @@ func TestATaskOnTheDefaultBaseMayOpenItsPullRequestOnAStackedBase(t *testing.T) 
 
 // The HANDOFF_NO_PULL_REQUEST remedy of a completion whose pull request stands at another head
 // runs its jj commands in the working copy of the completing task (Options.WorkingCopyArg, the
-// workflow's Engine.WorkingCopyArg): for task c, on its own branch legion/LEGION-216.c, the
+// workflow's Engine.WorkingCopyArg): for task c, on its own branch, the
 // directory the working copy line of c's task text names (Config.WorkspaceDir of c's working copy
-// LEGION-216.c), and for task a, on the issue's own branch, "$LEGION_WORKSPACE", today's words.
+// key), and for task a, on the issue's own branch, "$LEGION_WORKSPACE", today's words.
 // Each refusal applies nothing.
 //
 // The fault it catches is the implementer of a task on its own branch told to fetch and move `@`

@@ -1197,7 +1197,7 @@ test("a root architect's handoff_complete with no plan rating is refused as unav
 });
 
 // The owner of a task that merges with no step of the type implementation does that task's retro
-// (dispatch://INFRA-3570/spec, "The retro and the merge"); on a root that owner is the root
+// itself; on a root that owner is the root
 // architect, so its completion of the retro, which carries plan_rating and plan_reason, goes to
 // the daemon, which judges it. The fault is the tool refusing it before the daemon sees it (its
 // control: rootCompletion without its `!(... plan_reason ...)` term, under which this report is

@@ -372,7 +372,7 @@ func testerHeldWhileTheImplementerMerges(t *testing.T) *pgxpool.Pool {
 }
 
 // testerHeldOn is testerHeldWhileTheImplementerMerges on pool, where seedConflictIssue left
-// LEGION-208 in testing and the test seeded what else it stands on (its plan and its runs).
+// its issue in testing and the test seeded what else it stands on (its plan and its runs).
 func testerHeldOn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 	t.Helper()
 	why := record.ConflictRequiresCurrent

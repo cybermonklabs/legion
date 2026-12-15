@@ -316,7 +316,7 @@ func TestRetroBesideTheMerge(t *testing.T) {
 
 			if tc.closes {
 				closed := lastOutboxID(t, r.pool)
-				r.closeOnChecks(t, "LEGION-209", 3) // fails "LEGION-209 stands in verifying, want done" where the close waits for the retro
+				r.closeOnChecks(t, "LEGION-209", 3) // fails with the child in verifying, not done, where the close waits for the retro
 				if row, _ := runRetroOf(t, r.pool, "LEGION-209", 3); !row.open() || row.ended != nil || row.outcome != "" || row.endedBy != "" {
 					t.Fatalf("the run_retros row after the close = %+v, want the retro still open, with no end and no outcome: the retro holds no close", row)
 				}

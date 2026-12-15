@@ -45,7 +45,7 @@ func placeOf(kind string, step int) record.StepPlace {
 	return record.StepPlace{Task: "default", Kind: kind, Place: step}
 }
 
-// stepRoot is the root LEGION-208, generation 1, with its open pull request #42, recorded as
+// stepRoot is the root, generation 1, with its open pull request #42, recorded as
 // recordtest.WriteIssue writes it: the record handed back names at, and the store stands it at admitted until
 // its caller seeds where it stands (seedAt, or a plan of its own whose copy standAsRows writes).
 func stepRoot(t *testing.T, pool *pgxpool.Pool, at phase.Phase) record.Issue {
@@ -65,7 +65,7 @@ func stepRootOf(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase) re
 	return root
 }
 
-// stepChild is the child key of LEGION-208 standing at at (seedAt), held where hold names a hold,
+// stepChild is the child key of the root standing at at (seedAt), held where hold names a hold,
 // generation 3.
 func stepChild(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, hold *record.Hold) record.Issue {
 	t.Helper()
@@ -85,7 +85,7 @@ func stepChildOn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, o
 	return child
 }
 
-// stepChildRecord is the record of the child key of LEGION-208 at at, held where hold names a hold,
+// stepChildRecord is the record of the child key of the root at at, held where hold names a hold,
 // generation 3.
 func stepChildRecord(key string, at phase.Phase, hold *record.Hold) record.Issue {
 	parent := "LEGION-208"
