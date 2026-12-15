@@ -831,6 +831,9 @@ func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *boo
 			ext.Publishing = published.Ext.Publishing
 		}
 		st.Ext = &ext
+		if rearms && restoring && regainsOnlyDropped(published, *st) {
+			rearms = false
+		}
 		switch {
 		case rearms:
 			rearm(st)

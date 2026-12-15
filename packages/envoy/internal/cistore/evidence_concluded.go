@@ -54,6 +54,38 @@ func (value evidenceValue) carriable(carried ConcludedRun, newest cievidence.Che
 	return !value.hidden(run) && (run.Status != cievidence.RunCompleted || run.Conclusion == cievidence.Conclusion(carried.Conclusion))
 }
 
+// regainsOnlyDropped reports whether next, the record a write derives from live evidence over
+// published, a record an older writer wrote last, differs from it only in values that writer drops
+// -- a check's concluded run published lacks, beside schema 2 and Ext, which every such write
+// restores -- and returns it to the snapshot published stands at: its claim's where it holds a claim
+// of its generation, else its SettledHash. Such a write restores and re-arms nothing, as one that
+// restores Ext alone; any other regain, one whose snapshot moved through evidence no write carried
+// among them, re-arms as main's does.
+func regainsOnlyDropped(published, next State) bool {
+	stands := published.SettledHash
+	if published.Claim != nil && published.Claim.Generation == published.Generation {
+		stands = published.Claim.Hash
+	}
+	if stands == "" || next.Hash() != stands || len(next.Checks) != len(published.Checks) ||
+		!maps.Equal(next.Suites, published.Suites) || !maps.Equal(next.Statuses, published.Statuses) {
+		return false
+	}
+	for name, check := range next.Checks {
+		held, ok := published.Checks[name]
+		if !ok || held.Concluded != (ConcludedRun{}) {
+			if !ok || held != check {
+				return false
+			}
+			continue
+		}
+		held.Concluded = check.Concluded
+		if held != check {
+			return false
+		}
+	}
+	return true
+}
+
 // takeCarriedFrom takes the concluded run each check of each record of records carries
 // (takeCarriedOf) after a change folded its observation, so a completion that arrives in the change
 // meets a value it conflicts with in that change. A change asks a read.

@@ -720,3 +720,74 @@ func frozenStrip(t *testing.T, s *Store, key string) uint64 {
 	cachedAt(t, s, key, revision)
 	return revision
 }
+
+// A record the frozen 843acbaa writer rewrote after it settled has no concluded run. With live
+// evidence, this build's next write regains it: where the regained snapshot is the one the record
+// settled at (SettledHash, kept with verify on), that write only restores what the older writer
+// dropped, moves no generation and re-arms nothing; where evidence moved the concluded run, through
+// a write or a bare read answer, the regain re-arms at exactly g+1 and settles as main's capture of
+// the same runs does.
+func TestARegainedConcludedRunRestoresOnlyAtTheSettledSnapshot(t *testing.T) {
+	passed, skipped := concludedObservation(t, 100, "completed", "success"), concludedObservation(t, 300, "completed", "skipped")
+	head := contracts.CIHead{Owner: mainBuildHead.owner, Repo: mainBuildHead.repo, Number: mainBuildHead.number, SHA: mainBuildHead.sha}
+	settled := func(t *testing.T, beforeStrip ...contracts.CIObservation) (*Store, State) {
+		t.Helper()
+		r := newBridgeRig(t)
+		s := r.verifyingStore(t)
+		recordAll(t, s, passed, skipped)
+		z, pub := testSummarizer(s, 0), &recPub{}
+		_, _, revision := storedRaw(t, s, keyOf(skipped))
+		cachedAt(t, s, keyOf(skipped), revision)
+		z.pass(t.Context(), pub, logging.New("test"), r.fake.Now().UnixMilli())
+		wait, ok := z.waitOf(keyOf(skipped))
+		if !ok || wait.requested == 0 {
+			t.Fatal("the verify claim asked no request")
+		}
+		if _, err := r.writer.MarkVerified(t.Context(), head, wait.requested, streamOf(t, r.writer)); err != nil {
+			t.Fatal(err)
+		}
+		_, _, revision = storedRaw(t, s, keyOf(skipped))
+		cachedAt(t, s, keyOf(skipped), revision)
+		z.pass(t.Context(), pub, logging.New("test"), r.fake.Now().UnixMilli())
+		st := getState(t, s, head.Owner, head.Repo, head.Number, head.SHA)
+		if pub.count() != 1 || !st.SettledEmitted || st.SettledHash != st.Hash() || st.Checks["lint"].Concluded.CheckRunID != 100 {
+			t.Fatalf("the verified settlement did not settle with its concluded run: %d published, %+v", pub.count(), st)
+		}
+		if len(beforeStrip) > 0 {
+			g := &guardRig{bridgeRig: r}
+			h := evidenceHeadOf(skipped)
+			g.answer(t, h, boundaryOf(t, g.writer, h), beforeStrip...)
+		}
+		frozenStrip(t, s, keyOf(skipped))
+		return s, st
+	}
+	regain := func(t *testing.T, s *Store, before State, o contracts.CIObservation, wantRun uint64, rearmed bool, main string) {
+		t.Helper()
+		recordAll(t, s, o)
+		after := getState(t, s, head.Owner, head.Repo, head.Number, head.SHA)
+		if got := after.Checks["lint"].Concluded; got.CheckRunID != checkRunID(wantRun) || after.Schema != 2 || after.Ext == nil {
+			t.Fatalf("the write regained concluded run %d, schema %d, ext %+v; want run %d, schema 2 and ext", got.CheckRunID, after.Schema, after.Ext, wantRun)
+		}
+		want := before.Generation
+		if rearmed {
+			want++
+		}
+		if after.Generation != want || after.SettledEmitted == rearmed || (after.SettledHash == before.SettledHash) == rearmed {
+			t.Fatalf("the regain left generation %d settled %t hash %q; want generation %d, re-armed %t (before: %d %q)",
+				after.Generation, after.SettledEmitted, after.SettledHash, want, rearmed, before.Generation, before.SettledHash)
+		}
+		assertChecksOfMain(t, "the regained record", after, mainConcludedRecords(t, main)[0], true)
+	}
+	t.Run("a regain at the settled snapshot", func(t *testing.T) {
+		s, before := settled(t)
+		regain(t, s, before, skipped, 100, false, "concluded-read-100s-300k")
+	})
+	t.Run("a lower failure arriving after the rewrite", func(t *testing.T) {
+		s, before := settled(t)
+		regain(t, s, before, concludedObservation(t, 200, "completed", "failure"), 200, true, "concluded-read-100s-200f-300k")
+	})
+	t.Run("a bare read answer before the rewrite", func(t *testing.T) {
+		s, before := settled(t, passed, concludedObservation(t, 250, "completed", "failure"), skipped)
+		regain(t, s, before, skipped, 250, true, "concluded-read-100s-250f-300k")
+	})
+}
