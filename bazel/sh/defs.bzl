@@ -46,7 +46,7 @@ def test_tags(tags, cacheable = False):
     A target tagged requires-network reads the network, an input of no key, so it is external
     whatever cacheable says. cacheable lifts only the external that no-sandbox or local adds, for a
     target that runs outside the sandbox and still declares every file it reads; it never removes
-    an explicitly supplied external tag. No current target opts out.
+    an explicitly supplied external tag.
     """
     tags = list(tags or [])
     if "external" in tags:

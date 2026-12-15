@@ -31,7 +31,12 @@
 #     `HEADGREEN` grouping, the queue merges the entries ahead of a passing group whose own groups
 #     failed, and this is what makes that safe. Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
-#   * a workflow_dispatch that names migration-base: that commit. The bypass check
+#   * a workflow_dispatch on a merge-group ref: the merge base of HEAD with main, as for a
+#     merge_group event. A supplied migration-base must be that base or an ancestor of it: one
+#     that is not would skip entries the group lands, so the script exits 2. An older one is what
+#     the bot read before main moved onto an entry ahead, and the run still checks from the merge
+#     base.
+#   * another workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never
 #     tested, which can carry several commits, and passes the commit main pointed at before
 #     that push.
@@ -117,8 +122,9 @@ if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
   exit 0
 fi
 
-# A merge group, and a dispatch of a branch that names no migration-base, take the merge base of
-# HEAD with main, below; run, why and remedy name the run in what the script prints there.
+# Merge groups, dispatches of merge-group refs, and branch dispatches without migration-base take
+# the merge base of HEAD with main below; run, why and remedy name the run in its messages.
+queue_dispatch=false
 if [ "$event" = merge_group ]; then
   run="this merge_group run"
   why="a merge group lands onto main, and from there it checks every entry ahead of it in the queue too"
@@ -128,8 +134,15 @@ else
   run="this workflow_dispatch run on $ref"
   why="$run names no migration-base, and a branch lands onto main"
   remedy="; name one with -f migration-base=<commit>"
+  case "$ref" in
+    refs/heads/gh-readonly-queue/*)
+      queue_dispatch=true
+      why="a merge-group dispatch checks every entry it can land"
+      remedy=
+      ;;
+  esac
 fi
-if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ]; then
+if [ "$event" = workflow_dispatch ] && [ "$queue_dispatch" = false ] && [ -n "${MIGRATION_BASE:-}" ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
   if [ "${1:-}" = --require-ancestor ]; then
     explicit_ancestor_ready() {
@@ -218,5 +231,35 @@ branch_base_ready() {
   return 1
 }
 deepen_until branch_base_ready "$((depth * 4))" "$sha" "$main_sha"
+# On a merge-group dispatch, a supplied base newer than the merge base, or off main's line under
+# it, would let a caller skip entries the group lands; one at or under the merge base checks no
+# fewer. Ancestry is read only once every commit of the merge base's history down to the supplied
+# one is fetched, so a base cut off by the shallow fetch is fetched deeper, not refused.
+supplied_base_under() {
+  local status
+  if git merge-base --is-ancestor "$MIGRATION_BASE" "$base"; then
+    return 0
+  else
+    status=$?
+  fi
+  if [ "$status" -ne 1 ]; then
+    echo "::error::git could not check ancestry from $base to $MIGRATION_BASE (exit $status)" >&2
+    return 2
+  fi
+  if no_shallow_commit_in "$base"; then
+    echo "::error::migration-base $MIGRATION_BASE is not an ancestor of the merge-group base $base, so the run would skip entries the group lands" >&2
+    return 2
+  else
+    return "$?"
+  fi
+}
+if [ "$queue_dispatch" = true ] && [ -n "${MIGRATION_BASE:-}" ] && [ "$MIGRATION_BASE" != "$base" ]; then
+  # A commit the merge-base walk already fetched keeps its parents; a depth-1 fetch of it would
+  # cut them off again.
+  if ! git cat-file -e "$MIGRATION_BASE^{commit}" 2> /dev/null; then
+    "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
+  fi
+  deepen_until supplied_base_under "$((depth * 4))" "$base"
+fi
 echo "edited-migrations base: $base, the merge base of HEAD $sha with main $main_sha: $why" >&2
 echo "$base"

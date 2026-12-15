@@ -109,14 +109,14 @@
 #     attest_digest, skips it. The caller picks that value, not the change, and every caller's
 #     triggers and gates are traced below as triggers of this workflow anyway. That shape is
 #     the one this check admits, because it knows it to be '' wherever no starter sets it; the
-#     check does not model GitHub's number coercion beyond it, so every other test of an input
-#     is refused rather than reasoned about, whether or not it would hold while the input is
+#     check does not model GitHub's number coercion beyond it. Except for the staging-dispatch
+#     arm below, every other test of an input is refused, whether or not it holds while the input is
 #     left out: `== ''` on a non-empty default, on a boolean or number input, or on one
 #     `workflow_dispatch` declares with a non-empty default or another type; any `!=`; and
 #     `== '<non-empty>'`. The one gap: this check does not read a caller's `with:`, so a
 #     caller passing a path-derived value (an output of the changes job's answer, say) into such an input
-#     would narrow by path unseen. No caller does that today, and review holds it. Everywhere
-#     else an `inputs.` term is refused: in a step's `if:`, in a workflow without
+#     would narrow by path unseen. No caller does that today, and review holds it. Outside the
+#     staging-dispatch arm, an `inputs.` term is refused in a step's `if:`, in a workflow without
 #     `workflow_call` or whose `workflow_call` does not declare that input as such a string,
 #     and in any shape but `== ''`.
 #     One gate of one job is admitted as DATA rather than as a shape, the way
@@ -159,11 +159,11 @@
 # skipped need, but a `needs.<job>.result` the same `if:` demands re-imposes that job's gate
 # unless the comparison still admits `skipped`.
 #
-# Two more kinds of term in those same `if:`s are read. A top-level `&&` conjunct made only of
-# `github.event_name == '<event>'` terms joined by `||` admits just those events, and a
-# `github.event_name != '<event>'` conjunct excludes that one, so coverage is owed only on the
-# triggers whose event is still admitted - for a calling job, the CALLER's triggers, since a
-# called workflow sees its caller's event. Any other use of github.event_name is refused.
+# A top-level `&&` conjunct of `github.event_name == '<event>'` terms joined by `||` admits
+# just those events. The exact merge-bot-staging dispatch arm is also an event term: it can admit
+# no path-triggered event. A `github.event_name != '<event>'` conjunct excludes that event, so
+# coverage is owed only on admitted triggers. A called workflow sees its caller's event.
+# Any other use of github.event_name is refused.
 # A top-level `&&` conjunct `needs.<job>.outputs.pull_request == 'true'` is an event term too: that
 # output is the changes job's literal pull-request event expression, which only a `pull_request`
 # event makes true, so of the events coverage is owed on it admits `pull_request` alone. It is
@@ -485,6 +485,11 @@ DEFAULT_PULL_REQUEST_TYPES = ("opened", "synchronize", "reopened")
 RESULT_TERM = re.compile(r"needs\.([\w-]+)\.result\s*(==|!=)\s*'([A-Za-z_]+)'", re.I)
 # An event term: which trigger events reach a job. GitHub compares the value case-insensitively.
 EVENT_TERM = re.compile(r"github\.event_name\s*(==|!=)\s*'([\w-]+)'", re.I)
+# This arm can admit only a dispatch, which has no path-trigger coverage to prove.
+STAGING_DISPATCH_ARM = re.compile(
+    r"github\.event_name\s*==\s*'workflow_dispatch'\s*&&\s*"
+    r"inputs\.merge-bot-staging\s*==\s*'true'", re.I,
+)
 # The event term that reads the changes job's pull_request output (the header's paragraph on event
 # terms): true on a run that selects as a pull request. Read so only where the output is
 # the literal native event expression.
@@ -1193,9 +1198,9 @@ def gate_outputs(
     not narrow by path — `always()`, `success()`, `!cancelled()`, `needs.<job>.result`, the
     two event terms `!github.event.pull_request.draft` and `github.event.action != 'closed'`,
     `github.run_attempt == '1'`, and a CALL_MODE comparison on an input `modes` admits; or an
-    event term — `github.event_name == '<event>'` tests joined by `||`, which admits only those
-    events, or one `github.event_name != '<event>'`, which excludes that event, and which,
-    ||-joined with such neutral terms, excludes none of them, or the conjunct
+    event term — `github.event_name == '<event>'` tests and the exact staging-dispatch arm joined
+    by `||`, which admit only those events, or one `github.event_name != '<event>'`, which excludes
+    that event and, ||-joined with neutral terms, excludes none; or the conjunct
     `needs.<job>.outputs.pull_request == 'true'` (PULL_REQUEST_TERM), which admits `pull_request`
     alone; or it is refused, quoting
     the term. The `if:` skips a draft when one of those neutral conjuncts holds the draft term;
@@ -1236,8 +1241,9 @@ def gate_outputs(
             skips_draft = skips_draft or any(DRAFT.fullmatch(term) for term in terms)
             continue
         named = [EVENT_TERM.fullmatch(term) for term in terms]
-        if all(match and match.group(1) == "==" for match in named):
-            admitted &= {match.group(2).lower() for match in named}
+        if all((match and match.group(1) == "==") or STAGING_DISPATCH_ARM.fullmatch(term)
+               for term, match in zip(terms, named)):
+            admitted &= {match.group(2).lower() if match else "workflow_dispatch" for match in named}
             continue
         # One `github.event_name != '<event>'`, alone or ||-joined with neutral terms. Alone it
         # excludes that event. Beside a neutral term, as in
@@ -1265,7 +1271,7 @@ def gate_outputs(
                 "; an `inputs.<name> == ''` comparison is admitted only in a job's if:, on a "
                 "`type: string` input the workflow's `on.workflow_call.inputs` declares with no "
                 'default or `default: ""` and its `on.workflow_dispatch.inputs` leaves out or '
-                "declares the same way"
+                "declares the same way; the merge-bot-staging dispatch arm is the other admitted form"
             )
         else:
             hint = ""

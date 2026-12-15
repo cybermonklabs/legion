@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "excerpt": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "text": {
+      "type": "string"
+    },
+    "text_gone": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "block_id",
+    "excerpt"
+  ],
+  "type": "object"
+}

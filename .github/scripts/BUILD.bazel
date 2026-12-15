@@ -1081,6 +1081,7 @@ harness_test(
     data = [
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
+        "workflow_expression_unit_cases.py",
         "workflow_expressions.py",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/ci-job-daemon-go.yaml",
@@ -1362,6 +1363,7 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
+        "//packages/envoy/internal/dispatch/mergebot:__pkg__",
     ],
 )
 
