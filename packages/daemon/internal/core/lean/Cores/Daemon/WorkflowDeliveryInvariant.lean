@@ -123,6 +123,32 @@ theorem NoticeFrame.emitAwaited (st : Delivery.St) (f : Delivery.Effect) :
 theorem NoticeFrame.onSession (st : Delivery.St) (agent : String) (f : Delivery.Session → Delivery.Session) :
     NoticeFrame st (st.onSession agent f) := rfl
 
+theorem NoticeFrame.onTask (st : Delivery.St) (seq : Int64) (f : Delivery.Task → Delivery.Task) :
+    NoticeFrame st (st.onTask seq f) := rfl
+
+theorem NoticeFrame.dropWithdrawn (st : Delivery.St) (seq : Int64) :
+    NoticeFrame st (st.dropWithdrawn seq).1 := by
+  unfold Delivery.St.dropWithdrawn
+  repeat' (first | dsimp only | split)
+  all_goals rfl
+
+theorem NoticeFrame.chargePrompt (st : Delivery.St) (agent : String) :
+    NoticeFrame st (st.chargePrompt agent) := by
+  unfold Delivery.St.chargePrompt
+  repeat' (first | dsimp only | split)
+  all_goals rfl
+
+theorem NoticeFrame.expireOne (st : Delivery.St) (d : Delivery.Due) :
+    NoticeFrame st (st.expireOne d) := by
+  unfold Delivery.St.expireOne
+  repeat' (first | dsimp only | split)
+  all_goals first
+    | rfl
+    | exact NoticeFrame.dropWithdrawn _ _
+    | (apply NoticeFrame.trans (NoticeFrame.onTask _ _ _)
+       apply NoticeFrame.trans (NoticeFrame.dropWithdrawn _ _)
+       exact NoticeFrame.chargePrompt _ _)
+
 theorem NoticeFrame.voidPublishing (st : Delivery.St) (i : Nat) (n : Delivery.Notice) :
     NoticeFrame st (st.voidPublishing i n).1 := by
   unfold Delivery.St.voidPublishing
@@ -201,6 +227,32 @@ theorem NoticeFrame.relaunchRecord (st : Delivery.St) (agent : String) :
 
 theorem NoticeFrame.send (st : Delivery.St) (agent : String) : NoticeFrame st (st.send agent).1 := by
   unfold Delivery.St.send
+  repeat' (first | dsimp only | split)
+  all_goals rfl
+
+theorem NoticeFrame.foldSt {α : Type} (f : Delivery.St → α → Delivery.St)
+    (hf : ∀ st x, NoticeFrame st (f st x)) :
+    ∀ (xs : List α) (st : Delivery.St), NoticeFrame st (xs.foldl f st)
+  | [], st => NoticeFrame.refl st
+  | x :: xs, st => by
+    rw [List.foldl_cons]
+    exact (hf st x).trans (NoticeFrame.foldSt f hf xs (f st x))
+
+theorem NoticeFrame.expire (st : Delivery.St) : NoticeFrame st st.expire := by
+  unfold Delivery.St.expire
+  exact NoticeFrame.foldSt Delivery.St.expireOne NoticeFrame.expireOne _ _
+
+theorem NoticeFrame.tellWork (st : Delivery.St) : NoticeFrame st st.tellWork := by
+  unfold Delivery.St.tellWork
+  apply NoticeFrame.foldSt
+  intro s agent
+  dsimp only
+  split
+  · exact NoticeFrame.refl _
+  · exact (NoticeFrame.emit _ _).trans (NoticeFrame.onSession _ _ _)
+
+theorem NoticeFrame.updateAlarm (st : Delivery.St) : NoticeFrame st st.updateAlarm := by
+  unfold Delivery.St.updateAlarm
   repeat' (first | dsimp only | split)
   all_goals rfl
 
@@ -317,6 +369,22 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms NoticeFrame.emitAwaited
 /-- info: 'Daemon.NoticeFrame.onSession' does not depend on any axioms -/
 #guard_msgs in #print axioms NoticeFrame.onSession
+/-- info: 'Daemon.NoticeFrame.onTask' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.onTask
+/-- info: 'Daemon.NoticeFrame.dropWithdrawn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.dropWithdrawn
+/-- info: 'Daemon.NoticeFrame.chargePrompt' does not depend on any axioms -/
+#guard_msgs in #print axioms NoticeFrame.chargePrompt
+/-- info: 'Daemon.NoticeFrame.expireOne' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.expireOne
+/-- info: 'Daemon.NoticeFrame.foldSt' does not depend on any axioms -/
+#guard_msgs in #print axioms NoticeFrame.foldSt
+/-- info: 'Daemon.NoticeFrame.expire' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.expire
+/-- info: 'Daemon.NoticeFrame.tellWork' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.tellWork
+/-- info: 'Daemon.NoticeFrame.updateAlarm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms NoticeFrame.updateAlarm
 /-- info: 'Daemon.NoticeFrame.voidPublishing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms NoticeFrame.voidPublishing
 /-- info: 'Daemon.NoticeFrame.noticeRoute' depends on axioms: [propext] -/
