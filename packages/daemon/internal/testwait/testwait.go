@@ -38,12 +38,13 @@
 // but still watches deadline bounds.
 //
 // A wait whose fact never comes can hold its test binary until the deadline less the margin. A
-// later wait can then begin after its own end, ask once and fail. Its failure says it is collateral,
-// how long it waited, how far after that caller's end it began, and names the longest completed
-// testwait wait recorded so far. Where no give-up of the binary has printed the goroutine stacks
-// yet, they follow that line. Under a -timeout of 30 s or less every Eventually, Until, Context and
-// Remaining begins after its end; Receive's margin is then a quarter of the -timeout (marginOf), so
-// it still waits, and Bounded's span is the caller's.
+// later wait can then begin after its own end, ask once and fail. Its diagnostic says how long it
+// waited, how far after its end it began, and names the longest observed testwait give-up, if any.
+// It also reports an elapsed deadline bound without claiming an operation waited for it. Where no
+// give-up of the binary has printed the goroutine stacks yet, they follow that line.
+// Under a -timeout of 30 s or less every Eventually, Until, Context and Remaining begins after
+// its end; Receive's margin is then a quarter of the -timeout (marginOf), so it still waits, and
+// Bounded's span is the caller's.
 package testwait
 
 import (
@@ -96,8 +97,8 @@ func Until[T any](t testing.TB, what string, read func() (T, bool)) T {
 }
 
 // Context gives a context whose deadline is the binary's deadline less the margin, cancelled when
-// t ends. Under -timeout 0 it has no deadline. Its deadline is watched (shared.Watch): where a test
-// fails after a call under it gave up, the watch's cleanup reads and prints the goroutine stacks.
+// t ends. Under -timeout 0 it has no deadline. Its deadline is watched (shared.Watch): if the test
+// fails after the bound ended, the watch's cleanup reads and prints the goroutine stacks.
 func Context(t testing.TB) context.Context {
 	end, bounded := giveUpAt(t)
 	if !bounded {
@@ -301,9 +302,8 @@ func RequireGaveUp(t testing.TB, output, what string, timeout time.Duration) {
 
 // poll asks holds at the package's pace until it reports true. Once the moment giveUpAt names has
 // passed and holds still reports false, gaveUp fails t, with reading's text when the wait has one.
-// A wait that begins with that moment already passed (spent) asks once, and the line printed after
-// its failure says it is collateral (shared.Fail): the deadline was spent before this wait
-// began, by an earlier wait that never held or by the run itself.
+// A wait that begins with that moment already passed (spent) asks once. Its diagnostic says the
+// deadline had passed and reports any observed give-up and elapsed deadline bound (shared.Fail).
 func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 	t.Helper()
 	end, bounded := giveUpAt(t)

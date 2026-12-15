@@ -38,7 +38,7 @@ Each step has a five-minute limit so a stalled mirror does not hold the job unti
 daemon-go-race-rest's PostgreSQL 18 install has a five-minute limit of its own.
 
 To measure this setup, read the start and finish of `Install tmux` in the daemon legs that run it.
-On a pull request only plain leg 2 is admitted; merge groups request every eligible daemon leg.
+On a pull request plain leg 2 and the reached pull-request jobs are admitted; merge groups request every eligible daemon leg.
 
 ## Why the PostgreSQL installer avoids the LLVM dependency chain
 
@@ -111,17 +111,18 @@ measurements:
   440.4 s and internal/api 244.3 s; with cmd/legion alone beside three packages that need neither
   cores nor Postgres, it took 194.5 s, but the other leg then held every Postgres package, and
   internal/store took 407.4 s there and the leg 611 s of job.
-- **The race step takes five legs.** internal/daemon takes three, a group of its tests each
-  ([below](#why-internaldaemons-tests-run-in-three-legs)), cmd/legion a fourth of the same unit
+- **The race step takes nine legs.** internal/daemon takes seven, a group of its tests each
+  ([below](#why-internaldaemons-tests-run-in-seven-legs)), cmd/legion an eighth of the same unit
   ([below](#why-cmdlegion-and-internalrolefile-run-under-the-race-detector)), and the other race
   packages one, whose time is internal/launcher's: 292 s, where internal/intake took 134 s with
   its tests beside each other.
 
 The rules the legs keep under Bazel:
 
-- **Each target runs once, in one unit**, but internal/rolefile's, which runs plain in a leg a pull
-  request runs and under the detector in the merge group
-  ([below](#why-cmdlegion-and-internalrolefile-run-under-the-race-detector)). A package added under `packages/daemon` lands in
+- **Each target runs once in a pull-request or merge-group profile**, but internal/rolefile's,
+  which runs plain in a leg a pull request runs and under the detector in the merge group
+  ([below](#why-cmdlegion-and-internalrolefile-run-under-the-race-detector)). The daily run admits
+  both profiles and runs the targets in each mode. A package added under `packages/daemon` lands in
   `//packages/daemon/...` (subtracting the race, text-check and standalone units) with no hand
   edit; `bazel/test-inventory.sh` holds every test file to a test target, and
   `.github/scripts/ci-bazel-jobs.test.sh` every test target to a configured population.
@@ -153,7 +154,7 @@ What it costs:
 
 Standard runners on this public repository bill no money; the cost is runner concurrency.
 
-## Why internal/daemon's tests run in three legs
+## Why internal/daemon's tests run in seven legs
 
 One leg of internal/daemon alone was the race job's time: 616 s with the Postgres service's crash
 safety on, where the four other race packages took 290 s together. Measured on GitHub's own
@@ -185,10 +186,42 @@ names rather than a balance. Two legs would leave internal/daemon setting the jo
 balanced, model 278 s each at the crash-safety-on times they were measured with, and took
 293.3, 259.6 and 218.3 s in run 45678673783, where the whole package had taken 641 s in one leg.
 
-The groups are `packages/daemon/internal/daemon/test_groups.bzl`, each group but the last a
-`go_test_part` target (`bazel/go/defs.bzl`) with an anchored `-test.run` of its names, while the
-package's own `daemon_test` skips the earlier groups so it runs the last group and any test added
-later without a hand edit:
+The remaining group was later split in two using `test.xml` from pull-request runs
+[49403216533](https://github.com/cybermonklabs/legion/actions/runs/49403216533) and
+[49417230973](https://github.com/cybermonklabs/legion/actions/runs/49417230973). For each
+recorded top-level test, the larger duration was weighted at its full duration if serial and
+one twelfth if parallel. The extracted 32 tests model 336 s and the measured remainder 334 s;
+both original runs timed out, so missing cases and their durations are not in that estimate.
+The extracted group's longest measured parallel test alone took 241 s. These are models,
+not measured job times or a 90th percentile.
+
+The four-share pull-request run
+[49425998363](https://github.com/cybermonklabs/legion/actions/runs/49425998363) took 10m08s,
+8m37s, 11m35s and 14m18s; its last test binary timed out. A fifth group moves 15 measured tests
+from the last two groups, and two long parallel tests move from group 1 to group 2. The same
+serial-plus-parallel/12 model over that run gives 260 s, 251 s, 207 s, 246 s and 281 s before
+setup. The timed-out run may have omitted tests, and observed job time also includes setup,
+build and cleanup.
+
+In the five-share control run
+[49432068402](https://github.com/cybermonklabs/legion/actions/runs/49432068402), the catch-all
+passed in 14m45s, with 526.382s of test execution. Its 1,507 measured top-level tests split
+into 729 names already in the final group and 778 unlisted names. The same model gives 85s for
+the named group and 284s for the unlisted remainder, before setup. The named group is now its
+own target; the unlisted remainder stays the catch-all. These model values are not job times or
+90th percentiles.
+
+In the six-share control run
+[49438285896](https://github.com/cybermonklabs/legion/actions/runs/49438285896), shares 3 and 6
+passed in 11m36s and 11m49s. Twelve tests move from those shares to a seventh group. The
+serial-plus-parallel/12 model of the recorded tests gives 210s, 225s and 203s for the two
+remainders and the new group, before setup. The longest moved parallel test took 134s; the new
+group's serial work plus that test is at least 276s. The seven-share job times and their 90th
+percentile remain to be measured.
+
+The six named groups are in `packages/daemon/internal/daemon/test_groups.bzl`, each with a
+`go_test_part` target (`bazel/go/defs.bzl`) and an anchored `-test.run` of its names. The package's
+own `daemon_test` skips those groups and runs every test added later without a hand edit:
 
 - **Each test runs once, in one group, and a new test lands in the last group.** Every
   `test_groups.bzl` name is held to a real test of the package by
@@ -231,8 +264,8 @@ launcher_test 572.4 s, where main's daily runs of 2026-12-09 to 12 took 433.4 to
 the job 0.6 of its 45 minutes by the workflow's limit derivation, and a merge group that ran past
 it would hold the queue. So cmd/legion runs instead in a leg of its own of
 `.github/ci/configurations.json#daemon-go/race-daemon`, whose job, `daemon-go-race-legs`, has the
-setup its tests need and a 75-minute limit: its label sorts before internal/daemon's three, and
-`bazel-shards plan` gives each of the unit's four labels a leg of its own
+setup its tests need and a 75-minute limit: its label sorts before internal/daemon's seven, and
+`bazel-shards plan` gives each of the unit's eight labels a leg of its own
 (`tools/bazelci/cmd/bazel-shards/plan.go#share`). It costs one more runner a merge group. In the
 run that measured it (dispatched run
 [49056737079](https://github.com/cybermonklabs/legion/actions/runs/49056737079)), that leg's race
@@ -245,6 +278,44 @@ The step can fail for both defects: in dispatched run
 150870000577), of a throwaway branch with both fixes reverted and the move kept, legion_test failed
 with the race report of `guardReads` against `countRequest`, and rolefile_test failed its bound,
 allocating 45,605,704 heap bytes and growing the stack 8,454,144 bytes.
+
+## Why the race packages' tests run without the detector on pull requests
+
+Before the pull-request jobs, no pull-request job ran the race units' targets: internal/daemon's
+groups, cmd/legion, and the intake, launcher, sessionproxy, shimwire and admission operation tests.
+Both race jobs take more than the 10 minutes a pull-request job may take, so
+`.github/ci/pull-request-held-back.json` holds them, and a defect in their targets showed first in
+a merge-train group, which then failed for every member. Group 82 (run
+[49357382953](https://github.com/cybermonklabs/legion/actions/runs/49357382953)) failed on
+#9496's new stream event, which `TestEveryStreamEventMapsToItsSuperviseEvent` refused in 0.13 s.
+
+`daemon-go-pr-legs` and `daemon-go-pr-rest` run the same targets on a pull request, with no
+detector, less internal/rolefile, which a plain leg already runs:
+
+- **The merge group still runs each test once.** The units `daemon-go/pr-daemon` and
+  `daemon-go/pr-rest` hold the targets of `daemon-go/race-daemon` and `daemon-go/race`, less
+  internal/rolefile's, and their configurations carry the `pull-request` profile: `bazel-shards
+  plan` admits them on a pull request, filtered by the change's reach as every unit is, and on the
+  daily run, and never in a merge group, where the race units run the same targets under the detector.
+- **The race jobs stay held.** Each keeps its own `github.event_name != 'pull_request'` guard and
+  its whole-job entry in the held-back file, so ci-ok still names them as not run at a pull
+  request's head. The pull-request jobs are no hold, and their gates read their own units.
+- **A target added to a race unit is added to its pull-request unit.**
+  `//tools/bazelci/configurations:configurations_test`, run by `ci-filters`, refuses a missing
+  target or an empty pair of lists. Rule 3 of `.github/scripts/go_name_lists.py` also counts no
+  pull-request unit as the plain run of a test that only a plain build runs, since no merge group
+  runs it. internal/rolefile is the exception: it runs plain in `daemon-go-legs`, so a pull request
+  already has its result and no pull-request unit mirrors it.
+- **The jobs use their race twins' setup.** Shared steps, services and script bodies use YAML
+  aliases, so the plain run has the same services, tools and images.
+- **internal/daemon's parallel test limit is 12.** Its `TestMain` defaults to 4. On the shared
+  devbox, `TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead` took 100.4 s without the
+  detector at a load of about 800; it took 437.7 s under the detector in group 82's race share 1.
+  These runs used different machines and loads. They do not establish CPU use or the
+  pull-request job's 90th percentile; the job's runs must measure its time and reliability.
+
+A pull request keeps no catch of the race detector itself: a data race still shows first in the
+merge group.
 
 ## The held-merge-close proof
 

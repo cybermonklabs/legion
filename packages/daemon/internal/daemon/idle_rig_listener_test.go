@@ -48,14 +48,9 @@ type idleRigListener struct {
 	stop   func()
 }
 
-// idleRigAgentWait is the rig listener's ENVOY_UNPLACEABLE_RETRY_WINDOW: how long the listener
-// waits before it reports the wake of a message stored for a session with no record
-// (cmd/listener's noRecordAgentDelivery). The listener's default is 60 seconds. At ten seconds,
-// the wake report of a pod woken only by that report, as a message routed straight onto the
-// stream wakes one, comes ten seconds after the message rather than a minute after it, and the
-// pod comes back after its launch on top of that. The held-stop pod's stop lasts longer than this
-// wait (idleRigStopDelay), so the listener's report of its stored copy comes during the release,
-// as the send route's report does.
+// idleRigAgentWait is the rig listener's default ENVOY_UNPLACEABLE_RETRY_WINDOW: how long the
+// listener waits before it reports the wake of a message stored for a session with no record
+// (cmd/listener's noRecordAgentDelivery). A test may replace it through ListenerEnv.
 const idleRigAgentWait = 10 * time.Second
 
 // startIdleRigListener runs a listener of machine id against natsURL until t ends, and returns it

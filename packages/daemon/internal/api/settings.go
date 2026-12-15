@@ -102,8 +102,10 @@ type Settings struct {
 	GitHubApps *GitHubAppsSettings `json:"github_apps,omitempty"`
 	// LingerHours and ProductionCheckHours are `linger_hours` and `production_check_hours` as the
 	// file takes them, decimal numbers of hours.
-	LingerHours          float64 `json:"linger_hours"`
-	ProductionCheckHours float64 `json:"production_check_hours"`
+	LingerHours float64 `json:"linger_hours"`
+	// WakeRetryInReleaseSeconds is the retry delay for a wake held by a pod release.
+	WakeRetryInReleaseSeconds float64 `json:"wake_retry_in_release_seconds"`
+	ProductionCheckHours      float64 `json:"production_check_hours"`
 	// PodUpdateGraceMinutes is `pod_update_grace_minutes`, a decimal number of minutes: how long
 	// a pod's update round waits for its roles after it opens. An answer from every role the round
 	// asks ends the round before it once no turn runs and no claim's activity report holds it
@@ -639,6 +641,7 @@ func SettingsOf(cfg config.Config) Settings {
 		Projects:                                make(map[string]ProjectSettings, len(cfg.Projects)),
 		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},
 		LingerHours:                             cfg.Linger.Hours(),
+		WakeRetryInReleaseSeconds:               cfg.WakeRetryInRelease.Seconds(),
 		ProductionCheckHours:                    cfg.ProductionCheckBound.Hours(),
 		PodUpdateGraceMinutes:                   cfg.PodUpdateGrace.Minutes(),
 		StalledTreeNoticeHours:                  cfg.StalledTreeNotice.Hours(),

@@ -1778,6 +1778,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	return workflow.Config{
 		Project: cfg.Project, Steps: cfg.Gates.Steps(), ReviewRoundCap: cfg.ReviewRoundCap,
 		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
+		WakeRetryInRelease:  cfg.WakeRetryInRelease,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
 		Deployment:          cfg.Deployment(),

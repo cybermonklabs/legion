@@ -68,12 +68,8 @@ const idleRigTick = 250 * time.Millisecond
 // that a tree a test closes lingers until the test brings its end forward (endLinger).
 const idleRigLinger = 72 * time.Hour
 
-// idleRigStopGrace is the rig's worker_stop_timeout_seconds: how long a release's role stop lets a
-// role process take to exit after its SIGTERM before the launcher kills it (the runtime's
-// LauncherStop names it as its grace). It is longer than the daemon's default of 10 seconds, so a
-// stop that a test holds past the daemon's 30-second wake retry (idleRigPlan.StopDelaySeconds)
-// ends on its own and not by the kill. A role process that holds nothing exits at its SIGTERM, so
-// the longer grace costs every other stop nothing.
+// idleRigStopGrace gives a held stop time to finish after the rig releases it.
+// A role process that holds nothing exits at SIGTERM.
 const idleRigStopGrace = 60 * time.Second
 
 // idleRigOutboxSweep is how often the rig's daemon sweeps its outbox lanes (overrides.outboxSweep,
@@ -855,11 +851,15 @@ func (r *idleWakeRig) token(issue idleRigIssue) claim.Token {
 // markPrompts records how many tasks each role has been given, which newPrompts counts from: the
 // daemon's boot starts the implementer of an admitted issue whose phase is its own and gives it
 // that phase's task, so a role of the rig has already been prompted once before its pod is ever
-// released.
-func (r *idleWakeRig) markPrompts() {
+// released. Earlier counts preserve a baseline taken before an already-started wake, which may
+// deliver its task before the rest of the rig is ready.
+func (r *idleWakeRig) markPrompts(earlier map[string]int) {
 	r.baseline = map[string]int{}
 	for _, issue := range r.issues {
 		r.baseline[issue.key] = len(r.agents.prompts(issue.key, string(issue.role)))
+	}
+	for issue, count := range earlier {
+		r.baseline[issue] = count
 	}
 }
 
@@ -1041,8 +1041,7 @@ func (r *idleWakeRig) awaitReleased(issues ...idleRigIssue) {
 	})
 }
 
-// awaitStopping waits until the issue's role process has begun a held stop
-// (idleRigPlan.StopDelaySeconds): the release has reached that role's stop, the process has
+// awaitStopping waits until the issue's role process has begun a held stop: the process has
 // deleted its session record, and it still runs. The claim rows are back-dated as awaitReleased
 // back-dates them, because this wait is inside the same release wave.
 func (r *idleWakeRig) awaitStopping(issue idleRigIssue) {

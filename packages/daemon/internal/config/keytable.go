@@ -407,6 +407,13 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.Linger = v }),
 		},
 		{
+			Name: "wake_retry_in_release_seconds", Default: "`30`", RequiredBy: "no",
+			Description: "How many seconds a listener wake waits before retrying while its pod release is still in progress; positive decimals are allowed.",
+			Read: reads(func(v *yaml.Node, key string) (*time.Duration, error) {
+				return readUnit(v, key, time.Second, maxTimerSeconds)
+			}, func(f *fileConfig, v *time.Duration) { f.WakeRetryInRelease = v }),
+		},
+		{
 			Name: "production_check_hours", Default: "`336`, fourteen days", RequiredBy: "no",
 			Description: "How many hours a merged issue's production check runs from its opening before its last look; decimals allowed.",
 			Read:        reads(readHours, func(f *fileConfig, v *time.Duration) { f.ProductionCheckBound = v }),

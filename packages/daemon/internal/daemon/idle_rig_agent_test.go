@@ -51,7 +51,7 @@ const idleRigDeadlineVariable = "LEGION_IDLE_RIG_DEADLINE"
 // became, every message it was given — the daemon's prompts over the worker stream, and the
 // messages the session's own consumer was relayed — and every adopt-working-copy frame the daemon
 // sent it ahead of a prompt. Stopping is how many held stops its processes have begun
-// (idleRigPlan.StopDelaySeconds): each one's session record is gone from the listener while the
+// (idleRigPlan.HoldStop): each one's session record is gone from the listener while the
 // process still runs.
 type idleRigRole struct {
 	Claim       string
@@ -107,17 +107,12 @@ type idleRigAdoption struct {
 // turns whenever it changes (idleRigRoleProcess.watchActivity), so a test that changes it
 // mid-run is a subagent starting or ending in a live session.
 //
-// StopDelaySeconds is how long the process takes to exit once it is told to stop, as a session
-// whose plugin still has work on its way out does. Such a process does at its SIGTERM what a
-// session's plugin does there: it deletes its session record (DELETE /v1/sessions/<id>, as
-// envoy-client's transport does at its stop) and keeps its interest row, which the listener's
-// reaper ends 10 to 20 minutes later. It then tells the rig's service that it is stopping, and
-// holdStop waits out the delay. run then closes and joins the stream reader and calls os.Exit
-// without the ordinary end hook. With no delay run returns through that hook.
+// HoldStop keeps the process alive after SIGTERM until its plan clears the hold. It first deletes
+// its session record and tells the rig it is stopping, while frame handling continues.
 //
 // ExitsAsReleasedInProduction is a process that ends as a released Oh My Pi does in production:
 // it registers again every idleRigRegistrationRefresh while it runs and deletes nothing when it
-// stops (idleRigRoleProcess.run). A plan sets it or StopDelaySeconds, never both: a held stop
+// stops (idleRigRoleProcess.run). A plan sets it or HoldStop, never both: a held stop
 // deletes the session record, and this process deletes nothing.
 //
 // HoldsBeforeEnvoy is a process that registers with the daemon and then waits, before it
@@ -131,7 +126,7 @@ type idleRigAdoption struct {
 //
 // A process reads Topics and ExitsAsReleasedInProduction once, as it starts
 // (idleRigRoleProcess.run), after the plan no longer holds it, TakeTurn and Background at each
-// task and each activity report, and StopDelaySeconds at its SIGTERM, so a test can hold one stop
+// task and each activity report, and HoldStop at its SIGTERM, so a test can hold one stop
 // of a role and no later one. So a plan that sets either of the first two, or HoldsBeforeEnvoy,
 // reaches only a process that starts after it is set. The daemon's boot starts the role process
 // of every pod of the rig, so a plan for that process is given to newIdleWakeRig, which sets it
@@ -140,7 +135,7 @@ type idleRigPlan struct {
 	TakeTurn                    bool     `json:"takeTurn"`
 	Topics                      []string `json:"topics"`
 	Background                  []string `json:"background"`
-	StopDelaySeconds            int      `json:"stopDelaySeconds"`
+	HoldStop                    bool     `json:"holdStop"`
 	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
 	HoldsBeforeEnvoy            bool     `json:"holdsBeforeEnvoy"`
 	HoldTurn                    bool     `json:"holdTurn"`
@@ -707,8 +702,8 @@ func (p *idleRigRoleProcess) run() error {
 	}
 	// The plan is read at the stop, not at the start, so a test holds the stop it names and no
 	// later one. A plan that cannot be read holds nothing.
-	if held, err := p.plan(); err == nil && held.StopDelaySeconds > 0 {
-		p.holdStop(time.Duration(held.StopDelaySeconds) * time.Second)
+	if held, err := p.plan(); err == nil && held.HoldStop {
+		p.holdStop()
 		closeReader()
 		// A held stop leaves the listener state it already wrote, without the ordinary end hook.
 		os.Exit(0)
@@ -716,19 +711,20 @@ func (p *idleRigRoleProcess) run() error {
 	return nil
 }
 
-// holdStop is a stop that takes delay to end, as a session whose plugin still has work on its way
-// out does. The session record goes at once, as the plugin deletes it at its stop, and the
-// interest row stays for the listener's reaper to end. The rig's service is told once the record
-// is gone: from then on a message sent to the session is stored for a session with no record,
-// while the release that sent this SIGTERM still waits for the process to exit.
-// Frame handling continues during the delay while the worker stream remains open.
-func (p *idleRigRoleProcess) holdStop(delay time.Duration) {
+// holdStop deletes the session record and waits for the rig to release the stop.
+func (p *idleRigRoleProcess) holdStop() {
 	if err := p.delete(p.envoy + "/v1/sessions/" + p.session); err != nil {
 		fmt.Fprintf(os.Stderr, "idle rig role process: delete the session record of %s: %v\n", p.session, err)
 	} else if err := p.post(p.rig+"/agent/stopping", map[string]any{"pod": p.pod, "role": p.role}, nil); err != nil {
 		fmt.Fprintf(os.Stderr, "idle rig role process: tell the rig that %s is stopping: %v\n", p.session, err)
 	}
-	time.Sleep(delay)
+	for {
+		plan, err := p.plan()
+		if err != nil || !plan.HoldStop {
+			return
+		}
+		time.Sleep(idleRigPoll)
+	}
 }
 
 // refreshRegistration registers the session again, under the same epoch, every

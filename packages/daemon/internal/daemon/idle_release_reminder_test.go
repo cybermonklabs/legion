@@ -280,7 +280,7 @@ func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	if armed := rig.openBackstops(issue); armed != 0 {
 		t.Fatalf("the release of %s armed %d open backstops for its %s, want none: its completion stands", issue.key, armed, issue.role)
 	}
-	rig.markPrompts()
+	rig.markPrompts(nil)
 
 	// No false wake: forty passes of the rig's idle tick, and the claim stays released.
 	deadline := time.Now().Add(40 * idleRigTick)

@@ -1112,6 +1112,9 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	if file.Linger != nil {
 		cfg.Linger = *file.Linger
 	}
+	if file.WakeRetryInRelease != nil {
+		cfg.WakeRetryInRelease = *file.WakeRetryInRelease
+	}
 	if file.ProductionCheckBound != nil {
 		cfg.ProductionCheckBound = *file.ProductionCheckBound
 	}
