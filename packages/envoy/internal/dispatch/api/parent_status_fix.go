@@ -1,13 +1,7 @@
 package api
 
-// parent_status_fix.go is R25's fix: the one change, at boot with DISPATCH_PARENT_STATUS_RULE on,
-// of the pairs of a parent and a child that break R24 (parent_status_rule.go). It unlinks each
-// open issue from its done parent, then moves each not-started ancestor of an issue in work to
-// in_progress, the highest first. Each change is one write through the PATCH's write core
-// (writeIssue), as Dispatch's system actor, with a comment on the issue it changes. One process
-// runs the fix under the lease parent-status-fix and then records that it ran (the table
-// parent_status_fix), so the fix runs once per database, and every process serves only once the
-// record is there.
+// At boot, repair inconsistent parent statuses before the server takes writes. Reopening ancestors
+// preserves the tree; an ancestor with no active descendant stays out of work.
 
 import (
 	"cmp"
@@ -22,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// parentStatusFixLease names the lease that one process runs R25's fix under, so that two
+// parentStatusFixLease names the lease that one process runs the boot repair under, so that two
 // processes that boot together never both run it.
 const parentStatusFixLease = "parent-status-fix"
 
@@ -40,7 +34,7 @@ const (
 // the fix's record exists.
 func parentStatusRuleOn() ParentStatusRule { return ParentStatusRule{on: true} }
 
-// RunParentStatusFixAtBoot runs R25's fix once per database, before the server takes any write,
+// RunParentStatusFixAtBoot runs the boot repair once per database, before the server takes any write,
 // and answers the rule that the server is built with. deps needs Store, Docs and Events, as
 // RunIssueAskRepair's do, and leases is the lease pool's connection that the boot reserved for the
 // fix. Its wait for another process's fix runs on deps' PollClock.
@@ -132,8 +126,8 @@ func (pass *parentStatusFixPass) run(ctx context.Context) {
 
 // fixParentStatuses is the fix's pass under its lease. It reads the record again, since another
 // process can have run the fix before this one took the lease. When the record is still absent,
-// it plans the fix (planParentStatusFix), runs each step in a transaction of its own, and then
-// writes the record with the number of issues it unlinked and moved, in a statement of its own.
+// it plans the repair (planParentStatusFix), runs each step in a transaction of its own, and then
+// writes the record with the number of issues it moved, in a statement of its own.
 func (s *server) fixParentStatuses(ctx context.Context) error {
 	pool, err := s.readyPool()
 	if err != nil {
@@ -147,24 +141,20 @@ func (s *server) fixParentStatuses(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	unlinked, moved := 0, 0
+	moved := 0
 	for _, step := range steps {
 		written, err := s.writeIssue(ctx, step.call(ctx))
 		if err != nil {
 			return fmt.Errorf("the parent status fix's write of %s: %w", step.key, err)
 		}
-		switch {
-		case !written.wrote:
-		case step.reparent:
-			unlinked++
-		default:
+		if written.wrote {
 			moved++
 		}
 	}
-	if _, err := pool.Exec(ctx, `insert into parent_status_fix (unlinked, moved) values ($1, $2)`, unlinked, moved); err != nil {
+	if _, err := pool.Exec(ctx, `insert into parent_status_fix (unlinked, moved) values (0, $1)`, moved); err != nil {
 		return fmt.Errorf("record the parent status fix: %w", err)
 	}
-	slog.Info("dispatch: the parent status fix ran", "unlinked", unlinked, "moved", moved)
+	slog.Info("dispatch: the parent status fix ran", "unlinked", 0, "moved", moved)
 	return nil
 }
 
@@ -186,82 +176,75 @@ func readParentStatusFixIssues(ctx context.Context, q queryer) ([]ruleIssue, err
 	return issues, nil
 }
 
-// parentStatusFixStep is one step of R25's fix: the unlink of an open issue from its done parent,
-// or the move of a not-started issue to in_progress. names is the issue that the step's comment
-// names: the done parent of an unlink, and, for a move, the issue in work under it that the move
-// is for.
+// parentStatusFixStep changes an ancestor's status and names the descendant that needs it open.
 type parentStatusFixStep struct {
 	issueWriteStep
 	names string
 }
 
-// parentStatusFixSteps is R25's two steps over issues, every issue of the database in key order.
-// First each open issue under a done parent is unlinked, in key order, and keeps its status. Then,
-// over the links left, each not-started ancestor of an issue in work is moved to in_progress: the
-// highest first (the fewest links above it), then in key order. A move's comment names the issue
-// in work under it that comes first in key order. Over the links left, no done issue has an open
-// issue under it, so each ancestor of an issue in work is in work or not started.
+// parentStatusFixSteps reopens done ancestors and puts ancestors of active work in progress.
 func parentStatusFixSteps(issues []ruleIssue) []parentStatusFixStep {
-	statuses := make(map[string]string, len(issues))
+	byKey := make(map[string]ruleIssue, len(issues))
 	order := make(map[string]int, len(issues))
 	for index, issue := range issues {
-		statuses[issue.key], order[issue.key] = issue.status, index
+		byKey[issue.key], order[issue.key] = issue, index
 	}
-	var steps []parentStatusFixStep
-	// left is the parent of each issue over the links that the unlinks leave.
-	left := make(map[string]string, len(issues))
-	for _, issue := range issues {
-		if issue.parent == nil {
-			continue
-		}
-		if statusGroup(issue.status) != groupDone && statusGroup(statuses[*issue.parent]) == groupDone {
-			steps = append(steps, parentStatusFixStep{names: *issue.parent, issueWriteStep: issueWriteStep{
-				key: issue.key, statusBefore: issue.status, parentBefore: issue.parent, reparent: true,
-			}})
-			continue
-		}
-		left[issue.key] = *issue.parent
-	}
-	parentLeft := func(key string) *string {
-		if parent, ok := left[key]; ok {
-			return &parent
-		}
-		return nil
-	}
-	// Each issue in work, in key order, walks up the links left. An ancestor that an earlier walk
-	// reached was moved, or left, with everything above it, so a walk stops there. That also ends
-	// a walk round a cycle of links.
-	inProgress := "in_progress"
-	walked := map[string]bool{}
-	var moves []parentStatusFixStep
-	for _, issue := range issues {
-		if statusGroup(issue.status) != groupInWork {
-			continue
-		}
-		for above, ok := left[issue.key]; ok && !walked[above]; above, ok = left[above] {
-			walked[above] = true
-			if statusGroup(statuses[above]) == groupNotStarted {
-				moves = append(moves, parentStatusFixStep{names: issue.key, issueWriteStep: issueWriteStep{
-					key: above, statusBefore: statuses[above], statusAfter: &inProgress, parentBefore: parentLeft(above),
-				}})
+	inProgress, backlog := "in_progress", "backlog"
+	moves := make(map[string]parentStatusFixStep)
+	walk := func(active bool) {
+		seen := map[string]bool{}
+		for _, issue := range issues {
+			group := statusGroup(issue.status)
+			if (active && group != groupInWork) || (!active && group == groupDone) {
+				continue
+			}
+			for parent := issue.parent; parent != nil && !seen[*parent]; {
+				key := *parent
+				seen[key] = true
+				ancestor, exists := byKey[key]
+				if !exists {
+					break
+				}
+				group := statusGroup(ancestor.status)
+				if active && group != groupInWork {
+					if _, planned := moves[key]; !planned {
+						moves[key] = parentStatusFixStep{names: issue.key, issueWriteStep: issueWriteStep{
+							key: key, statusBefore: ancestor.status, statusAfter: &inProgress, parentBefore: ancestor.parent,
+						}}
+					}
+				} else if !active && group == groupDone {
+					if _, planned := moves[key]; !planned {
+						moves[key] = parentStatusFixStep{names: issue.key, issueWriteStep: issueWriteStep{
+							key: key, statusBefore: ancestor.status, statusAfter: &backlog, parentBefore: ancestor.parent,
+						}}
+					}
+				}
+				parent = ancestor.parent
 			}
 		}
 	}
+	walk(true)
+	walk(false)
+	steps := make([]parentStatusFixStep, 0, len(moves))
 	depths := make(map[string]int, len(moves))
-	for _, move := range moves {
-		links := 0
-		for above, ok := left[move.key]; ok && links < len(issues); above, ok = left[above] {
-			links++
+	for key, move := range moves {
+		for parent := move.parentBefore; parent != nil && depths[key] < len(issues); {
+			depths[key]++
+			ancestor, exists := byKey[*parent]
+			if !exists {
+				break
+			}
+			parent = ancestor.parent
 		}
-		depths[move.key] = links
+		steps = append(steps, move)
 	}
-	slices.SortFunc(moves, func(a, b parentStatusFixStep) int {
+	slices.SortFunc(steps, func(a, b parentStatusFixStep) int {
 		return cmp.Or(cmp.Compare(depths[a.key], depths[b.key]), cmp.Compare(order[a.key], order[b.key]))
 	})
-	return append(steps, moves...)
+	return steps
 }
 
-// planParentStatusFix is R25's fix over every issue of the database, checked under its owner
+// planParentStatusFix is the boot repair over every issue of the database, checked under its owner
 // locks before any step writes. It reads the plan with plain reads, then, in a transaction
 // of its own that writes nothing, takes the owner locks of every step's issue and of each step's
 // current and new parent in one store.LockOwners call, reads the plan again under them, and checks
@@ -340,10 +323,8 @@ func (s *server) planParentStatusFixUnderLocks(ctx context.Context, steps []pare
 	return again, true, nil
 }
 
-// call is the write of the step through the PATCH's write core, as Dispatch's system actor, with
-// the comment that says what the step changed and why. The step decides under its own lock
-// whether it writes: an unlink leaves an issue that is done or is no longer under the done parent
-// the plan read, and a move leaves an issue that is no longer not started.
+// call is the write of the step through the PATCH's write core, as Dispatch's system actor. A step
+// writes nothing once its issue has left the status group its plan read.
 func (step parentStatusFixStep) call(ctx context.Context) issueWriteCall {
 	call := issueWriteCall{
 		writer: parentStatusFixWriter(),
@@ -356,20 +337,16 @@ func (step parentStatusFixStep) call(ctx context.Context) issueWriteCall {
 		comment:     &issueComment{author: parentStatusRuleActor},
 		step:        &issueWriteCallStep{},
 	}
-	names := step.names
-	if step.reparent {
-		call.unlinkFrom(names)
-		call.comment.words = func(model.Issue) string {
-			return fmt.Sprintf("Dispatch's parent status rule (R24): %s is done and this issue is not, so Dispatch removed the link. "+
-				"This issue keeps its status, its labels and the issues under it.", names)
-		}
-		return call
+	names, planned, after := step.names, statusGroup(step.statusBefore), *step.statusAfter
+	state := "open"
+	if after == "in_progress" {
+		state = "in work"
 	}
 	call.fields.Status = step.statusAfter
-	call.step.leaves = func(before model.Issue) bool { return statusGroup(before.Status) != groupNotStarted }
+	call.step.leaves = func(before model.Issue) bool { return statusGroup(before.Status) != planned }
 	call.comment.words = func(before model.Issue) string {
-		return fmt.Sprintf("Dispatch's parent status rule (R24): %s, in work, is under this issue, so Dispatch moved it from `%s` to `in_progress`.",
-			names, before.Status)
+		return fmt.Sprintf("Dispatch's parent status rule (R24): %s, %s, is under this issue, so Dispatch moved it from `%s` to `%s`.",
+			names, state, before.Status, after)
 	}
 	return call
 }

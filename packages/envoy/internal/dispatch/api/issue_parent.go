@@ -364,8 +364,8 @@ func parentNotFound(parent string) error {
 // detachAuthorityClause ends every DETACH_NOT_PERMITTED message: the command prints the message
 // as it is, so it says who can make the write and how to have it made.
 const detachAuthorityClause = " A person makes this write, at a browser or with a credential that holds the person scope, " +
-	"and so does the project's controller with its own broker credential. Nothing was written: to have it made, " +
-	"ask a person with an ask on the issue, or ask the project's controller."
+	"and so does the child's project controller with its own broker credential. To have it made, " +
+	"ask a person with an ask on the issue, or ask the child's project controller."
 
 // detachNeedsController reports whether writer may detach work only as the project's controller.
 // A browser's person and Dispatch's own fix write as no session, and a credential that holds person
@@ -398,6 +398,67 @@ func detachRefusal(refused string) error {
 	refusal := missingScopeError(model.ScopePerson, refused+": an agent session does not detach work from its parent."+detachAuthorityClause)
 	refusal.code = apicode.DetachNotPermitted
 	return refusal
+}
+
+// refuseReparentGiveAway permits the child's controller and a proven architect taking work into
+// its scope. A body-supplied session cannot establish that scope.
+func refuseReparentGiveAway(ctx context.Context, q queryer, writer issueWriter, childProject, key string, oldParent *string, newParent string, lock bool) error {
+	if !detachNeedsController(writer) {
+		return nil
+	}
+	statement := controllerP0Select
+	if lock {
+		statement += ` for share`
+	}
+	controller, err := detachAuthorized(ctx, q, writer, statement, childProject)
+	if err != nil || controller {
+		return err
+	}
+	takesIn, err := architectTakesInUnder(ctx, q, writer, newParent, lock)
+	if err != nil || takesIn {
+		return err
+	}
+	if oldParent == nil {
+		return detachRefusal(fmt.Sprintf("%s stays a root", key))
+	}
+	return detachRefusal(fmt.Sprintf("%s stays under %s", key, *oldParent))
+}
+
+// architectTakesInUnder holds the published role row through the write when lock is true.
+func architectTakesInUnder(ctx context.Context, q queryer, writer issueWriter, newParent string, lock bool) (bool, error) {
+	if !writer.actor.Proven || !credentialProvesSession(writer.actor) {
+		return false, nil
+	}
+	above, err := refs.IssueAncestors(ctx, q, newParent)
+	if err != nil {
+		return false, err
+	}
+	chain := append([]string{newParent}, above...)
+	query := `select exists(select 1 from issue_role_session_holders where issue_key = any($1) and session = $2 and role = 'architect'`
+	if lock {
+		query += ` for share`
+	}
+	var found bool
+	err = q.QueryRow(ctx, query+`)`, chain, writer.actor.ID).Scan(&found)
+	return found, err
+}
+
+// refuseReparentBeforeSettlement prevents an already-refused close from settling its documents.
+func (s *server) refuseReparentBeforeSettlement(ctx context.Context, writer issueWriter, key, newParent string) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	var project string
+	var oldParent *string
+	err = pool.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &oldParent)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && oldParent != nil && *oldParent == newParent) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return refuseReparentGiveAway(ctx, pool, writer, project, key, oldParent, newParent, false)
 }
 
 // refuseDetachBeforeSettlement is the detach rule of a close that names no parent, read on the

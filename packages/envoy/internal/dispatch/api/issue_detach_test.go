@@ -292,6 +292,63 @@ func TestArchitectReparentTakesWorkInButCannotGiveItAway(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a body-supplied architect session is not proof of take-in", func(t *testing.T) {
+		child := rig.issue(t, nil, other, "todo")
+		before := detachWritten(t, rig.database, mine, other, child)
+		unproven := rig.bearer("agent-token", map[string]any{"kind": "session", "id": detachArchitect})
+		requireDetachRefused(t, unproven(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"parent": mine}))
+		if after := detachWritten(t, rig.database, mine, other, child); after != before {
+			t.Errorf("unproven session's refused take-in changed %s to %s", before, after)
+		}
+	})
+	t.Run("a give-away close settles nothing", func(t *testing.T) {
+		child := createdIssue(t, "file child with a spec", rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": brokerTestProject, "title": rig.title(), "force": true, "parent": mine, "spec": "Context\n",
+		}))
+		if _, err := replaceDocumentText(rig.database, rig.served.deps.Docs, child.PrimaryArtifactID,
+			"Context\n\n:::ask{#reparent-close urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::\n",
+			model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
+			t.Fatalf("edit the unsettled spec: %v", err)
+		}
+		versions := uploadedVersionCount(t, rig.database, child.PrimaryArtifactID)
+		before := detachWritten(t, rig.database, mine, other, child.Key)
+		requireDetachRefused(t, architect.send(t, http.MethodPatch, "/api/v1/issues/"+child.Key,
+			map[string]any{"status": "done", "parent": other}))
+		if after := detachWritten(t, rig.database, mine, other, child.Key); after != before {
+			t.Errorf("refused close changed %s to %s", before, after)
+		}
+		if after := uploadedVersionCount(t, rig.database, child.PrimaryArtifactID); after != versions {
+			t.Errorf("refused close settled the spec: %d versions, want %d", after, versions)
+		}
+	})
+	t.Run("an architect cannot give its root away", func(t *testing.T) {
+		before := detachWritten(t, rig.database, mine, other)
+		requireDetachRefused(t, architect.send(t, http.MethodPatch, "/api/v1/issues/"+mine, map[string]any{"parent": other}))
+		if after := detachWritten(t, rig.database, mine, other); after != before {
+			t.Errorf("refused root give-away changed %s to %s", before, after)
+		}
+	})
+	t.Run("an architect can take a root under a descendant", func(t *testing.T) {
+		destination := rig.issue(t, nil, mine, "todo")
+		root := rig.issue(t, nil, "", "todo")
+		requireTaken(t, "take root into the architect's scope",
+			architect.send(t, http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"parent": destination}), http.StatusOK)
+		checker := ruleRig{database: rig.database}
+		checker.requireIssue(t, root, "todo", destination)
+	})
+	t.Run("person and controller retain reparent authority", func(t *testing.T) {
+		requireTaken(t, "bind controller", rig.credential(t, legionDaemonToken).send(t, http.MethodPut,
+			controllerAPIPath(brokerTestProject), map[string]any{"session": detachController, "revision": 1}), http.StatusOK)
+		for _, credential := range []legionCredential{rig.credential(t, legionBrowserSignIn), rig.provenSession(t, detachController)} {
+			t.Run(credential.name, func(t *testing.T) {
+				child := rig.issue(t, nil, mine, "todo")
+				requireTaken(t, "reparent by "+credential.name,
+					credential.send(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"parent": other}), http.StatusOK)
+				checker := ruleRig{database: rig.database}
+				checker.requireIssue(t, child, "todo", other)
+			})
+		}
+	})
 	requireTaken(t, "take work into the architect's own scope",
 		architect.send(t, http.MethodPatch, "/api/v1/issues/"+acquired, map[string]any{"parent": mine}), http.StatusOK)
 	checker := ruleRig{database: rig.database}

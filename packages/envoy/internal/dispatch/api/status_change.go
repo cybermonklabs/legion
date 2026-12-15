@@ -560,13 +560,15 @@ func (s *server) planStatusChangeUnderLocks(
 	}
 	steps = planned
 	if change.unlinkChildren && detachNeedsController(writer) {
-		// The option itself is refused, whether or not a child is open, and the project of every
-		// issue the call writes with it must be the writer's to control.
-		projects := []string{named.Project}
+		// A detach belongs to the child, not the issue the status change names.
+		projects := []string{}
 		for _, step := range steps {
 			if step.reparent && !slices.Contains(projects, step.project) {
 				projects = append(projects, step.project)
 			}
+		}
+		if len(projects) == 0 {
+			projects = append(projects, named.Project)
 		}
 		authorized, err := detachAuthorized(ctx, tx, writer, controllerP0Select, projects...)
 		if err != nil {

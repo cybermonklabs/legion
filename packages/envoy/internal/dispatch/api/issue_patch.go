@@ -439,6 +439,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 				return issueWriteResult{}, err
 			}
 		}
+		if parentProvided && parent != nil && detachNeedsController(call.writer) {
+			if err := s.refuseReparentBeforeSettlement(ctx, call.writer, key, *parent); err != nil {
+				return issueWriteResult{}, err
+			}
+		}
 		// Before the transaction, which settlement's own would queue behind on the issue's owner
 		// lock.
 		s.settleIssueBeforeClose(call.outliving, key)
@@ -656,6 +661,11 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		}
 		if !authorized {
 			return issueWriteResult{}, detachRefusal(fmt.Sprintf("%s stays under %s", key, *before.Parent))
+		}
+	}
+	if parentProvided && parent != nil && !stringPointersEqual(before.Parent, parent) {
+		if err := refuseReparentGiveAway(ctx, tx, call.writer, before.Project, key, before.Parent, *parent, true); err != nil {
+			return issueWriteResult{}, err
 		}
 	}
 	// needs_add and needs_remove merge into the links the issue holds as this write read them

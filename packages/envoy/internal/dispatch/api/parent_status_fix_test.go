@@ -53,69 +53,49 @@ var fixSyntheticIssues = []fixIssue{
 	{Key: "ACME-914", Status: "in_progress", Parent: new("ACME-913")},
 }
 
-// fixUnlink is an issue that the fix unlinks, and the done parent it leaves.
-type fixUnlink struct{ key, parent string }
+// fixReopen is an ancestor the boot repair reopens in place: its status before, the status the
+// repair sets, and the descendant its comment names, the first in key order that needs it open.
+type fixReopen struct{ key, from, to, names string }
 
-// fixUnlinks is each issue that the fix unlinks over the fixture, in the order of its writes,
-// which is key order: by project, then by number. ACME-902 is a synthetic row, and the rest are
-// the captured chains' eleven.
-var fixUnlinks = []fixUnlink{
-	{"ACME-79", "ACME-22"},
-	{"ACME-902", "ACME-901"},
-	{"ZETA-1637", "ZETA-1407"},
-	{"ZETA-1638", "ZETA-1407"},
-	{"ZETA-1657", "ZETA-1407"},
-	{"ZETA-1673", "ZETA-60"},
-	{"ZETA-1683", "ZETA-60"},
-	{"ZETA-1694", "ZETA-1473"},
-	{"ZETA-1695", "ZETA-1473"},
-	{"ZETA-1699", "ZETA-60"},
-	{"ZETA-1701", "ZETA-60"},
-	{"ZETA-1752", "ZETA-60"},
+// fixReopens is each ancestor the repair reopens over the fixture, in the order of its writes:
+// the highest first (the fewest links above it), then by project and number. No ancestor is
+// unlinked and no issue is promoted to a root. A done ancestor of an open issue is reopened — to
+// in_progress when an in-work descendant sits under it, else to backlog — and a not-started
+// ancestor of an in-work issue is moved to in_progress. ACME-901, ACME-911, ACME-912 and ACME-913
+// are synthetic rows; the rest are the captured chains'.
+var fixReopens = []fixReopen{
+	{"ACME-901", "done", "backlog", "ACME-902"},
+	{"ACME-911", "icebox", "in_progress", "ACME-914"},
+	{"ACME-22", "done", "in_progress", "ACME-469"},
+	{"ACME-912", "triage", "in_progress", "ACME-914"},
+	{"ACME-79", "backlog", "in_progress", "ACME-469"},
+	{"ACME-913", "backlog", "in_progress", "ACME-914"},
+	{"ZETA-1407", "done", "in_progress", "ZETA-1672"},
+	{"ZETA-1473", "done", "in_progress", "ZETA-1789"},
+	{"ZETA-60", "done", "in_progress", "ZETA-1673"},
+	{"ZETA-1638", "backlog", "in_progress", "ZETA-1672"},
+	{"ZETA-1694", "backlog", "in_progress", "ZETA-1789"},
+	{"ZETA-1788", "backlog", "in_progress", "ZETA-1938"},
 }
 
-// fixMove is an issue that the fix moves to in_progress: its status before, and the issue in work
-// under it that its comment names, the first in key order.
-type fixMove struct{ key, from, inWork string }
-
-// fixMoves is each issue that the fix moves to in_progress over the fixture, in the order of its
-// writes: the highest first, then in key order. ACME-911, ACME-912 and ACME-913 are synthetic
-// rows, and the rest are the captured chains' four: ACME-79, ZETA-1638 and ZETA-1694, then
-// ZETA-1788, which is under ZETA-1694.
-var fixMoves = []fixMove{
-	{"ACME-79", "backlog", "ACME-469"},
-	{"ACME-911", "icebox", "ACME-914"},
-	{"ZETA-1638", "backlog", "ZETA-1672"},
-	{"ZETA-1694", "backlog", "ZETA-1789"},
-	{"ACME-912", "triage", "ACME-914"},
-	{"ZETA-1788", "backlog", "ZETA-1938"},
-	{"ACME-913", "backlog", "ACME-914"},
-}
-
-// fixPullRequest is the pull request that ACME-79 links, which its unlink keeps.
+// fixPullRequest is the pull request that ACME-79 links, which the repair keeps.
 const fixPullRequest = "https://github.com/acme/widgets/pull/79"
 
-// fixUnlinkComment is the comment of an unlink, as storedComments lists it.
-func fixUnlinkComment(unlink fixUnlink) string {
-	return unlink.key + " system:parent-status-rule: Dispatch's parent status rule (R24): " + unlink.parent +
-		" is done and this issue is not, so Dispatch removed the link. This issue keeps its status, its labels and the issues under it."
-}
-
-// fixMoveComment is the comment of a move, as storedComments lists it.
-func fixMoveComment(move fixMove) string {
-	return move.key + " system:parent-status-rule: Dispatch's parent status rule (R24): " + move.inWork +
-		", in work, is under this issue, so Dispatch moved it from `" + move.from + "` to `in_progress`."
-}
-
-// fixComments is every comment that the fix leaves over the fixture, in the order of its writes:
-// each unlink's, then each move's. ACME-79 has two, its unlink's and its move's.
-func fixComments() []string {
-	var comments []string
-	for _, unlink := range fixUnlinks {
-		comments = append(comments, fixUnlinkComment(unlink))
+// fixReopenComment is the comment of a reopen, as storedComments lists it.
+func fixReopenComment(reopen fixReopen) string {
+	state := "open"
+	if reopen.to == "in_progress" {
+		state = "in work"
 	}
-	for _, move := range fixMoves {
-		comments = append(comments, fixMoveComment(move))
+	return reopen.key + " system:parent-status-rule: Dispatch's parent status rule (R24): " + reopen.names +
+		", " + state + ", is under this issue, so Dispatch moved it from `" + reopen.from + "` to `" + reopen.to + "`."
+}
+
+// fixComments is every comment the repair leaves over the fixture, in the order of its writes.
+func fixComments() []string {
+	comments := make([]string, 0, len(fixReopens))
+	for _, reopen := range fixReopens {
+		comments = append(comments, fixReopenComment(reopen))
 	}
 	return comments
 }
@@ -267,19 +247,14 @@ func (rig fixRig) stored(t *testing.T) map[string]fixIssue {
 	return stored
 }
 
-// fixed is the fixture as the fix leaves it: each issue of fixUnlinks a root, each issue of
-// fixMoves in in_progress, and every other link, every other status and every label as loaded.
+// fixed is the fixture as the repair leaves it: each issue of fixReopens at its new status, every
+// parent link kept, and every other status and every label as loaded.
 func (rig fixRig) fixed() map[string]fixIssue {
 	fixed := maps.Clone(rig.loaded)
-	for _, unlink := range fixUnlinks {
-		issue := fixed[unlink.key]
-		issue.Parent = nil
-		fixed[unlink.key] = issue
-	}
-	for _, move := range fixMoves {
-		issue := fixed[move.key]
-		issue.Status = "in_progress"
-		fixed[move.key] = issue
+	for _, reopen := range fixReopens {
+		issue := fixed[reopen.key]
+		issue.Status = reopen.to
+		fixed[reopen.key] = issue
 	}
 	return fixed
 }
@@ -343,42 +318,31 @@ func (rig fixRig) fixWrites(t *testing.T, field string) []string {
 	return keys
 }
 
-// TestTheFixUnlinksEachOpenIssueFromItsDoneParentOnly: the fix's first step unlinks each open
-// issue from its done parent, the captured chains' eleven among them (ACME-79 from ACME-22), in
-// key order. An unlinked issue keeps its status (ACME-79 moves only in the second step), its
-// labels, its pull request and the issues under it: ACME-469 stays under ACME-79, ZETA-1672 under
-// ZETA-1638, and ZETA-1789 and ZETA-1788 under ZETA-1694. An open issue whose parent is open
-// stays under it although its grandparent is done (ACME-903), and every other link stays as it
-// was captured. Each unlinked issue has the unlink's comment, which names the done parent.
-func TestTheFixUnlinksEachOpenIssueFromItsDoneParentOnly(t *testing.T) {
+// TestTheFixReopensAncestorsAndKeepsEveryParentLink: the repair reopens each ancestor of fixReopens
+// at its new status, highest first then by project and number, and never unlinks an issue. Every
+// parent link the fixture captured stays, the pull request of ACME-79 is kept, and each reopened
+// ancestor has the reopen's comment, which names the descendant that needs it open.
+func TestTheFixReopensAncestorsAndKeepsEveryParentLink(t *testing.T) {
 	t.Parallel()
 	rig := newFixRig(t)
 	rig.fix(t)
 
 	stored := rig.stored(t)
-	unlinked := map[string]bool{}
-	order := make([]string, 0, len(fixUnlinks))
-	for _, unlink := range fixUnlinks {
-		unlinked[unlink.key] = true
-		order = append(order, unlink.key)
-		if issue := stored[unlink.key]; issue.Parent != nil {
-			t.Errorf("%s is still under %s, want it unlinked from its done parent %s", unlink.key, *issue.Parent, unlink.parent)
-		}
-	}
 	for _, key := range rig.keys {
-		if loaded := rig.loaded[key]; !unlinked[key] && !stringPointersEqual(stored[key].Parent, loaded.Parent) {
-			t.Errorf("%s is under %s, want it under %s as captured", key, fixParentName(stored[key].Parent), fixParentName(loaded.Parent))
+		if !stringPointersEqual(stored[key].Parent, rig.loaded[key].Parent) {
+			t.Errorf("%s is under %s, want it under %s as captured: the repair unlinks nothing",
+				key, fixParentName(stored[key].Parent), fixParentName(rig.loaded[key].Parent))
 		}
 	}
-	for child, parent := range map[string]string{
-		"ACME-469": "ACME-79", "ZETA-1672": "ZETA-1638", "ZETA-1789": "ZETA-1694", "ZETA-1788": "ZETA-1694", "ACME-903": "ACME-902",
-	} {
-		if got := stored[child].Parent; got == nil || *got != parent {
-			t.Errorf("%s is under %s, want it under %s", child, fixParentName(got), parent)
-		}
+	order := make([]string, 0, len(fixReopens))
+	for _, reopen := range fixReopens {
+		order = append(order, reopen.key)
 	}
-	if got := rig.fixWrites(t, "parent"); !slices.Equal(got, order) {
-		t.Errorf("the fix unlinked %q in that order, want %q", got, order)
+	if got := rig.fixWrites(t, "status"); !slices.Equal(got, order) {
+		t.Errorf("the repair reopened %q in that order, want %q", got, order)
+	}
+	if got := rig.fixWrites(t, "parent"); len(got) != 0 {
+		t.Errorf("the repair changed the parent of %q, want it to unlink nothing", got)
 	}
 	var links []string
 	if err := rig.database.Pool.QueryRow(context.Background(), `
@@ -391,89 +355,37 @@ func TestTheFixUnlinksEachOpenIssueFromItsDoneParentOnly(t *testing.T) {
 	}
 	rig.requireIssues(t, rig.fixed())
 	requireComments(t, rig.database, rig.keys, fixComments()...)
-	rig.requireRecord(t, len(fixUnlinks), len(fixMoves))
+	rig.requireRecord(t, 0, len(fixReopens))
 }
 
-// TestTheFixMovesNotStartedAncestorsIntoWorkOverTheLinksLeft: the fix's second step, over the
-// links the first step leaves, moves each not-started ancestor of an issue in work to
-// in_progress, the highest first and then in key order: ACME-79 (whose done parent the first step
-// unlinked), ZETA-1638 and ZETA-1694 before ZETA-1788, which is under ZETA-1694, and the
-// synthetic chain ACME-911, ACME-912, ACME-913 from its top. No done issue is reopened: over the
-// links left, each ancestor of an issue in work is in work or not started. Each moved issue has
-// the move's comment, which names the issue in work under it, first in key order, and its status
-// before. After the fix no pair of the fixture breaks the rule.
-func TestTheFixMovesNotStartedAncestorsIntoWorkOverTheLinksLeft(t *testing.T) {
+// TestTheFixLeavesNoPairBreakingTheRule: after the repair no pair of the fixture breaks R24, no
+// issue with no open descendant was reopened, and the repair closed nothing.
+func TestTheFixLeavesNoPairBreakingTheRule(t *testing.T) {
 	t.Parallel()
 	rig := newFixRig(t)
 	rig.fix(t)
 
-	want := make([]string, 0, len(fixMoves))
-	for _, move := range fixMoves {
-		want = append(want, move.key)
-	}
-	if got := rig.fixWrites(t, "status"); !slices.Equal(got, want) {
-		t.Errorf("the fix moved %q to in_progress in that order, want %q", got, want)
+	reopened := map[string]bool{}
+	for _, reopen := range fixReopens {
+		reopened[reopen.key] = true
 	}
 	stored := rig.stored(t)
 	states := make(map[string]ruleState, len(stored))
 	for key, issue := range stored {
 		states[key] = ruleState{issue.Status, issue.Parent}
+		if !reopened[key] && issue.Status != rig.loaded[key].Status {
+			t.Errorf("the repair changed %s from %s to %s, want its status kept", key, rig.loaded[key].Status, issue.Status)
+		}
 	}
 	if broken := breaches(states); len(broken) > 0 {
-		t.Errorf("after the fix these pairs break the rule: %s", strings.Join(broken, ", "))
-	}
-	rig.requireIssues(t, rig.fixed())
-	requireComments(t, rig.database, rig.keys, fixComments()...)
-	rig.requireRecord(t, len(fixUnlinks), len(fixMoves))
-}
-
-// TestTheFixClosesNothingAndChangesNoChildsStatus: the fix closes no issue, and an unlink changes
-// no status: every status but the moves' to in_progress is the one captured, and each unlink's
-// issue.updated changed the parent alone.
-func TestTheFixClosesNothingAndChangesNoChildsStatus(t *testing.T) {
-	t.Parallel()
-	rig := newFixRig(t)
-	rig.fix(t)
-
-	moved := map[string]bool{}
-	for _, move := range fixMoves {
-		moved[move.key] = true
-	}
-	stored := rig.stored(t)
-	for _, key := range rig.keys {
-		loaded, got := rig.loaded[key], stored[key]
-		switch {
-		case got.Status == "done" && loaded.Status != "done":
-			t.Errorf("the fix closed %s, which was %s", key, loaded.Status)
-		case !moved[key] && got.Status != loaded.Status:
-			t.Errorf("the fix moved %s from %s to %s, want its status kept", key, loaded.Status, got.Status)
-		}
+		t.Errorf("after the repair these pairs break the rule: %s", strings.Join(broken, ", "))
 	}
 	var closes int
 	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from events where type = 'issue.closed'`).Scan(&closes); err != nil {
 		t.Fatalf("count the closes: %v", err)
 	}
 	if closes != 0 {
-		t.Errorf("the fix appended %d issue.closed events, want none", closes)
-	}
-	rows, err := rig.database.Pool.Query(context.Background(), `
-		select issue_key || ' ' || (payload -> 'changed')::text from events
-		where type = 'issue.updated' and actor ->> 'id' = 'parent-status-rule' and payload -> 'changed' ? 'parent'
-		order by id
-	`)
-	if err != nil {
-		t.Fatalf("read the unlinks' events: %v", err)
-	}
-	changed, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the unlinks' events: %v", err)
-	}
-	want := make([]string, 0, len(fixUnlinks))
-	for _, unlink := range fixUnlinks {
-		want = append(want, unlink.key+` ["parent"]`)
-	}
-	if !slices.Equal(changed, want) {
-		t.Errorf("the unlinks changed\n%s\nwant\n%s", strings.Join(changed, "\n"), strings.Join(want, "\n"))
+		t.Errorf("the repair appended %d issue.closed events, want none", closes)
 	}
 	rig.requireIssues(t, rig.fixed())
 }
@@ -513,7 +425,7 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 		// Another session reads what the fix committed before it answered.
 		other := fixRig{ruleRig: ruleRig{database: storetest.SecondProcess(t, rig.database)}, loaded: rig.loaded, keys: rig.keys}
 		other.requireIssues(t, rig.fixed())
-		other.requireRecord(t, len(fixUnlinks), len(fixMoves))
+		other.requireRecord(t, 0, len(fixReopens))
 		requireComments(t, other.database, rig.keys, fixComments()...)
 
 		deps := rig.deps
@@ -546,7 +458,7 @@ func TestASecondStartOfTheFixChangesNothing(t *testing.T) {
 		t.Errorf("a second start of the fix sent %d statements through its lease pool, want none: it takes no lease", sent)
 	}
 	assertUnchanged(t, "a second start of the fix", fixed, databaseFingerprint(t, rig.database))
-	rig.requireRecord(t, len(fixUnlinks), len(fixMoves))
+	rig.requireRecord(t, 0, len(fixReopens))
 
 	if _, err := rig.database.Pool.Exec(context.Background(), `delete from parent_status_fix`); err != nil {
 		t.Fatalf("remove the record, as a boot that stopped before it leaves the database: %v", err)
@@ -604,13 +516,13 @@ func TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess(t *testing.T) {
 			t.Errorf("%s answered before the record of the fix existed", process.name)
 		}
 	}
-	if got := rig.fixWrites(t, "parent"); len(got) != len(fixUnlinks) {
-		t.Errorf("the two processes unlinked %q, want each issue of fixUnlinks once", got)
+	if got := rig.fixWrites(t, "parent"); len(got) != 0 {
+		t.Errorf("the two processes changed the parent of %q, want no unlink", got)
 	}
-	if got := rig.fixWrites(t, "status"); len(got) != len(fixMoves) {
-		t.Errorf("the two processes moved %q, want each issue of fixMoves once", got)
+	if got := rig.fixWrites(t, "status"); len(got) != len(fixReopens) {
+		t.Errorf("the two processes reopened %q, want each issue of fixReopens once", got)
 	}
-	rig.requireRecord(t, len(fixUnlinks), len(fixMoves))
+	rig.requireRecord(t, 0, len(fixReopens))
 	rig.requireIssues(t, rig.fixed())
 	requireComments(t, rig.database, rig.keys, fixComments()...)
 }
@@ -699,11 +611,11 @@ func TestABootWaitingForTheFixPollsOnThePollClockUntilItsRecordExists(t *testing
 	if got := testwait.Receive(t, "the boot's answer once the fake passed its wait", answered); got.err != nil || !got.rule.On() {
 		t.Fatalf("the boot answered the rule on=%t and %v, want the rule on and no error", got.rule.On(), got.err)
 	}
-	if got := rig.fixWrites(t, "parent"); len(got) != len(fixUnlinks) {
-		t.Errorf("the fix unlinked %q, want each issue of fixUnlinks once", got)
+	if got := rig.fixWrites(t, "parent"); len(got) != 0 {
+		t.Errorf("the repair changed the parent of %q, want no unlink", got)
 	}
-	if got := rig.fixWrites(t, "status"); len(got) != len(fixMoves) {
-		t.Errorf("the fix moved %q, want each issue of fixMoves once", got)
+	if got := rig.fixWrites(t, "status"); len(got) != len(fixReopens) {
+		t.Errorf("the repair reopened %q, want each issue of fixReopens once", got)
 	}
 }
 
@@ -716,32 +628,32 @@ func readRecorded(database *store.Store, err error) (bool, error) {
 	return parentStatusFixRecorded(context.Background(), database.Pool)
 }
 
-// TestTheFixWritesEventsTheDaemonReads: each change of the fix is an issue.updated event of the
-// issue it changes, written as Dispatch's system actor and left for the outbox to publish, whose
-// payload holds the fields the daemon's decodeDispatchEvent reads (packages/daemon/internal/intake/
-// decode.go): the key, which is the event's issue, the status, the parent and what changed. An
-// unlink also appends child.removed on the done parent it leaves, and a move of an issue that
-// has a parent appends child.status on that parent, as the PATCH's write does.
+// TestTheFixWritesEventsTheDaemonReads: each reopen is an issue.updated event of the issue it
+// changes, written as Dispatch's system actor and left for the outbox to publish, whose payload
+// holds the fields the daemon's decodeDispatchEvent reads (packages/daemon/internal/intake/
+// decode.go): the key, the new status, the kept parent and what changed (status, and closed_at
+// when the reopen un-closes a done issue). A reopen of an issue that has a parent also appends
+// child.status on that parent, as the PATCH's write does. The repair writes no child.removed.
 func TestTheFixWritesEventsTheDaemonReads(t *testing.T) {
 	t.Parallel()
 	rig := newFixRig(t)
 	rig.fix(t)
 
 	var want []string
-	for _, unlink := range fixUnlinks {
-		want = append(want,
-			fmt.Sprintf(`issue.updated %s key="%s" status="%s" parent=null changed=["parent"]`, unlink.key, unlink.key, rig.loaded[unlink.key].Status),
-			fmt.Sprintf(`child.removed %s child_key="%s"`, unlink.parent, unlink.key))
-	}
-	fixed := rig.fixed()
-	for _, move := range fixMoves {
+	for _, reopen := range fixReopens {
 		parent := "null"
-		if above := fixed[move.key].Parent; above != nil {
+		if above := rig.loaded[reopen.key].Parent; above != nil {
 			parent = strconv.Quote(*above)
 		}
-		want = append(want, fmt.Sprintf(`issue.updated %s key="%s" status="in_progress" parent=%s changed=["status"]`, move.key, move.key, parent))
-		if above := fixed[move.key].Parent; above != nil {
-			want = append(want, fmt.Sprintf(`child.status %s child_key="%s" from="%s" to="in_progress"`, *above, move.key, move.from))
+		// Postgres renders a stored jsonb array with a space after each comma.
+		changed := `["status"]`
+		if reopen.from == "done" {
+			changed = `["status", "closed_at"]`
+		}
+		want = append(want, fmt.Sprintf(`issue.updated %s key="%s" status="%s" parent=%s changed=%s`,
+			reopen.key, reopen.key, reopen.to, parent, changed))
+		if above := rig.loaded[reopen.key].Parent; above != nil {
+			want = append(want, fmt.Sprintf(`child.status %s child_key="%s" from="%s" to="%s"`, *above, reopen.key, reopen.from, reopen.to))
 		}
 	}
 

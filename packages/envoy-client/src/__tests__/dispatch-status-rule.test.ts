@@ -740,6 +740,24 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     },
   };
 
+  test("a session refused a parent close is told who can detach its open child", async () => {
+    const { changed: _, ...patchRefusal } = conflict.body;
+    patchAnswer = { status: conflict.status, body: patchRefusal };
+    const result = await run([
+      "issue-update",
+      "--issue",
+      "ACME-4",
+      "--status",
+      "done",
+      "--reason",
+      "Finished.",
+    ]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toMatch(/ACME-5 \[todo\]/);
+    expect(result.stdout).toMatch(/--include-children\b/);
+    expect(result.stdout).toMatch(/(?:ask|contact|request)[^\n]*(?:controller|person)/i);
+  });
+
   // Whichever command Dispatch refuses, the CLI prints the refusal, each issue that holds the
   // rule as `KEY [status] title`, and what the refused command's caller does next, and exits 1,
   // as it prints a near copy's refusal: `dispatch issue-update` names its flags that move the
