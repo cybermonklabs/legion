@@ -73,5 +73,5 @@ The Go planted faults: a restart drops an entry; a work point moves the deadline
   The leaf names three bounds (`start`, `deliver`, `notice`); a kind with a limit of its own, such as a declared wait, gives its end as `Until`.
 - Who the owner and the controller are, and whether the owner is eligible: the delivery core decides; the table names the owner the core gave and asks for the controller.
 - The outage item's record (its recipient and the last start error of each entry): the item's executor writes it from `outage_join` and `outage_end`.
-- The runner's contract: `TestRunnerKeepsObligations` waits for the runner in `internal/corerun`.
+- The runner's R8 contract: `internal/corerun` must commit the workflow table, delivery state and stop-notice bindings as one state in one transaction. It starts with an empty table, no delivery notices or bindings, and no owed workflow tasks. The copy does not prove the runner's transaction; `TestRunnerKeepsObligations` waits for the runner.
 - Times wrap as `int64` on both sides, and the comparison draws limits and times that wrap; `deadline_met` is stated over the points the table computed, so it holds when they wrap.

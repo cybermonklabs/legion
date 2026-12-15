@@ -1,4 +1,5 @@
 import Cores.Daemon.WorkflowDelivery
+import Cores.Daemon.WorkflowDeliveryInvariant
 import Cores.Daemon.WorkflowProofs
 import Cores.Delivery.C5Triggers
 import Cores.Delivery.Witnesses
@@ -48,6 +49,96 @@ def NoticeCarryRequired (route : Route) : Prop :=
       f.delivery.kind == Delivery.EffectNoticeCarried &&
       f.delivery.noticeCarried.notice == b.notice) = true
 
+def NoticeCarrySufficient (route : Route) : Prop :=
+  ∀ l dl s e b, BindInv s → b.ref.kind = Workflow.ObligationNotice →
+    (find? b.ref s.workflow.table.entries).isSome = true → b ∈ s.notices →
+    e.part = partDelivery → e.delivery.kind = Delivery.EventNoticeShown →
+    (∃ f ∈ (Delivery.step dl s.delivery e.delivery).2,
+      f.kind = Delivery.EffectNoticeCarried ∧ f.noticeCarried.notice = b.notice) →
+    (find? b.ref (route l dl s e).1.workflow.table.entries).isNone = true
+
+theorem slash_free_subject_issue (issue issue' task task' : String)
+    (hi : '/' ∉ issue.toList) (hi' : '/' ∉ issue'.toList)
+    (h : Core.workflowNoticeSubject issue task = Core.workflowNoticeSubject issue' task') :
+    issue = issue' := by
+  have heq : issue.toList ++ '/' :: task.toList = issue'.toList ++ '/' :: task'.toList := by
+    apply List.append_cancel_left (as := ("workflow:" : String).toList)
+    have hslash : ("/" : String).toList = ['/'] := by decide
+    simpa only [Core.workflowNoticeSubject, String.toList_append, List.append_assoc, hslash,
+      List.cons_append, List.nil_append] using congrArg String.toList h
+  have hp : ∀ c ∈ issue.toList, (c != '/') = true := by
+    intro c hc
+    simp only [bne_iff_ne]
+    intro he
+    apply hi
+    exact he ▸ hc
+  have hp' : ∀ c ∈ issue'.toList, (c != '/') = true := by
+    intro c hc
+    simp only [bne_iff_ne]
+    intro he
+    apply hi'
+    exact he ▸ hc
+  have htake := congrArg (List.takeWhile (fun c : Char => c != '/')) heq
+  rw [List.takeWhile_append_of_pos hp, List.takeWhile_append_of_pos hp'] at htake
+  simp only [List.takeWhile_cons, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, List.append_nil] at htake
+  exact String.toList_injective htake
+
+theorem find_binding {bindings : List WorkflowDeliveryNotice} {b : WorkflowDeliveryNotice}
+    (hn : (bindings.map (·.notice)).Nodup) (hb : b ∈ bindings) :
+    bindings.find? (fun n => n.notice == b.notice) = some b := by
+  induction bindings with
+  | nil => simp at hb
+  | cons n rest ih =>
+    rw [List.map_cons, List.nodup_cons] at hn
+    rw [List.find?_cons]
+    by_cases h : n.notice = b.notice
+    · have heq : n = b := by
+        rcases List.mem_cons.1 hb with rfl | hb'
+        · rfl
+        · exact absurd (h ▸ List.mem_map_of_mem hb') hn.1
+      simp [heq]
+    · have hb' : b ∈ rest := by
+        rcases List.mem_cons.1 hb with rfl | hb'
+        · exact absurd rfl h
+        · exact hb'
+      have hn' : (n.notice == b.notice) = false := by simpa using h
+      rw [hn']
+      exact ih hn.2 hb'
+
+def BindingOrigins (s : WorkflowDeliveryState) : Prop :=
+  ∀ b ∈ s.notices, ∃ issue task ep,
+    '/' ∉ issue.toList ∧
+    b.ref = ⟨Workflow.ObligationNotice, Core.workflowNoticeSubject issue task, ep⟩ ∧
+    b.notice = stopNoticeId issue ep
+
+def BindingTableCorresponds (s : WorkflowDeliveryState) : Prop :=
+  ∀ id : ID, id.kind = Workflow.ObligationNotice →
+    ((∃ b ∈ s.notices, b.ref = id) ↔
+      (find? id s.workflow.table.entries).isSome = true)
+
+theorem binding_table_empty (s : WorkflowDeliveryState)
+    (hb : s.notices = []) (ht : s.workflow.table.entries = []) : BindingTableCorresponds s := by
+  intro id _
+  simp [hb, ht, find?]
+
+theorem binding_refs_unique (s : WorkflowDeliveryState)
+    (hn : (s.notices.map (·.notice)).Nodup) (horigin : BindingOrigins s)
+    (a b : WorkflowDeliveryNotice) (ha : a ∈ s.notices) (hb : b ∈ s.notices)
+    (href : a.ref = b.ref) : a = b := by
+  obtain ⟨ia, ta, ea, hia, hara, hana⟩ := horigin a ha
+  obtain ⟨ib, tb, eb, hib, hbrb, hbnb⟩ := horigin b hb
+  have hsubject := congrArg ID.subject href
+  have hepisode := congrArg ID.episode href
+  rw [hara, hbrb] at hsubject hepisode
+  change Core.workflowNoticeSubject ia ta = Core.workflowNoticeSubject ib tb at hsubject
+  change ea = eb at hepisode
+  have hissue : ia = ib := slash_free_subject_issue ia ib ta tb hia hib hsubject
+  have hnotice : a.notice = b.notice := by rw [hana, hbnb, hissue, hepisode]
+  have hfinda := find_binding hn ha
+  have hfindb := find_binding hn hb
+  rw [hnotice, hfindb] at hfinda
+  exact (Option.some.inj hfinda).symm
+
 /-! ## The workflow route ends no notice but at its own carry -/
 
 theorem run_kept (l : Limits) (id : ID) : ∀ (evs : List TableEvent) (t : Table) (x : Entry),
@@ -91,6 +182,29 @@ theorem stepWorkflow_keeps_notice (l : Limits) (w : WorkflowState) (e : Workflow
       · rcases hs with h | h | h <;> rw [hk] at h <;> exact absurd h (by decide)
       · exact hnc ⟨hp, hk, hr.trans hyid⟩
     · rcases hperm with ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ <;> rw [hk] at hoc <;> exact absurd hoc (by decide)
+
+theorem carried_event_keeps_absent (l : Limits) (w : WorkflowState) (at_ : Core.Time)
+    (ref id : ID) (h : find? id w.table.entries = none) :
+    find? id (stepWorkflow l w (workflowTableEvent (noticeCarriedEvent at_ ref))).1.table.entries = none := by
+  rw [route_table l w _ rfl]
+  change find? id (table l ⟨w, []⟩ (noticeCarriedEvent at_ ref)).s.table.entries = none
+  rcases table_cases l ⟨w, []⟩ (noticeCarriedEvent at_ ref) with
+    ⟨hnot, _⟩ | ⟨_, _, hroute⟩ | ⟨_, hk, _⟩
+  · exact False.elim (hnot (Or.inr (Or.inl rfl)))
+  · rw [hroute]
+    change find? id (stepCarried w.table ref).1.entries = none
+    unfold stepCarried
+    split
+    · split
+      · rw [prune_entries]
+        by_cases heq : ref = id
+        · subst ref
+          exact find?_removeAll_same _ _
+        · rw [find?_removeAll_other heq]
+          exact h
+      · exact h
+    · exact h
+  · simp [noticeCarriedEvent] at hk
 
 /-! ## One delivery effect -/
 
@@ -210,6 +324,81 @@ theorem carried_quiet (l : Limits) (at_ : Core.Time) (r : WorkflowDeliveryRoutin
   · rw [hw]
     exact (appended_fields r f).1
   · exact absurd hk' hk
+theorem carried_ends_bound (l : Limits) (at_ : Core.Time) (r : WorkflowDeliveryRouting)
+    (f : Delivery.Effect) (b : WorkflowDeliveryNotice)
+    (hn : (r.s.notices.map (·.notice)).Nodup) (hb : b ∈ r.s.notices)
+    (hk : f.kind = Delivery.EffectNoticeCarried) (hid : f.noticeCarried.notice = b.notice)
+    (hkind : b.ref.kind = Workflow.ObligationNotice)
+    (x : Entry) (hx : find? b.ref r.s.workflow.table.entries = some x) :
+    find? b.ref (workflowDeliveryCarried l at_ r f).s.workflow.table.entries = none := by
+  have hfind : (appended r f).s.notices.find? (fun n => n.notice == f.noticeCarried.notice) = some b := by
+    rw [hid, (appended_fields r f).2.1]
+    exact find_binding hn hb
+  have hx' : find? b.ref (appended r f).s.workflow.table.entries = some x := by
+    rw [(appended_fields r f).1]
+    exact hx
+  have htable : ((appended r f).s.workflow.table.entries.any (fun entry => entry.id == b.ref)) = true := by
+    exact List.any_eq_true.2 ⟨x, find?_mem hx', by simp [find?_id hx']⟩
+  have hended := workflow_notice_carried l (appended r f).s.workflow at_ b.ref x hkind hx'
+  rw [carried_split]
+  unfold carriedTail
+  simp only [hk, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, hfind, htable, Bool.not_true]
+  split <;> exact hended
+
+
+theorem carried_keeps_absent (l : Limits) (at_ : Core.Time) (r : WorkflowDeliveryRouting)
+    (f : Delivery.Effect) (id : ID) (h : find? id r.s.workflow.table.entries = none) :
+    find? id (workflowDeliveryCarried l at_ r f).s.workflow.table.entries = none := by
+  rw [carried_split]
+  rcases carriedTail_cases l at_ f (appended r f) with ⟨hw, -⟩ | ⟨n, _, _, _, hw, _⟩
+  · rw [hw, (appended_fields r f).1]
+    exact h
+  · rw [hw, (appended_fields r f).1]
+    exact carried_event_keeps_absent l r.s.workflow at_ n.ref id h
+
+theorem fold_keeps_absent (l : Limits) (at_ : Core.Time) (id : ID) :
+    ∀ (fs : List Delivery.Effect) (r : WorkflowDeliveryRouting),
+      find? id r.s.workflow.table.entries = none →
+      find? id (fs.foldl (workflowDeliveryCarried l at_) r).s.workflow.table.entries = none
+  | [], _, h => h
+  | f :: fs, r, h => by
+    rw [List.foldl_cons]
+    exact fold_keeps_absent l at_ id fs _ (carried_keeps_absent l at_ r f id h)
+
+theorem carried_notices_quiet (l : Limits) (at_ : Core.Time) (r : WorkflowDeliveryRouting)
+    (f : Delivery.Effect) (hk : f.kind ≠ Delivery.EffectNoticeCarried) :
+    (workflowDeliveryCarried l at_ r f).s.notices = r.s.notices := by
+  rw [carried_split]
+  rcases carriedTail_cases l at_ f (appended r f) with ⟨_, hn⟩ | ⟨_, _, _, hk', _⟩
+  · rw [hn]
+    exact (appended_fields r f).2.1
+  · exact absurd hk' hk
+
+theorem fold_ends_bound (l : Limits) (at_ : Core.Time) (b : WorkflowDeliveryNotice)
+    (hkind : b.ref.kind = Workflow.ObligationNotice) :
+    ∀ (fs : List Delivery.Effect) (r : WorkflowDeliveryRouting),
+      (r.s.notices.map (·.notice)).Nodup → b ∈ r.s.notices →
+      (∃ x, find? b.ref r.s.workflow.table.entries = some x) →
+      (∀ f ∈ fs, f.kind = Delivery.EffectNoticeCarried → f.noticeCarried.notice = b.notice) →
+      (∃ f ∈ fs, f.kind = Delivery.EffectNoticeCarried) →
+      find? b.ref (fs.foldl (workflowDeliveryCarried l at_) r).s.workflow.table.entries = none
+  | [], _, _, _, _, _, ⟨_, h, _⟩ => by simp at h
+  | f :: fs, r, hn, hb, ⟨x, hx⟩, hall, hex => by
+    rw [List.foldl_cons]
+    by_cases hk : f.kind = Delivery.EffectNoticeCarried
+    · have h := carried_ends_bound l at_ r f b hn hb hk (hall f (List.mem_cons_self ..) hk) hkind x hx
+      exact fold_keeps_absent l at_ b.ref fs _ h
+    · have hq := carried_quiet l at_ r f hk
+      have hnq := carried_notices_quiet l at_ r f hk
+      apply fold_ends_bound l at_ b hkind fs _
+      · rw [hnq]; exact hn
+      · rw [hnq]; exact hb
+      · rw [hq]; exact ⟨x, hx⟩
+      · exact fun g hg => hall g (List.mem_cons_of_mem _ hg)
+      · obtain ⟨g, hg, hgk⟩ := hex
+        rcases List.mem_cons.1 hg with rfl | hg
+        · exact absurd hgk hk
+        · exact ⟨g, hg, hgk⟩
 
 /-- One delivery effect keeps the obligation `b.ref` and draws its bindings from `N0`, unless it is
 the `notice_carried` of `b`'s own notice. -/
@@ -317,6 +506,29 @@ theorem deliver_carries_bound (l : Limits) (dl : Delivery.Limits) (r : WorkflowD
     rw [heff]
     exact (fold_effects l e.«at» _ _).2 f hf
 
+theorem notice_carry_sufficient : NoticeCarrySufficient stepWorkflowDelivery := by
+  intro l dl s e b hinv hkind hheld hb hp he ⟨f, hf, hk, hid⟩
+  have hsource := Delivery.delivery_carried_matches_attempt dl s.delivery e.delivery f hf hk
+  have hshown : e.delivery.noticeShown.notice = b.notice := hsource.2.2.1.symm.trans hid
+  have hany : s.notices.any (fun n => n.notice == e.delivery.noticeShown.notice) = true := by
+    exact List.any_eq_true.2 ⟨b, hb, by simp [hshown]⟩
+  have hadmit : allowsWorkflowDelivery s e.delivery = true := by
+    simp [allowsWorkflowDelivery, he, Delivery.EventNoticeShown, Delivery.EventFacts, Delivery.EventUp,
+      Delivery.EventDown, Delivery.EventTick, Delivery.EventRestart, hany]
+  have hroute : (stepWorkflowDelivery l dl s e).1.workflow =
+      (workflowDeliveryDeliver l dl ⟨s, []⟩ e.delivery).s.workflow := by
+    simp [stepWorkflowDelivery, hp, partDelivery, partWorkflow, partTable, hadmit]
+  rw [hroute, (deliver_fields l dl ⟨s, []⟩ e.delivery).1]
+  apply Option.isNone_iff_eq_none.2
+  apply fold_ends_bound l e.delivery.«at» b hkind
+  · exact hinv.2.1
+  · exact hb
+  · exact Option.isSome_iff_exists.1 hheld
+  · intro g hg hgk
+    have h := Delivery.delivery_carried_matches_attempt dl s.delivery e.delivery g hg hgk
+    exact h.2.2.1.trans hshown
+  · exact ⟨f, hf, hk⟩
+
 /-! ## A workflow step -/
 
 theorem ready_carries_nothing (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Event)
@@ -413,6 +625,31 @@ info: 'Daemon.WorkflowDeliveryWitness.notice_carry_required' depends on axioms: 
 -/
 #guard_msgs in #print axioms notice_carry_required
 
+theorem wellBound_of_origins (s : WorkflowDeliveryState) (b : WorkflowDeliveryNotice)
+    (hinv : BindInv s) (horigin : BindingOrigins s) (hb : b ∈ s.notices)
+    (hheld : (find? b.ref s.workflow.table.entries).isSome = true) : WellBound s b := by
+  obtain ⟨issue, task, ep, _, href, _⟩ := horigin b hb
+  refine ⟨?_, ?_, hheld⟩
+  · rw [href]
+  · intro n hn heq
+    exact binding_refs_unique s hinv.2.1 horigin n b hn hb heq
+
+theorem notice_carry_required_of_origins (l : Limits) (dl : Delivery.Limits)
+    (s : WorkflowDeliveryState) (e : WorkflowDeliveryEvent) (b : WorkflowDeliveryNotice)
+    (hinv : BindInv s) (horigin : BindingOrigins s) (hb : b ∈ s.notices)
+    (hheld : (find? b.ref s.workflow.table.entries).isSome = true)
+    (hgone : (find? b.ref (stepWorkflowDelivery l dl s e).1.workflow.table.entries).isNone = true) :
+    e.part = partDelivery ∧ e.delivery.kind = Delivery.EventNoticeShown ∧
+    e.delivery.noticeShown.notice = b.notice ∧
+    (∃ n ∈ s.delivery.notices, n.id = b.notice ∧ n.phase ≠ Delivery.NoticeWaiting ∧
+      n.attempt.n = e.delivery.noticeShown.attempt ∧
+      n.attempt.recipient = e.delivery.noticeShown.agent ∧
+      n.attempt.launch = e.delivery.noticeShown.launch) ∧
+    ((stepWorkflowDelivery l dl s e).2.any fun f => f.part == partDelivery &&
+      f.delivery.kind == Delivery.EffectNoticeCarried &&
+      f.delivery.noticeCarried.notice == b.notice) = true :=
+  notice_carry_required l dl s e b (wellBound_of_origins s b hinv horigin hb hheld) hgone
+
 /-! ## Witnesses: one stop's publish, stale show and own carry; a second stop's carry -/
 
 def initial : WorkflowDeliveryState :=
@@ -439,11 +676,13 @@ def publication : Delivery.Effect :=
     (·.delivery)).getD default
 
 def published : WorkflowDeliveryEvent := workflowDeliveryDeliveryEvent
-  { (default : Delivery.Event) with kind := Delivery.EventPublished, «at» := 201,
+  { (default : Delivery.Event) with
+    kind := Delivery.EventPublished, «at» := 201,
     published := ⟨publication.id, Delivery.PublishAccepted⟩ }
 
 def shown (id : String) (attempt : Int64) : WorkflowDeliveryEvent := workflowDeliveryDeliveryEvent
-  { (default : Delivery.Event) with kind := Delivery.EventNoticeShown, «at» := 204,
+  { (default : Delivery.Event) with
+    kind := Delivery.EventNoticeShown, «at» := 204,
     noticeShown := ⟨"L-1/architect", 1, id, attempt⟩ }
 
 def heldRef (ref : ID) (s : WorkflowDeliveryState) : Bool := (find? ref s.workflow.table.entries).isSome
@@ -453,7 +692,8 @@ def held (s : WorkflowDeliveryState) : Bool := heldRef binding.ref s
 def afterPublish : WorkflowDeliveryState := runEvent afterStop published
 
 def failedPublish : WorkflowDeliveryEvent := workflowDeliveryDeliveryEvent
-  { (default : Delivery.Event) with kind := Delivery.EventPublished, «at» := 201,
+  { (default : Delivery.Event) with
+    kind := Delivery.EventPublished, «at» := 201,
     published := ⟨publication.id, Delivery.PublishFailed⟩ }
 
 def afterFailedPublish : WorkflowDeliveryState := runEvent afterStop failedPublish
@@ -489,7 +729,8 @@ def otherPublication : Delivery.Effect :=
     (·.delivery)).getD default
 
 def otherPublished : WorkflowDeliveryEvent := workflowDeliveryDeliveryEvent
-  { (default : Delivery.Event) with kind := Delivery.EventPublished, «at» := 201,
+  { (default : Delivery.Event) with
+    kind := Delivery.EventPublished, «at» := 201,
     published := ⟨otherPublication.id, Delivery.PublishAccepted⟩ }
 
 def bothBound : WorkflowDeliveryState :=
