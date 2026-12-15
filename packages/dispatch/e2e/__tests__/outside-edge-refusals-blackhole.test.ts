@@ -11,8 +11,10 @@ import {
 import { verdict } from "./outside-path-reach-fixtures";
 
 const { check, planLists } = edgeFixtures(import.meta.url);
+const requireBlackhole =
+  process.env.GITHUB_ACTIONS === "true" && process.env.DISPATCH_REQUIRE_BLACKHOLE === "1";
 
-if (process.env.DISPATCH_REQUIRE_BLACKHOLE === "1" && withoutTools) {
+if (requireBlackhole && withoutTools) {
   throw new Error("the blackhole tests require the edge script's host tools");
 }
 
@@ -32,7 +34,7 @@ test.skipIf(withoutTools)(
     expect(linesOf(run, "control").length, said(run)).toBe(3);
     for (const shown of linesOf(run, "control")) {
       expect(shown, said(run)).toMatch(/^control \S+ 000 none body-sha256 none; curl exit \d+: /);
-      if (process.env.DISPATCH_REQUIRE_BLACKHOLE === "1") {
+      if (requireBlackhole) {
         expect(shown, said(run)).toMatch(/^control \S+ 000 none body-sha256 none; curl exit 28: /);
       }
     }

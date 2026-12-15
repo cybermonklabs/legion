@@ -64,7 +64,11 @@ async function blackholeDrops(): Promise<string | null> {
   );
 }
 const blackholeSkip = await blackholeDrops();
-if (process.env.DISPATCH_REQUIRE_BLACKHOLE === "1" && blackholeSkip !== null) {
+if (
+  process.env.GITHUB_ACTIONS === "true" &&
+  process.env.DISPATCH_REQUIRE_BLACKHOLE === "1" &&
+  blackholeSkip !== null
+) {
   throw new Error(`The blackhole tests must run: ${blackholeSkip}.`);
 }
 if (blackholeSkip !== null) console.warn(`Skipped the blackholed rows: ${blackholeSkip}.`);

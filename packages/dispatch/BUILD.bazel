@@ -161,7 +161,10 @@ bun_test(
     timeout = "long",
     srcs = _BLACKHOLE_TESTS,
     before = _SAME_TEST_SCRIPT,
-    bun_args = _BLACKHOLE_TESTS,
+    bun_args = [
+        "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
+        "e2e/__tests__/outside-path-reach-blackhole.test.ts",
+    ],
     data = _LANE_DATA,
     env = {"DISPATCH_REQUIRE_BLACKHOLE": "1"},
     script = "test:harness",
