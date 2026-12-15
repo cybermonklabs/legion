@@ -75,6 +75,9 @@ host.describe("the live rig driver", () => {
         {
           env: {
             PATH: process.env.PATH ?? "",
+            HOME: dir,
+            GOPATH: join(dir, "go"),
+            GOMODCACHE: join(dir, "go", "pkg", "mod"),
             LIVE_RIG_PREBUILT: prebuilt,
             DRIVER: driver,
             EVIDENCE: evidence,
