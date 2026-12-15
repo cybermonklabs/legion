@@ -392,16 +392,18 @@ function sameReader(left: readonly unknown[] | undefined, right: readonly unknow
 }
 
 /** Asks for a fresh target only where the page changed since the generation's last decision:
- *  `layout` counts the watch's page changes. A clipped paint is answered once, and again only
- *  while that body's last decision found nothing usable and the page or the body's reader has
- *  changed since the answer: a released selection or focus can free the only holder. */
+ *  `layout` counts the watch's page changes. A clipped paint, or a paint of the result reported
+ *  after the target's renewal without the target itself, is answered once, and again only while
+ *  that body's last decision found nothing usable and the page or the body's reader has changed
+ *  since the answer: a released selection or focus can free the only holder. */
 export function recoverInboxOpenBodies(
   requests: readonly InboxOpenRecovery[],
   layout: number
 ): void {
   for (const request of requests) {
-    if (request.clipped !== undefined) {
-      const { renderTime, target } = request.clipped;
+    const paint = request.clipped ?? request.unreported;
+    if (paint !== undefined) {
+      const { renderTime, target } = paint;
       const renewal = latest.get(request.body);
       if (
         renewal === undefined ||
@@ -437,7 +439,7 @@ export function recoverInboxOpenBodies(
       }
       recovery.layout = layout;
       recovery.reader = reader;
-      if (root.isConnected && renewal.current()) queueRenewal(renewal, "rescan");
+      // Throwaway control: the renewal of a shown body without a visible target removed.
     });
   }
 }
