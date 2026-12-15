@@ -1788,6 +1788,108 @@ theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
     | exact (Ok.tellPullRequestAtAnotherHead (ok_initPull t he (by simp_all))).good
     | exact (ok_initPull t he (by simp_all)).good
 
+/-! ## The held starts' events -/
+
+theorem ok_initAt (t : Core.Time) (he : e.kind ≠ EventPullRequest) :
+    Ok s e s.applied { s, effects := [], «at» := t } :=
+  ⟨rfl, rfl, rfl, good_nil, fun _ ho => Or.inl ho, C5Frames.lines_refl s, by simp [EventPull, he]⟩
+
+theorem startWord_withdrawn {by_ : Core.Withdrawal}
+    (h : ¬ (by_ != Core.RunEnd && by_ != Core.Backlog && by_ != Core.ProjectPause) = true) :
+    StartWithdrawalWord by_ := by
+  by_cases h1 : by_ = Core.RunEnd
+  · exact Or.inr (Or.inr (Or.inl h1))
+  by_cases h2 : by_ = Core.Backlog
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h2)))))
+  by_cases h3 : by_ = Core.ProjectPause
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h3)))))
+  exact absurd (by simp [bne_iff_ne, h1, h2, h3]) h
+
+theorem invalidAgentWait_word (s' : State) (w : AgentWaiter) :
+    invalidAgentWait s' w = "" ∨ StartWithdrawalWord (invalidAgentWait s' w) := by
+  unfold invalidAgentWait
+  repeat' (first | dsimp only | split)
+  all_goals (unfold StartWithdrawalWord; decide)
+
+theorem good_agentWaitsWithdrawn {at_ : Core.Time} {generation : Int64} {by_ : Core.Withdrawal}
+    (he : e.kind ≠ EventPullRequest) : Good s e (agentWaitsWithdrawn s at_ generation by_).2 := by
+  unfold agentWaitsWithdrawn
+  split
+  · exact good_nil
+  · rename_i hw
+    simp only [Id.run_bind]
+    refine (Ok.startMoots (ok_initAt at_ he) (forIn_inv (fun b : Stepping × Nat => StartMoots _ b.1)
+      (StartMoots.of_keeps (Keeps.refl _)) ?_)).good
+    intro _ _ b hb
+    split
+    · exact hb.trans (startMoots_mootAgentWait _ _ (startWord_withdrawn hw))
+    · exact hb
+
+theorem ok_startClose {st : Stepping} {f : Effect} (h : Ok s e A st) (hk : f.kind = EffectClose)
+    (hc : StartCloseOK s e f) : Ok s e A (emit st f).2 := by
+  have hk' : ({ f with id := st.s.lastEffect + 1 } : Effect).kind = EffectClose := hk
+  refine ⟨h.issue, h.owner, h.applied, good_append h.good (paired_cons_plain ?_ ?_ trivial) ?_ ?_, ?_, h.lines,
+    h.pull⟩
+  · rw [hk']; decide
+  · exact expects_none (by rw [hk']; decide) (by rw [hk']; decide) (by rw [hk']; decide)
+  · intro g hg _
+    simp only [List.mem_singleton] at hg
+    subst hg
+    exact Or.inr hc
+  · intro g hg hm
+    simp only [List.mem_singleton] at hg
+    subst hg
+    exact absurd (hk'.symm.trans hm) (by decide)
+  · intro o ho
+    exact (h.owed o ho).imp id OwedBy.mono
+
+theorem id_bind {α β : Type} (x : Id α) (f : α → Id β) : x >>= f = f x := rfl
+
+/-- `agentAvailable` moots each stale held start by its withdrawal word, and closes a held start only
+where its event can close it (`hpt`). -/
+theorem good_agentAvailable {at_ : Core.Time} {generation : Int64} {point : Option WorkPoint}
+    (he : e.kind ≠ EventPullRequest)
+    (hpt : generation = s.generation → ∀ episode subject, episode ≠ 0 →
+      point.any (fun p => p.episode != episode || p.subject != subject) = false → StartsAt s e episode subject) :
+    Good s e (agentAvailable s at_ generation point).2 := by
+  unfold agentAvailable
+  split
+  · exact good_nil
+  · rename_i hg
+    have hstart := hpt (by simpa using hg)
+    simp only [Id.run_bind, id_bind, id_pure, id_run]
+    split
+    all_goals split
+    all_goals first
+      | exact (ok_initAt at_ he).good
+      | refine (forIn_inv (fun b : Stepping × Nat => Ok s e s.applied b.1) ?_ ?_).good
+    all_goals first
+      | exact ok_initAt at_ he
+      | refine forIn_inv (fun b : Stepping × Nat => Ok s e s.applied b.1) (ok_initAt at_ he) ?_
+      | skip
+    all_goals intro _ _ b hb
+    all_goals first
+      | (split
+         · split
+           · rename_i hc
+             rcases invalidAgentWait_word b.1.s (b.1.s.agentWaiters.getD b.2 default) with h0 | hw
+             · rw [h0] at hc; exact absurd hc (by decide)
+             · exact Ok.mootAgentWait hb hw
+           · exact hb
+         · exact hb)
+      | (split
+         · exact hb
+         · rename_i hc
+           simp only [Bool.not_eq_true, Bool.or_eq_false_iff] at hc
+           obtain ⟨⟨⟨⟨h1, -⟩, -⟩, h4⟩, -⟩ := hc
+           have hep : (b.1.s.agentWaiters.getD b.2 default).episode ≠ 0 := by simpa using h1
+           dsimp only [Id.run, ForInStep.value]
+           refine Ok.enterReady ?_ ?_ ?_
+           · exact ok_update (Ok.removeAgentWait (ok_startClose hb rfl ⟨rfl, rfl, hep, hstart _ _ hep h4⟩))
+               (C5Frames.lines_putTask hb.lines (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines _) rfl rfl))
+           · exact C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines _) rfl rfl
+           · rfl)
+
 /-- The effects of every step of the copy: each `Open` right after its trigger, each `Close` at its
 outcome, each `Moot` at its withdrawal. -/
 theorem step_good (s : State) (e : Event) : Good s e (step s e).2 := by
@@ -1996,7 +2098,9 @@ theorem resend_opens_nothing : ResendOpensNothing step := by
   apply paired_none_next (step_good s e).1 i hi ?_ hnext
   have hs : (step s e).2[i].kind ≠ EffectStop := by
     rcases hk with hk | hk <;> rw [hk] <;> decide
-  simp [expects, hr, hs]
+  have ha : (step s e).2[i].kind ≠ EffectAwaitAgent := by
+    rcases hk with hk | hk <;> rw [hk] <;> decide
+  simp [expects, hr, hs, ha]
 
 /--
 C5 (b): a `Close` is emitted only for an owed task in `s.owed`, with outcome `delivered` only on a
@@ -2016,7 +2120,8 @@ theorem workflow_moot_reason (s : State) (e : Event) (f : Effect)
       (f.moot.kind = "start" → StartWithdrawalWord f.moot.by_) := by
   rcases (step_good s e).2.2 f hf hk with ⟨_, _, hm, h⟩ | ⟨hs, hw⟩
   · refine ⟨fun _ => h.imp And.left And.left, fun hs => ?_⟩
-    rw [hm] at hs
+    have hstep : f.moot.kind = ObligationStep := by rw [hm]
+    rw [hstep] at hs
     exact absurd hs (by decide)
   · refine ⟨fun hp => ?_, fun _ => hw⟩
     rw [hs] at hp
@@ -2026,7 +2131,10 @@ theorem step_rest {s : State} {e : Event} (h1 : e.kind ≠ EventReport) (h2 : e.
     (h3 : e.kind ≠ EventPullRequest) (h4 : e.kind ≠ EventAgentAvailable) (h5 : e.kind ≠ EventAgentWaitsWithdrawn)
     (h6 : ¬ (e.kind = EventWorkPoint ∧ e.point.kind = "start")) : step s e = (s, []) := by
   have h6' : (e.kind == EventWorkPoint && e.point.kind == "start") = false := by
-    simpa [Bool.and_eq_false_iff, beq_eq_false_iff_ne, imp_iff_not_or] using h6
+    rw [Bool.eq_false_iff]
+    intro h
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    exact h6 h
   simp only [step, beq_eq_false_iff_ne.mpr h1, beq_eq_false_iff_ne.mpr h2, beq_eq_false_iff_ne.mpr h3,
     beq_eq_false_iff_ne.mpr h4, beq_eq_false_iff_ne.mpr h5, h6', Bool.false_eq_true, ↓reduceIte]
 
