@@ -1981,6 +1981,35 @@ func TestARowUnderItsRowIdTakesAFrameHandedOverAgain(t *testing.T) {
 	}
 }
 
+// F, a frame given back, goes to Claude Code again under its row, and a second stop comes after
+// Claude Code started F's turn but before that turn's init. Claude Code may drop an interrupt that
+// comes before a turn's init, so the stop writes its interrupt again at the step's init: the init
+// names F's row, which the bridge reads as F's (lineUUIDs), so it is the step's init and the
+// interrupt goes again. F's echo then takes F, the stop is answered stopped, and F is answered taken
+// naming the row. A head that reads the init's id as no frame's takes it for another turn's and
+// never writes the interrupt again.
+func TestAStopsInterruptIsWrittenAgainAtTheInitOfAFrameHandedOverAgain(t *testing.T) {
+	clock := &stopClock{}
+	r := cancelRig(t, clock, nil)
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "row-init"), nil, 0o600) })
+	dropped := droppedAtCancel[0]
+	script := strings.Replace(dropped.script, "cancelscript once,",
+		"cancelscript once:queued;started;line:F-started-again;gate:row-init;init:self;waitinterrupt;waitinterrupt;echo;aborted:self;completed,", 1)
+	w, turn, fc := queueBehindOwnTurn(t, r, rehanded("f", cancelF, script))
+	receipts := r.rehandReceipts("receipts")
+	stopGivesBack(t, r, clock, turn, dropped.after)
+	w.turnState("watch", false)
+	fRow := handedAgain(t, r, receipts, "f", cancelF)
+	r.logged(notJSONLogged("F-started-again"))
+	before := r.interruptCount()
+	second := r.requestStop("second", w.turnState("watch", true))
+	within(t, r, "the second stop's interrupt", func() bool { return r.interruptCount() == before+1 })
+	r.release("row-init")
+	within(t, r, "the second stop's interrupt written again at F's init under its row", func() bool { return r.interruptCount() == before+2 })
+	second.stopAnswer("second", "stopped")
+	takenUnder(t, r, fc, receipts, "f", fRow)
+}
+
 // F, a frame given back, goes to Claude Code again under its row and is queued there behind a turn
 // of Claude Code's own, and a second stop, which has no result by its bound either, cancels it:
 // Claude Code knows F only by that row, so the cancel names it, and drops F unrun. The second stop
