@@ -83,6 +83,10 @@ const (
 	verdictRules = 8
 )
 
+// A settling read must start after the last moment a write is sent and GitHub's work on it ends,
+// with room for clocks: a postSettled shorter than that does not compile.
+const _ = uint64(postSettled - postSendBy - githubWorks - clockSkew)
+
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
 var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 

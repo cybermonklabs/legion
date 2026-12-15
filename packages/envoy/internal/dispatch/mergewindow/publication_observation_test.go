@@ -678,11 +678,12 @@ func TestAFastLostCreateHoldsBackOnlyASuccessForFifteenSeconds(t *testing.T) {
 	}
 }
 
-// post sends a write only until PostSendBy after its reservation, so that a read PostSettled after
-// the reservation shows whatever the write did. Here GitHub holds P's create unanswered past that
-// minute: the pass gives the request up and ends, and the create's attempt stays unresolved.
-// Negative control: sending the create under the pass's own context leaves the pass waiting on
-// GitHub, and the test fails at its give-up.
+// post sends a write only until PostSendBy after its reservation, counted from the reservation and
+// not from the send. Here the reservation waits on the installation's lock (reservePost) while the
+// clock moves half of PostSendBy, then GitHub holds P's create unanswered: half of PostSendBy more
+// ends the request, and the pass ends with the create's attempt unresolved. Negative controls:
+// sending the create under the pass's own context, or counting PostSendBy from the send, leaves
+// the pass waiting on GitHub, and the test fails at its give-up.
 func TestAWriteIsSentOnlyUntilPostSendByAfterItsReservation(t *testing.T) {
 	x := newPair(t)
 	h := x.h
@@ -691,10 +692,28 @@ func TestAWriteIsSentOnlyUntilPostSendByAfterItsReservation(t *testing.T) {
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", Before: func() { close(arrived); <-release }})
+	held, err := h.Store.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(t.Context())
+	if _, err := held.Exec(t.Context(), `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), "installation:1"); err != nil {
+		t.Fatal(err)
+	}
 	go func() { defer close(done); h.Evaluator.Pass(t.Context()) }()
+	testwait.Eventually(t, "P's reservation waiting on the installation's lock", func() bool {
+		var waiting bool
+		err := h.Store.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks where locktype='advisory' and not granted
+			and classid=$1::oid and objid=hashtext('installation:1')::oid and objsubid=2)`, int64(0x4d575254)).Scan(&waiting)
+		return err == nil && waiting
+	})
+	h.Clock.Advance(mergewindow.PostSendBy / 2)
+	if err := held.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	testwait.Receive(t, "P's create at GitHub", arrived)
 
-	h.Clock.Advance(mergewindow.PostSendBy)
+	h.Clock.Advance(mergewindow.PostSendBy / 2)
 
 	testwait.Receive(t, "the pass once its create's send ended", done)
 	var unresolved int
