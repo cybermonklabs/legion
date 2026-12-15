@@ -26,8 +26,15 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
@@ -127,6 +134,12 @@ function drive(label: string, body: string): { argv: string[]; environ: string[]
   writeFileSync(record, "");
   recorder(bin, "python3", realPython, record);
   recorder(bin, "env", realEnv, record);
+  // Under the recorder's `exec -a "$0"`, CPython takes the recorder's path for its own and looks for
+  // its libraries from there. A standalone CPython 3.10 finds none and stops; 3.11 and later warn.
+  // A pyvenv.cfg beside the recorder's directory names the interpreter's own directory as its home,
+  // where CPython then finds them, as it does for a virtual environment, and sys.executable stays
+  // the recorder's path.
+  writeFileSync(join(dir, "pyvenv.cfg"), `home = ${dirname(realpathSync(realPython))}\n`);
   const driver = join(dir, "driver.sh");
   writeFileSync(
     driver,
