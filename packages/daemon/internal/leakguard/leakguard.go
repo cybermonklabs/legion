@@ -176,7 +176,7 @@ type Options struct {
 	// scratch repository it could not remove (Guard.parentLine). Nil means os.Stderr.
 	Stderr io.Writer
 	// RoleState is the role's own state volume base directory where private and internal
-	// repository visibility answers are kept for privateVisibilityBound. Empty takes
+	// repository visibility answers are kept for PrivateVisibilityBound. Empty takes
 	// roleStateBase (RoleStateBase in the binary, and a temporary directory in this package's
 	// tests).
 	RoleState string
@@ -190,10 +190,8 @@ type Options struct {
 	PrivateCopyBase string
 }
 
-// Guard runs the two checks. It holds no answer of an earlier call: every call site builds a
-// guard of its own for the one write it is about to make (cmd/legion's gh and leak-check), and
-// each entry point reads a destination's visibility at most once, so there is nothing a shared
-// answer would spare.
+// Guard runs the two checks. Each call site builds a guard for one write; visibility answers can
+// also be reused across guards through the role's local keep and the daemon's project-wide keep.
 type Guard struct {
 	opts Options
 	// noAnswer is the askpass program the children are pointed at, resolved once from the base

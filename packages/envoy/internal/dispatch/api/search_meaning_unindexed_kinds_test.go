@@ -739,7 +739,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
 		return presentMeaningArguments(t, ctx, fixture.database, subject, queryVector(), fixture.embedder.Identity())
 	}
-	controlArguments := mainAt4975Arguments(searchMeaningQueryArguments(
+	controlArguments := mainAt4975Arguments(searchMeaningQueryArguments(ctx,
 		searchParameters{text: documentSearchWord, limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), fixture.embedder.Identity()), true)
 
 	argumentsFor := func(binding presentMeaningBinding, set searchKinds) []any {

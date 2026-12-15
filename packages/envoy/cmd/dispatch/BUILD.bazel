@@ -180,6 +180,20 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# keep
+go_binary(
+    name = "dispatch_test_plain",
+    basename = "dispatch",
+    embed = [":dispatch_lib"],
+    race = "off",
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/testbuild:__pkg__",
+        "//packages/envoy:__pkg__",
+    ],
+)
+
 go_test(
     name = "dispatch_test",
     timeout = "eternal",  # keep
@@ -225,6 +239,8 @@ go_test(
         "forwarded_consumers_test.go",
         "frame_origins_test.go",
         "github_api_base_test.go",
+        "github_callers_test.go",
+        "github_counts_e2e_test.go",
         "github_reads_test.go",
         "graph_cost_test.go",
         "history_memory_test.go",
@@ -303,6 +319,7 @@ go_test(
         "session_answers_targeted_test.go",
         "settings_answerer_test.go",
         "settings_auth_test.go",
+        "settings_decisions_step_test.go",
         "settings_embedder_test.go",
         "settings_envoy_test.go",
         "settings_github_test.go",
@@ -346,6 +363,7 @@ go_test(
         "twobuild_cli_test.go",
         "twobuild_consumption_test.go",
         "twobuild_dependencies_test.go",
+        "twobuild_digest_test.go",
         "twobuild_documents_test.go",
         "twobuild_excerpts_test.go",
         "twobuild_forward_repair_test.go",
@@ -363,6 +381,7 @@ go_test(
         "twobuild_read_token_test.go",
         "twobuild_references_published_test.go",
         "twobuild_staged_test.go",
+        "twobuild_task_progress_test.go",
         "twobuild_transition_test.go",
         "twobuild_typed_nodes_test.go",
         "typed_document_test.go",
@@ -428,6 +447,7 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
@@ -457,6 +477,7 @@ go_test(
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/mergebot",
+        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
@@ -481,6 +502,7 @@ go_test(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
+        "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

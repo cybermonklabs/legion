@@ -2058,6 +2058,7 @@ packages/pi-legion/scripts/skill-scenarios/controls/separate-pod-head/README.md	
 packages/pi-legion/scripts/skill-scenarios/worlds/separate-pod/repo/README.md	no
 docs/solutions/testing/a-fresh-nats-cluster-member-drops-the-answer-to-its-first-jetstream-request-until-its-reply-wildcard-is-routed.md	no
 docs/solutions/testing/a-three-copy-step-after-a-cluster-forms-waits-until-every-member-holds-every-members-jetstream-statistics.md	no
+docs/solutions/envoy/a-dropped-connections-flusher-write-reaches-asyncerrorcb-while-connected.md	no
 packages/contracts/fixtures/hash-gate/README.md	no
 packages/dispatch/web/src/features/dashboard/fixtures/README.md	no
 packages/dispatch/web/src/features/issue-page/fixtures/README.md	no
