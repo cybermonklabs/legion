@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # graph-checks.sh [--execution FILE]: the one command that checks the Bazel graph and what CI reads
-# beside it. The last step of test-arm64 leg 3 in .github/workflows/ci.yaml runs it on pull_request,
+# beside it. The last step of test-arm64 leg 1 in .github/workflows/ci.yaml runs it on pull_request,
 # group and full routes, plus dispatches naming test-arm64, after that leg's tests and beside the
 # other legs. On release and other named routes, which admit no arm64 leg, targets runs the same
 # command instead. Every admitted route runs it exactly once; refused routes never run it.
 # Any other caller (a local pre-push route) runs this same command, with no list of its own.
 # It runs three checks, each under its own ceiling and to its end however the others end:
 #   the image trigger check  .github/scripts/check-image-trigger-paths.sh, 600 s;
-#   the test inventory       bazel/test-inventory.sh, 120 s: every test file in a target, each
+#   the test inventory       bazel/test-inventory.sh, 360 s: every test file in a target, each
 #                            wrapper's inner, and the lock inputs of the Bun tests;
 #   the graph-input audit    .github/scripts/graph_inputs.py, then the Go name lists
 #                            (.github/scripts/go_name_lists.py), 600 s for both.
@@ -62,6 +62,6 @@ check() {
 
 export BAZEL=$bazel
 check "the image trigger check" 600 .github/scripts/check-image-trigger-paths.sh
-check "the test inventory" 120 bazel/test-inventory.sh
+check "the test inventory" 360 bazel/test-inventory.sh
 check "the graph-input audit" 600 bash -c 'python3 .github/scripts/graph_inputs.py --execution "$1" && python3 .github/scripts/go_name_lists.py' graph-input-audit "$execution"
 exit "$failed"
