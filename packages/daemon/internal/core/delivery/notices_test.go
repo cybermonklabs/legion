@@ -84,18 +84,24 @@ func publishedTo(sessions []Session, recipient string, phase NoticePhase) State 
 func noticeCarriageSequence() sequence {
 	start := publishedTo([]Session{idle(agentA, "implementer", 1)}, agentA, NoticeAccepted)
 	start.Sessions[0].Needs = []string{noticeA}
+	shownState := with(start, func(s *State) {
+		s.Now = 2000
+		s.Notices[0].Attempt.Shown = true
+	})
 	carriedState := with(start, func(s *State) {
-		s.Now, s.LastEffect = 2000, 7
-		s.Sessions[0].Needs = nil
+		s.Now, s.LastEffect = 2050, 8
+		s.Sessions[0].Needs, s.Sessions[0].Seen = nil, obs(1, 1)
 		s.Notices, s.Owed = nil, nil
 	})
 	shown := NoticeShown{Agent: agentA, Launch: 1, Notice: noticeA, Attempt: 1}
 	return sequence{
-		name:    "carriage removes the local notice obligation and reports carriage without a notice close",
-		control: "notice_shown emits a close for the carried notice",
+		name:    "carriage at the turn's end removes the local notice obligation and reports carriage without a notice close",
+		control: "the turn_ended that carries the notice emits a close for it",
 		start:   start,
 		steps: []step{
-			{NewNoticeShown(2000, shown), carriedState, []Effect{noNeed(6, agentA, noticeA), carried(7, noticeA, agentA, 1, agentA, 1)}},
+			{NewNoticeShown(2000, shown), shownState, nil},
+			{NewTurnEnded(2050, turnOf(obs(1, 1))), carriedState, []Effect{progress(6, agentA), noNeed(7, agentA, noticeA),
+				carried(8, noticeA, agentA, 1, agentA, 1)}},
 			{NewNoticeShown(2100, shown), with(carriedState, func(s *State) { s.Now = 2100 }), nil},
 		},
 	}
@@ -178,8 +184,13 @@ func notices() []sequence {
 		s.Notices[0].Attempt.AcceptedAt = 2100
 		s.Pending = nil
 	})
+	controllerShown := with(controllerAccepted, func(s *State) {
+		s.Now = 2200
+		s.Notices[0].Attempt.Shown = true
+	})
 	controllerCarried := with(controllerAccepted, func(s *State) {
-		s.Now, s.LastEffect = 2200, 3
+		s.Now, s.LastEffect = 2250, 4
+		s.Sessions[2].Seen = obs(1, 1)
 		s.Notices, s.Owed = nil, nil
 	})
 
@@ -259,9 +270,13 @@ func notices() []sequence {
 		n.Phase, n.Attempt.Effect, n.Attempt.AcceptedAt = NoticeAccepted, 0, 4100
 		s.Pending = nil
 	})
+	shownA := with(acceptedNotice, func(s *State) {
+		s.Now = 4300
+		s.Notices[0].Attempt.Shown = true
+	})
 	carriedA := with(acceptedNotice, func(s *State) {
-		s.Now, s.LastEffect = 4300, 6
-		s.Sessions[0].Needs = nil
+		s.Now, s.LastEffect = 4400, 7
+		s.Sessions[0].Needs, s.Sessions[0].Seen = nil, obs(1, 1)
 		s.Notices, s.Owed = nil, nil
 	})
 	withdrawnWaiting := with(needed, func(s *State) {
@@ -319,11 +334,24 @@ func notices() []sequence {
 		s.Now, s.Pending = 2100, nil
 	})
 	shownWhilePublishing := with(publishingStart, func(s *State) {
-		s.Now, s.LastEffect = 2000, 6
+		s.Now = 2000
+		s.Notices[0].Attempt.Shown = true
+	})
+	carriedWhilePublishing := with(publishingStart, func(s *State) {
+		s.Now, s.LastEffect = 2050, 7
+		s.Sessions[0].Seen = obs(1, 1)
 		s.Notices, s.Owed = nil, nil
 	})
-	answeredAfterShown := with(shownWhilePublishing, func(s *State) {
+	answeredAfterCarried := with(carriedWhilePublishing, func(s *State) {
 		s.Now, s.Pending = 2100, nil
+	})
+	acceptedAfterShown := with(shownWhilePublishing, func(s *State) {
+		s.Now, s.Pending = 2100, nil
+		n := &s.Notices[0]
+		n.Phase, n.Attempt.Effect, n.Attempt.AcceptedAt = NoticeAccepted, 0, 2100
+	})
+	carriedAfterAccepted := with(carriedWhilePublishing, func(s *State) {
+		s.Now, s.Pending = 2200, nil
 	})
 
 	// The reroute case: a publish to agentA, begun, when agentA stops being a recipient.
@@ -342,26 +370,34 @@ func notices() []sequence {
 		s.Pending = []Pending{{ID: 6, Kind: EffectPublish}}
 	})
 
-	// The death case: agentA's launch 1 ends after it accepted the notice.
+	// The death case: agentA's launch 1 ends after it accepted the notice. Its launch 2 holds the
+	// relaunch record beside the notice, since launch 1 ended.
+	const deathRecord = "relaunch:" + agentA + ":2"
 	deathStart := publishedTo([]Session{idle(agentA, "implementer", 1)}, agentA, NoticeAccepted)
 	voided := with(deathStart, func(s *State) {
 		s.Now, s.LastEffect = 2000, 7
 		a := &s.Sessions[0]
 		a.Up, a.Activity, a.Needs, a.Told = false, ActivityUnknown, []string{noticeA}, Work{Busy: true}
+		a.EndToTell = "stopped" // the down names no cause: its launch ended, told as stopped
 		n := &s.Notices[0]
 		n.Phase, n.Attempt = NoticeWaiting, Attempt{}
 	})
 	up2 := with(voided, func(s *State) {
-		s.Now, s.LastEffect = 3000, 8
+		s.Now, s.LastEffect, s.LastSeq, s.LastEpisode = 3000, 9, 2, 2
 		a := &s.Sessions[0]
-		a.Launch, a.Up, a.Activity, a.Told = 2, true, ActivityIdle, Work{Quiet: true}
+		a.Launch, a.Up, a.Activity, a.Told = 2, true, ActivityIdle, Work{Owes: true, Queued: true, Quiet: true}
+		s.Tasks = []Task{{ID: deathRecord, Agent: agentA, Seq: 2, Phase: TaskQueued}}
+		s.Owed = append([]Owed{owedDeliver(deathRecord, 2, deathRecord)}, s.Owed...)
 	})
 	republished := with(up2, func(s *State) {
-		s.LastEffect = 9
-		s.Sessions[0].Facts = readyFacts("implementer", 2)
+		s.LastEffect = 12
+		a := &s.Sessions[0]
+		a.Facts, a.Told = readyFacts("implementer", 2), Work{Busy: true, Owes: true}
+		u := &s.Tasks[0]
+		u.Phase, u.Effect, u.Inv = TaskRendering, 10, Invocation{ID: 1, Launch: 2}
 		n := &s.Notices[0]
-		n.Phase, n.Attempts, n.Attempt = NoticePublishing, 2, Attempt{N: 2, Recipient: agentA, Launch: 2, Effect: 9}
-		s.Pending = []Pending{{ID: 9, Kind: EffectPublish}}
+		n.Phase, n.Attempts, n.Attempt = NoticePublishing, 2, Attempt{N: 2, Recipient: agentA, Launch: 2, Effect: 11}
+		s.Pending = []Pending{{ID: 10, Kind: EffectRender}, {ID: 11, Kind: EffectPublish}}
 	})
 
 	// The episode case: the composed step's telling notice of episode 2 to the architect.
@@ -424,19 +460,24 @@ func notices() []sequence {
 		n.Phase, n.Attempt.Effect, n.Attempt.AcceptedAt = NoticeAccepted, 0, 2350
 		s.Pending = nil
 	})
+	refusalShown := with(refusalAccepted, func(s *State) {
+		s.Now = 2400
+		s.Notices[0].Attempt.Shown = true
+	})
 	refusalCarried := with(refusalAccepted, func(s *State) {
-		s.Now, s.LastEffect = 2400, 9
+		s.Now, s.LastEffect = 2450, 10
+		s.Sessions[0].Seen = obs(1, 1)
 		s.Notices, s.Owed = nil, s.Owed[:1]
 	})
 	reprepareAfterCarry := with(refusalCarried, func(s *State) {
-		s.Now, s.LastEffect, s.Alarm = 2300+30_000, 12, 0
+		s.Now, s.LastEffect, s.Alarm = 2300+30_000, 13, 0
 		s.Sessions[1].Told = Work{Busy: true, Owes: true}
 		u := &s.Tasks[0]
-		u.Phase, u.Effect = TaskPreparing, 10
-		s.Pending = []Pending{{ID: 10, Kind: EffectPrepare}}
+		u.Phase, u.Effect = TaskPreparing, 11
+		s.Pending = []Pending{{ID: 11, Kind: EffectPrepare}}
 	})
 	refusedAfterCarry := with(reprepareAfterCarry, func(s *State) {
-		s.Now, s.LastEffect, s.Alarm = 2400+30_000, 14, 2400+60_000
+		s.Now, s.LastEffect, s.Alarm = 2400+30_000, 15, 2400+60_000
 		s.Sessions[1].Seen, s.Sessions[1].Told = obs(1, 3), Work{Owes: true, Quiet: true}
 		u := &s.Tasks[0]
 		u.Phase, u.Effect, u.SendAt = TaskQueued, 0, 2400+60_000
@@ -497,20 +538,25 @@ func notices() []sequence {
 				openNotice(10, refusalOf(agentB, bTask), 4, ownerB), work(11, agentB, Work{Owes: true, Quiet: true})}},
 		}
 	}
+	aShown := with(bRefused(taskA), func(s *State) {
+		s.Now = 2600
+		s.Notices[0].Attempt.Shown = true
+	})
 	aCarried := with(bRefused(taskA), func(s *State) {
-		s.Now, s.LastEffect = 2600, 12
+		s.Now, s.LastEffect = 2650, 13
+		s.Sessions[0].Seen = obs(1, 1)
 		s.Notices = s.Notices[1:]
 		s.Owed = append(s.Owed[:2:2], s.Owed[3])
 	})
 	bothReprepared := with(aCarried, func(s *State) {
-		s.Now, s.LastEffect, s.Alarm = 2500+30_000, 17, 0
+		s.Now, s.LastEffect, s.Alarm = 2500+30_000, 18, 0
 		s.Sessions[1].Told, s.Sessions[2].Told = Work{Busy: true, Owes: true}, Work{Busy: true, Owes: true}
-		s.Tasks[0].Phase, s.Tasks[0].Effect = TaskPreparing, 13
-		s.Tasks[1].Phase, s.Tasks[1].Effect = TaskPreparing, 14
-		s.Pending = []Pending{{ID: 7, Kind: EffectPublish}, {ID: 13, Kind: EffectPrepare}, {ID: 14, Kind: EffectPrepare}}
+		s.Tasks[0].Phase, s.Tasks[0].Effect = TaskPreparing, 14
+		s.Tasks[1].Phase, s.Tasks[1].Effect = TaskPreparing, 15
+		s.Pending = []Pending{{ID: 7, Kind: EffectPublish}, {ID: 14, Kind: EffectPrepare}, {ID: 15, Kind: EffectPrepare}}
 	})
 	bRefusedAgain := with(bothReprepared, func(s *State) {
-		s.Now, s.LastEffect, s.Alarm = 2600+30_000, 19, 2600+60_000
+		s.Now, s.LastEffect, s.Alarm = 2600+30_000, 20, 2600+60_000
 		s.Sessions[2].Seen, s.Sessions[2].Told = obs(1, 2), Work{Owes: true, Quiet: true}
 		u := &s.Tasks[1]
 		u.Phase, u.Effect, u.SendAt = TaskQueued, 0, 2600+60_000
@@ -536,8 +582,9 @@ func notices() []sequence {
 				{NewNoticeReady(2000, readyNotice(noticeA, agentA)), toController, []Effect{openNotice(1, noticeA, 1, agentA),
 					publish(2, noticeA, 1, ctl, 1)}},
 				{NewPublished(2100, 2, PublishAccepted), controllerAccepted, nil},
-				{NewNoticeShown(2200, NoticeShown{Agent: ctl, Launch: 1, Notice: noticeA, Attempt: 1}), controllerCarried,
-					[]Effect{{ID: 3, Kind: EffectNoticeCarried, NoticeCarried: NoticeCarried{
+				{NewNoticeShown(2200, NoticeShown{Agent: ctl, Launch: 1, Notice: noticeA, Attempt: 1}), controllerShown, nil},
+				{NewTurnEnded(2250, Turn{Agent: ctl, Launch: 1, Obs: obs(1, 1)}), controllerCarried,
+					[]Effect{progress(3, ctl), {ID: 4, Kind: EffectNoticeCarried, NoticeCarried: NoticeCarried{
 						Notice: noticeA, Agent: ctl, Launch: 1, Subject: "delivery:" + agentA + "/" + noticeA, Episode: 1,
 					}}}},
 			},
@@ -579,8 +626,8 @@ func notices() []sequence {
 		},
 		{
 			name: "a notice waiting for a booting agent asks for it once and the step settles; only the report of that " +
-				"attempt in that launch carries it",
-			control: "need is sent at every round while the agent is not reachable; or a report of another launch carries the notice",
+				"attempt in that launch marks it shown, and that launch's turn_ended carries it",
+			control: "need is sent at every round while the agent is not reachable; or a report of another launch marks the notice shown",
 			start:   bootStart,
 			steps: []step{
 				{NewNoticeReady(2000, readyNotice(noticeA, agentA)), needed, []Effect{openNotice(1, noticeA, 1, agentA), need(2, agentA, noticeA)}},
@@ -590,8 +637,9 @@ func notices() []sequence {
 				{NewPublished(4100, 4, PublishAccepted), acceptedNotice, nil},
 				{NewNoticeShown(4200, NoticeShown{Agent: agentA, Launch: 2, Notice: noticeA, Attempt: 1}),
 					with(acceptedNotice, func(s *State) { s.Now = 4200 }), nil},
-				{NewNoticeShown(4300, NoticeShown{Agent: agentA, Launch: 1, Notice: noticeA, Attempt: 1}), carriedA, []Effect{
-					noNeed(5, agentA, noticeA), carried(6, noticeA, agentA, 1, agentA, 1)}},
+				{NewNoticeShown(4300, NoticeShown{Agent: agentA, Launch: 1, Notice: noticeA, Attempt: 1}), shownA, nil},
+				{NewTurnEnded(4400, turnOf(obs(1, 1))), carriedA, []Effect{progress(5, agentA), noNeed(6, agentA, noticeA),
+					carried(7, noticeA, agentA, 1, agentA, 1)}},
 			},
 		},
 		{
@@ -618,14 +666,17 @@ func notices() []sequence {
 			},
 		},
 		{
-			name:    "a withdrawn accepted notice is removed, so a later report of its attempt carries nothing",
-			control: "a withdrawn accepted notice stays, and its later report carries it",
+			name:    "a withdrawn accepted notice is removed, so a later report of its attempt and its turn's end carry nothing",
+			control: "a withdrawn accepted notice stays, and its later report and turn's end carry it",
 			start:   acceptedNotice,
 			steps: []step{
 				{NewNoticeWithdrawn(4200, noticeA, "superseded"), withdrawnAccepted, []Effect{noNeed(5, agentA, noticeA),
 					{ID: 6, Kind: EffectMoot, Moot: core.Moot{Kind: KindNotice, Subject: core.DeliveryNoticeSubject(agentA, noticeA), Episode: 1, By: core.TaskWithdrawn}}}},
 				{NewNoticeShown(4300, NoticeShown{Agent: agentA, Launch: 1, Notice: noticeA, Attempt: 1}),
 					with(withdrawnAccepted, func(s *State) { s.Now = 4300 }), nil},
+				{NewTurnEnded(4400, turnOf(obs(1, 1))), with(withdrawnAccepted, func(s *State) {
+					s.Now, s.LastEffect, s.Sessions[0].Seen = 4400, 7, obs(1, 1)
+				}), []Effect{progress(7, agentA)}},
 			},
 		},
 		{
@@ -642,17 +693,31 @@ func notices() []sequence {
 			},
 		},
 		{
-			name: "the report of a publishing attempt that comes before the publish's result carries the notice, and " +
-				"the result then only leaves Pending",
-			control: "only an accepted notice is carried, so the early report is dropped and the notice stays accepted " +
-				"after the result",
+			name: "the report of a publishing attempt that comes before the publish's result marks it shown, its turn's " +
+				"end carries the notice, and the result then only leaves Pending",
+			control: "only an accepted notice's report is kept, so the early report is dropped and the turn's end " +
+				"carries nothing",
 			start: publishingStart,
 			steps: []step{
 				{NewNoticeShown(1900, NoticeShown{Agent: agentA, Launch: 2, Notice: noticeA, Attempt: 1}),
 					with(publishingStart, func(s *State) { s.Now = 1900 }), nil},
-				{NewNoticeShown(2000, NoticeShown{Agent: agentA, Launch: 1, Notice: noticeA, Attempt: 1}), shownWhilePublishing,
-					[]Effect{carried(6, noticeA, agentA, 1, agentA, 1)}},
-				{NewPublished(2100, 5, PublishAccepted), answeredAfterShown, nil},
+				{NewNoticeShown(2000, NoticeShown{Agent: agentA, Launch: 1, Notice: noticeA, Attempt: 1}), shownWhilePublishing, nil},
+				{NewTurnEnded(2050, turnOf(obs(1, 1))), carriedWhilePublishing, []Effect{progress(6, agentA),
+					carried(7, noticeA, agentA, 1, agentA, 1)}},
+				{NewPublished(2100, 5, PublishAccepted), answeredAfterCarried, nil},
+			},
+		},
+		{
+			name: "a report that comes before the publish's result stays marked when the publish is accepted, and the " +
+				"turn's end then carries the notice",
+			control: "the publish's acceptance starts a new attempt record, so the show is lost and the turn's end " +
+				"carries nothing",
+			start: publishingStart,
+			steps: []step{
+				{NewNoticeShown(2000, NoticeShown{Agent: agentA, Launch: 1, Notice: noticeA, Attempt: 1}), shownWhilePublishing, nil},
+				{NewPublished(2100, 5, PublishAccepted), acceptedAfterShown, nil},
+				{NewTurnEnded(2200, turnOf(obs(1, 1))), carriedAfterAccepted, []Effect{progress(6, agentA),
+					carried(7, noticeA, agentA, 1, agentA, 1)}},
 			},
 		},
 		{
@@ -666,18 +731,21 @@ func notices() []sequence {
 			},
 		},
 		{
-			name:    "a recipient whose launch ends after it accepted the notice is asked for again and gets it on its next launch",
+			name: "a recipient whose launch ends after it accepted the notice is asked for again and gets it on its next " +
+				"launch, beside the relaunch record that launch's end owes",
 			control: "a down leaves the attempt it ended accepted, so the notice waits for a turn of a dead launch",
 			start:   deathStart,
 			steps: []step{
 				{NewDown(2000, Down{Agent: agentA, Launch: 1, Cut: true}), voided, []Effect{need(6, agentA, noticeA), work(7, agentA, Work{Busy: true})}},
-				{NewUp(3000, Up{Agent: agentA, Launch: 2}), up2, []Effect{work(8, agentA, Work{Quiet: true})}},
-				{NewFacts(3000, agentA, readyFacts("implementer", 2)), republished, []Effect{publish(9, noticeA, 2, agentA, 2)}},
+				{NewUp(3000, Up{Agent: agentA, Launch: 2}), up2, []Effect{openDeliver(8, deathRecord, 2, core.DeliverBound),
+					work(9, agentA, Work{Owes: true, Queued: true, Quiet: true})}},
+				{NewFacts(3000, agentA, readyFacts("implementer", 2)), republished, []Effect{render(10, agentA, deathRecord, 1),
+					publish(11, noticeA, 2, agentA, 2), work(12, agentA, Work{Busy: true, Owes: true})}},
 			},
 		},
 		{
 			name: "a telling notice opens no wait, a report of an earlier episode's notice carries nothing of it, and its " +
-				"own report is told to the composed step",
+				"own report is told to the composed step at its turn's end",
 			control: "a report is matched to a notice by attempt and recipient alone, so the earlier episode's report carries the later notice",
 			start:   tellingStart,
 			steps: []step{
@@ -686,8 +754,10 @@ func notices() []sequence {
 				{NewNoticeShown(2200, NoticeShown{Agent: owner, Launch: 1, Notice: "ob:deliver:1", Attempt: 1}),
 					with(tellingAccepted, func(s *State) { s.Now = 2200 }), nil},
 				{NewNoticeShown(2300, NoticeShown{Agent: owner, Launch: 1, Notice: told2, Attempt: 1}),
-					with(tellingAccepted, func(s *State) { s.Now, s.LastEffect, s.Notices = 2300, 2, nil }),
-					[]Effect{carried(2, told2, owner, 1, "", 0)}},
+					with(tellingAccepted, func(s *State) { s.Now, s.Notices[0].Attempt.Shown = 2300, true }), nil},
+				{NewTurnEnded(2400, Turn{Agent: owner, Launch: 1, Obs: obs(1, 1)}),
+					with(tellingAccepted, func(s *State) { s.Now, s.LastEffect, s.Notices, s.Sessions[0].Seen = 2400, 3, nil, obs(1, 1) }),
+					[]Effect{progress(2, owner), carried(3, told2, owner, 1, "", 0)}},
 			},
 		},
 		{
@@ -710,12 +780,13 @@ func notices() []sequence {
 			start: refused,
 			steps: []step{
 				{NewPublished(2350, 6, PublishAccepted), refusalAccepted, nil},
-				{NewNoticeShown(2400, NoticeShown{Agent: owner, Launch: 1, Notice: refusedNotice, Attempt: 1}), refusalCarried,
-					[]Effect{carried(9, refusedNotice, owner, 1, owner, 2)}},
-				{NewTick(2300 + 30_000), reprepareAfterCarry, []Effect{prepare(10, agentA, 1, taskA, 1),
-					work(11, agentA, Work{Busy: true, Owes: true}), alarm(12, 0)}},
-				{NewPrepared(2400+30_000, Prepared{Effect: 10, Obs: obs(1, 3), Outcome: PrepareRefused}), refusedAfterCarry,
-					[]Effect{work(13, agentA, Work{Owes: true, Quiet: true}), alarm(14, 2400+60_000)}},
+				{NewNoticeShown(2400, NoticeShown{Agent: owner, Launch: 1, Notice: refusedNotice, Attempt: 1}), refusalShown, nil},
+				{NewTurnEnded(2450, Turn{Agent: owner, Launch: 1, Obs: obs(1, 1)}), refusalCarried,
+					[]Effect{progress(9, owner), carried(10, refusedNotice, owner, 1, owner, 2)}},
+				{NewTick(2300 + 30_000), reprepareAfterCarry, []Effect{prepare(11, agentA, 1, taskA, 1),
+					work(12, agentA, Work{Busy: true, Owes: true}), alarm(13, 0)}},
+				{NewPrepared(2400+30_000, Prepared{Effect: 11, Obs: obs(1, 3), Outcome: PrepareRefused}), refusedAfterCarry,
+					[]Effect{work(14, agentA, Work{Owes: true, Quiet: true}), alarm(15, 2400+60_000)}},
 			},
 		},
 		{
@@ -726,11 +797,13 @@ func notices() []sequence {
 			start: refusalPair(taskA),
 			steps: append(refusalsSteps(taskA),
 				step{NewNoticeShown(2600, NoticeShown{Agent: owner, Launch: 1, Notice: refusalOf(agentA, taskA), Attempt: 1}),
-					aCarried, []Effect{carried(12, refusalOf(agentA, taskA), owner, 1, owner, 3)}},
-				step{NewTick(2500 + 30_000), bothReprepared, []Effect{prepare(13, agentA, 1, taskA, 1), prepare(14, agentB, 1, taskA, 1),
-					work(15, agentA, Work{Busy: true, Owes: true}), work(16, agentB, Work{Busy: true, Owes: true}), alarm(17, 0)}},
-				step{NewPrepared(2600+30_000, Prepared{Effect: 14, Obs: obs(1, 2), Outcome: PrepareRefused}), bRefusedAgain,
-					[]Effect{work(18, agentB, Work{Owes: true, Quiet: true}), alarm(19, 2600+60_000)}}),
+					aShown, nil},
+				step{NewTurnEnded(2650, Turn{Agent: owner, Launch: 1, Obs: obs(1, 1)}), aCarried,
+					[]Effect{progress(12, owner), carried(13, refusalOf(agentA, taskA), owner, 1, owner, 3)}},
+				step{NewTick(2500 + 30_000), bothReprepared, []Effect{prepare(14, agentA, 1, taskA, 1), prepare(15, agentB, 1, taskA, 1),
+					work(16, agentA, Work{Busy: true, Owes: true}), work(17, agentB, Work{Busy: true, Owes: true}), alarm(18, 0)}},
+				step{NewPrepared(2600+30_000, Prepared{Effect: 15, Obs: obs(1, 2), Outcome: PrepareRefused}), bRefusedAgain,
+					[]Effect{work(19, agentB, Work{Owes: true, Quiet: true}), alarm(20, 2600+60_000)}}),
 		},
 		{
 			name:    "two agents' refused starts for different task ids each tell their own owner",
