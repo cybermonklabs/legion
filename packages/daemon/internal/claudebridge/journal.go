@@ -691,10 +691,6 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			}
 		case JournalWithdrawn:
 			kept = append(kept, entry)
-		case JournalSyncFailed:
-			if barring[transcriptInode{dev: r.Dev, ino: r.Ino}] == i {
-				kept = append(kept, entry)
-			}
 		default:
 			if slices.ContainsFunc(r.attempts(), func(a JournalAttempt) bool { return !settled[a] }) {
 				kept = append(kept, entry)
