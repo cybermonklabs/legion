@@ -14,7 +14,7 @@ body: |-
   (`search_items_bm25`, `search_items_name_bm25`), so scores compare
   across kinds; the title list reads the query's words apart at a dash, an underscore and a dot, as
   names are written. A query of plain words matches an item holding any of them, and a word Postgres
-  reads as a phrase of its parts alone (`search_items`, `well-known`, `INFRA-8556`) is a plain word.
+  reads as a phrase of its parts alone (`search_items`, `well-known`, `SRCH-1042`) is a plain word.
   A query that writes a double quote, an exclusion or an `OR` matches what its own
   `websearch_to_tsquery` matches, which offers what stands on either side of an `OR` as
   alternatives and requires together the words and phrases written side by side without one, and
@@ -91,4 +91,4 @@ body: |-
   and the build goes on. The migration runner's watch still dials a connection of its own.
 time: 2026-12-08T07:38:38Z
 custom:
-    Issue: INFRA-8556
+    Issue: pr8065
