@@ -1533,3 +1533,57 @@ func TestAHoldTakesDistinctKeysWhoseArgumentsPrintAlike(t *testing.T) {
 		t.Fatalf("commit: %v", err)
 	}
 }
+
+// A statement that waits for several rows keeps those it has locked while it waits for the next,
+// so a writer that locks the same rows in the other order can deadlock with it, and Postgres breaks
+// the deadlock by ending one of the two. Here a held run's row wait locks two rows in order and
+// waits for the second, which a transaction holds; the transaction then locks the first. The wait's
+// try began waiting first, so its deadlock check runs first and it is the one ended (SQLSTATE
+// 40P01). RunHolding waits again, as after a try that ended at its bound, and runs its attempt once
+// the transaction ends.
+func TestAHeldRunsRowWaitThatADeadlockEndsWaitsAgain(t *testing.T) {
+	// Not parallel: a backend checks for a deadlock once, deadlock_timeout after it begins to wait,
+	// so the holder's second lock must come within that time of the run's wait for the run's check
+	// to find the cycle.
+	s := openTestStore(t)
+	ctx := context.Background()
+	if _, err := s.Pool.Exec(ctx, `create table held_pair (id int primary key); insert into held_pair values (1), (2)`); err != nil {
+		t.Fatalf("make the two rows: %v", err)
+	}
+	holder, err := s.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	lock := func(id int) error {
+		_, err := holder.Exec(ctx, `select 1 from held_pair where id = $1 for update`, id)
+		return err
+	}
+	if err := lock(2); err != nil {
+		t.Fatalf("lock the second row: %v", err)
+	}
+	step := HoldKeys().AwaitingRows(`select 1 from held_pair order by id for update`, `select 1 from held_pair for update nowait`)
+	answered := make(chan error, 1)
+	ran := make(chan struct{}, 1)
+	go func() {
+		answered <- s.Pool.RunHolding(ctx, pgx.TxOptions{}, []HoldStep{step}, func(pgx.Tx) error {
+			ran <- struct{}{}
+			return nil
+		})
+	}()
+	waitForLockWaiters(t, holder, 1)
+	if err := lock(1); err != nil {
+		t.Fatalf("lock the first row behind the run's wait: %v", err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit the holder: %v", err)
+	}
+	if err := testwait.Receive(t, "the held run to answer once the rows are let go", answered); err != nil {
+		t.Fatalf("the held run answered %v, want its attempt run once the deadlock's other side ended", err)
+	}
+	select {
+	case <-ran:
+	default:
+		t.Fatal("the held run answered without running its attempt")
+	}
+}

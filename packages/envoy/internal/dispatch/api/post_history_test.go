@@ -223,9 +223,9 @@ func TestDeletedPostHistoryGivesTheMarkAndNoBody(t *testing.T) {
 
 // The pending send the two delete-settle tests seed on a post of each kind, one that nothing has
 // resolved yet, and the pin that send's own sender writes on its row holding no owner lock: the
-// session a comment's send resolved to, written as a sender that records its resolution holding no
-// owner lock writes it (the release a rolling deploy replaces has one), and the session a
-// message's renewed try goes to (renewMessageDeliveryClaim). Each takes the post's id.
+// session a comment's send resolved to, as a sender that records its resolution holding no owner
+// lock writes it, and the session a message's renewed try goes to (renewMessageDeliveryClaim).
+// Each takes the post's id.
 const (
 	seedPendingCommentAttempt = `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, state)

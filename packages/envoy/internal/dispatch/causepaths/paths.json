@@ -569,11 +569,11 @@
     },
     {
       "id": "comment-attempt-row",
-      "title": "a comment's delivery attempt rows, which a mention sender that holds no owner holds (api.writeHoldingCommentOwners, commentAttemptRows)",
+      "title": "a comment's delivery attempt row, which a mention sender that holds no owner holds (api.writeHoldingCommentOwners, commentAttemptWait)",
       "role": "moved-wait",
       "wait": "comment-attempt-row",
       "kinds": [],
-      "statements": ["\\bfrom\\s+comment_deliveries\\s+d\\s+join\\s+unnest\\b[\\s\\S]*?\\bfor\\s+no\\s+key\\s+update\\s+of\\s+d\\b"],
+      "statements": ["\\bfrom\\s+comment_deliveries\\s+where\\s+comment_id\\s*=\\s*\\$1\\s+and\\s+target\\s*=\\s*\\$2\\s+and\\s+attempt\\s*=\\s*\\$3\\s+for\\s+no\\s+key\\s+update\\b"],
       "frames": [
         "api.awaitMentionRoleHolder",
         "api.claimQueuedMention",
@@ -585,11 +585,14 @@
     },
     {
       "id": "comment-watermark-unowned",
-      "title": "a comment list's watermark row, which a mention sender that holds no owner holds at its commit (api.writeHoldingCommentOwners, commentWatermarkRows)",
+      "title": "a comment list's watermark row, which a mention sender that holds no owner holds at its commit, or inserts there uncommitted where none stood (api.writeHoldingCommentOwners, commentWatermarkMade, commentWatermarkWait)",
       "role": "moved-wait",
       "wait": "comment-watermark-unowned",
       "kinds": [],
-      "statements": ["\\bfrom\\s+comment_watermarks\\s+where\\s+issue_key\\s*=\\s*any\\([\\s\\S]*?\\bfor\\s+update\\b"],
+      "statements": [
+        "\\binsert\\s+into\\s+comment_watermarks\\s+\\(issue_key,\\s*artifact_id,\\s*seq\\)\\s+values\\s+\\(\\$1,\\s*\\$2,\\s*0\\)\\s+on\\s+conflict\\s+do\\s+nothing\\b",
+        "\\bfrom\\s+comment_watermarks\\s+where\\s+issue_key\\s*=\\s*\\$1\\s+or\\s+artifact_id\\s*=\\s*\\$2\\s+for\\s+update\\b"
+      ],
       "frames": [
         "api.awaitMentionRoleHolder",
         "api.claimQueuedMention",

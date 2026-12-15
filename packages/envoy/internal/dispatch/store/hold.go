@@ -117,6 +117,25 @@ func (s HoldStep) AwaitingRows(wait, take string, args ...any) HoldStep {
 	return s
 }
 
+// AwaitingEachRow is AwaitingRows with one wait statement a row: wait runs once for each element of
+// rows, with that element as its arguments, each in tries of its own. A statement that locks
+// several rows keeps those it has locked while it waits for the next, so a writer that locks the
+// same rows in another order can deadlock with it; a wait for one row holds nothing while it
+// waits. take locks them all NOWAIT, with takeArgs, in the transaction's first round trip, and
+// is skipped where it is empty.
+func (s HoldStep) AwaitingEachRow(wait string, rows [][]any, take string, takeArgs ...any) HoldStep {
+	waits := make([]rowWait, 0, len(s.rows)+len(rows)+1)
+	waits = append(waits, s.rows...)
+	for _, args := range rows {
+		waits = append(waits, rowWait{wait: wait, args: args})
+	}
+	if take != "" {
+		waits = append(waits, rowWait{take: take, args: takeArgs})
+	}
+	s.rows = waits
+	return s
+}
+
 // Then runs check on the held connection once the step's keys are held and before any later
 // step's: a read of what a later step's keys were chosen from, which cannot move while the step's
 // keys are held, or work the transaction does in that place of its lock order. The check reads
@@ -755,6 +774,9 @@ func (p *Pool) RunHolding(ctx context.Context, options pgx.TxOptions, steps []Ho
 }
 
 func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, rows rowWait) error {
+	if rows.wait == "" {
+		return nil
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -774,10 +796,18 @@ func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, rows rowWait) erro
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if !TryEndedAtBound(err) {
+		if !TryEndedAtBound(err) && !deadlockDetected(err) {
 			return err
 		}
 	}
+}
+
+// deadlockDetected reports whether err is a deadlock Postgres broke (SQLSTATE 40P01). A row wait's
+// try and an insert's probe hold only what their one statement locks, and the deadlock that ends
+// one gives that back with the rest, so each goes on as after a try that ended at its bound.
+func deadlockDetected(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "40P01"
 }
 
 func (r *holdRun) rowAttempt(ctx context.Context, options pgx.TxOptions, steps []HoldStep, attempt func(pgx.Tx) error) error {
@@ -886,7 +916,7 @@ func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, busy *busyInsert) 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if !TryEndedAtBound(err) {
+		if !TryEndedAtBound(err) && !deadlockDetected(err) {
 			return err
 		}
 	}

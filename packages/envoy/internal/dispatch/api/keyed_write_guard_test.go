@@ -102,13 +102,15 @@ var keyedWriteGuardStops = map[string]string{
 	// A held run of the shared pool (store.Pool.RunHolding, which api's writeHoldingCommentOwners
 	// calls). It waits for the steps' session-level advisory locks as BeginHolding does, and for each
 	// step's rows in tries on the same connection (waitForHeldRows: a batch of set_config and the
-	// step's row lock, its own implicit transaction): lock bookkeeping, which writes no row. Each
-	// attempt then begins on that connection, takes the keys and the rows without waiting, and runs
-	// the attempt its caller passes - a function the walk follows from that call - in the
-	// transaction wrapped as store.Pool.begin wraps its own (trackedTx), with the commit step ctx
-	// carries. A TryWrite's busy statement is probed in a transaction the run rolls back
-	// (probeHeldInsert), which writes nothing that stays.
-	"store.Pool.RunHolding": "runs its caller's attempt in a transaction of the shared pool that takes ctx's commit step, after lock and row waits that write no row",
+	// step's wait statement, its own implicit transaction): lock bookkeeping, and for a comment list
+	// with no watermark row the row itself, made at the value a missing row reads as
+	// (commentWatermarkMade), which a repeat finds made and writes again as nothing. Each attempt
+	// then begins on that connection, takes the keys and the rows without waiting, and runs the
+	// attempt its caller passes - a function the walk follows from that call - in the transaction
+	// wrapped as store.Pool.begin wraps its own (trackedTx), with the commit step ctx carries. A
+	// TryWrite's busy statement is probed in a transaction the run rolls back (probeHeldInsert),
+	// which writes nothing that stays.
+	"store.Pool.RunHolding": "runs its caller's attempt in a transaction of the shared pool that takes ctx's commit step, after lock and row waits that write no row but a missing comment watermark at the value it reads as",
 	// The owner row wait a held attempt's retry makes once that attempt's transaction has ended
 	// (store.RetryHeld, through HoldRowsBusy.Wait and Pool.WaitForOwnerRows): one batch per try,
 	// its own implicit transaction, of lock_timeout and statement_timeout set local, the hold's

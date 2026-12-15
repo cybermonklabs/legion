@@ -162,9 +162,10 @@ func lockPublisherHold(ctx context.Context, tx pgx.Tx, instance uuid.UUID) (bool
 
 var errPublisherHoldWritten = errors.New("a statement of the publisher hold holds its row")
 
-// waitForPublisherHoldRow waits for the publisher hold's row outside any transaction, on one
-// connection, in tries of store.SessionLockTry, each one implicit transaction bounded whole
-// (store.RowTryBound), or by what is left before ctx's deadline where that is less.
+// waitForPublisherHoldRow waits for the statement of duty's that holds the publisher hold's row to
+// end, outside any transaction, so that inHolderTransaction runs again only once its NOWAIT lock of
+// the row can succeed, and no transaction of the pass stays open across the wait. Each try is an
+// implicit transaction bounded as store.RowTryBound bounds one, so no try outlasts that bound.
 func waitForPublisherHoldRow(ctx context.Context, deps Deps) error {
 	return deps.Store.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
 		for {
