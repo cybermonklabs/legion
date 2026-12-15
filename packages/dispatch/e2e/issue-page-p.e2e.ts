@@ -2057,106 +2057,63 @@ function framesDrawn(page: Page, frames: number): Promise<void> {
   }, frames);
 }
 
-/** How far the walk of the labels' count narrows the line: 260 px, so 261 widths of it at each
- *  viewport width. */
-const WALK_PX = 260;
-
-/** How many runs each viewport width's walk is split into, each walked in a page of its own at
- *  the same time as the others. A width costs four frames of its page, so one walk of 261 widths
- *  is 1,044 frames, about 17.4 s at 60 frames a second, and the runs share that. */
-const WALK_RUNS = 4;
-
-/** The runs of one viewport width's walk: contiguous bands of the 261 widths, each `from` to `to`
- *  px under the line's drawn width, together every width once. */
-function walkRuns(): { readonly from: number; readonly to: number }[] {
-  const each = Math.ceil((WALK_PX + 1) / WALK_RUNS);
-  return Array.from({ length: WALK_RUNS }, (_value, run) => ({
-    from: run * each,
-    to: Math.min((run + 1) * each - 1, WALK_PX),
-  }));
-}
-
 // The labels' count names every label the line leaves out, at every width of the line: it is a
 // count of the rest. Row (1) reads the count at four widths, where a band of a few pixels in
 // which the count was wrong may not fall, so a count read at a width other than the one drawn
 // passed it: with the count's held width taken out, row (1) still passed.
 // This row narrows the line pixel by pixel and reads, at each width, that the chips drawn whole
-// and the count's number add up to every label, and that no chip is drawn cut. The 261 widths of
-// each viewport width are walked in `WALK_RUNS` runs at once, each in a page of its own loaded as
-// the one walk's page was (`walkRuns`). A run after the first narrows the line to the width before
-// its own first one and draws it first, so each width it reads is reached by a narrowing of one
-// pixel, as in one walk.
+// and the count's number add up to every label, and that no chip is drawn cut.
 // SLOW(>=2s): 2,088 frames - four at each of 261 widths of the line, at two viewport widths -
-// walked in eight pages at once, each after a load of the issue and, at 1024 px, a resize: 6,944 ms
-// with four workers (Job infra-legion-pwjob-8bq46), where one walk in one page took 37,102 ms in
-// the same run.
+// after a load of the issue and a resize: 36,518 to 37,382 ms on one worker with the walk in the
+// page and two loads (three runs, Job e2e-rows-5q7j2 at 13d67d68 with this walk), and 47,383 ms
+// as three round trips a step (one worker, Job e2e-rows-rdf2g at 43949bc0).
 test("the labels' count names every label the line leaves out, at every width of the line", async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   await phase(browser, seedHeader, async (page, seeded) => {
     await patchIssue(seeded.key, { labels: [...TWENTY_LABELS], title: MEASURED_TITLE });
     await requestApproval(seeded.specArtifactId, { summary: "Read it back." });
-    const runs = [DESKTOP.width, 1024].flatMap((width) =>
-      walkRuns().map((run) => ({ ...run, width }))
-    );
-    const pages = [page, ...(await Promise.all(runs.slice(1).map(() => page.context().newPage())))];
-    try {
-      const wrong = await Promise.all(
-        runs.map(async ({ from, to, width }, run) => {
-          const walker = pages[run] ?? page;
-          // Each page loads at 1440 px and reaches 1024 px by a resize (`resizeTo`): the labels
-          // read the line again whenever its width changes, and the walk starts from the line as
-          // drawn.
-          await walker.setViewportSize(DESKTOP);
-          await gotoIssue(walker, `/issues/${seeded.key}/conversation`);
-          if (width !== DESKTOP.width) await resizeTo(walker, viewportAt(width));
-          await expectHeaderDrawn(walker);
-          await expect(labelsLeft(walker)).toBeVisible();
-          // The whole run is one page function, so a step costs its four frames and no round trip
-          // of the row's: each width is set, drawn and read in the page, with the reading
-          // `labelsAgainstTheCount` makes, handed in as the handle `labelsReading` makes after
-          // this load, and only what is wrong comes back.
-          const read = await labelsReading(walker);
-          return propertiesLine(walker).evaluate(
-            async (line, { from, labels, read, to }) => {
-              const full = line.getBoundingClientRect().width;
-              const wrong: string[] = [];
-              for (let by = Math.max(from - 1, 0); by <= to; by += 1) {
-                line.style.maxWidth = `${full - by}px`;
-                for (let frames = 0; frames < 4; frames += 1) {
-                  const drawn = Promise.withResolvers<void>();
-                  requestAnimationFrame(() => drawn.resolve());
-                  await drawn.promise;
-                }
-                // The width before the run's first is drawn for the step into that one alone.
-                if (by < from) continue;
-                // Four animation frames have begun since the width changed (the read runs in the
-                // fourth's callback), so the labels were read again at that width.
-                const { cut, left, whole } = read(line);
-                if (whole + left !== labels || cut.length > 0) {
-                  wrong.push(
-                    `${(full - by).toFixed(0)} px: ${whole} drawn whole, ${cut.length} cut, the count names ${left}, of ${labels}`
-                  );
-                }
-              }
-              line.style.maxWidth = "";
-              return wrong;
-            },
-            { from, labels: TWENTY_LABELS.length, read, to }
-          );
-        })
+    // The page loads at 1440 px and reaches 1024 px by a resize (`resizeTo`): the labels read
+    // the line again whenever its width changes, and the walk starts from the line as drawn.
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    for (const width of [DESKTOP.width, 1024]) {
+      if (width !== DESKTOP.width) await resizeTo(page, viewportAt(width));
+      await expectHeaderDrawn(page);
+      await expect(labelsLeft(page)).toBeVisible();
+      // The whole walk is one page function, so a step costs its four frames and no round trip of
+      // the row's: each width is set, drawn and read in the page, with the reading
+      // `labelsAgainstTheCount` makes, handed in as the handle `labelsReading` makes after this
+      // load, and only what is wrong comes back.
+      const read = await labelsReading(page);
+      const wrong = await propertiesLine(page).evaluate(
+        async (line, { labels, read }) => {
+          const full = line.getBoundingClientRect().width;
+          const wrong: string[] = [];
+          for (let by = 0; by <= 260; by += 1) {
+            line.style.maxWidth = `${full - by}px`;
+            for (let frames = 0; frames < 4; frames += 1) {
+              const drawn = Promise.withResolvers<void>();
+              requestAnimationFrame(() => drawn.resolve());
+              await drawn.promise;
+            }
+            // Four animation frames have begun since the width changed (the read runs in the
+            // fourth's callback), so the labels were read again at that width.
+            const { cut, left, whole } = read(line);
+            if (whole + left !== labels || cut.length > 0) {
+              wrong.push(
+                `${(full - by).toFixed(0)} px: ${whole} drawn whole, ${cut.length} cut, the count names ${left}, of ${labels}`
+              );
+            }
+          }
+          line.style.maxWidth = "";
+          return wrong;
+        },
+        { labels: TWENTY_LABELS.length, read }
       );
-      for (const width of [DESKTOP.width, 1024]) {
-        expect
-          .soft(
-            runs.flatMap((run, at) => (run.width === width ? (wrong[at] ?? []) : [])),
-            `the labels' count does not name the labels left out at ${width} px`
-          )
-          .toEqual([]);
-      }
-    } finally {
-      for (const walker of pages.slice(1)) await walker.close();
+      expect
+        .soft(wrong, `the labels' count does not name the labels left out at ${width} px`)
+        .toEqual([]);
     }
   });
 });

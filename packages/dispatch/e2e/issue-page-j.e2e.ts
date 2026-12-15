@@ -159,8 +159,8 @@ import { asUser } from "./users";
 // issue with no check draws the second row's one line. Partial on today's data: who wrote the
 // sentences and when they were last read back wait on a read that holds them, so the head draws
 // neither and this test never asserts an author.
-// SLOW(>=2s): two seeded issues and thirteen loads of the page, the five views' loads of each
-// width at once, each read for its head and the page's own draw.
+// SLOW(>=2s): two seeded issues and twelve loads of the page, each read for its head and the
+// page's own draw.
 test("the three sentences stand with their labels in the Contents pane, the Spec filter and the Outline sheet @phone", async ({
   browser,
 }) => {
@@ -311,61 +311,41 @@ test("the three sentences stand with their labels in the Contents pane, the Spec
 
     // Under a view, at both widths: no Contents pane; the Spec view draws the three, and the two
     // rows under them, as its first group, above its first statement; every other view draws none.
-    // The views' loads of one width are independent, so they are made at once, each in a page of
-    // its own, the Spec view's in the row's own page.
-    const views = PRESET_ORDER.filter(
-      (preset) => preset !== "conversation" && preset !== "dashboard"
-    );
     for (const size of [DESKTOP, PHONE]) {
-      const loads = await Promise.all(
-        views.map(async (preset) => ({
-          preset,
-          view: preset === "spec" ? page : await page.context().newPage(),
-        }))
-      );
-      try {
-        await Promise.all(
-          loads.map(async ({ preset, view }) => {
-            await view.setViewportSize({ height: size.height, width: size.width });
-            // A view's body draws rows of its own shape - a table under Verification, a chart
-            // under Plan - so the page is waited for until it has stopped reading, which is what
-            // says it has drawn everything it is going to. A view whose part has not filled its
-            // slot draws no tree, so only the Spec view is read for one.
-            const traffic = watchApiRequests(view);
-            await gotoIssue(view, presetPath(seeded.key, preset));
-            if (preset === "spec") await expectIssuePageDrawn(view);
-            await expectLoadSettled(traffic);
-          })
-        );
-        for (const { preset, view } of loads) {
-          const where = `with the ${PRESET_NAMES[preset]} view at ${size.width} px`;
-          expect(await contentsPane(view).count(), `a Contents pane is drawn ${where}`).toBe(0);
-          if (preset !== "spec") {
-            expect(await threeThings(view).count(), `the three sentences are drawn ${where}`).toBe(
-              0
-            );
-            expect(
-              await view.locator("[data-brief-row]").count(),
-              `the two rows are drawn ${where}`
-            ).toBe(0);
-            continue;
-          }
-          await expectTheThree(threeThings(view), where);
-          await expectTheRows(threeThings(view), where, plan);
-          const head = await threeThings(view).boundingBox();
-          const lastRow = await briefRow(view, "verification").boundingBox();
-          const firstRow = await nodeRows(view).first().boundingBox();
+      await page.setViewportSize({ height: size.height, width: size.width });
+      for (const preset of PRESET_ORDER) {
+        if (preset === "conversation" || preset === "dashboard") continue;
+        const where = `with the ${PRESET_NAMES[preset]} view at ${size.width} px`;
+        // A view's body draws rows of its own shape - a table under Verification, a chart under
+        // Plan - so the page is waited for until it has stopped reading, which is what says it
+        // has drawn everything it is going to. A view whose part has not filled its slot draws
+        // no tree, so only the Spec view is read for one.
+        const traffic = watchApiRequests(page);
+        await gotoIssue(page, presetPath(seeded.key, preset));
+        if (preset === "spec") await expectIssuePageDrawn(page);
+        await expectLoadSettled(traffic);
+        expect(await contentsPane(page).count(), `a Contents pane is drawn ${where}`).toBe(0);
+        if (preset !== "spec") {
+          expect(await threeThings(page).count(), `the three sentences are drawn ${where}`).toBe(0);
           expect(
-            head?.y ?? Number.POSITIVE_INFINITY,
-            `the three sentences are not the Spec view's first group ${where}`
-          ).toBeLessThan(firstRow?.y ?? 0);
-          expect(
-            (lastRow?.y ?? Number.POSITIVE_INFINITY) + (lastRow?.height ?? 0),
-            `the two rows do not stand above the first statement ${where}`
-          ).toBeLessThanOrEqual((firstRow?.y ?? 0) + 1);
+            await page.locator("[data-brief-row]").count(),
+            `the two rows are drawn ${where}`
+          ).toBe(0);
+          continue;
         }
-      } finally {
-        for (const { view } of loads) if (view !== page) await view.close();
+        await expectTheThree(threeThings(page), where);
+        await expectTheRows(threeThings(page), where, plan);
+        const head = await threeThings(page).boundingBox();
+        const lastRow = await briefRow(page, "verification").boundingBox();
+        const firstRow = await nodeRows(page).first().boundingBox();
+        expect(
+          head?.y ?? Number.POSITIVE_INFINITY,
+          `the three sentences are not the Spec view's first group ${where}`
+        ).toBeLessThan(firstRow?.y ?? 0);
+        expect(
+          (lastRow?.y ?? Number.POSITIVE_INFINITY) + (lastRow?.height ?? 0),
+          `the two rows do not stand above the first statement ${where}`
+        ).toBeLessThanOrEqual((firstRow?.y ?? 0) + 1);
       }
     }
 

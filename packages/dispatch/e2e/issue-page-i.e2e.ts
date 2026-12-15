@@ -2782,9 +2782,8 @@ test("the words the caret Enter puts in a statement stand still while the editor
 // title, its status, what blocks it and who holds it, with its key as the tag; and `/children`
 // and `t h` move the focus to that group. The header's bar and counts are the header's own to
 // read.
-// SLOW(>=2s): two seeds and twenty-three cold loads - each view's address at two sizes, the seven
-// of one size at once, each waited out until its reads settle - and the children's keys pressed at
-// two sizes.
+// SLOW(>=2s): two seeds and twenty-three cold loads - each view's address at two sizes, each waited
+// out until its reads settle - and the children's keys pressed at two sizes.
 test("the children are one group of rows of the outline @phone", async ({ browser }) => {
   // Two seeds and twenty-three cold loads of the issue page.
   test.setTimeout(180_000);
@@ -2817,114 +2816,104 @@ test("the children are one group of rows of the outline @phone", async ({ browse
         .toBe(secondChild);
     };
 
-    // Each view's address, loaded at each size. The loads of one size are independent, so they are
-    // made at once, each in a page of its own, and each is waited out until its own page has
-    // stopped reading: a view's body draws rows of its own shape, or nothing until its part fills
-    // its slot, so the page is waited for until it has stopped reading rather than for a row. The
-    // Conversation view's load at each size, in the row's own page, is the page every reading of
-    // the children's rows and keys at that size is made on.
+    // Each view's address, loaded at each size. The Conversation view's load at each size is the
+    // page every reading of the children's rows and keys at that size is made on: a load of its
+    // own for each read the same address, at the same size, of the same issue again.
     for (const size of [DESKTOP, PHONE]) {
       const at = `${size.width} px`;
-      const views = await Promise.all(
-        PRESET_ORDER.map(async (preset) => ({
-          preset,
-          view: preset === "conversation" ? page : await page.context().newPage(),
-        }))
-      );
-      try {
-        await Promise.all(
-          views.map(async ({ preset, view }) => {
-            const traffic = watchApiRequests(view);
-            await openAt(view, size, presetPath(seeded.key, preset), true);
-            await expectLoadSettled(traffic);
-          })
-        );
-        for (const { preset, view } of views) {
-          expect(
-            await childrenSection(view).count(),
-            `the ${PRESET_NAMES[preset]} view draws a children's section above the outline at ${at}`
-          ).toBe(0);
-        }
-      } finally {
-        for (const { view } of views) if (view !== page) await view.close();
-      }
-      await expectIssuePageDrawn(page);
-      // With no filter on, each child is a row of the outline, the group of them together, under
-      // no other row: the issue itself is no row.
-      await expect(
-        childRows(page),
-        `the outline draws other than one row a child at ${at}`
-      ).toHaveCount(seeded.children.keys.length);
-      const rows = await drawnRows(page);
-      const places = seeded.children.keys.map((key) => idsOf(rows).indexOf(key));
-      expect(
-        places.map((place, index) => place - (places[0] ?? 0) - index),
-        `the children are not one group of rows at ${at}`
-      ).toEqual(places.map(() => 0));
-      for (const key of seeded.children.keys) {
-        expect(ancestorsIn(rows, key), `the child ${key} sits under another row at ${at}`).toEqual(
-          []
-        );
-      }
+      for (const preset of PRESET_ORDER) {
+        // A view's body draws rows of its own shape, or nothing until its part fills its slot,
+        // so the page is waited for until it has stopped reading rather than for a row.
+        const traffic = watchApiRequests(page);
+        await openAt(page, size, presetPath(seeded.key, preset), true);
+        await expectLoadSettled(traffic);
+        expect(
+          await childrenSection(page).count(),
+          `the ${PRESET_NAMES[preset]} view draws a children's section above the outline at ${at}`
+        ).toBe(0);
+        if (preset !== "conversation") continue;
+        await expectIssuePageDrawn(page);
 
-      // What a child's row holds, read at 1440 px: its title as its words, how it stands, what
-      // blocks it, who holds it, and its key as the tag, which opens the child's own page.
-      if (size === DESKTOP) {
+        // With no filter on, each child is a row of the outline, the group of them together,
+        // under no other row: the issue itself is no row.
+        await expect(
+          childRows(page),
+          `the outline draws other than one row a child at ${at}`
+        ).toHaveCount(seeded.children.keys.length);
+        const rows = await drawnRows(page);
+        const places = seeded.children.keys.map((key) => idsOf(rows).indexOf(key));
+        expect(
+          places.map((place, index) => place - (places[0] ?? 0) - index),
+          `the children are not one group of rows at ${at}`
+        ).toEqual(places.map(() => 0));
         for (const key of seeded.children.keys) {
-          const child = await getIssue(key);
-          const row = childRow(page, key).first();
-          await expect(rowWords(row), `the row for ${key} does not draw its title`).toContainText(
-            child.title
-          );
           expect(
-            await row.locator("[data-child-facts]").getAttribute("data-child-status"),
-            `the row for ${key} does not name its status`
-          ).toBe(child.status);
-          const tag = row.locator("[data-child-key]");
-          await expect(tag, `the row for ${key} does not carry its key as the tag`).toHaveText(key);
-          expect(await tag.getAttribute("href"), `the tag of ${key} opens another page`).toBe(
-            `/issues/${key}`
-          );
-          // Every colour is the page's own palette: the old application's link blue is gone.
-          expect(
-            await row
-              .locator("a")
-              .evaluateAll((links) => links.map((link) => getComputedStyle(link).color)),
-            `a link of the row for ${key} is drawn in the old application's blue`
-          ).not.toContain("rgb(0, 105, 168)");
+            ancestorsIn(rows, key),
+            `the child ${key} sits under another row at ${at}`
+          ).toEqual([]);
         }
-        expect(
-          (await childRow(page, blocked).first().innerText()).replace(/\s+/g, " "),
-          "the blocked child's row does not name the issue that blocks it"
-        ).toContain(`Blocked by ${running}`);
-        expect(
-          (await childRow(page, running).first().innerText()).replace(/\s+/g, " "),
-          "the running child's row does not say who holds it"
-        ).toMatch(/Claimed by \S/);
-      }
 
-      // `t h` from the issue's address puts the focus on the group's first row, on screen; from
-      // there the rows are moved through like any other. `t h` takes the reader there each time
-      // it is pressed: again after a move, and from a zoom that holds no child. The next size's
-      // load starts the page again from its address. The page's opening has put the focus on a
-      // row of its own before the first chord is pressed.
-      await expectOpeningLanded(page);
-      await toChildren("from the issue's address", at);
-      await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/children$`));
-      await expect
-        .poll(() => onScreen(childRow(page, firstChild).first()), {
-          message: `t h leaves the first child off screen at ${at}`,
-        })
-        .toBe(true);
-      await toSecondChild(at);
-      await toChildren("a second time, after j", at);
-      await toSecondChild(at);
-      await page.keyboard.press(".");
-      await expect(
-        childRow(page, firstChild),
-        `. on the second child still draws the first at ${at}`
-      ).toHaveCount(0);
-      await toChildren("from a zoom into the second child", at);
+        // What a child's row holds, read at 1440 px: its title as its words, how it stands, what
+        // blocks it, who holds it, and its key as the tag, which opens the child's own page.
+        if (size === DESKTOP) {
+          for (const key of seeded.children.keys) {
+            const child = await getIssue(key);
+            const row = childRow(page, key).first();
+            await expect(rowWords(row), `the row for ${key} does not draw its title`).toContainText(
+              child.title
+            );
+            expect(
+              await row.locator("[data-child-facts]").getAttribute("data-child-status"),
+              `the row for ${key} does not name its status`
+            ).toBe(child.status);
+            const tag = row.locator("[data-child-key]");
+            await expect(tag, `the row for ${key} does not carry its key as the tag`).toHaveText(
+              key
+            );
+            expect(await tag.getAttribute("href"), `the tag of ${key} opens another page`).toBe(
+              `/issues/${key}`
+            );
+            // Every colour is the page's own palette: the old application's link blue is gone.
+            expect(
+              await row
+                .locator("a")
+                .evaluateAll((links) => links.map((link) => getComputedStyle(link).color)),
+              `a link of the row for ${key} is drawn in the old application's blue`
+            ).not.toContain("rgb(0, 105, 168)");
+          }
+          expect(
+            (await childRow(page, blocked).first().innerText()).replace(/\s+/g, " "),
+            "the blocked child's row does not name the issue that blocks it"
+          ).toContain(`Blocked by ${running}`);
+          expect(
+            (await childRow(page, running).first().innerText()).replace(/\s+/g, " "),
+            "the running child's row does not say who holds it"
+          ).toMatch(/Claimed by \S/);
+        }
+
+        // `t h` from the issue's address puts the focus on the group's first row, on screen; from
+        // there the rows are moved through like any other. `t h` takes the reader there each
+        // time it is pressed: again after a move, and from a zoom that holds no child. The next
+        // view's load starts the page again from its address. The page's opening has put the
+        // focus on a row of its own before the first chord is pressed.
+        await expectOpeningLanded(page);
+        await toChildren("from the issue's address", at);
+        await expect(page).toHaveURL(new RegExp(`/issues/${seeded.key}/children$`));
+        await expect
+          .poll(() => onScreen(childRow(page, firstChild).first()), {
+            message: `t h leaves the first child off screen at ${at}`,
+          })
+          .toBe(true);
+        await toSecondChild(at);
+        await toChildren("a second time, after j", at);
+        await toSecondChild(at);
+        await page.keyboard.press(".");
+        await expect(
+          childRow(page, firstChild),
+          `. on the second child still draws the first at ${at}`
+        ).toHaveCount(0);
+        await toChildren("from a zoom into the second child", at);
+      }
     }
 
     // The children's own address puts the focus on the group's first row, on screen, and the
