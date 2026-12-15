@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // joinWaits writes that the step of task of the plan of key at generation, running at its place,
@@ -268,7 +267,7 @@ func TestAStartHeldByChildrenQueuesNoJoinAtANewGenerationUntilReturnFromChildren
 		if err := engine.store.CarryPlan(ctx, tx, root.Key, issue.Generation, next.Generation, true); err != nil {
 			return err
 		}
-		return recordtest.WriteIssue(ctx, tx, engine.store, next)
+		return engine.WriteIssue(ctx, tx, next)
 	})
 	seedRunAt(t, pool, root.Key, root.Generation+1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
 		wakeTokenOf(t, root.Key, claim.RoleReviewer), record.RunEntry{}, stepClock, true)
