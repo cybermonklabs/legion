@@ -1535,7 +1535,7 @@
       },
       "decision-records.e2e.ts": {
         "a decision links the spec blocks it shaped, goes out of date with them, and takes Keep and Change @pr": 7.17,
-        "a decision whose answer carries no reading is drawn block by block @pr": 1.82,
+        "a decision whose answer carries no reading is drawn block by block": 1.82,
         "a decision written as a list keeps its link and its key, and anchors its Change on the words that list flattens to @pr": 2.11
       },
       "decisions-view-defect-one.e2e.ts": {
