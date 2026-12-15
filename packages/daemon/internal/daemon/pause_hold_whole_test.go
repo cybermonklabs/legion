@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"testing"
@@ -101,6 +102,11 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 		worker := inPodRound(r.running(issue, claim.RoleArchitect, supervise.StateIdle), r.clock.Now())
 		r.seed(r.root(issue, phase.Implementing), worker)
 		r.rt.ScriptIssuePod(issue, worker.Locator.Sandbox.PodUID)
+		// The round over the pod's drift goes on at the boot and releases its members, and a role
+		// the round released leaves the pause nothing to hold. Until the pause has stopped the round
+		// owner, the sweep reads the pod as unread and decides nothing, so the pause stops the owner
+		// first on every machine; the next boot reads the drift.
+		r.rt.FailPodDrift(errors.New("the pod is unread until the pause has stopped its round owner"))
 		r.boot()
 		r.pauseProject()
 		r.awaitState(owner, supervise.StateSuspended, "the pause stops the round owner")
@@ -111,6 +117,7 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 		// A never-launched claim remains queued across the restart. The stopped
 		// architect keeps the existing round's identity without keeping a process.
 		r.d.stop()
+		r.rt.FailPodDrift(nil)
 		queued := supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue,
 			Role: claim.RoleImplementer, State: supervise.StateQueued}
 		if err := r.st.PutClaim(r.ctx, queued); err != nil {
