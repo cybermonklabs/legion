@@ -336,6 +336,41 @@
       "test": "TestLean_Faults_SettleReleaseFirst_refutes"
     },
     {
+      "name": "Workflow.settle_run_end_owes",
+      "module": "Cores.Workflow.C5Settle",
+      "test": "TestLean_settle_run_end_owes"
+    },
+    {
+      "name": "Workflow.settle_run_end_coverage",
+      "module": "Cores.Workflow.C5Settle",
+      "test": "TestLean_settle_run_end_coverage"
+    },
+    {
+      "name": "Workflow.AddsOwes.settleAttestations",
+      "module": "Cores.Workflow.C5Settle",
+      "test": "TestLean_AddsOwes_settleAttestations"
+    },
+    {
+      "name": "Workflow.AddsOwes.releaseHeldRetro",
+      "module": "Cores.Workflow.C5Settle",
+      "test": "TestLean_AddsOwes_releaseHeldRetro"
+    },
+    {
+      "name": "Workflow.AddsOwes.joinCarried",
+      "module": "Cores.Workflow.C5Settle",
+      "test": "TestLean_AddsOwes_joinCarried"
+    },
+    {
+      "name": "Workflow.Faults.ReleaseKeepsOwed.refutes",
+      "module": "Cores.Workflow.Faults.ReleaseKeepsOwed",
+      "test": "TestLean_Faults_ReleaseKeepsOwed_refutes"
+    },
+    {
+      "name": "Workflow.Faults.ReleaseKeepsOwed.unchanged",
+      "module": "Cores.Workflow.Faults.ReleaseKeepsOwed",
+      "test": "TestLean_Faults_ReleaseKeepsOwed_unchanged"
+    },
+    {
       "name": "Workflow.Witnesses.ReturnSettle.return_ends_wait",
       "module": "Cores.Workflow.Witnesses.ReturnSettle",
       "test": "TestLean_Witnesses_ReturnSettle_return_ends_wait"
@@ -1225,6 +1260,16 @@
       "refutes": "Workflow.settle_passes",
       "witness": "Workflow.Faults.SettleReleaseFirst.refutes",
       "test": "TestLean_Faults_SettleReleaseFirst_refutes"
+    },
+    {
+      "id": "c5-release-keeps-owed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReleaseKeepsOwed",
+      "refutes": "Workflow.settle_run_end_owes",
+      "witness": "Workflow.Faults.ReleaseKeepsOwed.refutes",
+      "test": "TestLean_Faults_ReleaseKeepsOwed_refutes",
+      "valid": "Workflow.Faults.ReleaseKeepsOwed.unchanged",
+      "valid_test": "TestLean_Faults_ReleaseKeepsOwed_unchanged"
     },
     {
       "id": "c5-moot-unentered-take",

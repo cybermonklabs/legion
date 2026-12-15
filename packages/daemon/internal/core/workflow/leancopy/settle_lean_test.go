@@ -121,3 +121,33 @@ var settleReleaseFirst = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faul
 func TestLean_Faults_SettleReleaseFirst_refutes(t *testing.T) {
 	settleReleaseFirst.Check(t, "Workflow.Faults.SettleReleaseFirst.refutes")
 }
+
+var c5SettleRunEnd = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle",
+	"Workflow.settle_run_end_owes", "Workflow.settle_run_end_coverage", "Workflow.AddsOwes.settleAttestations",
+	"Workflow.AddsOwes.releaseHeldRetro", "Workflow.AddsOwes.joinCarried")
+
+func TestLean_settle_run_end_owes(t *testing.T) {
+	c5SettleRunEnd.Check(t, "Workflow.settle_run_end_owes")
+}
+func TestLean_settle_run_end_coverage(t *testing.T) {
+	c5SettleRunEnd.Check(t, "Workflow.settle_run_end_coverage")
+}
+func TestLean_AddsOwes_settleAttestations(t *testing.T) {
+	c5SettleRunEnd.Check(t, "Workflow.AddsOwes.settleAttestations")
+}
+func TestLean_AddsOwes_releaseHeldRetro(t *testing.T) {
+	c5SettleRunEnd.Check(t, "Workflow.AddsOwes.releaseHeldRetro")
+}
+func TestLean_AddsOwes_joinCarried(t *testing.T) {
+	c5SettleRunEnd.Check(t, "Workflow.AddsOwes.joinCarried")
+}
+
+var releaseKeepsOwed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReleaseKeepsOwed",
+	"Workflow.Faults.ReleaseKeepsOwed.refutes", "Workflow.Faults.ReleaseKeepsOwed.unchanged")
+
+func TestLean_Faults_ReleaseKeepsOwed_refutes(t *testing.T) {
+	releaseKeepsOwed.Check(t, "Workflow.Faults.ReleaseKeepsOwed.refutes")
+}
+func TestLean_Faults_ReleaseKeepsOwed_unchanged(t *testing.T) {
+	releaseKeepsOwed.Check(t, "Workflow.Faults.ReleaseKeepsOwed.unchanged")
+}
