@@ -1220,25 +1220,34 @@ func TestAnUnknownClaudeCodeEndsAStepItNeverStartedAtTheFramesBound(t *testing.T
 // 20261215T102821Z-c953b4228f0f-02df and 20261215T104505Z-43881897b912-03b8). Each echo of a line
 // they ran came after its started row. So where Claude Code writes lifecycle rows, an echo with no
 // started row since the frame's hand-over takes nothing: the frame stays untaken and is undecided
-// at its hand-over bound (expireFrame). An echo after its started row takes the frame, and an echo
-// alone still takes it below the first release that writes lifecycle rows. A head that takes every
-// echo answers the first row's frame taken.
+// at its hand-over bound (expireFrame). That holds from the start where the version probe names a
+// release that writes them, and from the first lifecycle row Claude Code reports where the probe
+// named none. An echo after its started row takes the frame, and an echo alone still takes it from
+// a release that writes no lifecycle rows and reports none. A head that takes every echo answers
+// the first row's frame taken, and one that follows the version probe alone answers the second
+// row's so.
 func TestAnEchoTakesAFrameOnlyAfterItsStartedRowWhereClaudeCodeWritesLifecycleRows(t *testing.T) {
 	for _, row := range []struct {
 		name, script        string
+		version             string
 		preLifecycle, taken bool
 	}{
 		{name: "an echo with no started row, as Claude Code answers a UUID it already read", script: "echo:lost,line:echoed"},
+		{name: "an echo with no started row after the first lifecycle row of a Claude Code whose version probe failed", script: "echo:lost,line:echoed", version: "garbage"},
 		{name: "an echo after its started row", script: "queued,started,init,echo,line:echoed,assistant,result:self:1,completed", taken: true},
 		{name: "an echo alone below the first release that writes lifecycle rows", script: "echo,line:echoed", preLifecycle: true, taken: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &stopClock{}
 			var r *rig
-			if row.preLifecycle {
+			switch {
+			case row.preLifecycle:
 				r = startRigWith(t, slices.Concat(noLifecycle, readAhead), clock, func(cfg *Config) { answerVersion(t, cfg, preLifecycleVersion) },
 					"-p", "--session-id", sessionID)
-			} else {
+			case row.version != "":
+				r = lifecycleShownWith(t, clock, func(cfg *Config) { answerVersion(t, cfg, row.version) })
+				r.logged("the Claude Code version is unknown")
+			default:
 				r = lifecycleShownWith(t, clock, nil)
 			}
 			inbox := r.dialInbox()
