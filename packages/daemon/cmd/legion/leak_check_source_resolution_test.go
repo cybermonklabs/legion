@@ -58,16 +58,17 @@ const (
 // no check, after that clearing; it refuses one that names another object then:
 // the refusal names the source's object when checked and now, says nothing was sent and to push
 // again, and the remote receives nothing. A source that names what it named when checked goes
-// out as checked, and over a local path a branch beside a ref whose name is the branch's full
-// name does too, since git names the branch to the hook by that full name and its native transport
-// sends the branch; a source that two refs of the class that decides now match, which git's push
-// refuses as well, is refused as a setup failure. Each row pushes its source to refs/heads/result
-// while a check, the push step of a trusted destination, or for a push to a local path the
-// clearing itself holds the push, and changes the repository in that time, after which it expects
-// one outcome of the reread (sourceOutcome). The pre-push hook runs this test binary as `legion`
-// (TestMain), and a trusted row names it a push step and a trusted list of the row's own
-// (testPrepushListEnv, testPrepushCheckEnv). A push from inside a bare repository runs the hook
-// with the environment git gives it there, which the command must know to clear the push as local.
+// out as checked. Over a local path that includes a branch or a tag beside a ref whose name is its
+// full name, since git names it to the hook by that full name and its native transport sends it;
+// over HTTP git refuses that push itself. Any other source that two refs of the class that
+// decides now match, which git's push refuses as well, is refused as a setup failure. Each row
+// pushes its source to refs/heads/result while a check, the push step of a trusted destination,
+// or for a push to a local path the clearing itself holds the push, and changes the repository in
+// that time, after which it expects one outcome of the reread (sourceOutcome). The pre-push hook
+// runs this test binary as `legion` (TestMain), and a trusted row names it a push step and a
+// trusted list of the row's own (testPrepushListEnv, testPrepushCheckEnv). A push from inside a
+// bare repository runs the hook with the environment git gives it there, which the command must
+// know to clear the push as local.
 func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 	t.Parallel()
 	head := func(sourceCommits) string { return "HEAD" }
@@ -218,6 +219,13 @@ func TestPrePushResolvesTheSourceAfterEveryCheck(t *testing.T) {
 		{name: "main beside refs/heads/refs/heads/main, pushed to a local path", source: branch, local: true, before: beside("refs/heads/refs/heads/main")},
 		{name: "main beside refs/tags/refs/heads/main, pushed to a local path", source: branch, local: true, before: beside("refs/tags/refs/heads/main")},
 		{name: "main beside refs/refs/heads/main, pushed to a local path", source: branch, local: true, before: beside("refs/refs/heads/main")},
+		{
+			name: "a tag v1 beside refs/heads/refs/tags/v1, pushed to a local path", source: func(sourceCommits) string { return "v1" }, local: true,
+			before: func(git fixturegit.Runner, repo string, c sourceCommits) {
+				git.Run(repo, "git", "tag", "v1", c.third)
+				beside("refs/heads/refs/tags/v1")(git, repo, c)
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, repo := t.TempDir(), t.TempDir()

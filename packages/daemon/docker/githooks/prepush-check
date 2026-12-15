@@ -30,9 +30,10 @@
 #     the commit's own directory and PREPUSH_FAILURE_MARKER the file native-failures in it. So each
 #     commit's native evidence takes its own default place, and the script keeps whatever must
 #     outlive the push (its tools and caches) outside PREPUSH_DIR, which this step removes. The nine
-#     name where the caller's git found its repository, index and objects, or one command's
-#     settings; the script finds its repository from its working directory. git's other
-#     repository variables (`git rev-parse --local-env-vars`) reach it on purpose:
+#     name the caller's repository, work tree, index, objects and the directory it ran in, give one
+#     command's settings, or say whether git may take its directory as a work tree; the script finds
+#     its repository from its working directory. git's other repository variables (`git rev-parse
+#     --local-env-vars`) reach it on purpose:
 #     GIT_CONFIG_COUNT and its keys and values are the runtime's pins, which every git of the pod
 #     runs under; GIT_NO_REPLACE_OBJECTS and GIT_REPLACE_REF_BASE keep the view of objects under
 #     which git named the pushed commits; GIT_GRAFT_FILE and GIT_SHALLOW_FILE describe the history

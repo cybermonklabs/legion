@@ -216,7 +216,8 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 // local path or over ssh takes, sends the object it named to the hook, and its sources are read
 // again by the same rules. The refs any source can match are read with one git for the whole push
 // (Guard.pushSourceRefs), and a push of deletions alone reads nothing. A read that fails, and a
-// source that is no ref's full name and matches more than one ref, refuse as a setup failure.
+// source that two refs of the class that decides match (Guard.pushSourceObject), refuse as a
+// setup failure.
 func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 	what := PushName(req.Remote)
 	if !slices.ContainsFunc(req.Updates, func(update Update) bool { return !update.deletion() }) {
