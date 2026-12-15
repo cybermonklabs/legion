@@ -209,3 +209,53 @@ func TestAReplayedRefusalOfAnAcknowledgedSendClearsTheMarkInEitherOrder(t *testi
 		})
 	}
 }
+
+// A send whose turn started, and confirmed the task, before the send's acknowledgement reached the
+// machine (ackedInTurn), and Oh My Pi's refusal of that send, replayed by the shim on a later
+// connection, reaching the machine before the acknowledgement does. The turn was not the send's
+// own, and the task was not sent through the refusal's connection or a newer one, so the refusal
+// takes the confirmation back (takesBackConfirmed), and the task goes back unread under a new id,
+// in either order: ackedInTurn reads the kept refusal once the acknowledgement is decided, as acked
+// does.
+func TestAReplayedRefusalOfASendAcknowledgedInItsTurnTakesTheConfirmationBackInEitherOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		afterOutcome bool
+	}{
+		{name: "before the outcome"},
+		{name: "after the outcome", afterOutcome: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateReady)
+			gated := newGatedConn()
+			h.conns.Register(testToken, gated)
+			waitAsked, releaseOutcome := holdSendOutcome(t, h)
+			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Generation: 7}); err != nil {
+				t.Fatal(err)
+			}
+			sent := waitFor(t, "the send", gated.entered)
+			gated.release <- struct{}{}
+			waitAsked()
+			// The turn starts, and confirms the task, before the acknowledgement reaches the machine.
+			if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken, DeliveryID: sent}); err != nil {
+				t.Fatalf("the turn's start: %v", err)
+			}
+			if c := h.claim(); c.Pending == nil || c.Pending.ConfirmedAt.IsZero() {
+				t.Fatalf("the turn's start left the claim holding %+v, want the task confirmed", c.Pending)
+			}
+			if !tc.afterOutcome {
+				refuseUnawaited(t, h, gated, sent, runtime.OutcomeAgentBusy, 1)
+			}
+			releaseOutcome()
+			h.m.Wait()
+			if tc.afterOutcome {
+				refuseUnawaited(t, h, gated, sent, runtime.OutcomeAgentBusy, 1)
+				h.m.Wait()
+			}
+			if c := h.claim(); c.Pending == nil || c.Pending.ID == sent || !c.Pending.ConfirmedAt.IsZero() {
+				t.Fatalf("after the acknowledgement and the refusal the claim holds %+v, want the task taken back unconfirmed under a new id", c.Pending)
+			}
+		})
+	}
+}
