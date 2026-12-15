@@ -725,10 +725,11 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
 }
 
-// ErrBM25CountsFillGone means the fill's progress record is missing: the row
-// 20261213152844 inserts into search_items_bm25_fill, or the table itself; or a function that
-// migration creates and the fill's statements call, search_items_bm25_fingerprint or one beside it.
-var ErrBM25CountsFillGone = errors.New("the BM25 counts fill's progress row or a function its migration creates is missing")
+// ErrBM25CountsFillGone means a statement the store passes through progressRowGone found the
+// fill's progress row gone, or a table or function it uses missing: the read of done, the boot's
+// reopen (search_items_bm25_fingerprint, search_items_bm25_config, search_items_bm25_counts, from
+// 20261213152844) and the read of the batch's cursor in search_items_bm25_fill.
+var ErrBM25CountsFillGone = errors.New("the BM25 counts fill cannot read its progress row, or a table or function it uses is missing")
 
 // The lines the BM25 counts fill writes. A pass already finished writes none of them
 // (FillBM25CountsWhen).

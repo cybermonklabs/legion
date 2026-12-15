@@ -1,5 +1,5 @@
 kind: Changed
-body: The BM25 counts fill's and the meaning vector fill's stop line, and their errors, say the fill is missing its progress row or a function its migration creates, either of which stops it for good; they named only the progress row, so a migration function's absence (undefined_function) was logged under the wrong cause.
+body: The BM25 counts fill's and the meaning vector fill's stop line, and their errors, say the fill cannot read its progress row, or a table or function it uses is missing; they named only the progress row. For the meaning vector fill any missing table or function its batch uses stops it for good. For the BM25 counts fill only the read of done, the boot's reopen and the read of the batch's cursor stop it; a missing search_items_bm25_chunks or search_items_bm25_min_bytes, or a function dropped after the boot, is logged and tried again every five minutes.
 time: 2026-12-15T12:48:20.14466498Z
 custom:
     Issue: pr9666

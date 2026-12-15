@@ -11,10 +11,10 @@ import (
 // ErrMeaningVectorsFillPaused asks the caller to retry a paused batch or one that yielded to a writer.
 var ErrMeaningVectorsFillPaused = errors.New("meaning vector fill is paused or yielded to a writer")
 
-// ErrMeaningVectorsFillProgressGone means the fill cannot read its progress row, or a function
-// migration 20261212052520 creates and its batch calls, meaning_vectors_fill_batch or a function
-// that one calls such as meaning_vectors_owner, is missing.
-var ErrMeaningVectorsFillProgressGone = errors.New("the meaning vector fill's progress row or a function its migration creates is missing")
+// ErrMeaningVectorsFillProgressGone means the fill cannot read its progress row, or a table or
+// function its batch (meaning_vectors_fill_batch, from 20261212052520) or its read of done uses is
+// missing, meaning_vectors_owner, which the batch calls in its body, included.
+var ErrMeaningVectorsFillProgressGone = errors.New("the meaning vector fill cannot read its progress row, or a table or function it uses is missing")
 
 // MeaningVectorsFillBatchResult is the committed batch and the WAL written by the cluster while it ran.
 type MeaningVectorsFillBatchResult struct {
