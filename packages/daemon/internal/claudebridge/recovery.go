@@ -60,8 +60,8 @@ import (
 // refused receipts line (receiptsOwed), and withdrawn whether a withdrawn record names the attempt
 // itself: claude-envoy 7.3.0's card names its Send only in its envelope, so its handover names no
 // message a withdrawal of that Send could match (recoverAttempt). intentOf is the stop of this
-// bridge whose intent stopTarget is (holdIntents), which decides nothing until that stop's outcome
-// is known (intentWaits). unsynced is whether its take is recorded unsynced, or that record is
+// bridge whose intent stopTarget is (holdIntents), which decides nothing until that stop answers
+// stopped (intentWaits). unsynced is whether its take is recorded unsynced, or that record is
 // queued (recordUnsynced).
 type attemptState struct {
 	handover     *JournalRecord
@@ -87,11 +87,11 @@ func (s *attemptState) stopIntent() bool {
 	return s.stopTarget != nil && s.stopTarget.Message != ""
 }
 
-// intentWaits is whether the stop whose intent targets the attempt has neither its result, which
-// lets the intent apply, nor passed its bound with none, which drops it (releaseStop): a read until
-// then that finds the Send absent leaves it held, neither withdrawn nor handed over again.
+// intentWaits is whether the stop whose intent targets the attempt has not answered yet: answered
+// stopped, it lets the intent apply, and any other answer drops the intent (releaseStop). A read
+// until then that finds the Send absent leaves it held, neither withdrawn nor handed over again.
 func (s *attemptState) intentWaits() bool {
-	return s.intentOf != nil && !s.intentOf.resulted && !s.intentOf.released
+	return s.intentOf != nil && s.intentOf.answer == nil
 }
 
 const (
