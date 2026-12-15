@@ -3084,12 +3084,13 @@ func (m *Machine) HandleStart(ctx context.Context, ev Event) (launched <-chan st
 // answer before it ends: a stale registration is refused before its relaunch stops the process
 // that registered (staleRegistration). answered receives that answer, once, where the decision
 // settles one early, and nothing where it settles none. The caller calls written once it has
-// written that answer out, and the decision waits for that call, or for earlyAnswerWait, before it
-// stops the process, so the agent in it is sent the refusal before it is stopped rather than
-// stopped while its request waits. done receives what Handle answers once the decision ends. Both
-// channels are buffered, so a caller that answered at answered and never reads done holds nothing
-// up; written may be called more than once, and need not be called for a decision that settled no
-// answer early. The decision runs on ctx, the caller's, as HandleStart's does.
+// written that answer out, and the decision waits for that call, for earlyAnswerWait or for ctx's
+// end, whichever comes first, before it stops the process, so the agent in it is sent the refusal
+// before it is stopped rather than stopped while its request waits. done receives what Handle
+// answers once the decision ends. Both channels are buffered, so a caller that answered at
+// answered and never reads done holds nothing up; written may be called more than once, and need
+// not be called for a decision that settled no answer early. The decision runs on ctx, the
+// caller's, as HandleStart's does.
 func (m *Machine) HandleAnswering(ctx context.Context, ev Event) (answered <-chan error, written func(), done <-chan error) {
 	a := &answering{answer: make(chan error, 1), written: make(chan struct{})}
 	answer := make(chan error, 1)
