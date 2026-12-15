@@ -331,12 +331,20 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   have hno : ∀ g ∈ (step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2,
       ¬ (g.kind = EffectOweTask ∨ g.kind = EffectJoin) := by
     decide
-  obtain ⟨-, o, -, -, ⟨hb, -⟩ | ⟨-, g, hg, hk⟩⟩ :=
+  have hnoTake : ∀ g ∈ (step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2,
+      g.kind ≠ EffectTakeMerge := by decide
+  obtain ⟨-, o, -, -, ⟨hb, -⟩ | ⟨_, hcause⟩⟩ :=
     h (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)
       ((step (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail)).2.getD 0 default)
       (by decide) (by decide)
   · exact absurd hb (by decide)
-  · exact hno g hg (hk.imp (fun h => h.1) (fun h => h.1))
+  · rcases hcause with ⟨g, hg, hk⟩ | ⟨g, hg, hk, _, _, _⟩ | hbase
+    · exact hno g hg (hk.imp (fun h => h.1) (fun h => h.1))
+    · exact hnoTake g hg hk
+    · have : ¬ MergeBaseCause (owing auditing (owedAt 2 Implementer "i" "b")) (NewReport 200 auditorFail) o := by
+        simp [MergeBaseCause, EventPull, NewReport, EventReport, EventPullRequest, owing, auditing, at_,
+          PullRequestOpen, PullRequestMerged]
+      exact this hbase
 
 /-- info: 'Workflow.Faults.MootAnyBy.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
