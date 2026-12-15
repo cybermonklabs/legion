@@ -1390,9 +1390,15 @@ func (b *bridge) fromClaude(line []byte) {
 	case "user":
 		// A user message Claude Code took from stdin comes back marked isReplay; the others are
 		// its own, which the bridge does not read: tool results.
-		if head.IsReplay {
-			b.echoed(decoded[string](head.UUID))
+		if !head.IsReplay {
+			break
 		}
+		uuid := decoded[string](head.UUID)
+		if !b.echoTakes(uuid) {
+			b.log.Printf("Claude Code echoed %s with no started state since the bridge wrote it, as it answers a line whose UUID it already read: the echo takes nothing", uuid)
+			break
+		}
+		b.echoed(uuid)
 	case "system":
 		if head.Subtype == "init" {
 			b.systemInit(head.Model, decoded[[]string](head.UserMessageUUIDs))
@@ -1511,9 +1517,10 @@ func providerFailed(res resultLine) bool {
 // `init` (as fakeClaude plays it), and a stop can end a step after its `init` and before Claude
 // Code checks its prompt, with no echo and no turn run
 // (testdata/interrupt-before-prompt-check.jsonl). The echo says Claude Code took the input
-// (echoed), and the native transcript says it was written (nativeWrites). The evidence rule reads
-// each row of a delivery's frame first (frameLifecycle), so a final row that ends the step has
-// already decided what it decides of the delivery.
+// (echoed), where Claude Code writes lifecycle rows only once a started row of a delivery's frame
+// came before it (echoTakes), and the native transcript says it was written (nativeWrites). The
+// evidence rule reads each row of a delivery's frame first (frameLifecycle), so a final row that
+// ends the step has already decided what it decides of the delivery.
 func (b *bridge) commandLifecycle(command, state string) {
 	reads := b.reads
 	b.frameLifecycle(command, state)

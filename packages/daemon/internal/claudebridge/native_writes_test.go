@@ -1225,11 +1225,13 @@ func TestReadsThatKeepFailingRefuseAnAgentsMessageAndKeepItToWrite(t *testing.T)
 // order of its lines. An agent's message whose step ended without its echo holds its answer while
 // the reads of the transcript fail, and the person's Send behind it on that connection still
 // reaches Claude Code, which takes it, while those reads keep failing; the Send's answer follows
-// the agent's refusal at the bound, which the clock passes as in the rows above.
+// the agent's refusal at the bound, which the clock passes as in the rows above. Claude Code
+// predates lifecycle rows (preLifecycleVersion), as one that writes none does, so the Send's echo
+// alone takes it (echoTakes).
 func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *testing.T) {
 	const sendUUID = "44444444-4444-4444-8444-444444444444"
 	clock := &stopClock{}
-	r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
+	r := startRigWith(t, noLifecycle, clock, func(cfg *Config) { answerVersion(t, cfg, preLifecycleVersion) }, "-p", "--session-id", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	inbox.writeLine(InboxDelivery{ID: "agent", UUID: dispatchUUID, Content: "dropped say an agent's message"})
@@ -1255,11 +1257,13 @@ func TestAPersonsSendBehindAnAgentsMessageReachesClaudeCodeWhileReadsFail(t *tes
 // which claude-envoy writes once it has that answer, reaches Claude Code and is taken while that
 // read is still held. Claude Code is written each Send once. The clock runs the bound the first
 // Send's wait for the first read took first, and then the bound of its hand-over, which its step's
-// end ended, so the step's bound passes at 3*unreadBound.
+// end ended, so the step's bound passes at 3*unreadBound. Claude Code predates lifecycle rows
+// (preLifecycleVersion), as one that writes none does, so the next Send's echo alone takes it
+// (echoTakes).
 func TestASendWhoseReadNeverEndsIsRefusedAtItsBound(t *testing.T) {
 	const laterUUID = "44444444-4444-4444-8444-444444444444"
 	clock := &stopClock{}
-	r := startRig(t, noLifecycle, clock, "-p", "--session-id", sessionID)
+	r := startRigWith(t, noLifecycle, clock, func(cfg *Config) { answerVersion(t, cfg, preLifecycleVersion) }, "-p", "--session-id", sessionID)
 	held := r.holdTranscriptIn("held")
 	inbox := r.dialInbox()
 	inbox.writeLine(InboxDelivery{ID: "pasted", UUID: dispatchUUID, Message: "dispatch-pasted", Content: "<bash-stdout>the person pasted this output</bash-stdout>"})
