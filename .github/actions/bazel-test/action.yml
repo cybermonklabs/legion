@@ -83,8 +83,9 @@ runs:
         fi
         # The identity holds the pins of the service images and runtime tools a test can run, and
         # the option lines of .bazelrc, not its comments or blank lines: an option that changes only
-        # how Bazel runs a test (its spawn strategy, its sandbox) is in no other part of the key, and
-        # no test holds the file. It holds no workflow: a workflow edit changes a test's key only
+        # how Bazel runs a test (its spawn strategy, its sandbox) is in no other part of the key.
+        # The base-worktree planner test reads .bazelrc directly. The identity holds no workflow:
+        # a workflow edit changes a test's key only
         # through an input of that test (the file in its data, a --test_env value, a pin of these
         # files).
         LEGION_TEST_RUNTIME_ID=$({ sha256sum -- .github/ci-images.yaml .github/ci-tools.yaml; grep -Ev '^[[:space:]]*(#|$)' .bazelrc; } | sha256sum)

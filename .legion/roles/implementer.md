@@ -39,8 +39,9 @@
   Keep `Replaces #N` on a replacing pull request, `Superseded by #N` on a replaced one, and `Control:` on a control pull request.
 
 - **CI lanes.**
-  A pull request runs the fast checks, and the merge queue runs a slow suite on the tree that the change lands as.
-  Add a `lane:<output>` label only for a need that the body names: a `ci_check` that names the job, a test that only that suite runs, or that suite's failure that took the pull request out of the queue.
+  `.github/ci/pull-request-held-back.json` lists the held-back jobs, and `.github/workflows/ci.yaml` also keeps `worker-image` and `private-names` off pull requests; no label changes that.
+  A `before_merge` `ci_check` names none of the jobs or legs it lists, nor `worker-image` or `private-names`.
+  Check a held-back job's targets with its own commands, as `CONTRIBUTING.md` says, and start no whole `ci.yaml` run by hand.
 
 - **No test of a prompt's words.**
   The size test of `packages/daemon/internal/prompts` reads sizes only: a change that grows a composed role text raises its ceiling there, in the same change.
