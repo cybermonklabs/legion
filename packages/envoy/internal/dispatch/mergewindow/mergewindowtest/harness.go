@@ -97,6 +97,7 @@ type GitHub struct {
 	runApps       map[int64]int64
 	runReadStatus int
 	runReads      int
+	appReadStatus int
 	posted        []PostedCheckRun
 	failMethod    string
 	failStatus    int
@@ -241,6 +242,13 @@ func (g *GitHub) RefuseRunRead(status int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runReadStatus = status
+}
+
+// RefuseAppRead makes subsequent App identity reads return status; zero restores reads.
+func (g *GitHub) RefuseAppRead(status int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.appReadStatus = status
 }
 
 // RunReads returns the number of single-run reads.
@@ -961,6 +969,10 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && path == "/app":
 		g.publicationAppReads++
+		if g.appReadStatus != 0 {
+			g.encode(w, g.appReadStatus, map[string]any{"message": "App read failed"})
+			return
+		}
 		g.encode(w, http.StatusOK, map[string]any{"id": 1, "slug": "merge-window-test"})
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/check-runs") && strings.Contains(path, "/commits/"):
 		g.publicationReads++

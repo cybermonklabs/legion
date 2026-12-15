@@ -1645,6 +1645,7 @@ func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 		body           string
 		appID          int64
 		readStatus     int
+		appReadStatus  int
 		forget         bool
 		noConfiguredID bool
 	}{
@@ -1653,7 +1654,8 @@ func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 		{name: "same app", body: invalidAppID, appID: 1},
 		{name: "readback fails", body: invalidAppID, appID: 2, readStatus: http.StatusBadGateway},
 		{name: "run names no app", body: invalidAppID},
-		{name: "missing configured app identity", body: invalidAppID, appID: 2, noConfiguredID: true},
+		{name: "unconfigured app id uses GitHub identity", body: invalidAppID, appID: 2, noConfiguredID: true, forget: true},
+		{name: "app identity read fails", body: invalidAppID, appID: 2, appReadStatus: http.StatusBadGateway},
 		{name: "unrelated forbidden", body: `{"message":"Resource not accessible by integration"}`, appID: 2},
 		{name: "secondary rate limit", body: `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, appID: 2},
 	} {
@@ -1661,13 +1663,14 @@ func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 			t.Parallel()
 			x := newPair(t)
 			h, w := x.h, x.w
-			h.Pass()
 			if row.noConfiguredID {
 				h.Evaluator.GitHub = h.GitHubClientWithID(0)
 			}
+			h.Pass()
 			first := w.require(t, "initial run", create(x.p, "success", freeTitle(1)))[0]
 			h.GitHub.SetRunApp(first.ID, row.appID)
 			h.GitHub.RefuseRunRead(row.readStatus)
+			h.GitHub.RefuseAppRead(row.appReadStatus)
 			h.GitHub.RefuseWritesWithBody(http.MethodPatch, http.StatusForbidden, 1, row.body)
 			attempts := h.GitHub.Attempts()
 			h.Issue("ACME-1", "ACME", 3, "M")

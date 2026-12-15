@@ -1505,8 +1505,8 @@ func (e *Evaluator) post(p *publication, c change) {
 		case hasStatus && !c.create && status.Status == 403 && strings.HasPrefix(status.Message(), "Invalid app_id"):
 			// A refused patch alone does not prove who owns the run.
 			run, readErr := e.GitHub.CheckRun(ctx, p.token, p.owner, p.name, id)
-			appID := e.GitHub.ConfiguredAppID()
-			if readErr == nil && appID > 0 && run.AppID > 0 && run.AppID != appID {
+			appID, _, appErr := e.GitHub.AppIdentity(ctx)
+			if readErr == nil && appErr == nil && appID > 0 && run.AppID > 0 && run.AppID != appID {
 				tag, deleteErr := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3`, repo, c.verdict.Head, id)
 				if deleteErr != nil {
 					log.Error("dispatch: merge window: forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", deleteErr)
@@ -1514,7 +1514,7 @@ func (e *Evaluator) post(p *publication, c change) {
 					log.Info("dispatch: merge window: forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID)
 				}
 			} else {
-				log.Info("dispatch: merge window: retain a refused run", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", readErr)
+				log.Info("dispatch: merge window: retain a refused run", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", errors.Join(readErr, appErr))
 			}
 		case hasStatus && !c.create && (status.Status == 404 || status.Status == 410):
 			// GitHub's answer establishes that the target is gone.

@@ -504,14 +504,6 @@ type Client struct {
 	installationRepos *ttlCache[int64, []string]
 }
 
-// ConfiguredAppID is the numeric identity of the configured App, or zero if unspecified.
-func (c *Client) ConfiguredAppID() int64 {
-	if c == nil {
-		return 0
-	}
-	return c.app.ID
-}
-
 // RequestDeadline is the end a test gave each API call the client sends (WithRequestDeadline): the
 // zero value where none was given, and for a nil *Client, the valid "no app credentials yet"
 // state main keeps where no App key is configured. Nothing in this package reads it; its reader,
