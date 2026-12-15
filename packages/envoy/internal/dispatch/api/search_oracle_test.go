@@ -2279,15 +2279,16 @@ func searchKindFilters(index int) []searchFilter {
 // costs no more than their average (plan_cache_mode = auto).
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
 
-// searchWithoutApproximateIndexes is the statement that drops, inside the transaction R3 reads
-// main's meaning statement in, every index whose access method can answer approximately (hnsw and
-// ivfflat), so that no read of the statement walks one and the nearest candidates are found
-// exactly; every other index, each of which answers exactly, stays usable. runSearchStatement
-// rolls the transaction back, so the next read finds every index again. DROP INDEX holds the
-// table's ACCESS EXCLUSIVE lock until then, and nothing else reads the kind's clone meanwhile: a
-// kind's subtests run one after another on a database of their own. On N2 it read main's joined
-// statement for one project in 0.21 to 0.24 s, the same rows in the same order as with every
-// index scan off, which took 5.4 to 5.6 s (run 49551947137).
+// searchWithoutApproximateIndexes is the statement that drops, inside the transaction a reference
+// read runs in, every index whose access method can answer approximately (hnsw and ivfflat), so
+// that no read of the statement walks one and the nearest candidates are found exactly; every
+// other index, each of which answers exactly, stays usable. runSearchStatement rolls the
+// transaction back, so the next read finds every index again.
+//
+// Each caller sends it only where nothing else reads that database while the transaction lasts:
+// DROP INDEX holds the table's ACCESS EXCLUSIVE lock until the rollback, so a read of another
+// test or another goroutine on the same database would wait for it. Each caller here holds a
+// clone of its own and runs its subtests one after another.
 const searchWithoutApproximateIndexes = `do $$
 	declare approximate record;
 	begin
