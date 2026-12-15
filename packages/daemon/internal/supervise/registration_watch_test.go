@@ -33,7 +33,8 @@ func wantNoWatch(t *testing.T, h *harness, why string) {
 // which its ready must beat; and none once the agent is ready. Each names the process the deadline
 // watches by its incarnation, and the launch-failure limit of the machine's own policy.
 //
-// The control: publish without the watch, and every row fails at its first read.
+// The control: publish without the watch, and each of this file's tests fails at its first read
+// of an armed watch (here the one after the launch).
 func TestTheRegistrationWatchFollowsTheDeadlineFromTheLaunchToTheReady(t *testing.T) {
 	h := newBareHarness(t)
 	h.rt.ProvisionGrace = 10 * testBoot

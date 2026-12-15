@@ -2322,7 +2322,8 @@ Closing the terminal leaves the project without one, and the daemon logs
     registered and said it is ready by then. The first shim hello moves the deadline from the
     launch's provisioning bound to the base registration bound.
   - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the
-    claim was last retried.
+    claim was last retried. A production check's retry with one attempt left keeps the count one
+    short of the limit.
   - `launchFailureLimit`: `launch_failure_limit`, the count at which the claim fails. That many
     failed launches within an hour also hold its next launch (`launch-held`).
 

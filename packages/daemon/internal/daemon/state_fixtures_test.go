@@ -282,7 +282,14 @@ func (s *seeding) served(c composition) []byte {
 	// token counts by hand. The image probe's report is set after, as run sets it.
 	var machines *supervisor
 	if c.armed {
+		// The boot restores each claim at its start, so a restored claim's timers, its
+		// registration deadline among them, run from c.startedAt, not from the read: two reads of
+		// one daemon show one deadline. The clock then stands at the read again.
+		if !c.startedAt.IsZero() {
+			clock.at = c.startedAt
+		}
 		machines = armedStateFixtureMachines(s.t, cfg, clock, claims)
+		clock.at = c.now
 	} else {
 		machines = supervisorOf(s.t, claims...)
 	}

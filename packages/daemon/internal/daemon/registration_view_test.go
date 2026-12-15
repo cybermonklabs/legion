@@ -116,11 +116,27 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 		if err := r.st.PutClaim(r.ctx, supervise.StoredClaim(other)); err != nil {
 			t.Fatalf("write another stored incarnation: %v", err)
 		}
+		// The machine still watches the process it launched: it is launching over that process,
+		// with no wake waiting and no decision in flight, which is the state whose deadline the
+		// stored-count read above showed. So the absence below is the fence's alone: the stored
+		// claim now records another process than the one the deadline watches.
+		if m := r.machine(c.Token); m.Deciding() != nil {
+			t.Fatalf("%s's machine is deciding at the read", c.Token)
+		} else if view := m.View(); view.Claim.State != supervise.StateLaunching || view.WakeWaiting != nil ||
+			view.Claim.Locator == nil || view.Claim.Locator.Incarnation != stored.Locator.Incarnation {
+			t.Fatalf("%s's machine is %s over %+v (wake %+v), want it launching over the process %s it watches",
+				c.Token, view.Claim.State, view.Claim.Locator, view.WakeWaiting, stored.Locator.Incarnation)
+		}
 		for route, body := range registrationBodies(t, r, issue, api.DaemonAPIVersion()) {
 			wantNoRegistration(t, route+" another incarnation", registrationClaim(t, body, route == "state", issue, claim.RoleArchitect))
 		}
 	})
 
+	// A launch that waits in the pacing has started no process, so no deadline watches one and its
+	// claim records none: the absence here is that of a claim with no process (the publish and the
+	// fence both require one). The park of a relaunch over a recorded process is the next subtest's.
+	// The other issue's architect, which the burst let out, carries all three keys in the same
+	// state body, so the absence is the wait's and not a body that shows no deadline at all.
 	t.Run("a launch waiting in the pacing has no deadline", func(t *testing.T) {
 		r := registrationRig(t, func(cfg *config.Config) { cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst = 8, 1 })
 		for i := 1; i <= 2; i++ {
@@ -141,12 +157,28 @@ func TestTheClaimViewServesTheRegistrationDeadlineAndTheLaunchFailures(t *testin
 		if len(r.rt.launchesOf(waiting.Claim)) != 0 {
 			t.Fatal("the paced launch already started")
 		}
+		launchedIssue := r.issue(1)
+		if launchedIssue == waiting.Issue {
+			launchedIssue = r.issue(2)
+		}
+		launched := r.token(launchedIssue, claim.RoleArchitect)
+		testwait.Eventually(t, "the burst's launch of the other architect", func() bool {
+			return len(r.rt.launchesOf(launched)) == 1 && r.claim(launched).Locator != nil
+		})
+		r.machine(launched).Wait()
 		for route, body := range registrationBodies(t, r, waiting.Issue, api.DaemonAPIVersion()) {
 			view := registrationClaim(t, body, route == "state", waiting.Issue, waiting.Role)
 			wantNoRegistration(t, route+" pacing wait", view)
 			// The body names the wake beside the claim it will wake, so it was read during the wait.
 			if _, waits := view["wake"]; !waits {
 				t.Errorf("%s: the paced %s names no wake: the body was not read during its wait", route, waiting.Claim)
+			}
+			if route == "state" {
+				for _, key := range registrationViewKeys {
+					if _, carried := registrationClaim(t, body, true, launchedIssue, claim.RoleArchitect)[key]; !carried {
+						t.Errorf("state: the launched %s carries no %s beside the paced %s", launched, key, waiting.Claim)
+					}
+				}
 			}
 		}
 	})

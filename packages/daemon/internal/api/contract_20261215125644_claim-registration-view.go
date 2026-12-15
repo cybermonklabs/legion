@@ -5,7 +5,8 @@ package api
 // registration gains three keys: `registrationDeadline`, when the daemon retires and relaunches
 // that process if its agent has not registered and said it is ready by then; `launchFailures`, how
 // many of the claim's launches failed since its agent was last ready or the claim was last retried,
-// zero included; and `launchFailureLimit`, `launch_failure_limit`, the count at which the claim
+// zero included (a production check's retry with one attempt left keeps it one short of the
+// limit); and `launchFailureLimit`, `launch_failure_limit`, the count at which the claim
 // fails. The deadline and the limit are the machine's (supervise.RegistrationWatch, which the
 // machine publishes beside its view): from the launch, the base bound with the runtime's
 // provisioning bound beside it; from the shim's first hello, the base bound alone; from the
