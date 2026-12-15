@@ -12,15 +12,36 @@ import (
 
 const (
 	initializeTimeout = 30 * time.Second
-	turnStopTimeout   = 3 * time.Second
 	initializeID      = "legion-initialize"
 	interruptPrefix   = "legion-interrupt-"
 	cancelPrefix      = "legion-cancel-"
 )
 
+const (
+	// legacyStopBound is the bound of a stop whose line states no wait, as claude-envoy 7.3.0's
+	// does: that plugin gives the stop up at 3.5 s and drops an answer that comes later.
+	legacyStopBound = 3 * time.Second
+	// stopAnswerRoom is the part of the wait a stop's line states that the bridge leaves for its
+	// answer to reach the plugin.
+	stopAnswerRoom = 500 * time.Millisecond
+)
+
+// stopRequest is a stop line: wait is how long its plugin waits for the answer (wait_ms), and 0
+// where the line states none.
 type stopRequest struct {
 	id, turn string
+	wait     time.Duration
 	answer   chan<- InboxAnswer
+}
+
+// bound is how long a stop of req waits for its step's result before it is answered without one:
+// the line's wait less stopAnswerRoom, so the answer reaches the plugin while it still waits, or
+// legacyStopBound where the line states no wait.
+func (req stopRequest) bound() time.Duration {
+	if req.wait == 0 {
+		return legacyStopBound
+	}
+	return req.wait - stopAnswerRoom
 }
 
 // turnStop belongs to the current step of the named turn. It captures the deliveries queued
@@ -146,7 +167,7 @@ func (b *bridge) requestStop(req stopRequest, deferred bool) {
 	default:
 		b.pendingStop = &turnStop{
 			requests: []stopRequest{req}, before: b.arrivals, deferred: deferred,
-			bound: b.cfg.clock().After(turnStopTimeout), started: time.Now(),
+			bound: b.cfg.clock().After(req.bound()), started: time.Now(),
 		}
 		switch {
 		case b.recordingFrame != nil:

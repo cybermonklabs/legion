@@ -463,7 +463,7 @@ func TestOversizedNativeOutputIsBoundedWhileStoreAndStopWait(t *testing.T) {
 		}
 	}
 	stopped := r.requestStop("stop", turn)
-	r.waitFor("a stop bound to be armed", armed(turnStopTimeout))
+	r.waitFor("a stop bound to be armed", armed(stopBound))
 	// The store holds the first output, so the stop's records of its turn are not durable: it
 	// sends its interrupt at pressBound with them pending.
 	r.waitFor("the stop's press bound to be armed", armed(pressBound))
@@ -476,7 +476,7 @@ func TestOversizedNativeOutputIsBoundedWhileStoreAndStopWait(t *testing.T) {
 		defer storage.mu.Unlock()
 		return len(storage.files) == 4
 	})
-	fire(turnStopTimeout)
+	fire(stopBound)
 	stopped.stopAnswer("stop", "not_taken")
 	r.quiet()
 	var before, after runtime.MemStats
@@ -835,13 +835,13 @@ func storeRecordsAgain(files *journalFiles, sink *journalStore, clock *stopClock
 // clock where nothing answered it, so that a stop only its bound answers is answered not_taken.
 func (r *rig) stopAnsweredOrBound(clock *stopClock, id string) {
 	r.t.Helper()
-	if testwait.Holds(turnStopTimeout, 5*time.Millisecond, func() bool { return strings.Contains(r.log.String(), "stop "+id+" of turn ") }) {
+	if testwait.Holds(stopBound, 5*time.Millisecond, func() bool { return strings.Contains(r.log.String(), "stop "+id+" of turn ") }) {
 		return
 	}
 	clock.mu.Lock()
 	defer clock.mu.Unlock()
 	for _, timer := range clock.waiting {
-		if timer.length == turnStopTimeout {
+		if timer.length == stopBound {
 			timer.fires <- time.Unix(0, 0)
 			return
 		}
@@ -932,8 +932,8 @@ func TestAStopIsAnsweredFromAHeldResultAndWithdrawsTheQueuedSends(t *testing.T) 
 	r.release("stop-result")
 	r.stopAnsweredOrBound(clock, "stop")
 	stop.stopAnswer("stop", "stopped", releasedCardMessage, "dispatch-second")
-	if took := r.stopTook("stop"); took >= turnStopTimeout {
-		t.Fatalf("the stop was answered in %v, past its bound of %v", took, turnStopTimeout)
+	if took := r.stopTook("stop"); took >= stopBound {
+		t.Fatalf("the stop was answered in %v, past its bound of %v", took, stopBound)
 	}
 	withdrawn := "withdrawn by a stop of turn " + turn
 	person.deliveryAnswer(releasedCardMessage, withdrawn, "withdrawn")
@@ -1033,8 +1033,8 @@ func TestAStopAtTheReadCapReadsOnIntoTheSpool(t *testing.T) {
 	}
 	r.stopAnsweredOrBound(clock, "stop")
 	stop.stopAnswer("stop", "stopped")
-	if took := r.stopTook("stop"); took >= turnStopTimeout {
-		t.Fatalf("the stop was answered in %v, past its bound of %v", took, turnStopTimeout)
+	if took := r.stopTook("stop"); took >= stopBound {
+		t.Fatalf("the stop was answered in %v, past its bound of %v", took, stopBound)
 	}
 	r.logged(fmt.Sprintf("past its cap of %d bytes, into the spool", recordingBacklogLimit))
 	r.logged("bytes read past the cap wait in the spool")

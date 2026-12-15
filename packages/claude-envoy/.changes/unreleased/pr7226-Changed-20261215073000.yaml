@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A Stop behind the Legion bridge now waits 4.5 s for the bridge's answer, not 3.5 s, and its stop
+  line states that wait (`wait_ms`). A bridge that reads it bounds the Stop to the wait less 500 ms
+  for the answer, so a turn that ends interrupted within 4 s of the Stop is answered as a Stop that
+  took. A bridge that predates `wait_ms` keeps its 3 s bound.
+time: 2026-12-15T07:30:00Z
+custom:
+  Issue: pr7226

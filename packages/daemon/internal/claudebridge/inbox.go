@@ -255,8 +255,9 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			}
 			var d struct {
 				InboxDelivery
-				Kind string `json:"kind"`
-				Turn string `json:"turn"`
+				Kind   string `json:"kind"`
+				Turn   string `json:"turn"`
+				WaitMS *int64 `json:"wait_ms"`
 			}
 			answer := make(chan InboxAnswer, 1)
 			var request event
@@ -288,8 +289,14 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 				refusal = "an inbox stop line has no id"
 			case d.Kind == "stop" && d.Turn == "":
 				refusal = "an inbox stop line has no turn"
+			case d.Kind == "stop" && d.WaitMS != nil && *d.WaitMS <= stopAnswerRoom.Milliseconds():
+				refusal = fmt.Sprintf("an inbox stop line's wait_ms must be above the %d ms the bridge keeps for its answer", stopAnswerRoom.Milliseconds())
 			case d.Kind == "stop":
-				request = event{stop: &stopRequest{id: d.ID, turn: d.Turn, answer: answer}}
+				var wait time.Duration
+				if d.WaitMS != nil {
+					wait = time.Duration(*d.WaitMS) * time.Millisecond
+				}
+				request = event{stop: &stopRequest{id: d.ID, turn: d.Turn, wait: wait, answer: answer}}
 			case d.Kind == "receipts" && d.ID == "":
 				refusal = "an inbox receipts line has no id"
 			case d.Kind == "receipts":

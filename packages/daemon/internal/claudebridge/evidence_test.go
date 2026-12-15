@@ -1258,7 +1258,7 @@ func TestAStopWhileAFrameWithNoStateIsUndecidedGivesBackTheSendSavedBehindIt(t *
 	if r.journalHolds(JournalWithdrawn, gUUID) == nil {
 		t.Fatalf("the stop sent its cancel before G's withdrawal was durable:\n%+v", r.journal())
 	}
-	clock.advance(turnStopTimeout)
+	clock.advance(stopBound)
 	stop.stopAnswer("stop", "not_taken")
 	r.waitFor("G given back", func() bool { return r.journalHolds(JournalReleased, gUUID) != nil })
 	receipts := r.receiptClient("receipts")

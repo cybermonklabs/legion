@@ -2676,7 +2676,7 @@ func TestAStopWhileACardsOwnHandoverIsRecordedWithdrawsTheCard(t *testing.T) {
 			reply := heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: "withdrawn by a stop of turn " + turn}
 			if late {
 				withdrawal := heldSyncWithin(t, r, files, JournalWithdrawn, heldTag(releasedCardEvent))
-				clock.raise(turnStopTimeout)
+				clock.raise(stopBound)
 				stop.stopAnswer("stop", "stopped")
 				cards.noAnswer()
 				withdrawal.free()

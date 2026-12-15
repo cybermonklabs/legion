@@ -84,8 +84,11 @@ export const INBOX_CAPABILITIES = [
   "steer",
 ] as const satisfies readonly DeliveryCapability[]
 
-/** The bridge bounds its interrupt to 3 s; allow another 0.5 s for the socket answer. */
-const STOP_ANSWER_MS = 3_500
+/**
+ * How long a stop waits for the bridge's answer. The stop line states it (`wait_ms`), and the
+ * bridge bounds the stop to it less 0.5 s for the socket answer.
+ */
+const STOP_ANSWER_MS = 4_500
 const WATCH_FIRST_ANSWER_MS = 3_500
 const WATCH_RECONNECT_MS = 250
 // The longest answer is a stop with 100 Dispatch message ids. Limit an unterminated or
@@ -839,7 +842,7 @@ export function stopTurn(
   const timer = setTimeout(() => result.resolve({ outcome: "not_taken" }), STOP_ANSWER_MS)
   const abort = (): void => result.reject(new Error("the channel server is shutting down"))
   signal?.addEventListener("abort", abort)
-  socket.write(`${JSON.stringify({ id, kind: "stop", turn })}\n`)
+  socket.write(`${JSON.stringify({ id, kind: "stop", turn, wait_ms: STOP_ANSWER_MS })}\n`)
   return result.promise.finally(() => {
     clearTimeout(timer)
     signal?.removeEventListener("abort", abort)

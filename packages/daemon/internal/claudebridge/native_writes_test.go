@@ -693,7 +693,7 @@ func TestDispatchSendReconciledPastItsStopsBoundIsNotTheStops(t *testing.T) {
 	r.waitInterrupts(1)
 	r.release("stop-result")
 	r.endPrompt("prompt", true)
-	clock.raise(turnStopTimeout)
+	clock.raise(stopBound)
 	c.stopAnswer("stop", "not_taken")
 	finishTranscript(t, reading, nativeRow("another-native-turn"))
 	r.expect("agent_start", nil)
@@ -1508,7 +1508,7 @@ func TestAReadThatSucceedsAfterAFailedFirstReadDecidesTheQueuedDelivery(t *testi
 //
 // The Stop's result starts the second read at once. In the last row the clock runs the third
 // read's timer, which the first read's failure set, at rereadDelay, the Stop's bound at
-// rereadDelay + turnStopTimeout, and the fourth read's timer, which the third read's failure set,
+// rereadDelay + stopBound, and the fourth read's timer, which the third read's failure set,
 // rereadDelay later, all before the initialize bound and the Send's bound.
 func TestAStopInTheGapAfterAFailedFirstReadWaitsForAReadThatSucceeds(t *testing.T) {
 	for _, row := range []struct{ name, then string }{
@@ -1548,10 +1548,10 @@ func TestAStopInTheGapAfterAFailedFirstReadWaitsForAReadThatSucceeds(t *testing.
 				clock.raise(rereadDelay)
 				r.readFails(held, 3)
 				c.noAnswer()
-				clock.raise(rereadDelay + turnStopTimeout)
+				clock.raise(rereadDelay + stopBound)
 				c.stopAnswer("stop", "not_taken")
 				inbox.noAnswer()
-				clock.raise(2*rereadDelay + turnStopTimeout)
+				clock.raise(2*rereadDelay + stopBound)
 				r.readSucceeds(held, nativeRow("another-native-turn"), 1)
 				r.stepEnds()
 				inbox.deliveryAnswer("native", "", "")
@@ -1868,7 +1868,7 @@ func TestADeliveryOfAStopPastItsBoundIsTakenOnceAReadFindsIt(t *testing.T) {
 	_, c := r.stoppedStep(w)
 	inbox.noAnswer()
 	reading := r.transcriptRead(held)
-	clock.raise(turnStopTimeout)
+	clock.raise(stopBound)
 	c.stopAnswer("stop", "not_taken")
 	inbox.noAnswer()
 	finishTranscript(t, reading, "")
@@ -2009,10 +2009,10 @@ func TestAStopWithdrawsTheSendItCapturedAtOnceWhereTheReadAfterItsStepFails(t *t
 				c.noAnswer()
 				clock.raise(2 * rereadDelay)
 				reading := r.transcriptRead(held)
-				clock.raise(turnStopTimeout)
+				clock.raise(stopBound)
 				c.stopAnswer("stop", "stopped", "dispatch-queued")
 				r.failRead(held, reading, 3)
-				clock.raise(turnStopTimeout + rereadDelay)
+				clock.raise(stopBound + rereadDelay)
 				r.readSucceeds(held, "", 2)
 				inbox.deliveryAnswer("pasted", "", "")
 			case "exit":
@@ -2038,7 +2038,7 @@ func TestAStopWithdrawsTheSendItCapturedAtOnceWhereTheReadAfterItsStepFails(t *t
 // joined the Stop's wait takes that same bound: each is refused at it, which the clock passes
 // counted from the step's end, not from the Stop's bound. The clock runs the initialize bound, the
 // delivery's bound for the first read and the bound its hand-over started, which its step's end
-// ended, first, so that step's bound passes at turnStopTimeout + initializeTimeout +
+// ended, first, so that step's bound passes at stopBound + initializeTimeout +
 // 3*unreadBound. Claude Code is written the delivery once.
 func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testing.T) {
 	clock := &stopClock{}
@@ -2053,10 +2053,10 @@ func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testin
 	r.transcriptRead(held)
 	inbox.writeLine(delivery)
 	r.logged("Envoy delivery pasted joins the read of the native transcript that settles stop stop")
-	clock.raise(turnStopTimeout)
+	clock.raise(stopBound)
 	c.stopAnswer("stop", "not_taken")
 	inbox.noAnswer()
-	clock.raise(turnStopTimeout + initializeTimeout + 3*unreadBound)
+	clock.raise(stopBound + initializeTimeout + 3*unreadBound)
 	for _, which := range []string{"the delivery", "its redelivery"} {
 		var got stopWireAnswer
 		inbox.readLine(&got)

@@ -686,7 +686,7 @@ func TestNativeTakeAndStopWithdrawalAreExclusive(t *testing.T) {
 }
 
 // Through Run, on Config.Clock: a result of another turn ends no step, the Stop is answered
-// not_taken at its 3 s bound, the Send stays pending past 5 minutes, and its own echo takes it.
+// not_taken at its line's bound, the Send stays pending past 5 minutes, and its own echo takes it.
 func TestNativeForeignResultsAndStopBoundThroughRun(t *testing.T) {
 	for _, body := range []string{"foreign-result-queued-named", "foreign-result-queued-unnamed", "foreign-result-started-named"} {
 		t.Run(body, func(t *testing.T) {
@@ -704,10 +704,10 @@ func TestNativeForeignResultsAndStopBoundThroughRun(t *testing.T) {
 			r.waitFor("the foreign result", func() bool { return strings.Contains(r.recorded(), "out foreign-result") })
 			r.logged("another turn's result subtype=success")
 			delivery.noAnswer()
-			clock.raise(3*time.Second - time.Nanosecond)
+			clock.raise(stopBound - time.Nanosecond)
 			stopped.noAnswer()
 			delivery.noAnswer()
-			clock.raise(3 * time.Second)
+			clock.raise(stopBound)
 			stopped.stopAnswer("stop", "not_taken")
 			delivery.noAnswer()
 			clock.raise(5 * time.Minute)
@@ -1156,7 +1156,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
 			t.Fatalf("background report: %+v", report)
 		}
-		clock.raise(3 * time.Second)
+		clock.raise(stopBound)
 		stop.stopAnswer("stop", "not_taken")
 		d.noAnswer()
 		r.release("own")
@@ -1257,7 +1257,7 @@ func TestNativeCapturedInterruptedDisplayThroughRun(t *testing.T) {
 		if report := r.reported(); !report.Unprompted || report.Outcome != claim.TurnClean || report.Sequence != 1 {
 			t.Fatalf("background report: %+v", report)
 		}
-		clock.raise(3 * time.Second)
+		clock.raise(stopBound)
 		stop.stopAnswer("stop", "not_taken")
 		r.release("own")
 		d.deliveryAnswer("waiting", "", "")
@@ -1299,7 +1299,7 @@ func TestNativePromptCapturedInterruptedThroughRun(t *testing.T) {
 				t.Fatalf("background report: %+v", report)
 			}
 			if expire {
-				clock.raise(3 * time.Second)
+				clock.raise(stopBound)
 				stop.stopAnswer("stop", "not_taken")
 			}
 			r.release("own")

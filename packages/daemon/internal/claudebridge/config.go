@@ -96,20 +96,23 @@
 //   - {"id":"<request-id>","kind":"turns"} opens a watch. The bridge reports the request id
 //     and running state at subscription and at each turn's start and end. A running report
 //     includes the turn id in the turn field.
-//   - {"id":"<request-id>","kind":"stop","turn":"<turn-id>"} stops only the named turn.
+//   - {"id":"<request-id>","kind":"stop","turn":"<turn-id>","wait_ms":<ms>} stops only the named
+//     turn. wait_ms is how long the client waits for the reply; the stop's bound is that wait
+//     less 500 ms, or three seconds where the line has no wait_ms, as claude-envoy 7.3.0's has
+//     none. A wait_ms of 500 or less is refused.
 //     A reply with ok:true has outcome stopped, nothing, or not_taken. A stopped reply
 //     includes withdrawn, a possibly empty list of Dispatch message ids, not inbox ids.
-//     A stale or idle request returns nothing. If the stop does not settle within three
-//     seconds, the bridge returns not_taken. A stop whose turn ends while a delivery it may
+//     A stale or idle request returns nothing. If the stop does not settle within its bound,
+//     the bridge returns not_taken. A stop whose turn ends while a delivery it may
 //     withdraw still waits for the transcript's first read settles once a read that succeeds
 //     ends, as does one whose step ended a delivery with a uuid unechoed; it returns
-//     not_taken if the same three seconds pass first, and the step's deliveries then
+//     not_taken if its bound passes first, and the step's deliveries then
 //     wait for a read with the 30 s bound their step's end started. Where a failed read had it
-//     withdraw what it captured, it returns stopped, naming those deliveries, when those
-//     three seconds pass or Claude Code exits first too. A refusal returns ok:false and error.
+//     withdraw what it captured, it returns stopped, naming those deliveries, when its
+//     bound passes or Claude Code exits first too. A refusal returns ok:false and error.
 //   - Each untaken delivery that the stop withdraws gets its own reply with ok:false
 //     and code:"withdrawn". A delivery the stop did not withdraw keeps its usual reply.
-//   - Where no result ends the turn within those three seconds, whether or not Claude Code
+//   - Where no result ends the turn within the stop's bound, whether or not Claude Code
 //     answered the stop's interrupt, the reply is not_taken, naming nothing: the stop did not
 //     take, and the deliveries it held back go back to where they waited, in their order.
 //

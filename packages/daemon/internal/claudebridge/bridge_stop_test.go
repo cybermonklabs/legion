@@ -64,7 +64,23 @@ func (c *inboxClient) deliveryAnswer(id, errText, code string) {
 	}
 }
 
+// stopWait is the wait the current claude-envoy states in its stop line (STOP_ANSWER_MS in
+// packages/claude-envoy/src/legion-inbox.ts), and stopBound the bound of a stop of that line.
+const (
+	stopWait  = 4500 * time.Millisecond
+	stopBound = stopWait - stopAnswerRoom
+)
+
+// requestStop writes the stop line the current claude-envoy writes, which states its wait.
 func (r *rig) requestStop(id, turn string) *inboxClient {
+	r.t.Helper()
+	c := r.dialInbox()
+	c.writeLine(map[string]any{"id": id, "kind": "stop", "turn": turn, "wait_ms": stopWait.Milliseconds()})
+	return c
+}
+
+// requestLegacyStop writes the stop line claude-envoy 7.3.0 writes, which states no wait.
+func (r *rig) requestLegacyStop(id, turn string) *inboxClient {
 	r.t.Helper()
 	c := r.dialInbox()
 	c.writeLine(map[string]string{"id": id, "kind": "stop", "turn": turn})
@@ -373,7 +389,7 @@ func TestAStopBeforeTheStepsInitIsWrittenAgainAtThatInit(t *testing.T) {
 		turn := r.beginStopPrompt("stoppable interrupt-dropped-before-init.jsonl")
 		c := r.requestStop("stop", turn)
 		r.waitInterrupts(1)
-		clock.raise(3 * time.Second)
+		clock.raise(stopBound)
 		c.stopAnswer("stop", "not_taken")
 		r.release("stop-init")
 		r.release("stop-result")
@@ -629,7 +645,7 @@ func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
 }
 
 // The timer starts when the loop takes the line, not when it writes control.
-func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
+func TestAStopThatNoResultAnswersByItsBoundDidNotTake(t *testing.T) {
 	for _, backpressure := range []bool{false, true} {
 		t.Run(fmt.Sprintf("backpressure=%t", backpressure), func(t *testing.T) {
 			clock := &stopClock{}
@@ -651,9 +667,9 @@ func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
 			} else {
 				r.waitInterrupts(1)
 			}
-			clock.raise(3*time.Second - time.Nanosecond)
+			clock.raise(stopBound - time.Nanosecond)
 			c.noAnswer()
-			clock.raise(3 * time.Second)
+			clock.raise(stopBound)
 			c.stopAnswer("time-out", "not_taken")
 			r.release("stop-result")
 			if backpressure {
@@ -672,6 +688,42 @@ func TestAStopThatNoResultAnswersInThreeSecondsDidNotTake(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A stop line states how long its plugin waits for the answer, and the stop's bound is that wait
+// less the 500 ms the answer needs to reach the plugin. The current claude-envoy waits 4.5 s, so a
+// turn whose interrupted result comes 3.5 s after its stop's line, past the 3 s bound the bridge
+// held before, is a stop that took: it is answered stopped. claude-envoy 7.3.0's line states no
+// wait, and that plugin gives the stop up at 3.5 s and drops a later answer, so its stop keeps the
+// 3 s bound and is answered not_taken then, while the plugin still waits. A head with one 3 s
+// bound answers the first not_taken; one that bounds every stop at 4 s leaves the second
+// unanswered until 7.3.0 has given it up.
+func TestAStopsBoundIsTheWaitItsLineStatesLessItsAnswer(t *testing.T) {
+	t.Run("the current claude-envoy's line", func(t *testing.T) {
+		clock := &stopClock{}
+		r := newRigOn(t, clock, "--resume", sessionID)
+		turn := r.beginStopPrompt(toolStop)
+		c := r.requestStop("stop", turn)
+		r.waitInterrupts(1)
+		clock.raise(3500 * time.Millisecond)
+		c.noAnswer()
+		r.release("stop-result")
+		c.stopAnswer("stop", "stopped")
+		r.endPrompt("prompt", true)
+	})
+	t.Run("claude-envoy 7.3.0's line", func(t *testing.T) {
+		clock := &stopClock{}
+		r := newRigOn(t, clock, "--resume", sessionID)
+		turn := r.beginStopPrompt("stop-no-init")
+		c := r.requestLegacyStop("stop", turn)
+		r.waitInterrupts(1)
+		clock.raise(legacyStopBound - time.Nanosecond)
+		c.noAnswer()
+		clock.raise(legacyStopBound)
+		c.stopAnswer("stop", "not_taken")
+		r.release("stop-result")
+		r.endPrompt("prompt", false)
+	})
 }
 
 // Both callers get the same outcome and different request ids.
@@ -830,21 +882,25 @@ func TestAnInboxLineOfAnUnknownKindIsRefused(t *testing.T) {
 }
 
 // A stop or turns line that lacks what its kind needs is refused naming that line and what it
-// lacks, and the bridge writes no interrupt for it, though the turn it names runs.
+// lacks, and so is a stop line whose wait leaves the stop no time before its answer; the bridge
+// writes no interrupt for either, though the turn it names runs.
 func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 	r := newRig(t, "--resume", sessionID)
 	turn := r.beginStopPrompt("wait finish")
 	c := r.dialInbox()
 	for _, tc := range []struct {
-		line    map[string]string
+		line    map[string]any
 		refusal string
 	}{
-		{map[string]string{"kind": "stop", "turn": turn}, "an inbox stop line has no id"},
-		{map[string]string{"id": "no-turn", "kind": "stop"}, "an inbox stop line has no turn"},
-		{map[string]string{"kind": "turns"}, "an inbox turns line has no id"},
+		{map[string]any{"kind": "stop", "turn": turn}, "an inbox stop line has no id"},
+		{map[string]any{"id": "no-turn", "kind": "stop"}, "an inbox stop line has no turn"},
+		{map[string]any{"id": "no-wait", "kind": "stop", "turn": turn, "wait_ms": stopAnswerRoom.Milliseconds()},
+			"an inbox stop line's wait_ms must be above the 500 ms the bridge keeps for its answer"},
+		{map[string]any{"kind": "turns"}, "an inbox turns line has no id"},
 	} {
 		c.writeLine(tc.line)
-		c.deliveryAnswer(tc.line["id"], tc.refusal, "")
+		id, _ := tc.line["id"].(string)
+		c.deliveryAnswer(id, tc.refusal, "")
 	}
 	if !r.state("still-running") {
 		t.Fatal("a refused line ended the turn")
@@ -1299,7 +1355,7 @@ func TestALegacySendWhoseRecordMissesTheStopsBoundIsNotNamed(t *testing.T) {
 		t.Run(map[bool]string{false: "the sync fails once", true: "the sync completes late"}[late], func(t *testing.T) {
 			files, clock := &journalFiles{}, &stopClock{}
 			r, stop, chain, withdrawal, reason := stoppedLegacySend(t, files, clock, nil)
-			clock.raise(turnStopTimeout)
+			clock.raise(stopBound)
 			stop.stopAnswer("stop", "stopped")
 			r.endPrompt("prompt", true)
 			chain.noAnswer()
@@ -1313,7 +1369,7 @@ func TestALegacySendWhoseRecordMissesTheStopsBoundIsNotNamed(t *testing.T) {
 			if !late {
 				r.logged("the journal cannot record")
 				chain.noAnswer()
-				clock.raise(turnStopTimeout + rereadDelay)
+				clock.raise(stopBound + rereadDelay)
 			}
 			chain.deliveryAnswer(releasedCardMessage, reason, "withdrawn")
 			r.quiet()
@@ -1453,7 +1509,7 @@ func TestALegacySendWithdrawnAfterTheStopsBoundIsRepliedToDispatch(t *testing.T)
 			files, clock := &journalFiles{}, &stopClock{}
 			dispatch := newMirrorDispatch(t, clock)
 			r, stop, chain, withdrawal, reason := stoppedLegacySend(t, files, clock, dispatch.reporting(clock))
-			clock.raise(turnStopTimeout)
+			clock.raise(stopBound)
 			stop.stopAnswer("stop", "stopped")
 			r.endPrompt("prompt", true)
 			chain.noAnswer()

@@ -64,6 +64,7 @@ interface Request {
   readonly turn?: string
   readonly content?: string
   readonly message?: string
+  readonly wait_ms?: number
 }
 
 /** The bridge rig. `withdrawing`, where given, holds each withdrawal's record back from the
@@ -352,7 +353,12 @@ test("a stop behind the bridge is written as a stop line and answered by its out
     const stop = rig.stop(rig.socketPath, rig.socketPath)
     const pending = stop.stopTurn(TURN)
     const request = await rig.next(0)
-    expect(request.line).toEqual({ kind: "stop", id: expect.any(String), turn: TURN })
+    expect(request.line).toEqual({
+      kind: "stop",
+      id: expect.any(String),
+      turn: TURN,
+      wait_ms: 4_500,
+    })
     request.answer({ ok: true, outcome: "nothing" })
     expect(await pending).toEqual({ outcome: "nothing" })
   } finally {
@@ -675,7 +681,7 @@ test("a message that arrives after the stop is not withdrawn", async () => {
   }
 })
 
-test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answered cannot_stop with its reason, keeps the turn stoppable, and is logged", async () => {
+test("a stop the bridge answers not_taken, or does not answer by 4.5 s, is answered cannot_stop with its reason, keeps the turn stoppable, and is logged", async () => {
   const rig = await bridge()
   jest.useFakeTimers()
   try {
@@ -685,7 +691,7 @@ test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answe
       const request = await rig.next(index)
       if (answers) request.answer({ ok: true, outcome: "not_taken" })
       else {
-        jest.advanceTimersByTime(3_499)
+        jest.advanceTimersByTime(4_499)
         await Promise.resolve()
         expect(rig.logs).toHaveLength(1)
         jest.advanceTimersByTime(1)
@@ -708,7 +714,7 @@ test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answe
   }
 })
 
-test("a delivery the bridge withdraws after this server gave up on its stop at 3.5 s is answered on Dispatch with the bridge's reason", async () => {
+test("a delivery the bridge withdraws after this server gave up on its stop at 4.5 s is answered on Dispatch with the bridge's reason", async () => {
   const rig = await bridge()
   jest.useFakeTimers()
   try {
@@ -716,7 +722,7 @@ test("a delivery the bridge withdraws after this server gave up on its stop at 3
     const active = await rig.next(0)
     const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
     await rig.next(1)
-    jest.advanceTimersByTime(3_500)
+    jest.advanceTimersByTime(4_500)
     expect(await pending).toMatchObject({
       outcome: "cannot_stop",
       reason: expect.stringContaining("the turn runs on"),

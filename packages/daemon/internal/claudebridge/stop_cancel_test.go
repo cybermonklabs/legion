@@ -319,7 +319,7 @@ func TestACancelAnsweredAfterTheStopsBoundStillWithdrawsTheSend(t *testing.T) {
 			cancelledBeforeInterrupt(t, r, fUUID)
 			r.logged("another turn's result")
 			stop.noAnswer()
-			clock.raise(turnStopTimeout)
+			clock.raise(stopBound)
 			stop.stopAnswer("stop", "stopped", "dispatch-g")
 			withdrawn := "withdrawn by a stop of turn " + turn
 			g.deliveryAnswer("g", withdrawn, "withdrawn")
@@ -367,7 +367,7 @@ func TestACancelledSendWhoseRecordMissesTheStopsBoundIsWithdrawnLater(t *testing
 				r.waitInterrupts(1)
 				cancelledBeforeInterrupt(t, r, fUUID)
 				stop.noAnswer()
-				clock.raise(turnStopTimeout)
+				clock.raise(stopBound)
 				stop.stopAnswer("stop", "stopped")
 				fc.noAnswer()
 				n := r.dialInbox()
@@ -385,7 +385,7 @@ func TestACancelledSendWhoseRecordMissesTheStopsBoundIsWithdrawnLater(t *testing
 				if !late {
 					r.logged("the journal cannot record its withdrawal")
 					fc.noAnswer()
-					clock.raise(turnStopTimeout + rereadDelay)
+					clock.raise(stopBound + rereadDelay)
 				}
 				withdrawn := "withdrawn by a stop of turn " + turn
 				fc.deliveryAnswer(fID, withdrawn, "withdrawn")
@@ -818,7 +818,7 @@ func TestAStopWhoseInterruptHasNoAnswerIsNotTakenAndLeavesTheQueue(t *testing.T)
 			stop := r.requestStop("stop", turn)
 			r.waitInterrupts(1)
 			stop.noAnswer()
-			clock.raise(turnStopTimeout)
+			clock.raise(stopBound)
 			stop.stopAnswer("stop", "not_taken")
 			g.noAnswer()
 			r.release("thaw")
@@ -844,7 +844,7 @@ func TestAStopWhoseInterruptHasNoAnswerAndThatWithdrewNothingIsNotTaken(t *testi
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
 	stop.noAnswer()
-	clock.raise(turnStopTimeout)
+	clock.raise(stopBound)
 	stop.stopAnswer("stop", "not_taken")
 	r.release("thaw")
 }
@@ -906,7 +906,7 @@ func TestARestartAfterAStopOfAFrozenClaudeCodeDecidesTheFrameByItsOwnEvidence(t 
 			})
 			r.waitFor("the stop's intent for the frame", func() bool { return r.journalHolds(JournalStopTarget, dispatchUUID) != nil })
 			holding(files, true)
-			clock.raise(turnStopTimeout)
+			clock.raise(stopBound)
 			stop.stopAnswer("stop", "not_taken")
 			released := heldSyncWithin(t, r, files, JournalReleased, dispatchUUID)
 			holding(files, false)
@@ -1147,13 +1147,13 @@ func TestAStopThatIsNeverPressedHoldsItsIntentForAnOwedSend(t *testing.T) {
 		// The owed Send's read at owedReadSucceeds fails, so the stop's bound, just after it,
 		// comes before the read that succeeds. That failed read is taken once the clock stands at
 		// the bound, so the next comes 4 reread delays after the bound.
-		clock.raise(rereadDelay + turnStopTimeout)
+		clock.raise(rereadDelay + stopBound)
 		stop.stopAnswer("stop", "not_taken")
 		r.owedWait(3, 4*rereadDelay)
 		if err := os.RemoveAll(unreadable); err != nil {
 			t.Fatal(err)
 		}
-		clock.raise(rereadDelay + turnStopTimeout + 4*rereadDelay)
+		clock.raise(rereadDelay + stopBound + 4*rereadDelay)
 		r.logged("a read of the restored transcript succeeded")
 		endFloodedTurn(r)
 		r.waitFor("the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
@@ -1224,7 +1224,7 @@ func TestADeferredStopWhoseBoundPassesIsNotTakenAndLeavesTheQueue(t *testing.T) 
 	cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card ran")))
 	r.logged("Envoy delivery " + releasedCardEvent + " is a card of Dispatch message " + releasedCardMessage + ", which Dispatch records no stop withdrew")
 	stop := deferStop(r, turn)
-	clock.raise(turnStopTimeout)
+	clock.raise(stopBound)
 	stop.stopAnswer("stop", "not_taken")
 	cards.noAnswer()
 	endFloodedTurn(r)
@@ -1389,7 +1389,7 @@ func TestAStopWhoseBoundPassesWhileItSettlesWithARecordPendingAnswersAtItsBound(
 	r.waitInterrupts(1)
 	r.logged("stop stop waits for what Claude Code does with the frames it cancelled")
 	stop.noAnswer()
-	clock.raise(turnStopTimeout)
+	clock.raise(stopBound)
 	got, answered := stop.answerWithin(time.Second)
 	if !answered {
 		t.Fatalf("the stop got no answer within 1 s of its bound, its withdrawal record still pending; the bridge logged:\n%s", r.log)
@@ -1440,7 +1440,7 @@ func TestAStopSettledAtItsBoundByRuleBAnswersWithAWithdrawalPending(t *testing.T
 	r.logged("another turn's result")
 	stop.noAnswer()
 	holding(files, true)
-	clock.raise(turnStopTimeout)
+	clock.raise(stopBound)
 	got, answered := stop.answerWithin(time.Second)
 	if !answered {
 		t.Fatalf("the stop got no answer within 1 s of its bound, H's withdrawal record still pending; the bridge logged:\n%s", r.log)
@@ -1484,7 +1484,7 @@ func TestAStopWithNoResultByItsBoundDropsItsIntentForAnOwedSend(t *testing.T) {
 			r.waitFor("the stop's intent for the owed Send", func() bool { return r.journalHolds(JournalStopTarget, dispatchUUID) != nil })
 			// The owed Send's read at owedReadSucceeds fails, so the stop's bound comes before the
 			// read that succeeds, 4 reread delays after the bound.
-			clock.raise(rereadDelay + turnStopTimeout)
+			clock.raise(rereadDelay + stopBound)
 			stop.stopAnswer("stop", "not_taken")
 			r.waitFor("the stop's intent dropped", func() bool { return r.journalHolds(JournalReleased, dispatchUUID) != nil })
 			if err := os.RemoveAll(unreadable); err != nil {
@@ -1495,7 +1495,7 @@ func TestAStopWithNoResultByItsBoundDropsItsIntentForAnOwedSend(t *testing.T) {
 				at = r.crashed(files, nil, nil)
 			} else {
 				r.owedWait(3, 4*rereadDelay)
-				clock.raise(rereadDelay + turnStopTimeout + 4*rereadDelay)
+				clock.raise(rereadDelay + stopBound + 4*rereadDelay)
 				r.logged("a read of the restored transcript succeeded")
 				r.release("no-result")
 			}
@@ -1540,13 +1540,13 @@ func TestAStopWithNoResultByItsBoundLeavesACardToTheFirstGoodRead(t *testing.T) 
 			stop := r.requestStop("stop", turn)
 			r.waitInterrupts(1)
 			r.waitFor("the stop's intent for the card", func() bool { return r.journalHolds(JournalStopTarget, heldTag(releasedCardEvent)) != nil })
-			clock.raise(turnStopTimeout)
+			clock.raise(stopBound)
 			stop.stopAnswer("stop", "not_taken")
 			cards.noAnswer()
 			if err := os.RemoveAll(unreadable); err != nil {
 				t.Fatal(err)
 			}
-			clock.raise(turnStopTimeout + 10*rereadDelay)
+			clock.raise(stopBound + 10*rereadDelay)
 			r.release("no-result")
 			if ran {
 				if got := cards.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
@@ -1602,7 +1602,7 @@ func TestAStopWithNoResultByItsBoundHandsOverAgainAFrameItsCancelDropped(t *test
 			r.waitInterrupts(1)
 			cancelledBeforeInterrupt(t, r, cancelF)
 			r.waitFor("Claude Code to answer the interrupt", func() bool { return strings.Contains(r.recorded(), "interrupt observed") })
-			clock.raise(turnStopTimeout)
+			clock.raise(stopBound)
 			stop.stopAnswer("stop", "not_taken")
 			for _, gate := range row.after {
 				r.release(gate)
@@ -1671,7 +1671,7 @@ func TestAStopWithNoResultByItsBoundGivesBackWhatItTookOut(t *testing.T) {
 			stop.noAnswer()
 			cards.noAnswer()
 			holding(files, crash)
-			clock.raise(turnStopTimeout)
+			clock.raise(stopBound)
 			var got stopWireAnswer
 			stop.readLine(&got)
 			if got.ID != "stop" || !got.OK || got.Outcome != "not_taken" || got.Withdrawn != nil {
@@ -1748,7 +1748,7 @@ func TestAStopWithNoResultByItsBoundReturnsACardToDispatchsRead(t *testing.T) {
 	stop := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
 	r.waitFor("the card's withdrawn record", func() bool { return r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)) != nil })
-	clock.raise(turnStopTimeout)
+	clock.raise(stopBound)
 	stop.stopAnswer("stop", "not_taken")
 	r.waitFor("the card given back", func() bool { return r.journalHolds(JournalReleased, heldTag(releasedCardEvent)) != nil })
 	var again chan<- WithdrawalRead
