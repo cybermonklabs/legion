@@ -159,11 +159,9 @@ func TestASweepLeavesAFifthOfTheAppsBudgetToItsOtherCalls(t *testing.T) {
 
 	h.webhook.SetRateBudget(5000)
 	h.clock.Advance(redeliver.Interval)
-	before = len(h.webhook.ListingCursors())
 	report := h.sweep(redeliver.Options{})
-	secondSweep := h.webhook.ListingCursors()[before:]
-	if len(secondSweep) == 0 || secondSweep[0] == "" {
-		t.Fatalf("the next sweep's first listing request carried the cursor %q, want the page the stopped sweep did not read", secondSweep)
+	if !report.Resumed {
+		t.Fatalf("the next sweep took up no listing the stopped sweep left: %+v", report)
 	}
 	if !report.Complete {
 		t.Fatalf("the sweep after the budget's reset is not complete: %+v", report)
@@ -196,9 +194,9 @@ func TestAtTwentyEightDeliveriesASecondADeliveryThatGotNoAnswerIsRedelivered(t *
 }
 
 // A listing GitHub answers part way, and then fails, has decided the deliveries of the pages it
-// finished. The cursor stays where it was, and the next sweep resumes the listing at the page that
-// failed rather than at the newest attempts, then lists what came since the failed sweep began:
-// each failed delivery is asked for once, none is skipped and none is asked for twice.
+// finished. The cursor stays where it was, and the next sweep reads the newest attempts back to
+// where the failed sweep began, then takes the listing up at the page that failed: each failed
+// delivery is asked for once, none is skipped and none is asked for twice.
 func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -241,8 +239,8 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	before = len(h.webhook.ListingCursors())
 	report := h.sweep(redeliver.Options{})
 	secondSweep := h.webhook.ListingCursors()[before:]
-	if len(secondSweep) == 0 || secondSweep[0] != firstSweep[2] {
-		t.Fatalf("the next sweep's listing requests carried the cursors %q, want the first to be %q, the page the interrupted sweep did not finish", secondSweep, firstSweep[2])
+	if slices.Index(secondSweep, firstSweep[2]) < 1 {
+		t.Fatalf("the next sweep's listing requests carried the cursors %q, want %q, the page the interrupted sweep did not finish, read after the newest attempts", secondSweep, firstSweep[2])
 	}
 	if !report.Complete {
 		t.Fatalf("the sweep that resumed the listing is not complete: %+v", report)

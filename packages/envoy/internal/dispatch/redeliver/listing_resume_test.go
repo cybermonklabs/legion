@@ -48,6 +48,67 @@ func ids(deliveries []githubapptest.Delivery) []int64 {
 	return ids
 }
 
+// After an outage, a sweep reads what failed since the last sweep, and asks again for the
+// deliveries whose retry is due, before it reads on into the backlog an earlier sweep left: a
+// burst larger than one sweep's requests must not hold back every newer failure and every due
+// retry until it is worked off. The backlog is read after them, and a delivery whose OK
+// redelivery is among the newest attempts is closed there, before the backlog's older failure of
+// it could ask for it again. Here a sweep asks for at most 50 deliveries. One delivery failed
+// before the first sweep, which GitHub refused to redeliver; then, while no sweep ran, 200 of 600
+// deliveries failed, about a third of each page; a sweep stops on the burst's second page, and
+// one more delivery fails before the next.
+func TestASweepReadsTheNewestAndTheDueRetriesBeforeTheBacklog(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	sweep := func() redeliver.Report {
+		t.Helper()
+		sweeper := h.sweeper()
+		sweeper.MaxRequests = 50
+		report, err := sweeper.Sweep(t.Context(), redeliver.Options{})
+		if err != nil {
+			t.Fatalf("sweep: %v", err)
+		}
+		return report
+	}
+	due := h.fail("guid-due", http.StatusServiceUnavailable, time.Minute)
+	h.webhook.Refuse(due.ID, http.StatusUnprocessableEntity)
+	sweep()
+	h.webhook.Refuse(due.ID, 0)
+	start := h.clock.Now()
+	var burst []int64
+	for i := range 600 {
+		at := start.Add(30*time.Second + time.Duration(i)*100*time.Millisecond)
+		if i%3 == 0 {
+			burst = append(burst, h.deliverAt(fmt.Sprintf("guid-burst-%03d", i), "check_run", http.StatusServiceUnavailable, at).ID)
+			continue
+		}
+		h.deliverAt(fmt.Sprintf("guid-fine-%03d", i), "check_run", http.StatusOK, at)
+	}
+	h.clock.Advance(3 * redeliver.Interval)
+	if report := sweep(); report.Complete {
+		t.Fatal("the sweep over the burst finished it; the test needs a backlog")
+	}
+
+	h.clock.Advance(redeliver.Interval)
+	fresh := h.fail("guid-new", http.StatusServiceUnavailable, 30*time.Second)
+	before := len(h.requests())
+	sweep()
+	if got := h.requests()[before:]; len(got) < 2 || got[0] != fresh.ID || got[1] != due.ID {
+		t.Fatalf("the sweep after the one the burst stopped asked for %v first, want %d, the newest failure, then %d, the due retry, before the backlog",
+			got[:min(len(got), 3)], fresh.ID, due.ID)
+	}
+	for range 8 {
+		h.clock.Advance(redeliver.Interval)
+		sweep()
+	}
+	requests := h.requests()
+	for _, id := range burst {
+		if n := requested(requests, id); n != 1 {
+			t.Fatalf("the burst's delivery %d was asked for %d times, want once: GitHub delivered it at the first", id, n)
+		}
+	}
+}
+
 // diesListing is the App webhook API as a sweeper sees it when its process is killed while it
 // asks for the page at call number at: the request ends the sweeping goroutine
 // (runtime.Goexit) before it reaches GitHub, so the sweep writes nothing it would once GitHub
@@ -105,8 +166,8 @@ func TestASweepThatDiesPartWayLeavesThePagesItFinished(t *testing.T) {
 	if report := h.sweep(redeliver.Options{}); !report.Complete || !report.Resumed {
 		t.Fatalf("the sweep after the dead one: complete %t, resumed %t, want both", report.Complete, report.Resumed)
 	}
-	if cursors := h.webhook.ListingCursors()[before:]; len(cursors) == 0 || cursors[0] != parsed.Query().Get("cursor") {
-		t.Fatalf("the sweep after the dead one carried the cursors %q, want the first to be %q, the page the dead sweep was asking for", cursors, parsed.Query().Get("cursor"))
+	if cursors := h.webhook.ListingCursors()[before:]; slices.Index(cursors, parsed.Query().Get("cursor")) < 1 {
+		t.Fatalf("the sweep after the dead one carried the cursors %q, want %q, the page the dead sweep was asking for, read after the newest attempts", cursors, parsed.Query().Get("cursor"))
 	}
 	if got, want := h.requests(), ids(failed); !slices.Equal(got, want) {
 		t.Fatalf("redelivery requests %v, want %v: each failure once", got, want)
@@ -114,9 +175,9 @@ func TestASweepThatDiesPartWayLeavesThePagesItFinished(t *testing.T) {
 }
 
 // A listing whose progress names a page GitHub will not read, or one this client no longer
-// follows, cannot be taken up. The sweep gives it up, says so, and lists the newest attempts back
-// to its cursor less cursorOverlap, which holds every page that listing still owed: a failure in
-// that stretch is read and asked for, not skipped.
+// follows, cannot be taken up. The sweep gives it up, says so, and reads on from the last page of
+// the newest attempts down to the stretch's own bound, which holds every page that listing still
+// owed: a failure in that stretch is read and asked for, not skipped.
 func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -137,7 +198,7 @@ func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 			// The progress says the newest attempts were last listed a minute ago, so the
 			// listing of the newest attempts reaches back three minutes; the stretch before that,
 			// back to the cursor less the overlap, is the one it names a page of.
-			progress, err := json.Marshal(map[string]any{"at": now.Add(-time.Minute), "next": row.link(h), "bound": now.Add(-4 * time.Minute)})
+			progress, err := json.Marshal(map[string]any{"at": now.Add(-time.Minute), "owed": []map[string]any{{"next": row.link(h), "bound": now.Add(-4 * time.Minute)}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,7 +214,7 @@ func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 			if !report.Complete {
 				t.Fatalf("the sweep is not complete: %+v", report)
 			}
-			if got := h.logs.count("webhook redelivery cannot take up the listing an earlier sweep left unfinished; it lists back to its cursor instead"); got != 1 {
+			if got := h.logs.count("webhook redelivery cannot take up the listing an earlier sweep left unfinished; it reads on from the newest attempts instead"); got != 1 {
 				t.Fatalf("the sweep said %d times that it gave up the listing, want once:\n%s", got, h.logs)
 			}
 			if slices.Contains(h.keys(), "listing") {

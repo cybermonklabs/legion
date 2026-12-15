@@ -448,10 +448,10 @@ func (s *Sweeper) sweepAndReport(ctx context.Context) {
 	s.Logger.Info("webhook redelivery sweep", attrs...)
 }
 
-// Sweep lists the hook's attempts page by page, newest first, and decides each page's deliveries
-// before it reads the next; then the open deliveries its listing did not name: those the index
-// says are due for a running sweep, every open one of the hook for a sweep given a window of its
-// own.
+// Sweep lists the hook's newest attempts page by page and decides each page's deliveries before it
+// reads the next; then the open deliveries its listing did not name: those the index says are due
+// for a running sweep, every open one of the hook for a sweep given a window of its own; and then,
+// for a running sweep, the older stretch an earlier sweep left unfinished.
 func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	if err := s.openState(ctx); err != nil {
 		return Report{}, err
@@ -469,7 +469,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	// marker says (backfillIndex). A bucket with no cursor at all is a first sweep and not a
 	// rollback.
 	olderBuild := false
-	listing := []segment{{bound: opts.Since}}
+	head := segment{bound: opts.Since}
 	if run.continuous {
 		cursor, revision, err := s.readCursor()
 		if err != nil {
@@ -490,16 +490,14 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 		// unread: GitHub's redelivery is a new attempt, newer than the cursor of the sweep that
 		// asked for it, so the sweep after that one lists it, and an OK attempt closes the record
 		// there and then (openRedelivered), however far off its index entry is.
-		listing = run.resume(held, floor)
+		head = run.resume(held, floor)
 		if revision != 0 && !held.held() && floor.Before(now.Add(-Lookback)) {
 			s.Logger.Warn("webhook redelivery sweep resuming after a gap", "cursor", cursor.At.Format(time.RFC3339), "since", floor.Format(time.RFC3339))
 		}
 	}
-	run.report.Since = listing[0].bound
-	for _, seg := range listing {
-		if seg.bound.Before(run.report.Since) {
-			run.report.Since = seg.bound
-		}
+	run.report.Since = head.bound
+	if run.backlog != nil && run.backlog.bound.Before(head.bound) {
+		run.report.Since = run.backlog.bound
 	}
 	read, recorded, err := s.readBackoff(ctx)
 	if err != nil {
@@ -517,7 +515,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 			run.report.Complete = false
 		}
 	}
-	if limited, err := run.list(listing, floor); limited || err != nil {
+	if limited, err := run.read(head); limited || err != nil {
 		run.keepProgress()
 		return run.report, err
 	}
@@ -542,6 +540,12 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 			break
 		}
 		if _, limited, err := run.act(open.guid, []githubapp.Delivery{open.record.Delivery}, run.delivered[open.guid]); limited || err != nil {
+			run.keepProgress()
+			return run.report, err
+		}
+	}
+	if run.backlog != nil {
+		if limited, err := run.read(*run.backlog); limited || err != nil {
 			run.keepProgress()
 			return run.report, err
 		}
