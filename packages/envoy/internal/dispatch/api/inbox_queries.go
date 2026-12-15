@@ -70,6 +70,10 @@ func askEditOf(previous, editedBy []byte, at time.Time) (model.AskEdit, error) {
 	return edit, nil
 }
 
+// loadInboxAskFollowers is the followers of each ask of askIDs, oldest first, each ask's under its
+// own id and an empty list for an ask nobody follows. A follower the viewer ctx carries does not
+// see is no row of any of them (followerListsSeenBy), as the followers route answers one ask's
+// (followersSeenBy).
 func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskFollower, error) {
 	followers := make(map[string][]model.AskFollower, len(askIDs))
 	for _, askID := range askIDs {
@@ -95,6 +99,9 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("load inbox ask followers: %w", err)
+	}
+	if err := followerListsSeenBy(ctx, q, followers, func(follower model.AskFollower) string { return follower.SessionID }); err != nil {
+		return nil, err
 	}
 	return followers, nil
 }
