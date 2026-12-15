@@ -1,4 +1,4 @@
--- 20261214120500_delivery_shim_record.up.sql — what a restart knows of the shim's record.
+-- 20261215202014_delivery_shim_record.up.sql — what a restart knows of the shim's record.
 --
 -- A task keeps one delivery id across every send, and the shim answers every prompt of an id it
 -- holds from the record of the first, so the news a turn's confirmation credits is that record's.
@@ -14,7 +14,7 @@
 --
 -- begin;
 -- alter table pending_task_deliveries drop column if exists shim_record;
--- delete from schema_version where version=20261214120500;
+-- delete from schema_version where version=20261215202014;
 -- commit;
 alter table pending_task_deliveries
 	add column shim_record jsonb;

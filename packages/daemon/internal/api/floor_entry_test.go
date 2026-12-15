@@ -8,8 +8,8 @@ import (
 )
 
 // mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
-// stable-delivery-id (20261214145907): the 76 entries this branch's base held below it at
-// 173dd7c8, main's and #6145's. Every new entry takes the UTC second its script ran
+// stable-delivery-id (20261215201949): the 83 entries main held below it at the INFRA-3570 batch
+// head 7358cb8f. Every new entry takes the UTC second its script ran
 // (scripts/daemon-contract-entry.sh), so a new entry sorts above every merged one. A change that
 // raises the floor (version.go's rule) adds here each merged entry that then sorts below the new
 // floor's entry, since a merged entry is never renamed (CONTRIBUTING.md).
@@ -71,25 +71,32 @@ var mainEntriesBelowTheFloor = []int{
 	20261205154217, // plan-roles
 	20261205161145, // production-checks
 	20261205194654, // role-profile
+	20261205210926, // merged-new-work-requests
 	20261205222410, // repository-role
 	20261205232616, // launch-profile
 	20261206024004, // workspace-merged-heads
 	20261206033633, // working-holder-times
 	20261206051627, // launch-due-and-failure-hour
+	20261206090929, // joined-step-reports
 	20261206215122, // task-attestations
 	20261207043452, // workspace-release-confirmation
 	20261207092854, // plan-stored-file
 	20261207105549, // completion-phase
 	20261207143754, // reviewer-no-auto-maintenance
 	20261208050656, // unread-merger-completion
+	20261208114946, // check-report-result-prefix
 	20261209015059, // step-run-waits
 	20261209115026, // watched-workflows-alert-route
 	20261209150614, // retired-merger-retries
 	20261211120656, // retired-activity
-	20261212154642, // pause-without-pacing
-	20261212205340, // lazy-plugin-relaunch
+	20261211144214, // retired-owed-bridge
+	20261213110235, // review-assignment
+	20261214022113, // gone-review-give-ups
 	20261214065839, // completion-run-phase
 	20261214073354, // phase-entry-role
+	20261214162916, // open-steps-task-required
+	20261214231304, // repository-visibility
+	20261215031312, // gh-session-rest-budget-removed
 }
 
 // floorEntry is the id of the entry this build numbers DaemonAPIFloor(), the floor's entry.

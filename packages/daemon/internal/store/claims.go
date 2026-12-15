@@ -2084,7 +2084,7 @@ func resumeOf(column []byte, id string) ([]byte, error) {
 	return []byte(stored.Wait), nil
 }
 
-// storedShimRecord is pending_task_deliveries.shim_record (20261214120500_delivery_shim_record):
+// storedShimRecord is pending_task_deliveries.shim_record (20261215202014_delivery_shim_record):
 // what the delivery's last write knew of the shim's record of its id (supervise.ShimRecord), under
 // that delivery's id, for the reason storedResume names its delivery: a daemon of an earlier
 // release writes the claim's next delivery over the row without naming the column, and a record
