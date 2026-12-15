@@ -200,14 +200,24 @@ func TestHistoryRefusesToStartWhileAFamilyHasNoStoredMessage(t *testing.T) {
 	if want := "events.bus holds no message of " + strings.Join(captureFilters, ", "); err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("run on an empty bus = %v, want %q", err, want)
 	}
-	// The control: with every family stored, the copy goes on to Postgres.
+	// Every family stored, and no step.recorded: the steps have no cut yet.
 	store.families = map[string]int64{legionFamily: oldest, dispatchFamily: oldest, githubFamily: oldest}
+	err = h.run(context.Background(), unreachable)
+	if err == nil || !strings.Contains(err.Error(), "events.bus holds no "+stepRecorded) {
+		t.Fatalf("run with no %s = %v, want the refusal naming it", stepRecorded, err)
+	}
+	// The control: with every family and a step.recorded stored, the copy goes on to Postgres.
+	stepCut := oldest + int64(time.Hour)
+	store.families[stepRecorded] = stepCut
 	cuts, err := h.cuts(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := cuts[dispatchFamily]; !got.Equal(time.Unix(0, oldest)) {
 		t.Fatalf("dispatch cut %s, want the oldest stored message's publish time to the nanosecond", got)
+	}
+	if got := cuts[stepRecorded]; !got.Equal(time.Unix(0, stepCut)) {
+		t.Fatalf("steps' cut %s, want the first stored %s's publish time", got, stepRecorded)
 	}
 	err = h.run(context.Background(), unreachable)
 	if err == nil || !strings.Contains(err.Error(), "connect to Dispatch's database") {

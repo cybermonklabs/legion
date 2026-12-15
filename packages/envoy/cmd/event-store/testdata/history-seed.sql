@@ -95,15 +95,34 @@ SELECT 'step', 'gone-' || n, CASE WHEN n % 2 = 0 THEN 'part_of' ELSE 'role' END,
        CASE WHEN n % 2 = 0 THEN 'HIST-7' ELSE 'reviewer' END, :'base'::timestamptz + n * interval '17 hours', '{"kind":"session","id":"daemon"}', 0
 FROM generate_series(1, 40) n;
 
--- Rows written before their cut that change after it: a step node made on the first day gains a
--- rating on day 21, after the legion cut, as a value tuple records; HIST-1's plan, version 1 when
--- it is made, is written again as version 2 on day 21, every attribute stated again; an event of
--- day 24 is published on day 26, after the dispatch cut, and one of day 1 the second after it is
--- made.
+-- Rows written before their cut that change after it. A step's cut is the first step.recorded, on
+-- day 27; a plan's is the legion cut, on day 20.
+-- - A step node made on the first day gains a rating on day 28, after the steps' cut, as a value
+--   tuple records.
+-- - A run made on day 2 ends on day 22: after the legion cut and before the steps', so its end is
+--   history and the bus carries none of it.
+-- - HIST-1's plan, version 1 when it is made, is written again as version 2 on day 21, every
+--   attribute stated again; its summary's text before then is a quoted string.
+-- - An event of day 24 is published on day 26, after the dispatch cut, and one of day 1 the second
+--   after it is made.
 UPDATE workflow_nodes SET attributes = attributes || '{"rating":"good"}' WHERE kind = 'step' AND id = 'HIST-1/run-0';
 INSERT INTO workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-VALUES ('step', 'HIST-1/run-0', 'rating', 'value', 'good', :'base'::timestamptz + interval '21 days', '{"kind":"session","id":"daemon"}', 0);
-UPDATE workflow_nodes SET attributes = '{"issue":"HIST-1","project":"HIST","version":2,"source":"owner","tasks":["t1","t2"]}'
+VALUES ('step', 'HIST-1/run-0', 'rating', 'value', 'good', :'base'::timestamptz + interval '28 days', '{"kind":"session","id":"daemon"}', 0);
+INSERT INTO workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+VALUES ('step', 'HIST-2/late-end', 'step', 'public', 'live',
+        '{"issue":"HIST-2","project":"HIST","role":"implementer","result":"passed","ended_at":"2026-11-23T00:00:00Z"}',
+        :'base'::timestamptz + interval '2 days', '{"kind":"session","id":"daemon"}', 0);
+INSERT INTO workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+SELECT 'step', 'HIST-2/late-end', kind, to_kind, to_id, at, '{"kind":"session","id":"daemon"}', 0
+FROM (VALUES
+  ('part_of', 'issue', 'HIST-2', :'base'::timestamptz + interval '2 days'),
+  ('issue', 'value', 'HIST-2', :'base'::timestamptz + interval '2 days'),
+  ('project', 'value', 'HIST', :'base'::timestamptz + interval '2 days'),
+  ('role', 'value', 'implementer', :'base'::timestamptz + interval '2 days'),
+  ('result', 'value', 'passed', :'base'::timestamptz + interval '22 days'),
+  ('ended_at', 'value', '2026-11-23T00:00:00Z', :'base'::timestamptz + interval '22 days')
+) AS run(kind, to_kind, to_id, at);
+UPDATE workflow_nodes SET attributes = '{"issue":"HIST-1","project":"HIST","version":2,"source":"owner","tasks":["t1","t2"],"summary":"final"}'
 WHERE kind = 'plan' AND id = 'HIST-1/plan';
 INSERT INTO workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 SELECT 'plan', 'HIST-1/plan', attribute, 'value', value, at, '{"kind":"session","id":"daemon"}', 0
@@ -113,11 +132,13 @@ FROM (VALUES
   ('version', '1', :'base'::timestamptz + interval '1 day 9 hours'),
   ('source', 'default', :'base'::timestamptz + interval '1 day 9 hours'),
   ('tasks', '["t1"]', :'base'::timestamptz + interval '1 day 9 hours'),
+  ('summary', '"draft"', :'base'::timestamptz + interval '1 day 9 hours'),
   ('issue', 'HIST-1', :'base'::timestamptz + interval '21 days'),
   ('project', 'HIST', :'base'::timestamptz + interval '21 days'),
   ('version', '2', :'base'::timestamptz + interval '21 days'),
   ('source', 'owner', :'base'::timestamptz + interval '21 days'),
-  ('tasks', '["t1","t2"]', :'base'::timestamptz + interval '21 days')
+  ('tasks', '["t1","t2"]', :'base'::timestamptz + interval '21 days'),
+  ('summary', 'final', :'base'::timestamptz + interval '21 days')
 ) AS plan(attribute, value, at);
 INSERT INTO events (issue_key, seq, type, actor, payload, notify, created_at, published_at) VALUES
   ('HIST-3', 1000, 'comment.created', '{"kind":"session","id":"session-1"}', '{"published":"later"}', true,

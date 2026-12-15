@@ -36,19 +36,22 @@ import (
 // parties alone, and the bus never carries them. Three kinds of event with no owner belong to no
 // party: a priority's change, a group's change, and the published references of a document that
 // no session owns.
-var historyTablesCopied = []struct{ name, keyTimeShared, family string }{
+//
+// The fourth column marks a step's row, its node or a tuple of it, whose cut is the first stored
+// step.recorded rather than its family's.
+var historyTablesCopied = []struct{ name, keyTimeSharedStep, family string }{
 	{"events", `SELECT e.id::text, e.created_at, CASE
 		WHEN e.issue_key IS NOT NULL OR e.project_key IS NOT NULL THEN true
 		WHEN e.artifact_id IS NOT NULL THEN a.session_id IS NULL
 		WHEN e.type IN ('priority.updated', 'access_group.changed') THEN true
 		WHEN e.type = 'references.published' THEN coalesce((SELECT r.session_id IS NULL FROM artifacts r WHERE r.id::text = e.payload ->> 'artifact_id'), false)
-		ELSE false END
+		ELSE false END, false
 		FROM events e LEFT JOIN artifacts a ON a.id = e.artifact_id`, dispatchFamily},
-	{"legion_observations", "SELECT id::text, observed_at, true FROM legion_observations", legionFamily},
-	{"handoffs", "SELECT id::text, created_at, true FROM handoffs", dispatchFamily},
-	{"workflow_nodes", "SELECT kind || '/' || id, made_at, true FROM workflow_nodes", legionFamily},
-	{"workflow_tuples", "SELECT seq::text, at, true FROM workflow_tuples", legionFamily},
-	{"artifact_versions", `SELECT v.id::text, v.created_at, a.session_id IS NULL
+	{"legion_observations", "SELECT id::text, observed_at, true, false FROM legion_observations", legionFamily},
+	{"handoffs", "SELECT id::text, created_at, true, false FROM handoffs", dispatchFamily},
+	{"workflow_nodes", "SELECT kind || '/' || id, made_at, true, kind = 'step' FROM workflow_nodes", legionFamily},
+	{"workflow_tuples", "SELECT seq::text, at, true, from_kind = 'step' FROM workflow_tuples", legionFamily},
+	{"artifact_versions", `SELECT v.id::text, v.created_at, a.session_id IS NULL, false
 		FROM artifact_versions v JOIN artifacts a ON a.id = v.artifact_id`, dispatchFamily},
 }
 
@@ -168,12 +171,14 @@ func TestHistoryAcceptance(t *testing.T) {
 	defer func() { _ = dispatch.Close(ctx) }()
 
 	// The legion cut is 20 days into the seed's 30, the dispatch cut 25 days in at a nanosecond
-	// past the microsecond the seed's edge rows straddle.
+	// past the microsecond the seed's edge rows straddle, and the steps' cut, the first
+	// step.recorded, 27 days in.
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	legionCut := base.Add(20 * 24 * time.Hour).Add(123456789 * time.Nanosecond)
 	dispatchEdge := base.Add(25*24*time.Hour + 654321*time.Microsecond)
 	dispatchCut := dispatchEdge.Add(789 * time.Nanosecond)
 	githubCut := base.Add(26 * 24 * time.Hour)
+	stepCut := base.Add(27 * 24 * time.Hour)
 	seed, err := os.ReadFile("testdata/history-seed.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -218,23 +223,27 @@ func TestHistoryAcceptance(t *testing.T) {
 	// What the copy must store: each row written before its table's cut that a reader beyond its
 	// parties may read, read here by key and time and compared at the nanosecond; and what it must
 	// not, the party-scoped rows before the cut.
-	cuts := map[string]time.Time{legionFamily: legionCut, dispatchFamily: dispatchCut, githubFamily: githubCut}
+	cuts := map[string]time.Time{legionFamily: legionCut, dispatchFamily: dispatchCut, githubFamily: githubCut, stepRecorded: stepCut}
 	want, scoped := map[string][]string{}, map[string][]string{}
 	total, after, scopedTotal := 0, 0, 0
 	for _, table := range historyTablesCopied {
-		rows, err := dispatch.Query(ctx, table.keyTimeShared)
+		rows, err := dispatch.Query(ctx, table.keyTimeSharedStep)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for rows.Next() {
 			var key string
 			var at time.Time
-			var shared bool
-			if err := rows.Scan(&key, &at, &shared); err != nil {
+			var shared, step bool
+			if err := rows.Scan(&key, &at, &shared, &step); err != nil {
 				t.Fatal(err)
 			}
+			cut := cuts[table.family]
+			if step {
+				cut = cuts[stepRecorded]
+			}
 			switch {
-			case !at.Before(cuts[table.family]):
+			case !at.Before(cut):
 				after++
 			case shared:
 				want[table.name] = append(want[table.name], key)
@@ -356,10 +365,19 @@ func TestHistoryAcceptance(t *testing.T) {
 	if out, err := runCopy("refusal-github", doorServer, tokens.path); err == nil || !strings.Contains(out, "events.bus holds no message of "+githubFamily) || strings.Contains(out, "message of "+legionFamily) {
 		t.Fatalf("copy with no GitHub message = %v, want the refusal naming that family alone:\n%s", err, out)
 	}
+	insertBus("notifications.github.example.pr", githubCut, `{"payload":{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_ref":"legion/HIST-3"}}`)
+	if out, err := runCopy("refusal-steps", doorServer, tokens.path); err == nil || !strings.Contains(out, "events.bus holds no "+stepRecorded) {
+		t.Fatalf("copy with no %s = %v, want the refusal naming it:\n%s", stepRecorded, err, out)
+	}
 	if n := storedCount(); n != 0 {
 		t.Fatalf("the refused copies stored %d rows", n)
 	}
-	insertBus("notifications.github.example.pr", githubCut, `{"payload":{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_ref":"legion/HIST-3"}}`)
+	// Dispatch's event of a step's write, on its issue's lane, in the subject form Dispatch gives
+	// an issue's events, ending in the event's type.
+	insertBus("notifications.dispatch.issue.HIST-4.step.recorded", stepCut, `{"payload":{"issue_key":"HIST-4","project":"HIST","type":"step.recorded"}}`)
+	// The three refusals spent the first token's life on the door's clock; the kubelet holds a new
+	// one, and refreshes it from here on.
+	tokens.write(door.clock())
 
 	// Killed after its second insert was stored and before it heard back.
 	killAt(2, true)
@@ -424,6 +442,20 @@ func TestHistoryAcceptance(t *testing.T) {
 	}
 	checkStored("after the kills and the expiry")
 	checkRows(t, dispatch, cuts, func(sql string) string { return admin(first, sql) })
+	// By name, the two rows the steps' own cut and a string attribute's text decide: the run whose
+	// end was written after the legion cut and before the first step.recorded holds its end, and the
+	// plan's summary holds its text with its quotes.
+	attribute := func(node, name string) string {
+		t.Helper()
+		return admin(first, "SELECT JSONExtractString(row, 'attributes', '"+name+"') FROM "+historyTarget+
+			" FINAL WHERE source_table = 'workflow_nodes' AND source_id = '"+node+"' FORMAT TSVRaw")
+	}
+	if got := attribute("step/HIST-2/late-end", "ended_at"); got != "2026-11-23T00:00:00Z" {
+		t.Errorf("the run that ended before the steps' cut holds ended_at %q, want 2026-11-23T00:00:00Z", got)
+	}
+	if got := attribute("plan/HIST-1/plan", "summary"); got != `"draft"` {
+		t.Errorf("the plan's summary as it stood at the cut is %s, want the text \"draft\" with its quotes", got)
+	}
 
 	// Every stored row reaches the other replica.
 	deadline := time.Now().Add(2 * time.Minute)
@@ -535,8 +567,12 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, quer
 			s = &setting{}
 			settings[node][attribute] = s
 		}
+		cut := cuts[legionFamily]
+		if strings.HasPrefix(node, "step/") {
+			cut = cuts[stepRecorded]
+		}
 		switch {
-		case !at.Before(cuts[legionFamily]):
+		case !at.Before(cut):
 			s.late = true
 		case !s.before || at.After(s.at) || at.Equal(s.at) && seq > s.seq:
 			s.before, s.at, s.seq, s.text = true, at, seq, text
@@ -664,11 +700,12 @@ func checkRows(t *testing.T, dispatch *pgx.Conn, cuts map[string]time.Time, quer
 	}
 }
 
-// asStoodAtTheCut is an attribute's value from the text of its value tuple: the JSON the text holds
-// where it holds JSON of the kind the attribute's value is, and the text itself otherwise.
+// asStoodAtTheCut is an attribute's value from the text of its value tuple: the text itself for a
+// string attribute, whose text is its value; for another, the JSON the text holds where it holds
+// JSON of that attribute's kind, and the text otherwise.
 func asStoodAtTheCut(text string, now any) any {
 	var decoded any
-	if json.Unmarshal([]byte(text), &decoded) == nil && fmt.Sprintf("%T", decoded) == fmt.Sprintf("%T", now) {
+	if _, isString := now.(string); !isString && json.Unmarshal([]byte(text), &decoded) == nil && fmt.Sprintf("%T", decoded) == fmt.Sprintf("%T", now) {
 		return decoded
 	}
 	return text

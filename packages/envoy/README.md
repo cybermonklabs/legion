@@ -192,17 +192,31 @@ The bus never carries such rows, and every caller of the store reads the history
 It reads `DISPATCH_DATABASE_URL`, a read-only login it holds one connection of, opened again when
 the server ends an idle session; `HISTORY_URL`, the front door's history route; and
 `HISTORY_TOKEN_FILE`, the projected token it reads again before every request.
-A table's cut is the publish time of the oldest message `events.bus` holds in the family that
-carries its facts from then on: Dispatch's lanes for the events, handoffs and versions, the
-daemon's state lane for its field changes and steps.
+A table's cut is when the bus began carrying its writes, read from `events.bus`:
+
+- the event log: Dispatch publishes each event that has an owner on its lanes, so its cut is the
+  oldest stored message of `notifications.dispatch.>`; an event with no owner reaches no bus
+  event, and the three such kinds the copy keeps take that cut too;
+
+- the handoffs and the document versions: a handoff's write appends `handoff.recorded`, and a
+  version's write `artifact.version`, so they keep that cut;
+
+- a step's node and tuples: a step's write publishes `step.recorded`, so their cut is the first
+  stored `step.recorded`;
+
+- the daemon's field changes (`legion_observations`): the state lane's events write them, so their
+  cut is the oldest stored message of `notifications.legion.>`; a whole read of the daemon's state,
+  which Dispatch makes over HTTP, writes them too and reaches no bus event;
+
+- a plan's node and tuples: a plan's write reaches no bus event, and they keep the state lane's
+  cut.
+
 A row written before its cut can change after it, and the bus carries what changes then, so the
 copy writes the fields whose changes Dispatch times as they stood at the cut: a step or plan node's
-attributes from its value tuples, each attribute the newest value set before the cut and none
-where every setting is at or after it; and an event without its `published_at` when that is at or
-after the cut.
-A step's result that reached Dispatch after the cut never reaches the store: the copy leaves it out,
-and Dispatch publishes no event for a step's write, so the bus does not carry it either; this
-includes a run that ended before the cut whose end the daemon's retrying outbox delivered after it.
+attributes from its value tuples, each attribute the newest value set before the cut (a string
+attribute's text as it is, another's as JSON of its type) and none where every setting is at or
+after it; and an event without its `published_at` when that is at or after the cut.
+A plan's write after its cut reaches neither the copy nor the bus.
 The other fields that change keep no time of their own, so the moment they changed cannot be known
 and they are copied as they stand at the copy: an event's outbox bookkeeping (`attempt_count`,
 `next_attempt_at`, `published_destinations`, `refused_destinations`, `publish_error`, `owed_keys`,
@@ -210,7 +224,7 @@ and they are copied as they stand at the copy: an event's outbox bookkeeping (`a
 `summary`, `renamed_by_delete`, `accepted_from` and render stamp (`head_version`, `doc_update_row`,
 `document_token`, `renderer_version`).
 The observations, the handoffs and the tuples never change.
-It refuses to start while any captured family has no stored message.
+It refuses to start while any captured family, or `step.recorded`, has no stored message.
 It reads each table in pages along its key and stores each page in key order, in inserts of at
 most 16 MiB; an insert ClickHouse stops at the history profile's memory or run-time limit, or the
 door refuses for its size, is sent again as two halves.
