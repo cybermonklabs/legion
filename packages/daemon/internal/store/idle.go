@@ -826,8 +826,7 @@ var leftPodTurnedQuery = builtSQL(`select exists (select 1 from claims where pro
 // tells again, and a read that finds what the controller was last told tells nothing. Nor does the
 // controller's notice keep the architect's back: a Kept decline of any other role reads a row whose
 // role is the controller as one that told the architect nothing. A row whose role is the
-// controller is therefore a row whose told pod the controller was told of, which internal/daemon's
-// podHolds.keptForWaitingLaunch reads before it opens no round over the pod.
+// controller is therefore a row whose told pod the controller was told of.
 func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
 	var named claim.Token
 	if decline.Claim != "" {
@@ -1118,7 +1117,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 
 	claims, err := tx.Query(ctx, `select c.token, c.role, c.state,
 		c.last_start_row, c.activity_at, c.activity_background, c.activity_kinds,
-		c.updated_at, c.locator is not null, c.suspended_by,
+		c.updated_at, c.locator is not null,
 		greatest(d.delivered_at, d.confirmed_at), c.last_turn_start
 		from claims c left join pending_task_deliveries d on d.claim_token = c.token
 		where c.project = $1 and c.issue = $2 order by c.token`, project, issue)
@@ -1128,15 +1127,14 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 	defer claims.Close()
 	for claims.Next() {
 		var c pods.IdleClaim
-		var token, role, state, kinds, suspendedBy string
+		var token, role, state, kinds string
 		var activityAt, lastTurn, lastTurnStart *time.Time
 		if err := claims.Scan(&token, &role, &state, &c.LastStartRow,
 			&activityAt, &c.ActivityBackground, &kinds, &c.UpdatedAt,
-			&c.HasProcess, &suspendedBy, &lastTurn, &lastTurnStart); err != nil {
+			&c.HasProcess, &lastTurn, &lastTurnStart); err != nil {
 			return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
 		}
 		c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), supervise.ClaimState(state)
-		c.SuspendedBy = supervise.SuspendSource(suspendedBy)
 		c.ActivityAt, c.LastTurnAt = orZero(activityAt), orZero(lastTurn)
 		c.LastTurnStart = orZero(lastTurnStart)
 		if kinds != "" {

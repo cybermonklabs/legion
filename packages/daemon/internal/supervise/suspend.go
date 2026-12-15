@@ -27,7 +27,7 @@ var ErrPauseEnded = errors.New("the pause this stop names has ended, so nothing 
 // with the task its start brings, never handed the old one. A project pause's stop is the daemon's
 // too, and the ready of the resume's relaunch gives a worker whose phase is open its phase's task
 // again (workflow's readyWorkerTask). A task of no phase — an operator's own, an architect's — is
-// not the workflow's to end (SuspendSource.RetiresPhaseTask).
+// not the workflow's to end, and the suspension leaves it (settle).
 func suspend(m *Machine, ctx context.Context, ev Event) error {
 	request, err := suspendRequest(m, ev)
 	if err != nil {

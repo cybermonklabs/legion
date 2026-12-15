@@ -314,8 +314,14 @@ It reads nothing of how the daemon answers the death: each piece proves that for
 launchers, listener and PostgreSQL over the Kubernetes stand-in. For each of verifying, done and
 lingering it reports a real look pending, holds another role's turn, and proves a clean unowned
 control pod is released while that role's pod stays. It then stops both roles and checks that a
-real changed jj workspace makes the launcher's unowned-pod read decline the release. After clearing
-the change, a real checker turn makes that decline stale and a clean read releases the same pod.
+real changed jj workspace makes the launcher's unowned-pod read decline the release. The decline's
+workspace-kept notice then keeps the pod by a different hold per standing: outside a lingering tree
+it waits for the suspended architect, and that pending delivery to a role of the pod keeps the pod
+before its disk is weighed (`IdleHoldUnownedDelivery`, `workflow/idle.go`); in a lingering tree the
+notice goes to the controller, and the decline itself keeps the pod (`IdleHoldUnownedUnpushedWork`).
+After the change clears and a real checker turn makes the decline stale, a lingering tree's pod goes
+on a clean read, while verifying's and done's wait for the architect's notices until a delivery to
+the architect takes them and nothing waits for a role of the pod.
 
 `TestAWaitingCheckerUnownedReleaseKeepsUnpushedWork` separately exercises the pass and outbox
 against the fake pod runtime, including the clean read after the decline is made stale.

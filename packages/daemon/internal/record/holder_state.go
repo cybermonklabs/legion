@@ -157,8 +157,6 @@ type HolderClaim struct {
 	Role  claim.Role
 	Tree  string
 	State supervise.ClaimState
-	// SuspendedBy is who suspended the claim while it is suspended.
-	SuspendedBy supervise.SuspendSource
 	// LastTurnStart and LastTurnEnd are when its agent last began and last ended a turn
 	// (supervise.Claim's own two).
 	LastTurnStart time.Time
@@ -216,7 +214,7 @@ func HolderClaimsOf(claims []supervise.Claim) []HolderClaim {
 	read := make([]HolderClaim, 0, len(claims))
 	for _, c := range claims {
 		held := HolderClaim{
-			Token: c.Token, Issue: c.Issue, Role: c.Role, Tree: c.Tree, State: c.State, SuspendedBy: c.SuspendedBy,
+			Token: c.Token, Issue: c.Issue, Role: c.Role, Tree: c.Tree, State: c.State,
 			LastTurnStart: c.LastTurnStart, LastTurnEnd: c.LastTurnEnd,
 			ProcessEndedAt: c.ProcessEndedAt(), StartOwedSince: c.OwedStartSince(),
 		}

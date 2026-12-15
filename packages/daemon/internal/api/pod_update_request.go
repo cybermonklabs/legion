@@ -51,12 +51,10 @@ const (
 	PodUpdateNoClaim PodUpdateRefusal = iota + 1
 	// PodUpdateNoPod: the issue's claims run no worker in a pod a round could ask, in either of two
 	// ways: no claim records a process in a pod (each is suspended or between launches, or the
-	// runtime runs no pods), and no hold of a pause stands unused over the runtime's pod of the
-	// issue (the daemon's podHolds.unused, for which the request takes that pod); or the claims
-	// record a pod and none of them is a worker the round could ask (none has a session or waits
-	// on that pod for its launch, or each one that does has failed), so no claim would record the
-	// round. 404 NO_POD: the claims are there, and a worker in the pod the round is opened over is
-	// what is missing.
+	// runtime runs no pods); or the claims record a pod and none of them is a worker the round
+	// could ask (none has a session or waits on that pod for its launch, or each one that does has
+	// failed), so no claim would record the round. 404 NO_POD: the claims are there, and a worker
+	// in the pod the round is opened over is what is missing.
 	PodUpdateNoPod
 	// PodUpdatePodChanging: the issue's pod is changing under the request — its claims record two
 	// pods, a replacement in flight, or a round over the pod before this one is still ending — and
@@ -78,10 +76,10 @@ const (
 	// opened nothing; its sentence names which of the two ended the wait, and the bound. 503
 	// POD_UPDATE_BUSY, with a Retry-After of the sweep's interval (PodUpdateRefused.RetryAfter).
 	PodUpdateBusy
-	// PodUpdatePauseHeld: a project's pause holds the pod that a claim of the issue records, and
-	// the hold is still needed (the daemon's podHolds.held). No update round opens over such a pod,
-	// whoever asks for it. 409 POD_HELD_BY_PAUSE. The daemon's postRequestedPodUpdate says which
-	// holds come this far, and which refuse nothing.
+	// PodUpdatePauseHeld: the project is paused, so no update round opens over a claim's pod
+	// (roundClock.held), whoever asks for it. 409 POD_HELD_BY_PAUSE. The route refuses a request
+	// PROJECT_PAUSED before it reaches the daemon, so this answers a pause that began after the
+	// route read the project as running (postRequestedPodUpdate).
 	PodUpdatePauseHeld
 )
 

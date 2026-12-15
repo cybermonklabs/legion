@@ -130,14 +130,6 @@ func (s SuspendSource) ByRule() bool {
 	return s == SuspendedByDaemon || s == SuspendedByExit
 }
 
-// RetiresPhaseTask is whether a suspension by this source ends the claim's phase, so a task queued
-// for that phase goes with it (settle): a suspension of the daemon's own does — the workflow's (a
-// park, a linger, a close), a project pause's stop, a root's exit, and one recorded before sources
-// existed (unknown, or none). No source left keeps the phase, so every suspension retires its task.
-func (s SuspendSource) RetiresPhaseTask() bool {
-	return true
-}
-
 // SessionLoss is why a launch forgot the session its claim recorded and started a fresh agent
 // (startFresh), and "" for a launch that lost nothing (Claim.SessionLost).
 type SessionLoss string
@@ -1156,15 +1148,9 @@ func (m *Machine) EndSignOffMark(ctx context.Context, row int64) error {
 // turn in the pod, so an ask reaches no session, and a wake or a resume for the ask would override
 // the reason the daemon stopped the claim.
 //
-// The round makes one exception that the claim does not carry: a claim a project's pause stopped is
-// asked once its agent is ready and waited for while the daemon's podHolds.owes in internal/daemon
-// holds (internal/daemon's roundClock.passesOver, which reads this method and that rule).
-// PublishUpdateAsk still refuses an ask to every claim this method names, a claim the pause stopped
-// included: a publish to a role with no holder raises a role wake, and the sweep asks a claim only
-// once its agent is ready, when the claim is no longer suspended.
-//
-// internal/daemon's roundAsks (through roundClock.passesOver) and PublishUpdateAsk both read this
-// method, so the ask, the wait and the publish state R1's rule once.
+// internal/daemon's roundAsks leaves every claim this method names out of the round's ask and its
+// wait, and PublishUpdateAsk publishes no ask to one, so the ask, the wait and the publish state
+// R1's rule once.
 func (c Claim) PassedOverByRound() bool {
 	return c.State == StateSuspended
 }

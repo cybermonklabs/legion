@@ -99,8 +99,6 @@ type IdleClaim struct {
 	// release whose teardown waits for a process nothing is going to stop, so the pod would stay
 	// and the mark would stand.
 	HasProcess bool
-	// SuspendedBy is the source recorded on the claim, or empty if it is not suspended.
-	SuspendedBy supervise.SuspendSource
 	// LastStartRow is the newest start row the outbox ran against the claim. The release records
 	// the highest of the pod's as its mark's started_row, which is what tells a start queued
 	// before the boundary and already run from one of the release's own rows.

@@ -4666,8 +4666,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		return nil
 	case "suspend", "step_stop":
 		// A step stop is a suspend of the process of the step a stopped task ran (workflow's
-		// stopTask): the same fence, the same source (the daemon), so the session stays, the
-		// step's pending task retires with it (supervise's RetiresPhaseTask). It is an op of its own only so
+		// stopTask): the same fence, the same source (the daemon), so the session stays, and the
+		// step's pending task retires with its phase. It is an op of its own only so
 		// the open-issue invariant can tell it from the stop of an issue the workflow takes out.
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)

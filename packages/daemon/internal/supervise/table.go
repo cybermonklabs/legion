@@ -1744,7 +1744,7 @@ func fillTable(t *builder) {
 		holdSuspension, []ClaimState{StateSuspended}, StateWorking)
 	t.row(onSuspend, "a suspension of a launch stops the start, and is otherwise held until the agent is ready, unless its paced wake, or its wait out of the hour of its failed launches, waits over no process: that one is suspended here", holdSuspendUntilReady,
 		[]ClaimState{StateSuspended}, StateLaunching, StateShimConnected)
-	t.row(onSuspend, "already suspended: a daemon's suspend takes a release over", suspendedAgain, nil, StateSuspended)
+	t.row(onSuspend, "already suspended: keep the recorded source, update the step mark", suspendedAgain, nil, StateSuspended)
 	t.ignore(onSuspend, notRegistered,
 		StateQueued, StateLaunchUncertain)
 	t.ignore(onSuspend, failedClaim, StateFailed)
@@ -4310,8 +4310,7 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 // revived for the ask, and its machine records the round all the same. A suspension
 // (Claim.PassedOverByRound) takes the claim out of the round's ask and out of its wait: the
 // sweep asks it nothing and the round does not wait for its answer (internal/daemon's roundAsks,
-// dispatch://INFRA-4109 R1). The one exception is a claim a project's pause stopped, while the
-// daemon's podHolds.owes in internal/daemon holds (internal/daemon's roundClock.passesOver).
+// dispatch://INFRA-4109 R1).
 //
 // A round replaces another the moment the daemon opens it, whatever the claim's worker is doing.
 // The answer the worker gives carries the round its own ask named (PodUpdateSignalled), so an
