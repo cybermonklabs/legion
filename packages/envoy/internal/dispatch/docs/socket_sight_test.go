@@ -17,30 +17,39 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A person is let into a document's room only while they see the document. To a full member a
 // private project's access list does not name, its document's room answers exactly as a room
 // nobody holds, and an open socket closes with contracts.DocumentAdmissionRevokedCloseCode once an
-// access change takes the room from its person: the project turned private, or its list no longer
-// naming them. While no project is private, a person's admission reads nothing of the document's
-// sight, and an access change resolves what a person sees once for all of that person's sockets.
+// access change takes the room from its person: the project turned private, announced, or its list
+// no longer naming them, which a live window's re-check finds unannounced. While no project is
+// private, neither an admission nor a live window's re-check reads anything of the document's
+// sight, and every round of rechecks resolves what a person sees once for all of their sockets.
 func TestTheDocumentSocketAnswersAHiddenRoomAsMissing(t *testing.T) {
 	t.Parallel()
 	const outsider, listed = "outsider@example.com", "listed@example.com"
 	database := storetest.Open(t)
 	recorder := &storetest.StatementRecorder{}
-	hidden := createDocument(t, database, "Hidden once its project is private.")
+	hidden := createDocuments(t, database, 1)[0]
 	service, server := newTestServiceInstance(t, storetest.TracedStore(t, database, recorder))
+	rechecked := make(chan string, 64)
+	service.afterAccessRecheck = func(room string) { rechecked <- room }
 	resolve, sight := access.Marker+"VisibleProjectsSQL */", access.Marker+"DocumentClause */"
 
-	public := admitSocketAs(t, server.URL, hidden, outsider, "the outsider's socket while no project is private")
+	public := admitSocketAs(t, server.URL, hidden, outsider, "the outsider's first socket while no project is private")
+	publicAgain := admitSocketAs(t, server.URL, hidden, outsider, "the outsider's second socket while no project is private")
+	listedPublic := admitSocketAs(t, server.URL, hidden, listed, "the listed person's first socket while no project is private")
 	statements := recorder.Statements()
 	if !slices.ContainsFunc(statements, statementHolds(resolve)) {
-		t.Fatalf("no statement of the admission resolved what the outsider sees (%q) among the %d recorded, so the recorder is blind to the admission and finding no read of the document's sight proves nothing", resolve, len(statements))
+		t.Fatalf("no statement of the admissions resolved what their person sees (%q) among the %d recorded, so the recorder is blind to the admission and finding no read of the document's sight proves nothing", resolve, len(statements))
 	}
 	if slices.ContainsFunc(statements, statementHolds(sight)) {
 		t.Fatalf("the admission of a person who sees every row read the document's sight (%q), want no statement", sight)
+	}
+	if asked := service.recheckSocketsHeldToRows(); asked != 0 {
+		t.Fatalf("a live window's re-check with no project private asked %d of the 3 sockets to read their room again, want none: each was admitted under a viewer that sees every row", asked)
 	}
 
 	ctx := context.Background()
@@ -53,8 +62,16 @@ func TestTheDocumentSocketAnswersAHiddenRoomAsMissing(t *testing.T) {
 	`, listed); err != nil {
 		t.Fatalf("list %s on the document's project: %v", listed, err)
 	}
+	changedFrom := len(recorder.Statements())
 	service.AccessChanged()
-	requireAccessRevoked(t, public, "the outsider's socket once the document's project turned private")
+	for range 3 {
+		testwait.Receive(t, "the recheck of each of the 3 sockets after the access change", rechecked)
+	}
+	requireAccessRevoked(t, public, "the outsider's first socket once the document's project turned private")
+	requireAccessRevoked(t, publicAgain, "the outsider's second socket once the document's project turned private")
+	if resolved := countHolding(recorder.Statements()[changedFrom:], resolve); resolved != 2 {
+		t.Fatalf("the rechecks of the 3 sockets of 2 people after one access change resolved what a person sees %d times, want twice: once a person", resolved)
+	}
 
 	admissionsFrom := len(recorder.Statements())
 	missingStatus, missingBody := refusalAs(t, server.URL, uuid.NewString(), outsider, "the outsider's socket to a room no document holds")
@@ -70,19 +87,30 @@ func TestTheDocumentSocketAnswersAHiddenRoomAsMissing(t *testing.T) {
 		t.Fatalf("the admissions of a person who does not see every row read no document's sight (%q), so finding none for the person who did proves nothing", sight)
 	}
 
-	onList := admitSocketAs(t, server.URL, hidden, listed, "the listed person's first socket")
-	onListAgain := admitSocketAs(t, server.URL, hidden, listed, "the listed person's second socket")
-	rechecksFrom := len(recorder.Statements())
+	onList := admitSocketAs(t, server.URL, hidden, listed, "the listed person's second socket, opened while the project is private")
+	tickFrom := len(recorder.Statements())
 	if _, err := database.Pool.Exec(ctx, `delete from project_access where project_key = 'DOC' and principal = $1`, listed); err != nil {
 		t.Fatalf("take %s off the document's project's list: %v", listed, err)
 	}
-	service.AccessChanged()
-	requireAccessRevoked(t, onList, "the listed person's first socket once the list no longer names them")
-	requireAccessRevoked(t, onListAgain, "the listed person's second socket once the list no longer names them")
-	rechecks := recorder.Statements()[rechecksFrom:]
-	if resolved := len(slices.DeleteFunc(rechecks, func(sql string) bool { return !strings.Contains(sql, resolve) })); resolved != 1 {
-		t.Fatalf("the rechecks of one person's two sockets after one access change resolved what that person sees %d times, want once", resolved)
+	if asked := service.recheckSocketsHeldToRows(); asked != 2 {
+		t.Fatalf("a live window's re-check while a project is private asked %d sockets to read their room again, want the listed person's 2", asked)
 	}
+	requireAccessRevoked(t, listedPublic, "the listed person's first socket once the list no longer names them, unannounced")
+	requireAccessRevoked(t, onList, "the listed person's second socket once the list no longer names them, unannounced")
+	if resolved := countHolding(recorder.Statements()[tickFrom:], resolve); resolved != 1 {
+		t.Fatalf("a live window's rechecks of one person's 2 sockets resolved what that person sees %d times, want once", resolved)
+	}
+}
+
+// countHolding is how many of statements hold fragment.
+func countHolding(statements []string, fragment string) int {
+	count := 0
+	for _, sql := range statements {
+		if strings.Contains(sql, fragment) {
+			count++
+		}
+	}
+	return count
 }
 
 // statementHolds matches a statement whose SQL holds fragment.

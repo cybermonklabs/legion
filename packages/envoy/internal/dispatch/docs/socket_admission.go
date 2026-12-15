@@ -203,7 +203,7 @@ func (s *Service) CloseDocumentSockets() int {
 	reason := fmt.Sprintf("the installed block schema is version %d", pmdoc.SchemaVersion())
 	closed := 0
 	s.documentSockets.Range(func(key, _ any) bool {
-		// holdDocumentSocket is the one writer of this map and keys it by a *documentSocket.
+		// holdDocumentSocket stores every entry of this map, keyed by a *documentSocket.
 		key.(*documentSocket).close(schemaSwitchClose{reason: reason})
 		closed++
 		return true
@@ -243,11 +243,13 @@ func socketRoom(r *http.Request) string {
 // anything else of the document, so a document they do not see is answered as a room nobody
 // holds: 404, with the body a room no document holds gets, and with no answer before it that tells
 // the two apart. Once admitted, the socket goes on only while its person still sees the room: each
-// access change (AccessChanged), and the schema admission's re-check every live window, asks again
-// (recheckOnAccessChange), and a room they no longer see closes the socket with
-// contracts.DocumentAdmissionRevokedCloseCode. The admission reads the count of access changes
-// before it reads what the person sees and again once the socket is held, and a count that moved
-// asks the socket again at once, since that change's ask found it not yet held.
+// access change (AccessChanged) asks again, and so does the schema admission's re-check every live
+// window while the viewer the socket was last judged under does not see every row
+// (recheckSocketsHeldToRows); a room they no longer see closes the socket with
+// contracts.DocumentAdmissionRevokedCloseCode (recheckOnAccessChange). The admission reads the
+// count of access changes before it reads what the person sees and again once the socket is held,
+// and a count that moved asks the socket again at once, since that change's ask found it not yet
+// held.
 //
 // Before it loads anything the socket takes its places under the caps, a connection's
 // (reserveConnection) and its room's (reserveRoom), and a socket that cannot take either is
@@ -307,7 +309,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	changes := s.accessChanges.Load()
-	seen, err := s.personSeesDocument(r.Context(), actor.ID, room)
+	seen, seesEveryRow, err := s.personSeesDocument(r.Context(), actor.ID, room)
 	if err != nil {
 		s.log().Warn("dispatch: refuse a document socket: read whether its person sees the document", "room", room, "error", err)
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
@@ -417,6 +419,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// (recheckOnAccessChange). ygo closes the peer when this context ends, with the close code the
 	// cause names.
 	socket := &documentSocket{room: room, person: actor.ID, close: cancel, recheck: make(chan struct{}, 1)}
+	socket.seesEveryRow.Store(seesEveryRow)
 	defer s.holdDocumentSocket(socket)()
 	if s.accessChanges.Load() != changes {
 		socket.ask()

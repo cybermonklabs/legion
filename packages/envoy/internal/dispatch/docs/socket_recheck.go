@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -16,20 +17,24 @@ import (
 // (personSeesDocument), and the socket goes on only while that person still does. An access change
 // - a project's owner, visibility or access list, a group, or what a session is tied to - is
 // announced on store.AccessChangedChannel or events.SessionAccessChannel, which cmd/dispatch hears on
-// the process's shared listener and hands to AccessChanged; the schema admission's re-check asks the
-// same every live window (RunSchemaAdmission), for a change whose notification this process did not
-// hear. A socket whose person no longer sees its room closes with
-// contracts.DocumentAdmissionRevokedCloseCode, on which the provider reconnects and the reconnect's
-// admission decides again; a recheck whose read fails closes it too, since it can no longer tell.
+// the process's shared listener and hands to AccessChanged, and every socket reads its room again.
+// The schema admission's re-check asks again every live window (RunSchemaAdmission), for a change
+// whose notification this process did not hear, but only of the sockets whose person's viewer does
+// not see every row (recheckSocketsHeldToRows). A socket whose person no longer sees its room closes
+// with contracts.DocumentAdmissionRevokedCloseCode, on which the provider reconnects and the
+// reconnect's admission decides again; a recheck whose read fails closes it too, since it can no
+// longer tell.
 
 // documentSocket is one document socket this process serves: the room it joined, the person it was
 // admitted as, and the cancel of the context ygo serves it on, which the schema switch
 // (CloseDocumentSockets) and a recheck (recheckOnAccessChange) close it by, with a cause whose close
-// code ygo sends. recheck holds at most one ask that the socket read its room again (ask).
+// code ygo sends. recheck holds at most one ask that the socket read its room again (ask), and
+// seesEveryRow whether the viewer it was last admitted or rechecked under sees every row.
 type documentSocket struct {
 	room, person string
 	close        context.CancelCauseFunc
 	recheck      chan struct{}
+	seesEveryRow atomic.Bool
 }
 
 // ask leaves socket one ask to read its room again, unless one waits there already, which reads
@@ -46,16 +51,37 @@ func (socket *documentSocket) ask() {
 // listener's goroutine.
 func (s *Service) AccessChanged() {
 	s.accessChanges.Add(1)
+	s.recheckRounds.Add(1)
 	s.documentSockets.Range(func(key, _ any) bool {
-		// holdDocumentSocket is the one writer of this map and keys it by a *documentSocket.
+		// holdDocumentSocket stores every entry of this map, keyed by a *documentSocket.
 		key.(*documentSocket).ask()
 		return true
 	})
 }
 
+// recheckSocketsHeldToRows asks every document socket whose person's last viewer does not see every
+// row to read its room again, in a round of its own, so under a viewer resolved afresh, and answers
+// how many it asked. A socket whose viewer sees every row is left alone: every write that can take a
+// room from such a viewer, a project turned private among them, is announced (AccessChanged), and
+// the listener's reconnect asks every socket again too.
+func (s *Service) recheckSocketsHeldToRows() int {
+	s.recheckRounds.Add(1)
+	asked := 0
+	s.documentSockets.Range(func(key, _ any) bool {
+		// holdDocumentSocket stores every entry of this map, keyed by a *documentSocket.
+		if socket := key.(*documentSocket); !socket.seesEveryRow.Load() {
+			socket.ask()
+			asked++
+		}
+		return true
+	})
+	return asked
+}
+
 // recheckOnAccessChange reads socket's room again on each ask it is left, until ctx, the socket's
 // own, ends or a recheck closes the socket. It reads on a pool mark of its own, since ygo works on
-// the socket beside it.
+// the socket beside it. A socket it closes leaves the registry at once, so no later round asks it
+// while ygo closes it.
 func (s *Service) recheckOnAccessChange(ctx context.Context, socket *documentSocket) {
 	ctx = store.ForConcurrentWorker(ctx)
 	for {
@@ -64,7 +90,10 @@ func (s *Service) recheckOnAccessChange(ctx context.Context, socket *documentSoc
 			return
 		case <-socket.recheck:
 		}
-		err := s.stillReads(ctx, s.accessChanges.Load(), socket.person, socket.room)
+		err := s.stillReads(ctx, s.recheckRounds.Load(), socket)
+		if s.afterAccessRecheck != nil {
+			s.afterAccessRecheck(socket.room)
+		}
 		if err == nil {
 			continue
 		}
@@ -76,20 +105,22 @@ func (s *Service) recheckOnAccessChange(ctx context.Context, socket *documentSoc
 		} else {
 			s.log().Warn("dispatch: close a document socket whose access recheck failed; the provider reconnects", "room", socket.room, "error", err)
 		}
+		s.documentSockets.Delete(socket)
 		socket.close(err)
 		return
 	}
 }
 
-// stillReads answers nil while person still sees room under the viewer a recheck of generation
-// resolves for them (recheckViewer), errAccessRevoked once they do not, and the read's error when
-// that cannot be read.
-func (s *Service) stillReads(ctx context.Context, generation uint64, person, room string) error {
-	viewer, err := s.recheckViewer(ctx, generation, person)
+// stillReads answers nil while socket's person still sees its room under the viewer a recheck of
+// round resolves for them (recheckViewer), errAccessRevoked once they do not, and the read's error
+// when that cannot be read. It records on socket whether that viewer sees every row.
+func (s *Service) stillReads(ctx context.Context, round uint64, socket *documentSocket) error {
+	viewer, err := s.recheckViewer(ctx, round, socket.person)
 	if err != nil {
 		return err
 	}
-	seen, err := s.viewerSeesDocument(ctx, viewer, room)
+	socket.seesEveryRow.Store(viewer.SeesEveryRow())
+	seen, err := s.viewerSeesDocument(ctx, viewer, socket.room)
 	if err != nil {
 		return err
 	}
@@ -100,17 +131,16 @@ func (s *Service) stillReads(ctx context.Context, generation uint64, person, roo
 }
 
 // recheckViewers is what each person with an open document socket sees, resolved once for all of
-// that person's sockets per AccessChanged ask: generation is the count of asks the rechecks it
-// answers read as each took its ask, and byPerson their resolutions. Its zero value is ready to
-// use.
+// that person's sockets per round of rechecks: round is the round (recheckRounds) the rechecks it
+// answers read as each took its ask, and byPerson their resolutions. Its zero value is ready to use.
 type recheckViewers struct {
-	mu         sync.Mutex
-	generation uint64
-	byPerson   map[string]*viewerResolution
+	mu       sync.Mutex
+	round    uint64
+	byPerson map[string]*viewerResolution
 }
 
-// viewerResolution is one person's resolution for one generation; done closes once viewer and err
-// hold its answer.
+// viewerResolution is one person's resolution for one round; done closes once viewer and err hold
+// its answer.
 type viewerResolution struct {
 	done   chan struct{}
 	viewer model.Viewer
@@ -118,19 +148,19 @@ type viewerResolution struct {
 }
 
 // recheckViewer is what person, a browser at its sign-in (model.BrowserActor), sees, for a recheck
-// that read generation as it took its ask. Each recheck of one generation takes the one resolution
-// the first of them makes or waits for it, and that resolution began after the change the
-// generation counts had reached the process. A recheck whose generation the count has passed
-// resolves for itself. A resolution that failed answers no other recheck, since it may have failed
-// on its own socket's context: the next recheck resolves again.
-func (s *Service) recheckViewer(ctx context.Context, generation uint64, person string) (model.Viewer, error) {
+// that read round as it took its ask. Each recheck of one round takes the one resolution the first
+// of them makes or waits for it, and that resolution began after the round did, so after every
+// change this process heard before it. A recheck of a round already passed resolves for itself. A
+// resolution that failed answers no other recheck, since it may have failed on its own socket's
+// context: the next recheck resolves again.
+func (s *Service) recheckViewer(ctx context.Context, round uint64, person string) (model.Viewer, error) {
 	viewers := &s.recheckViewers
 	for {
 		viewers.mu.Lock()
-		if generation > viewers.generation || viewers.byPerson == nil {
-			viewers.generation, viewers.byPerson = generation, map[string]*viewerResolution{}
+		if round > viewers.round || viewers.byPerson == nil {
+			viewers.round, viewers.byPerson = round, map[string]*viewerResolution{}
 		}
-		if generation < viewers.generation {
+		if round < viewers.round {
 			viewers.mu.Unlock()
 			return access.Resolve(ctx, s.store.Pool, model.BrowserActor(person))
 		}
@@ -142,7 +172,7 @@ func (s *Service) recheckViewer(ctx context.Context, generation uint64, person s
 			resolution.viewer, resolution.err = access.Resolve(ctx, s.store.Pool, model.BrowserActor(person))
 			if resolution.err != nil {
 				viewers.mu.Lock()
-				if viewers.generation == generation && viewers.byPerson[person] == resolution {
+				if viewers.round == round && viewers.byPerson[person] == resolution {
 					delete(viewers.byPerson, person)
 				}
 				viewers.mu.Unlock()
@@ -163,16 +193,18 @@ func (s *Service) recheckViewer(ctx context.Context, generation uint64, person s
 }
 
 // personSeesDocument answers whether person, a browser at its sign-in (model.BrowserActor), sees the
-// document room, under a viewer resolved for this call alone. The admission asks it rather than
-// recheckViewer: a viewer resolved before a change whose notification has not arrived yet would
-// hand the person the document's first sync, where a recheck under such a viewer only keeps open a
-// socket that holds the document already, until that notification asks again.
-func (s *Service) personSeesDocument(ctx context.Context, person, room string) (bool, error) {
+// document room, under a viewer resolved for this call alone, and whether that viewer sees every
+// row. The admission asks it rather than recheckViewer: a viewer resolved before a change whose
+// notification has not arrived yet would hand the person the document's first sync, where a
+// recheck under such a viewer only keeps open a socket that holds the document already, until that
+// notification asks again.
+func (s *Service) personSeesDocument(ctx context.Context, person, room string) (seen, seesEveryRow bool, err error) {
 	viewer, err := access.Resolve(ctx, s.store.Pool, model.BrowserActor(person))
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return s.viewerSeesDocument(ctx, viewer, room)
+	seen, err = s.viewerSeesDocument(ctx, viewer, room)
+	return seen, viewer.SeesEveryRow(), err
 }
 
 // viewerSeesDocument answers whether viewer sees the document room. A viewer that sees every row is
