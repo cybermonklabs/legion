@@ -736,16 +736,19 @@ func (s *Sweeper) decide(ctx context.Context, guid string, attempts []githubapp.
 		return decision, true, err
 	}
 	answered := current
-	answered.LastAttemptAt = now
-	// The next request is due nine tenths of the backoff after this sweep (duty.LeasePeriod), not
-	// the whole of it. The backoffs are whole numbers of Interval - the first is one, so that a
-	// failed redelivery is asked for again at the next sweep - and the running sweep waits more than
-	// nine tenths of an interval and at most one between two sweeps (Run, duty.JitteredWithin), so
-	// k sweeps take more than nine tenths of k intervals and the k-th sweep after this one always
-	// finds a backoff of k intervals passed. Due at the whole backoff, it would wait for the sweep
-	// after that one whenever the k waits came to less than the backoff, which they nearly always
-	// do: the first retry about four minutes on rather than two.
-	answered.NextAttemptAt = now.Add(duty.LeasePeriod(backoff(requests + 1)))
+	answered.LastAttemptAt = claim.ClaimedAt
+	// The next request is due nine tenths of the backoff after this request (duty.LeasePeriod), not
+	// the whole of it, and not after the sweep began: a sweep paces its requests, up to five minutes
+	// for its cap, and a due time taken from its start would already be past for its last requests,
+	// which a sweep overlapping it would ask for again at once. The backoffs are whole numbers of
+	// Interval - the first is one, so that a failed redelivery is asked for again at the next sweep
+	// - and the running sweep waits more than nine tenths of an interval and at most one between
+	// two sweeps (Run, duty.JitteredWithin), so k sweeps take more than nine tenths of k intervals
+	// and the k-th sweep after one that asked at its start always finds a backoff of k intervals
+	// passed. Due at the whole backoff, it would wait for the sweep after that one whenever the k
+	// waits came to less than the backoff, which they nearly always do: the first retry about four
+	// minutes on rather than two.
+	answered.NextAttemptAt = claim.ClaimedAt.Add(duty.LeasePeriod(backoff(requests + 1)))
 	answered.FirstDeliveredAt = first
 	answered.Delivery = newest
 	// The claim's write moved the delivery's index entry to the claim's own key, so that entry,

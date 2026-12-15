@@ -2667,3 +2667,27 @@ func TestASweepWhoseStateWillNotOpenFails(t *testing.T) {
 		t.Fatalf("a sweep without its state requested %v", got)
 	}
 }
+
+// A delivery's next request is due a backoff after its own request, not after the sweep began: a
+// sweep paces its requests a second apart, up to five minutes for its 300, and a due time taken
+// from its start would already be past for its last requests, which a sweep overlapping it would
+// ask for again at once. Here GitHub takes a minute over each request.
+func TestANextRequestIsDueABackoffAfterItsOwnRequest(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.fail("guid-second", http.StatusServiceUnavailable, 2*time.Minute)
+	h.fail("guid-first", http.StatusServiceUnavailable, time.Minute)
+	h.webhook.SetRedeliver(func(githubapptest.Attempt) int {
+		h.clock.Advance(time.Minute)
+		return http.StatusOK
+	})
+	start := h.clock.Now()
+	h.sweep(redeliver.Options{})
+	for i, guid := range []string{"guid-first", "guid-second"} {
+		raw, _ := h.record("", guid)["next_attempt_at"].(string)
+		due, err := time.Parse(time.RFC3339Nano, raw)
+		if want := start.Add(time.Duration(i)*time.Minute + duty.LeasePeriod(redeliver.Backoff(1))); err != nil || !due.Equal(want) {
+			t.Fatalf("%s's next request is due at %q (%v), want %s, a backoff after its own request", guid, raw, err, want.Format(time.RFC3339))
+		}
+	}
+}
