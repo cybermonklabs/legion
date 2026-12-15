@@ -141,6 +141,11 @@ _LISTENER_DEFS = {
         ("main.sendRequestBudgetBuild", "2h0m0s"),
     ],
     "store_wait": [("main.storeRequestWaitBuild", "2h0m0s")],
+    "held_bounds": _PROMPT_DEFS + [
+        ("main.storeRequestWaitBuild", "2h0m0s"),
+        ("main.sendRequestBudgetBuild", "2h0m0s"),
+    ],
+    "held_request_wait": _PROMPT_DEFS + [("main.sendRequestBudgetBuild", "2h0m0s")],
 }
 
 # keep
@@ -212,6 +217,24 @@ go_binary(
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_held_bounds",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["held_bounds"]},
+)
+
+# keep
+go_binary(
+    name = "listener_test_held_request_wait",
+    embed = [":listener_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {key: value for key, value in _LISTENER_DEFS["held_request_wait"]},
 )
 
 _LISTENER_BINARIES = [
@@ -598,6 +621,8 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":listener_test_default",  # keep
         ":listener_test_alone",  # keep
+        ":listener_test_held_bounds",  # keep
+        ":listener_test_held_request_wait",  # keep
         ":listener_test_held_windows",  # keep
         ":listener_test_prompt",  # keep
         ":listener_test_short_budget",  # keep

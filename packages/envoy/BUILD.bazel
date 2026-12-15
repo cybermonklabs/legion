@@ -1407,6 +1407,8 @@ go_srcs(
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/listener:listener_test_alone",
         "//packages/envoy/cmd/listener:listener_test_default",
+        "//packages/envoy/cmd/listener:listener_test_held_bounds",
+        "//packages/envoy/cmd/listener:listener_test_held_request_wait",
         "//packages/envoy/cmd/listener:listener_test_held_windows",
         "//packages/envoy/cmd/listener:listener_test_prompt",
         "//packages/envoy/cmd/listener:listener_test_short_budget",
