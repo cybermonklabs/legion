@@ -162,8 +162,8 @@ type Deps struct {
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
 	// writes (architecture.Importer).
 	Architecture *architecture.Importer
-	// Attributor attributes the pull requests a results read or a recorded result reads through
-	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
+	// Attributor attributes the pull requests a recorded result reads through for
+	// (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
 	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
 	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps
 	// builds it of MergeWindowRepos, so it owes the merge window the reads the process's own

@@ -316,17 +316,25 @@ func (c *comparisonReader) owe(read delivery.OwedRead) {
 	c.owes[read] = struct{}{}
 }
 
-// oweReads writes the request's owes in one statement after its answer is built. A failed write
-// changes no answer: the next read owes the missing answers again. At a cut there is no reader.
+// oweReads writes the request's owes in one statement after its answer is built, on a context the
+// caller's leaving cannot cancel, bounded by oweWriteBound: the daemon reads an issue again only
+// when an event wakes it, so an owe lost with a client that went away could leave the issue never
+// woken. A failed write changes no answer: the next read owes the missing answers again. At a cut
+// there is no reader.
 func (c *comparisonReader) oweReads(ctx context.Context) {
 	if c == nil || len(c.owes) == 0 {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), oweWriteBound)
+	defer cancel()
 	reads := slices.Collect(maps.Keys(c.owes))
 	if err := delivery.OweComparisonReads(ctx, c.server.deps.Store.Pool, reads); err != nil {
 		slog.Warn("dispatch: owe comparison reads", "issue", c.issueKey, "error", err)
 	}
 }
+
+// oweWriteBound is how long one read's owe write may take once its caller has its answer.
+const oweWriteBound = 10 * time.Second
 
 // noMergedBranch is a merged pull request row's empty base_ref: no branch to compare with.
 const noMergedBranch = ""
