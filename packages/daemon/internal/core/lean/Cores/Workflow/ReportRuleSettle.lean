@@ -12,10 +12,13 @@ attestations (doc.go lines 651-660) through the copy's own function: `Settles pr
 settle takes). `valid_report_advances_rule_settle` proves it for the copy's `step`, from `valid_report_advances_rule`
 and `settle_moves`.
 
-This statement is not stronger than `ValidReportAdvancesRuleAt` unless `SettlesRule` fixes its output: where more than
-one `out` meets `SettleMovesTo` for the same stepping, a step function whose settle picks another of them satisfies this
-statement and not the copy's. Whether the relation fixes the output is a separate question (`SettleDetermined.lean`);
-this module neither assumes nor proves it. Where the tasks' ids repeat, `SettlesRule` states nothing of `out`.
+The relation fixes its output (`SettleAttest.chain_determines`; `SettleDetermined.settle_moves_determines`), so where
+the tasks' ids are distinct `SettleMovesTo st A` holds exactly where `A` is the copy's `settleAttestations st`
+(`settleMovesTo_iff`), and `SettlesRule st out` exactly where `Settles st out` (`settlesRule_iff`). Read through the
+relation, the settle is the copy's settle wherever its input's tasks' ids are distinct, and there
+`valid_report_advances_rule_settle` is equal in strength to the copy's statement `valid_report_advances_rule`. The two
+differ only at a settle whose input repeats a task's id, where `SettlesRule` states nothing of `out`, as `settle_moves`
+takes distinct ids as its contract.
 -/
 
 namespace Workflow
@@ -45,6 +48,31 @@ def SettlesRule (st : Stepping) (out : State × List Effect) : Prop :=
 /-- The copy's settle meets the relation (`settle_moves`). -/
 theorem settlesRule_of {st : Stepping} {out : State × List Effect} (h : Settles st out) : SettlesRule st out :=
   ⟨settleAttestations st, h, fun hN => settle_moves st hN⟩
+
+/-- Where the tasks' ids are distinct, `SettleMovesTo` holds of the copy's settle and of nothing else: its chain fixes
+the settle (`SettleAttest.chain_determines`). -/
+theorem settleMovesTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) :
+    SettleMovesTo st A ↔ A = settleAttestations st := by
+  refine ⟨fun h => ?_, fun h => by subst h; exact settle_moves st hN⟩
+  by_cases hi : st.s.attests = false ∨ st.s.lingers = true
+  · exact (h.1 hi).trans ((settle_moves st hN).1 hi).symm
+  · have ha : st.s.attests = true := by
+      cases hx : st.s.attests
+      · exact absurd (Or.inl hx) hi
+      · rfl
+    have hl : st.s.lingers = false := by
+      cases hx : st.s.lingers
+      · rfl
+      · exact absurd (Or.inr hx) hi
+    obtain ⟨-, -, -, -, _m, -, -, hr⟩ := h
+    exact chain_is_the_copy hN ha hl (hr ha hl).2
+
+/-- Where the tasks' ids are distinct, the settle read through the relation is the copy's settle. -/
+theorem settlesRule_iff {st : Stepping} {out : State × List Effect} (hN : (st.s.tasks.map (·.id)).Nodup) :
+    SettlesRule st out ↔ Settles st out := by
+  refine ⟨fun ⟨A, ho, h⟩ => ?_, settlesRule_of⟩
+  unfold Settles
+  rw [ho, (settleMovesTo_iff hN).mp (h hN)]
 
 /-! ## Each outcome only grows when its settle does -/
 
@@ -156,6 +184,10 @@ end Workflow
 
 /-- info: 'Workflow.settlesRule_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.settlesRule_of
+/-- info: 'Workflow.settleMovesTo_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.settleMovesTo_iff
+/-- info: 'Workflow.settlesRule_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.settlesRule_iff
 /-- info: 'Workflow.PlanCases.mono' does not depend on any axioms -/
 #guard_msgs in #print axioms Workflow.PlanCases.mono
 /-- info: 'Workflow.LateReviewOutcomeWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
