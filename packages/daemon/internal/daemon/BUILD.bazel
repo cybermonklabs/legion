@@ -1,6 +1,7 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_groups.bzl", "GROUPS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
+load("//bazel/sh:defs.bzl", "deadline_test", "harness_test", "test_tags")  # keep
+load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
 go_library(
     name = "daemon",
@@ -1081,15 +1082,17 @@ go_test(
         "workspace_release_confirmation_test.go",
     ],
     # The race legs' last group, and every test no group names (test_groups.bzl); the plugin-pack
-    # job's tests are daemon_plugin_pack_test's. Its tests mostly wait on processes and clocks, so
-    # eight run at once on the four-CPU runner; the group parts keep the default, since their
-    # database-heavy tests ran slower at eight.
+    # tests are daemon_plugin_pack_test's, and the kept-decision property test
+    # daemon_kept_property_test's. Its tests mostly wait on processes and clocks, so eight run at
+    # once on the four-CPU runner; the group parts keep the default, since their database-heavy
+    # tests ran slower at eight.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
+        anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK + KEPT_PROPERTY),
         "-test.parallel=8",
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
+    deadline = 1800,  # keep
     embed = [":daemon"],
     embedsrcs = [
         "testdata/claude-plugin-layout/control/A-resumed-older-before-pod.log.command.json",
@@ -1199,6 +1202,10 @@ go_test(
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log",
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log.command.json",
     ],
+    # testnats's private containers, not the job's NATS: that is core-only nats 2.15.1, shared by
+    # every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary at a time.
+    # The test binaries the daemon's tests start come from Bazel (_ENVOY_BINARIES), named here.
+    # daemon_group1_test, daemon_group2_test and daemon_kept_property_test inherit this env.
     env = {
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
@@ -1206,11 +1213,20 @@ go_test(
         "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
         "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
         "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
+        "LEGION_TEST_NATS_MONITOR_URL": "",
+        "LEGION_TEST_NATS_URL": "",
     },  # keep
+    race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
+    # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
+    # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
+    # machine and its Postgres. daemon_group1_test inherits the tag; daemon_group2_test names it.
     tags = [
+        "exclusive",
         "no-sandbox",
         "requires-network",
+        "slow",
         "x86_64",
     ],  # keep
     deps = [
@@ -1369,6 +1385,8 @@ go_test_part(
     of = "daemon_test",
     args = [],
     data = [],
+    # The rig calls the executable with test flags: the Go test binary, not the deadline wrapper.
+    deadline = 0,
     env = {},
     gotags = ["e2e"],
     services = [],
@@ -1392,6 +1410,8 @@ go_test_part(
         "//packages/daemon:tree",
         "//packages/envoy:tree",
     ],
+    deadline = 1800,
+    race = "on",
 )
 
 # keep
@@ -1401,6 +1421,39 @@ go_test_part(
     args = [
         "-test.run",
         anchored(GROUPS[1]),
+    ],
+    deadline = 1800,
+    race = "on",
+    # daemon_test's tags without slow: this part is at or under 600 s uncached in
+    # .github/ci/test-times.json, and slow is only for a test above 600 s.
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+# The kept-decision property test, apart from daemon_test's other tests: it alone reads
+# LEGION_KEPT_PROPERTY_RUNS (keptPropertyEnv), which a pull-request leg sets to 8 and a merge group
+# leaves empty, so only this target's key differs between the two. It runs in group 2's build and
+# with group 2's tags, as it did inside that group.
+# keep
+go_test_part(
+    name = "daemon_kept_property_test",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(KEPT_PROPERTY),
+    ],
+    deadline = 1800,
+    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
+    race = "on",
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
     ],
 )
 
@@ -1422,10 +1475,10 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
     "//skills:tree",
 ]
 
-# The plugin-pack job's tests (ci-job-plugin-pack.yaml, plugin-pack): the real Oh My Pi over the
-# packed plugins (`packedRelease` in promptreferences_omp_test.go, shared with the shipped-prompts
-# cases in agentmodels_omp_test.go). Kept off daemon_test so Bun/plugin/skill edits do not start
-# daemon-go's three 75-minute race legs.
+# The plugin-pack tests: the real Oh My Pi over the packed plugins (`packedRelease` in
+# promptreferences_omp_test.go, shared with the shipped-prompts cases in agentmodels_omp_test.go).
+# Kept off daemon_test, so a Bun, plugin or skill edit does not select daemon_test's long race
+# runs.
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
@@ -1435,34 +1488,94 @@ go_test_part(
         anchored(PLUGIN_PACK),
     ],
     data = _PLUGIN_PACK_DATA,
+    deadline = 900,
+    # Not daemon_test's env: the test binaries it names are no data of this part.
     env = {},
+    env_inherit = ["HOME"],
+    # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
 )
 
-# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`,
-# `late_completion_live_test.go` and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off
-# daemon_test for the same reason.
+# The step-models chain's live tests, which only the e2e build tag compiles
+# (`step_models_live_test.go`, `late_completion_live_test.go` and `live_agent_proof_test.go`'s
+# `installProofPlugins`). The inner is the package's go_test compiled with the tag, and
+# everything it links with it (go_tagged_inner), taken from daemon_plugin_pack_test's inner: the
+# chain reads the plugin-pack files too, and holds no more of daemon_test's data than that, so a
+# change to that data alone does not select this run. Kept off daemon_test for the same reason as
+# the plugin-pack tests.
 # keep
-go_test_part(
+go_tagged_inner(
+    name = "daemon_step_models_chain_test_inner",
+    of = "daemon_plugin_pack_test",
+    tag = "e2e",
+)
+
+_STEP_MODELS_CHAIN_DEADLINE = 2400
+
+# The public test runs the inner through step-models-chain-run.sh, under the deadline: the runner
+# gives the chain an evidence directory of its own in the test's undeclared outputs, which the leg
+# keeps (LEGION_E2E_STEP_MODELS_EVIDENCE, with the daemon's log in it, LEGION_E2E_DAEMON_LOG), and
+# fails the target unless the chain wrote a nonempty passed.txt there, which it writes only where
+# it neither failed nor skipped. It carries every attribute of the run, daemon_test's tags among
+# them (no-sandbox and requires-network for the host go its tests run in the checkout, x86_64 for
+# the pinned Oh My Pi, built for linux-x64 alone), and the inner's data
+# (bazel/test-inventory.sh); GO_TEST_RUN_FROM_BAZEL=1 is what rules_go gives a go_test so that it
+# changes to its package's directory. The inner gets no -test.timeout: rules_go sets its Go
+# timeout from the TEST_TIMEOUT deadline.sh exports, the whole deadline, as bazel/go/defs.bzl
+# leaves a wrapper's inner.
+# keep
+deadline_test(
     name = "daemon_step_models_chain_test",
-    of = "daemon_test",
+    src = "step-models-chain-run.sh",
     args = [
+        "$(rootpath :daemon_step_models_chain_test_inner)",
         "-test.run",
         anchored(STEP_MODELS_CHAIN),
         "-test.v",
     ],
     data = _PLUGIN_PACK_DATA + [
+        ":all_files",
         ":commands_go_srcs",
+        ":daemon_step_models_chain_test_inner",
         "//:.bun-version",
+        "//:bazel_pins",
         "//packages/claude-envoy:tree",
         "//packages/envoy/cmd/dispatch:dispatch_test_plain",
         "//scripts:e2e/step-models-check.sh",
         "//scripts/e2e/lib:dispatch-read.sh",
         "//scripts/e2e/lib:step-models-check.ts",
     ],
+    deadline = _STEP_MODELS_CHAIN_DEADLINE,
     env = {
+        "GO_TEST_RUN_FROM_BAZEL": "1",
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
     },
+    env_inherit = [
+        "HOME",
+        "LEGION_TEST_PG_DSN",
+        "TESTCONTAINERS_RYUK_DISABLED",
+    ],
+    tags = test_tags([
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ]),
+)
+
+# step-models-chain-run.sh over a stand-in inner test: a nonempty passed.txt passes, a missing or
+# empty one fails naming the file, an evidence directory the caller names does not count, an
+# inner that fails fails with its status and nothing checked, and evidence already in the outputs
+# fails before the inner runs.
+# keep
+harness_test(
+    name = "step_models_chain_run_test",
+    src = "step-models-chain-run.test.sh",
+    data = ["step-models-chain-run.sh"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
