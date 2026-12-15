@@ -108,9 +108,11 @@ func runCIHead(t *testing.T, binary, answer string, args ...string) (int, string
 
 // `legion ci-head` reads `dispatch ci-head --json` once for the exact head asked and answers one of
 // three ways, each its own exit status and first word: a held head with settled, complete evidence
-// and no unresolved run is answered, with each check run it holds; a head the copy does not hold is
-// read from GitHub once; and a held head whose evidence is partial, unresolved or unsettled proves
-// no pass, so the role waits for the next CI wake. A dispatch that fails is read from GitHub once,
+// and no unresolved run is answered, with each check run it holds; a held head not settled yet
+// proves no pass, and its settlement brings the next CI wake, so the role waits for it; and every
+// other head is read from GitHub once: one the copy does not hold, and a settled head whose
+// evidence is not complete or holds an unresolved run, or whose settlement the copy does not
+// know, since no further wake may come for it. A dispatch that fails is read from GitHub once,
 // never answered.
 func TestCIHeadAnswersWhatTheCopyProves(t *testing.T) {
 	t.Parallel()
@@ -127,10 +129,11 @@ func TestCIHeadAnswersWhatTheCopyProves(t *testing.T) {
 			ciHeadAnswered, ciHeadAnsweredWord, []ciHeadListed{{"build", "failure", 12, 15368}, {"ci-ok", "success", 11, 15368}}},
 		{"not held: GitHub once", `{"repo":"` + ciHeadRepo + `","sha":"` + ciHeadAsked + `","held":false,"unread":"absent","revision":null,"settled":null,"complete":null,"checks":null}`,
 			ciHeadReadGitHub, ciHeadReadGitHubWord, nil},
-		{"partial: wait", ciHeadHeld("true", "false", ciHeadCheckJSON("ci-ok", 11, "success", false)), ciHeadWait, ciHeadWaitWord, nil},
-		{"an unresolved run: wait", ciHeadHeld("true", "true", ciHeadCheckJSON("ci-ok", 11, "success", true)), ciHeadWait, ciHeadWaitWord, nil},
+		{"settled, not complete: GitHub once", ciHeadHeld("true", "false", ciHeadCheckJSON("ci-ok", 11, "success", false)), ciHeadReadGitHub, ciHeadReadGitHubWord, nil},
+		{"settled, an unresolved run: GitHub once", ciHeadHeld("true", "true", ciHeadCheckJSON("ci-ok", 11, "success", true)), ciHeadReadGitHub, ciHeadReadGitHubWord, nil},
 		{"unsettled: wait", ciHeadHeld("false", "true", ciHeadCheckJSON("ci-ok", 11, "success", false)), ciHeadWait, ciHeadWaitWord, nil},
-		{"settled unknown: wait", ciHeadHeld("null", "true", ciHeadCheckJSON("ci-ok", 11, "success", false)), ciHeadWait, ciHeadWaitWord, nil},
+		{"unsettled, not complete: wait", ciHeadHeld("false", "false", ciHeadCheckJSON("ci-ok", 11, "success", false)), ciHeadWait, ciHeadWaitWord, nil},
+		{"settled unknown: GitHub once", ciHeadHeld("null", "true", ciHeadCheckJSON("ci-ok", 11, "success", false)), ciHeadReadGitHub, ciHeadReadGitHubWord, nil},
 		{"dispatch fails: GitHub once", "", ciHeadReadGitHub, ciHeadReadGitHubWord, nil},
 		{"another head's answer: GitHub once", strings.Replace(ciHeadHeld("true", "true"), ciHeadAsked, strings.Repeat("f", 40), 1),
 			ciHeadReadGitHub, ciHeadReadGitHubWord, nil},

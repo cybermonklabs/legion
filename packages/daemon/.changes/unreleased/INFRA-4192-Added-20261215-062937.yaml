@@ -2,10 +2,11 @@ kind: Added
 body: |-
   `legion ci-head --repo <owner/name> --sha <sha>` reads `dispatch ci-head --json` once for that
   exact head and answers one of three ways, each its own exit status: 0 lists the check runs of a
-  held head whose evidence is settled and complete, with no unresolved run; 3 says to read GitHub
-  once, for a head Dispatch's copy does not hold or a `dispatch` that gives no answer to read; 4
-  says the evidence is partial, unresolved or unsettled, so it proves no pass and the role waits
-  for the next CI wake.
+  held head whose evidence is settled and complete, with no unresolved run; 4 says the head has not
+  settled, so the role waits for the CI wake its settlement brings; 3 says to read GitHub once, for
+  every other head: one Dispatch's copy does not hold, a `dispatch` that gives no answer to read,
+  and a settled head whose evidence is not complete or holds an unresolved run, for which no
+  further wake may come.
 time: 2026-12-15T06:29:37Z
 custom:
     Issue: INFRA-4192

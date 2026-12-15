@@ -2495,8 +2495,8 @@ Its exit status is its answer:
 | Exit | Answer | The role |
 | --- | --- | --- |
 | 0 | Dispatch's copy holds the head, its evidence settled and complete, with no unresolved run. The lines after the first list each check run: its name, its conclusion, its check-run id and its App. | reads them in place of GitHub's check runs |
-| 3 | The copy does not hold the head, or `dispatch` gave no answer to read. | reads GitHub once |
-| 4 | The copy holds the head, but its evidence is partial, unresolved or unsettled, so it proves no pass. | waits for the next CI wake and reads nothing again |
+| 3 | The copy does not hold the head, or `dispatch` gave no answer to read, or the head is settled but its evidence is not complete or holds an unresolved run, or the copy does not know whether it settled: no further CI wake may come for it. | reads GitHub once |
+| 4 | The copy holds the head, and the head has not settled, so its evidence proves no pass yet and its settlement brings the next CI wake. | waits for that wake and reads nothing again |
 
 A usage error exits 2. The `legion-pr-state` skill reads any exit but 0 and 4 as a read of GitHub, so a worker image whose `legion` lacks the command reads GitHub as before.
 
