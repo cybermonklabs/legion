@@ -721,18 +721,21 @@ func TestARestartHandsARestoredFrameOverAwaitingItsTake(t *testing.T) {
 }
 
 // B3: a person's Send a restart's failed read left owed is decided once a later read of the
-// transcript succeeds, not at the next start: the Claude Code it went to is gone, so the capture's
-// witness proves that its turn reached no model. With no row and that witness it is handed over
-// once more, once, its exact line; where a stop's intent names it, it is withdrawn late, and its
-// client, which the restart answered transcript_unread, reads one refused receipts line. Until
-// that read it stays owed.
+// transcript succeeds, on the bridge's own clock, with no other delivery: the Claude Code it went
+// to is gone. Where the read finds its row it is taken, never handed over again, and its client,
+// which the restart answered transcript_unread, reads one settled receipts line. With no row, the
+// capture's witness proves that its turn reached no model: it is handed over once more, once, its
+// exact line, or, where a stop's intent names it, withdrawn late, and its client reads one refused
+// receipts line. Until that read it stays owed.
 func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 	const reason = "withdrawn by a stop of turn turn-1"
 	for _, row := range []struct {
 		name   string
 		after  []JournalRecord
+		found  bool
 		replay bool
 	}{
+		{name: "its row", found: true},
 		{name: "C1 holds", replay: true},
 		{name: "a stop's intent names it", after: []JournalRecord{{Kind: JournalStopTarget, ID: "send", UUID: dispatchUUID, Message: "dispatch-send", Reason: reason}}},
 	} {
@@ -741,6 +744,9 @@ func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 			var unreadable string
 			clock := &stopClock{}
 			r := restartRig(t, &journalFiles{}, clock, readAhead, seed, func(config string) {
+				if row.found {
+					writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), nativeRow(dispatchUUID))
+				}
 				// A directory where the transcript file goes fails every read of it.
 				unreadable = filepath.Join(config, "projects", "unreadable")
 				if err := os.MkdirAll(filepath.Join(unreadable, sessionID+".jsonl"), 0o700); err != nil {
@@ -761,16 +767,20 @@ func TestARestartOwedSendIsDecidedOnTheFirstGoodRead(t *testing.T) {
 			}
 			clock.raise(rereadDelay + 2*rereadDelay)
 			r.logged("a read of the restored transcript succeeded")
-			if row.replay {
+			receipts := r.receiptClient("receipts")
+			switch {
+			case row.found:
+				r.waitFor("the take", func() bool { return r.journalHolds(JournalTake, dispatchUUID) != nil })
+				receipts.receipt(JournalAckSettled, "send", dispatchUUID, 0)
+			case row.replay:
 				r.waitFor("the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
 				r.stepEnds()
 				if !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {
 					t.Fatalf("Claude Code did not read the Send's exact line:\n%s", r.recorded())
 				}
-			} else {
+			default:
 				r.waitFor("the late withdrawal", func() bool { return r.journalHolds(JournalWithdrawn, dispatchUUID) != nil })
-				receipts := r.receiptClient("receipts")
-				if got := receipts.receipt("refused", "send", dispatchUUID, 1); got.Error != reason {
+				if got := receipts.receipt(JournalAckRefused, "send", dispatchUUID, 1); got.Error != reason {
 					t.Fatalf("the refused receipts line carries %q, want the stop's words %q", got.Error, reason)
 				}
 			}

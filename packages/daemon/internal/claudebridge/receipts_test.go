@@ -393,6 +393,77 @@ func TestASendAnsweredTranscriptUnreadStaysOwedWhereALaterReadFindsNoRow(t *test
 	r.lateDecisions(0, 0)
 }
 
+// unreadAlone writes a marked person's Send with content to a Claude Code that reports no
+// lifecycle state and ends its step without its echo, holds the read of the transcript that step's
+// end starts until the Send's bound answers it transcript_unread, and then fails that read: no
+// delivery or stop waits for another read, so only the bridge's own clock reads the transcript
+// again. The clock stands at the bound.
+func unreadAlone(t *testing.T, content string) (*rig, *stopClock, string) {
+	t.Helper()
+	clock := &stopClock{}
+	r := journalRig(t, &journalFiles{}, clock, noLifecycle, nil, "-p", "--session-id", sessionID)
+	held := r.holdTranscriptIn("held")
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, content))
+	r.readSucceeds(held, "", 1)
+	r.stepEnds()
+	reading := r.transcriptRead(held)
+	clock.raise(unreadBound)
+	inbox.refusedAs("send", codeTranscriptUnread)
+	r.waitFor("the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+	r.failRead(held, reading, 1)
+	return r, clock, held
+}
+
+// While a Send answered transcript_unread waits on its owed mark, the bridge reads the transcript
+// again on its own clock, 1 s after the mark and backing off, though nothing else waits for a
+// read. A read that finds its row takes it, once, with one settled line. A Send whose row no read
+// finds stays owed across those reads, with no take, refusal or second hand-over: the Claude Code
+// it went to still runs and may still hold it queued, so its absence proves nothing (decideLate).
+func TestTheBridgeRereadsTheTranscriptForASendAnsweredTranscriptUnread(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		content string
+		found   bool
+	}{
+		{name: "its row", content: "<bash-stdout>the person pasted this output</bash-stdout>", found: true},
+		{name: "no row", content: "dropped the person's Send"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, clock, held := unreadAlone(t, row.content)
+			receipts := r.receiptClient("receipts")
+			rereads := func() int {
+				return strings.Count(r.log.String(), "the native transcript is read again for a Send an owed mark keeps")
+			}
+			at := unreadBound
+			for n := 1; n <= 4; n++ {
+				wait := readBackoff(n)
+				at += wait
+				clock.raise(at - time.Millisecond)
+				if testwait.Holds(200*time.Millisecond, 5*time.Millisecond, func() bool { return rereads() >= n }) {
+					t.Fatalf("reread %d came before its wait of %v had passed on the bridge's clock", n, wait)
+				}
+				clock.raise(at)
+				r.readSucceeds(held, "", n+1)
+				if row.found {
+					receipts.receipt(JournalAckSettled, "send", dispatchUUID, 0)
+					break
+				}
+			}
+			r.quiet()
+			receipts.noAnswer()
+			if row.found {
+				r.lateDecisions(1, 0)
+				return
+			}
+			r.lateDecisions(0, 0)
+			if r.journalHolds(JournalOwed, dispatchUUID) == nil {
+				t.Fatal("the Send's owed mark is gone")
+			}
+		})
+	}
+}
+
 // A marked person's Send answered transcript_unread, whose bridge then ended, is handed over once
 // more by the restart under the capture's witness, and the replay's take sends the receipts
 // connection one settled line.
