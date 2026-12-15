@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -875,11 +876,20 @@ func TestIdentifierBlobProxyAnswersWithoutDate(t *testing.T) {
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
+	// body, where set, keeps a copy of what the answer writes.
+	body *bytes.Buffer
 }
 
 func (s *statusRecorder) WriteHeader(code int) {
 	s.status = code
 	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Write(p []byte) (int, error) {
+	if s.body != nil {
+		s.body.Write(p)
+	}
+	return s.ResponseWriter.Write(p)
 }
 
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
@@ -1010,6 +1020,9 @@ type githubProxyCall struct {
 	Status     int    `json:"status"`
 
 	Request *identifierCapturedRequest `json:"-"`
+	// Answered is the token a mint's answer carried (identifierInstallationMint), which a
+	// comparison holds each call carrying a token to (identifierOrderConcurrent).
+	Answered string `json:"-"`
 }
 
 type brokerRelayCall struct {
@@ -6278,7 +6291,11 @@ func captureIdentifierProbeCalls(probes *identifierExternalProbes) map[string][]
 		out["github"] = make([]map[string]any, 0, len(probes.githubCalls))
 		for i := range probes.githubCalls {
 			call := &probes.githubCalls[i]
-			out["github"] = append(out["github"], identifierProbeCall(call.Method, call.Path, call.Status, call.Request))
+			entry := identifierProbeCall(call.Method, call.Path, call.Status, call.Request)
+			if call.Answered != "" {
+				entry["answered_token"] = call.Answered
+			}
+			out["github"] = append(out["github"], entry)
 			call.Request = nil
 		}
 		probes.githubMu.Unlock()

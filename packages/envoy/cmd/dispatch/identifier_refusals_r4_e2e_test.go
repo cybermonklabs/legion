@@ -863,8 +863,9 @@ func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn 
 }
 
 // r4ServeGitHubFront serves the front r4StartGitHubFront describes in front of standIn, logging
-// each call on the probes probesOf answers as the call arrives. A call that arrives while it
-// answers none is refused with 502, so no process's call goes unlogged.
+// each call on the probes probesOf answers as the call arrives, a token mint's with the token its
+// answer carried (githubProxyCall.Answered), which the call log holds no other way. A call that
+// arrives while it answers none is refused with 502, so no process's call goes unlogged.
 func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifierExternalProbes) string {
 	t.Helper()
 	target, err := url.Parse(standIn)
@@ -899,10 +900,21 @@ func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifie
 		request.ReceivedAt = received
 		probes.GitHubRequests.Add(1)
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		mint := identifierInstallationMint.matches(map[string]any{"method": r.Method, "escaped_path": r.URL.EscapedPath(), "raw_query": []byte(r.URL.RawQuery)})
+		if mint {
+			rec.body = &bytes.Buffer{}
+		}
 		defer func() {
-			probes.recordGitHubCall(githubProxyCall{
+			call := githubProxyCall{
 				Method: r.Method, Path: r.URL.Path, BodySHA256: request.BodySHA256, Status: rec.status, Request: identifierEffectRequest(request),
-			})
+			}
+			var minted struct {
+				Token string `json:"token"`
+			}
+			if mint && json.Unmarshal(rec.body.Bytes(), &minted) == nil {
+				call.Answered = minted.Token
+			}
+			probes.recordGitHubCall(call)
 		}()
 		forward.ServeHTTP(rec, r)
 	}))

@@ -495,25 +495,28 @@ type identifierEffectConfig struct {
 
 // identifierConcurrentCalls names calls of one log that a producer makes at once, so their order
 // is not part of what it does: each side's run of them is compared as a set. Source cites the code
-// that makes them. Query, where set, is a query member each named call carries; Paths, where set,
-// names them by their whole escaped path, one of Paths, in place of PathPrefix. Apart names calls
+// that makes them. Query, where set, is a query member each named call carries. Apart names calls
 // one goroutine makes in order while another makes, in order, the calls of the kinds Beside names,
 // or with BesideRest every call whose escaped path is none of the named calls' paths: the two
 // sequences are compared each in its order, their interleaving is not part of what the producer
-// does, and a call of the log neither names is one the cited code does not make. First, where
-// set, is the escaped path the named sequence begins with. Launched applies the spec only to the
-// calls of a window that launched exactly one process (identifierRequestEffectDelta.Launched);
-// elsewhere the log's calls keep their one order.
+// does, and a call of the log neither names is one the cited code does not make. Sequence, where
+// set, names the Apart goroutine's calls in place of Method and PathPrefix, each by its identity in
+// the one order the cited code sends them: the goroutine's run must begin with the first and take
+// each later one after those before it, once. Mint, where set, is the call that mints the token
+// the log's other calls carry, which either goroutine can send: its calls are a sequence of their
+// own, compared by content in their order. Launched applies the spec only to the calls of a window
+// that launched exactly one process (identifierRequestEffectDelta.Launched); elsewhere the log's
+// calls keep their one order.
 type identifierConcurrentCalls struct {
 	Log        string
 	Method     string
 	PathPrefix string
-	Paths      []string
 	Query      string
 	Apart      bool
 	Beside     []identifierCallKind
 	BesideRest bool
-	First      string
+	Sequence   []identifierCallIdentity
+	Mint       identifierCallIdentity
 	Launched   bool
 	Source     string
 }
@@ -523,10 +526,37 @@ type identifierCallKind struct {
 	Method, PathPrefix string
 }
 
+// identifierCallIdentity is a call by its method, its escaped path, in which a * segment stands for
+// any one segment, and its whole raw query.
+type identifierCallIdentity struct {
+	Method, Path, Query string
+}
+
+// onPath reports whether call's escaped path is the identity's.
+func (c identifierCallIdentity) onPath(call map[string]any) bool {
+	path, _ := call["escaped_path"].(string)
+	want, got := strings.Split(c.Path, "/"), strings.Split(path, "/")
+	if len(want) != len(got) {
+		return false
+	}
+	for i := range want {
+		if want[i] != got[i] && (want[i] != "*" || got[i] == "") {
+			return false
+		}
+	}
+	return true
+}
+
+// matches reports whether call is of the identity: its method, escaped path and raw query.
+func (c identifierCallIdentity) matches(call map[string]any) bool {
+	query, _ := identifierEffectBytes(call["raw_query"])
+	return c.Path != "" && call["method"] == c.Method && c.onPath(call) && string(query) == c.Query
+}
+
 func (c identifierConcurrentCalls) equal(o identifierConcurrentCalls) bool {
-	return c.Log == o.Log && c.Method == o.Method && c.PathPrefix == o.PathPrefix && slices.Equal(c.Paths, o.Paths) && c.Query == o.Query &&
-		c.Apart == o.Apart && slices.Equal(c.Beside, o.Beside) && c.BesideRest == o.BesideRest && c.First == o.First &&
-		c.Launched == o.Launched && c.Source == o.Source
+	return c.Log == o.Log && c.Method == o.Method && c.PathPrefix == o.PathPrefix && c.Query == o.Query &&
+		c.Apart == o.Apart && slices.Equal(c.Beside, o.Beside) && c.BesideRest == o.BesideRest &&
+		slices.Equal(c.Sequence, o.Sequence) && c.Mint == o.Mint && c.Launched == o.Launched && c.Source == o.Source
 }
 
 type identifierComparisonResult struct {
@@ -14186,47 +14216,83 @@ func identifierInterestReads(right *identifierRequestEffectDelta, rule string, r
 	return kept, taken
 }
 
+// identifierStrayCall is a call of one side's log that the log's concurrent-calls spec refuses: its
+// index in the log as the side made it, and why.
+type identifierStrayCall struct {
+	Index  int
+	Detail string
+}
+
 // identifierOrderConcurrent puts each run of calls spec names, which their producer makes at once,
 // in the order of their escaped path and then their whole value, so the two sides' runs are
 // compared as sets. For an Apart spec it moves the calls spec names after the log's other calls
-// instead, each keeping its order, so the two goroutines' sequences compare whatever their
-// interleaving and each in its own order, with every call counted; it answers too the index of each
-// call that is of neither goroutine's kinds (identifierConcurrentCalls.Beside, BesideRest), and of
-// a named sequence's first call where it is not of the path First names.
-func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrentCalls) ([]map[string]any, []int) {
+// instead, each keeping its order, with a Mint's calls, in their order, between the two, so the
+// sequences compare whatever their interleaving and each in its own order, with every call
+// counted. It answers too each call the spec refuses: one of neither goroutine's kinds
+// (identifierConcurrentCalls.Beside, BesideRest), a call of a Sequence out of its order, and, where
+// the spec names a Mint, a call carrying an installation token that no mint before it in the log
+// answered (answered_token, githubProxyCall.Answered). A mint's answered token leaves the call it
+// orders: the tokens bind by the calls that carry them (identifierBindCarriedTokens).
+func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrentCalls) ([]map[string]any, []identifierStrayCall) {
 	out := slices.Clone(calls)
+	rank := func(call map[string]any) int {
+		return slices.IndexFunc(spec.Sequence, func(identity identifierCallIdentity) bool { return identity.matches(call) })
+	}
 	onPath := func(call map[string]any) bool {
-		path, _ := call["escaped_path"].(string)
-		if spec.Paths != nil {
-			return slices.Contains(spec.Paths, path)
+		if spec.Sequence != nil {
+			return slices.ContainsFunc(spec.Sequence, func(identity identifierCallIdentity) bool { return identity.onPath(call) })
 		}
+		path, _ := call["escaped_path"].(string)
 		return strings.HasPrefix(path, spec.PathPrefix)
 	}
 	matches := func(call map[string]any) bool {
+		if spec.Sequence != nil {
+			return rank(call) >= 0
+		}
 		query, _ := call["query"].(map[string]any)
 		_, queried := query[spec.Query]
 		return call["method"] == spec.Method && onPath(call) && (spec.Query == "" || queried)
 	}
 	if spec.Apart {
-		var unassigned []int
-		named := 0
+		var stray []identifierStrayCall
+		last := -1
+		answered := map[string]bool{}
 		for i, call := range calls {
 			path, _ := call["escaped_path"].(string)
 			beside := spec.BesideRest && !onPath(call) || slices.ContainsFunc(spec.Beside, func(kind identifierCallKind) bool {
 				return call["method"] == kind.Method && strings.HasPrefix(path, kind.PathPrefix)
 			})
+			if token := identifierInstallationToken(call); spec.Mint.Path != "" && token != "" && !answered[token] {
+				stray = append(stray, identifierStrayCall{i, "call carrying an installation token no mint of its side answered before it"})
+			}
 			switch {
-			case matches(call):
-				if named == 0 && spec.First != "" && path != spec.First {
-					unassigned = append(unassigned, i)
+			case spec.Mint.matches(call):
+				if token, _ := call["answered_token"].(string); token != "" {
+					answered[token] = true
 				}
-				named++
+			case matches(call):
+				switch r := rank(call); {
+				case spec.Sequence == nil:
+				case last < 0 && r != 0, r <= last:
+					stray = append(stray, identifierStrayCall{i, "call of the sequence its code sends, out of that order"})
+				default:
+					last = r
+				}
 			case !beside:
-				unassigned = append(unassigned, i)
+				stray = append(stray, identifierStrayCall{i, "call of no goroutine the request's code runs"})
 			}
 		}
-		others := slices.DeleteFunc(slices.Clone(out), matches)
-		return append(others, slices.DeleteFunc(out, func(call map[string]any) bool { return !matches(call) })...), unassigned
+		pass := slices.DeleteFunc(slices.Clone(out), func(call map[string]any) bool { return matches(call) || spec.Mint.matches(call) })
+		var mints []map[string]any
+		for _, call := range out {
+			if spec.Mint.matches(call) {
+				mint := maps.Clone(call)
+				delete(mint, "answered_token")
+				mints = append(mints, mint)
+			}
+		}
+		named := slices.DeleteFunc(out, func(call map[string]any) bool { return !matches(call) })
+		return slices.Concat(pass, mints, named), stray
 	}
 	key := func(call map[string]any) string {
 		raw, _ := json.Marshal(call)
@@ -14245,6 +14311,35 @@ func identifierOrderConcurrent(calls []map[string]any, spec identifierConcurrent
 		start = end
 	}
 	return out, nil
+}
+
+// identifierBindCarriedTokens compares the mints (identifierConcurrentCalls.Mint) of the two sides'
+// logs, as identifierOrderConcurrent ordered them, of one window the spec applies to on both: their
+// counts must be equal, and the installation tokens each pair of calls at one place carries bind as
+// a generated pair, one to one, so a call carrying a token compares with the other side's call
+// carrying its pair and with no other (identifierEmbeddedBoundIDs). A pair binds by the calls that
+// carry it rather than by the mints' order: the reading's mint and the pass's go out at once, and
+// a stand-in whose tokens expire at once (r4_native_github_e2e) makes each of their token reads
+// mint, so the mints' order is the two goroutines' interleaving.
+func identifierBindCarriedTokens(spec identifierConcurrentCalls, left, right []map[string]any, binder *identifierIDBinder, res *identifierComparisonResult) {
+	at := "effect:" + spec.Log + "-calls"
+	mints := func(calls []map[string]any) int {
+		return len(slices.DeleteFunc(slices.Clone(calls), func(call map[string]any) bool { return !spec.Mint.matches(call) }))
+	}
+	if l, r := mints(left), mints(right); l != r {
+		res.differ(fmt.Sprintf("%s: %d mints on the left, %d on the right", at, l, r), identifierDifferenceFact{
+			Kind: "effect-call", Location: at, Detail: "mint count differs", Left: identifierFactOf(l), Right: identifierFactOf(r),
+		})
+	}
+	for i := range min(len(left), len(right)) {
+		l, r := identifierInstallationToken(left[i]), identifierInstallationToken(right[i])
+		if l == "" || r == "" {
+			continue
+		}
+		if err := binder.BindPair(l, r, "installation token each side's mint answered, carried by one pair of calls"); err != nil {
+			res.differ(fmt.Sprintf("%s[%d]: %v", at, i, err), identifierGeneratedFact("minted-token", fmt.Sprintf("%s[%d].headers.Authorization[0]", at, i), "carried tokens do not pair one to one", l, r))
+		}
+	}
 }
 
 // identifierPairCalls pairs the calls of one log one to one: a notification, or an agent-stream
@@ -14388,7 +14483,7 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 		}
 	}
 	for _, spec := range cfg.Effects.ConcurrentCalls {
-		applied := false
+		applied := 0
 		for _, side := range []struct {
 			name     string
 			calls    map[string][]map[string]any
@@ -14398,19 +14493,22 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 			if !ok || spec.Launched && side.launched != 1 {
 				continue
 			}
-			applied = true
-			ordered, unassigned := identifierOrderConcurrent(calls, spec)
+			applied++
+			ordered, stray := identifierOrderConcurrent(calls, spec)
 			side.calls[spec.Log] = ordered
-			for _, i := range unassigned {
-				at := fmt.Sprintf("effect:%s-calls(%s)[%d]", spec.Log, side.name, i)
-				fact := identifierDifferenceFact{Kind: "effect-call", Location: at, Detail: "call of no goroutine the request's code runs", Left: identifierFactOf(calls[i]), Right: identifierFactPresence(false, nil)}
+			for _, call := range stray {
+				at := fmt.Sprintf("effect:%s-calls(%s)[%d]", spec.Log, side.name, call.Index)
+				fact := identifierDifferenceFact{Kind: "effect-call", Location: at, Detail: call.Detail, Left: identifierFactOf(calls[call.Index]), Right: identifierFactPresence(false, nil)}
 				if side.name == "right" {
 					fact.Left, fact.Right = fact.Right, fact.Left
 				}
-				res.differ(at+" is a call of no goroutine the request's code runs", fact)
+				res.differ(at+" is a "+call.Detail, fact)
 			}
 		}
-		if applied {
+		if applied == 2 && spec.Mint.Path != "" {
+			identifierBindCarriedTokens(spec, leftCalls[spec.Log], rightCalls[spec.Log], binder, res)
+		}
+		if applied > 0 {
 			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "effect:" + spec.Log + "-calls", Kind: "concurrent-set", Source: spec.Source})
 		}
 	}
@@ -14743,15 +14841,27 @@ func identifierSplitCredential(v string) (scheme, credential string) {
 func identifierJWTPair(l, r string) bool {
 	ls, lt := identifierSplitCredential(l)
 	rs, rt := identifierSplitCredential(r)
-	isJWT := func(token string) bool {
-		parts := strings.Split(token, ".")
-		if len(parts) != 3 {
-			return false
-		}
-		header, err := base64.RawURLEncoding.DecodeString(parts[0])
-		return err == nil && json.Valid(header) && bytes.HasPrefix(bytes.TrimSpace(header), []byte("{"))
+	return ls == rs && identifierIsJWT(lt) && identifierIsJWT(rt)
+}
+
+func identifierIsJWT(token string) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return false
 	}
-	return ls == rs && isJWT(lt) && isJWT(rt)
+	header, err := base64.RawURLEncoding.DecodeString(parts[0])
+	return err == nil && json.Valid(header) && bytes.HasPrefix(bytes.TrimSpace(header), []byte("{"))
+}
+
+// identifierInstallationToken is the installation token a GitHub call carries: its
+// Authorization's credential where that is no App JSON Web Token, and "" for a call that carries
+// none.
+func identifierInstallationToken(call map[string]any) string {
+	headers, _ := call["headers"].(map[string]any)
+	if _, credential := identifierSplitCredential(identifierHeaderFirst(headers, "Authorization")); credential != "" && !identifierIsJWT(credential) {
+		return credential
+	}
+	return ""
 }
 
 // identifierSignedTokens binds two JSON Web Tokens of one credential that each side's stack sent:
@@ -14918,24 +15028,46 @@ func identifierRouteConcurrentCalls(method, path string) []identifierConcurrentC
 
 // identifierStartReadingApart names, among an R4 window's GitHub calls, the start reading of the
 // one Dispatch process the window launched, which reads GitHub on a goroutine of its own beside the
-// pass the window holds: the process starts it as it starts (cmd/dispatch/startup_github_loops.go:226,
-// go runRateReading, ratereading.go:124 and :136), and its first pass runs at once (run, :208-:211),
-// listing the App's installations (pass, :240, GET /app/installations), reading the App where the
-// list names no App id and slug (:244, app, :400, GET /app), then writing its line (:249 and :321,
-// :256, or :297), the same lines at B d6f876b1 and H. Those calls form one sequence, which begins
-// with the list, every other call is the pass's, and each sequence compares in its own order; a
-// call on their paths with another method is of neither. A pass's own list or App read
-// (cireconcile/apps.go:49, delivery/github_prs.go:431, prclose/records.go:214) is the same request
-// (githubapp/client.go listInstallations and AppIdentity), which no front can tell from the
-// reading's, so in such a window it joins the reading's sequence, and only its place among the
-// pass's other calls goes uncompared. A window that launched no process, or more than one, keeps
-// its calls in one order, so a periodic reading inside it differs by its place, beside the window's
-// own failure where it reaches a process's next reading (r4WindowReachesRateReading).
+// pass the window holds. The process starts it as it starts (startup_github_loops.go:226, go
+// runRateReading; ratereading.go:124 and :136), and its first pass runs at once (run, :208-:211),
+// sending, in this order and each as that path sends it: the App's installation list (pass, :240;
+// githubapp/client.go:822 ReadInstallations, :837 GET /app/installations?per_page=100&page=1), the
+// App where the list names no App id and slug (:244, app, :400; client.go:875 AppIdentity, :883 GET
+// /app), then, for the one installation each stand-in lists and with its token (read, :421,
+// client.go:1181 Token), its first repository (core, :425; repository, :483 and :516 GET
+// /installation/repositories?per_page=1), the core counter on that repository (:492-:493 GET
+// /repos/<owner>/<repo>/actions/workflows?per_page=1) and the GraphQL counter (:432 GET
+// /rate_limit), each read through client.go:1476 ReadPastHold; every line is the same at B
+// d6f876b1 and H. A call of one of those identities is the reading's, and every other call the
+// pass's: each sequence compares in its own order, the reading's from its list on in the start
+// path's order, each once, and a call on one of those paths with another method or query is of
+// neither. A pass's call of the same identity, its own installation list
+// (cireconcile/apps.go:49, delivery/github_prs.go:431) or App read (prclose/records.go:214), no
+// front tells from the reading's, so it lands in the reading's sequence and fails it there. The
+// token mint (client.go:1226, POST /app/installations/<id>/access_tokens), which the reading or the
+// pass may send, is a sequence of its own (identifierInstallationMint): the mints compare by
+// content in their order, and each call carrying an installation token must carry one that a mint
+// of its side answered before it, and the two sides' tokens pair one to one through the calls that
+// carry them (identifierBindCarriedTokens). A window that launched no process,
+// or more than one, keeps its calls in one order, so a periodic reading inside it differs by its
+// place, beside the window's own failure where it reaches a process's next reading
+// (r4WindowReachesRateReading).
 var identifierStartReadingApart = identifierConcurrentCalls{
-	Log: "github", Method: http.MethodGet, Paths: []string{"/app/installations", "/app"}, First: "/app/installations",
-	Apart: true, BesideRest: true, Launched: true,
-	Source: "cmd/dispatch/startup_github_loops.go:226 starts the launched process's rate reading (ratereading.go:240, :400) beside the window's pass, at B d6f876b1 and H",
+	Log: "github", Apart: true, BesideRest: true, Launched: true,
+	Sequence: []identifierCallIdentity{
+		{http.MethodGet, "/app/installations", "per_page=100&page=1"},
+		{http.MethodGet, "/app", ""},
+		{http.MethodGet, "/installation/repositories", "per_page=1"},
+		{http.MethodGet, "/repos/*/*/actions/workflows", "per_page=1"},
+		{http.MethodGet, "/rate_limit", ""},
+	},
+	Mint:   identifierInstallationMint,
+	Source: "cmd/dispatch/startup_github_loops.go:226 starts the launched process's rate reading (ratereading.go:240, :400, :421, :516, :493, :432) beside the window's pass, at B d6f876b1 and H",
 }
+
+// identifierInstallationMint is the call that mints an installation token (githubapp/client.go:1226
+// at B d6f876b1 and H), whose answer's token a GitHub front logs beside it (answered_token).
+var identifierInstallationMint = identifierCallIdentity{http.MethodPost, "/app/installations/*/access_tokens", ""}
 
 // identifierVerifiedJWT decodes an RS256 JSON Web Token whose signature verifies under the key its
 // iss claim and kid header name (identifierTokenKeyName).
@@ -15968,44 +16100,94 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 	})
 
-	t.Run("a-launched-process's-start-reading-and-the-pass-compare-each-in-its-order-whatever-their-interleaving", func(t *testing.T) {
-		list, app := call(http.MethodGet, "h", "/app/installations", nil), call(http.MethodGet, "h", "/app", nil)
-		mint, runs, head := call(http.MethodPost, "h", "/app/installations/1/access_tokens", nil), call(http.MethodGet, "h", "/repos/acme/deploy/actions/runs", nil), call(http.MethodGet, "h", "/repos/acme/deploy/pulls/1", nil)
+	t.Run("a-launched-process's-start-reading-the-pass-and-the-mints-compare-each-in-its-order-whatever-their-interleaving", func(t *testing.T) {
+		jwt := "Bearer " + base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`)) + ".e30.c2ln"
+		gh := func(method, path, query, auth string) map[string]any {
+			uri := path
+			if query != "" {
+				uri += "?" + query
+			}
+			return identifierProbeCall(method, path, http.StatusOK, &identifierCapturedRequest{Host: "h", EscapedPath: path, RawQuery: query, RequestURI: uri, Header: header("Authorization", auth)})
+		}
+		list, app := gh(http.MethodGet, "/app/installations", "per_page=100&page=1", jwt), gh(http.MethodGet, "/app", "", jwt)
+		install := gh(http.MethodGet, "/repos/acme/deploy/installation", "", jwt)
+		mint := func(token string) map[string]any {
+			call := gh(http.MethodPost, "/app/installations/1/access_tokens", "", jwt)
+			call["answered_token"] = token
+			return call
+		}
+		repos := func(token string) map[string]any {
+			return gh(http.MethodGet, "/installation/repositories", "per_page=1", "Bearer "+token)
+		}
+		workflows := func(token string) map[string]any {
+			return gh(http.MethodGet, "/repos/acme/deploy/actions/workflows", "per_page=1", "Bearer "+token)
+		}
+		rate := func(token string) map[string]any { return gh(http.MethodGet, "/rate_limit", "", "Bearer "+token) }
+		pull := func(token string) map[string]any {
+			return gh(http.MethodGet, "/repos/acme/deploy/pulls/1", "", "Bearer "+token)
+		}
 		reads := func(win identifierTimeWindow, launched int, calls ...map[string]any) *identifierRequestEffectDelta {
 			d := delta(win, 0, nil, map[string][]map[string]any{"github": calls}, nil)
 			d.Launched = launched
 			return d
 		}
 		cfg := identifierComparisonConfig{Effects: identifierEffectConfig{ConcurrentCalls: []identifierConcurrentCalls{identifierStartReadingApart}}}
-		l := reads(lWin, 1, mint, list, runs, app, head)
-		if !equal(l, reads(rWin, 1, list, app, mint, runs, head), cfg) {
-			t.Fatal("a launched process's start reading and the pass in another interleaving must compare equal")
+		const tok = "ghs_hour"
+		l := reads(lWin, 1, install, list, app, mint(tok), repos(tok), pull(tok), workflows(tok), rate(tok))
+		if !equal(l, reads(rWin, 1, list, install, mint(tok), app, pull(tok), repos(tok), workflows(tok), rate(tok)), cfg) {
+			t.Fatal("a launched process's start reading, the pass and the mint in another interleaving must compare equal")
+		}
+		// Each token read mints where tokens expire at once, so the two goroutines' mints come in the
+		// order they interleave, and each side's tokens are its own stand-in's.
+		native := reads(lWin, 1, list, app, mint("ghs_r4_1"), mint("ghs_r4_2"), repos("ghs_r4_1"), install, pull("ghs_r4_2"), workflows("ghs_r4_1"), rate("ghs_r4_1"))
+		if !equal(native, reads(rWin, 1, list, mint("ghs_r4_7"), app, mint("ghs_r4_8"), install, pull("ghs_r4_7"), repos("ghs_r4_8"), workflows("ghs_r4_8"), rate("ghs_r4_8")), cfg) {
+			t.Fatal("each side's tokens, paired by the calls that carry them, must compare equal whatever order the mints came in")
 		}
 		for name, r := range map[string]*identifierRequestEffectDelta{
-			"the-reading's-calls-out-of-order": reads(rWin, 1, mint, app, runs, list, head),
-			"a-pass-call-out-of-order":         reads(rWin, 1, list, runs, mint, app, head),
-			"an-extra-reading-call":            reads(rWin, 1, mint, list, runs, app, app, head),
-			"an-extra-pass-call":               reads(rWin, 1, mint, list, runs, runs, app, head),
-			"no-launch-on-the-right":           reads(rWin, 0, list, app, mint, runs, head),
+			"the-reading's-calls-out-of-the-start-path's-order": reads(rWin, 1, list, install, mint(tok), repos(tok), app, pull(tok), workflows(tok), rate(tok)),
+			"a-pass-call-out-of-order":                          reads(rWin, 1, list, mint(tok), pull(tok), install, app, repos(tok), workflows(tok), rate(tok)),
+			"an-extra-reading-call":                             reads(rWin, 1, install, list, app, mint(tok), repos(tok), pull(tok), workflows(tok), rate(tok), rate(tok)),
+			"an-extra-pass-call":                                reads(rWin, 1, install, list, app, mint(tok), repos(tok), pull(tok), pull(tok), workflows(tok), rate(tok)),
+			"a-second-mint-on-one-side":                         reads(rWin, 1, install, list, app, mint(tok), mint(tok), repos(tok), pull(tok), workflows(tok), rate(tok)),
+			"a-call-carrying-the-token-before-its-mint":         reads(rWin, 1, install, list, app, pull(tok), mint(tok), repos(tok), workflows(tok), rate(tok)),
+			"a-call-carrying-a-token-no-mint-answered":          reads(rWin, 1, install, list, app, mint(tok), repos(tok), pull("ghs_unminted"), workflows(tok), rate(tok)),
+			"no-launch-on-the-right":                            reads(rWin, 0, install, list, app, mint(tok), repos(tok), pull(tok), workflows(tok), rate(tok)),
 		} {
 			if equal(l, r, cfg) {
 				t.Errorf("%s: must fail", name)
 			}
 		}
+		for name, r := range map[string]*identifierRequestEffectDelta{
+			"a-call-carrying-the-other-side's-token": reads(rWin, 1, list, mint("ghs_r4_7"), app, mint("ghs_r4_8"), install, pull("ghs_r4_7"), repos("ghs_r4_1"), workflows("ghs_r4_8"), rate("ghs_r4_8")),
+			"one-token-paired-with-two":              reads(rWin, 1, list, mint("ghs_r4_7"), app, mint("ghs_r4_8"), install, pull("ghs_r4_7"), repos("ghs_r4_8"), workflows("ghs_r4_7"), rate("ghs_r4_8")),
+		} {
+			if equal(native, r, cfg) {
+				t.Errorf("%s: must fail", name)
+			}
+		}
 		for launched, name := range map[int]string{0: "a-window-that-launched-no-process", 2: "a-window-that-launched-two-processes"} {
-			if equal(reads(lWin, launched, mint, list, runs, app, head), reads(rWin, launched, list, app, mint, runs, head), cfg) {
+			if equal(reads(lWin, launched, install, list, app, mint(tok), repos(tok), pull(tok)), reads(rWin, launched, list, install, mint(tok), app, pull(tok), repos(tok)), cfg) {
 				t.Errorf("%s: its calls keep their one order, so another interleaving must fail", name)
 			}
-			if !equal(reads(lWin, launched, mint, list, runs, app, head), reads(rWin, launched, mint, list, runs, app, head), cfg) {
+			if !equal(reads(lWin, launched, install, list, app, mint(tok), repos(tok), pull(tok)), reads(rWin, launched, install, list, app, mint(tok), repos(tok), pull(tok)), cfg) {
 				t.Errorf("%s: calls in one order must compare equal", name)
 			}
 		}
-		post := call(http.MethodPost, "h", "/app/installations", nil)
-		if equal(reads(lWin, 1, list, post, app), reads(rWin, 1, list, post, app), cfg) {
-			t.Error("a call on a reading's path with another method must fail, though both sides made it")
-		}
-		if equal(reads(lWin, 1, app, mint, list), reads(rWin, 1, app, mint, list), cfg) {
-			t.Error("a reading that does not begin with its installations list must fail, though both sides made it")
+		for name, stray := range map[string]map[string]any{
+			"a-pass-call-copying-a-reading-call":  list,
+			"a-reading-path-with-another-method":  gh(http.MethodPost, "/app/installations", "per_page=100&page=1", jwt),
+			"a-reading-path-with-another-query":   gh(http.MethodGet, "/app/installations", "per_page=100&page=2", jwt),
+			"a-reading-that-begins-with-its-read": app,
+		} {
+			calls := func(win identifierTimeWindow) *identifierRequestEffectDelta {
+				if name == "a-reading-that-begins-with-its-read" {
+					return reads(win, 1, app, list, mint(tok), repos(tok))
+				}
+				return reads(win, 1, list, install, stray, app, mint(tok), repos(tok))
+			}
+			if equal(calls(lWin), calls(rWin), cfg) {
+				t.Errorf("%s: must fail, though both sides made it", name)
+			}
 		}
 	})
 
