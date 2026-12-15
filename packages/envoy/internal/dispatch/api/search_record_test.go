@@ -837,7 +837,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// once, so the measure bounds every row: each step a search records, the embedding's with the
 	// longest fallback reason and its time, the longest shape, a vector set beside it, a route's
 	// status and the whole time.
-	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepStatement, searchStepKeywordFallback,
+	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepStatement, searchStepKeywordFallback,
 		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
 		if step == searchStepIndexes {
 			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
@@ -1464,6 +1464,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, bound, hedgeAfter time.Dura
 		{Name: searchStepKeys, Outcome: searchOutcomeOK},
 		{Name: searchStepNumnode, Outcome: searchOutcomeOK},
 		{Name: searchStepEmbed, Outcome: searchOutcomeOK},
+		{Name: "bm25_read", Outcome: searchOutcomeOK},
 		{Name: searchStepStatement, Outcome: searchOutcomeTimedOut},
 		{Name: searchStepKeywordFallback, Outcome: searchOutcomeOK},
 	}
@@ -1579,6 +1580,62 @@ func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 	}
 }
 
+// A failed candidate read is recorded as such; the page statement did not run.
+func TestFailedBM25ReadDoesNotRecordAStatement(t *testing.T) {
+	t.Parallel()
+	trace := newSearchTrace()
+	trace.startStatement(searchStepStatement)
+	step := trace.startBM25()
+	err := errors.New("candidate read failed")
+	step.finishBM25(context.Background(), err)
+	trace.endStatement(context.Background(), err)
+	if len(trace.steps) != 1 || trace.steps[0].Name != "bm25_read" || trace.steps[0].Outcome != searchOutcomeFailed {
+		t.Fatalf("steps after the failed candidate read: %+v; want only a failed bm25_read", trace.steps)
+	}
+	t.Logf("control: failed BM25 read recorded no page statement")
+}
+
+// The statement step keeps the work before and after the candidate read and loses only the read's
+// own time: finishBM25 moves the statement's start later by exactly the read's recorded time. The
+// times are set on the clocks rather than slept. Negative control: a statement clock restarted at
+// the read's end, as finishBM25 first did, holds none of the work before the read, and the bound
+// below refuses it.
+func TestBM25ReadTimeLeavesTheStatementStep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const before, read = 40 * time.Millisecond, 10 * time.Millisecond
+	trace := newSearchTrace()
+	trace.startStatement(searchStepStatement)
+	trace.statement.started = trace.statement.started.Add(-before)
+	step := trace.startBM25()
+	step.started = step.started.Add(-read)
+	opened := trace.statement.started
+	step.finishBM25(ctx, nil)
+	if len(trace.steps) != 1 || trace.steps[0].Name != searchStepBM25Read || trace.steps[0].Outcome != searchOutcomeOK {
+		t.Fatalf("steps after the candidate read: %+v; want one bm25_read that answered", trace.steps)
+	}
+	took := time.Duration(trace.steps[0].US) * time.Microsecond
+	if took < read {
+		t.Fatalf("the candidate read recorded %v, want at least %v", took, read)
+	}
+	if want := opened.Add(took); !trace.statement.started.Equal(want) {
+		t.Fatalf("after the read the statement's start is %v, want its start %v moved by the read's %v", trace.statement.started, opened, took)
+	}
+	trace.endStatement(ctx, nil)
+	if len(trace.steps) != 2 || trace.steps[1].Name != searchStepStatement || trace.steps[1].Outcome != searchOutcomeOK {
+		t.Fatalf("steps after the statement: %+v; want bm25_read then statement", trace.steps)
+	}
+	least := before - took
+	if statement := time.Duration(trace.steps[1].US) * time.Microsecond; statement < least {
+		t.Fatalf("the statement step took %v, less than the %v of work before the read", statement, least)
+	}
+	restarted := searchStepClock{name: searchStepStatement, started: time.Now()}
+	if us := restarted.end(searchOutcomeOK); time.Duration(us)*time.Microsecond >= least {
+		t.Fatalf("control: a statement clock restarted at the read's end took %dus, not less than %v, so the bound above cannot fail", us, least)
+	}
+	t.Logf("control: a statement clock restarted at the read's end held less than the %v of work before the read", least)
+}
+
 // A search's record lists each step that ran, in order, each with its time and outcome: a full
 // search's embedding is a step, and its time is the record's embed_us; a keyword-only search has
 // no embedding; a search at a cut reads what it leaves out of its asks; and a query of no lexeme
@@ -1598,9 +1655,9 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		steps       []string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, asOfParameter: {cut.String()}},
 			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
 		{"a query of no lexeme", "Bun/1.3.0", url.Values{"q": {"the of"}},
@@ -1717,7 +1774,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 			t.Fatalf("the search whose ask states failed answered %d %s, want 500", failed.Code, failed.Body.String())
 		}
 		record := requireRecord(t, "keeper", searchOutcomeFailed, http.StatusInternalServerError)
-		want := []string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepDisplay}
+		want := []string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}
 		if names := searchStepNames(record.Steps); !slices.Equal(names, want) {
 			t.Fatalf("the steps are %v, want %v", names, want)
 		}
