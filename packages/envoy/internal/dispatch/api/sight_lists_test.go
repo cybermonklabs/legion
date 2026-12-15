@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func init() {
@@ -359,7 +360,11 @@ func seedSeenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	}
 	awaitSettled(t, tour.database, spec)
 	block := f.lookup(`select block_id from document_blocks where artifact_id::text = $1 order by block_id limit 1`, spec)
-	linking := uploadIssueDocument(t, tour.handler, f.seen.issue, "links.md", "Per dispatch://"+f.seen.issue+"/spec#"+block+".\n")
+	if block == "x" {
+		t.Fatalf("SEEN's spec %s holds no indexed block to link to", spec)
+	}
+	linking := uploadIssueDocument(t, tour.handler, f.seen.issue, "links.md",
+		"Per dispatch://"+f.seen.issue+"/spec#b-"+text.EncodeBlockID(block)+".\n")
 	from, to := "dispatch://"+f.seen.issue+"/artifact/"+linking.Slug, "dispatch://"+f.seen.issue+"/spec"
 	if links := readBlockLinks(t, tour.handler, from, to).Links; len(links) == 0 {
 		t.Fatalf("block links from %s to %s: none, want the one the document's paragraph writes", from, to)
