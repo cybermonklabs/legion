@@ -253,8 +253,7 @@ func swappedOpen(name, target string) string {
 }
 
 // redirectedOpen is followingOpen where the script's first open of name opens target and leaves
-// name as it was, as an open does whose name a role swapped for a link to target and back again
-// before the script's next look at name.
+// name as it was.
 func redirectedOpen(name, target string) string {
 	return raced(name, target, `    return _follow(_target, flags, mode)`)
 }
@@ -278,8 +277,8 @@ func linkedDir(name string) func(t *testing.T, legion, outside string) string {
 // as gVisor's does with O_DIRECTORY (followingOpen): a repos or workspaces directory that is a link
 // fails the listing, naming the path, and nothing off the disk changes. A link a role swaps in for
 // a clone's HEAD between the listing's lstat of it and its open is refused by the file's own open,
-// which asks no O_DIRECTORY and so answers ELOOP under gVisor as under Linux; main's listing
-// refused it the same way. With no link the listing reads the disk as under any open.
+// which asks no O_DIRECTORY and so answers ELOOP under gVisor as under Linux. With no link the
+// listing reads the disk as under any open.
 func TestSavePodListingRefusesALinkItsOpenFollowed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -347,8 +346,8 @@ func TestSavePodListingRefusesALinkItsOpenFollowed(t *testing.T) {
 // the link; a tracked file whose directory is a link is deleted, as git reads it; and another file
 // renamed over a file's name while it is opened is not read, with why. A link a role swaps in for
 // a file between the comparison's lstat of it and its open is refused by the file's own open,
-// which answers ELOOP under gVisor as under Linux, as main's comparison did too. With no link it
-// compares the copy as under any open.
+// which answers ELOOP under gVisor as under Linux. With no link it compares the copy as under any
+// open.
 func TestSavePodChangesRefusesALinkItsOpenFollowed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
