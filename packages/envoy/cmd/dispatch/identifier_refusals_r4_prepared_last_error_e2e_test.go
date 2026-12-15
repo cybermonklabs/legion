@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -825,6 +827,90 @@ func r4PreparedPreparedLastError(raw string) string {
 	return r4PreparedLineFeeds(value)
 }
 
+// r4PreparedStoredDiagnostic is what one failed reconcile pass's window is held to where H stored
+// a diagnostic B's database refused: whether each side logged its write of last_error refused
+// (r4PreparedCauseRejectedWrite), the pass's raw failure text (r4PreparedReconcileFailures), H's
+// stored last_error after the pass, and the value stored before it, nil where none was.
+type r4PreparedStoredDiagnostic struct {
+	LeftRejected, RightRejected bool
+	Raw, Stored                 string
+	Previous                    any
+}
+
+// r4PreparedNewlyStoredDiagnostic answers nil where H's delivery_settings row in one pass's window
+// (right) is P10's newly storable write, which the spec permits where B's invalid write failed
+// ("Narrow last_error store-safety correction") and has compared explicitly rather than as a write
+// B made: the left side logged its write refused and H did not, the left side's window (left)
+// holds no delivery_settings row, and H's holds its singleton alone, which moved last_error alone,
+// from the value stored before the pass to H's stored last_error, the P10 preparation of the
+// pass's raw text (r4PreparedPreparedLastError). Anything else answers why, and the row stays in
+// the comparison.
+func r4PreparedNewlyStoredDiagnostic(left, right *identifierRequestEffectDelta, d r4PreparedStoredDiagnostic) error {
+	switch {
+	case !d.LeftRejected:
+		return fmt.Errorf("the left side logged no refused write of last_error")
+	case d.RightRejected:
+		return fmt.Errorf("H logged its own write of last_error refused")
+	case left == nil || right == nil:
+		return fmt.Errorf("a side's window holds no request effects")
+	case len(left.Tables["delivery_settings"]) > 0:
+		return fmt.Errorf("the left side's window holds a delivery_settings row")
+	}
+	rows := right.Tables["delivery_settings"]
+	if len(rows) != 1 || rows[0].Key != "singleton=true" {
+		return fmt.Errorf("H's window holds %d delivery_settings rows, not its singleton alone", len(rows))
+	}
+	before, _ := rows[0].Columns["before"].(map[string]any)
+	after, _ := rows[0].Columns["after"].(map[string]any)
+	if before == nil || after == nil {
+		return fmt.Errorf("H's delivery_settings row is no update")
+	}
+	for _, column := range sortedMapKeys(before, after) {
+		if column != "last_error" && !jsonEqualExact(before[column], after[column]) {
+			return fmt.Errorf("H's delivery_settings row moved %s", column)
+		}
+	}
+	switch {
+	case !jsonEqualExact(after["last_error"], d.Stored):
+		return fmt.Errorf("H's last_error after the window is not H's stored last_error")
+	case d.Stored != r4PreparedPreparedLastError(d.Raw):
+		return fmt.Errorf("H's stored last_error is not P10's preparation of the pass's text")
+	case !jsonEqualExact(before["last_error"], d.Previous):
+		return fmt.Errorf("H's last_error before the window is not the value stored before the pass")
+	}
+	return nil
+}
+
+// r4PreparedWithoutNewlyStoredDiagnostics is h with H's delivery_settings row taken out of each
+// window, by its answer name in passes, where the left side's window holds none and the row is
+// P10's newly storable write (r4PreparedNewlyStoredDiagnostic), each taken row logged as evidence.
+// Every other one-sided row stays, and fails the comparison.
+func r4PreparedWithoutNewlyStoredDiagnostics(t *testing.T, left, h *r4Observation, passes map[string]r4PreparedStoredDiagnostic) *r4Observation {
+	t.Helper()
+	view := *h
+	view.Answers = maps.Clone(h.Answers)
+	for _, name := range slices.Sorted(maps.Keys(passes)) {
+		answer := h.Answers[name]
+		lEffects := left.Answers[name].RequestEffects
+		if answer.RequestEffects == nil || len(answer.RequestEffects.Tables["delivery_settings"]) == 0 ||
+			lEffects != nil && len(lEffects.Tables["delivery_settings"]) > 0 {
+			continue
+		}
+		if err := r4PreparedNewlyStoredDiagnostic(lEffects, answer.RequestEffects, passes[name]); err != nil {
+			t.Logf("%s %s: H's delivery_settings row stays in the comparison: %v", h.Role, name, err)
+			continue
+		}
+		effects := *answer.RequestEffects
+		effects.Tables = maps.Clone(effects.Tables)
+		delete(effects.Tables, "delivery_settings")
+		answer.RequestEffects = &effects
+		view.Answers[name] = answer
+		r4PreparedEvidence(t, []string{"D19", "D38"}, name,
+			"H's write of last_error, which "+left.Role+"'s database refused, is P10's newly storable write and leaves the window's comparison")
+	}
+	return &view
+}
+
 // r4PreparedLastErrorPart is one stand-in endpoint a D19 pass fails, and the answer body that
 // carries its text.
 type r4PreparedLastErrorPart struct {
@@ -1009,9 +1095,14 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 	gh := r4PreparedNewReconcileGitHub(t)
 	expected := map[string]map[string]string{}
 	safety := map[string]bool{}
+	// refused is, by role and sub, whether the pass logged its write of last_error refused; the
+	// head's diagnostics are what each sub's window is held to where it stored one B refused.
+	refused := map[string]map[string]bool{}
+	diagnostics := map[string]r4PreparedStoredDiagnostic{}
 	run := func(role r4PreparedRole, prepared bool) *r4Observation {
 		obs := r4PreparedNewObservation(role.Name)
 		expected[role.Name] = map[string]string{}
+		refused[role.Name] = map[string]bool{}
 		gh.clearOverrides()
 		stack := r4PreparedStartDeliveryStack(t, h, role, gh, label, "1h")
 		defer stack.stop(t)
@@ -1116,12 +1207,14 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 			if rejected != wantRejected {
 				t.Errorf("%s %s/%s: the pass logged %d rejected writes of last_error, want %d", role.Name, label, sub.name, rejected, wantRejected)
 			}
+			refused[role.Name][prefix] = rejected > 0
 			failures, actualRaw := r4PreparedReconcileFailures(t, process)
 			if err := sub.reaches(actualRaw); err != nil {
 				t.Fatalf("%s %s/%s: actual pass missed its store-safety branch: %v", role.Name, label, sub.name, err)
 			}
 			if prepared {
 				want = r4PreparedPreparedLastError(actualRaw)
+				diagnostics[prefix] = r4PreparedStoredDiagnostic{Raw: actualRaw, Stored: stored, Previous: cal}
 				for index, failure := range failures {
 					if !r4PreparedContributionError.MatchString(failure.Error) {
 						continue
@@ -1199,7 +1292,12 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 		}
 	}
 	var wToB r4ComparisonConfig
-	r4PreparedCompareWitnessed(t, "last-error/"+label, wObs, nil, bObs, hObs, wToB, bToH)
+	passes := map[string]r4PreparedStoredDiagnostic{}
+	for prefix, d := range diagnostics {
+		d.LeftRejected, d.RightRejected = refused[left.Role][prefix], refused[hObs.Role][prefix]
+		passes["window:"+prefix+"pass"] = d
+	}
+	r4PreparedCompareWitnessed(t, "last-error/"+label, wObs, nil, bObs, r4PreparedWithoutNewlyStoredDiagnostics(t, left, hObs, passes), wToB, bToH)
 }
 
 func r4PreparedLastErrorSQLFailure(t *testing.T, h *identifierRefusalsHarness) {
@@ -1456,5 +1554,77 @@ func r4PreparedPermitSafetyCopies(cfg *r4ComparisonConfig, base *r4Observation, 
 			cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
 		}
 		cfg.AnswerConfigs[name] = answerCfg
+	}
+}
+
+// TestPreparedNewlyStoredDiagnosticIsHsP10WriteAlone holds r4PreparedNewlyStoredDiagnostic, and
+// the head's view built on it, to the spec's newly storable last_error write. H's one-sided
+// delivery_settings row passes, and leaves the view but not the head, where B logged its write
+// refused and H did not, and H's row moved last_error alone, from the value stored before the pass
+// to H's stored last_error, which is P10's preparation of the pass's text. B storing a row, H
+// moving another column, H's value differing from the preparation, a before value other than the
+// one stored before the pass, H logging its own write refused, and B logging no refused write
+// each fail, and the row stays in the comparison.
+func TestPreparedNewlyStoredDiagnosticIsHsP10WriteAlone(t *testing.T) {
+	t.Parallel()
+	const raw, previous = "reconcile merged pull requests: R4P10NUL:A\x00B\rC", "reconcile merged pull requests: R4P10CAL0"
+	prepared := r4PreparedPreparedLastError(raw)
+	settings := func(lastError any, change map[string]any) map[string]any {
+		row := map[string]any{"singleton": true, "last_reconcile_at": "2026-12-15T09:00:00Z", "last_error": lastError}
+		maps.Copy(row, change)
+		return row
+	}
+	window := func(rows ...r4TableRow) *identifierRequestEffectDelta {
+		tables := map[string][]r4TableRow{}
+		if len(rows) > 0 {
+			tables["delivery_settings"] = rows
+		}
+		return &identifierRequestEffectDelta{Tables: tables}
+	}
+	updated := func(before, after map[string]any) r4TableRow {
+		return r4TableRow{Key: "singleton=true", Columns: map[string]any{"operation": "updated", "before": before, "after": after}}
+	}
+	written := updated(settings(previous, nil), settings(prepared, nil))
+	refused := r4PreparedStoredDiagnostic{LeftRejected: true, Raw: raw, Stored: prepared, Previous: previous}
+	if err := r4PreparedNewlyStoredDiagnostic(window(), window(written), refused); err != nil {
+		t.Fatalf("H's newly storable write was refused: %v", err)
+	}
+	unprepared := text.StorableReplacement(raw)
+	with := func(change func(d *r4PreparedStoredDiagnostic)) r4PreparedStoredDiagnostic {
+		d := refused
+		change(&d)
+		return d
+	}
+	for _, c := range []struct {
+		name        string
+		left, right *identifierRequestEffectDelta
+		d           r4PreparedStoredDiagnostic
+	}{
+		{"B storing a row", window(updated(settings(previous, nil), settings(previous+" again", nil))), window(written), refused},
+		{"H moving another column", window(), window(updated(settings(previous, nil), settings(prepared, map[string]any{"last_reconcile_at": "2026-12-15T09:00:01Z"}))), refused},
+		{"H's value differing from the P10 preparation", window(), window(updated(settings(previous, nil), settings(unprepared, nil))),
+			with(func(d *r4PreparedStoredDiagnostic) { d.Stored = unprepared })},
+		{"a before value other than the one stored before the pass", window(), window(updated(settings("another", nil), settings(prepared, nil))), refused},
+		{"H logging its own write refused", window(), window(written), with(func(d *r4PreparedStoredDiagnostic) { d.RightRejected = true })},
+		{"B logging no refused write", window(), window(written), with(func(d *r4PreparedStoredDiagnostic) { d.LeftRejected = false })},
+	} {
+		if err := r4PreparedNewlyStoredDiagnostic(c.left, c.right, c.d); err == nil {
+			t.Errorf("%s: passed as P10's newly storable write", c.name)
+		}
+	}
+	observe := func(role string, effects *identifierRequestEffectDelta) *r4Observation {
+		return &r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{"window:m|pass": {RequestEffects: effects}}}
+	}
+	left, head := observe("B", window()), observe("H", window(written))
+	held := func(obs *r4Observation) bool {
+		return len(obs.Answers["window:m|pass"].RequestEffects.Tables["delivery_settings"]) > 0
+	}
+	view := r4PreparedWithoutNewlyStoredDiagnostics(t, left, head, map[string]r4PreparedStoredDiagnostic{"window:m|pass": refused})
+	if held(view) || !held(head) {
+		t.Errorf("the view holds H's row=%t and the head holds it=%t, want the view without it and the head unchanged", held(view), held(head))
+	}
+	unrefused := with(func(d *r4PreparedStoredDiagnostic) { d.LeftRejected = false })
+	if view := r4PreparedWithoutNewlyStoredDiagnostics(t, left, head, map[string]r4PreparedStoredDiagnostic{"window:m|pass": unrefused}); !held(view) {
+		t.Error("the view took out a row B logged no refused write for")
 	}
 }
