@@ -102,9 +102,10 @@ var _ corerun.Core[tallyState, tallyEvent, tallyEffect] = tally{}
 
 func (tally) Name() string { return "tally" }
 
-func (tally) At(e tallyEvent, at core.Time) tallyEvent {
+func (tally) At(e tallyEvent, at core.Time) (tallyEvent, core.Time) {
+	source := e.At
 	e.At = at
-	return e
+	return e, source
 }
 
 func (tally) Load(ctx context.Context, tx pgx.Tx, subject string, _ tallyEvent, kept corerun.Kept[tallyEffect]) (tallyState, error) {

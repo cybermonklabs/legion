@@ -140,8 +140,9 @@ type outbox struct {
 	// A missing topic fails delivery instead of sending an alert to the controller.
 	alerts *alertline.Route
 	// owedDelivered tells the workflow core that the task one of its effects owed reached its claim
+	// at at, the moment the outbox saw it delivered (now), which is the event's source time
 	// (workflowRuntime.owedTaskDelivered); nil, an outbox a test builds by hand, tells nothing.
-	owedDelivered func(ctx context.Context, issue string, id core.EffectID) error
+	owedDelivered func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -4830,7 +4831,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// this row's entry, or taken by the declared wait the claim resumes. A claim that holds an
 		// earlier entry's task has not been given this one.
 		if payload.OwedEffect != 0 && r.owedDelivered != nil && (gave || waits || keeps && held.HoldsEntryOf(payload.Role, payload.Entry)) {
-			if err := r.owedDelivered(ctx, issue.Key, core.EffectID(payload.OwedEffect)); err != nil {
+			if err := r.owedDelivered(ctx, issue.Key, core.EffectID(payload.OwedEffect), r.now()); err != nil {
 				return fmt.Errorf("tell the workflow core that claim %s has the task it owed: %w", token, err)
 			}
 		}

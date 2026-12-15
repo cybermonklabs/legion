@@ -18,8 +18,8 @@ type CoreEvents interface {
 	// PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
 	// it, opened, reopened or moved while task stands in implementing; own says pr is the task's own
 	// pull request (ownOfTask), and tells that a head other than the commit of the implementer's held
-	// completion is told to the architect.
-	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool) error
+	// completion is told to the architect. at is GitHub's clock of the fact, the event's source time.
+	PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its waits
 	// for an agent the core does not hold yet, its attestations, its own runs that are over, its own
 	// retro held for its children, its own carried join waits, and the agents the fact freed.

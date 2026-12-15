@@ -130,7 +130,7 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		if row, ok := stored.TaskOf(t.ID); ok {
 			w.Start.MovedBack, w.Start.Reason = row.StartMovedBack, row.StartReason
 			if row.StepWaitSince != nil {
-				w.Since = timeOf(*row.StepWaitSince)
+				w.Since = TimeOf(*row.StepWaitSince)
 			}
 		}
 		subject := fmt.Sprintf("%s/%s/%d/%s/agent-wait", issue.Key, t.ID, at, line.Role)

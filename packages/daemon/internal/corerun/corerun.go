@@ -45,8 +45,10 @@ type Kept[F any] struct {
 type Core[S, E, F any] interface {
 	// Name names the core in every row the runner keeps for it.
 	Name() string
-	// At is e at runner time at.
-	At(e E, at core.Time) E
+	// At is e at runner time at, the event the step is given, and the source time e carried, the
+	// time its source saw it, which At replaces and the runner stores beside the runner time
+	// (core_events.source_at).
+	At(e E, at core.Time) (E, core.Time)
 	// Load reads, in tx, the state of subject that e needs, from the core's own tables and kept.
 	Load(ctx context.Context, tx pgx.Tx, subject string, e E, kept Kept[F]) (S, error)
 	// Save writes, in tx, the difference between was and next to the core's own tables.

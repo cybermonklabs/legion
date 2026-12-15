@@ -364,6 +364,7 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 		return Result[F]{}, err
 	}
 	at = max(h.now, r.now())
+	event, source := r.core.At(e, at)
 	settler, settles := r.core.(Settler)
 	if settles {
 		ctx = settler.OpenFact(ctx)
@@ -375,12 +376,12 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	var next S
 	var effects []F
 	if r.composed != nil {
-		next, effects, err = r.composed.ComposedStep(ctx, tx, subject, was, r.core.At(e, at))
+		next, effects, err = r.composed.ComposedStep(ctx, tx, subject, was, event)
 		if err != nil {
 			return Result[F]{}, fmt.Errorf("step the composition: %w", err)
 		}
 	} else {
-		next, effects = r.step(was, r.core.At(e, at))
+		next, effects = r.step(was, event)
 	}
 	views := make([]Effect, len(effects))
 	for i, f := range effects {
@@ -432,8 +433,8 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 		if err != nil {
 			return Result[F]{}, fmt.Errorf("encode the result: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `insert into core_events (core, subject, key, at, effects) values ($1, $2, $3, $4, $5)`,
-			name, subject, key, at, body); err != nil {
+		if _, err := tx.Exec(ctx, `insert into core_events (core, subject, key, at, source_at, effects) values ($1, $2, $3, $4, $5, $6)`,
+			name, subject, key, at, source, body); err != nil {
 			return Result[F]{}, fmt.Errorf("spend the key: %w", err)
 		}
 	}

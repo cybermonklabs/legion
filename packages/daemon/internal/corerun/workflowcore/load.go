@@ -79,11 +79,11 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
-		MovedAt: timeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
+		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
 		RoundCap: int64(c.flow.ReviewRoundCap())}
 	if issue.ChildrenWaitedAt != nil {
-		s.ChildrenWaitedAt = timeOf(*issue.ChildrenWaitedAt)
+		s.ChildrenWaitedAt = TimeOf(*issue.ChildrenWaitedAt)
 	}
 	lines := linesOf(stored)
 	for _, l := range lines {
@@ -455,7 +455,7 @@ func rowAt(l line, place int64, row record.PhaseRow) (workflow.Row, bool) {
 	}
 	read := workflow.Row{Task: l.task.Task, Place: place, Role: string(row.Role), Claim: string(row.Claim),
 		Commit: row.HandoffCommit, Verdict: row.Verdict, Summary: row.Summary, Record: row.HandoffRecord,
-		Version: int64(row.HandoffVersion), Report: row.HandoffReport, Session: row.HandoffSession, Completed: timeOf(row.CompletedAt),
+		Version: int64(row.HandoffVersion), Report: row.HandoffReport, Session: row.HandoffSession, Completed: TimeOf(row.CompletedAt),
 		Decision: decisionOf(row.Decision), ReviewedHead: row.ReviewedHead, Reviews: reviewsOf(row.Reviews)}
 	return read, !reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role})
 }
@@ -474,7 +474,7 @@ func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []
 		if !ok || signOff.Generation != issue.Generation || place == 0 || l.phases[place-1] != phase.Accepting {
 			continue
 		}
-		rows = append(rows, workflow.Row{Task: l.task.Task, Place: place, Role: string(l.role(place)), Completed: timeOf(signOff.SignedAt)})
+		rows = append(rows, workflow.Row{Task: l.task.Task, Place: place, Role: string(l.role(place)), Completed: TimeOf(signOff.SignedAt)})
 	}
 	return rows
 }
@@ -561,7 +561,7 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		BeforeWait: issue.ChildrenWaitedAt != nil && timeOf(run.StartedAt) < timeOf(*issue.ChildrenWaitedAt)}, true
+		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the
@@ -591,7 +591,7 @@ func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.
 		Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
 		MergeForward: mergeForwardOf(pr.MergeForward), MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
-		NullMergeableSince: timeOf(pr.NullMergeableSince), StateReadAt: timeOf(pr.StateReadAt), EvidenceReadAt: timeOf(pr.EvidenceReadAt),
+		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),
 		ConflictingHead: pr.ConflictingHead, Decision: decisionOf(pr.ReviewDecision)}
 	for _, push := range pr.Pushes {
 		read.Pushes = append(read.Pushes, workflow.Push{Before: push.Before, SHA: push.SHA})
@@ -650,7 +650,7 @@ func childrenWaitOf(w *record.ChildrenWait) workflow.ChildrenWait {
 	if w == nil {
 		return workflow.ChildrenWait{}
 	}
-	return workflow.ChildrenWait{Owner: w.Owner.String(), Start: workflow.Phase(w.Start), Reason: w.Reason, Since: timeOf(w.Since),
+	return workflow.ChildrenWait{Owner: w.Owner.String(), Start: workflow.Phase(w.Start), Reason: w.Reason, Since: TimeOf(w.Since),
 		Children: slices.Clone(w.Children)}
 }
 
@@ -676,8 +676,9 @@ func headsOf(inputs []workflow.Input) map[string]string {
 	return heads
 }
 
-// timeOf is t as runner time, 0 for the zero time.
-func timeOf(t time.Time) core.Time {
+// TimeOf is t as runner time, 0 for the zero time. The daemon gives an event the moment its source
+// saw it through TimeOf, as the event's source time.
+func TimeOf(t time.Time) core.Time {
 	if t.IsZero() {
 		return 0
 	}

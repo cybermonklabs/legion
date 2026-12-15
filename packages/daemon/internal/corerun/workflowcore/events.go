@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -37,14 +38,15 @@ func NewEvents(runner EventsRunner, c Core) Events {
 // PullRequest applies the core's pull_request event under key to issue: pr, as the handler wrote
 // it, opened, reopened or moved while task stands in implementing; own says pr is the task's own
 // pull request, and tells that a head other than the commit of the implementer's held completion is
-// told to the architect.
-func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool) error {
+// told to the architect. at is GitHub's clock of the fact that observed pr, the event's source
+// time.
+func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, own, tells bool, at time.Time) error {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
 	read := e.core.pullRequestOf(stood, pr)
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(0, workflow.PullRequestEvent{Task: task, PullRequest: read,
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
 		Own: own, Tells: tells}))); err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
@@ -61,7 +63,8 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 // (workflow.NewAgentAvailable at the issue's generation). An issue the record does not hold has
 // nothing to settle, and neither has a record key that is no issue key: it records no step (the
 // engine's recordsSteps), and the core loads no state of it, whose claims it names by the key. key
-// names the fact's settle of issue; the events spend no key (Core.Spent).
+// names the fact's settle of issue; the events spend no key (Core.Spent). Each event's source time
+// is the engine's clock as it raises them (Engine.Now).
 func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error {
 	if !claim.IsIssueKey(issue) {
 		return nil
@@ -73,10 +76,11 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 	if err := e.adoptWaits(ctx, tx, *stood, key); err != nil {
 		return err
 	}
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":settle", Event(issue, workflow.NewSettle(0))); err != nil {
+	now := TimeOf(e.core.flow.Now())
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":settle", Event(issue, workflow.NewSettle(now))); err != nil {
 		return fmt.Errorf("settle %s: %w", issue, err)
 	}
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":agent_available", Event(issue, workflow.NewAgentAvailable(0, int64(stood.Generation)))); err != nil {
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":agent_available", Event(issue, workflow.NewAgentAvailable(now, int64(stood.Generation)))); err != nil {
 		return fmt.Errorf("hand on the agents %s's fact freed: %w", issue, err)
 	}
 	return nil
@@ -89,7 +93,7 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 // start. place is mapped to the core's place on the task's line of the issue's plan in force (0 for a
 // place that line does not hold), as the loader maps a run's place. An issue the record does not
 // hold ends nothing, nor does a record key that is no issue key, which records no step. key names
-// the start; the event spends no key (Core.Spent).
+// the start; the event spends no key (Core.Spent). Its source time is the engine's clock (Engine.Now).
 func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace) error {
 	if !claim.IsIssueKey(issue) {
 		return nil
@@ -107,7 +111,7 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 	if ok {
 		at, name = l.place(place), l.task.Task
 	}
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSettleStart(0, name, at))); err != nil {
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSettleStart(TimeOf(e.core.flow.Now()), name, at))); err != nil {
 		return fmt.Errorf("settle %s before the start of task %s: %w", issue, task, err)
 	}
 	return nil
@@ -170,7 +174,8 @@ func ownsWait(obligations []startObligation, issue record.Issue, start workflow.
 // wait's start obligation where it holds none for it yet, and the wait's carrier keeps begun, the
 // start whole as the engine would have made it, on the task's row with the wait's mark and moment
 // (keepAgentWait), for the start after the wait. The start's claim, role and phase are those of the
-// step at place on the task's line as the core reads it, its move back and reason the start's.
+// step at place on the task's line as the core reads it, its move back and reason the start's. The
+// event's source time is the engine's clock (Engine.Now).
 func (e Events) AwaitAgent(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
 	begun record.WaitedStart) error {
 	stood, err := e.core.issue(ctx, tx, issue)
@@ -191,7 +196,7 @@ func (e Events) AwaitAgent(ctx context.Context, tx pgx.Tx, issue, key, task stri
 	}
 	start.MovedBack, start.Reason = movedBack, reason
 	ctx = context.WithValue(ctx, handOffKey{}, handOff{issue: issue, task: task, place: start.Place, begun: begun})
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewAwaitAgent(0, start))); err != nil {
+	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewAwaitAgent(TimeOf(e.core.flow.Now()), start))); err != nil {
 		return fmt.Errorf("hand the busy start of task %s of %s to the workflow core: %w", task, issue, err)
 	}
 	return nil

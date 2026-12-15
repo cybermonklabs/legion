@@ -1,8 +1,9 @@
 kind: Added
 body: |-
     The daemon has a runner of its pure cores (`internal/corerun`): it applies each event once under
-    its key and answers a repeat with the first result, commits the next state, the carried effects
-    and the kept effects in one transaction, keeps effect ids across a restart, and delivers each
+    its key at its runner time, stores the event's source time (the time its source saw it) beside
+    that runner time, answers a repeat with the first result, commits the next state, the carried
+    effects and the kept effects in one transaction, keeps effect ids across a restart, and delivers each
     deadline that fell due while the daemon was down at the next sweep, with its due time. Store
     migration 20261214120540_core_runner adds its tables `core_subjects`, `core_events` and
     `core_effects`; its way back drops them. A core that holds other rules to a whole apply, as the

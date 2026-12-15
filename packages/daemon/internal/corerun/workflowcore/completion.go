@@ -19,7 +19,8 @@ type CompletionRunner interface {
 }
 
 // Completion is the handler a completion is applied through: the runner's apply of the core's
-// report of it (ReportOf) under key, its event key. The completion route and every test that
+// report of it (ReportOf) under key, its event key, carrying the moment the route received it
+// (intake.HandoffComplete.Received) as its source time. The completion route and every test that
 // applies a completion run it inside the fact's own transaction (intake.ApplyFact), which holds the
 // fact lock every writer of the workflow's tables takes, ahead of the other handlers, admission's
 // among them, which read the move it makes.
@@ -37,7 +38,7 @@ func (c completion) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (inta
 	if !ok {
 		return intake.Result{}, nil
 	}
-	result, err := c.runner.Apply(ctx, f.Issue, c.key, Event(f.Issue, workflow.NewReport(0, ReportOf(c.key, f))))
+	result, err := c.runner.Apply(ctx, f.Issue, c.key, Event(f.Issue, workflow.NewReport(TimeOf(f.Received), ReportOf(c.key, f))))
 	if err != nil {
 		return intake.Result{}, err
 	}

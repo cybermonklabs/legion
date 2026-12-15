@@ -2,10 +2,12 @@
 -- core_subjects is one row per subject a core has applied an event to: the runner time of its last
 -- apply, which the next apply's time never goes below, and the last effect id its state minted,
 -- above which the next apply's effects must take theirs. An apply locks the row, so the applies of
--- one subject run one at a time. core_events is each spent key of a subject, with the time it
--- applied at and the effects it emitted, which a repeat of the key is answered. core_effects is each
--- effect the runner keeps until an event naming its id is applied: a result's, or a deadline's
--- delivery at its due time (due, 0 for an effect that is no deadline).
+-- one subject run one at a time. core_events is each spent key of a subject, with the runner time
+-- it applied at, the source time its event carried (source_at: the time the event's source saw it,
+-- which the runner keeps beside the runner time it gives the step), and the effects it emitted,
+-- which a repeat of the key is answered. core_effects is each effect the runner keeps until an
+-- event naming its id is applied: a result's, or a deadline's delivery at its due time (due, 0 for
+-- an effect that is no deadline).
 --
 -- processed_events keeps no result, so it cannot answer a repeat, and the outbox runs work under a
 -- lease: a kept effect is no work, and a deadline's delivery is one apply, so neither fits a row a
@@ -46,6 +48,7 @@ create table core_events (
   subject text not null,
   key text not null check (key <> ''),
   at bigint not null,
+  source_at bigint not null check (source_at >= 0),
   effects jsonb not null,
   primary key (core, subject, key)
 );

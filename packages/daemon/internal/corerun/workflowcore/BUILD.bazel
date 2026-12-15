@@ -69,6 +69,7 @@ go_test(
         "save_paths_test.go",
         "scope_test.go",
         "sign_off_rows_test.go",
+        "source_time_kinds_test.go",
         "source_time_test.go",
         "standing_test.go",
         "stop_test.go",
