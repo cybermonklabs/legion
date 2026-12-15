@@ -164,8 +164,10 @@ func helperCopyRefusal() error {
 
 // helperCopyRefusal, which each start of a helper's copy asks first, refuses a process that has a
 // main helper's marker, and one started as `worker-shim` with peerPlanEnv set, and no other. While
-// TestMain is in the build no copy reaches it, so this test is what holds the refusal. It sets
-// os.Args, so it runs alone (no t.Parallel) and puts them back when it ends.
+// TestMain is in the build no copy reaches it, so this test is what holds the refusal. It puts
+// os.Args back when it ends.
+//
+// Not parallel: it sets os.Args, and the helper markers' variables (t.Setenv).
 func TestAProcessStartedAsAHelperStartsNoCopy(t *testing.T) {
 	args := os.Args
 	t.Cleanup(func() { os.Args = args })
