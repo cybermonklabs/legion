@@ -14,12 +14,9 @@ and every event:
   `<issue>/<task>/<place>/<role>/<entry>`, episode the owe effect's id, owner `s.owner` (the issue's
   architect), work limit `DeliverBound`, until 0. Every `await_agent` (a busy agent holds the entry's
   start) is followed at once by one `Open` of kind `start`, subject
-  `<issue>/<task>/<place>/<role>/agent-wait`, episode the await's id, work limit `StartBound`. The
-  `stop` of a task stops (a failed step with no step to return to) is followed at once by one `Open` of
-  kind `notice`, subject `workflow:<issue>/<task>`, episode the stop's id, owner `s.owner`, work limit
-  `NoticeBound`, until 0. No other `Open` is emitted: each `Open` follows its trigger at once. A resent
-  owe does not open another obligation. An applied retry emits nothing, and a report the step takes is
-  an applied retry after it.
+  `<issue>/<task>/<place>/<role>/agent-wait`, episode the await's id, work limit `StartBound`. No other
+  `Open` is emitted: each `Open` follows its trigger at once. A resent owe does not open another
+  obligation. An applied retry emits nothing, and a report the step takes is an applied retry after it.
 - (a) `refused_again_opens_nothing`: a report the step refuses without spending its key (rules 2, 4,
   7, 8a, 8b, 8c, 14 to 16, a `returnTo` below 0, a merger's report of no run), sent again, opens
   nothing. 8c owes the current entry's task the first time; on a repeat it resends the owe without
@@ -41,10 +38,10 @@ and every event:
   `C5Frames.RunEntryNamesRun` they name that run alone). A `Moot` of kind `start` names an open start
   (`NamesStart`) that the event withdraws (`StartWithdrawn`): a withdrawal of the start's generation by
   its word, an agent-available fact of the state's generation that finds the start stale by that word
-  (`staleWait`, the rule `AgentWaitRules` shares with `Proofs.lean`), or a stop or new entry of its task,
-  by `RunEnd` where the start is of a prior generation.
-- (d) `work_point_closes_nothing`: the work point of a step's delivery or of a notice changes nothing
-  and emits nothing; the work point of a held start closes only that start, `started`.
+  (`staleWait`, the rule `AgentWaitRules` shares with `Proofs.lean`), or a new entry of its task (`NoStop`: no
+  step stops a task), by `RunEnd` where the start is of a prior generation.
+- (d) `work_point_closes_nothing`: a work point of any kind but a held start's (a step's delivery) changes
+  nothing and emits nothing; the work point of a held start closes only that start, `started`.
 - At a run's end: the run-end pass of a `Settle` and of a `SettleStart` (`endOverRuns_pass`) appends only
   step moots by run end and `stopped` `end_step`s, owes nothing, and leaves no task owed for a run it
   ended. A `SettleStart` is that pass alone (`settle_start_only_ends`: it owes, opens and closes nothing;
@@ -63,10 +60,10 @@ The proof shows that every stepping the step passes through is `Ok`: the issue, 
 keys and the generation kept, every owed task owed before the step or by an owe effect of it, every held
 start open, and the effects so far `Good`, (a) to (c) on their own. `ok_step` proves a helper keeps `Ok`
 by the head of each term of its body; the places a helper withdraws tasks (`enterReady`, a busy entry's
-`waitAgent`, `rejoinAttester`, the stops) and the one place it rewrites an emitted owe
-(`returnAttested`) have their own lemmas. A stop or an entry moots its task's held starts before it
-emits the stop or the owe that withdraws them: between the two the stepping is `Pending`, and the
-block's lemma checks the cause in its tail. The held start's loops are proved by `forIn_inv`.
+`waitAgent`, `rejoinAttester`) and the one place it rewrites an emitted owe (`returnAttested`) have their own
+lemmas. An entry moots its task's held starts before it emits the owe or the `await_agent` that withdraws them:
+between the two the stepping is `Pending`, and the block's lemma checks the cause in its tail. The held start's
+loops are proved by `forIn_inv`.
 -/
 
 namespace Workflow
@@ -3780,8 +3777,8 @@ def MootOnlyAtWithdrawal (stepFn : State → Event → State × List Effect) : P
     Withdrawing e ∧ MootOK s e (stepFn s e).2 f
 
 /--
-C5 (d) over a step function. The work point of a step's delivery or of a notice changes nothing and
-emits nothing. The work point of a held start closes nothing but that start, `started`.
+C5 (d) over a step function. A work point of any kind but a held start's (a step's delivery) changes nothing
+and emits nothing. The work point of a held start closes nothing but that start, `started`.
 -/
 def WorkPointClosesNothing (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventWorkPoint →
