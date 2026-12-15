@@ -1528,21 +1528,6 @@ go_test_part(
     ],
 )
 
-# The check-states job's race unit (daemon-go/check-states-race): the two catch-up tests a check
-# names that job for, under one name at every head. daemon_group2_test runs them too.
-# keep
-go_test_part(
-    name = "daemon_check_states_test",
-    of = "daemon_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed",
-            "TestTheCheckStatesCatchUpResumesPageByPage",
-        ]),
-    ],
-)
-
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
     "//:bun.lock",
     "//:package.json",

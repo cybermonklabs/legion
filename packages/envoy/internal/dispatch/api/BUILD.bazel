@@ -2262,36 +2262,6 @@ go_test_part(
     tags = [],
 )
 
-# The check-state tests: the eleven tests whose Verification checks name one check run at every
-# head. api_test still runs them in its own parts.
-# A part runs only the tools it names: check_states_publish_test.go runs bun in
-# packages/contracts over the install bun_checkout publishes.
-# keep
-go_test_part(
-    name = "api_check_states_test",
-    of = "api_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestAStateEventIsPublishedForEachCheckAtEachOpenHead",
-            "TestAFormerHeadOfAnOpenPullRequestKeepsItsStates",
-            "TestAChangeOfStatePublishesOneCheckStateChangedEvent",
-            "TestAMarkThatNoStartSettledIsSettledByTheBackgroundPass",
-            "TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason",
-            "TestATestHandoffComesAfterTheStatesItsResultsCaused",
-            "TestTheSerialCountsEachStateEventOfTheIssue",
-            "TestASettledCIRunPublishesTheStateOfItsCheck",
-            "TestEachKindOfChangePublishesTheNewState",
-            "TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes",
-            "TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState",
-        ]),
-    ],
-    tools = [
-        "bun",
-        "bun_checkout",
-    ],
-)
-
 # The repository walks (REPOSITORY_WALKS), with the whole tree in their data: every change selects
 # them, and they start no database, so keeping them in a part of their own keeps unrelated changes
 # off the api_test parts that do.
