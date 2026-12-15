@@ -154,6 +154,7 @@ go_test(
         "repository_test.go",
         "resting_roots_test.go",
         "retro_after_close_test.go",
+        "review_assignment_carry_test.go",
         "roles_that_have_run_test.go",
         "run_end_test.go",
         "running_handover_test.go",

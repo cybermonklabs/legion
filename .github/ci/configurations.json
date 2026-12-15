@@ -282,7 +282,8 @@
             "//packages/daemon/internal/launcher:launcher_test",
             "//packages/daemon/internal/rolefile:rolefile_test",
             "//packages/daemon/internal/sessionproxy:sessionproxy_test",
-            "//packages/daemon/internal/shimwire:shimwire_test"
+            "//packages/daemon/internal/shimwire:shimwire_test",
+            "//packages/daemon/internal/testbuild:testbuild_test"
           ]
         }
       ]
