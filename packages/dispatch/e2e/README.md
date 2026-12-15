@@ -570,7 +570,11 @@ The normal actionability trial runs only before the first attempt.
 The retry uses the real click's 15 s bound, capped by the remaining shared time, instead of starting another 45 s trial wait.
 `clickWithRendererDiagnosis` checks click completion alone, so callers keep their own waits for results.
 
+The bounds above are `clickBounds` in `e2e/settled.ts`, which every caller of the helpers takes unless it passes its own `ClickBounds`, as `openIssueDetails` passes on whatever it is given.
+The 250 ms watchdog margins are Playwright's time to report, not bounds, so no `ClickBounds` changes them.
+
 `e2e/issue-details.diagnostic.stub.e2e.ts` tests these helpers.
+Its rows run them on shorter bounds of the same order (`fast`: 2 s clicks and judgment, 3 s probes, 0.25 s state reads, the 1 s probe window and a 6 s deadline), so each meets the failure a bound ends in seconds rather than waiting out the suite's bound; the rows that time a failure also check that `clickBounds`' deadline leaves 5 s under the project's action timeout.
 From the repository root, build the prerequisites, then run that file:
 
 ```bash
