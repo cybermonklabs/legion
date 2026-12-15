@@ -154,26 +154,38 @@ async function untilEarlierTrafficReported(page: Page): Promise<void> {
  *  (`web/src/api/query-refresh.ts`). */
 const READS_DUE_MS = BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS;
 
+/** The most rounds `untilReadsSettle` runs. A page that settles needs two or three: one that
+ *  sends what it owes, one that adds nothing, and at most one between them for a read sent on
+ *  another's answer. Six leaves room for a longer chain of those, and stops a page that goes on
+ *  reading round after round well inside the row's own timeout, naming what it read. */
+const READ_ROUNDS_MAX = 6;
+
 /** Leaves `page` with every read it owes sent and answered, and `reads`, a list the row keeps of
  *  what the page sends, holding each one. A round runs the page's clock past the last moment such
  *  a read can start (`READS_DUE_MS`), waits until every request the page sent is reported and
  *  answered, and rounds go on until one adds nothing to `reads`, so a read the page sends once
- *  another is answered is held too. The page's clock, not real time, spends the timers, so a read
- *  that never goes out costs the row no wait; the page's clock must be installed before its first
- *  load. */
+ *  another is answered is held too. Past `READ_ROUNDS_MAX` rounds it fails with what each round
+ *  added. The page's clock, not real time, spends the timers, so a read that never goes out costs
+ *  the row no wait; the page's clock must be installed before its first load. */
 async function untilReadsSettle(
   page: Page,
   reads: readonly unknown[],
   pending: ReadonlySet<Request>
 ): Promise<void> {
-  let afterLastRound = -1;
-  for (;;) {
-    await page.clock.runFor(READS_DUE_MS);
-    await untilEarlierTrafficReported(page);
-    await waitForReads(pending);
-    if (reads.length === afterLastRound) return;
-    afterLastRound = reads.length;
+  const added: unknown[][] = [];
+  for (let round = 1; round <= READ_ROUNDS_MAX; round += 1) {
+    const before = reads.length;
+    await test.step(`read round ${round}`, async () => {
+      await page.clock.runFor(READS_DUE_MS);
+      await untilEarlierTrafficReported(page);
+      await waitForReads(pending);
+    });
+    added.push(reads.slice(before));
+    if (round > 1 && reads.length === before) return;
   }
+  throw new Error(
+    `the page still sent reads after ${READ_ROUNDS_MAX} rounds of ${READS_DUE_MS} ms on its clock; each round added: ${JSON.stringify(added)}`
+  );
 }
 
 /** What a recorded read path carries in place of the issue's key, so that two pages, each
