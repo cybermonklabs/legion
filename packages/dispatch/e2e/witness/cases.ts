@@ -1452,11 +1452,12 @@ const listMoveAlone: WriterPlacements = {
   },
 };
 
-/** Page B's deliberate delete of the item `text` of list A, as a node selection and Delete. */
+/** Page B's deliberate delete of the unchecked task item `text` of list A, its box with it, as a
+ *  node selection and Delete. */
 function deleteListAItem(text: string): WitnessStep {
   return {
     adds: [],
-    deletes: deleting([text]),
+    deletes: deleting([text], { boxes: [{ checked: false, words: [text] }] }),
     does: `selects the item ${text} of list A as a node and presses Delete`,
     edit: { kind: "item-removed", text },
     producers: ["item-node-selection-delete"],

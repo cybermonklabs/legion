@@ -357,6 +357,41 @@ test("a case that says why it is recorded only records and passes in every run, 
   }
 });
 
+test("a deleted task item takes its box with it: the judge reads R7's document as no loss, and the item back as a deleted word kept", () => {
+  const moved = afterListMove("witness-K-two-lists", {}, []);
+  const removed = (text: string): DocumentJSON => ({
+    ...moved,
+    content: moved.content?.map((block) => ({
+      ...block,
+      ...(block.content === undefined
+        ? {}
+        : {
+            content: block.content.filter((node) => node.content?.[0]?.content?.[0]?.text !== text),
+          }),
+    })),
+  });
+  for (const [name, text] of [
+    ["second", "ASECOND"],
+    ["third", "ATHIRD"],
+  ] as const) {
+    const row = plan(`K-api-move-list-delete-${name}`, "api-while-held", "default", false);
+    const kept = judged(row.case, removed(text));
+    const back = judged(row.case, moved);
+    if (kept.verdict === "not producible" || back.verdict === "not producible") {
+      throw new Error("a list's judgement is producible");
+    }
+    expect({ extra: kept.extra, lost: kept.lost, verdict: kept.verdict }).toEqual({
+      extra: [],
+      lost: [],
+      verdict: "no loss",
+    });
+    expect(back.lost).toEqual([]);
+    expect(new Set(back.extra.map((extra) => `${extra.kind} ${extra.text}`))).toEqual(
+      new Set([`deleted word ${text}`])
+    );
+  }
+});
+
 test("the API's move of a paragraph replaces nothing, so beside an old typist it holds main's document, not D1's loss", () => {
   const seed = JSON.stringify(fixture("witness-P-paragraphs").pm_json);
   const atMain: DocumentJSON = JSON.parse(
