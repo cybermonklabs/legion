@@ -620,10 +620,9 @@ func TestARunOfTheCommandBarAnswersNoItemItsAskerNoLongerSees(t *testing.T) {
 // second time from what the first read kept. sightControl reads the session in each, and
 // sightOutsider each row with the session answered as a session with no id.
 //
-// The issue listing, whose own encoder writes the other byte answer (writeIssueSummariesJSON),
-// is no read of this test: GET /api/v1/issues is sightUntilPrivate
-// (route_api_v1_issues+get.go:17), so the gate refuses every caller, the control among them,
-// while HIDDEN is private. The row is E2a's to move; this test reads it once it is sightFiltered.
+// The issue listing, whose own encoder writes the other byte answer (writeIssueSummariesJSON), is
+// no read of this test: GET /api/v1/issues is E2a's row, which E2a's own tests read. The answer
+// hold reads every JSON answer however it is written, that encoder's among them.
 func TestAnAnswerEncodedAsItsOwnBytesNamesNoHiddenSession(t *testing.T) {
 	t.Parallel()
 	var naming string
