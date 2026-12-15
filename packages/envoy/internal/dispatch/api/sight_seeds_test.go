@@ -89,11 +89,11 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			t.Fatalf("%s %s: %d %s", method, path, written.Code, written.Body.String())
 		}
 	}
-	if controlled := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/projects/{key}/controller"}), tourRequest{
-		Path: map[string]string{"key": sightHidden}, Body: map[string]any{"session": sightHiddenSession}, As: tourPerson("alice"),
-	}, ""); controlled.Code != http.StatusOK {
-		t.Fatalf("name HIDDEN's controller: %d %s", controlled.Code, controlled.Body.String())
-	}
+	// Only the project's own Legion daemon publishes its controller, with a broker credential the
+	// tour does not mint, so the row is stored as a publication leaves it.
+	seedExec(t, tour.database, "name HIDDEN's controller", `insert into project_controllers
+		(project_key, session, written_at, publication_revision, published_session) values ($1, $2, now(), 1, $2)`,
+		sightHidden, sightHiddenSession)
 	if asked := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which way for HIDDEN's work?", "options": []map[string]string{{"label": "North"}, {"label": "South"}},
 	}, "alice"); asked.Code != http.StatusCreated {
