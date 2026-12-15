@@ -382,10 +382,13 @@ type bridge struct {
 	captureHeld  bool
 	// attempts is what the durable journal holds of each attempt and what the restart decided of
 	// it (indexJournal, recoverJournal); recovered is the restart's decisions made, and
-	// recoverRetry the wait for an earlier Claude Code to end before they are.
+	// recoverRetry the wait for an earlier Claude Code to end before they are, and after them the
+	// wait for the next read of the transcript while an owed mark waits (rereadOwed), the
+	// owedReads'th in a row.
 	attempts     map[JournalAttempt]*attemptState
 	recovered    bool
 	recoverRetry <-chan time.Time
+	owedReads    int
 	// receiptConns is each open receipts connection (receipts.go).
 	receiptConns map[*receiptsWatch]struct{}
 	// claudePID and claudeStart are the Claude Code process the handover records name
