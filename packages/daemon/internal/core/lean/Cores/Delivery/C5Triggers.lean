@@ -248,7 +248,7 @@ theorem taskReady_opens (st : St) (ev : TaskReady)
 /-- A new notice that tells no obligation emits the Open of the next episode. -/
 theorem addNotice_effects (st : St) (id to issue cause : String) (hn : st.noticeOf id = none) :
     (st.addNotice id to issue cause false).effects = st.effects ++
-      [{ openEffect ⟨KindNotice, id, st.s.lastEpisode + 1, to, Core.NoticeBound, 0⟩ with
+      [{ openEffect ⟨KindNotice, Core.deliveryNoticeSubject to id, st.s.lastEpisode + 1, to, Core.NoticeBound, 0⟩ with
         id := st.s.lastEffect + 1 }] := by
   unfold St.addNotice
   simp only [hn, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
@@ -276,12 +276,12 @@ theorem noticeShown_carries (st : St) (ev : NoticeShown) (n : Notice) (h : st.no
     (hp : n.phase ≠ NoticeWaiting) (ha : n.attempt.n = ev.attempt) (hr : n.attempt.recipient = ev.agent)
     (hl : n.attempt.launch = ev.launch) :
     ∃ x ∈ (st.noticeShown ev).effects, x.kind = EffectNoticeCarried ∧
-      x.noticeCarried = ⟨n.id, ev.agent, ev.launch⟩ := by
+      x.noticeCarried.notice = n.id ∧ x.noticeCarried.agent = ev.agent ∧ x.noticeCarried.launch = ev.launch := by
   unfold St.noticeShown
   have hc : (n.phase == NoticeWaiting || n.attempt.n != ev.attempt || n.attempt.recipient != ev.agent ||
       n.attempt.launch != ev.launch) = false := by simp [hp, ha, hr, hl]
   simp only [h, hc, Bool.false_eq_true, ↓reduceIte]
-  exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl⟩
+  split <;> exact ⟨_, List.mem_append_right _ (List.mem_singleton_self _), rfl, rfl, rfl, rfl⟩
 
 theorem apply_taskReady (st : St) (e : Event) (hk : e.kind = EventTaskReady) :
     st.apply e = st.taskReady e.taskReady := by

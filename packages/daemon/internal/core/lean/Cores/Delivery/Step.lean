@@ -29,6 +29,10 @@ def modifyFirst (p : α → Bool) (f : α → α) : List α → List α
 def removeFirst (p : α → Bool) : List α → List α
   | [] => []
   | y :: ys => if p y then ys else y :: removeFirst p ys
+/-- The first element `p` takes, with its index in the list from `i`. -/
+def firstIdx (p : α → Bool) : List α → Nat → Option (Nat × α)
+  | [], _ => none
+  | y :: ys, i => if p y then some (i, y) else firstIdx p ys (i + 1)
 
 def modifyIdx (i : Nat) (f : α → α) : List α → List α
   | [] => []
@@ -296,7 +300,8 @@ def St.openDeliver (st : St) (agent id : String) : St :=
   let st := st.emit (openEffect ⟨KindDeliver, subject, ep, x.facts.owner, limit, 0⟩)
   st.owe ⟨KindDeliver, subject, ep, subject⟩
 
-def noticeWait (id : String) (o : Owed) : Bool := o.kind == KindNotice && o.subject == id
+def noticeWait (n : Notice) (o : Owed) : Bool :=
+  o.kind == KindNotice && o.subject == Core.deliveryNoticeSubject n.to n.id
 
 /-- `addNotice`: owes the notice to `to`, unless one of that id is owed already. A telling notice,
 which the composed step made to tell an owner, opens no wait of its own. -/
@@ -310,8 +315,9 @@ def St.addNotice (st : St) (id to issue cause : String) (telling : Bool) : St :=
   if telling then st else
   let ep := st.s.lastEpisode + 1
   let st := st.setState { st.s with lastEpisode := ep }
-  let st := st.emit (openEffect ⟨KindNotice, id, ep, to, Core.NoticeBound, 0⟩)
-  st.owe ⟨KindNotice, id, ep, ""⟩
+  let subject := Core.deliveryNoticeSubject to id
+  let st := st.emit (openEffect ⟨KindNotice, subject, ep, to, Core.NoticeBound, 0⟩)
+  st.owe ⟨KindNotice, subject, ep, ""⟩
 
 /-! ## The tasks' rows -/
 
@@ -810,7 +816,7 @@ def St.noticeWithdrawn (st : St) (w : Withdrawn) : St :=
   | none => st
   | some n =>
     let st := st.unneed n
-    let st := st.endOwed (noticeWait n.id) (mooting Core.TaskWithdrawn)
+    let st := st.endOwed (noticeWait n) (mooting Core.TaskWithdrawn)
     let st := if n.phase == NoticePublishing then (st.cancel n.attempt.effect).1 else st
     st.removeNotice n.id
 
@@ -837,8 +843,11 @@ def St.noticeShown (st : St) (ev : NoticeShown) : St :=
     if n.phase == NoticeWaiting || n.attempt.n != ev.attempt || n.attempt.recipient != ev.agent ||
         n.attempt.launch != ev.launch then st else
     let st := st.unneed n
-    let st := st.setOwed (removeFirst (noticeWait n.id) st.s.owed)
-    let st := st.emit (noticeCarriedEffect ⟨n.id, ev.agent, ev.launch⟩)
+    let (st, subject, episode) :=
+      match st.owedOf KindNotice (Core.deliveryNoticeSubject n.to n.id) with
+      | none => (st, "", 0)
+      | some o => (st.setOwed (removeFirst (noticeWait n) st.s.owed), o.subject, o.episode)
+    let st := st.emit (noticeCarriedEffect ⟨n.id, ev.agent, ev.launch, subject, episode⟩)
     st.removeNotice n.id
 
 /-- `workPoint`: a deliver obligation's carrier that was accepted and never started is sent again
@@ -857,11 +866,11 @@ def St.workPoint (st : St) (ev : WorkPoint) : St :=
           st.onTask u.seq fun v => { v with phase := TaskQueued, doubt := false }
         else st
     else if ev.kind == KindNotice then
-      match st.noticeOf ev.subject with
+      match firstIdx (fun n => Core.deliveryNoticeSubject n.to n.id == ev.subject) st.s.notices 0 with
       | none => st
-      | some n =>
+      | some (i, n) =>
         if n.phase == NoticeWaiting && n.retryAt > st.s.now then
-          st.onNotice n.id fun m => { m with retryAt := 0 }
+          st.onNoticeIdx i fun m => { m with retryAt := 0 }
         else st
     else st
 
@@ -1013,10 +1022,6 @@ def St.relaunchRecord (st : St) (agent : String) : St × Bool :=
   let st := st.addTask u
   (st.openDeliver agent id, true)
 
-/-- The first element `p` takes, with its index in the list from `i`. -/
-def firstIdx (p : α → Bool) : List α → Nat → Option (Nat × α)
-  | [], _ => none
-  | y :: ys, i => if p y then some (i, y) else firstIdx p ys (i + 1)
 
 /-- `send`: the next step of the session's lowest queued task, when the session may be sent to. The
 task is the one at the index the Go's loop finds (`ui`), so a task of another agent that carries

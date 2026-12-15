@@ -94,19 +94,22 @@ def duplicateNoticeState : St :=
     { (default : State) with
       notices := [{ (default : Notice) with
         id := "N1"
+        to := worker
         phase := NoticeAccepted
         attempt := ⟨1, worker, 1, 0, 0⟩ }]
-      owed := [⟨KindNotice, "N1", 1, ""⟩, ⟨KindNotice, "N1", 2, ""⟩,
-        ⟨KindNotice, "N2", 3, ""⟩] }, []⟩
+      owed := [⟨KindNotice, Core.deliveryNoticeSubject worker "N1", 1, ""⟩,
+        ⟨KindNotice, Core.deliveryNoticeSubject worker "N1", 2, ""⟩,
+        ⟨KindNotice, Core.deliveryNoticeSubject worker "N2", 3, ""⟩] }, []⟩
 
 set_option maxRecDepth 100000 in
 /-- The old keep-or-Close-or-Moot invariant is false: the first row disappears and carriage,
 not a Close or Moot, reports the end. The later duplicate and unrelated row remain. -/
 theorem shown_removes_first_and_reports_carriage :
     let r := duplicateNoticeState.noticeShown ⟨worker, 1, "N1", 1⟩
-    r.s.owed = [⟨KindNotice, "N1", 2, ""⟩, ⟨KindNotice, "N2", 3, ""⟩] ∧
+    r.s.owed = [⟨KindNotice, Core.deliveryNoticeSubject worker "N1", 2, ""⟩,
+      ⟨KindNotice, Core.deliveryNoticeSubject worker "N2", 3, ""⟩] ∧
     r.effects.map (·.kind) = [EffectNoticeCarried] ∧
-    r.effects.map (·.noticeCarried) = [⟨"N1", worker, 1⟩] := by
+    r.effects.map (·.noticeCarried) = [⟨"N1", worker, 1, Core.deliveryNoticeSubject worker "N1", 1⟩] := by
   decide +kernel
 
 set_option maxRecDepth 100000 in
@@ -116,9 +119,10 @@ theorem shown_step_removes_first_and_reports_carriage :
       kind := EventNoticeShown
       noticeShown := ⟨worker, 1, "N1", 1⟩ }
     let r := step defaults duplicateNoticeState.s ev
-    r.1.owed = [⟨KindNotice, "N1", 2, ""⟩, ⟨KindNotice, "N2", 3, ""⟩] ∧
+    r.1.owed = [⟨KindNotice, Core.deliveryNoticeSubject worker "N1", 2, ""⟩,
+      ⟨KindNotice, Core.deliveryNoticeSubject worker "N2", 3, ""⟩] ∧
     r.2.map (·.kind) = [EffectNoticeCarried] ∧
-    r.2.map (·.noticeCarried) = [⟨"N1", worker, 1⟩] := by
+    r.2.map (·.noticeCarried) = [⟨"N1", worker, 1, Core.deliveryNoticeSubject worker "N1", 1⟩] := by
   decide +kernel
 
 /-- info: 'Delivery.Witness.shown_step_removes_first_and_reports_carriage' depends on axioms: [propext,

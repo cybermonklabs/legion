@@ -14,7 +14,7 @@ open Delivery Delivery.Witness Delivery.Faults.C5
 
 def stepF : StepFn := rewrite fun _ e r =>
   if e.kind == EventPublished && e.published.outcome == PublishAccepted then
-    appended r (noticeCarriedEffect ⟨"N1", worker, 1⟩)
+    appended r (noticeCarriedEffect ⟨"N1", worker, 1, "", 0⟩)
   else r
 
 set_option maxRecDepth 100000 in

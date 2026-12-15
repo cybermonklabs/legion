@@ -12,7 +12,8 @@ def shown : Event := { (default : Event) with
   kind := EventNoticeShown
   noticeShown := ⟨worker, 1, "N1", 2⟩ }
 
-def carried : Effect := { noticeCarriedEffect ⟨"N1", worker, 1⟩ with id := 1 }
+def carried : Effect :=
+  { noticeCarriedEffect ⟨"N1", worker, 1, Core.deliveryNoticeSubject worker "N1", 1⟩ with id := 1 }
 
 set_option maxRecDepth 100000 in
 theorem refutes : ¬ CarriedMatchesAttempt stepF := by

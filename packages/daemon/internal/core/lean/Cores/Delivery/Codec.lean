@@ -1179,18 +1179,24 @@ instance : Wire NoticeCarried where
   put x rest :=
     Wire.put x.notice <|
     Wire.put x.agent <|
-    Wire.put x.launch <| rest
+    Wire.put x.launch <|
+    Wire.put x.subject <|
+    Wire.put x.episode <| rest
   get bs := do
     let (f1, bs) ← Wire.get bs
     let (f2, bs) ← Wire.get bs
     let (f3, bs) ← Wire.get bs
-    pure (⟨f1, f2, f3⟩, bs)
+    let (f4, bs) ← Wire.get bs
+    let (f5, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark NoticeCarried where
   mark p x := ⟨Mark.mark (p + 1) x.notice,
     Mark.mark (p + 2) x.agent,
-    Mark.mark (p + 3) x.launch⟩
+    Mark.mark (p + 3) x.launch,
+    Mark.mark (p + 4) x.subject,
+    Mark.mark (p + 5) x.episode⟩
 
 instance : Wire Need where
   put x rest :=

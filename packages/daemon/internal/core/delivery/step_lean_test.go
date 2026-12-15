@@ -76,13 +76,13 @@ func TestStepAgreesWithLean_NoticeCarriage(t *testing.T) {
 	l := delivery.Defaults()
 	s := delivery.State{
 		Notices: []delivery.Notice{{
-			ID: "N1", Phase: delivery.NoticeAccepted,
+			ID: "N1", To: "owner", Phase: delivery.NoticeAccepted,
 			Attempt: delivery.Attempt{N: 1, Recipient: "worker", Launch: 1},
 		}},
 		Owed: []delivery.Owed{
-			{Kind: delivery.KindNotice, Subject: "N1", Episode: 1},
-			{Kind: delivery.KindNotice, Subject: "N1", Episode: 2},
-			{Kind: delivery.KindNotice, Subject: "N2", Episode: 3},
+			{Kind: delivery.KindNotice, Subject: "delivery:owner/N1", Episode: 1},
+			{Kind: delivery.KindNotice, Subject: "delivery:owner/N1", Episode: 2},
+			{Kind: delivery.KindNotice, Subject: "delivery:other/N1", Episode: 3},
 		},
 	}
 	events := []delivery.Event{
@@ -94,7 +94,7 @@ func TestStepAgreesWithLean_NoticeCarriage(t *testing.T) {
 		if e.Kind == delivery.EventNoticeShown {
 			kept := make([]delivery.Owed, 0, len(next.Owed))
 			for _, o := range next.Owed {
-				if o.Kind != delivery.KindNotice || o.Subject != e.NoticeShown.Notice {
+				if o.Kind != delivery.KindNotice || o.Subject != "delivery:owner/N1" {
 					kept = append(kept, o)
 				}
 			}
@@ -110,7 +110,7 @@ func TestStepAgreesWithLean_NoticeCarriage(t *testing.T) {
 		for _, effect := range effects {
 			if effect.Kind == delivery.EffectNoticeCarried {
 				effects = append(effects, delivery.Effect{Kind: delivery.EffectClose, Close: core.Close{
-					Kind: delivery.KindNotice, Subject: effect.NoticeCarried.Notice, Episode: 1,
+					Kind: delivery.KindNotice, Subject: effect.NoticeCarried.Subject, Episode: 1,
 					Outcome: core.Outcome("carried"),
 				}})
 				break
@@ -123,5 +123,43 @@ func TestStepAgreesWithLean_NoticeCarriage(t *testing.T) {
 	}
 	if err := leancopy.Compare(delivery.Step, l, s, events); err != nil {
 		t.Fatalf("notice carriage differs: %v", err)
+	}
+}
+
+func TestStepAgreesWithLean_QualifiedNoticeCarriage(t *testing.T) {
+	linked(t)
+	for _, tc := range []struct {
+		name    string
+		telling bool
+		owed    []delivery.Owed
+		subject string
+		episode int64
+	}{
+		{"rerouted", false, []delivery.Owed{{Kind: delivery.KindNotice, Subject: "delivery:owner/N1", Episode: 7}}, "delivery:owner/N1", 7},
+		{"telling", true, nil, "", 0},
+		{"other producer", true, []delivery.Owed{{Kind: delivery.KindNotice, Subject: "delivery:other/N1", Episode: 9}}, "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := delivery.State{
+				Notices: []delivery.Notice{{ID: "N1", To: "owner", Telling: tc.telling,
+					Phase: delivery.NoticeAccepted, Attempt: delivery.Attempt{N: 1, Recipient: "controller", Launch: 3}}},
+				Owed: tc.owed,
+			}
+			e := delivery.NewNoticeShown(2000, delivery.NoticeShown{Agent: "controller", Launch: 3, Notice: "N1", Attempt: 1})
+			_, effects := delivery.Step(delivery.Defaults(), s, e)
+			var carried []delivery.NoticeCarried
+			for _, effect := range effects {
+				if effect.Kind == delivery.EffectNoticeCarried {
+					carried = append(carried, effect.NoticeCarried)
+				}
+			}
+			want := delivery.NoticeCarried{Notice: "N1", Agent: "controller", Launch: 3, Subject: tc.subject, Episode: tc.episode}
+			if len(carried) != 1 || carried[0] != want {
+				t.Fatalf("carried = %v, want %v", carried, want)
+			}
+			if err := leancopy.Compare(delivery.Step, delivery.Defaults(), s, []delivery.Event{e}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
