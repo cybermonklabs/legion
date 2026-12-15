@@ -103,9 +103,9 @@ function held(outcome: ChannelNotificationOutcome): ChannelHold {
 }
 
 /** A receipts host that records each list of holds the notifier saves, each hold whose take it is
- *  asked to save, each hold no frame holds that it reports settled or refused, and each hold a
- *  `transcript_unread` line names. `saveTake` and `save` answer when a take and a list of holds
- *  are saved. */
+ *  asked to save, each row a take names beside its line's own, each hold no frame holds that it
+ *  reports settled or refused, and each hold a `transcript_unread` line names. `saveTake` and
+ *  `save` answer when a take and a list of holds are saved. */
 function recordingHost(
   saved: readonly InboxHold[] = [],
   {
@@ -118,6 +118,7 @@ function recordingHost(
 ) {
   const saves: (readonly InboxHold[])[] = []
   const takes: InboxHold[] = []
+  const rows: [InboxHold, string][] = []
   const settles: InboxHold[] = []
   const refusals: [InboxHold, string, boolean][] = []
   const unreads: [InboxHold, string][] = []
@@ -131,6 +132,9 @@ function recordingHost(
       takes.push(hold)
       return saveTake(hold)
     },
+    saveRow: async (hold, row) => {
+      rows.push([hold, row])
+    },
     settled: (hold) => settles.push(hold),
     refused: async (hold, reason, withdrawn) => {
       refusals.push([hold, reason, withdrawn])
@@ -139,7 +143,7 @@ function recordingHost(
       unreads.push([hold, reason])
     },
   }
-  return { host, saves, takes, settles, refusals, unreads }
+  return { host, saves, takes, rows, settles, refusals, unreads }
 }
 
 const SEND = { messageId: "33333333-3333-4333-8333-333333333333", attempt: 1 }

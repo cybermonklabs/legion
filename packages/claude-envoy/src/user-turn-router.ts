@@ -65,7 +65,7 @@ import type { ContentBlock } from "@legion/pi-shared/pi-types"
 import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
-import { rememberBounded } from "./bounded-set"
+import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ChannelNotificationOutcome } from "./envoy-channel-server"
 import {
   type InboxHold,
@@ -103,6 +103,17 @@ export const COMMAND_WAITING_VARIABLE = "CLAUDE_ENVOY_COMMAND_WAITING_MS"
  *  delivered one at a time and the row follows within a moment; this is the bound that keeps a
  *  message whose row never came from being matched against a much later one. */
 const AWAITED_ROWS_MAX = 16
+
+/** The most user rows this session remembers that matched no message, and for how long. The
+ *  Legion bridge can hand a Send's line over again under a row id of its own, and Claude Code's
+ *  row of it can come before the line that names that id (`row_uuid`), which then takes the row
+ *  from here (`InboxReceiptsHost.saveRow`). That line follows the row by the bridge's sync of the
+ *  row, or by its decision of a held take; a tool result never counts, so in a pane only the
+ *  agents' messages, cards and reminders fill this meanwhile. A row gone from here, past either
+ *  bound, is found by the next restart's read of the transcript, by its saved id
+ *  (`UserTurnState.saveRowUuid`). */
+const UNMATCHED_ROWS_MAX = 64
+const UNMATCHED_ROW_MS = 60 * 60_000
 
 /** The most answered deliveries this session remembers, so a second answer to one asks Dispatch
  *  to post it. A delivery is answered twice at most, within one command's run, and messages are
@@ -477,8 +488,9 @@ export function answerBtw(
  *  handed it, as the mod holds a prompt Claude Code has not written yet. A `/` message has no
  *  such row - the only row it writes is the one Claude Code echoes the command it ran in, which
  *  the live view draws nothing of (`./agent-stream-claude`, `runsCommandRow`). In a Legion pane,
- *  `uuid` is the row id the bridge writes the line under (`inboxLineUUID`): only a row of that id
- *  is this Send's write, whatever another row says. */
+ *  `uuid` is the row id the bridge writes the line under (`inboxLineUUID`): only a row of that id,
+ *  or of the id the bridge handed the line over again under (`lineOf`), is this Send's write,
+ *  whatever another row says. */
 interface AwaitedRow {
   readonly body: string
   readonly messageId: string
@@ -692,6 +704,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** The pictures this session has been shown, so one is sent once (`withDeliveredPictures`). */
   const shownPictures = new Set<string>()
   const awaited: AwaitedRow[] = []
+  /** The user rows this session saw that matched no message, each with when it came, oldest first
+   *  (`UNMATCHED_ROWS_MAX`, `UNMATCHED_ROW_MS`). */
+  const unmatched = new Map<string, number>()
   /** The deliveries this session has already answered, oldest first: every answer after the
    *  first has to ask Dispatch to post it (`post`). */
   const answered = new Set<string>()
@@ -724,6 +739,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       )
     },
     refused: (hold, reason, withdrawn) => lateRefusal(hold, reason, withdrawn),
+    saveRow: (hold, row) => rehanded(hold, row),
     unread: (hold) => answerUnreadLine(hold),
   })
 
@@ -827,11 +843,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     )
   }
 
+  /** Takes the row of the watch whose line has the row id `uuid`: Claude Code's row under that id,
+   *  or under the one the bridge handed the line over again under (`UserTurnState.rowUuid`). */
   const lateRow = (uuid: string): void => {
     const late = lateWrites.get(uuid)
     if (late === undefined || late.row) return
     late.row = true
-    record(uuid, late.messageId)
+    record(state.rowUuid(late.key) ?? uuid, late.messageId)
     if (state.receiptConfirmed(late.key)) {
       saveLateWrites()
       postLateWrite(uuid, late)
@@ -842,6 +860,71 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     void nativeWrite(late.key, late.confirm).catch((error: unknown) =>
       warn(`could not confirm a native write: ${messageFor(error)}`),
     )
+  }
+
+  /** The row id of the line whose Send Claude Code wrote as the row `row`: the line's own where the
+   *  bridge handed the line over again under `row` (`UserTurnState.rowUuidAttempt`), and `row`
+   *  itself otherwise. An awaited Send, a watched one and a restored reservation are each known by
+   *  their line's id. */
+  const lineOf = (row: string): string => {
+    const key = state.rowUuidAttempt(row)
+    const attempt = key === undefined ? undefined : parseAttemptKey(key)
+    return attempt === undefined || inboxRows === undefined
+      ? row
+      : inboxLineUUID(attempt, inboxRows)
+  }
+
+  /** Takes a user row Claude Code appended, by the row id of its line (`lineOf`). A restored Send's
+   *  own row is evidence for that attempt at once, even if it was appended after the restore read,
+   *  and records its take; a message-tag-only row instead leaves the attempt unknown until
+   *  Dispatch's thread proves which attempt it was (`UserTurnState.nativeRow`). A watched Send's
+   *  row is taken too (`lateRow`). */
+  const takeUserRow = (line: string): void => {
+    state.nativeRow(line)
+    takeWrittenEvidence()
+    lateRow(line)
+  }
+
+  /** Takes `row` as the row of the awaited Send at `index` (`expectRow`): tagged as its message,
+   *  and the bridge's evidence of its write, which `written` weighs. */
+  const takeAwaited = (index: number, row: string): void => {
+    const [taken] = awaited.splice(index, 1)
+    if (taken === undefined) return
+    record(row, taken.messageId)
+    void taken
+      .written?.()
+      .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
+  }
+
+  /** Remembers the user row `row`, which matched no message, for a line that may name it later
+   *  (`rehanded`), dropping the rows past either bound first. */
+  const rememberUnmatched = (row: string): void => {
+    const now = state.now()
+    for (const [seen, at] of unmatched) {
+      if (now - at <= UNMATCHED_ROW_MS) break
+      unmatched.delete(seen)
+    }
+    rememberBoundedEntry(unmatched, row, now, UNMATCHED_ROWS_MAX)
+  }
+
+  /** Takes the bridge's word that Claude Code took the line `hold` names under the row id `row`
+   *  (`InboxReceiptsHost.saveRow`): `row` is saved as the attempt's (`UserTurnState.saveRowUuid`),
+   *  so a row of that id is read as the line's from now on (`lineOf`), also after a restart, and a
+   *  row of that id that came before is taken as the line's now, from the rows that matched no
+   *  message (`unmatched`). It resolves once `row` is saved. */
+  const rehanded = async (hold: InboxHold, row: string): Promise<void> => {
+    const key = heldAttempt(hold) ?? lateWrite(hold)?.key
+    if (key === undefined) return
+    const saving = state.saveRowUuid(key, row)
+    const seen = unmatched.get(row)
+    unmatched.delete(row)
+    if (seen !== undefined && state.now() - seen <= UNMATCHED_ROW_MS) {
+      const line = hold[1]
+      takeUserRow(line)
+      const index = awaited.findIndex((awaitedRow) => awaitedRow.uuid === line)
+      if (index >= 0) takeAwaited(index, row)
+    }
+    await saving
   }
 
   /** Posts the error reply of the bridge's refused line of the watch `hold` names, and resolves
@@ -2190,21 +2273,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // The Claude Code session was handed this event before the router was (`startAgentStream`,
       // `./envoy-channel-server`): its turn tracking must not depend on a router existing.
       if (event.kind !== "append") return
-      // A restored Send's own native row is evidence for that attempt at once, even if it was
-      // appended after the restore read, and records its take. A message-tag-only row instead
-      // leaves the attempt unknown until Dispatch's thread proves which attempt it was
-      // (`UserTurnState.nativeRow`).
-      if (event.message.type === "user") {
-        state.nativeRow(event.uuid)
-        takeWrittenEvidence()
-        lateRow(event.uuid)
-      }
+      const line = lineOf(event.uuid)
+      if (event.message.type === "user") takeUserRow(line)
       if (event.dispatchMessageId !== undefined) {
         record(event.uuid, event.dispatchMessageId)
         return
       }
       // A composer row belongs to Dispatch only when the mod matched the armed marker.
-      if (awaited.length === 0 || (!inPane && event.origin.kind === "composer")) return
+      if (!inPane && event.origin.kind === "composer") return
       const { message } = event
       if (message.type !== "user" && message.role !== "user") return
       // Every row is read as the text it carries. A command a person sent writes no row that
@@ -2230,24 +2306,29 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       let words: string | undefined
       const said = (): string => (words ??= comparableLines(rowText(message.content)).join("\n"))
       // In a Legion pane the bridge writes a Send's line under the line's own row id
-      // (`AwaitedRow.uuid`): only a row of that id is that Send's row, tagged as its message and
-      // the bridge's evidence of its write, which `written` weighs, whatever the row says. A row
-      // of another id that says the same words is not that Send's, and the same words do not make
-      // it the same message: it can be another attempt's, or another message's, which the
-      // session tags by its own record (`UserTurnState.messageOf`). The words decide only where
-      // the mod wrote the row, which carries no such id.
+      // (`AwaitedRow.uuid`), or hands it over again under one of its own (`lineOf`): only a row of
+      // that id is that Send's row, tagged as its message and the bridge's evidence of its write,
+      // which `written` weighs, whatever the row says. A row of another id that says the same
+      // words is not that Send's, and the same words do not make it the same message: it can be
+      // another attempt's, or another message's, which the session tags by its own record
+      // (`UserTurnState.messageOf`). The words decide only where the mod wrote the row, which
+      // carries no such id.
       const index = awaited.findIndex((row) =>
         row.uuid === undefined
           ? comparableLines(row.body).join("\n") === said()
-          : row.uuid === event.uuid,
+          : row.uuid === line,
       )
-      const row = awaited[index]
-      if (row === undefined) return
-      awaited.splice(index, 1)
-      record(event.uuid, row.messageId)
-      void row
-        .written?.()
-        .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
+      if (index >= 0) takeAwaited(index, event.uuid)
+      // A user row no line matched can be one the bridge handed over again under a row id of its
+      // own, which the line's take names only later (`rehanded`).
+      else if (
+        receiptBridge &&
+        line === event.uuid &&
+        message.type === "user" &&
+        event.door !== "tool-result"
+      ) {
+        rememberUnmatched(event.uuid)
+      }
     },
   }
 }
