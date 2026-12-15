@@ -388,11 +388,17 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 			t.Fatalf("the boot's relaunch of the released launch = %v, want it launched", err)
 		}
 	}
+	startForB := func(h *harness) Event { return RequestSpawn{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }
+	// The start whose launching write the store refused leaves the claim queued, which no rebuild
+	// launches on its own: the start's outbox row asks it again on its backoff, and that start
+	// launches it.
 	probeRelaunch := func(t *testing.T, h *harness, s *refusingStore) {
 		s.refuseWhere(nil)
 		h.advance(testProbe)
+		if err := h.handle(startForB(h)); err != nil {
+			t.Fatalf("the start asked again after the refused write = %v, want it launched", err)
+		}
 	}
-	startForB := func(h *harness) Event { return RequestSpawn{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }
 	wantHandOverToB := func(t *testing.T, s Claim) {
 		if s.Session != "" || s.SessionAgent != keyAgentB || s.Abandoned.Session != session || s.Abandoned.Agent != stepAgentA {
 			t.Fatalf("the row records session %q of agent %q, abandoned %+v; want no session, agent %s, and %q left behind as %s's",

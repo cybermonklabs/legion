@@ -150,7 +150,7 @@ func TestAStopSpendsAQueuedRestartAndItsProcessLifetime(t *testing.T) {
 			}
 			h.must(ending.event(h))
 			for whose, c := range map[string]Claim{"machine": h.claim(), "store": h.store.load(h.token)} {
-				if !c.Gone() || c.Locator != nil || c.ProcessEnded != (EndedProcess{}) || !c.StartOwedSince.IsZero() || c.StartOwedGeneration != 0 {
+				if !c.RunsNothing() || c.Locator != nil || c.ProcessEnded != (EndedProcess{}) || !c.StartOwedSince.IsZero() || c.StartOwedGeneration != 0 {
 					t.Fatalf("%s kept lifetime facts after %s: %+v", whose, ending.name, c)
 				}
 			}

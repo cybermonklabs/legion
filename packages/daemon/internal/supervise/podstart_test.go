@@ -777,7 +777,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			h.wantGrantedStart(first, 2)
 		})
 
-		t.Run("a suspension of the first claim", func(t *testing.T) {
+		t.Run("an end of the first claim's session", func(t *testing.T) {
 			h := podHarness(t, "")
 			door := h.holdStarts()
 			first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
@@ -786,15 +786,15 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			door.at(t, first)
 			h.parks(second, RequestSpawn{Claim: second.token, Exempt: true}, 0)
 			h.clock.Advance(6 * time.Second)
-			suspended := h.postAsync(first.m, RequestEnd{Claim: first.token, Reason: "a person stops the role while its pod comes up"})
+			ended := h.postAsync(first.m, RequestEnd{Claim: first.token, Reason: "a person stops the role while its pod comes up"})
 			door.at(t, second)
-			receive(t, "the first claim's suspension", suspended, false)
+			receive(t, "the first claim's end", ended, false)
 			receive(t, "the first role's start, cut short", firstStarted, true)
 			h.wantClaimState(first, StateQueued)
 			door.release <- nil
 			second.m.Wait()
 			h.wantStarts(second.token, 1)
-			h.wantStartLine(second.token, podIssue, &podWait{claim: first.token, waited: 6 * time.Second, endedBy: "suspension"})
+			h.wantStartLine(second.token, podIssue, &podWait{claim: first.token, waited: 6 * time.Second, endedBy: "end"})
 			h.wantLoadEndLines(first.token, 0)
 		})
 

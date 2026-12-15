@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -153,6 +154,11 @@ func (m *Machine) ended(ctx context.Context, cause string, stops endStops) error
 		}
 		after.stops = []processStop{s}
 	}
+	// An end spends a queued restart with the process it lets go, as a stop does: the claim is
+	// queued for the desired state's next start, which dates its own launch.
+	if !m.launchMet() {
+		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
+	}
 	m.claim.State = StateQueued
 	if p := m.claim.Pending; p != nil && p.Phase != "" {
 		m.endRetires = p.ID
@@ -240,7 +246,8 @@ func (m *Machine) endOverADeadProcess(ctx context.Context) error {
 // left behind with the record of where it went (Claim.Abandoned, forgottenBy), and a new agent is
 // launched (revive). A launch of the claim that waits in the wake pacing keeps its position for
 // that launch (keepWakePlace), as the controller's or the operator's stop does, since the fresh
-// session's start is the launch the asker wanted at that place. A queued claim has nothing to
+// session's start is the launch the asker wanted at that place: it runs at that place's turn, even
+// for the operator, whose launch is otherwise let through unpaced. A queued claim has nothing to
 // stop: its session is left behind and the agent launched. A session the claim records but does
 // not hold is left only once nothing of its role still leads to the process under it
 // (mayForget), which is asked before anything is stopped, so a refusal leaves the claim exactly
@@ -277,5 +284,5 @@ func freshSessionOf(m *Machine, ctx context.Context, ev Event) error {
 			return err
 		}
 	}
-	return m.revive(ctx, "fresh session", exemptWake(ev), nil, StartWork{}, why, nil)
+	return m.revive(ctx, "fresh session", exemptWake(ev) && m.keptPlace.IsZero(), nil, StartWork{}, why, nil)
 }

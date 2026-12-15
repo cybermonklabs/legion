@@ -739,7 +739,7 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 				return true, nil
 			}
 			released := queuedClaim()
-			released.Generation, released.Start, released.Pending = 1, startOfPhase, tc.task
+			released.State, released.Generation, released.Start, released.Pending = StateLaunchUncertain, 1, startOfPhase, tc.task
 			if err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
@@ -749,6 +749,9 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 				}
 			}
 			h.start(released)
+			if ok, err := h.m.ReleaseUncertainLaunch(h.ctx); err != nil || !ok {
+				t.Fatalf("the boot's release of the uncertain launch = %t, %v; want it released", ok, err)
+			}
 
 			err := h.handle(RequestSpawn{Claim: testToken, Unfinished: true})
 

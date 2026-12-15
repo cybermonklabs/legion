@@ -97,7 +97,8 @@ func (m *Machine) pauseHeldTry(ctx context.Context, l launchTry, pause int64) er
 //
 // The pause it ends the claim for is the open one when it runs. A launch held for a pause that has
 // ended by then, with no pause open, goes to the wake pacing rather than ending the claim
-// (letOutHeldLaunch).
+// (letOutHeldLaunch), and so does one whose pause a resume ended between the gate's read and its
+// end: the pause is read again just before the end, as the pause's stop transaction read it.
 func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 	waiting := m.wake
 	if waiting == nil || waiting.pause == 0 {
@@ -117,6 +118,11 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 			m.arm(TimerPause, m.deps.Timeouts.Probe, "")
 			return fmt.Errorf("take back the task of %s before the pause's end of its session: %w", m.claim.Token, err)
 		}
+	}
+	if _, holds := m.pauseHolds(); !holds {
+		m.log.Info("supervise: the pause ended before the gate's end of this claim; the launch goes to the wake pacing",
+			"pause", pause, "kind", waiting.kind)
+		return m.letOutHeldLaunch(ctx)
 	}
 	if err := m.endNow(ctx); err != nil {
 		if m.wake == waiting {

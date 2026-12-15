@@ -2445,7 +2445,8 @@ type Machine struct {
 	// endRetires is the id of the phase task an end found the claim holding (ended), which settle
 	// retires with the phase the end ended, so the next start of the claim is handed the task its
 	// start brings; "" once retired, or where the end found none. A task queued after the end is
-	// not this one, and settle leaves it. Memory only: a restart forgets it with the decision.
+	// not this one, and settle leaves it. A build from the store derives it (endRetiresOf), so a
+	// retirement that failed before a restart is made after it.
 	endRetires string
 	// goroutines counts sends whose outcome has not been handled yet; idle wakes Wait.
 	goroutines int
@@ -2638,6 +2639,7 @@ func (m *Machine) build(c Claim, event string) {
 	}
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
+	m.endRetires = endRetiresOf(c)
 	m.restoredDoubt = restoredDoubt{}
 	if p := c.Pending; p != nil && !p.ConfirmedAt.IsZero() && !p.Ran {
 		switch c.State {
@@ -2668,6 +2670,18 @@ func (m *Machine) build(c Claim, event string) {
 		m.askFirst = true
 	}
 	m.publish()
+}
+
+// endRetiresOf is the phase task an end left owed for retirement on a claim built from the store
+// (Machine.endRetires): a claim whose session an end let go — queued after a launch, with no
+// process — still holding a task of a phase. The end's own decision retires it at once (settle);
+// one whose retirement failed, then a restart, finds it here, so the next decision retires it
+// before anything else, as the end would have. "" for every other claim.
+func endRetiresOf(c Claim) string {
+	if p := c.Pending; p != nil && p.Phase != "" && c.State == StateQueued && c.Launched() && c.Locator == nil {
+		return p.ID
+	}
+	return ""
 }
 
 // Handle is one event: fenced, then looked up in the transition table, then acted on. A request

@@ -1608,10 +1608,13 @@ func fillTable(t *builder) {
 	// replaced. Answering is every state a claim whose agent is registered can give an answer
 	// in, and unregistered is every state before that agent, where no process is there to
 	// signal, whatever answer the claim's record still carries.
-	answering := []ClaimState{StateRegistered, StateReady, StateWorking, StateIdle}
+	// A queued claim is answering too: one whose session the daemon ended had a registered agent,
+	// whose late answer the round's own check refuses (ErrLeftPodRound), and a claim never
+	// launched has no registered agent to authenticate one.
+	answering := []ClaimState{StateQueued, StateRegistered, StateReady, StateWorking, StateIdle}
 	t.row(onPodUpdateSignalled, "the worker signalled that its work is pushed and its process may be replaced", podUpdateSignalled,
 		nil, answering...)
-	t.ignore(onPodUpdateSignalled, "a claim with no registered agent cannot have signalled", unregistered...)
+	t.ignore(onPodUpdateSignalled, "a claim with no registered agent cannot have signalled", StateLaunchUncertain, StateLaunching, StateShimConnected)
 	t.ignore(onPodUpdateSignalled, "the claim failed; the process that would have signalled is gone", StateFailed)
 	t.ignore(onPodUpdateSignalled, "the claim is retired; its update round ended with it", StateRetired)
 

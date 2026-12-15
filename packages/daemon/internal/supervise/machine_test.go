@@ -812,6 +812,7 @@ func TestAstraSuspensionNotYetComplete(t *testing.T) {
 		}
 	}
 	h.m.Wait()
+	h.must(RequestSpawn{Claim: testToken})
 
 	methods := h.rt.Methods()
 	if slices.Index(methods, "Resume") < slices.Index(methods, "Suspend") {
