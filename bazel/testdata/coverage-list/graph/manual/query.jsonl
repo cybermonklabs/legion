@@ -1,0 +1,3 @@
+{"type":"RULE","rule":{"name":"//manual:plain","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//manual:plain.test.sh"]}]}}
+{"type":"RULE","rule":{"name":"//manual:chosen","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//manual:chosen.test.sh"]},{"name":"tags","stringListValue":["manual"]}]}}
+{"type":"RULE","rule":{"name":"//manual:idle","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//manual:idle.test.sh"]},{"name":"tags","stringListValue":["manual"]}]}}

@@ -39,13 +39,13 @@ func (h *heldDisconnectLine) WithGroup(string) slog.Handler { return h }
 const disconnectLineHold = 2 * time.Second
 
 // A KV read waited for through BoundedOn, lost with its connection, fails with
-// ErrRequestLostWithConnection within lostRequestAfterReconnect of the reconnect while the
-// client's `envoy nats disconnected` line takes disconnectLineHold to write. nats.go runs a
-// connection's callbacks one after another on one goroutine, so a line written there would hold
-// the reconnect's report, and the connection watch the read waits under, until the write ended.
+// ErrRequestLostWithConnection at the drop, and so no later than lostRequestAfterReconnect after
+// the reconnect, while the client's `envoy nats disconnected` line takes disconnectLineHold to
+// write. nats.go runs a connection's callbacks one after another on one goroutine, so a line
+// written there would hold the reconnect's callback behind it until the write ended.
 // DisconnectedErrCB hands its line to the connection's writer (callbackLines) and returns, so the
 // reconnect is reported while the line is still held.
-func TestALostRequestFailsAtTheReconnectWhileTheDisconnectLineIsHeld(t *testing.T) {
+func TestALostRequestFailsAtTheDropWhileTheDisconnectLineIsHeld(t *testing.T) {
 	// Not parallel: the read must fail within 500 ms of the reconnect it times.
 	const (
 		bucket = "envoy_read_lost_under_held_disconnect_line"
