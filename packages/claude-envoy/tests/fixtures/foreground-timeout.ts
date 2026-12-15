@@ -5,8 +5,13 @@ const input = tmuxPaneInput(
   {
     ownPane: () => true,
     // Three seconds, so the leader rows' 2.25 s ids answer still leaves the leader ps about 750 ms
-    // on a loaded runner, where the default second left it about 250 ms less Bun's overhead.
-    foreground: { platform: "darwin", parentPid: () => 900, timeoutMs: 3_000 },
+    // on a loaded runner, where the default second left it about 250 ms less Bun's overhead. The
+    // abort rows take 20 s, far past their upper bound, so only the abort ends the call in time.
+    foreground: {
+      platform: "darwin",
+      parentPid: () => 900,
+      timeoutMs: process.argv[2] === "abort" ? 20_000 : 3_000,
+    },
   },
 )
 if (input === undefined) throw new Error("expected a pane input")

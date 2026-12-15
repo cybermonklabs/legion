@@ -948,9 +948,11 @@ wait
       const result = JSON.parse(output) as { elapsed: number; ready: number; reason: string }
       expect(result.reason).toContain("foreground")
       expect(result.ready).toBe(0)
-      // The fixture's bound is 3 s (fixtures/foreground-timeout.ts).
+      // The fixture's bound is 3 s in the timeout rows and 20 s in the abort rows
+      // (fixtures/foreground-timeout.ts).
       if (ending === "timeout") expect(result.elapsed).toBeGreaterThanOrEqual(2_700)
-      // Giving each ps its own 3 s would take at least 5.25 s in the leader case.
+      // Timeout rows: giving each ps its own 3 s would take at least 5.25 s in the leader case.
+      // Abort rows: only an abort that reaches the ps ends the call this far inside 20 s.
       expect(result.elapsed).toBeLessThan(4_800)
       expect(existsSync(marker)).toBe(true)
       expect(existsSync(pane.sent)).toBe(false)
@@ -1078,11 +1080,13 @@ test.each([
 
 test("ps uses the actual leader's exact spelling and commits only after the final lookup", async () => {
   const order: string[] = []
+  const bounds: number[] = []
   const pane = foregroundPane(
     {
       platform: "darwin",
       parentPid: () => 900,
-      ps: async (args) => {
+      ps: async (args, _signal, timeoutMs) => {
+        bounds.push(timeoutMs)
         if (args[1] === "900" && args[3] === "pgid=,tpgid=") {
           order.push("ids")
           return "  800\t800  \r\n"
@@ -1112,6 +1116,9 @@ test("ps uses the actual leader's exact spelling and commits only after the fina
     }),
   ).toBe(true)
   expect(order).toEqual(["ids", "leader", "ready", "ids", "leader", "current", "beforeWrite"])
+  // The bound production gives the first ps: the fixture rows set a wider one of their own.
+  expect(bounds[0]).toBeGreaterThan(0)
+  expect(bounds[0]).toBeLessThanOrEqual(1_000)
 })
 
 test("a beforeWrite exception sends no key and readiness is not retried", async () => {
