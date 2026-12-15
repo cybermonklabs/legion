@@ -37,20 +37,6 @@ func heldAnswerTo(t *testing.T, tour *routeTour, login string, ctx context.Conte
 // sessionTargetPrefix is how a route or a mention target names one session ("session:<id>").
 const sessionTargetPrefix = "session:"
 
-// holdAnswer is body, a JSON answer under the content coding encoding, held to what viewer sees:
-// the scan and the hold the answer hold runs (answerHoldWriter.heldBody), for a test that has its
-// viewer already. persons is whether logins are read.
-func (s *server) holdAnswer(ctx context.Context, viewer model.Viewer, persons bool, encoding string, body []byte) ([]byte, bool, error) {
-	plain, candidates, err := s.answerCandidates(ctx, encoding, body)
-	if err != nil {
-		return nil, false, err
-	}
-	if candidates == nil {
-		return body, false, nil
-	}
-	return s.heldAnswerBytes(ctx, viewer, persons, plain, body, *candidates)
-}
-
 // TestTheAnswerHoldAnswersNoNameItCouldNotHold: an answer naming HIDDEN's session in every shape
 // the hold reads - an actor and its origin, a deleter, a person's act and its proof, an actor's
 // project, a bare string, a route target, an element of a list and a key of a map - is written to
