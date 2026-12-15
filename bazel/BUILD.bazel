@@ -31,12 +31,14 @@ filegroup(
 # files with a stand-in Bazel that answers its one query from
 # testdata/coverage-list/bep/query.jsonl, the head's graph read into its classes' units with each
 # wrapper held as what it runs, the tests the steps of a job that runs no unit hold
-# (testdata/coverage-list-native), and --compare over lists and checkouts the harness writes.
+# (testdata/coverage-list-native), --compare over lists and checkouts the harness writes, and the
+# configuration reader over rc files alone (coverage-list-rc.sh, which the harness sources).
 harness_test(
     name = "coverage_list_test",
     src = "coverage-list.test.sh",
     data = [
         "bazel_patterns.py",
+        "coverage-list-rc.sh",
         "coverage-list.py",
         "//.github/scripts:go_build_tags.py",
         "//.github/scripts:go_legs.py",
