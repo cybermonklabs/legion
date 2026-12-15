@@ -2241,6 +2241,22 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "link",
   },
   {
+    file: `${FEATURES}/conversation/textarea-list-newline-intent.ts`,
+    holds:
+      "the characters a list key's edit puts into the box's draft, which the newline key reads back before it writes them",
+    written: "edit.text",
+  },
+  {
+    file: `${FEATURES}/conversation/textarea-list-newline-intent.ts`,
+    holds: "the newline key's own reason its plain form failed, which its error reports",
+    written: "reason",
+  },
+  {
+    file: `${FEATURES}/conversation/textarea-list-newline-intent.ts`,
+    holds: "the newline key's own reason a form failed its read-back, which its error reports",
+    written: "failure.reason",
+  },
+  {
     file: `${FEATURES}/credentials/MachineLoginsSection.tsx`,
     holds: "a login's subject, the Kubernetes identity its token names",
     written: "login.subject",
