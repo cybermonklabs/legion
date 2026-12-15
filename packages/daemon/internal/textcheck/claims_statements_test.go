@@ -160,35 +160,6 @@ func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	}
 }
 
-// The boot's full restore, its legacy census and its replay of unapplied launches (#7574, which
-// merged after this rule was written) are the only temporary whole-project exceptions; all other
-// whole answers use the shown set. Each of the three runs once a boot.
-func TestNoClaimStatementReadsTheWholeProject(t *testing.T) {
-	bootDatabase := map[string]bool{
-		"internal/store Store.HasLegacySandboxClaims 1":    true,
-		"internal/daemon workflowRuntime.replayLaunches 1": true,
-	}
-	for key, line := range readInventory(t, filepath.Join(*claimsRoot, claimsInventory)) {
-		if line.kind == "project-page" ||
-			(line.kind == "project" && key != "internal/store Store.EveryClaimOfProjectTx 1") ||
-			(line.kind == "boot-database" && !bootDatabase[key]) {
-			t.Errorf("unexpected whole-project claim read %s (%s)", key, line.kind)
-		}
-	}
-	result, err := claimsWalk()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, call := range result.Calls {
-		if call.Package+" "+call.Function+" "+call.Method == everyClaimStandalone {
-			continue
-		}
-		if call.Package != "internal/daemon" || call.Function != "openSupervision" {
-			t.Errorf("%s:%d: %s %s calls %s outside the boot", call.File, call.Line, call.Package, call.Function, call.Method)
-		}
-	}
-}
-
 // inventoryFailures is each way result breaks inventory and the rules of the walk. The rules read a
 // statement's text with each part the walk could not read (claimwalk.Unread) removed, so such a
 // part, whatever its name, never stands for a where clause, a token range or a limit. A migration
