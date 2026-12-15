@@ -862,7 +862,7 @@ func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn 
 			r.SetURL(target)
 			r.Out.Host = r.In.Host
 		},
-		Transport: r4OneConnectionEach{},
+		Transport: identifierOneConnectionEach{},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 			if rec, ok := w.(*statusRecorder); ok {
 				if conn, _, err := http.NewResponseController(rec).Hijack(); err == nil {
@@ -888,34 +888,6 @@ func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn 
 	}))
 	t.Cleanup(server.Close)
 	return server.URL
-}
-
-// r4OneConnectionEach sends each request over a connection of its own, closed once its answer's
-// body is: a transport retries a request only on a connection it reused, and one that may not reuse
-// connections writes Connection: close on each request instead.
-type r4OneConnectionEach struct{}
-
-func (r4OneConnectionEach) RoundTrip(r *http.Request) (*http.Response, error) {
-	transport := &http.Transport{DisableCompression: true}
-	resp, err := transport.RoundTrip(r)
-	if err != nil {
-		transport.CloseIdleConnections()
-		return nil, err
-	}
-	resp.Body = r4ClosingBody{ReadCloser: resp.Body, closed: transport.CloseIdleConnections}
-	return resp, nil
-}
-
-// r4ClosingBody is an answer's body that calls closed once it is closed.
-type r4ClosingBody struct {
-	io.ReadCloser
-	closed func()
-}
-
-func (b r4ClosingBody) Close() error {
-	err := b.ReadCloser.Close()
-	b.closed()
-	return err
 }
 
 // r4StackEnv is the settings an R4 stack's process starts with: base, the role stacks' background
@@ -1076,13 +1048,7 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 		// No listener of the stack's own answers its delivery attempts.
 		t.Cleanup(r4HoldEffects(pool, r4HeldDeliveries))
 	}
-	directClient := &http.Client{
-		Transport:     &http.Transport{DisableCompression: true},
-		Timeout:       30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	t.Cleanup(func() { directClient.Transport.(*http.Transport).CloseIdleConnections() })
-	stack.DirectHTTP = directClient
+	stack.DirectHTTP = identifierDirectClient()
 	stack.Creds = stack.signInAndMintTokens(t)
 	if !opts.SkipSeedProject {
 		stack.ensureSeedProject(t, idRefProjectKey)

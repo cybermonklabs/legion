@@ -1698,13 +1698,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	}
 	t.Cleanup(pool.Close)
 	stack.Pool = pool
-	directClient := &http.Client{
-		Transport:     &http.Transport{DisableCompression: true},
-		Timeout:       30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	t.Cleanup(func() { directClient.Transport.(*http.Transport).CloseIdleConnections() })
-	stack.DirectHTTP = directClient
+	stack.DirectHTTP = identifierDirectClient()
 	stack.startupDur = time.Since(t0)
 	registerR4WindowStack(t, stack)
 
@@ -3703,6 +3697,113 @@ func doHTTPRequestWithTE(t *testing.T, client *http.Client, method, target, host
 		t.Fatalf("%s %s read body: %v", method, target, err)
 	}
 	return httpAnswer{status: resp.StatusCode, header: resp.Header, body: data}, slices.Clone(resp.TransferEncoding)
+}
+
+// identifierDirectClient is the client the harness sends a process's requests on straight to its
+// port, a stack's Dispatch and listener and the API host's alike: it follows no redirect, so a case
+// reads each answer as sent, and it sends each request over a connection of its own
+// (identifierOneConnectionEach). Dispatch answers a request on a connection past a set age with
+// Connection: close, and a keyed write stores that header with the answer it keeps, so a request on
+// a reused connection would store a header that says only how long the harness waited before it.
+func identifierDirectClient() *http.Client {
+	return &http.Client{
+		Transport:     identifierOneConnectionEach{},
+		Timeout:       30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// identifierOneConnectionEach sends each request over a connection of its own, closed once its
+// answer's body is: a transport retries a request only on a connection it reused, and one that may
+// not reuse connections writes Connection: close on each request instead.
+type identifierOneConnectionEach struct{}
+
+func (identifierOneConnectionEach) RoundTrip(r *http.Request) (*http.Response, error) {
+	transport := &http.Transport{DisableCompression: true}
+	resp, err := transport.RoundTrip(r)
+	if err != nil {
+		transport.CloseIdleConnections()
+		return nil, err
+	}
+	resp.Body = identifierClosingBody{ReadCloser: resp.Body, closed: transport.CloseIdleConnections}
+	return resp, nil
+}
+
+// identifierClosingBody is an answer's body that calls closed once it is closed.
+type identifierClosingBody struct {
+	io.ReadCloser
+	closed func()
+}
+
+func (b identifierClosingBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.closed()
+	return err
+}
+
+// TestIdentifierDirectClientSendsEachRequestOnAConnectionOfItsOwn holds identifierDirectClient to a
+// new connection for each of two keyed requests, neither carrying a Connection header, so no request
+// reaches Dispatch on a connection old enough to be answered Connection: close. A keep-alive client
+// sends the same two requests on one connection, so the count tells reuse from none.
+func TestIdentifierDirectClientSendsEachRequestOnAConnectionOfItsOwn(t *testing.T) {
+	keepAlive := &http.Transport{DisableCompression: true}
+	t.Cleanup(keepAlive.CloseIdleConnections)
+	for _, c := range []struct {
+		name        string
+		client      *http.Client
+		connections int64
+	}{
+		{"direct client", identifierDirectClient(), 2},
+		{"keep-alive client", &http.Client{Transport: keepAlive, Timeout: 30 * time.Second}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var opened atomic.Int64
+			var mu sync.Mutex
+			var connection []string
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				connection = append(connection, r.Header.Values("Connection")...)
+				mu.Unlock()
+				_, _ = io.WriteString(w, "answered")
+			}))
+			server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+				if state == http.StateNew {
+					opened.Add(1)
+				}
+			}
+			server.Start()
+			t.Cleanup(server.Close)
+			for range 2 {
+				req, err := http.NewRequest(http.MethodPost, server.URL+"/api/v2/issues", strings.NewReader(`{"title":"each"}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Idempotency-Key", "one-connection-each")
+				resp, err := c.client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(resp.Body)
+				_ = resp.Body.Close()
+				if err != nil || resp.StatusCode != http.StatusOK || string(body) != "answered" {
+					t.Fatalf("status=%d body=%q err=%v, want 200 answered", resp.StatusCode, body, err)
+				}
+			}
+			if got := opened.Load(); got != c.connections {
+				t.Errorf("two requests opened %d connections, want %d", got, c.connections)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(connection) != 0 {
+				t.Errorf("the requests carried Connection %q, want none", connection)
+			}
+		})
+	}
 }
 
 func tailLines(text string, n int) string {

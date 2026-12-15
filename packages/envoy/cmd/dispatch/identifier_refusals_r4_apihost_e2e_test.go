@@ -317,20 +317,13 @@ func startR4APIHostProcessLabelled(t *testing.T, role, label, bin, commit string
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	proc := cmdtest.Start(t, "apihost-harness-"+role, cmd)
 
-	direct := &http.Client{
-		Transport:     &http.Transport{DisableCompression: true},
-		Timeout:       30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	t.Cleanup(func() { direct.Transport.(*http.Transport).CloseIdleConnections() })
-
 	host := &r4APIHostProcess{
 		role:       role,
 		commit:     commit,
 		label:      label,
 		proc:       proc,
 		port:       held.Port,
-		directHTTP: direct,
+		directHTTP: identifierDirectClient(),
 		rig:        rig,
 	}
 	t.Cleanup(func() {
@@ -351,7 +344,7 @@ func startR4APIHostProcessLabelled(t *testing.T, role, label, bin, commit string
 	identifierRecordLaunch(dbURL, proc.Output.String)
 
 	// Confirm the unchanged production router serves real HTTP without adding any host-owned endpoint.
-	probe := doHTTPRequest(t, direct, http.MethodGet, host.url("/api/v2/openapi"), idRefCanonicalHost, http.Header{"User-Agent": {"apihost-ready-" + role}}, "")
+	probe := doHTTPRequest(t, host.directHTTP, http.MethodGet, host.url("/api/v2/openapi"), idRefCanonicalHost, http.Header{"User-Agent": {"apihost-ready-" + role}}, "")
 	if probe.status != http.StatusOK {
 		t.Fatalf("%s: production GET /api/v2/openapi status=%d, want 200", label, probe.status)
 	}
@@ -397,13 +390,6 @@ func startR4PreStageSeederProcess(t *testing.T, seed identifierSeedBuildInput, r
 	binarySHA := verifyRunningProcessExecutable(t, "prestage-seeder", proc.Cmd.Process.Pid, seed.Bin)
 	verifyDispatchProcessHealth(t, "PRESTAGE-SEEDER", proc, seed.Commit)
 
-	direct := &http.Client{
-		Transport:     &http.Transport{DisableCompression: true},
-		Timeout:       30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	t.Cleanup(func() { direct.Transport.(*http.Transport).CloseIdleConnections() })
-
 	backendURL, err := url.Parse(proc.url(""))
 	if err != nil {
 		t.Fatal(err)
@@ -417,7 +403,7 @@ func startR4PreStageSeederProcess(t *testing.T, seed identifierSeedBuildInput, r
 		port:       proc.port,
 		binarySHA:  binarySHA,
 		frontDoor:  frontDoor,
-		directHTTP: direct,
+		directHTTP: identifierDirectClient(),
 		rig:        rig,
 	}
 	t.Cleanup(func() {
