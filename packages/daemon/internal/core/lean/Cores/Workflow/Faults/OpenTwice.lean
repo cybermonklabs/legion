@@ -282,8 +282,10 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
     if row.record != "" then
-      st := (emit st { (default : Effect) with kind := EffectReportStep,
-        step := { (default : StepRecord) with task := entry.task, place := entry.place, role := r.role,
+      st := (emit st { (default : Effect) with
+        kind := EffectReportStep
+        step := { (default : StepRecord) with
+          task := entry.task, place := entry.place, role := r.role,
           claim := row.claim, entry := entry.entry, record := row.record } }).2
     return settleStep st
   let (ended, worked) := endingOf s t stands row entry
