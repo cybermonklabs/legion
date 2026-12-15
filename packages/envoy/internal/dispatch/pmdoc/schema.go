@@ -749,11 +749,12 @@ func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchem
 		// Every rendering of a document re-encodes each value a typed block holds here, a value an
 		// edit leaves unchanged among them. Where this build creates the attribute, it writes the
 		// plain decimal integer, as the parse reads it back. Where it cannot create it yet, no API
-		// or markdown write of this build sets or changes a value (refuseSetMinutes), but the room
-		// takes a browser's Yjs update unchecked, and a page of the version-16 build that stored
-		// the form sets and changes values until it reloads. So every value a document holds is
-		// one that build stored or one such a page sent, and it is written in the stored form, its
-		// count followed by one `m`, the one that build reads (parseStoredTypedAttributeValue).
+		// or markdown write of this build sets or changes a value (refuseSetMinutes), but the room's
+		// check of a browser's Yjs update (docs/page_update_check.go) holds a value only to a count
+		// a document may hold, so a page of the version-16 build that stored the form sets and
+		// changes values until it reloads. So every value a document holds is one that build
+		// stored or one such a page sent, and it is written in the stored form, its count followed
+		// by one `m`, the one that build reads (parseStoredTypedAttributeValue).
 		var buffer [17]byte // 16 safe-integer digits and the minute suffix.
 		encoded := strconv.AppendUint(buffer[:0], uint64(minutes), 10)
 		if !createsElement(Element{Kind: AttributeElement, Block: blockType, Name: name}) {

@@ -74,16 +74,17 @@ func minutesDigits(value any) string {
 // count, naming that count, which the write may give again or remove (heldMinutesRefusal), and any
 // other (uncreatableRefusal), whose words name no count and so hold for a fragment's block whose
 // place does not settle which count is its own. So until the raise that creates plan_task's size,
-// no API or markdown write sets or changes one, even in a document that holds sizes. The room
-// takes a browser's Yjs update unchecked, though, so a page of the version-16 build that stored
-// the form sets and changes sizes until it reloads. That build, which reads no size written in the
-// plain form, meets none all the same: every rendering writes a value of an attribute this build
-// cannot create as its count followed by one `m` (encodeTypedAttribute). Where this build creates
-// the attribute, a value set or changed outside 1..contracts.MinutesAttributeMax is refused as the
-// parse of a write refuses any other value (parseTypedAttributeValue). whole is whether nodes are
-// the whole document the write stores over held, rather than a fragment it puts into held's
-// document (heldMinutes). held answers nil for a write that starts from nothing, and is called
-// only where nodes hold a value to compare.
+// no API or markdown write sets or changes one, even in a document that holds sizes. The room's
+// check of a browser's Yjs update (docs/page_update_check.go) holds a `minutes` value only to a
+// count a document may hold, not to refuseSetMinutes, so a page of the version-16 build that
+// stored the form sets and changes sizes until it reloads. That build, which reads no size written
+// in the plain form, meets none all the same: every rendering writes a value of an attribute this
+// build cannot create as its count followed by one `m` (encodeTypedAttribute). Where this build
+// creates the attribute, a value set or changed outside 1..contracts.MinutesAttributeMax is
+// refused as the parse of a write refuses any other value (parseTypedAttributeValue). whole is
+// whether nodes are the whole document the write stores over held, rather than a fragment it puts
+// into held's document (heldMinutes). held answers nil for a write that starts from nothing, and
+// is called only where nodes hold a value to compare.
 func refuseSetMinutes(nodes []*Node, held func() *Node, whole bool) error {
 	var kept, written map[typedBlockKey][]*Node
 	var refusal error
