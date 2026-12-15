@@ -1,0 +1,5 @@
+kind: Changed
+body: The BM25 counts fill's and the meaning vector fill's stop line, and their errors, say the fill is missing its progress row or a function its migration creates, either of which stops it for good; they named only the progress row, so a migration function's absence (undefined_function) was logged under the wrong cause.
+time: 2026-12-15T12:48:20.14466498Z
+custom:
+    Issue: pr9666
