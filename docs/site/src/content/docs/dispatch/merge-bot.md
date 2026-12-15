@@ -61,12 +61,19 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   be the bot App's. The staging worker fetches with the push token too. With none of the three set,
   the bot writes as Dispatch's own App, which then needs the same writes in stage and land mode,
   Workflows write included: the check before a staging starts reads that App's grant for Contents,
-  Workflows and Actions write, and starts no staging without them. A ruleset that requires
-  `merge-bot` from one App passes only
-  on that App's run, so the bot's App is the App such a ruleset names. The
+  Workflows and Actions write, and starts no staging without them. The
   `dispatch: merge window on` line names the App the bot writes as in `merge_bot_app_id`: the bot
   App's ID, or `DISPATCH_APP_ID` where none of the three is set, which logs 0 when
   `DISPATCH_APP_ID` is unset too.
+
+  A ruleset that requires `merge-bot` from one App takes that App's check runs, and its commit
+  statuses of that name, as the requirement's result, so the bot's App is the App such a ruleset
+  names. The bot tells its own work by its App alone: any check run of the name with its intent,
+  and any queue entry or removal, made with a token of its App counts as the bot's. So the
+  requirement holds only while the bot is the one holder of its App's tokens that can write check
+  runs or commit statuses. Where the bot's App is also an App Legion's roles act as, such as the
+  implement App, every token those roles get of it must lack Checks write and Statuses write, and a
+  role's queue entry or removal made as that App reads as the bot's.
 
   Set, change or unset the three settings only while each of the bot's repositories is in `off`
   or `print` mode and nothing is in flight. Both reads that show what is in flight take
