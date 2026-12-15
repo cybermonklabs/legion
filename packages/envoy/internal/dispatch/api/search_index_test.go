@@ -1413,10 +1413,14 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // search_items row by the candidate's kind and id (searchBM25MeaningPage), and only for a query
 // that writes an operator: for documentSearchWord the conditions are empty, and the plan with
 // values folds the test away. Every meaning search runs its plan with values (searchMeaningScan
-// sets force_custom_plan), so each meaning statement is also planned with its values for a query
-// of each operator (searchOperatorQueries), and so is its BM25 read, under the same checks. Their
-// control is set 0's meaningEvery for the quoted phrase, with the test planted on an expression no
-// index holds (searchMeaningConditionTest): the check must find search_items read without its key.
+// sets force_custom_plan), so each meaning statement this test reads (meaningEvery, meaningScoped
+// and meaningJoined) is also planned with its values for a query of each operator
+// (searchOperatorQueries), and so is its BM25 read, under the checks of each read's index
+// (requireKeyed, requireSearchItemsReadThroughTheCount, requireBM25ReadThroughItsIndexes).
+// meaningScoped and meaningJoined search one project and bind the same BM25 read and answer for a
+// query, so a set's read for a project and query is checked and run once. Their control is set
+// 0's meaningEvery for the quoted phrase, with the test planted on an expression no index holds
+// (searchMeaningConditionTest): the check must find search_items read without its key.
 func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
@@ -1513,6 +1517,9 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			ranked = append(ranked, searchMeaningArmKinds[kind])
 		}
 		number := 0
+		// operatorArguments are the arguments of the meaning statements for each project and
+		// operator query, keyed by both: the statements of one project bind the same BM25 read.
+		operatorArguments := map[[2]string][]any{}
 		run := func(field searchStatementField, form, project string, meaning bool) {
 			name := searchSetStatementName(set, field.name) + form
 			parameters := searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
@@ -1551,11 +1558,16 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					operator := parameters
 					operator.text = query
 					mode := fmt.Sprintf("with values for %s", query)
-					read := bm25ReadPlan(t, ctx, fixture.database, operator, searchPlanSettings...)
-					requireKeyed(t, name+", its bm25 read", mode, read, true)
-					requireBM25ReadThroughItsIndexes(t, name+" for "+query, read, set.candidateKinds())
-					plan := searchStatementPlanWithValues(t, connection, field.text, presentSearchArguments(t, ctx, fixture.database, operator,
-						searchMeaningQueryArguments(ctx, operator, queryVector(), fixture.embedder.Identity())))
+					arguments, cached := operatorArguments[[2]string{project, query}]
+					if !cached {
+						read := bm25ReadPlan(t, ctx, fixture.database, operator, searchPlanSettings...)
+						requireKeyed(t, name+", its bm25 read", mode, read, true)
+						requireBM25ReadThroughItsIndexes(t, name+" for "+query, read, set.candidateKinds())
+						arguments = presentSearchArguments(t, ctx, fixture.database, operator,
+							searchMeaningQueryArguments(ctx, operator, queryVector(), fixture.embedder.Identity()))
+						operatorArguments[[2]string{project, query}] = arguments
+					}
+					plan := searchStatementPlanWithValues(t, connection, field.text, arguments)
 					requireKeyed(t, name, mode, plan, false)
 					requireSearchItemsReadThroughTheCount(t, name+", "+mode+" plan", plan)
 				}

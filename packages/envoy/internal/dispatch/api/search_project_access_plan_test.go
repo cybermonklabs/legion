@@ -34,11 +34,12 @@ var planCorpusGrowingTables = []string{
 // a version, a vector for each of them, and the events and keyword versions each post's history
 // reads at a cut. A statement's natural plan, priced as the planner prices production's tables, is
 // what is compared, since on the handful of rows of a fixture every plan
-// costs about the same. Autovacuum is off on its tables, as on search_items in every test database
-// (storetest), and the seed ends in one VACUUM ANALYZE once search_items holds the corpus
-// (drainThenAnalyze), so the statistics and the visibility map every read of the check plans
-// against are the ones the seed left, whatever else the test binary runs beside it: an autovacuum
-// or auto-analyze landing between two reads of one statement changed which plan the second took.
+// costs about the same. Autovacuum is off on its tables, as storetest turns it off on search_items
+// in every database it clones, and the seed ends in one VACUUM ANALYZE once search_items holds the
+// corpus (drainThenAnalyze), so the statistics and the visibility map every read of the check
+// plans against are the ones the seed left, whatever else the test binary runs beside it: an
+// autovacuum or auto-analyze landing between two reads of one statement can change which plan the
+// second takes.
 func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 	t.Helper()
 	for _, table := range append([]string{"projects", "people"}, planCorpusGrowingTables...) {
