@@ -142,6 +142,7 @@ go_test(
         "parallel_rule_test.go",
         "private_projects_test.go",
         "production_render_test.go",
+        "quoted_paths_test.go",
         "secret_key_test.go",
         "seed_mount_test.go",
         "sender_limit_test.go",

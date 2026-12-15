@@ -124,6 +124,7 @@ type idleWakeRig struct {
 	logs        *syncBuffer
 	built       *built
 	api         *daemon
+	clock       supervise.Clock
 	// issues are the rig's issues, in the order they were seeded.
 	issues []idleRigIssue
 	// daemonLog is where a copy of the daemon's log is kept.
@@ -196,6 +197,9 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 // claim freed within the test.
 type idleRigOptions struct {
 	ListenerEnv []string
+	BeforeBoot  func(*idleWakeRig)
+	Clock       supervise.Clock
+	Parents     map[string]string
 }
 
 // newIdleWakeRigWith is newIdleWakeRig with the parts opts changes.
@@ -266,12 +270,23 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	rig.kube.onSecret = rig.pods.project
 	rig.kube.run(t)
 
+	rig.clock = opts.Clock
+	if rig.clock == nil {
+		rig.clock = stillClock{}
+	}
 	for i, name := range issues {
 		key, tree := cfg.Project+"-"+strconv.Itoa(i+1), ""
-		if root, child := idleRigChildOf[name]; child {
-			tree = rig.issue(root).key
+		parent, child := opts.Parents[name]
+		if !child {
+			parent, child = idleRigChildOf[name]
+		}
+		if child {
+			tree = rig.issue(parent).key
 		}
 		rig.issues = append(rig.issues, rig.seed(name, key, i, tree))
+	}
+	if opts.BeforeBoot != nil {
+		opts.BeforeBoot(rig)
 	}
 	for name, plan := range plans {
 		issue := rig.issue(name)
@@ -535,7 +550,7 @@ func (r *idleWakeRig) boot() {
 	logger := slog.New(slog.NewJSONHandler(io.MultiWriter(r.logs, r.logFile()), &slog.HandlerOptions{Level: slog.LevelDebug}))
 	go func() {
 		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, overrides{
-			listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: stillClock{},
+			listen: heldListen, streamListen: heldSocketListen(r.streamSocket, r.cfg.WorkerStreamPort), runtime: r.newRuntime, clock: r.clock,
 			idleTick: idleRigTick, outboxSweep: idleRigOutboxSweep,
 			workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: repositoriesGitHub(r.t), owedRest: testOwedPassRest,
 		}))
@@ -547,10 +562,13 @@ func (r *idleWakeRig) boot() {
 	awaitHealthz(r.t, r.cfg, done)
 	transport := &http.Transport{}
 	r.t.Cleanup(transport.CloseIdleConnections)
-	// Every request the rig makes of the daemon carries idleRigRequestContext and no timeout of the
-	// client's own, as every request it makes of the listener does: an answer a loaded machine makes
-	// slow is waited for, and a wait that asks the daemon as it gives up still has its answer.
-	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: idleRigRequestContext(r.t), transport: transport, client: &http.Client{Transport: transport},
+	// Every request the rig makes of the daemon carries replyContext's context and no timeout of
+	// the client's own, as every request it makes of the listener does: an answer a loaded machine
+	// makes slow is waited for, and a poll that asks the daemon as it gives up, 30 s before the
+	// test binary's deadline, still has its answer.
+	replies, cancelReplies := replyContext(r.t)
+	r.t.Cleanup(cancelReplies)
+	r.api = &daemon{t: r.t, cfg: r.cfg, ctx: replies, transport: transport, client: &http.Client{Transport: transport},
 		base: "http://127.0.0.1:" + strconv.Itoa(r.cfg.Port)}
 	r.api.stopped.Store(true)
 }
@@ -637,7 +655,8 @@ func idleRigLogTail(name string) (tail string, omitted int64, err error) {
 
 // stopDaemon stops the running daemon, if one runs, and waits for its run to return. The wait sets
 // no span of its own (testwait.Receive): a stop a loaded machine makes slow is waited for, and a
-// run that never returns fails by name 30 s before the test binary's deadline.
+// run that never returns fails by name testwait's margin, the smaller of 30 s and a quarter of
+// -timeout, before the test binary's deadline.
 func (r *idleWakeRig) stopDaemon() {
 	r.stopMu.Lock()
 	stop, done := r.stop, r.done
@@ -1253,8 +1272,8 @@ const idleRigPoll = idleRigTick
 // with every pod of the rig and a launcher for each, a nats-server, a Postgres and an Envoy
 // listener on it makes slow, is waited for, and a fault (a release that never happens) fails the
 // wait by name before Go's alarm. A condition that asks the listener or the daemon is answered as
-// the wait gives up, because the rig's requests to them end only after every wait has
-// (idleRigRequestContext).
+// the wait gives up, because the rig's requests to them end only replySpare, 15 s, before the
+// deadline, after the wait has given up 30 s before it (replyContext).
 // The cost is testwait's own (its package comment): a fault holds the test binary until that
 // moment, and every later wait in the binary begins with the moment passed, asks its question
 // once and fails, where a span of its own once failed one row and left the rest of the binary its

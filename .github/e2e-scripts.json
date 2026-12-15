@@ -13,8 +13,10 @@
     "(empty where it takes none and keeps its work directory instead), and `timeout_minutes` the",
     "job's limit, measured from the script's header with headroom. A hosted row may carry",
     "`dispatch_only: true`: a label run and the nightly pass over it, and only a",
-    "`workflow_dispatch` at a branch runs it, on that branch's head, since it runs the image of",
-    "its checkout's own commit, which a merge commit never has and main's head may not have yet.",
+    "`workflow_dispatch` at a branch runs it, on that branch's head, since what it proves is that",
+    "head alone: it runs the image of its checkout's own commit, which a merge commit never has and",
+    "main's head may not have yet, or it holds the head's answer to a frozen baseline commit's, which",
+    "a later intended change of that answer would fail (each row's why_hosted says which).",
     "Such a row may also carry `head_worker_image: true` when its proof reads the worker image of",
     "its checkout's own commit: e2e.yaml then has worker-image.yaml build that image before the",
     "proof starts.",
@@ -243,6 +245,18 @@
       "timeout_minutes": 25,
       "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/owner-steps.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself, and it reaches no outside service; a run takes two to five minutes",
       "jj": true
+    },
+    {
+      "script": "composed-workflows.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "jj": true,
+      "dispatch_only": true,
+      "evidence_variable": "COMPOSED_WORKFLOWS_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "The reader proof builds real Dispatch and daemon code, drives the real CLI and uses local Git, NATS and isolated PostgreSQL databases with pgvector. It needs Go, Bun after bun install, git, jj, jq, tar, awk, python3 and the runner's libpq. The default runs readers only and needs no pg_dump. Later unavailable cases fail. The previous producer is fetched into scratch if this checkout lacks it. Manual writer captures also need pg_dump. Its dispatch_only route intentionally requires workflow_dispatch on the exact branch head instead of a synthetic merge. Label and nightly runs exclude it. No model, OMP process, live session database, cluster or external GitHub service is used."
     },
     {
       "script": "owner-steps-client.sh",
@@ -564,6 +578,18 @@
       "jj": false
     },
     {
+      "script": "results-many-heads.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "apt": ["postgresql-client"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "RESULTS_MANY_HEADS_EVIDENCE_DIR",
+      "timeout_minutes": 60,
+      "why_hosted": "DATABASE_URL is required and must name a loopback host whose role creates databases, as the job's postgres role does; its prerequisite loop takes go, bun, curl, psql, openssl, python3, git, tar, jq, nproc, sha256sum and base64, and it starts no container. It builds the head's and the baseline's envoy-dispatch itself, fetching the baseline by name from the public origin, packs this checkout's client and takes four released clients from the npm registry with their integrity checked, and needs no secret; a run builds twice and makes about seventy cold reads of ten to sixty seconds each. It is dispatch_only because it holds the head's whole answer to the answer of one frozen baseline commit, the last that fetched historical commits one at a time, whose timeout under the control delay is its negative control: no later commit can be that baseline, so a run of main's head, or of a pull request's merge commit after the results answer changes on purpose, would fail for a change that is no defect. It proves the head of the branch a dispatch names",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "typed-block-parity.sh",
       "go_version_file": "packages/envoy/go.mod",
       "apt": ["postgresql-client"],
@@ -584,6 +610,30 @@
       "timeout_minutes": 10,
       "why_hosted": "Run it from a checkout on an amd64 Linux host with docker, as bash scripts/e2e/tar-pin.sh; its three containers are the alpine 3.24.4, ubuntu 26.04 and debian trixie-slim copies .github/ci-images.yaml makes by digest, apt reads Ubuntu's and Debian's archives through each image's own keyring, and it needs no Go, no PostgreSQL, no secret and no image of the checkout's own commit, so the label's merge commit and the nightly's main both run it, the nightly being what reports a newer tar in resolute-security. A run pulls three images, compiles one small C file and runs two apt updates and five tar checks",
       "jj": false
+    },
+    {
+      "script": "prepush-strace-experiment.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "PREPUSH_STRACE_EVIDENCE_DIR",
+      "timeout_minutes": 45,
+      "why_hosted": "Run it from a checkout of the branch on a native Linux host with go, git, jj, gcc, python3, jq and the tools .github/actions/install-strace/install.sh builds strace with (curl, tar, xz, patch, make), as bash scripts/e2e/prepush-strace-experiment.sh. A GitHub-hosted ubuntu-24.04 runner gives it the native ptrace and seccomp user notification that a Legion issue pod's gVisor kernel lacks. It downloads the pinned strace source from Launchpad, builds the corrected recorder from the checkout's recipe and the constructed base recorder from that recipe with only the correction taken out, compiles three small C helpers with the runner's gcc, and runs the leak guard's push tests with no service and no secret. It is dispatch_only because it proves the recorder's recipe: the author of a change to .github/actions/install-strace/ starts it at that change's branch, and no other change needs its two strace builds and its push runs. Stage 1 of the prepush strace control: feasibility only, counting nothing; the limit is a first-run ceiling, not a measurement",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "prepush-strace-control.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "PREPUSH_STRACE_EVIDENCE_DIR",
+      "timeout_minutes": 90,
+      "why_hosted": "Run it from a checkout of the pull request's final head on a native Linux host with what prepush-strace-experiment.sh takes, as bash scripts/e2e/prepush-strace-control.sh; a GitHub-hosted ubuntu-24.04 runner gives it native ptrace and seccomp user notification, which a Legion issue pod's gVisor kernel lacks, and it downloads only the strace source from Launchpad, with no service and no secret. It is dispatch_only for the experiment's reason, and runs only after that experiment distinguished the arms. Stage 2 of the prepush strace control: three base runs then three corrected runs of the served-destination push case, one at a time, recorded for forced-go.sh v3 and not classified; the limit is a first-run ceiling, not a measurement",
+      "jj": true,
+      "dispatch_only": true
     },
     {
       "script": "shared-clone-kind.sh",
@@ -664,6 +714,32 @@
       "head_worker_image": true
     },
     {
+      "script": "claude-plugin-layout-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR",
+      "timeout_minutes": 150,
+      "why_hosted": "An amd64 Linux runner with docker, go, git, jq, kubectl, curl, zstd, GNU tar, sha256sum, sha512sum and timeout runs a private kind cluster with pinned Agent Sandbox and gVisor, a static driver and listener, and private Postgres. No bun, Oh My Pi, jj, apt package or secret is needed on the host. The script inspects the exact pinned older image before boot, resolves and loads this checkout's head-built image, and proves five real Claude launches with one shared fixture-tested evidence reader, including configured-role steps on both layouts. It saves every launch verdict before failing; a launch-only control fails all three older-image launches while both current-image launches pass. The driver is bounded at 90 minutes; the whole script has a 140-minute guard, leaving 10 of the job's 150 minutes for workflow setup and upload.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
+      "script": "controller-exchange.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["patch"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "CONTROLLER_EXCHANGE_EVIDENCE_DIR",
+      "timeout_minutes": 300,
+      "why_hosted": "A secret-free amd64 Linux kind proof with Docker, actual cluster-issued identities, real cipherd and Dispatch, and head-image agents calling the real clients. Runs the five configurations, base comparison, resume, replacement, both load refusals and four independent compiled source mutations. Requires kind's privileged node, which an issue pod cannot create.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "automatic-upgrade-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -681,6 +757,10 @@
     {
       "script": "admission-pass-load.sh",
       "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"
+    },
+    {
+      "script": "next-change-reasons.sh",
+      "needs": "an isolated external Job, never an issue pod: NEXT_CHANGE_REASONS_EXTERNAL=1, loopback PostgreSQL 18 with pgvector and database creation rights, separate real NATS client and monitoring endpoints, Go, Bun with this checkout's node_modules, git, jj >= 0.38, compiled gh, tmux, python3, curl, psql and awk; a supplied normal daemon binary or a released-image container sharing an absolute fixture directory and loopback networking"
     },
     {
       "script": "trees-in-flight-judge.sh",
@@ -739,16 +819,16 @@
       "needs": "git with origin/main, jq, python3, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS; it runs in a build Job, never on a hosted runner"
     },
     {
-      "script": "markdown-writers-keep-lists.sh",
-      "needs": "a non-root user with a passwd entry and a writable absolute TMPDIR, with Bun, bunx, Node, Go, Python 3, OpenSSL, psql and the browsers' runtime libraries already installed, and exactly one PostgreSQL provider for the Dispatch browser harness: DISPATCH_E2E_PG_BIN, a PostgreSQL directory holding executable initdb and pg_ctl whose server has the vector extension, or DISPATCH_E2E_PG_IMAGE with a local Linux Docker engine that shares the host filesystem. It refuses an inherited DATABASE_URL or a supplied server, so e2e.yaml's proof job, which sets DATABASE_URL to its pgvector service, cannot run it. The repository's browser image (.github/docker/browser.Dockerfile), run as its non-root pwuser with the repository's Go and Bun on PATH, supplies the browsers, their libraries and PostgreSQL 18 with its extensions (scripts/e2e/docs/markdown-writers-keep-lists.md)"
-    },
-    {
       "script": "dispatch-two-builds.sh",
       "needs": "a commit of this repository's own history to build the base from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and which commit is `the build before the change` is a caller's choice no job can make. The property the script proves is covered in CI by the Go tests that write an older build's row by raw SQL and assert the drain re-indexes it (`store/refs_grammar_migrations_test.go` and `docs/refs_grammar_drain_test.go`); the script is the live proof of the same thing through two real `envoy-dispatch` binaries, run by hand from a full checkout with go, bun, curl, psql, git, tar, openssl and python3 (which the shared harness runs the loopback guard with) and a loopback PostgreSQL carrying pgvector (DATABASE_URL)"
     },
     {
       "script": "dispatch-search-two-builds.sh",
       "needs": "a commit of this repository's own history to build the base from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and the commit this proof needs is the release before the five narrowing members, legion-envoy-v29.47.1, which no job can pick for it. It is the live proof that a search carrying one of those members reaches an older build as 404 no route rather than as unnarrowed rows, through two real `envoy-dispatch` binaries, run by hand from a full checkout with go, bun, curl, psql, git, tar, openssl and python3 (which the shared harness runs the loopback guard with) and a loopback PostgreSQL carrying pgvector (DATABASE_URL)"
+    },
+    {
+      "script": "whole-text-input-production.sh",
+      "needs": "the full production commit SHA chosen by the tester, an absolute writable TMPDIR, and DISPATCH_E2E_PG_BIN naming a local Postgres installation with pgvector; a non-root user, bash, git, the commit's pinned bun, bunx, node, go supporting packages/envoy/go.mod, psql, python3, openssl, flock and standard coreutils; the commit's Playwright Chromium already downloaded and its system libraries installed, plus network access for the shallow public fetch, frozen Bun dependencies and uncached Go modules. It runs the existing browser suite locally and reads no production state"
     },
     {
       "script": "version-line-feeds-reads.sh",

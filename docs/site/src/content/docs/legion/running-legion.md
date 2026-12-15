@@ -694,9 +694,10 @@ What each part is for:
   opened before this release keeps the implementer.
 
   The checking agent names its own next look, with `wake_at` on each `pending` report but the
-  check's last, and nothing else wakes a check. `projects.<KEY>.deploys` is still accepted and
-  read for nothing: the loader warns once per project that sets it, `legion start` logs each
-  warning as it boots, and `legion config check` prints each after its `Config OK` line
+  check's last, and nothing else starts a look of a check. Between looks a message to the checking
+  role still reaches its saved session, and it starts no look. `projects.<KEY>.deploys` is still
+  accepted and read for nothing: the loader warns once per project that sets it, `legion start`
+  logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
 - **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
   Every project runs the current role prompts, skill rows, task agents and controller input policy.
@@ -1821,8 +1822,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    In `awaiting_children`, or in a tree that lingers, it tells nobody.
    Each decides whether to re-run it, wait for it or fix the code.
    The implementation-step agent answers each bot thread and pushes, and the bot runs again.
-   Where the task has a review step, that agent resolves the threads its review agent accepts.
-   Without a review step, it resolves each thread it fixed or declined.
+   It resolves each thread it answered and each thread its review agent names.
    A review-step agent also answers each bot thread, and a finding it cannot accept becomes its own.
    Where the bot's threads must be closed before a merge, make that the repository's own rule (a
    ruleset's "Require conversation resolution before merging").

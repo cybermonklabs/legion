@@ -404,10 +404,9 @@ function sendsTo(path: string): boolean {
  * it sends: a GET under `/api/` or of `/metrics`, and the comment POST that carries an
  * `Idempotency-Key`. A write names the first command of its row of `WRITE_ROUTES` (`writeRoute`,
  * dispatch-commands/api.ts), and a write under `/api/v1` (`API_ROUTE_PATTERN`, `dispatch api`'s
- * own route rule) that no row holds names `dispatch api`, which sends it outside a session whose
- * AskGate reviews Dispatch writes. The rest of that command's path rule (`apiPathProblem`)
- * refuses only what {@link elsewhereRefusal} refused first, or what a URL's path holds
- * percent-encoded.
+ * own route rule) that no row holds names `dispatch api`, which sends it. The rest of that
+ * command's path rule (`apiPathProblem`) refuses only what {@link elsewhereRefusal} refused
+ * first, or what a URL's path holds percent-encoded.
  */
 function methodRefusal(method: string, path: string, key: string | undefined): string | undefined {
   const quoted = JSON.stringify(path);
@@ -429,7 +428,7 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
     if (!API_ROUTE_PATTERN.test(path)) {
       return `${SENDS} ${method} ${quoted} is another write, outside /api/v1, and no dispatch command sends it.`;
     }
-    return `${SENDS} ${method} ${quoted} is another write, and no named dispatch command sends it. Send it with dispatch api --method ${method} --path <path>. In a session whose AskGate reviews Dispatch writes, that command refuses this write.`;
+    return `${SENDS} ${method} ${quoted} is another write, and no named dispatch command sends it. Send it with dispatch api --method ${method} --path <path>.`;
   }
   return `${SENDS} ${method} is no method it sends. Read the route with a GET, or with dispatch api.`;
 }

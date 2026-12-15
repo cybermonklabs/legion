@@ -257,6 +257,8 @@ func exchangeHeldValues(t *testing.T, block string, attribute BlockAttribute) []
 		return []any{float64(0), float64(90), float64(maxWholeMinutes)}
 	case BlockAttributeAsk:
 		return []any{"dispatch://CORE-1/ask/0b6f4c0e-3d1a-4f5e-9a7b-2c8d1e0f3a4b"}
+	case BlockAttributeIssue:
+		return []any{"dispatch://ACME-2"}
 	}
 	t.Fatalf("attribute %q of %s is of kind %q, which the schema fixture holds no value of", attribute.Name, block, attribute.Kind)
 	return nil

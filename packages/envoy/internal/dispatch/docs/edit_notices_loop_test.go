@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // newEditNoticeSweeper is a second document service on database that only sweeps, as another
@@ -28,7 +29,7 @@ func newEditNoticeSweeper(t *testing.T, database *store.Store, logger *slog.Logg
 }
 
 // runEditNoticeLoop runs the sweep until the test ends, and fails the test if it does not return
-// promptly once its context ends.
+// once its context ends.
 func runEditNoticeLoop(t *testing.T, run func(ctx context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -39,11 +40,7 @@ func runEditNoticeLoop(t *testing.T, run func(ctx context.Context)) {
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Error("the edit notice sweep did not return within 10s of its context ending")
-		}
+		testwait.Receive(t, "the edit notice sweep to return once its context ended", done)
 	})
 }
 
@@ -65,11 +62,7 @@ func startEditNoticeHub(t *testing.T, database *store.Store) <-chan struct{} {
 		stop()
 		<-done
 	})
-	select {
-	case <-connected:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the hub did not connect within 10s")
-	}
+	testwait.Receive(t, "the hub to connect", connected)
 	return wake
 }
 
@@ -201,11 +194,7 @@ func TestEditNoticeSweepRetriesAHeldLease(t *testing.T) {
 			<-release
 		})
 	}()
-	select {
-	case <-taken:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the other caller never took the edit-notices lease")
-	}
+	testwait.Receive(t, "the other caller to take the edit-notices lease", taken)
 
 	sweeper := newEditNoticeSweeper(t, database, logger)
 	runEditNoticeLoop(t, func(ctx context.Context) {
