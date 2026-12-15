@@ -71,7 +71,7 @@
 //   - the person's Sends whose line the Legion bridge answered `transcript_unread`, or named in its
 //     `transcript_unread` receipts line, which the router watches for the Send's own row and the
 //     bridge's later `settled` line (`LateWrite`), with whether each has come, so a restarted
-//     server posts the write receipt once both have, in either order and across the restart.
+//     server posts the write receipt once that settled line has, before the restart or after it.
 //   - the row id the Legion bridge handed an attempt's line over again under (`row_uuids`,
 //     `saveRowUuid`), after Claude Code dropped the line at a Stop's cancel: Claude Code's row of
 //     that Send carries this id and not the line's own, so a restarted server finds the row by it.
@@ -208,8 +208,9 @@ export const UserTurnStateSchema = z.object({
 export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
 
 /** A person's Send whose line a receipt-capable bridge answered `transcript_unread`, as the turn
- *  state saves it: its attempt `key`, its line's row id `uuid`, and whether Claude Code's
- *  transcript has given its own row (`row`) and the bridge its `settled` line (`take`). */
+ *  state saves it: its attempt `key`, its line's row id `uuid`, whether its own row is known, from
+ *  Claude Code's transcript or the bridge's `settled` line (`row`), and whether that line came
+ *  (`take`). */
 export interface LateWrite {
   readonly key: string
   readonly uuid: string
