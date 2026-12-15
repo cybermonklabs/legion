@@ -356,8 +356,7 @@ func searchWrittenFilter(written string, window searchWindow) string {
 // latest version in turn. The rows are the same ones - 20261101182454's trigger holds
 // document_search at each document's latest version with markdown - and the join to artifacts
 // decides the arm's project, kind and issue; an anti-join on artifact_deletions leaves out a
-// document its delete marked, whose document_search row stays, so its restore finds it again with
-// no new index.
+// document an earlier build's delete marked, whose document_search row stays.
 //
 // The text carries no newline of its own at either end: searchKeywordLegs joins it to its
 // neighbours with the union the arms are separated by, and a caller running the arm by itself
@@ -1569,9 +1568,8 @@ func (scope meaningProjectScope) joined() bool {
 // owner below its limit, and the owner's again above it: a candidate CTE cuts to its own limit by
 // distance before anything downstream filters it, so a node the acting person may not see, or
 // one of a project they may not read, would otherwise take a place in that cut and hide a node
-// they may. The document arm leaves out a document its delete marked the same way, inside its
-// limit: its windows stay embedded, so its restore finds it again with nothing written to the
-// index.
+// they may. The document arm leaves out a document an earlier build's delete marked the same way,
+// inside its limit: its windows stay embedded, since that delete kept every row of the document.
 //
 // The document arm probes document_search by its key once for each candidate artifact (the
 // lateral join), because a plain join let the planner read all of document_search and probe

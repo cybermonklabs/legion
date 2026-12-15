@@ -1,6 +1,6 @@
 ---
 title: Documents
-description: Specs and other documents, versions, deleting and restoring, margin comments, suggestions, ask blocks, approvals, block links, and search.
+description: Specs and other documents, versions, deleting, edits that could not be sent, margin comments, suggestions, ask blocks, approvals, block links, and search.
 sidebar:
   order: 3
 ---

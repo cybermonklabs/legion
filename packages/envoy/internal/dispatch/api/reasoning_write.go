@@ -577,12 +577,11 @@ var errNodeNotHeld = errors.New("the store holds no row of the node")
 // nothing. A write that moves it marks the node changed (graphstore.Node's Changed), so one made
 // for a run names the node as changed by that run.
 //
-// A node that stands on a document its delete marked - the document's own node, or a lens, a
-// finding or a risk whose part_of walk ends at it, whenever it was written - is 410
+// A node that stands on a document an earlier build's delete marked - the document's own node, or
+// a lens, a finding or a risk whose part_of walk ends at it, whenever it was written - is 410
 // ARTIFACT_DELETED (refuseDeletedStandingDocument), read under the issue's owner lock once the
-// node is found not gone and before the route's rule. The delete and the restore of an issue's
-// document take that lock too, so no write stores a state on a deleted document, and its restore
-// brings the node back as it stood at the delete.
+// node is found not gone and before the route's rule. No route of this build writes or clears the
+// mark, so no write stores a state on a deleted document.
 //
 // The write that takes a node to gone - a lens, a finding, a risk or a constraint, the route's
 // only nodes that take gone (stateRefusal) - takes its whole current part_of subtree that is not

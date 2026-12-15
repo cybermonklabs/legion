@@ -14,9 +14,10 @@ import (
 // than the document's (DOCUMENT_DELETED_CLOSE_CODE in packages/contracts), which the dashboard
 // reads as "this document was deleted since you opened it": it stops the provider, drops its copy
 // of the document and reads the document again, whose answer carries the count the next
-// connection takes, and that connection's sweep drops the edits its browser kept at a lower count.
-// The pinned @hocuspocus/provider 2.15 reconnects on every code but 4401, 4403 and 1009, so the
-// page's own stop is what ends the reconnect with the stale count.
+// connection takes. That connection keeps every edit its browser saved at a lower count and sends
+// none of them. The count rises only in a database an earlier build's delete marked; this build
+// raises it for no document. The pinned @hocuspocus/provider 2.15 reconnects on every code but
+// 4401, 4403 and 1009, so the page's own stop is what ends the reconnect with the stale count.
 const documentDeletedCloseCode = contracts.DocumentDeletedCloseCode
 
 // deleteCountParameter is the query parameter of a document socket's URL that carries the count of

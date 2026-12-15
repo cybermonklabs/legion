@@ -824,9 +824,9 @@ func blockArtifactOf(ask model.Ask) (string, error) {
 // askDocument is the document a write of an ask would write, read beside the ask in the
 // statement readAskForTransition sends: a block ask's document is the one holding its block, and
 // an approval request's the one it asks approval of. It holds whether the row is there, its slug
-// and name, and its deleted mark. The read runs in the writer's transaction, which holds the ask's
-// owner's lock: a block ask's owner is its block document's owner (createAskBlock), and the delete
-// and the restore take that lock too, so the mark read is the mark as it stands.
+// and name, and the deleted mark an earlier build's delete left. The read runs in the writer's
+// transaction, which holds the ask's owner's lock: a block ask's owner is its block document's
+// owner (createAskBlock). No route of this build writes or clears the mark.
 type askDocument struct {
 	found      bool
 	slug, name *string
