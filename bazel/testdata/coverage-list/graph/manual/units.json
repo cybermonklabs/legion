@@ -1,0 +1,12 @@
+{
+  "text-checks": {
+    "wildcard": {"patterns": ["//manual/..."]},
+    "explicit": {"patterns": ["//manual:chosen"]},
+    "negative": {"patterns": ["//manual/...", "//manual:chosen", "-//manual:chosen"]},
+    "cross-set": {"patterns": ["//manual/..."], "named_patterns": ["//manual/...", "//manual:chosen"]},
+    "fallback-wildcard": {"patterns": ["//manual/...", "@external//:suite"]},
+    "fallback-explicit": {"patterns": ["//manual:chosen", "@external//:suite"]},
+    "fallback-negative": {"patterns": ["//manual:chosen", "@external//:suite", "-//manual:chosen"]},
+    "fallback-cross-set": {"patterns": ["//manual/...", "@external//:suite"], "named_patterns": ["//manual/...", "@external//:suite", "//manual:chosen"]}
+  }
+}

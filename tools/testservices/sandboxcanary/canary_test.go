@@ -1,9 +1,6 @@
-// Package sandboxcanary holds a test that passes only in a network namespace of its own, the one
-// linux-sandbox gives an action tagged block-network. A target that starts its own servers runs so
-// (bazel/go/services.bzl), and its result is reused from the cache. Where Bazel ran such an action
-// without that namespace, under processwrapper-sandbox or outside any sandbox, its tests could reach
-// the runner's network and the servers a job runs on the runner's loopback, and the cache would
-// still serve the result they gave.
+// Package sandboxcanary checks that sandboxed actions cannot reach the runner's network or its
+// sockets. One target checks the block-network tag; another checks the sandbox's default.
+// Without isolation, a test could read a job's servers and have that result served from cache.
 package sandboxcanary
 
 import (
