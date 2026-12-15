@@ -24,12 +24,13 @@ const acquiredBegin = "Begin on a connection held from Pool.Acquire"
 // lost session's receipt of the same attempt can hold.
 var publicationReceiptBound = transactionBound{text: "none",
 	why: "one or two writes by key on the lease connection; the only other writer of the attempt's row is a lost session's receipt (mergewindow.(*Evaluator).publicationReceipt), " +
-		"one update by key under duty.LeaseCall's deadline, whose statement stays under 2.5 s with every page it reads or hits charged at 0.687 ms " +
-		"(TestALostCreatesRecoveryAnswersAtOnceBesideAHeldAttempt): that holder bounds the wait; no statement_timeout"}
+		"one update by key under duty.LeaseCall's deadline, whose plan reads the attempts through their primary key's index and scans nothing sequentially, " +
+		"which keeps it one probe of one row at any size of the table (TestALostCreatesRecoveryAnswersAtOnceBesideAHeldAttempt asserts that plan): that holder bounds the wait; no statement_timeout"}
 
 // movedWaitTransactions is the inventory of the transactions whose waits for another process's lock
-// moved before BEGIN, or became tries, after main 8a83649a brought them, and of the window's writes
-// that a lost receipt bounds, keyed as transactionSources keys a function.
+// are held before BEGIN or made tries, of the window's writes that a lost receipt bounds, and of the
+// bm25 compaction's, which refuse each such wait at their lock_timeout, keyed as
+// transactionSources keys a function.
 var movedWaitTransactions = map[string]inventoriedTransaction{
 	"internal/dispatch/mergebot/mergebotstore.(*Store).runStaging": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "StartStaging, transition, RecordStagingRefsDeleted and ConsumeStagingHalf: the repository's StagingKey, and the staging's row or the repository's in-flight row, " +
@@ -49,18 +50,20 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 		why: "one update of one tree check by key, a try (store.TryWrite, lock_timeout 1 ms); a busy row is waited for in rolled-back tries outside it; no statement_timeout"}},
 	"internal/dispatch/mergebot/mergebotstore.(*Store).RecordTreeReconciled": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "one update of one tree check by key, a try (store.TryWrite, lock_timeout 1 ms); a busy row is waited for in rolled-back tries outside it; no statement_timeout"}},
-	"internal/dispatch/api.(*MergeBotTeller).tellOnce": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
-		why: "the departure's issue's owner lock, where it names an issue, then the repository's StagingKey are held before BEGIN, and a busy legacy owner row is waited for outside it (store.RetryHeld); " +
+	"internal/dispatch/api.(*MergeBotTeller).Tell": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "the departure's issue's owner lock, where it names an issue, then the repository's StagingKey are held before BEGIN, and the departure's row and the staging's row " +
+			"are waited for before BEGIN and taken NOWAIT in its first round trip (mergebotstore.TellHold); a busy legacy owner row is waited for outside it (store.RetryHeld); " +
 			"inside it inserts the tell, whose trigger marks the departure and the staging told, and queues one issue comment; no statement_timeout"}},
 	"internal/dispatch/store.(*Store).drainSearchItemsQueue": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
-		why: "the search items lock is held before BEGIN; a batch reads at most SearchItemsQueueBatch queue rows and writes the items whose text fits SearchItemsBatchBytes, " +
-			"set so a batch stays under 1.5 s with every page it reads charged at 0.687 ms, past its first item, which it writes whatever its size; no statement_timeout"}},
+		why: "the search items lock is held before BEGIN; a batch reads at most SearchItemsQueueBatch queue rows, 64 at a time, and writes the items whose text fits SearchItemsBatchBytes, " +
+			"past its first item, which it writes whatever its size; with the bm25 indexes' compaction manual, a batch at that budget stayed under 1.5 s with every page it read charged at 0.687 ms, " +
+			"and one document of the largest size under 2.5 s; no statement_timeout"}},
 	"internal/dispatch/store.(*Store).fillBM25CountsBatch": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
 		why: "the search items lock is held before BEGIN and the progress row taken NOWAIT, a held one answered with ErrBM25CountsFillYielded; " +
 			"the batch's size follows the time its last one held the lock (nextBM25CountsFillBatch); no statement_timeout"}},
 	"internal/dispatch/store.(*Store).ReopenStaleBM25CountsFill": {way: acquiredBegin, bound: transactionBound{text: "none",
-		why: "the search items lock is held before BEGIN; its one update of the progress row, whose condition reads the stamp index's two ends, is a try (store.TryWrite, lock_timeout 1 ms), " +
-			"a held row waited for in rolled-back tries outside it; no statement_timeout"}},
+		why: "it holds no lock before BEGIN; its one update of the progress row, whose condition reads the stamp index's two ends, is a try (store.TryWrite, lock_timeout 1 ms), " +
+			"and a held row ends it with ErrBM25CountsFillYielded, waiting for nothing; no statement_timeout"}},
 	"internal/dispatch/mergewindow.(*Evaluator).recoverLostCreates": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "on the lease connection; each write is a try (store.TryWrite, lock_timeout 1 ms), so a row another transaction holds, a lost session's receipt (publicationReceipt) among them, " +
 			"ends it with an error and the pass leaves the head unread for the next; no statement_timeout"}},
@@ -69,6 +72,11 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 	"internal/dispatch/mergewindow.beginPublication":   {way: acquiredBegin, bound: publicationReceiptBound},
 	"internal/dispatch/mergewindow.refusePublication":  {way: acquiredBegin, bound: publicationReceiptBound},
 	"internal/dispatch/mergewindow.confirmPublication": {way: acquiredBegin, bound: publicationReceiptBound},
+	"internal/dispatch/store.(*Store).inBM25Pass": {way: "Pool.Begin", bound: transactionBound{function: "internal/dispatch/store.(*Store).inBM25Pass", text: "bounds.setting()",
+		why: "each read of a bm25 index's levels, each bm25_compact_step and each read or write of the rebuilds' record (search_index_rebuilds) of the bm25 compaction (api.RunBM25Compaction) is one statement in a transaction of its own, " +
+			"after set local statement_timeout and lock_timeout (store.BM25Bounds: api's bm25CompactionBounds, 2 s and 100 ms): Postgres ends the statement at 2 s, " +
+			"and a pass it ends publishes nothing, and refuses each wait for another session's lock, the index's maintenance lock among them, at 100 ms; " +
+			"the transaction is its BEGIN, the settings, the one statement and its COMMIT"}},
 }
 
 // Each transaction of movedWaitTransactions is a function of the server program, opens a way

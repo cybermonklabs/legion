@@ -74,7 +74,6 @@
       "frames": [
         "access.TransferProject",
         "api.MergeBotTeller.Tell",
-        "api.MergeBotTeller.tellOnce",
         "api.addLensFinding",
         "api.answerCommentDelivery",
         "api.answerMessageDelivery",
@@ -560,18 +559,20 @@
         "mergebotstore.Store.RetireStagingHalf",
         "mergebotstore.Store.ConsumeStagingHalf",
         "mergebotstore.Store.RecordStagingRefsDeleted",
-        "api.MergeBotTeller.Tell",
-        "api.MergeBotTeller.tellOnce"
+        "api.MergeBotTeller.Tell"
       ]
     },
     {
       "id": "merge-bot-tell-row",
-      "title": "a merge bot departure's tell and the rows its trigger marks told (merge_bot_tells, merge_bot_mark_notice_told: inside the teller's transaction at the base; the head's teller holds the staging key before BEGIN)",
+      "title": "a merge bot departure's tell and the rows its trigger marks told (merge_bot_tells, merge_bot_mark_notice_told: inside the teller's transaction at the base; the head's teller holds the staging key before BEGIN and waits there for the departure's and the staging's rows)",
       "role": "moved-wait",
       "wait": "merge-bot-staging",
       "kinds": [],
-      "statements": ["\\binsert\\s+into\\s+merge_bot_tells\\b"],
-      "frames": ["api.MergeBotTeller.Tell", "api.MergeBotTeller.tellOnce"]
+      "statements": [
+        "\\binsert\\s+into\\s+merge_bot_tells\\b",
+        "\\bfrom\\s+merge_bot_staging_left\\b[\\s\\S]*?\\bfor\\s+update\\b"
+      ],
+      "frames": ["api.MergeBotTeller.Tell"]
     },
     {
       "id": "merge-bot-staging-claim-lock",
@@ -608,7 +609,7 @@
     },
     {
       "id": "bm25-fill-row",
-      "title": "the BM25 counts fill's progress row (search_items_bm25_fill: FOR UPDATE in the fill's batch and the boot's reopen at the base; the head's batch takes it NOWAIT and yields, and its reopen holds the search items lock first and writes it as a try)",
+      "title": "the BM25 counts fill's progress row (search_items_bm25_fill: FOR UPDATE in the fill's batch and the boot's reopen at the base; the head's batch takes it NOWAIT and yields, and its reopen, holding no lock, writes it as a try and yields)",
       "role": "moved-wait",
       "wait": "bm25-fill-row",
       "kinds": [],
@@ -757,6 +758,19 @@
       "frames": []
     },
     {
+      "id": "bm25-compaction",
+      "title": "the bm25 compaction (api.RunBM25Compaction): its read of the search indexes built, each index's read of its levels and its step (bm25_compact_step), the read and the write of the rebuilds' record (search_index_rebuilds), each a transaction of its own under a 2 s statement_timeout and a 100 ms lock_timeout (store.Store.inBM25Pass), the read of a cut-off rebuild's copies, and a concurrent rebuild's key, session settings and catalog read (store.Store.rebuildSearchIndex), whose REINDEX INDEX CONCURRENTLY and leftovers' DROP INDEX CONCURRENTLY the log leaves out as a concurrent index build",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bbm25_(?:compact_step|level_counts)\\b"],
+      "frames": [
+        "store.Store.inBM25Pass",
+        "store.Store.SearchIndexRebuildLeftovers",
+        "store.Store.rebuildSearchIndex",
+        "api.bm25Compaction.tick"
+      ]
+    },
+    {
       "id": "other",
       "title": "every other transaction of the server",
       "role": "census",
@@ -771,7 +785,7 @@
     "title": "any other transaction that opens holding its first locks, which it waited for before it began (store.Pool.BeginHolding)",
     "frames": [
       "access.transferProjectOnce",
-      "api.MergeBotTeller.tellOnce",
+      "api.MergeBotTeller.Tell",
       "api.addLensFinding",
       "api.applyEditsIn",
       "api.beginArtifactWrite",

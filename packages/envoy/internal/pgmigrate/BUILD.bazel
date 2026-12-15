@@ -36,6 +36,7 @@ go_test(
         "lock_cut_test.go",
         "lock_lull_test.go",
         "lock_test.go",
+        "nontransactional_rebuild_test.go",
         "nontransactional_restore_test.go",
         "nontransactional_test.go",
         "operating_limits_test.go",

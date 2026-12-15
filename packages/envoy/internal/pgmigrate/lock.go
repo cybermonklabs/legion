@@ -1074,8 +1074,10 @@ func (l Locking) execWatched(ctx context.Context, conn *pgx.Conn, migration Migr
 			// its text, and each text here holds one: a migration's own, which concurrentIndex
 			// refused for more than one statement before the session was touched
 			// (execNonTransactional); an IndexBuild's, which IndexBuild.migration writes from two
-			// sanitized identifiers and its caller's Definition; and the drop of a build's leftover,
-			// which dropOwnLeftover writes from one sanitized identifier.
+			// sanitized identifiers and its caller's Definition; an IndexRebuild's, which
+			// IndexRebuild.migration writes from sanitized identifiers alone; and the drop of a
+			// build's leftover, which dropOwnLeftover writes from one sanitized identifier, or of a
+			// rebuild's, whose name IndexRebuildLeftovers reads quoted by format's %I.
 			_, err = conn.Exec(statementCtx, migration.SQL)
 		} else {
 			_, err = conn.Exec(ctx, migration.SQL)

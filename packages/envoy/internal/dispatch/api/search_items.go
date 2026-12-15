@@ -138,8 +138,8 @@ func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.L
 // and its pause on c; a nil latency pauses never. Before it takes the lease it reopens a finished
 // fill whose stored counts carry another fingerprint (store.ReopenStaleBM25CountsFill), then reads
 // whether the fill is done: a finished fill, the state of every boot after the first, takes no
-// lease and writes no line. A failed reopen is logged and the boot goes on; the next boot tries it
-// again.
+// lease and writes no line. A failed reopen, or one that yielded to another writer of the fill's
+// progress row, is logged and the boot goes on; the next boot tries it again.
 func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, latency *sessionanswers.Latency) {
 	var pause func(context.Context) error
 	if latency != nil {
@@ -163,10 +163,14 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 		goneLine:       "dispatch: BM25 count fill cannot read its progress row, or a table or function it uses is missing, so it cannot resume",
 	}
 	if _, err := database.ReopenStaleBM25CountsFill(ctx); err != nil {
-		if ctx.Err() != nil || loop.progressRowGone(err) {
+		switch {
+		case ctx.Err() != nil || loop.progressRowGone(err):
 			return
+		case errors.Is(err, store.ErrBM25CountsFillYielded):
+			slog.Warn("dispatch: the BM25 count fill was not reopened for counts of another fingerprint: another transaction holds its progress row; the next boot tries again")
+		default:
+			slog.Error("dispatch: reopening the BM25 count fill for counts of another fingerprint failed", "error", err)
 		}
-		slog.Error("dispatch: reopening the BM25 count fill for counts of another fingerprint failed", "error", err)
 	}
 	done, err := loop.done(ctx)
 	if err != nil {

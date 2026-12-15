@@ -13,12 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// StagingKey is the lock of repo's stagings, held before every transaction that writes a row of
-// merge_bot_stagings (StartStaging, transition, RetireStagingHalf, ConsumeStagingHalf,
-// RecordStagingRefsDeleted and the teller's notice trigger, api.MergeBotTeller.Tell), so none of
-// them waits inside its transaction for another's row. It keeps the value StartStaging took inside
-// its transaction before it was held, hashtextextended(repo, 0), so a start of a build that takes
-// it there and every writer of this one exclude each other.
+// StagingKey is the lock of repo's stagings, held before every transaction of this build that
+// writes a row of merge_bot_stagings as a staging moves (StartStaging, transition,
+// RetireStagingHalf, ConsumeStagingHalf, RecordStagingRefsDeleted and the teller's notice trigger,
+// api.MergeBotTeller.Tell). Each of them also waits for the rows it writes before BEGIN, since a
+// writer of an earlier build takes them without the key, so none waits inside its transaction for
+// another's row. NewMergeGroups marks ended rows without the key, and waits for none: it takes only
+// rows no other transaction holds (skip locked). The key keeps the value StartStaging took inside
+// its transaction before it was held, hashtextextended(repo, 0), so a start of a build that takes it
+// there and every writer of this one exclude each other.
 func StagingKey(repo string) store.AdvisoryKey {
 	return store.AdvisoryKey{
 		What:    "the merge bot stagings of " + repo,
@@ -32,17 +35,29 @@ func StagingKey(repo string) store.AdvisoryKey {
 // A writer of a build before StagingKey takes a stagings row without the key: each transaction
 // waits for its rows on the held connection before BEGIN (store.HoldStep.AwaitingRows) and takes
 // them NOWAIT as it begins. stagingRowWait and stagingRowTake are one staging's row, inFlightWait
-// and inFlightTake the repository's in-flight row, if any.
+// and inFlightTake the repository's in-flight row, if any, and leftRowWait and leftRowTake one
+// member's departure from a staging, if recorded.
 const (
 	stagingRowWait = `select 1 from merge_bot_stagings where repo=$1 and id=$2 for update`
 	stagingRowTake = stagingRowWait + ` nowait`
 	inFlightWait   = `select 1 from merge_bot_stagings where repo=$1 and ended_at is null for update`
 	inFlightTake   = inFlightWait + ` nowait`
+	leftRowWait    = `select 1 from merge_bot_staging_left where repo=$1 and staging=$2 and number=$3 for update`
+	leftRowTake    = leftRowWait + ` nowait`
 )
 
 // stagingRowHold is StagingKey(repo) with staging id's row.
 func stagingRowHold(repo string, id uuid.UUID) store.HoldStep {
 	return store.HoldKeys(StagingKey(repo)).AwaitingRows(stagingRowWait, stagingRowTake, repo, id)
+}
+
+// TellHold is what a tell of left holds from before its transaction begins (api.MergeBotTeller.Tell):
+// the repository's staging key, then the departure's row and the staging's, which the notice trigger
+// of the tell's insert marks told (merge_bot_mark_notice_told).
+func TellHold(left mergebot.StagingLeft) store.HoldStep {
+	return store.HoldKeys(StagingKey(left.Repo)).
+		AwaitingRows(leftRowWait, leftRowTake, left.Repo, left.Staging, left.Number).
+		AwaitingRows(stagingRowWait, stagingRowTake, left.Repo, left.Staging)
 }
 
 // runStaging runs apply in a transaction that holds hold from its start (store.Pool.RunHolding),

@@ -24,7 +24,7 @@ func (startup *startupState) startStoreLoops() {
 	settlementResumptionLeases, searchTermStatsLeases := leases.settlementResumption, leases.searchTermStats
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
 	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
-	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
+	embeddingProjectKeyFillLeases, searchItemsFillLeases, bm25CompactionLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill, leases.bm25Compaction
 	meaningVectorsFillLeases := leases.meaningVectorsFill
 	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
@@ -91,6 +91,12 @@ func (startup *startupState) startStoreLoops() {
 	// its batches takes the one transaction lock the fill's batches take, so two processes'
 	// workers and the fill write the table one batch at a time (api.RunSearchItemsWorker).
 	go api.RunSearchItemsWorker(ctx, database)
+	// The worker's writes compact no bm25 index (20261216004846 sets them manual): each spill of an
+	// index's memtable leaves a level-0 segment, and this loop merges them, one step of each index
+	// a tick in a transaction of its own under a 2 s statement_timeout, under the lease
+	// bm25-compaction, and rebuilds concurrently an index whose larger merges never finish within
+	// that bound (api.RunBM25Compaction).
+	go api.RunBM25Compaction(ctx, database, bm25CompactionLeases)
 	// The fill writes the row of every item stored before the triggers, once, in the background
 	// like the embeddings fill above and for the same reasons: the boot does not wait for a pass
 	// over every item, and one process of a roll makes it under the lease search-items-fill while

@@ -17,8 +17,8 @@ import (
 )
 
 // The locks the merge bot's staging, claim and tree-check writers wait for, written out as SQL
-// rather than read from the store, so each test runs as it stands at main's tip too, where every
-// one of these writers waits inside its transaction (the baseline).
+// rather than read from the store, so each test needs none of the code it judges and runs as well
+// against writers that wait for those locks inside their transactions.
 
 const holdsRepo = "acme/widgets"
 
@@ -384,9 +384,10 @@ const storeCallApplication = "merge-bot-store-call"
 // head write's lock - waits for that lock before its transaction begins (Verification v27, merge
 // bot sites): from before the wait until its write commits, every transaction of the call ends
 // within 5 s, its bounded tries included; no transaction that waited is one that wrote; each that
-// wrote began after the holder let go; and the write commits. Not parallel: the witness's
-// samplers judge gaps of 100 ms.
+// wrote began after the holder let go; and the write commits.
 func TestEveryStagingClaimAndTreeCheckWriteWaitsForItsLockBeforeItsTransaction(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the
+	// package's tests beside it could stretch.
 	for _, site := range holdSites {
 		for _, holding := range site.holdings {
 			t.Run(site.name+", "+holding, func(t *testing.T) {
@@ -411,6 +412,8 @@ func TestEveryStagingClaimAndTreeCheckWriteWaitsForItsLockBeforeItsTransaction(t
 // cancellation, leaves no transaction of its own open and no lock held, and the same write once
 // the holder let go commits.
 func TestEveryStagingClaimAndTreeCheckWriteCancelledInItsWaitLeavesNothing(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the
+	// package's tests beside it could stretch.
 	for _, site := range holdSites {
 		for _, holding := range site.holdings {
 			t.Run(site.name+", "+holding, func(t *testing.T) {
