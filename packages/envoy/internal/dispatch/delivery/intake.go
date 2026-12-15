@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -722,11 +723,7 @@ const owedWriteRedeliverLimit = time.Minute
 // each delivery after the first, to at most owedWriteRedeliverLimit. A delivered of 0, a message
 // whose count could not be read, waits base.
 func owedWriteRedeliverAfter(base time.Duration, delivered uint64) time.Duration {
-	after := base
-	for n := uint64(1); n < delivered && after < owedWriteRedeliverLimit; n++ {
-		after *= 2
-	}
-	return min(after, owedWriteRedeliverLimit)
+	return (retry.Backoff{Base: min(base, owedWriteRedeliverLimit), Cap: owedWriteRedeliverLimit}).Ceiling(int(min(delivered, 64)))
 }
 
 // headWriteRedeliverAfter is how long NATS waits before handing back an envelope whose pull
