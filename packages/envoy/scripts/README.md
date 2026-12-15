@@ -236,6 +236,8 @@ self-health tick inside the read of `recreate-live`), which is never a pass.
 It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
 `--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
 Without it the script builds each with the host `go` into `<out>/bin`.
+With it, the script refuses, before it creates or removes anything, an `--out` that shares a tree with that directory: the same directory, one inside the other, or either reached through a link to the other.
+`e2e-refill.test.sh` (`e2e_refill_test`) checks each of those refusals, and that disjoint directories pass, with stand-in programs and no NATS or listener.
 `--listener-bin` and `--natsd-bin` run other builds, such as the merge base's listener for a negative control.
 A natsd given with `--natsd-bin` must honor `-a` and `-p`:
 the run claims its address, passes it with `-a` at each start, and refuses a server that reports another host.

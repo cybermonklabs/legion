@@ -189,6 +189,21 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-x86_64: the refusal test for e2e-refill.sh's --binaries beside an --out that shares its
+# tree (stand-in binaries and, for its control, stand-in curl, flock, jq and setsid; no NATS or
+# listener).
+harness_test(
+    name = "e2e_refill_test",
+    src = "e2e-refill.test.sh",
+    data = [
+        "e2e-refill.sh",
+        "lib/listener-rig.sh",
+        "lib/nats-host.sh",
+    ],
+    deadline = 900,
+    tags = ["x86_64"],
+)
+
 # Job test-x86_64: the stack and broker-start test for lib/check-stack.sh and lib/exec-env.sh, which
 # judge-check.sh and proxy-chain-check.sh share, and judge-check.sh's result (a stand-in broker; no
 # stack). A case reads the policy loader's source.
@@ -418,9 +433,10 @@ step_test(
 # :e2e_refill_binaries (--binaries): it builds nothing. It sources lib/nats-host.sh, which claims
 # the NATS server's loopback address with that loopbackhost, and lib/listener-rig.sh, which starts
 # and stops NATS and the listener on fixed ports, in the network namespace of the test's own
-# sandbox. It runs curl, flock and jq, whose bytes LEGION_RUNNER_TOOLS holds, and setsid, of the
-# util-linux that flock is. Its evidence directory is in the target's undeclared outputs
-# (TEST_UNDECLARED_OUTPUTS_DIR), which the job's step uploads.
+# sandbox. Every other program it runs (curl, flock, jq, setsid and the shell's utilities) is a
+# host program whose bytes LEGION_RUNNER_TOOLS holds, in every test's key under --config=ci. Its
+# evidence directory is in the target's undeclared outputs (TEST_UNDECLARED_OUTPUTS_DIR), which the
+# job's step uploads.
 # keep
 harness_test(
     name = "e2e_refill",

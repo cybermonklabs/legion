@@ -56,7 +56,8 @@ Run the listener and a throwaway NATS server and prove, per scenario:
 Options:
   --binaries <dir>             run refillrig, fixturebuckets, loopbackhost, the listener and natsd
                                of this directory, built from this checkout (the Bazel target's
-                               e2e_refill_binaries), and build none, so go is not needed
+                               e2e_refill_binaries), and build none, so go is not needed; the
+                               directory must share no tree with --out
   --listener-bin, --natsd-bin  run these binaries instead of building them from this checkout or
                                taking them from --binaries, e.g. a build of the merge base for a
                                negative control. The supplied natsd must honor -a and -p.
@@ -138,7 +139,7 @@ if [[ -n "$binaries" ]]; then
     printf 'ERR: --binaries names no directory: %s\n' "$binaries" >&2
     exit 2
   fi
-  binaries="$(cd "$binaries" && pwd)"
+  binaries="$(cd -P "$binaries" && pwd -P)"
   given=(refillrig fixturebuckets loopbackhost)
   [[ -n "$listener_bin" ]] || given+=(listener)
   [[ -n "$natsd_bin" ]] || given+=(natsd)
@@ -148,6 +149,54 @@ if [[ -n "$binaries" ]]; then
       exit 2
     fi
   done
+fi
+
+# physical_path PATH prints PATH absolute, with every symlink of the part of it that exists resolved
+# (cd -P) and the rest, which does not exist yet and so holds no link, folded by its own . and ..
+# components; it creates nothing.
+physical_path() {
+  local base=$1 part
+  local -a missing=() kept=()
+  [[ "$base" == /* ]] || base="${PWD}/${base}"
+  while [[ ! -d "$base" ]]; do
+    missing=("${base##*/}" "${missing[@]}")
+    base=${base%/*}
+    [[ -n "$base" ]] || base=/
+  done
+  base="$(cd -P "$base" && pwd -P)" || return 1
+  for part in "${missing[@]}"; do
+    case "$part" in
+      '' | .) ;;
+      ..) if ((${#kept[@]})); then unset 'kept[-1]'; else base="$(dirname "$base")"; fi ;;
+      *) kept+=("$part") ;;
+    esac
+  done
+  local IFS=/
+  if ((${#kept[@]})); then
+    printf '%s/%s\n' "${base%/}" "${kept[*]}"
+  else
+    printf '%s\n' "$base"
+  fi
+}
+
+# within A B: A is B or a path inside B.
+within() {
+  [[ "$2" == / || "$1" == "$2" || "$1" == "$2"/* ]]
+}
+
+# The run replaces what its output directory holds and writes its lock there, so it never shares a
+# tree with the binaries it was given: the same directory, one inside the other, or either reached
+# through a link to the other. It refuses before it creates or removes anything.
+if [[ -n "$binaries" ]]; then
+  out_physical="$(physical_path "$out_dir")" || {
+    printf 'ERR: cannot resolve --out %s\n' "$out_dir" >&2
+    exit 2
+  }
+  if within "$out_physical" "$binaries" || within "$binaries" "$out_physical"; then
+    printf 'ERR: --out %s (%s) and --binaries %s overlap; give them separate directories\n' \
+      "$out_dir" "$out_physical" "$binaries" >&2
+    exit 2
+  fi
 fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
