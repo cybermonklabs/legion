@@ -347,9 +347,12 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
 	}
-	// The production deploys this pass's runs reached, then the attribution of merged pull
-	// requests to the deploys whose commits hold their merges, within its own allowance of calls,
-	// so a deploy recorded here can be attributed in the same pass.
+	// The reads that prove which attempt ran a passing production job, owed where a write of the
+	// release before or a lost event left them out, then the production deploys this pass's runs
+	// reached and the attribution of merged pull requests to the deploys whose commits hold their
+	// merges, within its own allowance of calls, so a deploy recorded here can be attributed in the
+	// same pass.
+	recordRead("repair deploy provenance", r.repairDeployProvenance(ctx, owner, repo, settings))
 	if _, err := RecordProductionDeploys(ctx, r.pool, settings); err != nil {
 		record("record production deploys", err)
 	}

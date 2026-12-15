@@ -99,14 +99,16 @@ type ReferencedWorkflow struct {
 // FetchedJob is one job of a FetchedRun, with its steps: the apply step's result is what tells a
 // production job that applied from one that stood down (Production.Conclusion).
 //
-// CheckRunID is the id of the job's check run, read from the check_run_url GitHub gives each job
-// (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not document that a job's
-// id is its check run's, so the check run is read from that URL alone. HeadSHA is the commit the
-// job ran at. Status is GitHub's status of the job (queued, in_progress, completed, ...), empty
-// where GitHub sent none. RunAttempt is GitHub's run_attempt of the job, nil where GitHub named
-// none: the attempt the listing is of, which for a job a re-run kept from an earlier attempt is the
-// re-run's, though the job keeps the earlier attempt's times (UpsertRunJobs).
+// ID is GitHub's id of the job, zero where GitHub sent none. CheckRunID is the id of the job's
+// check run, read from the check_run_url GitHub gives each job (`…/check-runs/<id>`), and zero
+// where that URL names none: GitHub does not document that a job's id is its check run's, so the
+// check run is read from that URL alone. HeadSHA is the commit the job ran at. Status is GitHub's
+// status of the job (queued, in_progress, completed, ...), empty where GitHub sent none. RunAttempt
+// is GitHub's run_attempt of the job, nil where GitHub named none: the attempt the listing is of,
+// which for a job a re-run kept from an earlier attempt is the re-run's, though the job keeps the
+// earlier attempt's times and is listed under a new id.
 type FetchedJob struct {
+	ID          int64
 	CheckRunID  int64
 	Name        string
 	HeadSHA     string
@@ -358,21 +360,35 @@ func fetchWorkflowRunsPage(ctx context.Context, waits pageClock, client *githuba
 // 404 is ErrRunNotFound and a 403 that is no rate limit ErrRunRefused (checkActionsAnswer). The
 // read waits between its tries on waits.
 func FetchWorkflowRun(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) (FetchedRun, error) {
+	return fetchRun(ctx, waits, client, owner, repo, fmt.Sprintf("run %d", runID),
+		fmt.Sprintf("/repos/%s/%s/actions/runs/%d", url.PathEscape(owner), url.PathEscape(repo), runID))
+}
+
+// FetchWorkflowRunAttempt fetches one attempt of a run via GET
+// /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}, the run's object as that attempt
+// stands, whichever attempt is the run's latest: its AttemptStartedAt is the attempt's own start
+// where it has started. Errors are FetchWorkflowRun's.
+func FetchWorkflowRunAttempt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64, attempt int) (FetchedRun, error) {
+	return fetchRun(ctx, waits, client, owner, repo, fmt.Sprintf("run %d attempt %d", runID, attempt),
+		fmt.Sprintf("/repos/%s/%s/actions/runs/%d/attempts/%d", url.PathEscape(owner), url.PathEscape(repo), runID, attempt))
+}
+
+// fetchRun reads the run object at path, which what names in errors.
+func fetchRun(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, what, path string) (FetchedRun, error) {
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
-		return FetchedRun{}, fmt.Errorf("mint installation token for %s/%s run %d: %w", owner, repo, runID, err)
+		return FetchedRun{}, fmt.Errorf("mint installation token for %s/%s %s: %w", owner, repo, what, err)
 	}
-	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d", url.PathEscape(owner), url.PathEscape(repo), runID)
 	body, status, header, err := readGitHubPage(ctx, waits, client, token, path)
 	if err != nil {
-		return FetchedRun{}, fmt.Errorf("fetch %s/%s run %d: %w", owner, repo, runID, err)
+		return FetchedRun{}, fmt.Errorf("fetch %s/%s %s: %w", owner, repo, what, err)
 	}
 	if err := checkActionsAnswer(status, header, body, ErrRunNotFound); err != nil {
-		return FetchedRun{}, fmt.Errorf("fetch %s/%s run %d: %w", owner, repo, runID, err)
+		return FetchedRun{}, fmt.Errorf("fetch %s/%s %s: %w", owner, repo, what, err)
 	}
 	var item workflowRunItem
 	if err := json.Unmarshal(body, &item); err != nil {
-		return FetchedRun{}, fmt.Errorf("decode %s/%s run %d: %w", owner, repo, runID, err)
+		return FetchedRun{}, fmt.Errorf("decode %s/%s %s: %w", owner, repo, what, err)
 	}
 	return fetchedRunFromItem(item), nil
 }
@@ -404,6 +420,7 @@ type jobsPayload struct {
 }
 
 type jobItem struct {
+	ID          int64      `json:"id"`
 	CheckRunURL string     `json:"check_run_url"`
 	Name        string     `json:"name"`
 	HeadSHA     string     `json:"head_sha"`
@@ -438,6 +455,14 @@ func ListWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp
 func ListWorkflowRunAttemptJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64, attempt int) ([]FetchedJob, error) {
 	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/attempts/%d/jobs?", url.PathEscape(owner), url.PathEscape(repo), runID, attempt)
 	return readRunPages(ctx, waits, client, owner, repo, fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt), path, runJobsPageSize, true, DecodeJobsPage)
+}
+
+// ListWorkflowRunJobsOfEveryAttempt lists the jobs of every attempt of a run via GET
+// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=all, each with the run_attempt of the
+// attempt it is listed under, read whole as ListWorkflowRunAttemptJobs reads one attempt's.
+func ListWorkflowRunJobsOfEveryAttempt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, error) {
+	path := fmt.Sprintf("/repos/%s/%s/actions/runs/%d/jobs?filter=all&", url.PathEscape(owner), url.PathEscape(repo), runID)
+	return readRunPages(ctx, waits, client, owner, repo, fmt.Sprintf("jobs of every attempt of %s/%s run %d", owner, repo, runID), path, runJobsPageSize, true, DecodeJobsPage)
 }
 
 // readRunPages reads every page of one of a run's listings whose answer names how many items it
@@ -507,7 +532,7 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 			steps[n] = FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion}
 		}
 		jobs[i] = FetchedJob{
-			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status, RunAttempt: j.RunAttempt,
+			ID: j.ID, CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status, RunAttempt: j.RunAttempt,
 			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
 		}
 	}
@@ -716,12 +741,15 @@ func StoredRun(repo string, kind DeliveryRunKind, run FetchedRun) DeliveryRun {
 	}
 }
 
+// RunJobs is the stored form of a jobs listing of run runID: each job with its GitHub identity and
+// steps (its observation, UpsertRunJobs), and, for a job the production rule names where it names
+// an apply step, that step's conclusion.
 func RunJobs(repo string, runID int64, fetched []FetchedJob, production Production) []DeliveryRunJob {
 	jobs := make([]DeliveryRunJob, len(fetched))
 	for i, job := range fetched {
 		jobs[i] = DeliveryRunJob{
-			Repo: repo, RunID: runID, Name: job.Name, RunAttempt: job.RunAttempt, StartedAt: job.StartedAt,
-			CompletedAt: job.CompletedAt, Conclusion: mapJobConclusion(job.Conclusion),
+			Repo: repo, RunID: runID, Name: job.Name, JobID: job.ID, HeadSHA: job.HeadSHA, RunAttempt: job.RunAttempt,
+			StartedAt: job.StartedAt, CompletedAt: job.CompletedAt, Conclusion: mapJobConclusion(job.Conclusion), Steps: job.Steps,
 		}
 		if production.ApplyStep == nil || !slices.Contains(production.JobNames, job.Name) {
 			continue

@@ -160,104 +160,138 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy displaymodel.Dep
 	return deploy, true, nil
 }
 
-// productionDeployCandidatesQuery selects, for each deploy run on main with a passing production
-// job execution (delivery_job_executions), the execution its deploy is to name and the change that
-// makes to the deploy, by the same class-derived literal set as shippingJobs. An execution passes
-// where its job passed and, where $3 names an apply step, no listing of it was read for that step
-// or one found the step passed, as Production.Conclusion reads a job. Executions are kept per
-// start, so a later attempt's failed, skipped or running job, which replaces the run's job row,
-// does not hide an earlier attempt's pass, and a job a re-run kept is the execution it kept.
-//
-// The attempt that ran an execution listed at lowest attempt n is 1 for n of 1, n where it started
-// once attempt n had started (delivery_run_attempts), and else, where every attempt between 1 and n
-// has a known start, the latest attempt before n that started before it, attempt 1 starting with
-// the run; otherwise it is unknown, as for an execution no listing named. An execution ranks by its
-// attempt, or where that is unknown by the latest attempt known to have started before it, which
-// no attempt it ran in precedes: the deploy names the first execution to pass of the latest-ranked
-// attempt, the first by name among those completing together, as Production.Job takes a listing's.
-//
-// The change is new for a run with no deploy. For a deploy that names that execution already, or
-// whose execution is the one its completion names where it was recorded before it named one, it is
-// a rename where the run's URL or the execution's known attempt is not the deploy's, and a move
-// where the run's commit is not. Otherwise it is a move to an execution of a later-ranked attempt
-// than the deploy's own, a correction to one of the same attempt (an earlier pass a listing showed
-// late, or the next to pass where the deploy's no longer does), and nothing for an earlier attempt:
-// the deploy names an attempt that already deployed the build. A deploy recorded before it named an
-// execution changes only for an execution stored after the first its run had: one a re-run ran
-// since, not history its run held, which the migration copied with one time. The deploy's attempt
-// is the execution's, unknown where it is, except that a rename keeps the deploy's own.
-var productionDeployCandidatesQuery = `with execution as (
-			select e.run_id, e.name, e.started_at, e.completed_at, e.first_stored_at,
-				e.conclusion in (` + passingJobConclusionsSQL + `) and e.completed_at is not null
-					and ($3::text is null or e.apply_step_conclusions -> $3 is null
-						or e.apply_step_conclusions ->> $3 in (` + passingJobConclusionsSQL + `)) as passes,
-				case
-					when e.listing_attempt = 1 then 1
-					when listed.started_at is null then null
-					when e.started_at >= listed.started_at then e.listing_attempt
-					when (select count(*) from delivery_run_attempts a where a.repo = e.repo and a.run_id = e.run_id
-							and a.attempt > 1 and a.attempt < e.listing_attempt) = e.listing_attempt - 2
-						then coalesce((select max(a.attempt) from delivery_run_attempts a where a.repo = e.repo and a.run_id = e.run_id
-							and a.attempt > 1 and a.attempt < e.listing_attempt and a.started_at <= e.started_at), 1)
-				end as ran_attempt,
-				coalesce((select max(a.attempt) from delivery_run_attempts a where a.repo = e.repo and a.run_id = e.run_id
-					and a.started_at <= e.started_at and (e.listing_attempt is null or a.attempt <= e.listing_attempt)), 1) as attempt_floor
+// observationBounds is a lateral read, over the job observation o, of the known starts of the
+// attempts of o's run up to its listing attempt (delivery_run_attempts, a conflicted one unknown):
+// below, the latest of them at or before o's start, and above, the earliest after it.
+const observationBounds = `cross join lateral (
+			select max(a.attempt) filter (where a.started_at <= o.started_at) as below,
+				min(a.attempt) filter (where a.started_at > o.started_at) as above
+			from delivery_run_attempts a
+			where a.repo = o.repo and a.run_id = o.run_id and a.attempt <= o.listing_attempt
+				and a.started_at is not null and not a.conflicted
+		) b`
+
+// observationAttempt is the attempt that ran the job observation o, by its bounds b
+// (observationBounds), and null where they do not prove one: attempt k ran it where k started at or
+// before it and k+1 after it, bounded by its listing attempt, which nothing after can have run it.
+// The run's first attempt starts before any of its jobs, so k of 1 needs no start of its own. Known
+// starts that do not rise with their attempts around the job prove nothing.
+const observationAttempt = `case when o.listing_attempt is not null and o.started_at is not null
+			and (b.above is null or b.above > coalesce(b.below, 1))
+			and (coalesce(b.below, 1) = o.listing_attempt or b.above = coalesce(b.below, 1) + 1)
+		then coalesce(b.below, 1) end`
+
+// productionCandidatesSQL selects, as candidate, each passing production observation of a deploy
+// run of $1 on main, by the class-derived literal set shippingJobs uses, with the attempt that ran
+// it and its bounds. A job passes where its conclusion passes and, where $3 names an apply step, the
+// step passed, or no listing read it, as Production.Conclusion reads a job: a step a listing read
+// unconcluded, or found absent from the job, refuses it. Its commit is the one GitHub names on the
+// job, the run's where it named none.
+var productionCandidatesSQL = `candidate as (
+			select o.id, o.run_id, o.name, o.listing_attempt, o.github_job_id, o.started_at, o.completed_at,
+				coalesce(o.head_sha, r.head_sha) as commit_sha, r.url, b.below, b.above, ` + observationAttempt + ` as attempt
 			from delivery_runs r
-			join delivery_job_executions e on e.repo = r.repo and e.run_id = r.run_id and e.name = any($2)
-			left join delivery_run_attempts listed on listed.repo = e.repo and listed.run_id = e.run_id and listed.attempt = e.listing_attempt
+			join delivery_job_observations o on o.repo = r.repo and o.run_id = r.run_id and o.name = any($2)
+			` + observationBounds + `
 			where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main'
-		), ranked as (
-			select x.*, coalesce(x.ran_attempt, x.attempt_floor) as rank_attempt from execution x
-		), chosen as (
-			select distinct on (run_id) * from ranked where passes order by run_id, rank_attempt desc, completed_at, name
-		), first_stored as (
-			select run_id, min(first_stored_at) as at from ranked group by run_id
-		), named as (
-			select distinct on (x.run_id) x.run_id, x.name, x.started_at, x.rank_attempt
-			from ranked x join deploys d on d.source = 'delivery_run' and d.run_id = x.run_id
-			where (d.run_job_name is not null and x.name = d.run_job_name and x.started_at = d.run_job_started_at)
-				or (d.run_job_name is null and x.completed_at = d.run_completed_at)
-			order by x.run_id, x.name
-		), change as (
-			select y.run_id, r.head_sha, r.url, y.name, y.started_at, y.completed_at,
-				coalesce(y.ran_attempt, case when n.name = y.name and n.started_at = y.started_at then d.run_attempt end) as attempt,
-				case
-					when d.id is null then 'new'
-					when n.name = y.name and n.started_at = y.started_at then
-						case
-							when d.commit_sha is distinct from r.head_sha then 'move'
-							when d.url is distinct from r.url or coalesce(y.ran_attempt, d.run_attempt) is distinct from d.run_attempt then 'rename'
-						end
-					when d.run_job_name is null and y.first_stored_at <= f.at then null
-					when n.run_id is null or y.rank_attempt > n.rank_attempt then 'move'
-					when y.rank_attempt = n.rank_attempt then 'correct'
-				end as action,
-				d.deployed_at, d.run_completed_at, d.run_job_name, d.run_job_started_at
-			from chosen y
-			join delivery_runs r on r.repo = $1 and r.run_id = y.run_id
-			join first_stored f on f.run_id = y.run_id
+				and o.conclusion in (` + passingJobConclusionsSQL + `) and o.completed_at is not null
+				and ($3::text is null
+					or case when o.steps ? $3 then o.steps -> $3 ->> 'conclusion' in (` + passingJobConclusionsSQL + `)
+						else not o.steps_listed end)
+		)`
+
+// chosenSQL selects, as chosen, for each deploy run with a passing production job whose attempt is
+// proved (candidate, productionCandidatesSQL), the job its deploy is to name: the first to pass of
+// the latest attempt that ran one, the first by name among those completing together, as
+// Production.Job takes a listing's, and the original over a re-run's copy of it. A job whose
+// attempt is not proved waits for the reads that prove it (Reconcile.RepairDeployProvenance).
+const chosenSQL = `chosen as (
+			select distinct on (run_id) * from candidate where attempt is not null
+			order by run_id, attempt desc, completed_at, name, listing_attempt, github_job_id, id
+		)`
+
+// deployDecisionSQL joins each run's chosen job y (chosenSQL) to what the change of its deploy
+// reads: the cutover (cut, delivery_deploy_cutover), the run's deploy d, the start of y's attempt
+// (started), the observation d names where it still has d's commit and completion (s), whatever
+// names the production rule holds now, and the latest attempt of the jobs with d's commit and
+// completion (own), null while the attempt of one of them is not proved.
+const deployDecisionSQL = `from chosen y
+			cross join (select (select completed_through from delivery_deploy_cutover) as at) cut
 			left join deploys d on d.source = 'delivery_run' and d.run_id = y.run_id
-			left join named n on n.run_id = y.run_id
+			left join delivery_run_attempts started on started.repo = $1 and started.run_id = y.run_id and started.attempt = y.attempt
+				and started.started_at is not null and not started.conflicted
+			left join lateral (
+				select o.id, b.below, ` + observationAttempt + ` as attempt
+				from delivery_job_observations o
+				join delivery_runs r on r.repo = o.repo and r.run_id = o.run_id
+				` + observationBounds + `
+				where o.id = d.source_job_observation and o.repo = $1 and o.run_id = d.run_id
+					and coalesce(o.head_sha, r.head_sha) = d.commit_sha and o.completed_at = d.run_completed_at
+			) s on true
+			left join lateral (
+				select case when count(*) = count(x.attempt) then max(x.attempt) end as attempt
+				from (
+					select ` + observationAttempt + ` as attempt
+					from delivery_job_observations o
+					join delivery_runs r on r.repo = o.repo and r.run_id = o.run_id
+					` + observationBounds + `
+					where o.repo = $1 and o.run_id = d.run_id and o.completed_at = d.run_completed_at
+						and coalesce(o.head_sha, r.head_sha) = d.commit_sha
+				) x
+			) own on true`
+
+// productionDeployCandidatesQuery selects, for each deploy run of $1 on main with a passing
+// production job whose attempt is proved, the job its deploy is to name (chosenSQL) and the change
+// that makes to the deploy.
+//
+// The change is new for a run with no deploy. A deploy whose observation (source_job_observation)
+// still has its commit and completion is renamed where it is the chosen job but names another
+// attempt or URL; moved to the chosen job of a later attempt than its own; corrected, owing nothing,
+// to the chosen job of its own attempt where that has another completion; and changes for no job of
+// an earlier attempt, whatever the rule names now: that attempt already deployed the build. A
+// deploy with no such observation, recorded before the migration or moved by the release before it,
+// is renamed, owing nothing, to the chosen job where that has its commit and completion, whenever
+// that job completed; and it is moved to one of an attempt that started after its completion, or of
+// a later attempt than any job with its completion, or corrected to one of that attempt, only for a
+// job that completed after the cutover (delivery_deploy_cutover). A job that completed at or before
+// the cutover creates no deploy: the release before decided it.
+var productionDeployCandidatesQuery = `with ` + productionCandidatesSQL + `, ` + chosenSQL + `, change as (
+			select y.*, d.deployed_at, d.run_completed_at,
+				case
+					when d.id is null then case when cut.at is null or y.completed_at > cut.at then 'new' end
+					when s.id is not null then
+						case
+							when s.id = y.id then case when d.run_attempt is distinct from y.attempt or d.url is distinct from y.url then 'rename' end
+							when s.attempt is null or y.attempt < s.attempt then null
+							when y.attempt > s.attempt then case when cut.at is null or y.completed_at > cut.at then 'move' end
+							when y.commit_sha is distinct from d.commit_sha then 'move'
+							when y.completed_at <> d.run_completed_at then 'correct'
+						end
+					when y.commit_sha = d.commit_sha and y.completed_at = d.run_completed_at then 'rename'
+					when cut.at is not null and y.completed_at <= cut.at then null
+					when y.attempt > 1 and d.run_completed_at < started.started_at then 'move'
+					when own.attempt is null or y.attempt < own.attempt then null
+					when y.attempt > own.attempt or y.commit_sha is distinct from d.commit_sha then 'move'
+					else 'correct'
+				end as action
+			` + deployDecisionSQL + `
 		)
-		select run_id, head_sha, url, name, started_at, completed_at, attempt, action, deployed_at, run_completed_at,
-			run_job_name, run_job_started_at
+		select run_id, commit_sha, url, id, completed_at, attempt, action, deployed_at, run_completed_at
 		from change where action is not null
 		order by completed_at, run_id`
 
 // RecordProductionDeploys observes each successful production job in completion order, and names
-// on each deploy the execution of it and the attempt that ran it (productionDeployCandidatesQuery).
-// It judges the stored executions by the settings' production rule as they stand when it runs, so
-// a listing read under an older rule hides no apply step conclusion that another listing read. A
-// job no listing read for the configured apply step counts by its own conclusion, as
-// Production.Conclusion and every other reader count it. A deploy it recorded stays where no
-// execution of its run passes any more: its deploy.recorded events may be out already, and pull
-// requests attributed to it (pull_request_deploys) hold its row.
+// on each deploy the job it was recorded from and the attempt that ran it
+// (productionDeployCandidatesQuery). It judges the stored observations by the settings' production
+// rule as they stand when it runs. A deploy it recorded stays where no job of its run passes any
+// more: its deploy.recorded events may be out already, and pull requests attributed to it
+// (pull_request_deploys) hold its row.
 // The source completion is stored separately from deployed_at: a rerun of the current build must
 // be remembered without starting a new interval for its existing results. A deploy of a new build
 // owes its deploy.recorded events (fanned_out_at null), which the fan-out worker appends after the
 // commit; the first deploys a repository records, a rerun of the current build, a rename and a
-// correction owe none. A rename keeps the deploy's time, and a correction moves it only where it
-// was the completion of the execution the deploy named.
+// correction owe none, and the last two keep the row's fan-out as it stands. A rename keeps the
+// deploy's time, and a correction moves it only where it was the deploy's completion.
 func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings DeliverySettings) (int, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -280,22 +314,18 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 		return 0, err
 	}
 	type candidate struct {
-		deploy displaymodel.Deploy
-		// job is the execution the deploy is to name; action is new, move, correct or rename.
-		jobName    *string
-		jobStarted *time.Time
-		action     string
-		// deployedAt, completedAt, namedJob and namedStarted are the run's deploy as it stands, nil
-		// where it has none or names no execution.
+		deploy      displaymodel.Deploy
+		observation int64
+		// action is new, move, correct or rename; deployedAt and completedAt are the run's deploy as
+		// it stands, nil where it has none.
+		action                  string
 		deployedAt, completedAt *time.Time
-		namedJob                *string
-		namedStarted            *time.Time
 	}
 	var candidates []candidate
 	for rows.Next() {
 		c := candidate{deploy: displaymodel.Deploy{Repo: settings.DeployRepo, Program: "delivery", Source: "delivery_run", RecordedBy: DeployedEventActor}}
-		if err := rows.Scan(&c.deploy.RunID, &c.deploy.Commit, &c.deploy.URL, &c.jobName, &c.jobStarted, &c.deploy.DeployedAt,
-			&c.deploy.RunAttempt, &c.action, &c.deployedAt, &c.completedAt, &c.namedJob, &c.namedStarted); err != nil {
+		if err := rows.Scan(&c.deploy.RunID, &c.deploy.Commit, &c.deploy.URL, &c.observation, &c.deploy.DeployedAt,
+			&c.deploy.RunAttempt, &c.action, &c.deployedAt, &c.completedAt); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -321,18 +351,16 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 			return 0, err
 		}
 		completed := deploy.DeployedAt
-		same := current.ID != 0 && current.Commit == deploy.Commit
-		jobName, jobStarted := c.jobName, c.jobStarted
 		owes := false
 		switch c.action {
 		case "rename":
 			deploy.DeployedAt = *c.deployedAt
-			jobName, jobStarted = c.namedJob, c.namedStarted
 		case "correct":
-			if c.completedAt == nil || !c.deployedAt.Equal(*c.completedAt) {
+			if !c.deployedAt.Equal(*c.completedAt) {
 				deploy.DeployedAt = *c.deployedAt
 			}
 		default:
+			same := current.ID != 0 && current.Commit == deploy.Commit
 			if same {
 				deploy.DeployedAt = current.DeployedAt
 			}
@@ -344,16 +372,16 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 		owed = owed || owes
 		if _, err := tx.Exec(ctx, `insert into deploys
 			(repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_by, run_completed_at,
-				run_job_name, run_job_started_at, fanned_out_at)
-			values ($1, 'delivery', $2, $3, 'delivery_run', $4, $5, $6, $7, $8, $9, $10, case when $11::bool then null else now() end)
+				source_job_observation, fanned_out_at)
+			values ($1, 'delivery', $2, $3, 'delivery_run', $4, $5, $6, $7, $8, $9, case when $10::bool then null else now() end)
 			on conflict (source, run_id) where run_id is not null do update set
 				commit_sha = excluded.commit_sha, deployed_at = excluded.deployed_at,
 				run_attempt = excluded.run_attempt, url = excluded.url, run_completed_at = excluded.run_completed_at,
-				run_job_name = excluded.run_job_name, run_job_started_at = excluded.run_job_started_at,
-				fanned_out_at = case when $11::bool then null else deploys.fanned_out_at end,
-				fan_out_cursor = case when $11::bool then null else deploys.fan_out_cursor end`,
+				source_job_observation = excluded.source_job_observation,
+				fanned_out_at = case when $10::bool then null else deploys.fanned_out_at end,
+				fan_out_cursor = case when $10::bool then null else deploys.fan_out_cursor end`,
 			deploy.Repo, deploy.Commit, deploy.DeployedAt, deploy.RunID, deploy.RunAttempt, deploy.URL, actor, completed,
-			jobName, jobStarted, owes); err != nil {
+			c.observation, owes); err != nil {
 			return 0, err
 		}
 	}

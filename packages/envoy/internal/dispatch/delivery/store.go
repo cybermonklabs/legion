@@ -632,8 +632,10 @@ func scanRun(row pgx.Row, extra ...any) (DeliveryRun, error) {
 // more-complete write simply wins — there is no ordering to get wrong because every write states
 // the run's whole current fields, not a delta. It also records when the run's attempt started
 // (delivery_run_attempts), where GitHub gave that start once the attempt started
-// (DeliveryRun.AttemptStartedAt), which a later read never moves earlier, so the attempt that ran a
-// job a re-run kept can be told after the run's row has moved to a later attempt.
+// (DeliveryRun.AttemptStartedAt), so the attempt that ran a job a re-run kept can be told after the
+// run's row has moved to a later attempt. A start that differs from one recorded before marks the
+// attempt conflicted, which reads as no start until the read of that attempt alone answers
+// (RecordAttemptRead), unless that read already answered.
 func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 	var conclusion *string
 	if run.Conclusion != nil {
@@ -661,8 +663,11 @@ func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 		if err != nil || run.RunAttempt == nil || run.AttemptStartedAt == nil {
 			return err
 		}
-		_, err = q.Exec(ctx, `insert into delivery_run_attempts (repo, run_id, attempt, started_at) values ($1, $2, $3, $4)
-			on conflict (repo, run_id, attempt) do update set started_at = greatest(delivery_run_attempts.started_at, excluded.started_at)`,
+		_, err = q.Exec(ctx, `insert into delivery_run_attempts as a (repo, run_id, attempt, started_at) values ($1, $2, $3, $4)
+			on conflict (repo, run_id, attempt) do update set
+				started_at = coalesce(a.started_at, excluded.started_at),
+				conflicted = a.conflicted or (a.read_at is null and a.started_at is not null)
+			where a.started_at is distinct from excluded.started_at`,
 			run.Repo, run.RunID, *run.RunAttempt, *run.AttemptStartedAt)
 		return err
 	})
@@ -707,7 +712,9 @@ var ErrRunGone = errors.New("the run is not stored")
 // run's end changes nothing. Reaching here means ListWorkflowRunJobs just succeeded for this run,
 // so this also clears jobs_unfetchable_at/jobs_unfetchable_reason to null: a successful listing is
 // itself the "it is fetchable after all" signal, the same way a successful UpsertPullRequest
-// clears unfetchable_at/unfetchable_reason.
+// clears unfetchable_at/unfetchable_reason. Of a deploy run, it also writes every listed job's
+// observation (observationWrites), whatever the job row's upsert kept, so a later attempt's row
+// does not hide an earlier attempt's pass.
 //
 // One statement locks the run for no key update, then upserts its jobs in name order, then takes
 // the change log's advisory lock in its triggers (lockChangesStatement). Its primary query, which
@@ -723,19 +730,22 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 			}
 		}
 	}
-	// One statement writes each job row once, so a listing that repeats a name is folded here by the
+	observed, err := observationsOf(jobs)
+	if err != nil {
+		return fmt.Errorf("write the jobs of run %d: %w", runID, err)
+	}
+	// One statement writes each name once, so a listing that repeats a name is folded here by the
 	// statement's own rule (a finished job is never replaced by an unfinished one), leaving the
-	// stored row as writing each job in turn would. Executions are written from every listed job:
-	// a name is GitHub's display name, which two jobs of one run can share.
-	type jobRow struct {
+	// stored row as writing each job in turn would.
+	type foldedJob struct {
 		name                                       string
-		attempt                                    *int
 		startedAt, completedAt                     *time.Time
 		conclusion, applyStep, applyStepConclusion *string
 	}
-	listed := make([]jobRow, len(jobs))
-	for i, job := range jobs {
-		row := jobRow{name: job.Name, attempt: job.RunAttempt, startedAt: job.StartedAt, completedAt: job.CompletedAt, applyStep: job.ApplyStep}
+	index := make(map[string]int, len(jobs))
+	folded := make([]foldedJob, 0, len(jobs))
+	for _, job := range jobs {
+		row := foldedJob{name: job.Name, startedAt: job.StartedAt, completedAt: job.CompletedAt, applyStep: job.ApplyStep}
 		if job.Conclusion != nil {
 			c := string(*job.Conclusion)
 			row.conclusion = &c
@@ -744,14 +754,9 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 			c := string(*job.ApplyStepConclusion)
 			row.applyStepConclusion = &c
 		}
-		listed[i] = row
-	}
-	index := make(map[string]int, len(listed))
-	folded := make([]jobRow, 0, len(listed))
-	for _, row := range listed {
-		i, seen := index[row.name]
+		i, seen := index[job.Name]
 		if !seen {
-			index[row.name] = len(folded)
+			index[job.Name] = len(folded)
 			folded = append(folded, row)
 			continue
 		}
@@ -759,36 +764,24 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 			folded[i] = row
 		}
 	}
-	slices.SortFunc(folded, func(a, b jobRow) int { return strings.Compare(a.name, b.name) })
-	type jobColumns struct {
-		names           []string
-		attempts        []*int
-		started         []*time.Time
-		completed       []*time.Time
-		conclusions     []*string
-		steps           []*string
-		stepConclusions []*string
+	slices.SortFunc(folded, func(a, b foldedJob) int { return strings.Compare(a.name, b.name) })
+	names := make([]string, len(folded))
+	started := make([]*time.Time, len(folded))
+	completed := make([]*time.Time, len(folded))
+	conclusions := make([]*string, len(folded))
+	steps := make([]*string, len(folded))
+	stepConclusions := make([]*string, len(folded))
+	for i, row := range folded {
+		names[i], started[i], completed[i], conclusions[i], steps[i], stepConclusions[i] =
+			row.name, row.startedAt, row.completedAt, row.conclusion, row.applyStep, row.applyStepConclusion
 	}
-	columnsOf := func(rows []jobRow) jobColumns {
-		c := jobColumns{
-			names: make([]string, len(rows)), attempts: make([]*int, len(rows)),
-			started: make([]*time.Time, len(rows)), completed: make([]*time.Time, len(rows)),
-			conclusions: make([]*string, len(rows)), steps: make([]*string, len(rows)), stepConclusions: make([]*string, len(rows)),
-		}
-		for i, row := range rows {
-			c.names[i], c.attempts[i], c.started[i], c.completed[i], c.conclusions[i], c.steps[i], c.stepConclusions[i] =
-				row.name, row.attempt, row.startedAt, row.completedAt, row.conclusion, row.applyStep, row.applyStepConclusion
-		}
-		return c
-	}
-	rows, executions := columnsOf(folded), columnsOf(listed)
 	// An empty listing (GitHub has not created a running run's jobs yet) writes the run row alone:
 	// its arrays are empty, and the jobs' upsert inserts nothing.
 	var found bool
 	return appliedOnce(ctx, pool, effectRunJobs, func(q dbWriter) error {
 		if err := q.QueryRow(ctx, `
 		with locked as materialized (
-			select repo, run_id from delivery_runs where repo = $1 and run_id = $2 for no key update
+			select repo, run_id, kind from delivery_runs where repo = $1 and run_id = $2 for no key update
 		), run as (
 			update delivery_runs r
 			set jobs_unfetchable_at = null, jobs_unfetchable_reason = null, jobs_complete = r.jobs_complete or $9
@@ -807,18 +800,9 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 				apply_step = excluded.apply_step,
 				apply_step_conclusion = excluded.apply_step_conclusion
 			where delivery_run_jobs.completed_at is null or excluded.completed_at is not null
-		), executions as (
-			-- Every listed job of a deploy run that started, with the attempt the listing is of, whatever
-			-- the job row's upsert kept: a later attempt's row does not erase an earlier attempt's pass.
-			select delivery_job_execution_write(locked.repo, locked.run_id, job.name, job.attempt, job.started_at,
-				job.completed_at, job.conclusion, job.apply_step, job.apply_step_conclusion)
-			from locked cross join unnest($10::text[], $11::integer[], $12::timestamptz[], $13::timestamptz[], $14::text[], $15::text[], $16::text[])
-				as job (name, attempt, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
-		)
-		select exists (select 1 from locked) from (select count(*) from executions) as written
-	`, repo, runID, rows.names, rows.started, rows.completed, rows.conclusions, rows.steps, rows.stepConclusions, complete,
-			executions.names, executions.attempts, executions.started, executions.completed, executions.conclusions,
-			executions.steps, executions.stepConclusions).Scan(&found); err != nil {
+		), `+observationWrites(10)+`
+		select exists (select 1 from locked)
+	`, append([]any{repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete}, observed.arguments()...)...).Scan(&found); err != nil {
 			return fmt.Errorf("write the jobs of run %d: %w", runID, err)
 		}
 		if !found {

@@ -91,6 +91,10 @@ import (
 //     and prclose/close.go and records.go, the close of stale pull requests that a pass runs on
 //     its own context after its head refresh (delivery.Reconcile.ClosePullRequests), which the
 //     row leaves off.
+//   - deploy_provenance: delivery/provenance.go and github_runs.go (FetchWorkflowRunAttempt and
+//     ListWorkflowRunJobsOfEveryAttempt), from the provenance repair a reconcile pass runs before
+//     it records deploys (delivery.Reconcile.RepairDeployProvenance), which tags its own context;
+//     the row runs the repair alone, over a deploy run whose attempt start it owes a read of.
 //   - ci_reconcile: cireconcile/pass.go, start.go, apps.go and heads.go, from the leased pass,
 //     start.go's from the start read of a process's first pass (readStart), whose query of the
 //     CI rollups of the heads it takes up (askRollups's RepositoryToken, queryRollups's GraphQL)
@@ -429,6 +433,26 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(record).FirstPassAtStart().
 					Run(ctx, reconcileLeases)
 			})
+		}},
+		{"deploy_provenance", "the provenance repair of the delivery reconcile's pass (delivery.Reconcile.RepairDeployProvenance)", "deploy_provenance", func(t *testing.T) {
+			// A passing production job a listing names under attempt 2, whose start no answer
+			// named: the repair owes the read of attempt 2's start.
+			started := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+			if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
+				Repo: "acme/deploy", RunID: 9002, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha9002", HeadCommitAt: started,
+				StartedAt: started, URL: "https://github.com/acme/deploy/actions/runs/9002", HeadBranch: new("main"), RunAttempt: new(2),
+			}); err != nil {
+				t.Fatalf("seed the re-run deploy run: %v", err)
+			}
+			if err := delivery.UpsertRunJobs(t.Context(), database.Pool, "acme/deploy", 9002, []delivery.DeliveryRunJob{{
+				Repo: "acme/deploy", RunID: 9002, Name: "production", JobID: 90021, RunAttempt: new(2), StartedAt: &started,
+				CompletedAt: new(started.Add(time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess),
+			}}, true); err != nil {
+				t.Fatalf("seed the re-run's production job: %v", err)
+			}
+			if err := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RepairDeployProvenance(t.Context()); err != nil {
+				t.Fatalf("repair the deploy provenance: %v", err)
+			}
 		}},
 		{"ci_reconcile", "the CI reconcile's leased pass (cireconcile.Reconciler.Pass): its start read's query of the CI rollups (readStart), its heads, and its read of the CI-results run an event missed (delivery.CIResults.Read)", "ci_reconcile", func(t *testing.T) {
 			// A second head with no record beside seedCIReconcileHead's: the start read asks for no

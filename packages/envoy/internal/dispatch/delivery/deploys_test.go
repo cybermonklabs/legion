@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.T) {
@@ -107,12 +109,13 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 }
 
 // TestAWorkflowRunKeepsItsKnownOrUnknownAttempt: the run stores the attempt GitHub names for it, and
-// its deploy the attempt that ran the production job that passed, each unknown where GitHub names
-// none. A re-run of a run's failed jobs alone runs its passed production job no more: GitHub lists
-// that job under the re-run's attempt with the times of the attempt that ran it, which started
-// before the re-run did. Where GitHub gives a re-run no run_started_at, or answers for it before it
-// starts, when its run_started_at can still be that of the attempt before it, its start is unknown,
-// so a job listed under it may be one it kept, and the deploy's attempt is unknown.
+// its deploy the attempt that ran the production job that passed, recorded only once the attempt
+// is proved. A re-run of a run's failed jobs alone runs its passed production job no more: GitHub
+// lists that job under the re-run's attempt with the times of the attempt that ran it, which
+// started before the re-run did. Where GitHub names no attempt, gives a re-run no run_started_at, or
+// answers for it before it starts, when its run_started_at can still be that of the attempt before
+// it, the job's attempt is not proved, and no deploy is recorded. A deploy the release before
+// recorded with no attempt sends it as an explicit null.
 func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -146,7 +149,7 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 			if !sameAttempt(stored.RunAttempt, test.wantRun) {
 				t.Fatalf("stored attempt = %s, want %s", deployAttemptText(stored.RunAttempt), deployAttemptText(test.wantRun))
 			}
-			fetched, _, err := DecodeJobsPage(fmt.Appendf(nil, `{"total_count":1,"jobs":[{"name":%q%s,"status":"completed","conclusion":"success","started_at":"2026-11-20T00:30:00Z","completed_at":"2026-11-20T01:00:00Z"}]}`,
+			fetched, _, err := DecodeJobsPage(fmt.Appendf(nil, `{"total_count":1,"jobs":[{"id":7001,"name":%q%s,"status":"completed","conclusion":"success","started_at":"2026-11-20T00:30:00Z","completed_at":"2026-11-20T01:00:00Z"}]}`,
 				settings.Production().JobNames[0], test.jobAttempt))
 			if err != nil {
 				t.Fatal(err)
@@ -158,25 +161,56 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 				t.Fatal(err)
 			}
 			deploys, err := CurrentDeploys(ctx, pool, "acme/widgets")
-			if err != nil || len(deploys) != 1 {
-				t.Fatalf("deploy record = %+v, %v", deploys, err)
-			}
-			if got := deploys[0].RunAttempt; !sameAttempt(got, test.wantDeploy) {
-				t.Fatalf("deploy attempt = %s, want %s", deployAttemptText(got), deployAttemptText(test.wantDeploy))
-			}
-			wire, err := json.Marshal(deploys[0])
 			if err != nil {
 				t.Fatal(err)
 			}
-			var decoded map[string]any
-			if err := json.Unmarshal(wire, &decoded); err != nil {
-				t.Fatal(err)
+			if test.wantDeploy == nil {
+				if len(deploys) != 0 {
+					t.Fatalf("deploy record = %+v, want none while the job's attempt is not proved", deploys)
+				}
+				return
 			}
-			value, present := decoded["run_attempt"]
-			if !present || test.wantDeploy == nil && value != nil || test.wantDeploy != nil && value != float64(*test.wantDeploy) {
-				t.Fatalf("daemon's run_attempt field = %s, want explicit null or attempt %v", wire, test.wantDeploy)
+			if len(deploys) != 1 || !sameAttempt(deploys[0].RunAttempt, test.wantDeploy) {
+				t.Fatalf("deploy record = %+v, want one of attempt %s", deploys, deployAttemptText(test.wantDeploy))
 			}
+			requireRunAttemptField(t, deploys[0], test.wantDeploy)
 		})
+	}
+	t.Run("a deploy the release before recorded with no attempt", func(t *testing.T) {
+		pool, ctx := deliveryTestPool(t)
+		settings := seedDeliverySettings(t, ctx, pool)
+		previous := previousRelease{t: t, ctx: ctx, pool: pool}
+		created, done := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
+		run := previousRun(700, 1, created, created, &done)
+		run.RunAttempt = nil
+		previous.run(run)
+		previous.jobs("acme/widgets", 700, []DeliveryRunJob{previousJob(700, settings.ProductionJobNames[0], created, &done, DeliveryJobConclusionSuccess)})
+		if written := previous.deploys(settings); written != 1 {
+			t.Fatalf("the release before recorded %d deploys, want run 700's", written)
+		}
+		deploys, err := CurrentDeploys(ctx, pool, "acme/widgets")
+		if err != nil || len(deploys) != 1 || deploys[0].RunAttempt != nil {
+			t.Fatalf("deploy record = %+v, %v, want one with no attempt", deploys, err)
+		}
+		requireRunAttemptField(t, deploys[0], nil)
+	})
+}
+
+// requireRunAttemptField requires deploy's JSON, as the daemon decodes it, to carry run_attempt
+// as want, an explicit null where want is nil.
+func requireRunAttemptField(t *testing.T, deploy displaymodel.Deploy, want *int) {
+	t.Helper()
+	wire, err := json.Marshal(deploy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(wire, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	value, present := decoded["run_attempt"]
+	if !present || want == nil && value != nil || want != nil && value != float64(*want) {
+		t.Fatalf("daemon's run_attempt field = %s, want explicit null or attempt %v", wire, deployAttemptText(want))
 	}
 }
 
@@ -185,8 +219,8 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 // production job, its failed one and a listing of an earlier attempt that lands late each record
 // nothing; the re-run's own passing production job alone moves the deploy to its attempt, and a
 // re-run of the failed jobs alone, which runs the production job no more, or a re-run that skips
-// it, moves nothing. A deploy recorded before its job named an attempt takes the attempt a later
-// listing names, keeps its deployed_at, and owes no deploy.recorded event for it.
+// it, moves nothing. A deploy the release before recorded takes the attempt a later listing
+// proves, keeps its deployed_at, and owes no deploy.recorded event for it.
 func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
@@ -254,15 +288,21 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 			r.record(1)
 			r.deploy(500, 1, firstDone, firstDone)
 		}},
-		{"a deploy recorded before its production job named its attempt", func(r deployAttemptRig) {
-			seedDeployRun(r.t, r.ctx, r.pool, 600, created, firstDone, DeliveryJobConclusionSuccess)
+		{"a deploy the release before recorded takes the attempt a listing proves", func(r deployAttemptRig) {
+			previous := previousRelease{t: r.t, ctx: r.ctx, pool: r.pool}
+			previous.run(previousRun(600, 1, created, created, &firstDone))
+			previous.jobs("acme/widgets", 600, []DeliveryRunJob{previousJob(600, r.settings.ProductionJobNames[0], created, &firstDone, DeliveryJobConclusionSuccess)})
+			if written := previous.deploys(r.settings); written != 1 {
+				r.t.Fatalf("the release before recorded %d deploys, want run 600's", written)
+			}
 			otherDone := firstDone.Add(10 * time.Minute)
 			r.run(700, 1, created, &otherDone, "success")
 			r.job(700, 1, created, &otherDone, "success")
-			r.record(2)
+			r.record(1)
 			r.job(600, 1, created, &firstDone, "success")
 			r.record(1)
 			r.deploy(600, 1, firstDone, firstDone)
+			r.record(0)
 		}},
 		// GitHub lists a job a re-run of the failed jobs alone kept under the re-run's attempt,
 		// with the times of the attempt that ran it.
@@ -330,37 +370,45 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 			r.record(0)
 			r.deploy(1400, 4, fourthDone, fourthDone)
 		}},
-		{"a new URL keeps the attempt a deploy named when its job names none", func(r deployAttemptRig) {
+		{"a new URL renames the deploy", func(r deployAttemptRig) {
 			seedDeployRun(r.t, r.ctx, r.pool, 1500, created, firstDone, DeliveryJobConclusionSuccess)
 			r.record(1)
-			if _, err := r.pool.Exec(r.ctx, `update deploys set run_attempt = 1 where source = 'delivery_run' and run_id = 1500`); err != nil {
-				r.t.Fatal(err)
-			}
 			if _, err := r.pool.Exec(r.ctx, `update delivery_runs set url = 'https://github.com/acme/gadgets/actions/runs/1500' where run_id = 1500`); err != nil {
 				r.t.Fatal(err)
 			}
 			r.record(1)
 			r.deploy(1500, 1, firstDone, firstDone)
+			r.record(0)
 		}},
 		// A run at the current build's commit keeps that build's deployed_at, before its own
-		// completion; once another build is current, a listing that names its unknown attempt
-		// renames the deploy alone.
+		// completion; once another build is current, a listing that proves its attempt, which the
+		// release before recorded none of, renames the deploy alone.
 		{"a deploy renamed by its attempt alone keeps a deployed_at before its completion", func(r deployAttemptRig) {
 			otherDone, laterDone := firstDone.Add(10*time.Minute), firstDone.Add(20*time.Minute)
-			seedDeployRun(r.t, r.ctx, r.pool, 1600, created, firstDone, DeliveryJobConclusionSuccess)
-			r.record(1)
-			seedDeployRun(r.t, r.ctx, r.pool, 1700, created, otherDone, DeliveryJobConclusionSuccess)
-			if _, err := r.pool.Exec(r.ctx, `update delivery_runs set head_sha = $1 where repo = 'acme/widgets' and run_id = 1700`, fmt.Sprintf("%040d", 1600)); err != nil {
-				r.t.Fatal(err)
+			previous := previousRelease{t: r.t, ctx: r.ctx, pool: r.pool}
+			production := r.settings.ProductionJobNames[0]
+			previous.run(previousRun(1600, 1, created, created, &firstDone))
+			previous.jobs("acme/widgets", 1600, []DeliveryRunJob{previousJob(1600, production, created, &firstDone, DeliveryJobConclusionSuccess)})
+			rebuilt := previousRun(1700, 1, created, created, &otherDone)
+			rebuilt.HeadSHA, rebuilt.RunAttempt = fmt.Sprintf("%040d", 1600), nil
+			previous.run(rebuilt)
+			previous.jobs("acme/widgets", 1700, []DeliveryRunJob{previousJob(1700, production, created, &otherDone, DeliveryJobConclusionSuccess)})
+			if written := previous.deploys(r.settings); written != 2 {
+				r.t.Fatalf("the release before recorded %d deploys, want runs 1600 and 1700", written)
 			}
-			r.record(1)
 			r.deployOf(1700, 1600, nil, otherDone, firstDone)
 			r.run(1800, 1, created, &laterDone, "success")
 			r.job(1800, 1, created, &laterDone, "success")
-			if _, err := RecordProductionDeploys(r.ctx, r.pool, r.settings); err != nil {
+			r.record(1)
+			fetched, _, err := DecodeJobsPage(fmt.Appendf(nil, `{"total_count":1,"jobs":[{"id":17001,"name":%q,"run_attempt":1,"head_sha":"%040d",
+				"status":"completed","conclusion":"success","started_at":%q,"completed_at":%q,"steps":[]}]}`,
+				production, 1600, created.Format(time.RFC3339), otherDone.Format(time.RFC3339)))
+			if err != nil {
 				r.t.Fatal(err)
 			}
-			r.job(1700, 1, created, &otherDone, "success")
+			if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", 1700, RunJobs("acme/widgets", 1700, fetched, r.settings.Production()), true); err != nil {
+				r.t.Fatal(err)
+			}
 			r.record(1)
 			r.deployOf(1700, 1600, new(1), otherDone, firstDone)
 		}},
@@ -399,8 +447,7 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 			r.run(2100, 1, first, &firstDone, "success")
 			r.run(2100, 2, first, nil, "queued")
 			r.job(2100, 2, first.Add(time.Minute), &firstDone, "success")
-			r.record(1)
-			r.deployOf(2100, 2100, nil, firstDone, firstDone)
+			r.record(0)
 			r.run(2100, 2, rerun, nil, "")
 			r.record(1)
 			r.deploy(2100, 1, firstDone, firstDone)
@@ -764,31 +811,29 @@ func TestAListingUnderAnOlderRuleThatLandsLateDeploysNothing(t *testing.T) {
 	}
 }
 
-// TestADeployIsNotTakenBackWhenALaterListingFindsItsApplyStepDidNotPass: a deploy recorded from a
-// listing read under a rule that named no apply step stays when a listing read under the current
-// rule then finds the step skipped. The next deploy pass records nothing, and leaves the deploy's
-// attempt, completion, deployed_at and fan-out as they were.
-func TestADeployIsNotTakenBackWhenALaterListingFindsItsApplyStepDidNotPass(t *testing.T) {
+// TestADeployIsNotTakenBackWhenTheRuleNoLongerPassesItsJob: a deploy recorded while the settings
+// named no apply step stays once they name one its job skipped. The next deploy pass records
+// nothing, and leaves the deploy's attempt, completion, deployed_at and fan-out as they were.
+func TestADeployIsNotTakenBackWhenTheRuleNoLongerPassesItsJob(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings, write := applyStepRun(t, ctx, pool)
-	older := settings.Production()
-	older.ApplyStep = nil
-	rig := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings}
+	noStep := settings
+	noStep.ProductionApplyStepName = nil
 	completed := time.Date(2026, 12, 15, 12, 10, 0, 0, time.UTC)
-	write(older, "skipped")
-	rig.record(1)
-	rig.deploy(100, 1, completed, completed)
 	write(settings.Production(), "skipped")
+	deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: noStep}.record(1)
+	rig := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings}
+	rig.deploy(100, 1, completed, completed)
 	rig.record(0)
 	rig.deploy(100, 1, completed, completed)
 }
 
-// TestADeployNeverMovesBackToAnEarlierAttempt: run 100's attempt 1 deploys with its apply step
-// passed, its re-run's attempt 2 is read under a rule that named no apply step and moves the deploy
-// to it, and a newer build deploys. A listing under the current rule then finds attempt 2's step
-// skipped: attempt 1's execution passes the rule again, yet run 100's deploy stays on attempt 2 and
-// owes nothing, since moving it back would deploy the older build a second time.
+// TestADeployNeverMovesBackToAnEarlierAttempt: while the settings name no apply step, run 100's
+// attempt 1 deploys, its re-run's attempt 2, whose job skipped the step, moves the deploy to it,
+// and a newer build deploys. Once the settings name the step, attempt 1's job passes the rule and
+// attempt 2's does not, yet run 100's deploy stays on attempt 2 and owes nothing, since moving it
+// back would deploy the older build a second time.
 func TestADeployNeverMovesBackToAnEarlierAttempt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -799,8 +844,8 @@ func TestADeployNeverMovesBackToAnEarlierAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	older := settings.Production()
-	older.ApplyStep = nil
+	noStep := settings
+	noStep.ProductionApplyStepName = nil
 	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 	at := func(minutes int) time.Time { return created.Add(time.Duration(minutes) * time.Minute) }
 	done := func(minutes int) *time.Time { return new(at(minutes)) }
@@ -808,19 +853,19 @@ func TestADeployNeverMovesBackToAnEarlierAttempt(t *testing.T) {
 		return listedJob{name: settings.ProductionJobNames[0], started: at(started), done: done(finished), conclusion: "success",
 			step: step, stepConclusion: stepConclusion}
 	}
-	r := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: settings, created: created}
+	r := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: noStep, created: created}
 	r.run(100, 1, created, done(10), "success")
 	storeRunListing(t, ctx, pool, settings.Production(), 100, 1, job(1, 5, "success"))
 	r.record(1)
 	r.deploy(100, 1, at(5), at(5))
 	r.run(100, 2, at(20), done(30), "success")
-	storeRunListing(t, ctx, pool, older, 100, 2, job(21, 25, "skipped"))
+	storeRunListing(t, ctx, pool, settings.Production(), 100, 2, job(21, 25, "skipped"))
 	r.record(1)
 	r.deploy(100, 2, at(25), at(5))
 	r.run(200, 1, at(40), done(50), "success")
 	storeRunListing(t, ctx, pool, settings.Production(), 200, 1, job(41, 45, "success"))
 	r.record(1)
-	storeRunListing(t, ctx, pool, settings.Production(), 100, 2, job(21, 25, "skipped"))
+	r.settings = settings
 	r.record(0)
 	r.deploy(100, 2, at(25), at(5))
 }
@@ -852,9 +897,9 @@ func TestADeployCorrectsToAnEarlierPassOfItsAttemptThatALaterListingShows(t *tes
 }
 
 // TestADeployCorrectsToTheNextPassOfItsAttemptWhereItsOwnNoLongerPasses: both production jobs of
-// one listing passed, read under a rule that named no apply step, and the deploy names the first.
-// The current rule's listing then finds the first job's apply step skipped and the second's passed:
-// the deploy names the second, at its completion, owing no event.
+// one listing passed, and while the settings name no apply step the deploy names the first. Once
+// the settings name the step, which the first job skipped and the second passed, the deploy names
+// the second, at its completion, owing no event.
 func TestADeployCorrectsToTheNextPassOfItsAttemptWhereItsOwnNoLongerPasses(t *testing.T) {
 	t.Parallel()
 	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
@@ -862,26 +907,18 @@ func TestADeployCorrectsToTheNextPassOfItsAttemptWhereItsOwnNoLongerPasses(t *te
 	done := func(minutes int) *time.Time { return new(at(minutes)) }
 	r, us, eu := twoProductionJobsRig(t, created)
 	const step = "Run ./.github/actions/apply"
-	r.settings.ProductionApplyStepName = new(step)
-	settings, err := PutSettings(r.ctx, r.pool, r.settings, model.Actor{Kind: "system", ID: "delivery-test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.settings = settings
-	older := settings.Production()
-	older.ApplyStep = nil
-	listing := func(rule Production) {
-		storeRunListing(t, r.ctx, r.pool, rule, 100, 1,
-			listedJob{name: us, started: at(1), done: done(5), conclusion: "success", step: step, stepConclusion: "skipped"},
-			listedJob{name: eu, started: at(1), done: done(6), conclusion: "success", step: step, stepConclusion: "success"})
-	}
+	withStep := r.settings
+	withStep.ProductionApplyStepName = new(step)
 	r.run(100, 1, created, done(10), "success")
-	listing(older)
+	storeRunListing(t, r.ctx, r.pool, withStep.Production(), 100, 1,
+		listedJob{name: us, started: at(1), done: done(5), conclusion: "success", step: step, stepConclusion: "skipped"},
+		listedJob{name: eu, started: at(1), done: done(6), conclusion: "success", step: step, stepConclusion: "success"})
 	r.record(1)
 	r.deploy(100, 1, at(5), at(5))
-	listing(settings.Production())
+	r.settings = withStep
 	r.record(1)
 	r.deploy(100, 1, at(6), at(6))
+	r.record(0)
 }
 
 // TestAConcludedJobWithNoCompletionKeepsTheApplyStepItRead: the current rule's listing shows the
@@ -923,82 +960,65 @@ func TestTwoJobsOfOneNameAreTwoExecutions(t *testing.T) {
 	r.deploy(100, 1, at(5), at(5))
 }
 
-// TestADeployRecordedBeforeItNamedAnExecutionKeepsItsHistory: run 100's attempt 2 re-ran its
-// failed jobs alone, keeping attempt 1's first production job and passing the second later, and the
-// release before recorded its deploy at the first one's completion, naming attempt 2. The upgrade
-// copies both jobs as executions with no attempt; a newer build then deploys, and a listing of
-// attempt 2 names both executions' attempts. Neither the first pass after the upgrade nor the one
-// after that listing changes run 100's deploy or owes its deploy.recorded events again: that
-// history is no new deploy of its build.
-func TestADeployRecordedBeforeItNamedAnExecutionKeepsItsHistory(t *testing.T) {
+// TestHistoryBeforeTheUpgradeCreatesAndMovesNoDeploy: before the upgrade, the release before stored
+// run 100's attempt 2, a re-run of its failed jobs that kept us from attempt 1 and passed eu, and
+// recorded its deploy at us's completion, naming attempt 2; and it stored run 300, whose us passed
+// while its rule named another job, so it recorded none. After the upgrade the provenance repair
+// asks GitHub nothing for those job rows, which no observation matches, and this release lists both
+// runs again, with their attempts' starts: no pass creates or moves a deploy, or owes a
+// deploy.recorded event, since the release before decided that history. A run that passes after the
+// upgrade deploys.
+func TestHistoryBeforeTheUpgradeCreatesAndMovesNoDeploy(t *testing.T) {
 	t.Parallel()
-	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
-	at := func(minutes int) time.Time { return created.Add(time.Duration(minutes) * time.Minute) }
-	done := func(minutes int) *time.Time { return new(at(minutes)) }
-	r, us, eu := twoProductionJobsRig(t, created)
-	r.run(100, 2, at(20), done(30), "success")
-	success := DeliveryJobConclusionSuccess
-	if err := UpsertRunJobs(r.ctx, r.pool, "acme/widgets", 100, []DeliveryRunJob{
-		{Repo: "acme/widgets", RunID: 100, Name: us, StartedAt: new(at(1)), CompletedAt: done(5), Conclusion: &success},
-		{Repo: "acme/widgets", RunID: 100, Name: eu, StartedAt: new(at(21)), CompletedAt: done(25), Conclusion: &success},
-	}, true); err != nil {
-		t.Fatal(err)
+	database := storetest.OpenBeforeDeliveryProvenance(t)
+	ctx := t.Context()
+	const us, eu = "widgets-release / us", "widgets-release / eu"
+	r := newProvenanceRig(t, ctx, database.Pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), us, eu)
+	previous := previousRelease{t: t, ctx: ctx, pool: database.Pool}
+	previous.run(previousRun(100, 2, r.created, r.at(20), r.done(30)))
+	previous.jobs("acme/widgets", 100, []DeliveryRunJob{
+		previousJob(100, us, r.at(2), r.done(5), DeliveryJobConclusionSuccess),
+		previousJob(100, eu, r.at(21), r.done(25), DeliveryJobConclusionSuccess),
+	})
+	if written := previous.deploys(r.settings); written != 1 {
+		t.Fatalf("the release before recorded %d deploys, want run 100's", written)
 	}
-	actor, err := json.Marshal(DeployedEventActor)
-	if err != nil {
-		t.Fatal(err)
+	previous.run(previousRun(300, 1, r.at(40), r.at(40), r.done(50)))
+	previous.jobs("acme/widgets", 300, []DeliveryRunJob{previousJob(300, us, r.at(41), r.done(45), DeliveryJobConclusionSuccess)})
+	other := r.settings
+	other.ProductionJobNames = []string{"widgets-release / other"}
+	if written := previous.deploys(other); written != 0 {
+		t.Fatalf("the release before recorded %d deploys under a rule that names neither job, want none", written)
 	}
-	if _, err := r.pool.Exec(r.ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url,
-		recorded_by, run_completed_at, fanned_out_at)
-		values ('acme/widgets', 'delivery', $1, $2, 'delivery_run', 100, 2, 'https://github.com/acme/widgets/actions/runs/100', $3, $2, now())`,
-		fmt.Sprintf("%040d", 100), at(5), actor); err != nil {
-		t.Fatal(err)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
 	}
-	r.record(0)
-	r.run(200, 1, at(40), done(50), "success")
-	storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 200, 1, listedJob{name: us, started: at(41), done: done(45), conclusion: "success"})
-	r.record(1)
-	storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 100, 2,
-		listedJob{name: us, started: at(1), done: done(5), conclusion: "success"},
-		listedJob{name: eu, started: at(21), done: done(25), conclusion: "success"})
-	r.record(0)
-	r.deploy(100, 2, at(5), at(5))
-}
+	r.requireRepairRequests("after the upgrade", nil)
+	if written := r.record(); written != 0 {
+		t.Fatalf("the first pass after the upgrade wrote %d deploys, want none", written)
+	}
 
-// TestAnUnlistedExecutionOfALaterAttemptDeploysOnceItsAttemptStarted: the release before reads run
-// 100's attempt 2 and writes its passing production job, which this release keeps with no attempt.
-// While attempt 2's start is unknown the job ranks with attempt 1, whose pass came first; once this
-// release reads attempt 2 started before the job, the deploy moves to it, and a listing then names
-// its attempt.
-func TestAnUnlistedExecutionOfALaterAttemptDeploysOnceItsAttemptStarted(t *testing.T) {
-	t.Parallel()
-	created := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
-	at := func(minutes int) time.Time { return created.Add(time.Duration(minutes) * time.Minute) }
-	done := func(minutes int) *time.Time { return new(at(minutes)) }
-	pool, ctx := deliveryTestPool(t)
-	r := deployAttemptRig{t: t, ctx: ctx, pool: pool, settings: seedDeliverySettings(t, ctx, pool), created: created}
-	r.run(100, 1, created, done(10), "success")
-	r.job(100, 1, at(1), done(5), "success")
-	r.record(1)
-	r.deploy(100, 1, at(5), at(5))
-	if _, err := pool.Exec(ctx, `update delivery_runs set run_attempt = 2, started_at = $1 where repo = 'acme/widgets' and run_id = 100`, at(20)); err != nil {
-		t.Fatal(err)
+	r.answer(100, 2, "completed", r.at(20), r.done(30))
+	r.listing(100, 2,
+		githubJob{id: 2001, name: us, started: r.at(2), done: r.done(5), conclusion: "success"},
+		githubJob{id: 2002, name: eu, started: r.at(21), done: r.done(25), conclusion: "success"})
+	r.answer(300, 1, "completed", r.at(40), r.done(50))
+	r.listing(300, 1, githubJob{id: 3001, name: us, started: r.at(41), done: r.done(45), conclusion: "success"})
+	if written := r.record(); written != 0 {
+		t.Fatalf("the pass after the history was listed again wrote %d deploys, want none", written)
 	}
-	if _, err := pool.Exec(ctx, `insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
-		values ('acme/widgets', 100, $1, $2, $3, 'success')
-		on conflict (repo, run_id, name) do update set
-			started_at = excluded.started_at, completed_at = excluded.completed_at, conclusion = excluded.conclusion`,
-		r.settings.ProductionJobNames[0], at(21), at(25)); err != nil {
-		t.Fatal(err)
+	r.requireDeploy("after the history was listed again", 100, 2, r.at(5), r.at(5), false)
+	var runs int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from deploys where run_id = 300`).Scan(&runs); err != nil || runs != 0 {
+		t.Fatalf("run 300 has %d deploys, %v, want none", runs, err)
 	}
-	r.record(0)
-	r.deploy(100, 1, at(5), at(5))
-	r.run(100, 2, at(20), done(30), "success")
-	r.record(1)
-	r.deployOf(100, 100, nil, at(25), at(5))
-	r.job(100, 2, at(21), done(25), "success")
-	r.record(1)
-	r.deploy(100, 2, at(25), at(5))
+
+	r.answer(400, 1, "completed", r.at(60), r.done(70))
+	r.listing(400, 1, githubJob{id: 4001, name: us, started: r.at(61), done: r.done(65), conclusion: "success"})
+	if written := r.record(); written != 1 {
+		t.Fatalf("the pass after run 400 passed wrote %d deploys, want its own", written)
+	}
+	r.requireDeploy("after run 400 passed", 400, 1, r.at(65), r.at(65), true)
 }
 
 // twoProductionJobsRig is a deployAttemptRig whose settings name two production jobs, us and eu.

@@ -252,22 +252,26 @@ func (run DeliveryRun) Created() time.Time {
 
 // DeliveryRunJob is one job of a DeliveryRun, identified within it by Name (GitHub does not
 // number jobs, and a run never repeats a job name within one attempt). A re-run runs a job of the
-// same name again, and RunAttempt is the run_attempt GitHub names on the job in the listing
-// (RunJobs), nil where it names none. UpsertRunJobs records it on the job's execution, from which
-// the attempt that ran the job follows (productionDeployCandidatesQuery); the job row does not
-// hold it, and no read returns it, so it is nil on every job a read answers.
+// same name again. JobID, HeadSHA, RunAttempt and Steps are GitHub's id of the job, its commit, the
+// run_attempt the listing names on it and every step the listing named (RunJobs), each unset where
+// the writer gave none: UpsertRunJobs records them on the job's observation
+// (delivery_job_observations), from which the attempt that ran the job follows
+// (productionDeployCandidatesQuery). The job row holds none of them, so a read answers none.
 // RunJobs records ApplyStep and ApplyStepConclusion only when the job is listed in a production
 // rule whose apply step is configured.
 type DeliveryRunJob struct {
 	Repo                string                 `json:"repo"`
 	RunID               int64                  `json:"run_id"`
 	Name                string                 `json:"name"`
+	JobID               int64                  `json:"-"`
+	HeadSHA             string                 `json:"-"`
 	RunAttempt          *int                   `json:"-"`
 	StartedAt           *time.Time             `json:"started_at"`
 	CompletedAt         *time.Time             `json:"completed_at"`
 	Conclusion          *DeliveryJobConclusion `json:"conclusion"`
 	ApplyStep           *string                `json:"apply_step"`
 	ApplyStepConclusion *DeliveryJobConclusion `json:"apply_step_conclusion"`
+	Steps               []FetchedStep          `json:"-"`
 }
 
 // DeployedStatus is a population pull request's deploy state (ComputeDeployedStatus). The API

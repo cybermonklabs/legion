@@ -220,6 +220,7 @@ var checkKinds = map[string]checkClass{
 	"delivery_pull_requests.delivery_pull_requests_attribution_inputs":                onlySQL("all four attribution inputs are present together or all absent; ANY counts null columns, not enum values"),
 	"delivery_session_groups.delivery_session_groups_name_check":                      canonicalText,
 	"delivery_settings.delivery_settings_production_job_names_check":                  onlySQL("settings normalize names and supply a default; no Go validator checks cardinality and NULL elements of the stored array together"),
+	"delivery_deploy_cutover.delivery_deploy_cutover_singleton_check":                 singleton,
 	"delivery_settings.delivery_settings_singleton_check":                             singleton,
 	"deploys.deploys_source_check":                                                    onlySQL("the route and delivery run paths insert different SQL literals"),
 	"doc_conditional_edit_queue.doc_conditional_edit_queue_queued_check":              numericInvariant,
