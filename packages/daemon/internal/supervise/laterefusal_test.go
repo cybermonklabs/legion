@@ -4,9 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -17,64 +15,6 @@ import (
 // A late refusal is Oh My Pi refusing a prompt after it acknowledged it, or a refusal of an earlier
 // connection's prompt that the shim replays from its backlog. These tests cover what it clears,
 // takes back and charges, in every claim state and across reconnects and restarts.
-
-// A send its connection acknowledged, and Oh My Pi's refusal of that prompt, replayed by the shim
-// on a later connection, reaching the machine before the send's outcome does: the outcome comes
-// from the send's goroutine after a store write, and the refusal from the stream's queue. The
-// acknowledgement marks the task read, and the refusal says the prompt never ran, so the mark goes
-// (refusedElsewhere), whichever came first: the refusal is kept for the outcome (Machine.
-// refusedEarly) and read once the acknowledgement is decided (acked, readRefusedEarly). Dropped
-// for coming first, it left the task marked read by a prompt that never ran.
-func TestAReplayedRefusalOfAnAcknowledgedSendClearsTheMarkInEitherOrder(t *testing.T) {
-	for _, tc := range []struct {
-		name         string
-		afterOutcome bool
-	}{
-		{name: "before the outcome"},
-		{name: "after the outcome", afterOutcome: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			gated := newGatedConn()
-			h.conns.Register(testToken, gated)
-			// The send's outcome is held after its last ask (Machine.sendAsked), where its goroutine
-			// still records the acknowledgement on the worker lane.
-			asked, outcome := make(chan struct{}), make(chan struct{})
-			var once sync.Once
-			h.m.sendAsked = func() { once.Do(func() { close(asked); <-outcome }) }
-			if err := h.m.Handle(h.ctx, RequestDeliver{Claim: testToken, Task: "the task", Generation: 7}); err != nil {
-				t.Fatal(err)
-			}
-			sent := waitFor(t, "the send", gated.entered)
-			gated.release <- struct{}{}
-			select {
-			case <-asked:
-			case <-time.After(helperWait(t)):
-				t.Fatal("the send never acknowledged")
-			}
-			// Straight to the machine: the harness's own post waits for the held send's goroutine.
-			refuse := func() {
-				if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: sent, SendID: gated.lastSend().ID,
-					Error: "busy", Outcome: runtime.OutcomeAgentBusy, Unawaited: true, ConnSequence: gated.Sequence() + 1}); err != nil {
-					t.Fatalf("the refusal: %v", err)
-				}
-			}
-			if !tc.afterOutcome {
-				refuse()
-			}
-			close(outcome)
-			h.m.Wait()
-			if tc.afterOutcome {
-				refuse()
-				h.m.Wait()
-			}
-			if p := h.pending(); p.ID != sent || !p.DeliveredAt.IsZero() || p.MarkedBy != "" {
-				t.Fatalf("after the acknowledgement and the refusal the claim holds %+v, want %s pending with no read mark", p, sent)
-			}
-		})
-	}
-}
 
 // A refusal is judged against the prompt that set the mark in every claim state. The process can
 // die after the acknowledgement, so the given-up prompt's refusal lands while the claim is

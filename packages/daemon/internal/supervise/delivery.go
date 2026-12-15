@@ -3620,6 +3620,15 @@ func (m *Machine) takeRefusedEarly(send string) *StreamLateRefusal {
 // that prompt's refusal (answersEarlierSend), so the task goes back at once; an acknowledgement
 // that marked the task read lets it through to clear the mark (refusedElsewhere). It reads nothing
 // where early is nil, or after a decision the store refused, which the rebuild replaces.
+//
+// It runs the late refusal's row inside the outcome's, outside handle, so it checks that row's
+// own ends itself (outsideRow), under the late refusal's name; handle then checks the outcome
+// row's ends over both. Those hold too: refused lists the same ends as the late refusal's rows,
+// and under acked and ackedInTurn, which list none, the kept refusal names the acknowledged send,
+// which no held entry carries (keepHeldPrompt runs on a refused outcome, and a send has one
+// outcome), so it answers an earlier send (answersEarlierSend) and refusedElsewhere clears a mark
+// or takes back a confirmation, moving no state. The settle handle runs after a row runs once, after
+// the outcome's row and this one.
 func (m *Machine) readRefusedEarly(ctx context.Context, early *StreamLateRefusal, err *error) {
 	if early == nil || m.refusal != nil {
 		return
@@ -3631,8 +3640,14 @@ func (m *Machine) readRefusedEarly(ctx context.Context, early *StreamLateRefusal
 		*err = errors.Join(*err, fenced)
 		return
 	}
-	if row := table[key{m.claim.State, kindOf(*early)}]; row.act != nil {
-		*err = errors.Join(*err, row.act(m, ctx, *early))
+	row := table[key{m.claim.State, kindOf(*early)}]
+	if row.act == nil {
+		return
+	}
+	from, held := m.claim.State, m.held != nil
+	*err = errors.Join(*err, row.act(m, ctx, *early))
+	if m.refusal == nil {
+		*err = errors.Join(*err, m.outsideRow(row, from, held))
 	}
 }
 

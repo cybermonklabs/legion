@@ -3271,8 +3271,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		m.reparkWake(ctx, dropped)
 		return refusal
 	}
-	// A row ends only in a state it names, except that a held suspension may end in suspended from
-	// whichever row the end comes through (holdSuspension); a claim that holds none may not.
 	from, held := m.claim.State, m.held != nil
 	err = r.act(m, ctx, ev)
 	if m.refusal == nil {
@@ -3287,16 +3285,26 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		return err
 	}
-	if to := m.claim.State; to != from && !slices.Contains(r.to, to) && (!held || to != StateSuspended) {
-		err = errors.Join(err, fmt.Errorf("supervise: row %q moved %s from %s to %s, %w %v",
-			r.name, m.claim.Token, from, to, errOutsideRow, r.to))
-	}
+	err = errors.Join(err, m.outsideRow(r, from, held))
 	m.reparkWake(ctx, dropped)
 	return err
 }
 
+// outsideRow is the fault of a decision by r that moved its claim from from to a state r does not
+// name among its ends, or nil. A row ends only in a state it names, except that a held suspension
+// (held, before the row ran) may end in suspended from whichever row the end comes through
+// (holdSuspension); a claim that holds none may not. handle checks every row it runs, and
+// readRefusedEarly the late refusal's row it runs inside an outcome's.
+func (m *Machine) outsideRow(r rule, from ClaimState, held bool) error {
+	if to := m.claim.State; to != from && !slices.Contains(r.to, to) && (!held || to != StateSuspended) {
+		return fmt.Errorf("supervise: row %q moved %s from %s to %s, %w %v",
+			r.name, m.claim.Token, from, to, errOutsideRow, r.to)
+	}
+	return nil
+}
+
 // errOutsideRow is the fault of a decision that moved its claim to a state its row does not name
-// among its ends (Machine.handle). The row's error wraps it, so a reader tells that fault apart
+// among its ends (Machine.outsideRow). The row's error wraps it, so a reader tells that fault apart
 // from the decision's own answer with errors.Is, whatever the error's other words, and a test that
 // reads the logs finds it by this text alone.
 var errOutsideRow = errors.New("outside the states its row names")
