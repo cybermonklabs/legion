@@ -643,6 +643,108 @@ func TestAGraphQLRefusalIsAnsweredSoTheNextRunPostsAtOnce(t *testing.T) {
 	}
 }
 
+// GitHub answers its GraphQL rate limit 200, with an error of a type of its own (RATE_LIMITED): a
+// refusal of the read, which a read again cannot change until the limit resets. A run of a comment
+// again whose read GitHub refuses so reads once and posts, as it does after a REST 4xx to its read.
+// A relay that took the refusal for a read that did not come through would read every 5 s until
+// the bound of its look, holding the agent's gh, and then post into the same limit.
+func TestARetriedCommentCreateWhoseReadIsRateLimitedReadsOnce(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	const mutation = `mutation CommentCreate($input:AddCommentInput!){addComment(input: $input){commentEdge{node{url}}}}`
+	request, err := json.Marshal(map[string]any{"query": mutation, "variables": map[string]any{"input": map[string]any{"body": "Review done.", "subjectId": "PR_kwDOfixture7"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: "/graphql", Body: string(request)})
+	proxy.relayReplies("api.github.com", "POST", "/graphql#CommentCreate", ghRelayReply{Close: true},
+		ghRelayReply{Body: `{"data":{"addComment":{"commentEdge":{"node":{"url":"https://github.com/acme/widgets/pull/7#issuecomment-43"}}}}}`})
+	args := []string{"api", "graphql", "-f", "query=" + mutation}
+	if run := ghRelayRun(t, env, args...); run.code == 0 {
+		t.Fatalf("the mutation whose answer was lost exited 0: stdout %q", run.stdout)
+	}
+	proxy.relayTake()
+
+	// The latest send is 8 s short of the look's bound, so a relay that reads again reads 3 times.
+	ghRelayAgeJournal(t, env, ghKeyedLag-8*time.Second)
+	limited := ghRelayReply{Body: `{"errors":[{"type":"RATE_LIMITED","code":"graphql_rate_limit","message":"API rate limit already exceeded for installation ID 1."}]}`}
+	proxy.relayReplies("api.github.com", "POST", "/graphql#LegionKeyedComments", limited, limited, limited)
+	rerun := ghRelayRun(t, env, args...)
+
+	var mutations, lists int
+	for _, posted := range ghRelayPosts(proxy.relayTake(), "POST", "/graphql") {
+		if strings.Contains(posted.body, "CommentCreate") {
+			mutations++
+		}
+		if strings.Contains(posted.body, "LegionKeyedComments") {
+			lists++
+		}
+	}
+	if lists != 1 || mutations != 1 {
+		t.Fatalf("the re-run read the list %d times and sent %d mutations, want one read GitHub refused and then the mutation", lists, mutations)
+	}
+	if rerun.code != 0 || !strings.Contains(rerun.stdout, "issuecomment-43") || !strings.Contains(rerun.stderr, "GitHub refused the read") {
+		t.Fatalf("the re-run = exit %d, stdout %q, stderr %q; want GitHub's answer to the mutation, and the refused read named", rerun.code, rerun.stdout, rerun.stderr)
+	}
+}
+
+// A GraphQL read whose error carries no type is GitHub's own timeout, no refusal: the run of the
+// comment again reads again, and finds the comment its lost send made, sending no mutation.
+func TestARetriedCommentCreateReadsAgainAfterAnUntypedError(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	const mutation = `mutation CommentCreate($input:AddCommentInput!){addComment(input: $input){commentEdge{node{url}}}}`
+	request, err := json.Marshal(map[string]any{"query": mutation, "variables": map[string]any{"input": map[string]any{"body": "Review done.", "subjectId": "PR_kwDOfixture7"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: "/graphql", Body: string(request)})
+	proxy.relayReplies("api.github.com", "POST", "/graphql#CommentCreate", ghRelayReply{Close: true})
+	args := []string{"api", "graphql", "-f", "query=" + mutation}
+	if run := ghRelayRun(t, env, args...); run.code == 0 {
+		t.Fatalf("the mutation whose answer was lost exited 0: stdout %q", run.stdout)
+	}
+	var body string
+	for _, posted := range ghRelayPosts(proxy.relayTake(), "POST", "/graphql") {
+		var sent struct {
+			Variables struct {
+				Input struct {
+					Body string `json:"body"`
+				} `json:"input"`
+			} `json:"variables"`
+		}
+		if strings.Contains(posted.body, "CommentCreate") && json.Unmarshal([]byte(posted.body), &sent) == nil {
+			body = sent.Variables.Input.Body
+		}
+	}
+	if !ghRelayKeyMarker.MatchString(body) {
+		t.Fatalf("the first run's mutation carried %q, want the agent's text and the key marker", body)
+	}
+
+	ghRelayAgeJournal(t, env, ghKeyedSettle+5*time.Second)
+	now := time.Now().UTC().Format(time.RFC3339)
+	took := fmt.Sprintf(`{"data":{"node":{"comments":{"pageInfo":{"hasPreviousPage":false,"startCursor":"Y3Vyc29yOjE="},"nodes":[`+
+		`{"url":"https://github.com/acme/widgets/pull/7#issuecomment-42","body":%q,"createdAt":%q}]}}}}`, body, now)
+	proxy.relayReplies("api.github.com", "POST", "/graphql#LegionKeyedComments",
+		ghRelayReply{Body: `{"data":null,"errors":[{"message":"Something went wrong while executing your query. This may be the result of a timeout, or it could be a GitHub bug."}]}`},
+		ghRelayReply{Body: took})
+	rerun := ghRelayRun(t, env, args...)
+
+	var mutations, lists int
+	for _, posted := range ghRelayPosts(proxy.relayTake(), "POST", "/graphql") {
+		if strings.Contains(posted.body, "CommentCreate") {
+			mutations++
+		}
+		if strings.Contains(posted.body, "LegionKeyedComments") {
+			lists++
+		}
+	}
+	if lists != 2 || mutations != 0 || rerun.code != 0 || !strings.Contains(rerun.stdout, "issuecomment-42") {
+		t.Fatalf("the re-run read the list %d times, sent %d mutations and = exit %d, stdout %q; want two reads, no mutation and the comment GitHub took, #42",
+			lists, mutations, rerun.code, rerun.stdout)
+	}
+}
+
 // GitHub's REST refusal of a comment (403, which it answers a secondary rate limit and an App that
 // may not write) made no comment either, so the run of the write after it posts at once and lists
 // nothing.

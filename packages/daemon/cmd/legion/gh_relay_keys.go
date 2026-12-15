@@ -99,6 +99,28 @@ const ghKeyedComments = `query LegionKeyedComments($id: ID!, $page: Int!, $befor
 // answer was lost, cut at the read bound or could not be read.
 var errGhKeyedRead = errors.New("the read did not reach GitHub, or its answer could not be read")
 
+// errGhKeyedRefused is a GraphQL read of a keyed write's earlier attempt that GitHub refused, with
+// an error of a type of its own (ghGraphQLRefused), as it answers its rate limit (RATE_LIMITED): a
+// read again cannot change that until the limit resets, so the look ends at once.
+var errGhKeyedRefused = errors.New("GitHub refused the read")
+
+// ghGraphQLError is an error of a GraphQL answer. GitHub gives each error it answers for a type
+// (FORBIDDEN, NOT_FOUND, RATE_LIMITED), and its own timeout none.
+type ghGraphQLError struct {
+	Type string `json:"type"`
+}
+
+// ghGraphQLRefused says whether errors are GitHub's refusal: there is one, and every one carries a
+// type.
+func ghGraphQLRefused(errors []ghGraphQLError) bool {
+	for _, failure := range errors {
+		if failure.Type == "" {
+			return false
+		}
+	}
+	return len(errors) > 0
+}
+
 // ghKeyedWrites is one agent session's journal of the comments `legion gh` relays, which GitHub
 // takes no idempotency key for (REST `POST /repos/{owner}/{repo}/issues/{n}/comments`, GraphQL
 // addComment): a write whose answer never reached gh cannot be told from one GitHub never took.
@@ -529,9 +551,7 @@ func (k *ghKeyedWrite) settled(status int) bool {
 		Data struct {
 			AddComment json.RawMessage `json:"addComment"`
 		} `json:"data"`
-		Errors []struct {
-			Type string `json:"type"`
-		} `json:"errors"`
+		Errors []ghGraphQLError `json:"errors"`
 	}
 	if json.Unmarshal(k.seen.Bytes(), &answer) != nil {
 		return false
@@ -539,12 +559,7 @@ func (k *ghKeyedWrite) settled(status int) bool {
 	if len(answer.Data.AddComment) > 0 && string(answer.Data.AddComment) != "null" {
 		return true
 	}
-	for _, failure := range answer.Errors {
-		if failure.Type == "" {
-			return false
-		}
-	}
-	return len(answer.Errors) > 0
+	return ghGraphQLRefused(answer.Errors)
 }
 
 // answered marks the write's attempt answered, where GitHub's answer settled it (settled). A
@@ -679,7 +694,8 @@ func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http
 // twice. A read that did not reach GitHub, or that GitHub answered with a 5xx, is no answer, and
 // is made again in the same way, since a lost answer and a failed read come from the same troubled
 // moment of GitHub's. It answers the comment, or nil where none holds the attempt's marker, with
-// the error of the last read where it failed, and the error of a read GitHub refused at once.
+// the error of the last read where it failed, and the error of a read GitHub refused at once: a
+// 4xx, or a GraphQL answer whose every error carries a type (errGhKeyedRefused).
 func (k *ghKeyedWrite) look(r *ghRelay, upstream *http.Request) ([]byte, error) {
 	read := k.recoverREST
 	if k.path == "" {
@@ -802,9 +818,14 @@ func (k *ghKeyedWrite) recoverGraphQL(r *ghRelay, upstream *http.Request) ([]byt
 					} `json:"comments"`
 				} `json:"node"`
 			} `json:"data"`
-			Errors json.RawMessage `json:"errors"`
+			Errors []ghGraphQLError `json:"errors"`
 		}
-		if json.Unmarshal(body, &answer) != nil || len(answer.Errors) > 0 {
+		switch {
+		case json.Unmarshal(body, &answer) != nil:
+			return nil, errGhKeyedRead
+		case ghGraphQLRefused(answer.Errors):
+			return nil, errGhKeyedRefused
+		case len(answer.Errors) > 0:
 			return nil, errGhKeyedRead
 		}
 		comments := answer.Data.Node.Comments
