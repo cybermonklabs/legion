@@ -276,6 +276,12 @@ For the removed-builder control, run every shard and the union: each record hold
 
 - `IDENTIFIER_REFUSALS_PRIVATE_ANSWERS` — the private answer store's directory, which only the wrapper sets; it refuses a value its caller sets.
 
+- `IDENTIFIER_REFUSALS_E2E_<ROLE>_TREE` and `IDENTIFIER_REFUSALS_E2E_<ROLE>_TREE_ID` — set by the wrapper for `HEAD`, `BASE`, `WARNING`, `PRESTAGE_SEED`, `HISTORICAL_BASE_SEED` and `HISTORICAL_WARNING_SEED`: the directory of the role's source tree and the git tree id of the role's commit.
+  A tree that `resolve_tree` extracted from an archive is exported as it is; for a checkout, which also holds files no commit names (its `.git`, the packages `bun install` wrote), the wrapper extracts the commit's archive into `<work_dir>/trees/source-<commit>` and exports that.
+  The manifest records each exported directory as `source_tree_dir` beside the role's `source_tree`.
+  Before the test reads a build's source it computes the directory's git tree id from its files and refuses a directory whose id is not the role's, so neither the column-default scan nor the comment-list ETag derivation can read another build's source.
+  A missing tree or a malformed tree id fails the test before any case runs.
+
 - `IDENTIFIER_REFUSALS_UNION` — a directory holding every shard's evidence directory, record or `artifacts.tar.gz`; the wrapper then builds nothing, needs no `LEGION_TEST_PG_DSN`, and runs the union check (default `go test -timeout 30m`).
 
 - `IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` — an absolute directory that is absent or empty, where every `W`-to-`B` comparison records each unexplained difference and every case records whether it was compared.
@@ -300,10 +306,13 @@ Row pairing reads a `day` that is its own row's date as that rule and any other 
 Each snapshot also fingerprints every other table of schema `public` (the table guard, `identifierTableGuard`): the rows it holds and the MD5 of each row version's `ctid` and `xmin` in `ctid` order, in one statement that scans each table once, after one read of the catalog.
 An insert, a delete and an update each change a fingerprint, an update that writes every value as it was among them; VACUUM and freezing change none.
 Every assertion that diffs two snapshots (`identifierSnapshotTableDiffs`, `r4PreparedClaimEffects`) and every request capture fail the case naming each table outside the compared set that changed, was created or was dropped between them, and a table an assertion allows to change is still guarded where it is outside the compared set.
-No table is left out: a write that background work makes inside the window, such as a hold's renewal in `duty_holds`, a heartbeat in `server_processes` or a leased timer's pass in `duty_passes`, fails the case as the request's own would.
+A write that background work makes inside the window is judged on its own side: in `duty_holds`, `duty_passes` and `server_processes` only a renewal of the stack's own hold, a pass of its own timer (a timer's first pass inserting its row pair) or its own heartbeat passes (`identifierOwnRowChanges`), and `event_horizon` passes only as its own log bounds it (`identifierEventHorizonViolations`).
+A write any other background work makes inside the window fails the case as the request's own would.
+An R4 window takes those tables out of its cross-side comparison only once that judgment passes, and a table whose rows fail it stays in the comparison and fails the case (`identifierJudgeR4Window`).
 With `IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` set, each finding is also recorded in `differences.jsonl` ([Difference inventory records](#difference-inventory-records)).
 An R4 case that reads only the rows it names after its request takes no snapshot before it, so the guard does not hold its window.
-An R4 case's answer that carries the rows its request window changed compares them under the case's own R4 table permissions, as the case's tables are compared, so a permitted R4 change in a window row passes only where a permission of that table names it.
+An R4 case's answer that carries the rows its request window changed compares them under the case's own R4 table permissions, as the case's tables are compared, so a permitted R4 change in a window row passes only where a permission of that table names it; a permission that names an answer covers that answer's window rows alone.
+A request's window opens once the keyword fill and the Legion facts loop have passed every event committed before it, and ends once each has passed every event the window wrote, on a stack where that worker runs.
 `TestIdentifierTableGuardNamesEachUnlistedTableThatChanged` holds the guard to a real database.
 
 ## Synthetic evidence output format
