@@ -19,8 +19,10 @@
 # loopbackhost's own line shows, and the run then fails at the claim, never naming an overlap; and
 # (k) an --out reached through a link and its .. (link/../out), which is disjoint from a bundle in
 # the out beside the link: the run passes, takes its lock where mkdir -p made the directory, and
-# leaves the bundle alone. Before any case, the snapshot that "as they were" compares is shown to
-# see a changed byte, mode and link target under the same names.
+# leaves the bundle alone; and (l) lib/nats-host.sh's claim_nats_host, given its loopbackhost by a
+# bare relative name, runs that file and keeps its absolute path. Before any case, the snapshot
+# that "as they were" compares is shown to see a changed byte, mode and link target under the
+# same names.
 set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/e2e-refill.sh"
@@ -171,8 +173,21 @@ mkdir -p "${work}/k/else/deep"
 ln -s else/deep "${work}/k/link"
 admitted "k-out-through-link-and-dotdot" "${work}/k/out/nats-store" "${work}/k/link/../out" "${work}/k/else/out/run.lock"
 
+# (l) lib/nats-host.sh's claim_nats_host, given its loopbackhost by a bare name relative to the
+# working directory, runs that file, not a program of PATH, and keeps its absolute path for the
+# release.
+mkdir -p "${work}/l"
+printf '#!/usr/bin/env bash\necho 127.0.0.1\n' >"${work}/l/claimer"
+chmod +x "${work}/l/claimer"
+claimed="$(cd "${work}/l" && PATH=/usr/bin:/bin bash -c '. "$1" && claim_nats_host unused claimer && printf "%s %s\n" "$nats_host" "$nats_host_bin"' _ "$(dirname "$script")/lib/nats-host.sh" 2>&1)" || true
+if [[ "$claimed" == "127.0.0.1 $(cd "${work}/l" && pwd)/claimer" ]]; then
+  printf 'PASS: l-bare-loopbackhost-name\n'
+else
+  fail "l-bare-loopbackhost-name: got '${claimed}'"
+fi
+
 if ((failures)); then
   printf '%d check(s) failed\n' "$failures"
   exit 1
 fi
-printf 'all 11 cases passed, and the snapshot control\n'
+printf 'all 12 cases passed, and the snapshot control\n'

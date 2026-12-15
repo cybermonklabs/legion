@@ -51,7 +51,9 @@ claim_nats_host() {
       echo "nats-host.sh: $_nats_host_given is not an executable loopbackhost" >&2
       return 1
     }
-    nats_host_bin=$_nats_host_given
+    # Absolute, so a bare name runs that file, not a program of PATH, and release_nats_host runs
+    # the same file from any directory.
+    nats_host_bin="$(cd -- "$(dirname -- "$_nats_host_given")" && pwd)/$(basename -- "$_nats_host_given")" || return 1
   else
     _nats_host_envoy="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
     mkdir -p -- "$_nats_host_dir" || return 1
