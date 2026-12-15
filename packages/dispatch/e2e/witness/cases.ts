@@ -343,8 +343,9 @@ export interface WitnessCase {
   readonly whenOld?: Readonly<
     Partial<Record<"A" | "B", Readonly<Partial<Record<OrderId, MeasuredResult>>>>>
   >;
-  /** Where set, why every row of this case records its verdict and passes, in every run. */
-  readonly recordedOnly?: string;
+  /** Where set, why this release leaves the case as `main` gives it: every row asserts `main`'s
+   *  measured result (`atMergeBase`). */
+  readonly keepsMainResult?: string;
 }
 
 /** What `main` does with the edits `WitnessCase.asAtMain` names. */
@@ -1495,8 +1496,10 @@ function itemOf(
 }
 
 /** R7 in a whole-list move: page B's deliberate `step` on list A, `moved` before it and `kept`
- *  as the step leaves it, while the API moves the list; held to R7's document, the item `target`
- *  of list A after list B, and recorded only. */
+ *  as the step leaves it, while the API moves the list. `main` undoes the step, so list A reads
+ *  `moved` after list B, and so does a page B of the previous release, which carries nothing
+ *  (D1). Elsewhere the step holds: the item `target` of list A stands in R7's document, unless
+ *  the case says why this release keeps `main`'s result. */
 function wholeListDeliberate(spec: {
   readonly id: string;
   readonly seed: Seed;
@@ -1504,17 +1507,26 @@ function wholeListDeliberate(spec: {
   readonly moved: readonly string[];
   readonly kept: readonly string[];
   readonly target: string;
+  readonly keepsMainResult?: string;
 }): Scenario {
   const kept = uncheckedList(...spec.kept);
+  const moved = uncheckedList(...spec.moved);
+  const atMain: MeasuredResult = {
+    lost: [],
+    placement: itemOf(moved, spec.target, [...listBAfterMiddle, moved]),
+  };
   return listScenario({
-    alone: { api: itemOf(uncheckedList(...spec.moved), "ATHIRD"), B: itemOf(kept, spec.target) },
+    alone: { api: itemOf(moved, "ATHIRD"), B: itemOf(kept, spec.target) },
+    atMergeBase: atMain,
     id: spec.id,
-    placement: itemOf(kept, spec.target, [...listBAfterMiddle, kept]),
-    recordedOnly:
-      "R7 in a whole-list move: its documents at the head and at the merge base are recorded, " +
-      "not asserted",
+    ...(spec.keepsMainResult === undefined ? {} : { keepsMainResult: spec.keepsMainResult }),
+    placement:
+      spec.keepsMainResult === undefined
+        ? itemOf(kept, spec.target, [...listBAfterMiddle, kept])
+        : atMain.placement,
     seed: spec.seed,
     steps: [apiMoveLongerList, spec.step],
+    whenOld: { B: atMain },
   });
 }
 
@@ -1721,7 +1733,7 @@ function listScenario(spec: {
   readonly asAtMain?: WitnessCase["asAtMain"];
   readonly atMergeBase?: MeasuredResult;
   readonly whenOld?: Partial<Record<"A" | "B", MeasuredResult>>;
-  readonly recordedOnly?: string;
+  readonly keepsMainResult?: string;
 }): Scenario {
   const api = spec.steps.some((step) => step.writer === "api");
   const orders = spec.orders ?? (api ? apiOrders : pageOrders);
@@ -1733,7 +1745,7 @@ function listScenario(spec: {
       ...(spec.after === undefined ? {} : { after: spec.after }),
       ...(spec.before === undefined ? {} : { before: spec.before }),
       ...(spec.asAtMain === undefined ? {} : { asAtMain: spec.asAtMain }),
-      ...(spec.recordedOnly === undefined ? {} : { recordedOnly: spec.recordedOnly }),
+      ...(spec.keepsMainResult === undefined ? {} : { keepsMainResult: spec.keepsMainResult }),
       ...(atMergeBase === undefined ? {} : { atMergeBase: inEveryOrder(orders, atMergeBase) }),
       ...(whenOld === undefined
         ? {}
@@ -2067,6 +2079,9 @@ const listScenarios: readonly Scenario[] = [
   // API moves list A. Page B's check of ASECOND's box is K-api-move-list's own step.
   wholeListDeliberate({
     id: "K-api-move-list-delete-second",
+    keepsMainResult:
+      "R7's limit, as at main: a deleted item that the rewrite writes into an element it keeps " +
+      "comes back",
     kept: ["AFIRST", "ATHIRD"],
     moved: ["AFIRST", "ASECOND", "ATHIRD"],
     seed: twoListsSeed,

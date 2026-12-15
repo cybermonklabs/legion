@@ -967,7 +967,7 @@ The variants of the structural and ordinary cases run in witness mode on one pro
 | `K-api-move-paragraph` | On `witness-P-paragraphs`, the API moves the top-level paragraph PTARGET after PLAST while the typist types KEPT into it; the server rewrites the paragraphs in place, as `main`'s does, so the row is an ordinary edit (line 6) whose document is `main`'s on every surface: `PFIRST`, `PLASTKEPT`, `PTARGET` |
 | `K-tab-api-word` | On `witness-K-drop`, page B's Tab replaces item 2 while page A types KEPT after KTARGET and the API writes KAPI after KDROP; A carries KEPT into the element holding item 2's block id, and KAPI goes as `main` leaves it (`asAtMain`): lost on every surface, and the write refused with `409 EDIT_LOST_TO_CONCURRENT_CHANGE` in `page-before-api` |
 | `K-api-move-list`, `K-api-move-list-adjacent` | On `witness-K-two-lists` (a paragraph between the lists) and `witness-K-two-lists-adjacent` (none), the API moves the whole list AFIRST, ASECOND, ATHIRD past the shorter list BFIRST, BSECOND while page B types KEPT after AFIRST and checks ASECOND's box (one held step, `keyboard-type-toggle`) and page A types KNEW after ATHIRD; with the paragraph, both servers write the moved list again with its block ids and the carry keeps every edit in its own item, which `main` loses, and a typist page of the previous release carries nothing (D1); with the lists side by side, both servers keep the moved list's element and its first two items and write BFIRST and BSECOND into them, so B's word and box stay there as at `main` (`asAtMain`), and ATHIRD, written again with its block id, carries KNEW, which `main` loses; those kept items need no carry, so the row is the same beside a page of the previous release |
-| `K-api-move-list-delete-second`, `-delete-third`, `-delete-word` | R7 in the same move: on `witness-K-two-lists`, page B deletes the item ASECOND or the item ATHIRD while the API moves list A, and on `witness-K-two-lists-drop` it cuts ADROP from the item ASECOND ADROP; each row records its documents and passes in every run (`recordedOnly` in `witness/cases.ts`), and its placement names R7's document, the deleted item or word gone |
+| `K-api-move-list-delete-second`, `-delete-third`, `-delete-word` | R7 in the same move: on `witness-K-two-lists`, page B deletes the item ASECOND or the item ATHIRD while the API moves list A, and on `witness-K-two-lists-drop` it cuts ADROP from the item ASECOND ADROP; `main` brings each deleted item or word back; the deletes of ATHIRD and ADROP hold wherever page B runs this release, while the deleted ASECOND, which the rewrite writes into an element it keeps, comes back as at `main` in every run (`keepsMainResult` in `witness/cases.ts`, class `lost as at main`); each row asserts its whole document |
 | `K-list-order` | A programmatic transaction sets the first item's `listType` to ordered and the items' labels; Milkdown's list-order plugin appends the transaction that retypes the list, beside the typist |
 | `T-menu-delete-last-row`, `T-api-delete-last-row`, `K-delete-last-item`, `K-api-delete-last-item` | A deliberate delete of the last body row or last list item, by a page and by the API, beside a page typing elsewhere; the row or item gone, the typing kept |
 
@@ -1041,7 +1041,9 @@ A new typist carries beside either release's page or server, except an API list-
 that server mints fresh IDs, so the new page finds no target (R4's limit).
 An old typist carries nothing (D1).
 Where a case names the result D1 gives (`whenOld` in `witness/cases.ts`), the row asserts exactly its losses and its whole document (`lost to a limit`):
-in `K-api-move-list` beside an old page B, B's `KEPT` and box are lost and page A's `KNEW` is carried.
+in `K-api-move-list` beside an old page B, B's `KEPT` and box are lost and page A's `KNEW` is carried;
+in `K-api-move-list-delete-third` and `-delete-word`, an old page B's delete comes back, as at `main`.
+Such a document may hold a word a step deleted on purpose: its placement, not the judge's deleted-word check, decides where each word stands.
 A new page promoter leaves one copy of matching runs (R2); only an API and an old page promoting leave `AA1` and `AA2` (D6).
 The marker-only producer's `page-before-api` rows follow the same limits:
 neither of its reads shows `KEPT`, so a previous-release typist (D1) or the API on the previous server (R4) loses it.
@@ -1081,6 +1083,7 @@ The record's `expectation` and the list reporter's title (`[main: <class>]`) say
 - `lost as at main`: exactly #8471's recorded word losses, on every judged surface, including
   `K-markdown-replace page-before-api`, where item 2 reads `KTARGET` and `KEPT` is lost;
   for a case #8471 did not record, exactly the losses and the whole document measured at the merge base (`atMergeBase` in `witness/cases.ts`), as in `K-api-move-list` and `K-api-move-list-adjacent`;
+  a case this release leaves as `main` gives it (`keepsMainResult`), such as `K-api-move-list-delete-second`, asserts that measured result at the head too;
 
 - `doubled header`: `AA1` and `AA2` in the two-header-delete rows;
 
@@ -1091,7 +1094,6 @@ The record's `expectation` and the list reporter's title (`[main: <class>]`) say
   including their variants, which #8471 did not record: `KEPT` absent on every judged surface;
 
 - `recorded only`: every other row, including other unmeasured variants, records its verdict and passes.
-  A case that says why (`recordedOnly` in `witness/cases.ts`) is recorded only in every run, at the head as at the merge base.
   Where main leaves an after step nothing to act on, as in `K-tab-undo` and `K-tab-redo`, whose Undo takes out a carried `KEPT` that main never carried, the record keeps the step with why (`notMade`), and the run is judged without it.
   Where main's server refuses the parked API write with `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as in `K-api-move-delete-item page-before-api`, whose page deletes the item that main's move rewrites, the order events keep the refusal, and the row records the document as the page left it.
   Any other harness error still fails the row.

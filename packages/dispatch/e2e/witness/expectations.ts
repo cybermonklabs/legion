@@ -186,7 +186,8 @@ export const doubledHeader: PlacementExpectation = {
  *  - `doubled header`: no loss, and the header cells `AA1` and `AA2` (`doubledHeader`);
  *  - `lost as at main`: exactly the words `main` lost, on every surface the judge read; or, where
  *    the case names `main`'s measured result (`WitnessCase.atMergeBase`), exactly its losses and
- *    its placement;
+ *    its placement: at the merge base, and in every run of a case this release leaves as `main`
+ *    gives it (`WitnessCase.keepsMainResult`);
  *  - `deletion control`: the same delete as with the change: its placement, its deleted words, and
  *    no word a step deletes on purpose standing anywhere;
  *  - `typed-word loss asserted; rest recorded`: a limit with no main record (an unmeasured
@@ -195,8 +196,7 @@ export const doubledHeader: PlacementExpectation = {
  *    main oracle;
  *  - `lost to a limit`: a limit whose result the case names (`WitnessCase.whenOld`): exactly its
  *    losses on every surface, and its placement;
- *  - `recorded only`: its verdict is recorded and the row passes: at the merge base for a case
- *    `main` has no result of, and in every run for a case that says why (`recordedOnly`);
+ *  - `recorded only`: its verdict is recorded and the row passes;
  *  - `not producible`: the schema result. */
 export type RowClass =
   | "preserved"
@@ -277,8 +277,15 @@ export function rowExpectation(row: RowPlace): RowExpectation {
   if (witnessCase.expected === "not producible") {
     return { class: "not producible", why: "the live schema cannot produce the step" };
   }
-  if (witnessCase.recordedOnly !== undefined) {
-    return { class: "recorded only", why: witnessCase.recordedOnly };
+  const { keepsMainResult } = witnessCase;
+  const keptAtMain = keepsMainResult === undefined ? undefined : witnessCase.atMergeBase?.[order];
+  if (keepsMainResult !== undefined && keptAtMain !== undefined) {
+    return {
+      class: "lost as at main",
+      namedLosses: keptAtMain.lost,
+      placement: keptAtMain.placement,
+      why: keepsMainResult,
+    };
   }
   const placement = witnessCase.placement?.[order];
   const main = mainResults.get(`${witnessCase.id} ${order} ${topology.processes}`);
@@ -453,7 +460,8 @@ export function resultFailures(want: RowExpectation, read: Judgement | null): st
   if (want.class !== "doubled header" && read.duplicated.length > 0) {
     failures.push(`duplicated: ${JSON.stringify(read.duplicated)}`);
   }
-  if (want.class !== "lost as at main") {
+  // A measured result's placement says which words stand, a deleted one that comes back included.
+  if (want.class !== "lost as at main" && want.class !== "lost to a limit") {
     for (const extra of read.extra) {
       if (extra.kind === "deleted word") {
         failures.push(`${extra.surface} kept deliberately deleted word ${extra.text}`);

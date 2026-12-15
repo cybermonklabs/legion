@@ -337,31 +337,11 @@ test("D1 with two typists: the previous release's page loses its own edits, the 
   }
 });
 
-test("a case that says why it is recorded only records and passes in every run, the merge base and either release included", () => {
-  const ids = ["second", "third", "word"].map((name) => `K-api-move-list-delete-${name}`);
-  for (const id of ids) {
-    for (const order of ["api-while-held", "page-before-api"] as const) {
-      for (const [variant, crossBuild, mergeBase] of [
-        ["default", false, false],
-        ["default", true, false],
-        ["api-b", true, false],
-        ["default", false, true],
-      ] as const) {
-        const wanted = rowExpectation({ ...plan(id, order, variant, crossBuild), mergeBase });
-        expect({ class: wanted.class, placement: wanted.placement }, id).toEqual({
-          class: "recorded only",
-          placement: undefined,
-        });
-      }
-    }
-  }
-});
-
-test("a deleted task item takes its box with it: the judge reads R7's document as no loss, and the item back as a deleted word kept", () => {
-  const moved = afterListMove("witness-K-two-lists", {}, []);
-  const removed = (text: string): DocumentJSON => ({
-    ...moved,
-    content: moved.content?.map((block) => ({
+/** `tree` without the list item whose first paragraph reads `text`. */
+function withoutItem(tree: DocumentJSON, text: string): DocumentJSON {
+  return {
+    ...tree,
+    content: tree.content?.map((block) => ({
       ...block,
       ...(block.content === undefined
         ? {}
@@ -369,7 +349,42 @@ test("a deleted task item takes its box with it: the judge reads R7's document a
             content: block.content.filter((node) => node.content?.[0]?.content?.[0]?.text !== text),
           }),
     })),
-  });
+  };
+}
+
+test("R7 in a whole-list move: the deleted ASECOND comes back as at main everywhere; the other deletes hold where page B runs this release", () => {
+  const twoLists = afterListMove("witness-K-two-lists", {}, []);
+  const drop = afterListMove("witness-K-two-lists-drop", {}, []);
+  const rows = [
+    ["second", twoLists, withoutItem(twoLists, "ASECOND")],
+    ["third", twoLists, withoutItem(twoLists, "ATHIRD")],
+    ["word", drop, afterListMove("witness-K-two-lists-drop", { "ASECOND ADROP": "ASECOND" }, [])],
+  ] as const;
+  for (const [name, atMain, held] of rows) {
+    const id = `K-api-move-list-delete-${name}`;
+    for (const order of ["api-while-held", "page-before-api"] as const) {
+      for (const [variant, crossBuild, mergeBase, wantedClass] of [
+        ["default", false, false, name === "second" ? "lost as at main" : "preserved"],
+        ["api-b", true, false, name === "second" ? "lost as at main" : "preserved"],
+        ["default", true, false, name === "second" ? "lost as at main" : "lost to a limit"],
+        ["default", false, true, "lost as at main"],
+      ] as const) {
+        const row = { ...plan(id, order, variant, crossBuild), mergeBase };
+        const wanted = rowExpectation(row);
+        const where = `${id} ${order} ${variant} ${crossBuild} ${mergeBase}`;
+        expect(wanted.class, where).toBe(wantedClass);
+        const [passes, fails] = wantedClass === "preserved" ? [held, atMain] : [atMain, held];
+        expect(resultFailures(wanted, judged(row.case, passes)), where).toEqual([]);
+        expect(misplaced(passes, wanted), where).toEqual([]);
+        expect(misplaced(fails, wanted), where).not.toEqual([]);
+      }
+    }
+  }
+});
+
+test("a deleted task item takes its box with it: the judge reads R7's document as no loss, and the item back as a deleted word kept", () => {
+  const moved = afterListMove("witness-K-two-lists", {}, []);
+  const removed = (text: string) => withoutItem(moved, text);
   for (const [name, text] of [
     ["second", "ASECOND"],
     ["third", "ATHIRD"],
