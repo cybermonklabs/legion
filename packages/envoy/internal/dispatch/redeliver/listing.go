@@ -236,9 +236,11 @@ func later(a, b time.Time) time.Time {
 // answers whether a rate limit stopped the sweep. A cap ends the read early and leaves the sweep
 // incomplete: the request cap or the App budget's floor part way through a page, which the next
 // sweep reads again, and the decision cap at the end of one. A stored stretch whose first page
-// GitHub refuses, or whose link this client no longer follows (another API base since), is given
-// up for the stretch from the head's last page down to the same bound: the head read everything
-// newer than that page this sweep, so the stretch holds all the stored one still owed.
+// fails for anything but a rate limit or the sweep's own end -- GitHub refuses or fails it, or this
+// client no longer follows its link (another API base since) -- is given up for the stretch from
+// the head's last page down to the same bound: the head read everything newer than that page this
+// sweep, so the stretch holds all the stored one still owed. A link kept failing would otherwise
+// stop every sweep there, before its due deliveries, until the progress aged out of the bucket.
 func (r *sweepRun) read(seg segment) (limited bool, err error) {
 	link := seg.from
 	for {
@@ -257,7 +259,7 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 		if r.s.stoppedAtLimit(r.ctx, &r.report, err, r.dryRun) {
 			return true, nil
 		}
-		if err != nil && seg.stored && link == seg.from && linkRefused(err) {
+		if err != nil && seg.stored && link == seg.from && r.ctx.Err() == nil {
 			r.s.Logger.Warn("webhook redelivery cannot take up the listing an earlier sweep left unfinished; it reads on from the newest attempts instead",
 				append(r.s.hookAttrs(), "bound", seg.bound.Format(time.RFC3339), "error", err)...)
 			seg = segment{from: r.headLast, bound: seg.bound}
@@ -295,13 +297,6 @@ func (r *sweepRun) listingFailed(seg segment, err error) error {
 	err = fmt.Errorf("list webhook deliveries since %s: %w", seg.bound.Format(time.RFC3339), err)
 	githubreads.NoteFailure(r.ctx, err)
 	return err
-}
-
-// linkRefused is a page link GitHub refused, or one this client will not follow at all: a link
-// no later request can read either.
-func linkRefused(err error) bool {
-	var refused *githubapp.StatusError
-	return errors.Is(err, githubapp.ErrPageLink) || (errors.As(err, &refused) && refused.Status/100 == 4)
 }
 
 // decidePage decides the deliveries of one page from its attempts at or after bound, and answers

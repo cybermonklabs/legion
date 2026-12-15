@@ -175,19 +175,24 @@ func TestASweepThatDiesPartWayLeavesThePagesItFinished(t *testing.T) {
 }
 
 // A listing whose progress names a page GitHub will not read, or one this client no longer
-// follows, cannot be taken up. The sweep gives it up, says so, and reads on from the last page of
-// the newest attempts down to the stretch's own bound, which holds every page that listing still
-// owed: a failure in that stretch is read and asked for, not skipped.
+// follows, cannot be taken up, and neither can one GitHub answers with an error: a link that fails
+// on every try would otherwise stop every sweep before its due deliveries and newer stretches,
+// until the progress aged out of the bucket. The sweep gives it up, says so, and reads on from the
+// last page of the newest attempts down to the stretch's own bound, which holds every page that
+// listing still owed: a failure in that stretch is read and asked for, not skipped.
 func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
 		link func(h *harness) string
+		// failWith is the status GitHub answers the stored page with, the head's one page read.
+		failWith int
 	}{
-		{"a page GitHub refuses", func(h *harness) string { return h.webhook.URL() + "/app/hook/deliveries?per_page=100&cursor=v1_gone" }},
+		{"a page GitHub refuses", func(h *harness) string { return h.webhook.URL() + "/app/hook/deliveries?per_page=100&cursor=v1_gone" }, 0},
 		{"a page at another API origin", func(*harness) string {
 			return "https://api.github.invalid/app/hook/deliveries?per_page=100&cursor=v1_1"
-		}},
+		}, 0},
+		{"a page GitHub fails", func(h *harness) string { return h.webhook.URL() + "/app/hook/deliveries?per_page=100&cursor=v1_1" }, http.StatusBadGateway},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -206,6 +211,9 @@ func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 				t.Fatalf("write the listing's progress: %v", err)
 			}
 			owed := h.deliverAt("guid-owed", "check_run", http.StatusServiceUnavailable, now.Add(-210*time.Second))
+			if row.failWith != 0 {
+				h.webhook.FailListingAfter(1, row.failWith)
+			}
 
 			report := h.sweep(redeliver.Options{})
 			if got, want := h.requests(), []int64{owed.ID}; !slices.Equal(got, want) {
