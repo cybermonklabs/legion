@@ -3003,6 +3003,9 @@ The cacheable targets (`dispatch_twobuild_previous_test` and `dispatch_twobuild_
 That commit is a constant of the BUILD file, `1111111111111111111111111111111111111111`, which names no release, so every row still tells this tree from each release; a commit read from git would give each commit a key of its own.
 The receipt of a declared component names the builder `bazel`, carries `declared: true`, the runfile's path and directory and that commit, and no tree status: it reads no checkout, and the sources it was built from are the target's inputs, which Bazel's key for the target holds.
 The same pairing there reads `dispatch_current_build`, this tree's build in `build-dispatch-build.sh`'s layout, stamped with the same commit, so this tree's server again runs unstamped beside it as the same-source control.
+Only those two targets write declared receipts, and they run in merge groups and the scheduled run, never in the release route.
+The release route's targets (`dispatch_twobuild_newest_release_test`, `dispatch_twobuild_first_rollout_gate_test`) declare nothing of this tree's side, so their receipts keep the native form above: the checkout's commit, which the reader compares with the run's `GITHUB_SHA`, and its tree status.
+The next-release targets build this tree in the checkout but carry the cacheable targets' constant commit, so that the same pairing stays one: their receipts are native in form and name that commit, not the run's, and they too run outside the release route.
 
 The forward-repair row (`twobuild_forward_repair_test.go`) keeps the served build R live while the failed build F migrates and writes, kills F with SIGKILL, then starts repair build N on the surviving database.
 Before F is killed, R reads F's issue and comment, F's created document and F's edit of R's document.

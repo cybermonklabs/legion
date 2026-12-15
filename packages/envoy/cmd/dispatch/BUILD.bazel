@@ -85,7 +85,7 @@ _TEST_BINARIES = [
     for binary, stamp in _STAMPED.items()
 ]
 
-# What the two-build scenarios read beyond their inner test's data, which is dispatch_test's: the
+# What the external two-build scenarios read beyond their inner test's data: the
 # sources of the commands they build with the host go in the checkout (envoy-dispatch, and the
 # broker twobuild_forward_repair_test.go builds) and the module files that go reads, and the
 # dispatch command twobuild_cli_test.go bundles with build-dispatch-cli.sh with the packages it
@@ -598,9 +598,23 @@ harness_test(
 # are the work the two dispatch-two-builds jobs ran, in the merge group and never on a pull request,
 # before the graph chose CI's work, and they keep that placement, which is no hold: a pull request
 # leaves them out, and every other run that reaches them runs them.
+# The twobuild inner holds only what the twobuild rows read of this tree, beside the package's own
+# files: pmdoc's corpus and block manifest (twobuild_documents_test.go, twobuild_staged_test.go),
+# text's two reference tables (twobuild_documents_test.go) and the store's migrations
+# (twobuild_migrations_test.go). dispatch_test's data serves its other tests (ci.yaml, the docs, the
+# API's and the merge bot's Go files, the stamped builds), and would rerun the cacheable scenarios on
+# a change to what none of their rows reads. Each scenario adds what it reads beyond that: this
+# tree's builds (_CURRENT), or _TWO_BUILD_DATA for the host go of an external one.
 # keep
 go_tagged_inner(
     name = "dispatch_twobuild_inner",
+    data = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    ],
     of = "dispatch_test",
     tag = "twobuild",
 )
@@ -717,7 +731,10 @@ dispatch_build_test(
 # legion-envoy-v* release in main's history (or the commit a release dispatch names), which the pin
 # of dispatch_twobuild_previous_test can trail until its release-pin/<tag> pull request merges.
 # It builds that release from git history, so it is external, and a merge group leaves it out
-# (merge-group-excluded): the scheduled run and the release route run it, uncached.
+# (merge-group-excluded): the scheduled run and the release route run it, uncached. Its current side
+# is the checkout's, as every release comparison's was: the host go builds the server, and
+# build-dispatch-cli.sh bundles the CLI from envoy-client's sources, so its receipts keep their
+# native form (builder, commit and tree status of the checkout).
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
@@ -754,6 +771,7 @@ dispatch_build_test(
             anchored(_NEXT_RELEASE_ROWS),
         ],
         builds = {"DISPATCH_PREVIOUS_BUILD": previous},
+        data = ["//:go_work"],
         deadline = 1800,
         env = {"DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT},
         inner = ":dispatch_twobuild_inner",
