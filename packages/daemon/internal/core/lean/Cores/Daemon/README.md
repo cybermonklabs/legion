@@ -11,6 +11,7 @@ Sessions and general delivery routing are not part of this composition.
 - `Table.lean`: the copy of `table.go`, field for field and rule for rule: `Limits`, `Entry`, `Highest`, `Table`, `TableEvent`, `TableEffect`, `stepTable`.
 - `TableWire.lean`: the byte encoding of those types (`Codec.Wire`, with each law proved) and their round-trip marks (`Codec.Mark`).
 - `TableLink.lean`: the exports `cores_daemon_table_load`, `cores_daemon_table_step` and `cores_daemon_table_roundtrip`, which `internal/core/daemon/leancopy` links.
+- `TableRules.lean`: the kinds a core opens, R7's work outcomes of each, the leaf's and the workflow core's withdrawals, written from the rules, and the proofs that the copy's `validOutcome` and `withdrawing` agree with them.
 - `TableSpec.lean`: the statements, each over a step function of the table's shape, so the copy's proof and a planted fault's refutation state the same thing.
 - `TableProofs.lean`: the proofs for `stepTable`, for every `Limits`, each checked to rest only on `propext`, `Classical.choice` and `Quot.sound`.
 - `TableWitnesses.lean`: reachable sequences under the default limits, evaluated by `decide`.
@@ -42,6 +43,21 @@ A notice ends when its matching `notice_carried` event arrives, even before esca
 A valid Close, or a Moot by a withdrawing event, of an identity with no entry is late, and changes nothing, at or below its Highest; above it the table never opened the episode, and refuses it with `refuse_end`.
 A Moot whose By is not one of the shared leaf's withdrawals (`core.Withdrawal`: `TaskStopped`, `EntrySuperseded`, `TaskWithdrawn`, `NoLongerWanted`, `Backlog`, `ProjectPause`, `RunEnd`, `NothingToTell`) changes nothing and is refused with `refuse_moot`, so its core hears that the table did not take it.
 So the state holds the open obligations and one row per kind and subject, and an episode that ended is never opened again.
+
+## The kinds
+
+The statements read the kinds, outcomes and withdrawals of `TableRules.lean`, written from R7 and each opening core's `doc.go`; `validOutcome_iff_r7` and `withdrawing_iff_leaf` prove that the copy agrees on every kind a core opens.
+
+| Kind | Opened by | R7 row | Work outcomes |
+| --- | --- | --- | --- |
+| `step` | workflow (`doc.go:299-301`), `DeliverBound` | a task is owed to a worker whose session runs | `delivered`, or `advanced`: a report of the owed run itself, which exists only because the task reached its worker |
+| `start` | workflow (`doc.go:301-303`), `StartBound` | none: a busy agent's held start. The task is held, not yet owed, so no R7 row is open; the workflow core keeps this obligation beyond R7's floor, and the `step` row opens when the task is owed | `started` |
+| `notice` | workflow (`doc.go:303-305`), delivery (`doc.go:58-60`), `NoticeBound` | a notice is owed | none: only a carried turn or a withdrawal ends it |
+| `wait` | sessions (`doc.go:99-100`), its `Until` | a worker declares a wait | `woken`, `task`, `news`, `new_wait` |
+| `deliver` | delivery (`doc.go:56-58`) | a task is owed to a worker whose session runs | `started`: a turn of the task started for the prompt it was sent (`tasks.go:358-363`) |
+
+No core opens a `save` obligation, though the copy accepts `saved` for it (`save_has_no_opener`); the statements state no outcome for it.
+The table accepts the leaf's withdrawals for every kind (`core.go:98-119`); at the composed step each core's own list applies, for the workflow core `doc.go:311-312` (`WorkflowWithdrawal`).
 
 ## The theorems
 
