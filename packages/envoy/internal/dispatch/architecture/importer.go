@@ -48,6 +48,20 @@ var SystemActor = model.Actor{Kind: "system", ID: "architecture-importer"}
 const SourceColumns = `project_key, id, repo, branch, enabled, installation_id, created_by, created_at, last_sync_at, last_commit, last_error, last_tree_sha,
 	(select count(*) from components where components.project_key = architecture_sources.project_key and components.source_id = architecture_sources.id)`
 
+// TreeSourceColumns is the architecture_sources select list model.ArchitectureTreeSource scans, in
+// its field order: the sources of the architecture tree the Architecture page reads. Its fifth
+// column is the source's trusted_at, the newest moment the importer vouched for its model: its
+// last read of the branch from GitHub (last_sync_at), or, while a push's import covers an enabled
+// source (ListEnabled), the newer of that and the newest import pass that found the cover standing
+// (cover_checked_at). Such a pass asks GitHub nothing about the source, and a later push the
+// intake hands over ends the cover at once (Pushed), so a covered source stays trusted while the
+// pass keeps running and is trusted as of the last pass once it stops. A source no push covers, a
+// disabled one and one whose import failed are trusted as of their last read alone.
+const TreeSourceColumns = `repo, branch, last_commit, last_sync_at,
+	case when enabled and push_synced_at = last_sync_at and last_error is null
+		then greatest(last_sync_at, cover_checked_at) else last_sync_at end,
+	last_error`
+
 // syncTimeout bounds one whole sync — every GitHub call plus the projection —
 // so a slow upstream ends one source's shared flight (and so every caller
 // waiting on it) instead of hanging on indefinitely. It is a constant: a test
@@ -105,9 +119,10 @@ type Importer struct {
 	GitHubReads githubreads.Recorder
 
 	// Clock is the clock each flight's deadline (syncTimeout) runs on, and the one the import pass
-	// reads a push's cover against (ListEnabled). Nil, which every deployment leaves it, is
-	// clock.Real(); a test hands a clocktest.Fake and moves it past the deadline once the flight
-	// has armed it, or past a cover, rather than waiting either out on the wall clock.
+	// reads a push's cover against and stamps its finding with (ListEnabled). Nil, which every
+	// deployment leaves it, is clock.Real(); a test hands a clocktest.Fake and moves it past the
+	// deadline once the flight has armed it, or past a cover, rather than waiting either out on the
+	// wall clock.
 	Clock clock.Clock
 
 	// owner outlives every caller: the process stopping (Close) is the only
@@ -216,28 +231,41 @@ type EnabledSource struct {
 // process can drop it, and every other write of last_sync_at, by any build (an import the pass, a
 // refresh or a push of another branch made, a recorded failure, the Settings save that clears it),
 // leaves push_synced_at behind it and so ends the cover too.
+//
+// It stamps each source it leaves out with the moment it judged the cover (cover_checked_at), from
+// which the architecture tree trusts that source's model (TreeSourceColumns), in the statement that
+// reads the list. It takes those sources' row locks in project and id order, as Pushed does, so
+// neither waits on the other in a cycle; a push that clears a cover while its lock is awaited leaves
+// its source on the list.
 func (i *Importer) ListEnabled(ctx context.Context) ([]EnabledSource, error) {
-	coveredSince := cmp.Or[clock.Clock](i.Clock, clock.Real()).Now().Add(-pushCover)
-	rows, err := i.store.Pool.Query(ctx, `
-		select project_key, repo from architecture_sources
-		where enabled
-		  and not coalesce(push_synced_at = last_sync_at and last_error is null and push_synced_at > $1, false)
-		order by project_key, id
-	`, coveredSince)
+	now := cmp.Or[clock.Clock](i.Clock, clock.Real()).Now()
+	var sources []EnabledSource
+	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			with covered as (
+				select project_key, id from architecture_sources
+				where enabled and push_synced_at = last_sync_at and last_error is null and push_synced_at > $2
+				order by project_key, id
+				for update
+			), checked as (
+				update architecture_sources s set cover_checked_at = $1
+				from covered
+				where s.project_key = covered.project_key and s.id = covered.id
+				returning s.project_key, s.id
+			)
+			select project_key, repo from architecture_sources s
+			where enabled
+			  and not exists (select from checked where checked.project_key = s.project_key and checked.id = s.id)
+			order by project_key, id
+		`, now, now.Add(-pushCover))
+		if err != nil {
+			return err
+		}
+		sources, err = pgx.CollectRows(rows, pgx.RowToStructByPos[EnabledSource])
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("list enabled architecture sources: %w", err)
-	}
-	defer rows.Close()
-	var sources []EnabledSource
-	for rows.Next() {
-		var source EnabledSource
-		if err := rows.Scan(&source.Project, &source.Repo); err != nil {
-			return nil, fmt.Errorf("scan enabled architecture source: %w", err)
-		}
-		sources = append(sources, source)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate enabled architecture sources: %w", err)
 	}
 	return sources, nil
 }

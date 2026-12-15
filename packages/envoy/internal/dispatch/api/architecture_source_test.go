@@ -17,14 +17,18 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The fixture repositories' commits: full 40-hex SHAs, the only answer Ref accepts.
@@ -212,6 +216,13 @@ func newArchitectureSourceServer(t *testing.T, fake *fakeGitHubApp) (http.Handle
 // for a test that sets more options of its own.
 func architectureAppOptions(t *testing.T, fake *fakeGitHubApp) testServerOptions {
 	t.Helper()
+	return architectureAppOptionsRecording(t, fake, nil)
+}
+
+// architectureAppOptionsRecording is architectureAppOptions with record handed each request the
+// App sends fake, before fake answers it (githubtest.Spec.Record).
+func architectureAppOptionsRecording(t *testing.T, fake *fakeGitHubApp, record func(*http.Request)) testServerOptions {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("generate fixture key: %v", err)
@@ -219,7 +230,7 @@ func architectureAppOptions(t *testing.T, fake *fakeGitHubApp) testServerOptions
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	return testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: fake.handler(t).ServeHTTP}),
+		githubAPIBase: githubtest.Server(t, githubtest.Spec{Record: record, Handle: fake.handler(t).ServeHTTP}),
 	}
 }
 
@@ -1098,5 +1109,160 @@ func TestArchitectureSourceRePutReprojectsAnIdenticalTree(t *testing.T) {
 		join architecture_snapshots s on s.id = c.snapshot_id where c.project_key = 'CORE'
 	`).Scan(&owned); err != nil || owned != shaRelease {
 		t.Fatalf("components owned by snapshot %q err %v, want %s", owned, err, shaRelease)
+	}
+}
+
+// treeVouch reads CORE's one source from the tree the Architecture page reads (GET
+// /api/v1/projects/CORE/architecture): the moment the page judges the source's freshness by, which
+// is its trusted_at, or its last_sync_at where the tree answers no trusted_at, beside its
+// last_sync_at, its commit and its error ("" for none).
+func treeVouch(t *testing.T, handler http.Handler) (vouched, checked time.Time, commit, failure string) {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/architecture", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the tree: status=%d body=%s", response.Code, response.Body.String())
+	}
+	var tree struct {
+		Sources []map[string]*string `json:"sources"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &tree); err != nil || len(tree.Sources) != 1 {
+		t.Fatalf("the tree answers the sources of %s (err %v); want one", response.Body.String(), err)
+	}
+	source := tree.Sources[0]
+	moment := func(key string) time.Time {
+		t.Helper()
+		if source[key] == nil {
+			t.Fatalf("the tree answers %s null for legion/arch: %s", key, response.Body.String())
+		}
+		at, err := time.Parse(time.RFC3339Nano, *source[key])
+		if err != nil {
+			t.Fatalf("the tree's %s for legion/arch: %v", key, err)
+		}
+		return at
+	}
+	text := func(key string) string {
+		if source[key] == nil {
+			return ""
+		}
+		return *source[key]
+	}
+	checked = moment("last_sync_at")
+	vouched = checked
+	if _, answered := source["trusted_at"]; answered {
+		vouched = moment("trusted_at")
+	}
+	return vouched, checked, text("last_commit"), text("last_error")
+}
+
+// A source a push's import covers stays trusted on the Architecture page while the import pass
+// runs: each pass vouches for it on the tree the page reads, at 11, 30 and 55 minutes after the
+// push's import alike, and none asks GitHub anything about it, though its branch has moved since
+// with no push, as when GitHub's delivery of a push is lost. The controls are what the page must
+// still see: with no pass for 11 minutes the tree's newest vouch is 11 minutes old, which the page
+// calls stale; the first pass past the cover's hour reads GitHub, records the head the branch moved
+// to, and vouches for the source only as of that read; and a push whose import fails is vouched for
+// only as of the failure it recorded. Each pass is the import pass's two steps, its work list and a
+// sync of each source on it (architecture's syncAll), because architecture.Run's own pass is due on
+// the wall clock, and a second one inside the lease's period would be refused as served. It fails
+// where the tree vouches for a covered source only as of the push's import, which the page calls
+// stale ten minutes on although the importer is healthy.
+func TestTheTreeKeepsASourceAPushCoversTrustedWhileTheImportPassRuns(t *testing.T) {
+	t.Parallel()
+	// staleAfter is STALE_AFTER_MS of packages/dispatch/web/src/features/architecture/logic/
+	// architecture-model.ts, two import passes.
+	const staleAfter = 2 * architecture.SyncInterval
+	ctx := context.Background()
+	fake := &fakeGitHubApp{
+		installations: map[string]string{"legion/arch": "read"},
+		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: archFiles()}},
+	}
+	// reads counts the App's requests about legion/arch: its installation, its branch's head, its
+	// tree and its files.
+	var reads atomic.Int64
+	handler, database, deps := newTestServer(t, architectureAppOptionsRecording(t, fake, func(r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/repos/legion/arch") {
+			reads.Add(1)
+		}
+	}))
+	clock := clocktest.Held()
+	importer := deps.Architecture
+	importer.Clock = clock
+	// Registered after the server's, so it runs first: the push workers and their imports end
+	// before the pool they write to closes.
+	testcleanup.Add(t, importer.Close)
+	createTestProject(t, handler, "CORE")
+	putSource(t, handler, "CORE", "legion/arch", "main")
+	syncComponentTree(t, handler, "legion/arch")
+
+	// pushed hands the importer a push of legion/arch's main that left the branch at after, as the
+	// delivery intake does, and waits until its import has recorded what landed holds of the row.
+	pushed := func(after, landed string) {
+		t.Helper()
+		if err := importer.Pushed(ctx, "legion/arch", "main", after); err != nil {
+			t.Fatalf("Pushed answered %v; want nil", err)
+		}
+		testwait.Eventually(t, "the import of the push of legion/arch's main to record "+landed, func() bool {
+			var done bool
+			err := database.Pool.QueryRow(ctx, `select coalesce(`+landed+`, false) from architecture_sources where project_key = 'CORE'`).Scan(&done)
+			return err == nil && done
+		})
+	}
+	pass := func() {
+		t.Helper()
+		sources, err := importer.ListEnabled(ctx)
+		if err != nil {
+			t.Fatalf("list the import pass's sources: %v", err)
+		}
+		for _, source := range sources {
+			if _, err := importer.Sync(ctx, source.Project, source.Repo); err != nil {
+				t.Fatalf("the pass's import of %s answered %v; want nil", source.Repo, err)
+			}
+		}
+	}
+	since := time.Duration(0)
+	advanceTo := func(after time.Duration) {
+		clock.Advance(after - since)
+		since = after
+	}
+
+	// The push names the head the source already records, so its import only stamps the source.
+	pushed(shaOne, "push_synced_at = last_sync_at")
+	fake.repos["legion/arch"].commit = shaTwo
+	before := reads.Load()
+	for _, after := range []time.Duration{11 * time.Minute, 30 * time.Minute, 55 * time.Minute} {
+		advanceTo(after)
+		pass()
+		vouched, _, commit, failure := treeVouch(t, handler)
+		if age := clock.Now().Sub(vouched); age > staleAfter {
+			t.Fatalf("%s after the push's import and right after a pass, the tree vouches for legion/arch as of %s back; the page calls a source stale past %s, so it shows one the healthy import pass keeps covered as stale",
+				after, age, staleAfter)
+		}
+		if commit != shaOne || failure != "" {
+			t.Fatalf("%s after the push's import the tree answers legion/arch at %s (error %q); want %s, the push's, with no error", after, commit, failure, shaOne)
+		}
+		if asked := reads.Load() - before; asked != 0 {
+			t.Fatalf("the passes up to %s after the push's import asked GitHub %d times about legion/arch; want none, the push's import covering it", after, asked)
+		}
+	}
+
+	advanceTo(66 * time.Minute)
+	if vouched, _, _, _ := treeVouch(t, handler); clock.Now().Sub(vouched) <= staleAfter {
+		t.Fatalf("66 minutes after the push's import, with no pass since the one at 55, the tree vouches for legion/arch as of %s back; want more than %s, so the page shows the source of a stopped importer as stale",
+			clock.Now().Sub(vouched), staleAfter)
+	}
+	pass()
+	if reads.Load() == before {
+		t.Fatal("the pass past the cover's hour asked GitHub nothing about legion/arch; want its head looked up, which repairs a push GitHub never delivered")
+	}
+	if vouched, checked, commit, failure := treeVouch(t, handler); commit != shaTwo || failure != "" || !vouched.Equal(checked) {
+		t.Fatalf("after the pass past the cover's hour the tree answers legion/arch at %s (error %q), vouched for as of %s and checked at %s; want %s with no error, vouched for as of its check",
+			commit, failure, vouched, checked, shaTwo)
+	}
+
+	fake.repos["legion/arch"].branchMissing = true
+	pushed(shaRelease, "last_error is not null")
+	if vouched, checked, _, failure := treeVouch(t, handler); failure == "" || !vouched.Equal(checked) {
+		t.Fatalf("after a push whose import failed the tree answers legion/arch with error %q, vouched for as of %s and checked at %s; want the failure, vouched for as of the import that recorded it",
+			failure, vouched, checked)
 	}
 }
