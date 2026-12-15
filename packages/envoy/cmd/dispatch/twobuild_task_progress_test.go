@@ -106,9 +106,9 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 // deregistration are followed by another completed maintenance round with no drift.
 func TestTaskProgressLateOldReconciliationDuringRollout(t *testing.T) {
 	t.Parallel()
+	roll, head := taskProgressRoll(t)
 	// The head and the old process serve at once.
 	dispatchSlots.reserve(t, 2)
-	roll, head := taskProgressRoll(t)
 	current := roll.startCurrent(t, map[string]string{"DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE": "2s"})
 	instance := taskProgressActor(t, roll.database, current, head.commit)
 	project := uniqueProjectKey(t, "TPL")
