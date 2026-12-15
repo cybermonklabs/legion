@@ -475,6 +475,18 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			requireBM25OwnerIndexes(tb, statement.name, control)
 		})
 	})
+	// The control of the whole statement's bound alone, with the reads run 49608349533 took of
+	// pastKeywordWhole's custom plan: 817 shared buffers against 595, with no growing table over
+	// its own bound. The bound must answer that it failed, which is what logs the reads' nodes.
+	t.Run("the whole statement's bound alone, as run 49608349533 read pastKeywordWhole", func(t *testing.T) {
+		log := &planCorpusLog{TB: t}
+		if !requirePlanCorpusAccessBound(log, "pastKeywordWhole", "custom", planCorpusReads{buffers: 817}, planCorpusReads{buffers: 595}) {
+			t.Errorf("the bound passed 817 shared buffers against 595 without the access tests, so such a read logs no node")
+		}
+		if len(log.lines) != 1 || !strings.Contains(log.lines[0], "reads 817 shared buffers, and 595 without its access tests") {
+			t.Errorf("the bound wrote %q, want the whole statement's failure alone", log.lines)
+		}
+	})
 	// The control of the bound's log: the same unindexed lookup, read against the one-project read
 	// without its access tests, must fail the bound, the plan's reads of issues must hold most of
 	// the buffers it reads beyond the read without it, and the log of the failure must name the node
