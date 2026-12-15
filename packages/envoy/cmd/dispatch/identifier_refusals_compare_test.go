@@ -8177,9 +8177,10 @@ func wb8DirectMessageListener503(callerSession, originalSession string) identifi
 }
 
 // identifierDifferenceInventoryEnv names a directory where every W-to-B comparison records each
-// unexplained difference, and every case records whether it was compared, for the collect-all
-// W-to-B list evidence (dispatch://LINUX-3242/comment/37988f2b-9598-4e54-a18a-3949a93d0fcc). The
-// records are evidence only: comparison results, assertions and B-to-H comparisons are unchanged.
+// unexplained difference, and every case records whether it was compared: the collect run, whose
+// records are the evidence for amending the W-to-B compatibility list. In that run the refusal-build
+// comparisons of W with B and with H record their differences in place of failing on them; every
+// other comparison result, assertion and B-to-H comparison is unchanged.
 const identifierDifferenceInventoryEnv = "IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY"
 
 const (
@@ -9438,8 +9439,8 @@ type identifierWToBSourceCheck func(side, source string, value any) bool
 // the source check, which binds a declared value the binder left unbound only where each side holds
 // its own value in the declared source. Mode is compareWToB, the default, or compareWToH: H
 // incorporates B's main, so list v1's rules for the case explain W-to-H differences too, beside the
-// builder's own W-to-H rules (CompatRules) and the case's R4 permissions (Decision 1,
-// dispatch://LINUX-3242/comment/1ac191f3-1da6-4e78-87a2-0b3a3c2ecbf2).
+// builder's own W-to-H rules (CompatRules) and the case's R4 permissions, and nothing else may
+// differ between W and H.
 type identifierRefusalBuildWToB struct {
 	Mode           identifierComparisonMode
 	Binder         *identifierIDBinder
@@ -9536,10 +9537,11 @@ func identifierRefusalBuildWToBConfig(wObs, rightObs identifierObservedAnswer, i
 	return cfg
 }
 
-// identifierWarningComparisonFailure is Decision 1's verdict on a refusal-build comparison of W's
-// stored answer with B's or H's (res): what the case fails with, naming each difference, or "" where
-// the answers compare equal or the run collects (collect, the difference inventory on), which
-// records the comparison in place of asserting it.
+// identifierWarningComparisonFailure is the verdict on a refusal-build comparison of W's stored
+// answer with B's or H's (res): what the case fails with, naming each difference, or "" where the
+// answers compare equal or the run collects (collect, the difference inventory on), which records
+// the comparison in place of asserting it, since a collect run gathers the differences the
+// compatibility list does not yet name.
 func identifierWarningComparisonFailure(res identifierComparisonResult, collect bool) string {
 	if res.Equal || collect {
 		return ""
@@ -10945,9 +10947,10 @@ var identifierTokenTables = []string{"agent_tokens", "agent_read_tokens"}
 
 // bindTokenUse binds the last_used_at of a paired token row to each side's own uses: as the request
 // found it, null or a time; and as it left it, either unchanged or moved into its own side's capture
-// window. Whether a side's use had to move it is that side's own ruling (identifierTokenUseOwed),
-// which the capture holds each side to (identifierOwnRequestRowChanges), so the two sides need not
-// agree.
+// window. Dispatch stamps a use only where the token's earlier last use is null or more than a
+// minute old (api/agent_tokens.go agentTokenUse), so each side's own earlier value decides whether
+// its use had to move it (identifierTokenUseOwed), the capture holds each side to that
+// (identifierOwnRequestRowChanges), and the two sides need not agree.
 func (c *identifierEffectContext) bindTokenUse(root, table string, lBefore, rBefore, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
 	if !slices.Contains(identifierTokenTables, table) {
 		return
@@ -11039,11 +11042,12 @@ func (c *identifierEffectContext) bindFixtureTokens() {
 }
 
 // dropOneSidedTokenUses takes out of the comparison each token row whose only change is its
-// last_used_at and whose counterpart the other side's request did not change: each side's own
-// earlier last use decides whether its use must move it, must not or may (identifierTokenUseOwed,
-// dispatch://LINUX-3242/comment/4de91330-917c-4b02-8c31-6f19a53c8fd4), so a move on one side alone
-// is no difference, and the capture holds each side's move to its own rule
-// (identifierOwnRequestRowChanges). The deltas themselves stay whole; the comparison reads copies.
+// last_used_at and whose counterpart the other side's request did not change. Dispatch stamps a use
+// only where the token's earlier last use is null or more than a minute old (api/agent_tokens.go
+// agentTokenUse), so each side's own earlier value decides whether its use must move it, must not or
+// may (identifierTokenUseOwed): a move on one side alone is no difference, and the capture holds
+// each side's move to its own rule (identifierOwnRequestRowChanges). The deltas themselves stay
+// whole; the comparison reads copies.
 func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierComparisonResult) {
 	onlyUse := func(row r4TableRow) bool {
 		before, _ := row.Columns["before"].(map[string]any)
@@ -11084,9 +11088,12 @@ func (c *identifierEffectContext) dropOneSidedTokenUses(res *identifierCompariso
 }
 
 // pairOwnProofs pairs the one dpop_proofs row each side's request inserted, where the two name one
-// htu: each is the proof its own request presented, whose jti the client drew at random, so the
-// pair of jtis is the row's identity. The capture holds each row to its own proof
-// (identifierOwnRequestRowChanges).
+// htu once every pair the binder already holds is put for its counterpart, as the raw comparison
+// reads a string carrying bound ids (identifierEmbeddedBoundIDs): an htu holds the request's path,
+// which can carry a generated id of each side's own, and an htu that differs anywhere outside a
+// bound pair names another request. Each row is the proof its own request presented, whose jti the
+// client drew at random, so the pair of jtis, with the pair of htus where they differ, is the row's
+// identity. The capture holds each row to its own proof (identifierOwnRequestRowChanges).
 func (c *identifierEffectContext) pairOwnProofs(res *identifierComparisonResult) {
 	inserted := func(rows []r4TableRow) (map[string]any, string, bool) {
 		var after map[string]any
@@ -11103,15 +11110,35 @@ func (c *identifierEffectContext) pairOwnProofs(res *identifierComparisonResult)
 	}
 	l, lKey, lok := inserted(c.left.Tables["dpop_proofs"])
 	r, _, rok := inserted(c.right.Tables["dpop_proofs"])
-	if !lok || !rok || l["htu"] == nil || !jsonEqualExact(l["htu"], r["htu"]) {
+	if !lok || !rok {
 		return
 	}
 	lJTI, _ := l["jti"].(string)
 	rJTI, _ := r["jti"].(string)
-	if lJTI == "" || rJTI == "" || lJTI == rJTI || c.binder.BindPair(lJTI, rJTI, "dpop_proofs.jti") != nil {
+	lHTU, _ := l["htu"].(string)
+	rHTU, _ := r["htu"].(string)
+	if lJTI == "" || rJTI == "" || lJTI == rJTI || lHTU == "" || rHTU == "" {
 		return
 	}
-	res.Bindings = append(res.Bindings, identifierBindingRecord{Path: fmt.Sprintf("table:dpop_proofs[%s]", lKey), Kind: "row-identity", Source: "dpop_proofs.jti of each side's own proof, paired by htu"})
+	pairs := [][3]string{{lJTI, rJTI, "dpop_proofs.jti"}}
+	if lHTU != rHTU {
+		if _, bound := identifierEmbeddedBoundIDs(lHTU, rHTU, c.binder); !bound {
+			return
+		}
+		pairs = append(pairs, [3]string{lHTU, rHTU, "dpop_proofs.htu"})
+	}
+	probe := newIdentifierIDBinder()
+	maps.Copy(probe.leftToRight, c.binder.leftToRight)
+	maps.Copy(probe.rightToLeft, c.binder.rightToLeft)
+	for _, p := range pairs {
+		if probe.BindPair(p[0], p[1], p[2]) != nil {
+			return
+		}
+	}
+	for _, p := range pairs {
+		_ = c.binder.BindPair(p[0], p[1], p[2])
+	}
+	res.Bindings = append(res.Bindings, identifierBindingRecord{Path: fmt.Sprintf("table:dpop_proofs[%s]", lKey), Kind: "row-identity", Source: "dpop_proofs.jti of each side's own proof, paired by htu through the bound pairs"})
 }
 
 // bindRowDerived declares, for one image of a paired row, each column whose value its own row, its
@@ -11633,13 +11660,18 @@ func identifierEffectBindings(path, member string, left, right any, cfg identifi
 // each side's own order (identifierSortAlike) and is left unpaired where none orders it strictly.
 // Pairing only proposes rows: every column of a pair is then compared exactly, under the bindings
 // it may use. Binding one table's identities can pair another table's rows, so it repeats until no
-// row pairs.
+// row pairs. A dpop_proofs row pairs only as its own request's proof (pairOwnProofs): its key holds
+// the request's URL, whose generated ids the signature sets aside, so a signature would pair the
+// proofs of two requests to different paths.
 func (c *identifierEffectContext) pairRows() []identifierBindingRecord {
 	left, right, binder := c.left.Tables, c.right.Tables, c.binder
 	var records []identifierBindingRecord
 	for progress := true; progress; {
 		progress = false
 		for _, table := range sortedMapKeys(left, right) {
+			if table == "dpop_proofs" {
+				continue
+			}
 			rByKey, dup := indexR4TableRows(right[table])
 			if dup != "" {
 				continue
@@ -12121,8 +12153,8 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	ctx.bindFixtureTokens()
 	ctx.dropOneSidedTokenUses(res)
 	left, right = ctx.left, ctx.right
-	ctx.pairOwnProofs(res)
 	res.Bindings = append(res.Bindings, ctx.pairRows()...)
+	ctx.pairOwnProofs(res)
 	tableCfg := r4ComparisonConfig{Mode: cfg.Mode, IDBinder: binder, TableIDPaths: map[string]string{}, TableTimestamps: map[string]identifierTimestampBinding{}, effect: ctx}
 	for table, lrows := range left.Tables {
 		rrows, _ := indexR4TableRows(right.Tables[table])
@@ -14469,6 +14501,32 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if effects(proofs(lWin, proof("jti-same", htu, expiry(lWin))), proofs(rWin, proof("jti-same", htu, expiry(lWin)))).Equal {
 			t.Fatal("an expires_at whose row no own proof paired must fail, though both sides hold one value")
+		}
+
+		const (
+			lArtifact, rArtifact = "0195d1a0-0000-7000-8000-0000000000c1", "0195d1a0-0000-7000-8000-0000000000c2"
+			lOther, rOther       = "0195d1a0-0000-7000-8000-0000000000d1", "0195d1a0-0000-7000-8000-0000000000d2"
+			lFree, rFree         = "0195d1a0-0000-7000-8000-0000000000e1", "0195d1a0-0000-7000-8000-0000000000e2"
+		)
+		artifact := func(id string) string { return "https://dispatch.example/api/v1/artifacts/" + id + "/versions" }
+		withArtifacts := func(l, r *identifierRequestEffectDelta) identifierComparisonResult {
+			binder := newIdentifierIDBinder()
+			for _, p := range [][2]string{{lArtifact, rArtifact}, {lOther, rOther}} {
+				if err := binder.BindPair(p[0], p[1], "artifacts.id"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return compare(answerOf(l), answerOf(r), identifierComparisonConfig{IDBinder: binder})
+		}
+		lPath := proofs(lWin, proof("jti-left", artifact(lArtifact), expiry(lWin)))
+		if res := withArtifacts(lPath, proofs(rWin, proof("jti-right", artifact(rArtifact), expiry(rWin)))); !res.Equal || !bound(res, "row-identity", "") || !bound(res, "own-proof", "") {
+			t.Fatalf("proofs whose paths differ only by a bound id pair must pair and bind their expiry: %v", res.Differences)
+		}
+		if withArtifacts(proofs(lWin, proof("jti-left", artifact(lFree), expiry(lWin))), proofs(rWin, proof("jti-right", artifact(rFree), expiry(rWin)))).Equal {
+			t.Fatal("proofs whose paths differ by an id no pair binds must not pair")
+		}
+		if withArtifacts(lPath, proofs(rWin, proof("jti-right", artifact(rOther), expiry(rWin)))).Equal {
+			t.Fatal("a path carrying the id of another bound pair must not pair")
 		}
 	})
 
