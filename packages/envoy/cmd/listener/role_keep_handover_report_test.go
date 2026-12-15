@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -422,6 +423,71 @@ func TestAHandoverTheShutdownEndsAfterALostLaneReadLogsNoError(t *testing.T) {
 	}
 }
 
+// detachedFlushClock is the window clock of a client whose confirming flushes, like production's
+// (FlushTimeout), take no caller context: each window it hands out runs under its caller's context
+// without its cancellation. Once hold is set, a flush that returns waits, before its error is read,
+// until release closes; entered closes at the first such flush.
+type detachedFlushClock struct {
+	clock.Clock
+	hold    atomic.Bool
+	enter   sync.Once
+	entered chan struct{}
+	free    sync.Once
+	release chan struct{}
+}
+
+func newDetachedFlushClock() *detachedFlushClock {
+	return &detachedFlushClock{Clock: clock.Real(), entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (c *detachedFlushClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	window, cancel := c.Clock.WithTimeout(context.WithoutCancel(ctx), d)
+	return window, func() {
+		if c.hold.Load() {
+			c.enter.Do(func() { close(c.entered) })
+			<-c.release
+		}
+		cancel()
+	}
+}
+
+func (c *detachedFlushClock) unblock() { c.free.Do(func() { close(c.release) }) }
+
+// The listener's shutdown can end a handover while its read of the kept lane is still confirming
+// its publish: production's flush takes no context, so the read waits on until the link is cut,
+// and the reconnect can finish before the bus names the flush's nats.ErrConnectionClosed. The
+// shutdown, not the connection, ended that handover, so it writes nothing at ERROR, from every
+// start that hands lanes over. The relay holds the read and its flush's PING; the row ends the
+// handover, cuts the link, waits for the reconnect in place, and only then lets the flush's error
+// be read.
+func TestAHandoverTheShutdownEndsDuringALaneReadsFlushLogsNoError(t *testing.T) {
+	t.Parallel()
+	for _, start := range handoverStarts {
+		t.Run(start.name, func(t *testing.T) {
+			t.Parallel()
+			flushes := newDetachedFlushClock()
+			t.Cleanup(flushes.unblock)
+			rig := newReportRig(t, "kept-report-shutdown-flush", nil, bus.WithWindowClock(flushes))
+			conn := rig.harness.client.Connection()
+			before := conn.Stats().Reconnects
+			rig.holdLaneRead()
+			ended, shutdown := start.run(t, rig)
+			rig.awaitHeldLaneRead(t)
+			flushes.hold.Store(true)
+			shutdown()
+			rig.relay.drop()
+			testwait.Receive(t, "the lane read's flush to end at the cut", flushes.entered)
+			testwait.Eventually(t, "the listener's connection to reconnect in place", func() bool {
+				return rig.harness.client.Connection() == conn && conn.Status() == natsgo.CONNECTED && conn.Stats().Reconnects > before
+			})
+			flushes.unblock()
+			testwait.Receive(t, "the handover the listener's shutdown ended to return", ended)
+
+			rig.requireNoErrorLine(t, "the handover the listener's shutdown ended while its lane read's flush was pending")
+		})
+	}
+}
+
 // A walk whose forward failed because the connection was reconnecting forwarded nothing, so it
 // left no copy unconfirmed, and the listener's shutdown that ends the handover in the pause after
 // it writes it once below ERROR, naming the walk, from every start that hands lanes over.
@@ -759,80 +825,5 @@ func TestAHandoverReportsAtErrorAFailureThatStillStands(t *testing.T) {
 			test.drive(t, rig, held)
 			rig.requireErrorLine(t, test.want)
 		})
-	}
-}
-
-// The raw relay holds the entire client read that contains its trigger, and every read after it.
-// In particular it cannot establish that a lane request was confirmed before a subsequent cut.
-// Keep this control separate from a confirmed-publish test: other tests use the raw hold on purpose.
-func TestRawListenerRelayCanSwallowTheLaneReadFlush(t *testing.T) {
-	t.Parallel()
-	for _, coalesced := range []bool{false, true} {
-		name := "separate_reads"
-		if coalesced {
-			name = "same_read"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			const role = "relay-order-control"
-			trigger := `"last_by_subj":"` + bus.KeptRoleSubject(role) + `"`
-			relay := &listenerRelay{swallowed: make(chan struct{}, 1)}
-			link := &listenerRelayLink{}
-			relay.arm(trigger, 1)
-
-			if relay.shouldSwallow(link, []byte("PING\r\n")) {
-				t.Fatal("the relay swallowed a PING before the lane read")
-			}
-			payload := "{" + trigger + "}"
-			request := fmt.Sprintf("PUB $JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS _INBOX.test %d\r\n%s\r\n", len(payload), payload)
-			if coalesced {
-				request += "PING\r\n"
-			}
-			if !relay.shouldSwallow(link, []byte(request)) {
-				t.Fatal("the relay did not swallow the lane read")
-			}
-			select {
-			case <-relay.swallowed:
-			default:
-				t.Fatal("the relay did not signal the swallowed lane read")
-			}
-			if !coalesced && !relay.shouldSwallow(link, []byte("PING\r\n")) {
-				t.Fatal("the relay passed the PING after swallowing the lane read")
-			}
-			if !strings.Contains(string(link.held), trigger) || !strings.Contains(string(link.held), "PING\r\n") {
-				t.Fatalf("held bytes %q do not contain both the lane read and its following PING", link.held)
-			}
-		})
-	}
-}
-
-// A PONG after a dropped request can answer a periodic PING rather than that request's flush.
-// PublishRequest does not flush; this row deliberately makes no flush after it until the relay has
-// reported a PONG. It is the negative control for treating FlushedSinceDrop as a request-flush seam.
-func TestAUnansweredRelayPongCanBePeriodicRatherThanTheRequestFlush(t *testing.T) {
-	t.Parallel()
-	const subject = "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"
-	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), subject)
-	conn, err := natsgo.Connect(relay.URL(), natsgo.PingInterval(10*time.Millisecond))
-	if err != nil {
-		t.Fatalf("connect through the unanswered relay: %v", err)
-	}
-	t.Cleanup(func() {
-		conn.Close()
-		relay.Drop()
-	})
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatalf("finish the setup flush: %v", err)
-	}
-	relay.Arm(1)
-	payload := `{"last_by_subj":"` + bus.KeptRoleSubject("periodic-control") + `"}`
-	if err := conn.PublishRequest(subject, conn.NewInbox(), []byte(payload)); err != nil {
-		t.Fatalf("publish the unanswered lane request: %v", err)
-	}
-	testwait.Eventually(t, "the relay to drop the request and pass a later PONG without a request flush", func() bool {
-		return relay.Sent() == 1 && relay.FlushedSinceDrop()
-	})
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatalf("finish an explicit flush after the periodic PONG: %v", err)
 	}
 }

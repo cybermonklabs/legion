@@ -377,8 +377,9 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 // wait (readyReply).
 //
 // Every request SessionConsumers sends goes through it or through its gated form (requestGated),
-// and so does each stored-message read (storedMessage): both send through request, so it is the
-// one place their errors are named when NATS is reconnecting. A request made while nats.go
+// and so does each stored-message read (storedMessage): both send through request, so their
+// errors are named when NATS is reconnecting here (namedOn) and, for a confirming flush the
+// connection's drop ended, at the flush (connWatch.nameInterruptedFlush). A request made while nats.go
 // connects or reconnects the connection waits for it within ctx (ensureConnWithContext) and sends
 // once it is back, and a ctx that ends first is
 // `bus: NATS is reconnecting: context deadline exceeded`, with nothing sent. So is a request made
@@ -474,14 +475,12 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		named, lost := watch.nameInterruptedFlush(ctx, err)
-		if lost && ctx.Err() == nil {
-			if reply := readyReply(replies); reply != nil && ctx.Err() == nil {
-				replied = true
+		// A reply already queued answers the request. replied stays false: the connection was
+		// lost, so the inbox ends off the caller's goroutine (endReplies).
+		if lost {
+			if reply := readyReply(replies); reply != nil {
 				return reply, nil
 			}
-		}
-		if ctx.Err() != nil {
-			return nil, err
 		}
 		return nil, named
 	}
@@ -543,15 +542,17 @@ func readyReply(replies *nats.Subscription) *nats.Msg {
 // relay subject), which a one-slot channel would drop as a slow consumer and record on the whole
 // connection, failing another goroutine's publish as unconfirmed.
 //
-// A request whose connection is lost before its reply comes - the connection replaced, closed, or
-// reconnected in place (connWatch.lostRequest) - returns ErrRequestLostWithConnection at that
-// event, including a confirming flush interrupted on a connection already reconnected when named,
-// rather than waiting out ctx: nats.go leaves a channel
-// subscription's channel open when its connection closes, and wakes no subscription when its
-// connection drops, so the reply would never come. A responder message already queued on the
-// reply channel when the connection is lost is still returned rather than failing with
-// ErrRequestLostWithConnection. A request whose connection drops between its wait for the
-// connection (ensureConnWithContext) and its send sends nothing while the connection is down:
+// A request whose connection is lost while it waits for its reply - the connection replaced,
+// closed, or reconnected in place (connWatch.lostRequest) - returns ErrRequestLostWithConnection at
+// that event rather than waiting out ctx: nats.go leaves a channel subscription's channel open when
+// its connection closes, and wakes no subscription when its connection drops, so the reply would
+// never come. A request whose confirming flush the connection's drop ended is named at once
+// (connWatch.nameInterruptedFlush): ErrRequestLostWithConnection once the connection has
+// reconnected in place, `bus: NATS is reconnecting` while it still reconnects, and
+// nats.ErrConnectionClosed for a close; in each of those it was handed to nats.go and is not sent
+// again. A responder message already queued on the reply channel when the connection is lost is
+// still returned rather than either loss. A request whose connection drops between its wait for
+// the connection (ensureConnWithContext) and its send sends nothing while the connection is down:
 // nats.go refuses the send, and this waits for the connection again within ctx and sends once it
 // is back (sentNothingWhileDown).
 //
@@ -591,21 +592,17 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	err = c.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Reply: reply, Header: header}, conn.PublishMsg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		named, lost := watch.nameInterruptedFlush(ctx, err)
-		if lost && ctx.Err() == nil {
+		// A reply already queued answers the request. replied stays false: the connection was
+		// lost, so the inbox ends off the caller's goroutine (endReplies).
+		if lost {
 			select {
 			case answer := <-replies:
-				if answer != nil && ctx.Err() == nil {
-					replied = true
-					if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
-						return nil, nats.ErrNoResponders
-					}
-					return answer, nil
+				if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
+					return nil, nats.ErrNoResponders
 				}
+				return answer, nil
 			default:
 			}
-		}
-		if ctx.Err() != nil {
-			return nil, err
 		}
 		return nil, named
 	}

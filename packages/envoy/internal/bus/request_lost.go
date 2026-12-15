@@ -29,14 +29,17 @@ import (
 // probe), a KV call BoundedOn waits for, a call BoundedOnConnection waits for (roles.Buckets'
 // reads) and a JetStream request RequestOnConnection or RequestOnConnectionWithoutWait makes.
 //
-// A close, and so the replacement that follows one, is the exception. nats.go then fails each
-// request in its request map and wakes each sync subscription itself, with
-// nats.ErrConnectionClosed, before it runs the close callback the watch hears. A ForceReconnect
-// fails each request in the request map too, with nats.ErrDisconnected, since it leaves the
-// connection open (nats.go@v1.55.0 nats.go:4962-4966, context.go:69-73). So each of those callers
-// but RequestCore, whose channel subscription a close leaves open, can return
-// nats.ErrConnectionClosed for a close and a request in the request map nats.ErrDisconnected for a
-// ForceReconnect, in place of this error.
+// A close is the exception, and how depends on the phase the request is in. During the wait for
+// its answer, nats.go fails each request in its request map and wakes each sync subscription
+// itself, with nats.ErrConnectionClosed, before it runs the close callback the watch hears, so each
+// of those callers but RequestCore, whose channel subscription a close leaves open, can return
+// nats.ErrConnectionClosed there; RequestCore returns this error at the close. During a request's
+// confirming flush, a close ends the flush with nats.ErrConnectionClosed, and requestConfirmed and
+// RequestCore alike return that error, while a reconnectable cut that ends the flush returns this
+// error once the connection has reconnected in place (connWatch.nameInterruptedFlush). A
+// ForceReconnect fails each request in the request map with nats.ErrDisconnected, since it leaves
+// the connection open (nats.go@v1.55.0 nats.go:4962-4966, context.go:69-73), so a caller with a
+// request there can return that error in place of this one.
 var ErrRequestLostWithConnection = errors.New("bus: the request was lost with its NATS connection")
 
 // connWatch follows the connection one request, or one pull's requests (SessionPull), went out on,
@@ -121,31 +124,44 @@ func (w *connWatch) lostRequest() bool {
 	return w.client.Connection() != w.conn || w.conn.IsClosed() || w.conn.Stats().Reconnects != w.reconnects
 }
 
-// nameInterruptedFlush names a confirming flush that lost the request's connection. A flush
-// whose PING is pending can return nats.ErrConnectionClosed on a reconnectable link cut. Once
-// reconnection finishes, the current status no longer says that the link was lost, so compare the
-// connection's reconnect count with the watch taken before the send. An explicitly closed or
-// draining connection, a denied publish, and a caller whose context ended retain their errors.
+// nameInterruptedFlush names the error of a confirming flush (publishFlushError) that nats.go
+// ended with nats.ErrConnectionClosed. nats.go answers that both to an explicit close and to a
+// reconnectable cut that drops the flush's pending PING, and once a reconnect in place has
+// finished, the connection's status no longer says the link was lost. So it reads the status, then
+// the reconnect count, then the status again, each within ctx, and compares the count with the
+// watch taken before the send:
+//   - connected again with the count moved: ErrRequestLostWithConnection, with the flush's error
+//     kept in the chain;
+//   - still connecting or reconnecting: `bus: NATS is reconnecting` (reconnectingSend), named at
+//     this read, since a later read of the status (namedOn) could find the reconnect done and leave
+//     the raw error;
+//   - closed or draining, or connected with the count unmoved: the flush's error as it is.
 //
-// The bool reports that this particular flush failed with the connection, so a request can take
-// a reply already queued on its inbox before returning the loss. Neither name means that the
-// request was refused before send, so neither permits a resend.
+// When ctx has ended before the error is named, the error is ctx's, with the flush's error kept in
+// the chain: a request answers ctx's error when ctx ends first, and in production the flush takes
+// no ctx (FlushTimeout), so nothing else carries that end.
+//
+// The bool reports that the flush ended with the connection, so the request first returns a reply
+// already queued on its inbox. Neither name is one of nats.go's reconnect refusals
+// (sentNothingWhileDown), so request and RequestCore do not send the request again.
 func (w connWatch) nameInterruptedFlush(ctx context.Context, err error) (error, bool) {
 	var flush publishFlushError
-	if ctx.Err() != nil || errors.Is(err, ErrPublishDenied) || !errors.As(err, &flush) ||
-		!errors.Is(err, nats.ErrConnectionClosed) {
+	if !errors.As(err, &flush) || !errors.Is(err, nats.ErrConnectionClosed) {
 		return err, false
 	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: %w", ctx.Err(), err), false
+	}
 	status, read := readWithin(ctx, w.conn.Status)
-	if !read || ctx.Err() != nil {
-		return err, false
+	if !read {
+		return fmt.Errorf("%w: %w", ctx.Err(), err), false
 	}
 	switch status {
 	case nats.CLOSED, nats.DRAINING_SUBS, nats.DRAINING_PUBS:
 		return err, false
 	case nats.CONNECTED:
-		// Read the count before the final status: an explicit Close racing the count must not
-		// be mistaken for a recoverable connection merely because an earlier reconnect occurred.
+		// The count is read before the final status, so a close racing the count is read as the
+		// close it is, not as a reconnect an earlier count recorded.
 		state, read := readWithin(ctx, func() struct {
 			reconnects uint64
 			status     nats.Status
@@ -156,8 +172,8 @@ func (w connWatch) nameInterruptedFlush(ctx context.Context, err error) (error, 
 				status     nats.Status
 			}{count, w.conn.Status()}
 		})
-		if !read || ctx.Err() != nil {
-			return err, false
+		if !read {
+			return fmt.Errorf("%w: %w", ctx.Err(), err), false
 		}
 		switch state.status {
 		case nats.CONNECTED:
