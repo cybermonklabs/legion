@@ -891,7 +891,9 @@ func TestAnAgentsTextReadOfAColdDocumentReadsItsAsksOnTheCachedRead(t *testing.T
 // the state's stamp: the first read folds the history, and each later read of the same state
 // answers with no fold, so with no second room failure either. An ask's readers read its document
 // on every Inbox, event page and live frame (AskRenderings), which would otherwise fold the whole
-// history each time until a rebuild, or until the newer build alone serves the document.
+// history each time until a rebuild, or until the newer build alone serves the document. A switch
+// of the installed schema (CloseDocumentSockets, which the installer's switch calls) can teach the
+// process the element the tree held, so the next read after it folds the state again.
 func TestRepeatedColdReadsOfAStateWithNoRenderingFoldItOnce(t *testing.T) {
 	t.Parallel()
 	for _, state := range []struct {
@@ -935,6 +937,13 @@ func TestRepeatedColdReadsOfAStateWithNoRenderingFoldItOnce(t *testing.T) {
 			}
 			if folds := persistence.folds.Load(); folds != 1 {
 				t.Fatalf("three reads of the state folded its history %d times, want the first read's one fold", folds)
+			}
+			service.CloseDocumentSockets()
+			if _, _, err := service.Text(context.Background(), artifactID); !errors.Is(err, state.want) {
+				t.Fatalf("the read after a schema switch: %v, want %v", err, state.want)
+			}
+			if folds := persistence.folds.Load(); folds != 2 {
+				t.Fatalf("a read after a schema switch left the history folded %d times, want a second fold", folds)
 			}
 		})
 	}

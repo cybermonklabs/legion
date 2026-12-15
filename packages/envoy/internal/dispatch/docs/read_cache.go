@@ -100,7 +100,9 @@ var coldReadTimeout = 60 * time.Second
 // failed is why the stored state stamp names has no rendering and no tree: its history does not
 // decode (ErrDocumentUnloadable), or its tree is one this build cannot read (coldFold.treeErr:
 // newer content, or outside the schema). An entry that holds it holds nothing else: a cold read at
-// that stamp answers it with no fold.
+// that stamp answers it with no fold while schema is still the count of the service's schema
+// switches (Service.schemaSwitches), the count before the load began. A switch can teach this
+// process an element the tree held, so a failure kept before it is read again.
 type documentRead struct {
 	artifactID string
 	stamp      DocumentStamp
@@ -112,6 +114,7 @@ type documentRead struct {
 	tree       *pmdoc.Node
 	holdsAsk   bool
 	failed     error
+	schema     uint64
 	weight     int64
 }
 
@@ -178,15 +181,15 @@ func (r *documentReads) put(read *documentRead) {
 	}
 }
 
-// keepFailure stores failed as artifactID's answer at stamp, the state a load read and could not
-// render (documentRead.failed), in place of any entry it held. A load that read no state, stamp
-// zero, keeps nothing: no read matches it.
-func (r *documentReads) keepFailure(artifactID string, stamp DocumentStamp, failed error) {
+// keepFailure stores failed as artifactID's answer at stamp, the state a load read under schema
+// switches (documentRead.schema) and could not render (documentRead.failed), in place of any
+// entry it held. A load that read no state, stamp zero, keeps nothing: no read matches it.
+func (r *documentReads) keepFailure(artifactID string, stamp DocumentStamp, schema uint64, failed error) {
 	if stamp.Version == 0 {
 		return
 	}
 	weight := readEntryOverhead + int64(len(artifactID)+len(stamp.Row)+len(failed.Error()))
-	r.put(&documentRead{artifactID: artifactID, stamp: stamp, failed: failed, weight: weight})
+	r.put(&documentRead{artifactID: artifactID, stamp: stamp, failed: failed, schema: schema, weight: weight})
 }
 
 func (r *documentReads) removeLocked(element *list.Element) {
@@ -376,7 +379,8 @@ type coldFold struct {
 // unless the history does not decode, which is ErrDocumentUnloadable, the state a rebuild repairs.
 // That answer, and a tree this build cannot read, is kept for the stamp (foldDocument), so the
 // reads of the same state, which an ask's readers make on every Inbox, event page and live frame
-// (AskRenderings), answer it with no fold and no second room failure until a write moves the stamp.
+// (AskRenderings), answer it with no fold and no second room failure until a write moves the stamp
+// or the installed schema switches.
 func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRead, *pmdoc.Node, error) {
 	stamp, err := s.persistence.DocumentStamp(ctx, artifactID)
 	if err != nil {
@@ -390,10 +394,12 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 		return nil, nil, nil
 	}
 	if read := s.reads.get(artifactID, stamp); read != nil {
-		if read.failed != nil {
+		switch {
+		case read.failed == nil:
+			return read, nil, nil
+		case read.schema == s.schemaSwitches.Load():
 			return nil, nil, read.failed
 		}
-		return read, nil, nil
 	}
 	key := artifactID + "@" + strconv.FormatInt(stamp.Version, 10) + "/" + stamp.Row
 	flight := s.reads.flights.DoChan(key, func() (any, error) {
@@ -435,13 +441,14 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 	}()
 	foldCtx, cancel := s.clock.WithTimeout(context.WithoutCancel(ctx), coldReadTimeout)
 	defer cancel()
+	schema := s.schemaSwitches.Load()
 	loaded, err := s.persistence.LoadDocument(foldCtx, artifactID)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && errors.Is(foldCtx.Err(), context.DeadlineExceeded) {
 			return coldFold{}, fmt.Errorf("cold document read timed out after %s", coldReadTimeout)
 		}
 		if errors.Is(err, ErrDocumentUnloadable) {
-			s.reads.keepFailure(artifactID, loaded.Stamp, err)
+			s.reads.keepFailure(artifactID, loaded.Stamp, schema, err)
 		}
 		return coldFold{}, err
 	}
@@ -452,7 +459,7 @@ func (s *Service) foldDocument(ctx context.Context, artifactID string) (fold col
 	case fold.read != nil:
 		s.reads.put(fold.read)
 	case fold.treeErr != nil:
-		s.reads.keepFailure(artifactID, loaded.Stamp, fold.treeErr)
+		s.reads.keepFailure(artifactID, loaded.Stamp, schema, fold.treeErr)
 	}
 	return fold, nil
 }
