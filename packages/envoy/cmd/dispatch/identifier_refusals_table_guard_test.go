@@ -64,8 +64,9 @@ type identifierTableFingerprint struct {
 
 // captureEffectTables reads the storage of one effect snapshot from pool: every row of
 // defaultSnapshotTables and of extraTables, the case's compared set, the render stamp witness of
-// each artifact_versions row it reads (RenderStamps), and the fingerprint of every other table of
-// schema public, which identifierTableGuard holds unchanged between two snapshots.
+// each artifact_versions row it reads (RenderStamps), the last_seq of each owner its events rows
+// name whose table it reads no rows of (identifierReadOwnerSeqs), and the fingerprint of every
+// other table of schema public, which identifierTableGuard holds unchanged between two snapshots.
 func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []string) (identifierEffectSnapshot, error) {
 	tableSet := map[string]struct{}{}
 	for _, tbl := range defaultSnapshotTables {
@@ -192,6 +193,9 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 			return identifierEffectSnapshot{}, err
 		}
 	}
+	if snap.OwnerSeqs, err = identifierReadOwnerSeqs(ctx, pool, snap); err != nil {
+		return identifierEffectSnapshot{}, err
+	}
 	unlisted, err := readUnlistedTableFingerprints(ctx, pool, tableSet)
 	if err != nil {
 		return identifierEffectSnapshot{}, err
@@ -225,6 +229,50 @@ func identifierReadFillToken(ctx context.Context, pool *pgxpool.Pool) (string, e
 		return "", nil
 	}
 	return *token, nil
+}
+
+// identifierReadOwnerSeqs reads, by the owner's key, the last_seq of each owner an events row of
+// snap names (identifierEventOwners) whose table snap reads no rows of, as snap reads the issues its
+// events rows name, so each owed_seq a window wrote has its owner's last_seq after the window to be
+// judged against (judgeOwedSeqs), whatever tables the case compares.
+func identifierReadOwnerSeqs(ctx context.Context, pool *pgxpool.Pool, snap identifierEffectSnapshot) (map[string]int64, error) {
+	out := map[string]int64{}
+	for _, owner := range identifierEventOwners {
+		if _, read := snap.Rows[owner.table]; read {
+			continue
+		}
+		seen := map[string]bool{}
+		var keys []string
+		for _, row := range snap.Rows["events"].Rows {
+			v, err := decodeStrictJSON(row[owner.column])
+			if err != nil || v == nil || seen[fmt.Sprint(v)] {
+				continue
+			}
+			seen[fmt.Sprint(v)] = true
+			keys = append(keys, fmt.Sprint(v))
+		}
+		if len(keys) == 0 {
+			continue
+		}
+		rows, err := pool.Query(ctx, fmt.Sprintf(`SELECT %s::text, last_seq FROM %s WHERE %s::text = ANY($1)`, owner.key, owner.table, owner.key), keys)
+		if err != nil {
+			return nil, fmt.Errorf("read the last_seq of the %s events rows name: %w", owner.table, err)
+		}
+		for rows.Next() {
+			var key string
+			var last int64
+			if err := rows.Scan(&key, &last); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scan the last_seq of the %s events rows name: %w", owner.table, err)
+			}
+			out[owner.column+"="+key] = last
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("read the last_seq of the %s events rows name: %w", owner.table, err)
+		}
+	}
+	return out, nil
 }
 
 // readUnlistedTableFingerprints fingerprints every table of schema public that compared does not
