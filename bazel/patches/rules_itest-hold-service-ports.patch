@@ -11,15 +11,18 @@ This patch changes that one behaviour, on Linux alone: for a service that is not
 so_reuseport_aware, svcinit binds 127.0.0.1:0 with a socket that sets SO_REUSEADDR and never
 listens, and keeps that socket open until svcinit exits, as it already keeps the reservation of a
 so_reuseport_aware service. While that socket is open, Linux hands the port to no bind of port 0
-and to no connect(). A service listener that sets SO_REUSEADDR (Go's net.Listen, PostgreSQL) binds
-and listens beside it; one that does not set it is refused the port. A process that binds the
-port explicitly with SO_REUSEADDR can still share it. A health check that connects before the
-service listens is refused, as before. so_reuseport_aware services and other platforms keep
-upstream's behaviour.
+to 127.0.0.1, 0.0.0.0 or a dual-stack [::] (with the default net.ipv4.ip_autobind_reuse=0) and to
+no connect(); an IPv6-only bind to [::1] does not overlap the hold and can be handed it. A service
+listener that sets SO_REUSEADDR (Go's net.Listen, PostgreSQL) binds and listens beside the hold;
+one that does not set it is refused the port. A process that binds the port explicitly with
+SO_REUSEADDR can still share it. A health check that connects before the service listens is
+refused, as before. so_reuseport_aware services and other platforms keep upstream's behaviour.
 
-No upstream issue or pull request covers this yet: hermeticbuild/rules_itest#106 (open) holds
-the port only until the service process starts. MODULE.bazel applies the patch; drop it with the
-first release that holds a non-aware service's port until the service binds it.
+Upstream: hermeticbuild/rules_itest#61 (open) is the issue on this race; its maintainer points to
+linux-sandbox's network namespace per test, which a run under processwrapper-sandbox lacks.
+hermeticbuild/rules_itest#106 (open) holds the port only until the service process starts, which
+leaves the service's own startup open. MODULE.bazel applies the patch; drop it with the first
+release that holds a non-aware service's port until the service binds it.
 
 diff --git a/cmd/svcinit/BUILD.bazel b/cmd/svcinit/BUILD.bazel
 index 7b4a22a..24f4802 100644
@@ -35,22 +38,23 @@ index 7b4a22a..24f4802 100644
          "set_sockopts_for_port_assignment_windows.go",
      ],
 diff --git a/cmd/svcinit/main.go b/cmd/svcinit/main.go
-index 6114f6c..4423074 100644
+index 6114f6c..49e3b01 100644
 --- a/cmd/svcinit/main.go
 +++ b/cmd/svcinit/main.go
-@@ -388,8 +388,9 @@ func assignPorts(
+@@ -388,8 +388,10 @@ func assignPorts(
  			namedPorts[""] = spec.Port
  		}
  
 -		// Note, this can cause collisions. So be careful!
 -		// To avoid port collisions, set so_reuseport_aware on the service definition
 +		// On Linux, svcinit holds each port it assigns until it exits (reserveServicePort), so no
-+		// bind of port 0 and no connect() gets it before the service binds it. Elsewhere this can
++		// bind of port 0 to 127.0.0.1, 0.0.0.0 or a dual-stack [::] and no connect() gets it before
++		// the service binds it. Elsewhere this can
 +		// cause collisions, so be careful! To avoid port collisions, set so_reuseport_aware on the service definition
  		// and use SO_REUSEPORT on Unix or SO_REUSEADDR on Windows in your services.
  		for portName, port := range namedPorts {
  			var reservedPort io.Closer
-@@ -403,6 +404,12 @@ func assignPorts(
+@@ -403,6 +405,12 @@ func assignPorts(
  				if err != nil {
  					return nil, nil, err
  				}
@@ -63,7 +67,7 @@ index 6114f6c..4423074 100644
  			} else {
  				// We do a bit of a dance here to set SO_LINGER to 0. For details, see
  				// https://stackoverflow.com/questions/71975992/what-really-is-the-linger-time-that-can-be-set-with-so-linger-on-sockets
-@@ -459,7 +466,7 @@ func assignPorts(
+@@ -459,7 +467,7 @@ func assignPorts(
  				ports.Set(qualifiedPortName, port)
  			}
  
@@ -74,10 +78,10 @@ index 6114f6c..4423074 100644
  				reservedPorts[label] = append(reservedPorts[label], reservedPort)
 diff --git a/cmd/svcinit/reserve_service_port_linux.go b/cmd/svcinit/reserve_service_port_linux.go
 new file mode 100644
-index 0000000..8dbd2fa
+index 0000000..8a6ec41
 --- /dev/null
 +++ b/cmd/svcinit/reserve_service_port_linux.go
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,55 @@
 +//go:build linux
 +
 +package main
@@ -96,8 +100,10 @@ index 0000000..8dbd2fa
 +
 +// reserveServicePort binds a socket that never listens to 127.0.0.1:port (0: a free port the kernel
 +// picks) with SO_REUSEADDR, and returns it and its port. While it is open, Linux hands the port to
-+// no other bind of port 0 and to no connect() as its source port, so neither takes it between the
-+// assignment and the service's own bind, however long the service takes to start. A listener that
++// no other bind of port 0 to 127.0.0.1, 0.0.0.0 or a dual-stack [::] (with the default
++// net.ipv4.ip_autobind_reuse=0) and to no connect() as its source port, so none of them takes it
++// between the assignment and the service's own bind, however long the service takes to start. An
++// IPv6-only bind to [::1] does not overlap the hold and can be handed the port. A listener that
 +// sets SO_REUSEADDR too, as Go's net.Listen and PostgreSQL do, may
 +// bind the port beside a socket that is not listening, and then listen; one that does not set it is
 +// refused the port.
