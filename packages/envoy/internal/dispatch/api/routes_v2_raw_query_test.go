@@ -28,8 +28,6 @@ var rawQueryReaders = map[string]string{
 		"another request (R4 lets it read the query whole)",
 	"api.unstorableParameter": "storable_text.go: every route refuses a parameter holding U+0000 or a byte that is not " +
 		"UTF-8 before its handler runs, whatever the route declares",
-	"api.legionStateURL": "settings_legion.go: the query of the daemon URL a Legion setting's body names, read to refuse " +
-		"a URL that carries one, and no request's query",
 	"api.referenceReadRequest": "reference_reads.go: the query of the single read that one read= value of the decoded query " +
 		"names, which it hands that read's own route unchanged, and no request's query",
 	"api.server.asOfGate": "the as_of gate: it runs a route the decoder reads before it reads the query, and reads as_of off " +

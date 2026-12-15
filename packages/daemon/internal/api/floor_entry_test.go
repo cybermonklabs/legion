@@ -8,8 +8,9 @@ import (
 )
 
 // mainEntriesBelowTheFloor are the ids of the merged entries that sort below the floor's entry,
-// reviewer-own-clone (20261130013039): the 24 entries main held below it at cef0916a. Every new
-// entry takes the UTC second its script ran (scripts/daemon-contract-entry.sh), so a new entry
+// state-read-credential (20261130025255): the 24 entries main held below reviewer-own-clone
+// (20261130013039), the floor's entry before it, at cef0916a, and reviewer-own-clone itself. Every
+// new entry takes the UTC second its script ran (scripts/daemon-contract-entry.sh), so a new entry
 // sorts above every merged one. A change that raises the floor (version.go's rule) adds here each
 // merged entry that then sorts below the new floor's entry, since a merged entry is never renamed
 // (CONTRIBUTING.md).
@@ -38,6 +39,7 @@ var mainEntriesBelowTheFloor = []int{
 	20261129150644, // pod-held-by-pause-after-resume
 	20261129180443, // test-postgres-disk
 	20261129202346, // status-writes-name-their-reading
+	20261130013039, // reviewer-own-clone
 }
 
 // floorEntry is the id of the entry this build numbers DaemonAPIFloor(), the floor's entry.

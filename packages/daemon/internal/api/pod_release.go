@@ -362,9 +362,10 @@ func (s *server) podReleaseIssue(issue string, refuse func(status int, code, mes
 }
 
 // podReleaseRecords is `GET /legion/v1/issues/pod-release-records?issue=<key>`, under the read
-// policy `GET /legion/v1/state` has (it authenticates nobody), and its operator twin, `legion issue
-// pod-release-records <issue>`, under the operator's bearer: the records of the issue's pods that no
-// path could read, read in a read-only transaction of their own. An issue that holds none answers
+// policy `GET /legion/v1/state` has (stateReader: a credential of this daemon, since the state's
+// issue carries the same records), and its operator twin, `legion issue pod-release-records
+// <issue>`, under the operator's bearer: the records of the issue's pods that no path could read,
+// read in a read-only transaction of their own. An issue that holds none answers
 // two empty lists. Its body is one no plugin parses (answerUnparsed): the controller reads the same
 // records on the issue of the state. It refuses no issue (400 MISSING_FIELD), an issue key it cannot
 // read and an issue of another project, as a confirmation is refused, and answers 503

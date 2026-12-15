@@ -73,15 +73,15 @@ is no working copy: nothing of it is pushed, its HEAD is compared as a ref is, a
 as a copy's are. The command changes nothing in the pods; a pod whose disk changed while it was read
 is not read, and the last line says whether the pause held until the last pod was read.
 
-It reads the daemon's state (--config, --port), runs tar and python3 in the pods through kubectl,
-builds a bundle of a pod's commits in a container of the daemon's worker image with no network
-(docker), checks each of its objects with git index-pack --strict, and pushes from bare clones in
---work-dir with your own git credential.`,
+It reads the daemon's state (--config, --port) with the operator's bearer (--operator-token-file,
+else the operator_token_file of the legion.yaml it reads), runs tar and python3 in the pods through
+kubectl, builds a bundle of a pod's commits in a container of the daemon's worker image with no
+network (docker), checks each of its objects with git index-pack --strict, and pushes from bare
+clones in --work-dir with your own git credential.`,
 		Args: noArguments,
 	}
+	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names, which each read of the daemon's state presents; the operator_token_file of the legion.yaml the command reads when it is left out", stdout, stderr)
 	flags := cmd.Flags()
-	configPath := flags.String("config", "", "path to legion.yaml (default "+defaultConfigPath+")")
-	port := flags.Int("port", 0, "port to reach, overriding the configured one")
 	workDir := flags.String("work-dir", "", "directory for the bare clones of the pods' repositories and the bundles of their commits; a later run reuses its clones (required)")
 	kubeContext := flags.String("kube-context", "", "kubectl context of the project's cluster (default kubectl's current context)")
 	date := flags.String("date", "", "the date the branches are named by, as YYYYMMDD (default today's, in UTC)")
@@ -99,13 +99,13 @@ builds a bundle of a pod's commits in a container of the daemon's worker image w
 		if err != nil {
 			return refuse(cmd, "--work-dir %q: %v", *workDir, err)
 		}
-		address, err := daemonAddress(*configPath, *port)
-		if err != nil {
-			printRefusal(stderr, cmd.CommandPath(), err)
+		op, ok := c.connectStateReader()
+		if !ok {
 			return 1
 		}
 		return workspaceSave{
-			daemon:  address,
+			daemon:  op.base,
+			bearer:  op.bearer,
 			workDir: dir,
 			date:    day,
 			podsOf: func(namespace, project string) projectPods {
@@ -130,7 +130,10 @@ const podsAtOnce = 8
 // workspaceSave is one `legion project save-workspaces`: where the daemon answers, the run's own
 // inputs, and how it reaches what it does not run itself.
 type workspaceSave struct {
-	daemon  string
+	daemon string
+	// bearer is the operator's, which each read of the daemon's state presents (stateReader), ""
+	// for none.
+	bearer  string
 	workDir string
 	date    string
 	// podsOf is the project's pods in namespace, by the pod label of project (its claim token).
@@ -255,7 +258,7 @@ func readKeptVolumes(ctx context.Context, pods projectPods, issuePods []projectP
 
 // project reads the daemon's state: its project, where its pods run, and its pause.
 func (s workspaceSave) project(ctx context.Context) (savedProject, error) {
-	body, err := get(ctx, s.daemon+"/legion/v1/state")
+	body, err := get(ctx, s.daemon+"/legion/v1/state", s.bearer)
 	if err != nil {
 		return savedProject{}, err
 	}

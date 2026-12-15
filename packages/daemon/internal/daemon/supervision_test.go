@@ -61,6 +61,9 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		{"an operator token file that is not there", func(c *config.Config, _ *overrides) {
 			c.OperatorTokenFile = filepath.Join(c.StateDir, "absent")
 		}, "operator_token_file names"},
+		{"a state token file that is not there", func(c *config.Config, _ *overrides) {
+			c.StateTokenFile = filepath.Join(c.StateDir, "absent")
+		}, "state_token_file names a file that could not be read: it does not exist"},
 		{"an Envoy token file that is not there", func(c *config.Config, _ *overrides) {
 			c.EnvoyTokenFile = filepath.Join(c.StateDir, "absent")
 		}, "envoy_token_file names"},

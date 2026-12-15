@@ -35,6 +35,10 @@ import (
 // saveDate is the date every run of these tests names its branches by.
 const saveDate = "20261214"
 
+// saveBearer is the operator bearer the fixture's daemon admits on a state read, as the daemon's
+// stateReader admits only a credential of its own.
+const saveBearer = "operator-bearer-of-the-save-stand-in"
+
 // saveFixture is the world `legion project save-workspaces` reads in these tests: a daemon that
 // answers its state, a bare repository standing in for GitHub's acme/widgets, and the project's
 // pods, each a directory that holds the disk its pod mounts at /legion. Its environment names the
@@ -55,6 +59,8 @@ type saveFixture struct {
 	// checker is the stand-in check's digest, recorded by the fixture's pods by default.
 	check   string
 	checker string
+	// bearer is what the run presents on its state reads: saveBearer unless a test changes it.
+	bearer string
 }
 
 func newSaveFixture(t *testing.T) *saveFixture {
@@ -73,7 +79,7 @@ func newSaveFixtureOf(t *testing.T, format string) *saveFixture {
 	env := append(fixtureenv.Isolated(t.TempDir()), leakguard.RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()),
 		leakguard.CheckVar+"="+check)
 	f := &saveFixture{t: t, env: env, origin: filepath.Join(base, "origin.git"), check: check, checker: ghManifestOf(t, check),
-		work: realDir(t, t.TempDir()), pods: &fakeProjectPods{t: t}}
+		work: realDir(t, t.TempDir()), pods: &fakeProjectPods{t: t}, bearer: saveBearer}
 	f.git(base, "init", "-q", "--bare", "--object-format="+format, "-b", "main", f.origin)
 	seed := filepath.Join(base, "seed")
 	f.git(base, "init", "-q", "--object-format="+format, "-b", "main", seed)
@@ -168,6 +174,7 @@ func (f *saveFixture) run(daemon string) (code int, stdout, stderr string) {
 	}
 	code = workspaceSave{
 		daemon:  daemon,
+		bearer:  f.bearer,
 		workDir: f.work,
 		date:    saveDate,
 		podsOf:  f.pods.of,
@@ -204,7 +211,8 @@ func (f *saveFixture) daemon(paused bool, waitsOn ...api.PauseStopView) string {
 
 // daemonAnswering is a daemon of project WIDGETS whose n-th answer of its state holds pauses[n],
 // and the last of pauses once it has given each: nil for a project that runs. Its record of each
-// issue WID-1 to WID-9 names acme/widgets.
+// issue WID-1 to WID-9 names acme/widgets. It serves the state only to a read presenting
+// saveBearer, and refuses any other with the daemon's 403, counting no answer for it.
 func (f *saveFixture) daemonAnswering(pauses ...*api.PausedView) string {
 	f.t.Helper()
 	issues := map[string]api.Issue{}
@@ -230,6 +238,11 @@ func (f *saveFixture) daemonAnswering(pauses ...*api.PausedView) string {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/legion/v1/state" {
 			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+saveBearer {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"Invalid state read credential"}`))
 			return
 		}
 		mu.Lock()
@@ -551,6 +564,38 @@ func TestProjectSaveWorkspacesRefusesAProjectThatIsNotPaused(t *testing.T) {
 			}
 			if entries, err := os.ReadDir(f.work); err != nil || len(entries) != 0 {
 				t.Fatalf("the refused run wrote %d entries in its work directory (%v)", len(entries), err)
+			}
+		})
+	}
+}
+
+// The run reads the daemon's state with the operator's bearer, which every state read presents:
+// without it, or with another, the daemon refuses the read, and the run says so, reads no pod and
+// pushes nothing. The same world with the bearer is the case above, which reads the state twice.
+func TestProjectSaveWorkspacesPresentsTheOperatorBearer(t *testing.T) {
+	t.Parallel()
+	for name, bearer := range map[string]string{"no bearer": "", "another bearer": "a-bearer-the-daemon-never-issued"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newSaveFixture(t)
+			f.bearer = bearer
+			one := f.pod("legion-widgets-wid-1", "WID-1")
+			own := f.commit(f.copyOf(one, "wid-1", "legion/WID-1"), "own.txt", "the issue's own work\n")
+			one.asMounted(t)
+			branches := f.legionBranches()
+
+			code, stdout, stderr := f.run(f.daemon(true))
+			if code != 1 || stdout != "" || !strings.HasPrefix(stderr, "legion project save-workspaces: ") || !strings.Contains(stderr, "/legion/v1/state answered 403: ") {
+				t.Fatalf("save-workspaces exited %d, stdout %q, stderr %q; want 1 and the daemon's 403 on the state read", code, stdout, stderr)
+			}
+			if bearer != "" && strings.Contains(stderr, bearer) {
+				t.Fatalf("the refusal %q prints the bearer the run presented", stderr)
+			}
+			if asked, execs := f.pods.touched(); len(asked) != 0 || len(execs) != 0 {
+				t.Fatalf("the refused run reached the pods (%v) and ran commands in them (%v); want none", asked, execs)
+			}
+			if got := f.legionBranches(); got != branches || f.originHas(own) {
+				t.Fatalf("the refused run pushed: branches\n%s\nwant\n%s", got, branches)
 			}
 		})
 	}

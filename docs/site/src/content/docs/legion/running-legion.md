@@ -1147,6 +1147,14 @@ What each part is for:
   finds no session to resume, so the claim starts a fresh agent without that conversation. A kept
   volume does not change this: a reset or a suspension of the issue deletes that volume. Name the
   store and its key, and have the database reachable from the pods, before the daemon boots.
+- **`state_token_file`** (optional) names the file of the read-only bearer Dispatch presents when it
+  reads this daemon's state whole. `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record`
+  answer only a credential of the daemon: the operator's bearer, a registered session's secret with
+  its claim in `Legion-Claim`, or this bearer, which opens no other route. Make it a long random
+  string of its own, never the operator's, and give Dispatch the same value for this project
+  (`DISPATCH_LEGION_STATE_TOKEN_DIR`), bound to this daemon's URL
+  (`DISPATCH_LEGION_STATE_TOKEN_URLS`), the only URL Dispatch presents it to. Without it no service
+  reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
 - **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
@@ -2530,12 +2538,13 @@ working copy while it is read:
 kubectl -n legion port-forward deploy/legion-widgets-daemon 13370:13370 &
 legion project pause --reason 'the move to the new engine' --port 13370 --operator-token-file operator-token
 legion state --port 13370 --operator-token-file operator-token
-legion project save-workspaces --work-dir ~/legion-cutover --port 13370
+legion project save-workspaces --work-dir ~/legion-cutover --port 13370 --operator-token-file operator-token
 ```
 
-`save-workspaces` reads the pause from the daemon's state route, which takes no bearer, so it takes
-no `--operator-token-file`; it finds the daemon through `--port`, `--config` or `LEGION_DAEMON_URL`
-as `legion state` does.
+`save-workspaces` reads the pause from the daemon's state route, which every state read presents
+the operator's bearer for: `--operator-token-file`, or else the `operator_token_file` of the
+`legion.yaml` it reads.
+It finds the daemon through `--port`, `--config` or `LEGION_DAEMON_URL` as `legion state` does.
 A pause that waits on no claim does not prove every agent stopped, so the run lists each pod's
 disk again once it has read it, and reports a pod whose disk changed meanwhile
 as not read; once every pod is read it reads the pause again, and its last line says whether the

@@ -150,7 +150,7 @@ func TestABootedDaemonPublishesItsBootEventFirst(t *testing.T) {
 			if got := slices.Sorted(maps.Keys(keys)); !reflect.DeepEqual(got, []string{"kind", "schemaVersion", "seq", "settings"}) {
 				t.Fatalf("the boot event carries the keys %v, want seq, kind, settings and schemaVersion alone", got)
 			}
-			status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+			status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 			if status != http.StatusOK {
 				t.Fatalf("GET the state = %d %s", status, body)
 			}
@@ -219,7 +219,7 @@ func TestADaemonWithNoDispatchURLWritesAndPublishesNoStateEvent(t *testing.T) {
 	}
 
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d %s", status, body)
 	}

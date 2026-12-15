@@ -472,7 +472,7 @@ func TestAPodAboveTheDaemonHasNoFloorKind(t *testing.T) {
 // under a floor at the first floor, which a pod with no record counts as made at, it gives neither
 // the floor kind nor the kind of a recorded shape that cannot be read. (Under the shipped floor,
 // which stands above the first floor, such a pod is below the floor:
-// TestTheShippedFloorIsTheReviewersOwnClone.)
+// TestTheShippedFloorIsTheStateReadCredential.)
 func TestAnOldRecordReadsAsNoRecord(t *testing.T) {
 	t.Parallel()
 	g, r2, loc := recordedAt(t, "", Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFirstFloor, FirstFloor: api.DaemonAPIFirstFloor})
@@ -497,18 +497,34 @@ func TestAPodWithNoRecordCountsAsMadeAtTheFirstFloor(t *testing.T) {
 	}
 }
 
-// Under the constants this change ships, the floor is the number this build gives the entry of
-// the reviewer's own clone, above the first floor and at most DaemonAPIVersion: so a pod with no
-// record, and a pod recorded at the first floor, give the floor kind, and a pod recorded at the
-// floor gives none.
-func TestTheShippedFloorIsTheReviewersOwnClone(t *testing.T) {
+// numberOfEntry is the number this build gives the contract entry named slug.
+func numberOfEntry(t *testing.T, slug string) int {
+	t.Helper()
+	for _, entry := range api.NumberedEntries() {
+		if entry.Slug == slug {
+			return entry.Number
+		}
+	}
+	t.Fatalf("this build registers no contract entry %s", slug)
+	return 0
+}
+
+// Under the constants this change ships, the floor is the number this build gives contract entry
+// 20261130025255 (state-read-credential), above the first floor and at most DaemonAPIVersion. A pod
+// an older daemon made runs that daemon's claude-envoy, which reads its issue's record with no
+// credential and is refused, and no relaunch reaches it, so only the floor carries such a pod to a
+// new one. A pod with no record, a pod recorded at the first floor and a pod recorded one below the
+// entry, as the daemon before it records its pods, give the floor kind; a pod recorded at the entry
+// gives none.
+func TestTheShippedFloorIsTheStateReadCredential(t *testing.T) {
 	t.Parallel()
 	const first = 293
-	if floor := api.DaemonAPIFloor(); floor <= first || floor > api.DaemonAPIVersion() || api.DaemonAPIFirstFloor != first {
-		t.Fatalf("the shipped floor is %d, the first floor %d and the daemon %d; want the floor above the first floor %d and at most the daemon",
-			floor, api.DaemonAPIFirstFloor, api.DaemonAPIVersion(), first)
+	entry := numberOfEntry(t, "state-read-credential")
+	if floor := api.DaemonAPIFloor(); floor != entry || floor <= first || floor > api.DaemonAPIVersion() || api.DaemonAPIFirstFloor != first {
+		t.Fatalf("the shipped floor is %d, the state-read-credential entry %d, the first floor %d and the daemon %d; want the floor at that entry, above the first floor %d and at most the daemon",
+			floor, entry, api.DaemonAPIFirstFloor, api.DaemonAPIVersion(), first)
 	}
-	for contract, below := range map[string]bool{"": true, strconv.Itoa(first): true, strconv.Itoa(api.DaemonAPIFloor()): false} {
+	for contract, below := range map[string]bool{"": true, strconv.Itoa(first): true, strconv.Itoa(entry - 1): true, strconv.Itoa(entry): false} {
 		g, r2, loc := recordedAt(t, contract, shippedContracts)
 		if got := floorReasons(driftReasonsOf(t, g, r2, loc)); (len(got) == 1) != below {
 			t.Errorf("a pod recorded at %q under the shipped contracts gives %+v, want the floor kind: %v", contract, got, below)
