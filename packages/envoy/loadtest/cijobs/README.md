@@ -211,8 +211,10 @@ The directory holds these files, each line tab-separated:
   The current attempt of a run still going has no line.
 
 A repository's span starts at the later of its listing's start and a day the job files give, and ends at its listing's end.
-That day is the first job file's day, or the day after the last job file that holds a run runs.tsv lacks: the loader cuts runs.tsv at 00:00Z of a day, and deletes the job files of the days before it only when its run finishes.
-The first run list the directory could answer reads every job file to find that day.
+That day is the first day of the newest unbroken run of job-file days, or the day after the newest job file of that run that holds a run runs.tsv lacks.
+The loader cuts runs.tsv at 00:00Z of a day, and deletes the job files of the days before it only when its run finishes.
+A loader run with a past window adds job files of days before the cut and deletes none, so a day with no job file ends the run.
+The first run list the directory could answer reads the job files of that run of days to find that day.
 The command reads `owner`, listed.tsv and runs.tsv when it starts, and a job file when the collection first needs it.
 A line outside the format stops it: exit 2 at the start, exit 1 for a job file.
 

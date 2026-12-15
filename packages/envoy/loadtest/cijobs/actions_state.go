@@ -195,30 +195,33 @@ func (h *ActionsState) answer(repo string, q Request, attempts int) (Answer, boo
 	return held, true, nil
 }
 
-// spanFloor is the first job file's day, or the day after the last job file that holds a run
-// runs.tsv lacks. The loader cuts runs.tsv at 00:00Z of a day but deletes the job files of the days
-// before it only when its run finishes, so such a file is of a day runs.tsv no longer holds whole,
-// and so is each day before it. It reads every job file once.
+// spanFloor is the first day of the newest unbroken run of job-file days, or the day after the
+// newest job file of that run that holds a run runs.tsv lacks. The loader cuts runs.tsv at 00:00Z
+// of a day but deletes the job files of the days before it only when its run finishes, so such a
+// file is of a day runs.tsv no longer holds whole, and so is each day before it. A loader run with
+// a past window adds job files of days before the cut and deletes none, so a job file before a day
+// with none says nothing of runs.tsv. It reads the job files of that run of days once.
 func (h *ActionsState) spanFloor() (time.Time, error) {
 	if !h.floor.IsZero() {
 		return h.floor, nil
 	}
 	days := slices.Sorted(maps.Keys(h.days))
-	for _, day := range slices.Backward(days) {
+	for i, day := range slices.Backward(days) {
 		held, err := h.day(day)
 		if err != nil {
 			return time.Time{}, err
 		}
+		at, _ := time.Parse(time.DateOnly, day)
 		for key := range held {
 			if _, ok := h.runs[key.run]; !ok {
-				at, _ := time.Parse(time.DateOnly, day)
 				h.floor = at.AddDate(0, 0, 1)
 				return h.floor, nil
 			}
 		}
-	}
-	if len(days) > 0 {
-		h.floor, _ = time.Parse(time.DateOnly, days[0])
+		if i == 0 || days[i-1] != at.AddDate(0, 0, -1).Format(time.DateOnly) {
+			h.floor = at
+			return h.floor, nil
+		}
 	}
 	return h.floor, nil
 }

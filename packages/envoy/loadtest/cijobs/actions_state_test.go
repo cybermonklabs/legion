@@ -13,12 +13,12 @@ import (
 	"time"
 )
 
-// actionsStateFixture holds owner-a's repositories in the Actions-history cache format. Its spans
-// cover the synthetic window and its discovery for repo-0001 and repo-0003, and end on
+// actionsStateFixture holds owner-a's repositories in the Actions-history cache format. Its
+// listings cover the synthetic window and its discovery for repo-0001 and repo-0003, and end on
 // 2026-12-05 for repo-0002. Runs 101 and 102 have only no-job attempts, run 103 has a job,
 // run 104's second attempt is still going, and run 105 was created on a day it holds no job file of.
-// jobs/2026-09-27.tsv is empty, which the loader never writes: it starts the spans at the listing
-// start, so the discovery range, 65 days before the window, lies inside them.
+// Its job files are of 12-02 to 12-04 and of 12-06, so its spans start on 12-06;
+// actionsStateWithJobDays fills the days that carry them back.
 const actionsStateFixture = "testdata/actions-state"
 
 func openActionsState(t *testing.T, dir string) *ActionsState {
@@ -232,7 +232,7 @@ func TestActionsStateAnswersTheRecordFreeReadsOfACoveredWindow(t *testing.T) {
 	t.Parallel()
 	world := []synthRepo{{name: "owner-a/repo-0001", runs: actionsStateRunsByID(101, 102)}, {name: "owner-a/repo-0003"}}
 	github := actionsStateCollection(t, world, "owner-a", nil)
-	stored := actionsStateCollection(t, world, "owner-a", openActionsState(t, actionsStateFixture))
+	stored := actionsStateCollection(t, world, "owner-a", openActionsState(t, actionsStateWithJobDays(t, december(1, 0).AddDate(0, 0, -65), december(5, 0))))
 	repo := "owner-a/repo-0001"
 	assertServed(t, github, stored, []string{
 		syntheticCall("owner-a/repo-0003", Request{Purpose: "runs"}),
@@ -292,11 +292,8 @@ func TestActionsStateLeavesEveryReadItDoesNotHoldToGitHub(t *testing.T) {
 	})
 	t.Run("a window that starts before the span", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
-		copyTree(t, actionsStateFixture, dir)
-		if err := os.Remove(filepath.Join(dir, "jobs", "2026-09-27.tsv")); err != nil {
-			t.Fatal(err)
-		}
+		// The job files run back to the day after the discovery range starts.
+		dir := actionsStateWithJobDays(t, december(1, 0).AddDate(0, 0, -64), december(5, 0))
 		world := []synthRepo{{name: repo, runs: actionsStateRunsByID(101)}, {name: "owner-a/repo-0003"}}
 		github := actionsStateCollection(t, world, "owner-a", nil)
 		stored := actionsStateCollection(t, world, "owner-a", openActionsState(t, dir))
@@ -330,6 +327,36 @@ func writeActionsState(t *testing.T, texts map[string]string) string {
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	return dir
+}
+
+// actionsStateWithJobDays is a copy of the fixture with a job file for each day from first through
+// last that has none, as the loader keeps one for each day: a run of another repository, created
+// that day, that ran no job.
+func actionsStateWithJobDays(t *testing.T, first, last time.Time) string {
+	t.Helper()
+	dir := t.TempDir()
+	copyTree(t, actionsStateFixture, dir)
+	var runs strings.Builder
+	for day, id := first, int64(900); !day.After(last); day = day.AddDate(0, 0, 1) {
+		name := filepath.Join(dir, "jobs", day.Format(time.DateOnly)+".tsv")
+		if _, err := os.Stat(name); err == nil {
+			continue
+		}
+		id++
+		runs.WriteString(runRow("repo-other", id, day.Add(12*time.Hour).Format(time.RFC3339), "success", 1))
+		if err := os.WriteFile(name, fmt.Appendf(nil, "%d\t1\t-\tnone\n", id), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "runs.tsv")
+	held, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(held, runs.String()...), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	return dir
 }
@@ -403,11 +430,17 @@ func TestActionsStateSpanStartsWhereRunsTSVHoldsEveryRun(t *testing.T) {
 		// days back and stopped before the expiry. repo-b keeps its listing of 12-09, from 12-05,
 		// but runs.tsv no longer holds its runs 401 and 402 of 12-05 and 12-06.
 		h := openActionsState(t, writeActionsState(t, map[string]string{
-			"listed.tsv":          listedRow("repo-a", december(11, 0), december(15, 0).Add(40*time.Minute)) + listedRow("repo-b", december(5, 0), december(9, 23).Add(40*time.Minute)),
-			"runs.tsv":            runRow("repo-b", 403, "2026-12-07T10:00:00Z", "success", 1) + runRow("repo-a", 404, "2026-12-12T10:00:00Z", "success", 1),
+			"listed.tsv": listedRow("repo-a", december(11, 0), december(15, 0).Add(40*time.Minute)) + listedRow("repo-b", december(5, 0), december(9, 23).Add(40*time.Minute)),
+			"runs.tsv": runRow("repo-b", 403, "2026-12-07T10:00:00Z", "success", 1) + runRow("repo-a", 405, "2026-12-08T10:00:00Z", "success", 1) +
+				runRow("repo-a", 406, "2026-12-09T10:00:00Z", "success", 1) + runRow("repo-a", 407, "2026-12-10T10:00:00Z", "success", 1) +
+				runRow("repo-a", 408, "2026-12-11T10:00:00Z", "success", 1) + runRow("repo-a", 404, "2026-12-12T10:00:00Z", "success", 1),
 			"jobs/2026-12-05.tsv": "401\t1\t-\tnone\n",
 			"jobs/2026-12-06.tsv": "402\t1\t-\tnone\n",
 			"jobs/2026-12-07.tsv": "403\t1\t-\tnone\n",
+			"jobs/2026-12-08.tsv": "405\t1\t-\tnone\n",
+			"jobs/2026-12-09.tsv": "406\t1\t-\tnone\n",
+			"jobs/2026-12-10.tsv": "407\t1\t-\tnone\n",
+			"jobs/2026-12-11.tsv": "408\t1\t-\tnone\n",
 			"jobs/2026-12-12.tsv": "404\t1\t-\tnone\n",
 		}))
 		for day, run := range map[int]int{5: 401, 6: 402} {
@@ -417,6 +450,32 @@ func TestActionsStateSpanStartsWhereRunsTSVHoldsEveryRun(t *testing.T) {
 		}
 		if !answered(t, h, "owner-a/repo-b", runList(december(8, 9), december(8, 11)), 0) {
 			t.Error("the store did not answer an empty range of repo-b after the cut, inside its listing span")
+		}
+	})
+	t.Run("an old job file from a past window", func(t *testing.T) {
+		t.Parallel()
+		// A run with a past window wrote jobs/2026-11-28.tsv, of run 400, and deleted no file. The
+		// hourly runs keep the job files of 12-07 to 12-12, and runs.tsv holds no run of the days
+		// before. repo-b is listed no more, and its listing of 11-25 to 12-03 stays in listed.tsv,
+		// but runs.tsv no longer holds its run 409 of 12-01.
+		h := openActionsState(t, writeActionsState(t, map[string]string{
+			"listed.tsv": listedRow("repo-a", december(7, 0), december(15, 0).Add(40*time.Minute)) + listedRow("repo-b", time.Date(2026, time.November, 25, 0, 0, 0, 0, time.UTC), december(3, 0)),
+			"runs.tsv": runRow("repo-a", 410, "2026-12-07T10:00:00Z", "success", 1) + runRow("repo-a", 411, "2026-12-08T10:00:00Z", "success", 1) +
+				runRow("repo-a", 412, "2026-12-09T10:00:00Z", "success", 1) + runRow("repo-a", 413, "2026-12-10T10:00:00Z", "success", 1) +
+				runRow("repo-a", 414, "2026-12-11T10:00:00Z", "success", 1) + runRow("repo-a", 415, "2026-12-12T10:00:00Z", "success", 1),
+			"jobs/2026-11-28.tsv": "400\t1\t-\tnone\n",
+			"jobs/2026-12-07.tsv": "410\t1\t-\tnone\n",
+			"jobs/2026-12-08.tsv": "411\t1\t-\tnone\n",
+			"jobs/2026-12-09.tsv": "412\t1\t-\tnone\n",
+			"jobs/2026-12-10.tsv": "413\t1\t-\tnone\n",
+			"jobs/2026-12-11.tsv": "414\t1\t-\tnone\n",
+			"jobs/2026-12-12.tsv": "415\t1\t-\tnone\n",
+		}))
+		if answered(t, h, "owner-a/repo-b", runList(december(1, 9), december(1, 11)), 0) {
+			t.Error("the store answered repo-b's run list of 12-01, a day before the job files of 12-07 on, which GitHub holds run 409 in")
+		}
+		if !answered(t, h, "owner-a/repo-a", runList(december(8, 12), december(8, 13)), 0) {
+			t.Error("the store did not answer an empty range of repo-a on 12-08, inside the job files of 12-07 to 12-12")
 		}
 	})
 }
