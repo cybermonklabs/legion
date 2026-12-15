@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1078,14 +1079,16 @@ func TestAStopsIntentHoldsAnOwedSendWhoseReadSucceedsBeforeTheIntentIsDurable(t 
 }
 
 // A stop that the bridge settles without sending its interrupt holds its intent for a Send a
-// restart left owed as a pressed stop does, so that Send never runs after it: a stop that comes
-// while its step's frame X is being recorded withdraws X and ends the turn, and a stop deferred
-// behind output the shim has not read is settled by the turn's own result. Each records the intent
-// and holds it from then, so the owed Send's read, which succeeds after the stop, decides it
-// withdrawn, late. A head that records the intent only at a press hands the Send over again. Such
-// a stop may reach its bound first: it did not take, so it targets nothing, and the owed Send's
-// read decides it as if no stop had come, handing it over once; a head that records the intent at
-// that bound withdraws it late.
+// restart left owed as a pressed stop does where it stops the turn, so that Send never runs after
+// it: a stop that comes while its step's frame X is being recorded withdraws X and ends the turn,
+// and records the intent and holds it from then, so the owed Send's read, which succeeds after the
+// stop, decides it withdrawn, late. A head that records the intent only at a press hands the Send
+// over again. A stop deferred behind output the shim has not read, whose turn ends by its own
+// result before the interrupt, did not take: it is answered nothing and records no intent, so the
+// owed Send's read decides it as if no stop had come, handing it over once; a head that records the
+// intent at that result withdraws it late. Such a stop may also reach its bound first: it did not
+// take, so it targets nothing, and the owed Send's read hands it over once; a head that records the
+// intent at that bound withdraws it late.
 func TestAStopThatIsNeverPressedHoldsItsIntentForAnOwedSend(t *testing.T) {
 	t.Run("its step's frame is being recorded", func(t *testing.T) {
 		r, files, clock := owedRestart(t)
@@ -1095,12 +1098,16 @@ func TestAStopThatIsNeverPressedHoldsItsIntentForAnOwedSend(t *testing.T) {
 		x.writeLine(marked("x", cancelE, "say X must not run"))
 		handover := heldSyncWithin(t, r, files, JournalHandover, cancelE)
 		turn := w.turnState("watch", true)
-		r.requestStop("stop", turn)
+		stop := r.requestStop("stop", turn)
 		r.logged("stop stop withdraws Envoy delivery x, whose handover record the journal has not made durable")
+		// The read comes while the stop waits for X's withdrawal record: its intent decides nothing.
 		clock.raise(owedReadSucceeds)
 		r.logged("a read of the restored transcript succeeded")
+		r.logged("the stop that targeted it has not answered")
 		handover.free()
 		freeHeldSyncs(files)
+		stop.stopAnswer("stop", "stopped", "dispatch-x")
+		clock.raise(owedReadSucceeds + 8*rereadDelay)
 		owedNeverRuns(t, r)
 		if n := r.writes(cancelE); n != 0 {
 			t.Fatalf("Claude Code read X, whose stop came while its handover was recorded, %d times", n)
@@ -1116,7 +1123,10 @@ func TestAStopThatIsNeverPressedHoldsItsIntentForAnOwedSend(t *testing.T) {
 		stop.stopAnswer("stop", "nothing")
 		clock.raise(owedReadSucceeds)
 		r.logged("a read of the restored transcript succeeded")
-		owedNeverRuns(t, r)
+		within(t, r, "the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+		if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) > 1 }) || r.journalHolds(JournalWithdrawn, dispatchUUID) != nil {
+			t.Fatalf("the owed Send was written %d times, want once, or withdrawn by a stop that did not take:\n%+v", r.writes(dispatchUUID), r.journal())
+		}
 	})
 	t.Run("its bound passes before its interrupt", func(t *testing.T) {
 		r, _, clock, unreadable := owedRestartUnread(t)
@@ -1145,35 +1155,82 @@ func TestAStopThatIsNeverPressedHoldsItsIntentForAnOwedSend(t *testing.T) {
 	})
 }
 
-// A stop the turn's own result settles before its deferred interrupt withdraws each claude-envoy
-// 7.3.0 card of a Send the bridge holds no attempt of that came before it, as a pressed stop does:
-// one held while Dispatch's record of its Send cannot be read, and one queued once that record
-// showed no withdrawal. The card is answered withdrawn once its withdrawn record is durable, the
-// stop is answered stopped naming its Send, and the Send never runs. A head that withdraws cards
-// only at a press answers the stop nothing and leaves the card to run.
-func TestAStopSettledByItsTurnsOwnResultWithdrawsTheCardsBeforeIt(t *testing.T) {
+// A stop whose turn ends by its own result, not interrupted, as the stop presses is answered
+// nothing: it did not take, so its intent for a Send a restart left owed goes with that answer, and
+// the owed Send's read that succeeds after it decides the Send as if no stop had come, handing it
+// over once. A head whose intent applies at any result withdraws the Send late, with the stop's
+// words, though the stop changed nothing.
+func TestAStopAnsweredNothingDropsItsIntentForAnOwedSend(t *testing.T) {
+	r, _, clock := owedRestart(t)
+	w := r.idleWatch()
+	e := r.dialInbox()
+	e.writeLine(marked("e", cancelE, "cancelscript queued,started,init,echo,line:E-started,waitinterrupt,assistant,result:self:1,completed"))
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("E-started"))
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	stop.stopAnswer("stop", "nothing")
+	clock.raise(owedReadSucceeds)
+	r.logged("a read of the restored transcript succeeded")
+	within(t, r, "the owed Send handed over once more", func() bool { return r.writes(dispatchUUID) == 1 })
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) > 1 }) || r.journalHolds(JournalWithdrawn, dispatchUUID) != nil {
+		t.Fatalf("the owed Send was written %d times, want once, or withdrawn by a stop that did not take:\n%+v", r.writes(dispatchUUID), r.journal())
+	}
+	if r.journalHolds(JournalReleased, dispatchUUID) == nil {
+		t.Fatalf("the journal holds no released record of the intent a stop that did not take dropped, so a restart would withdraw the Send:\n%+v", r.journal())
+	}
+}
+
+// A stop the turn's own result settles before its deferred interrupt took only where it stopped
+// the turn, and only then withdraws each claude-envoy 7.3.0 card of a Send the bridge holds no
+// attempt of that came before it, as a pressed stop does. A card queued once Dispatch's record
+// showed no withdrawal would have been the next step of the turn the bridge stepped, so the stop
+// stopped that turn: the card is answered withdrawn once its withdrawn record is durable, the stop
+// is answered stopped naming its Send, and the Send never runs. A card held while Dispatch's record
+// of its Send cannot be read is no next step: the turn ended by itself, so the stop is answered
+// nothing and the card keeps its wait, and once the record reads with no withdrawal the card runs
+// once, with no withdrawal recorded or posted. A head that withdraws cards only at a press answers
+// the stop of the queued card nothing and leaves that card to run; one that lets a card the stop
+// takes decide that it took answers the stop of the held card stopped, naming a card it withdraws.
+func TestAStopSettledByItsTurnsOwnResultWithdrawsACardOnlyWhereItStoppedTheTurn(t *testing.T) {
 	for _, queued := range []bool{false, true} {
 		t.Run(map[bool]string{false: "held on Dispatch's read", true: "queued once read"}[queued], func(t *testing.T) {
+			var readable atomic.Bool
+			readable.Store(queued)
 			held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
-				if queued {
+				if readable.Load() {
 					return WithdrawalRead{}
 				}
 				return WithdrawalRead{Err: errors.New("Dispatch cannot be reached")}
 			}}
-			files := &journalFiles{}
-			r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.Held, cfg.journalFile = held, files.open })
+			files, clock := &journalFiles{}, &stopClock{}
+			r := cancelRig(t, clock, func(cfg *Config) { cfg.Held, cfg.journalFile = held, files.open })
 			w := r.idleWatch()
 			f := r.dialInbox()
 			f.writeLine(marked("f", cancelF, floodedTurn))
 			turn := w.turnState("watch", true)
 			cards := r.dialInbox()
-			cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card must not run")))
+			cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card ran")))
 			if queued {
 				r.logged("Envoy delivery " + releasedCardEvent + " is a card of Dispatch message " + releasedCardMessage + ", which Dispatch records no stop withdrew")
 			} else {
 				r.logged("Envoy delivery " + releasedCardEvent + " is held: Dispatch's record of Dispatch message " + releasedCardMessage + " cannot be read")
 			}
 			stop := deferredStop(r, turn)
+			if !queued {
+				stop.stopAnswer("stop", "nothing")
+				cards.noAnswer()
+				readable.Store(true)
+				clock.raise(rereadDelay)
+				if got := cards.answer(); got != (InboxAnswer{ID: releasedCardEvent, OK: true}) {
+					t.Fatalf("the card got %+v, want taken once Dispatch's record showed no withdrawal", got)
+				}
+				if n := r.writes(heldTag(releasedCardEvent)); n != 1 || r.journalHolds(JournalWithdrawn, heldTag(releasedCardEvent)) != nil ||
+					slices.ContainsFunc(held.taken(), func(c heldCall) bool { return c.method == "WithdrawalReply" }) {
+					t.Fatalf("Claude Code read the card %d times, want once, or a stop that did not take withdrew it: %+v\n%+v", n, held.taken(), r.journal())
+				}
+				return
+			}
 			stop.stopAnswer("stop", "stopped", releasedCardMessage)
 			cards.withdrawnAnswer(releasedCardEvent)
 			if !slices.ContainsFunc(r.journal(), func(record JournalRecord) bool {
@@ -1181,7 +1238,7 @@ func TestAStopSettledByItsTurnsOwnResultWithdrawsTheCardsBeforeIt(t *testing.T) 
 			}) {
 				t.Fatal("the stop named the card's Send with no withdrawn record of it in the journal")
 			}
-			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "must not run") }) {
+			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "the card ran") }) {
 				t.Fatalf("Claude Code read the withdrawn card's Send:\n%s", claudeRead(r.recorded()))
 			}
 		})
