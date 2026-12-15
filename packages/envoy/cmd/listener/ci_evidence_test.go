@@ -22,9 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // testEvidenceBucketConfig is the CI evidence bucket's row (cistore.EvidenceBucketConfig) with only
@@ -36,18 +38,24 @@ func testEvidenceBucketConfig() jetstream.KeyValueConfig {
 	return config
 }
 
-// provisionCIEvidence makes the CI evidence bucket on conn's account as a deployment provisions it
-// before a listener with the GitHub webhook route starts (testEvidenceBucketConfig): that listener
-// opens the bucket and never makes it, and keeps the route closed without it (openCIWebhookStore).
+// provisionCIEvidence makes the CI evidence bucket on conn's account as the topology service makes
+// it before a listener with the GitHub webhook route starts: from the bucket's row in
+// topology.Declared(), with only its copies and byte limit reduced as testEvidenceBucketConfig
+// reduces them. That listener opens the bucket and never makes it, and keeps the route closed
+// without it (openCIWebhookStore).
 func provisionCIEvidence(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatalf("open JetStream to provision the CI evidence bucket: %v", err)
+	reduced := testEvidenceBucketConfig()
+	for _, row := range topology.Declared() {
+		if row.Bucket != nil && row.Bucket.Bucket == cievidence.EvidenceBucketName {
+			row.Bucket.Replicas, row.Bucket.MaxBytes = reduced.Replicas, reduced.MaxBytes
+			if _, err := reconcile.Apply(testwait.Context(t), conn, []topology.Store{row}, reconcile.FixedNames); err != nil {
+				t.Fatalf("apply the CI evidence bucket's declared row: %v", err)
+			}
+			return
+		}
 	}
-	if _, err := js.CreateKeyValue(testwait.Context(t), testEvidenceBucketConfig()); err != nil {
-		t.Fatalf("provision the CI evidence bucket: %v", err)
-	}
+	t.Fatalf("topology.Declared() holds no row of the bucket %s", cievidence.EvidenceBucketName)
 }
 
 // ciRouteStart is a listener's start of its GitHub webhook route over one account
@@ -164,9 +172,10 @@ func requireRouteClosed(t *testing.T, healthy *listenerDeps, webhooks http.Handl
 // Slack route serves, the reason logged at ERROR and named by /healthz, which answers 200
 // degraded. So the row's settings can make no store anywhere: a listener only reads them. Each row
 // plants one fault on a real NATS server, one setting at a time, from the row's own reduced copies
-// and byte limit, which are capacity and do not decide readiness: a bucket of the row with only
-// those reduced is ready, and its route serves and its revision loop sends as ENVOY_CI_REVISIONS
-// says. A backing stream of another name and a bucket of no copy cannot be made, since the lookup
+// and byte limit, which are capacity and do not decide readiness: the bucket the topology service
+// makes from the row in topology.Declared(), with only those reduced (provisionCIEvidence), is
+// ready, and its route serves and its revision loop sends as ENVOY_CI_REVISIONS says. A backing
+// stream of another name and a bucket of no copy cannot be made, since the lookup
 // names the stream and NATS stores at least one copy, so those two rows hand the comparison the
 // ready bucket's configuration with that one difference.
 func TestEvidenceStorageMustExistBeforeWebhookReadiness(t *testing.T) {

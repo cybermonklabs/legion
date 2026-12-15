@@ -6,41 +6,42 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/topology"
 )
 
-// EvidenceBucketConfig is the CI evidence bucket's whole row (D16): the bucket
-// cievidence.EvidenceBucketName, whose backing stream is KV_<bucket> on the subjects $KV.<bucket>.>,
-// on file storage, with three copies, one value of each key, a physical MaxAge of the seven days a
-// head's evidence lives after its last source change and a day's backstop, no subject-delete-marker
-// TTL, every stored value within maxEvidenceValueBytes (below the server's payload limit), and the
-// byte limit B that D16's formula gives from the measured inputs. A KV bucket discards new values at
-// its limits, so a full bucket keeps every value it accepted and answers the refusal.
+// EvidenceBucketConfig is the CI evidence bucket's whole row, the one topology.Declared() holds for
+// cievidence.EvidenceBucketName and the topology service makes the bucket from: its backing stream
+// is KV_<bucket> on the subjects $KV.<bucket>.>, on file storage, with three copies, one value of
+// each key, a physical MaxAge of the seven days a head's evidence lives after its last source change
+// and a day's backstop, no subject-delete-marker TTL, every stored value within
+// maxEvidenceValueBytes (below the server's payload limit), and the byte limit D16's formula gives
+// from the measured inputs. A KV bucket discards new values at its limits, so a full bucket keeps
+// every value it accepted and answers the refusal.
 //
-// It is the one place these values are written. The listener and Dispatch's CI writer compare the
-// bucket they open with it (OpenEvidenceBucket, EvidenceBucketReady), and the test command natsd
-// makes its test bucket from it (-ci-evidence), reducing only the copies and the byte limit. No
-// serving process makes or updates the bucket.
-//
-// The answer is interim: the declared row of the provisioning change, in topology.Declared(),
-// replaces it in the commit that brings that change into this branch, with a test that this
-// function answers that row.
+// The listener and Dispatch's CI writer compare the bucket they open with it (OpenEvidenceBucket,
+// EvidenceBucketReady), and the test command natsd makes its test bucket from it (-ci-evidence),
+// reducing only the copies and the byte limit. No serving process makes or updates the bucket.
 func EvidenceBucketConfig() jetstream.KeyValueConfig {
-	return jetstream.KeyValueConfig{
-		Bucket:       cievidence.EvidenceBucketName,
-		History:      1,
-		TTL:          192 * time.Hour,
-		MaxValueSize: maxEvidenceValueBytes,
-		MaxBytes:     148_805_517_312,
-		Storage:      jetstream.FileStorage,
-		Replicas:     3,
+	for _, store := range topology.Declared() {
+		if row := store.Bucket; row != nil && row.Bucket == cievidence.EvidenceBucketName {
+			return jetstream.KeyValueConfig{
+				Bucket:       row.Bucket,
+				History:      row.History,
+				TTL:          row.TTL,
+				MaxValueSize: row.MaxValueSize,
+				MaxBytes:     row.MaxBytes,
+				Storage:      jetstream.StorageType(row.Storage),
+				Replicas:     row.Replicas,
+			}
+		}
 	}
+	panic("cistore: topology.Declared() holds no row of the bucket " + cievidence.EvidenceBucketName)
 }
 
 // The reasons an evidence bucket is not ready (OpenEvidenceBucket): it does not exist, the

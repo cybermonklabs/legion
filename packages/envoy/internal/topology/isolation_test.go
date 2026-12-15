@@ -214,7 +214,7 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox, reply: reply}
 }
 
-// Applying as the listed topology service creates all four stores and the durable. Removing
+// Applying as the listed topology service creates all five stores and the durable. Removing
 // only the durable's creates from a static copy of the grant stops the same Apply at that publish.
 func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	t.Parallel()
@@ -238,6 +238,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_" + topology.ListenerStateBucket},
 		{Stream: topology.MeasureStream},
 		{Stream: "KV_legion_tasks"},
+		{Stream: "KV_" + topology.CIEvidenceBucket},
 	}, changes)
 	h.settle(t, topology.Declared())
 	differences, owed, err := reconcile.Check(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)

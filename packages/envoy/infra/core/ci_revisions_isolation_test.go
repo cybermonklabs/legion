@@ -28,7 +28,7 @@ const ciRevisionsReaderInbox = natsgrant.ReplyRoot + "._test_ci_revisions"
 
 // isolationGrants lists every exported grant function, including each operator phase. The parser
 // below holds this list to the package's declarations, not a second list of expected functions.
-// Evidence-state isolation can use the same rendered users and refusal helpers once its grants exist.
+// TestEvidenceStateIsolationIncludesAccountImports uses the same rendered users and refusal helpers.
 func isolationGrants(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
 	session, err := natsgrant.Session("isolation-session")

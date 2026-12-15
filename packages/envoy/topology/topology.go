@@ -1,7 +1,8 @@
 // Package topology declares JetStream stores of Envoy's hub that no serving program makes for
 // itself, each with its consumers and the source of its settings (Declared): the CI revisions
-// stream with Dispatch's durable, the listener state bucket, the measurement job's stream and the
-// Legion task bucket. Each call to Declared returns fresh values that callers may change.
+// stream with Dispatch's durable, the listener state bucket, the measurement job's stream, the
+// Legion task bucket and the CI evidence bucket. Each call to Declared returns fresh values that
+// callers may change.
 //
 // The package imports the standard library, nats.go, cievidence for the CI names and legiontasks
 // for the task bucket's name, and nothing else of the Envoy module. natsgrant builds the topology
@@ -35,6 +36,9 @@ const (
 	// MeasureStream is the measurement job's stream, on subjects of its own that no grant
 	// publishes on.
 	MeasureStream = "ENVOY_MEASURE"
+	// CIEvidenceBucket is the CI evidence store's bucket, which only the webhook listener and
+	// Dispatch's CI writer open, through grants of their own (natsgrant).
+	CIEvidenceBucket = cievidence.EvidenceBucketName
 )
 
 // ciRevisionsSubjects is the one subject of CIRevisionsStream, and the filter of its durable.
@@ -76,6 +80,16 @@ const revisionsMaxBytes = 48_424 << 20
 // require a limit.
 const measureMaxBytes = 1 << 20
 
+// The CI evidence bucket's limits (dispatch://INFRA-8376/artifact/plan-md, D16). Its byte limit is
+// D16's budget ⌈10 × [P(2s + 4,096) + 8,192A + 4,096X + 1,024W + 65,536] ÷ 0.7⌉, rounded up to a
+// whole MiB, with P = X = W = 2N and A = 3N at the posted N = 107,851 heads and s = 13,905 bytes: a
+// tenfold term of 106,371,939,640 bytes over 0.7 gives 144,920.27 MiB, so 144,921 MiB.
+const (
+	evidenceMaxAge        = 192 * time.Hour
+	evidenceMaxValueBytes = 960 << 10
+	evidenceMaxBytes      = 144_921 << 20
+)
+
 // Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the
 // source of its settings. Exactly one of Stream and Bucket is set.
 type Store struct {
@@ -91,8 +105,8 @@ type Store struct {
 	Owner string
 	// Source is where the row's settings come from.
 	Source string
-	// Limit is how the stream's byte limit is sized, for a row whose limit comes from measured
-	// readings, and nil for every other row.
+	// Limit is how the stream's byte limit is sized from a measured write rate, and nil for every
+	// other row, whose Source states its limit.
 	Limit *ByteLimit
 }
 
@@ -165,9 +179,9 @@ func ciRevisionsLimit() *ByteLimit {
 }
 
 // Declared is the table, in this order: CIRevisionsStream with its one consumer,
-// DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; and the bucket
-// legiontasks.Bucket. Every row is on file storage at 3 replicas. Each call returns fresh values,
-// so a caller may change its copy.
+// DispatchCIRevisionsDurable; the bucket ListenerStateBucket; MeasureStream; the bucket
+// legiontasks.Bucket; and the bucket CIEvidenceBucket. Every row is on file storage at 3 replicas.
+// Each call returns fresh values, so a caller may change its copy.
 func Declared() []Store {
 	return []Store{
 		{
@@ -230,6 +244,19 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:       CIEvidenceBucket,
+				History:      1,
+				TTL:          evidenceMaxAge,
+				MaxValueSize: evidenceMaxValueBytes,
+				MaxBytes:     evidenceMaxBytes,
+				Storage:      nats.FileStorage,
+				Replicas:     3,
+			},
+			Owner:  "dispatch://INFRA-8376",
+			Source: "dispatch://INFRA-8376/artifact/plan-md@v67, D16; byte limit at N = 107,851 and s = 13,905 from dispatch://INFRA-8727/comment/d250a5fa-30ab-4e91-80fc-e0664442f293",
 		},
 	}
 }

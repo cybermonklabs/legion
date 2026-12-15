@@ -5041,7 +5041,8 @@ flag and this section.
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
 The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`.
+`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and the bucket `envoy_ci_evidence`.
+The CI evidence bucket keeps one record per key for 192 hours, at three file copies and at most 144,921 MiB a copy, and refuses a value over 960 KiB.
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
@@ -6097,7 +6098,7 @@ subject of the Legion task bucket `legion_tasks`.
 The topology service keeps the stream's info, create and update calls because its table declares
 the store ([Topology](#envoy-infra-topology)).
 
-Last in `ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`
+Last in `ListenerPermissions` and `ListenerHostPermissions`, and before the CI evidence calls in `WebhookListenerHostPermissions`,
 come the session consumers' selection bucket's calls, `envoy_session_consumers`,
 which a listener in the fresh consumer naming mode
 (`ENVOY_CONSUMER_NAMES=fresh`) keeps each session's current consumer name in, and which a listener
@@ -6188,8 +6189,9 @@ publishes each head's CI revision on `envoy.ci.revisions.<owner>.<repo>.<head SH
 `ENVOY_CI_REVISIONS` (`ENVOY_CI_REVISIONS` in `packages/envoy/deploy/README.md`). No other set
 publishes or subscribes those subjects, and none holds a consumer, a pull, a stored-message get, a
 direct get or a snapshot of that stream. It still denies Dispatch's lane. A `gcp:NatsHub` user
-with `listenerMachineId` and `githubWebhook: true` holds it. The auth service answers such a
-listener, listed as a `webhook-listener` entry of
+with `listenerMachineId` and `githubWebhook: true` holds it.
+It ends with the CI evidence bucket's calls and its own reply prefix, which the paragraph after `DispatchPermissions` below describes.
+The auth service answers such a listener, listed as a `webhook-listener` entry of
 `BROKER_NATS_SERVICES`, with the same grant in its `ListenerPermissions` form,
 `natsgrant.WebhookListener`. A listener that receives GitHub's webhook under any other set or
 kind has every GitHub event it publishes refused, its webhook deliveries and its CI settlements
@@ -6469,10 +6471,26 @@ The real
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
 publish to a session's frames.
 
+`WebhookListenerHostPermissions`, the auth service's `webhook-listener` kind (`natsgrant.WebhookListener`), `DispatchPermissions` and the `dispatch` kind end with the calls of the CI evidence bucket `envoy_ci_evidence`, which holds the check runs and statuses of private repositories' heads.
+Each publishes the bucket's stream info `$JS.API.STREAM.INFO.KV_envoy_ci_evidence`, its stored-message get `$JS.API.STREAM.MSG.GET.KV_envoy_ci_evidence` and its key writes `$KV.envoy_ci_evidence.>`.
+The webhook listener's sets also publish a key's direct get `$JS.API.DIRECT.GET.KV_envoy_ci_evidence.>`, which nats.go sends after a failed create, and its ordered watcher's consumer create `$JS.API.CONSUMER.CREATE.KV_envoy_ci_evidence.>`, consumer delete `$JS.API.CONSUMER.DELETE.KV_envoy_ci_evidence.*` and flow-control replies `$JS.FC.KV_envoy_ci_evidence.>`.
+Each reaches the whole bucket: a key write with a roll-up header purges every key, and the stored-message get reads every key, so no entry names the bucket's key layout.
+The webhook listener's sets subscribe `_INBOX_envoy._listener_ci_evidence.>` (`natsgrant.ListenerCIEvidenceInbox`) and Dispatch's `_INBOX_envoy._dispatch_ci_evidence.>` (`natsgrant.DispatchCIEvidenceInbox`), and each program connects to the bucket with that inbox prefix.
+An evidence reply under `_INBOX.` would reach every user that subscribes `_INBOX.>`, `HostPermissions` among them, so every session on a shared host user.
+Each set keeps `_INBOX.>` for its program's other connections.
+A consumer create names its deliver subject in its body, which NATS checks against no grant, so the watcher's deliveries stay apart from other clients only while the webhook listener's client connects with its own prefix.
+Neither set holds the stream's create, update, delete, purge, snapshot or restore call (a roll-up write still empties it, above), pulls from a consumer or acknowledges one, so no serving process makes the bucket: the topology service makes it from its row of the `topology` table ([`envoy-infra topology`](#envoy-infra-topology)).
+Dispatch's sets hold no direct get, consumer create or delete, or flow-control reply on the bucket, and their entries go once Dispatch's reconcile stops writing it (dispatch://INFRA-6722).
+`HostPermissions`, `ListenerPermissions`, `ListenerHostPermissions`, `EdgePermissions` and every session's and the daemon's sets hold no call that reads or writes a value of the bucket, and subscribe neither prefix.
+The listener-based sets among them keep `$JS.API.STREAM.NAMES`, and `natsgrant.Measure()` and `natsgrant.JSRead()` read every stream's info, this one's included: its subjects and counts, and no value.
+Two routes stay open, as they are for every bucket.
+`HostPermissions` and every other set built on the listener grant but `EdgePermissions` hold the create and update of `ENVOY_NOTIFICATIONS` and of their own buckets' streams, so one of them can give such a stream the evidence bucket as a source and read the copies, until the production cut that takes every stream create and update from the serving grants (dispatch://INFRA-8495).
+`EdgePermissions` holds no stream create or update, and so no such route.
+Every client is in one account, `$G`, so any grant that holds a JetStream API request can name a key of the bucket as its reply subject and have the server store its answer there (`released`, below).
 The webhook listener's fold and revision loop use a dedicated evidence connection on `_INBOX_envoy._listener_ci_evidence` (`natsgrant.ListenerCIEvidenceInbox`).
 Dispatch's CI writer uses a dedicated evidence connection on `_INBOX_envoy._dispatch_ci_evidence` (`natsgrant.DispatchCIEvidenceInbox`), while `envoy_ci_state` stays on its existing connection.
 Both prefixes are under `natsgrant.ReplyRoot`, outside `_INBOX.>`, and both connections close at shutdown.
-Their subscriptions belong to the evidence provisioning change: only `WebhookListener` and `WebhookListenerHost` subscribe the first, and only `Dispatch` subscribes the second; no grant at this head adds those entries.
+Only `WebhookListener` and `WebhookListenerHost` subscribe the first, and only `Dispatch` subscribes the second.
 The listener's and Dispatch's other connections and the daemon still use `_INBOX.`.
 The listener grant's create and update of `ENVOY_NOTIFICATIONS` can still source `ENVOY_CI_REVISIONS` or `KV_envoy_ci_evidence` into a stream a shared user reads; the stream-grant cut closes that route before publishing starts.
 
@@ -6662,8 +6680,9 @@ either entry, as an entry of an unknown kind.
 `natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
 checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
 below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`. Its lists are built from that
-table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It
+`envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and the bucket `envoy_ci_evidence`.
+Its lists are built from that table (`topology.Declared()`), so a store reaches the grant only
+through a row of the table. It
 publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
 by the stream's exact name; and for each declared consumer,

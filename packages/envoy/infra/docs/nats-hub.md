@@ -160,12 +160,14 @@ It refuses:
   Every other set denies that lane and holds none of those subjects, so the server refuses every
   GitHub event and every CI revision a webhook listener publishes as a user without the flag, its
   webhook deliveries and its CI settlements alike.
+  That set also holds the CI evidence bucket `envoy_ci_evidence`'s reads, key writes and ordered watch, and subscribes its own reply prefix `_INBOX_envoy._listener_ci_evidence.>` (`natsgrant.ListenerCIEvidenceInbox`), with which the listener connects to that bucket ([Permission sets](../README.md#permission-sets)).
 - `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
   user: its two pods connect through the auth service instead, each as a `dispatch` entry of the
   broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
   ([`gcp:Dispatch`'s inputs](../README.md#inputs-1)).
+  The set also holds the stream info, stored-message get and key writes of `envoy_ci_evidence`, and no direct get or watch of it, and subscribes its own reply prefix `_INBOX_envoy._dispatch_ci_evidence.>` (`natsgrant.DispatchCIEvidenceInbox`).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
   [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the
@@ -193,6 +195,8 @@ for it. On a hub with no auth callout it is a `permissions` user whose rules are
 the declared streams and their declared consumers by name, and a create or update carries a
 configuration of its holder's choosing ([Permission sets](../README.md#permission-sets) says what
 that reaches).
+The table declares five stores: `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket `envoy_listener`, `ENVOY_MEASURE`, the bucket `legion_tasks` and the bucket `envoy_ci_evidence`.
+A static copy of `natsgrant.Topology()` needs rendering again when the table gains a row ([Updating a hub](#updating-a-hub)).
 
 `ListenerPermissions`, and through it `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
 `EdgePermissions`, `HostPermissions` and `DispatchPermissions`, holds the notification stream's
@@ -217,6 +221,8 @@ Each is granted to every one of these users, and
 [Permission sets](../README.md#permission-sets) says what that lets a session on a host write.
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket
 until the grant reaches it ([Permission sets](../README.md#permission-sets)).
+`envoy_ci_evidence` is none of these buckets: the listener grant itself gains none of its calls, so `HostPermissions`, `ListenerPermissions`, `ListenerHostPermissions` and `EdgePermissions` hold none, and only `WebhookListenerHostPermissions` and `DispatchPermissions` hold them.
+A user built on the listener grant, `EdgePermissions` aside, can still give a stream it creates or updates the evidence bucket as a source and read the copies, until the production cut that takes every stream create and update from the serving grants (dispatch://INFRA-8495).
 
 The listener's send route asks whether a session's plugin still holds a NATS connection with one
 core request on the session's relay subject, `notifications.envoy.deliver.<session id>`, answered
@@ -946,6 +952,13 @@ The release that adds `$JS.API.STREAM.NAMES` to the listener grant adds that sub
 `listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a
 hub to it replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A
 clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that declares `envoy_ci_evidence` adds that bucket's calls and a reply prefix of their own to `WebhookListenerHostPermissions` and `DispatchPermissions` ([Permission sets](../README.md#permission-sets)), which changes the rendered users of every hub with a `listenerMachineId` user that sets `githubWebhook` or a `dispatchMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below, and a hub with neither keeps its VM.
+A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The auth service's `webhook-listener` and `dispatch` kinds give the same entries to each connection it authorizes once the broker runs that release.
+The same release adds the bucket's row to the `topology` table, so `natsgrant.Topology()` gains the info, create and update of `KV_envoy_ci_evidence`.
+Run the topology Job's `envoy-infra topology apply` from that release only after the broker runs it.
+Until then the broker answers the Job with the older grant: the apply makes and checks the rows before the new one, in the table's order, and then ends at `$JS.API.STREAM.INFO.KV_envoy_ci_evidence`, its first call on the new row, which the server refuses (`internal/topology/apply.go`).
+On a hub with no auth callout, the Job's `permissions` user holds a copy of `natsgrant.Topology()`: render that copy again from the release before the apply.
 The release that lets the webhook listener publish the CI revisions adds `envoy.ci.revisions.>` to
 `WebhookListenerHostPermissions` alone, and to the auth service's `webhook-listener` kind; every
 other set is unchanged.

@@ -39,10 +39,12 @@ func ListenerHostPermissions(machineID string) Permissions {
 
 // WebhookListenerHostPermissions is the grant of the user of the listener that receives GitHub's
 // webhook (its ENVOY_WEBHOOKS names github), as machine machineID (natsgrant.WebhookListenerHost):
-// ListenerHostPermissions with GitHub's lane taken off its publish deny, and with the CI
-// revisions' subjects, envoy.ci.revisions.>, after its publish list, on which that listener's
-// revision loop sends each head's revision into the stream ENVOY_CI_REVISIONS. The set still
-// denies Dispatch's lane. A gcp:NatsHub user with listenerMachineId and githubWebhook holds it.
+// ListenerHostPermissions with GitHub's lane taken off its publish deny, then the CI revisions'
+// subjects, envoy.ci.revisions.>, on which that listener's revision loop sends each head's revision
+// into the stream ENVOY_CI_REVISIONS, then the CI evidence bucket's calls and its own reply prefix
+// (natsgrant.ListenerCIEvidenceInbox), so a shared Host user subscribing _INBOX.> receives no
+// evidence reply. The set still denies Dispatch's lane. A gcp:NatsHub user with listenerMachineId
+// and githubWebhook holds it.
 func WebhookListenerHostPermissions(machineID string) Permissions {
 	return rules(natsgrant.WebhookListenerHost(machineID))
 }
@@ -64,7 +66,10 @@ func DispatchDurables() []string {
 }
 
 // DispatchPermissions is the grant of Dispatch's one NATS user, which envoy-dispatch and the
-// envoy-listener beside it share (natsgrant.Dispatch).
+// envoy-listener beside it share (natsgrant.Dispatch). Its CI evidence connection uses its own
+// reply prefix (natsgrant.DispatchCIEvidenceInbox), since a reply on _INBOX.> reaches every shared
+// Host user. Its evidence entries are interim until dispatch://INFRA-6722 stops its reconcile
+// writing that bucket.
 func DispatchPermissions(machineID string) Permissions {
 	return rules(natsgrant.Dispatch(machineID))
 }

@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  The topology table declares the `envoy_ci_evidence` bucket: file storage, three replicas,
+  history 1, a 192-hour maximum age, a 960 KiB value limit and 151,960,682,496 bytes per replica.
+  `envoy-infra topology apply` provisions it; no serving process gains its stream create or update.
+  `natsgrant.WebhookListener`, `WebhookListenerHost` and `Dispatch` gain whole-bucket key writes,
+  leader reads and stream info. The webhook listener also holds direct gets and an ordered watch.
+  Their evidence connections use their own reply prefixes, `natsgrant.ListenerCIEvidenceInbox`
+  (`_INBOX_envoy._listener_ci_evidence`) and `DispatchCIEvidenceInbox`
+  (`_INBOX_envoy._dispatch_ci_evidence`), so Host's `_INBOX.>` subscription receives no evidence
+  reply. Host, Edge, plain listeners, sessions and the daemon gain no evidence payload call or
+  prefix subscription. Host and the other serving grants with stream create or update retain an
+  indirect read through a stream source until that reach is removed; Edge has no such route.
+  Deploy the broker build serving the new grants before running the topology Job: an older grant
+  refuses the new row's stream info after the apply has processed the earlier rows.
+  A static copy of `natsgrant.Topology()` needs rendering again. Moving the plugin pin also
+  re-renders the webhook listener's and Dispatch's static users where declared: a clustered hub
+  reloads its authorization, and a VM hub replaces its instance with the documented outage.
+time: 2026-12-13T07:44:52Z
+custom:
+    Issue: INFRA-8727

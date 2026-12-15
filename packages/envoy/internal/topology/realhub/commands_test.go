@@ -18,13 +18,14 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the five items an initial fixed-mode apply must report, in table order.
+// madeLines are the six items an initial fixed-mode apply must report, in table order.
 var madeLines = []string{
 	"made stream ENVOY_CI_REVISIONS",
 	"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
 	"made stream KV_envoy_listener",
 	"made stream ENVOY_MEASURE",
 	"made stream KV_legion_tasks",
+	"made stream KV_envoy_ci_evidence",
 }
 
 const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
@@ -92,7 +93,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		h.topology(t, "apply", service("topology"), "fresh").want(t, 0,
-			madeLines[0], madeLines[2], madeLines[3], madeLines[4])
+			madeLines[0], madeLines[2], madeLines[3], madeLines[4], madeLines[5])
 		h.settle(t, false)
 		h.topology(t, "check", service("topology"), "fresh").want(t, 0, owedLine)
 		require.Empty(t, h.consumerNames(t))
@@ -124,11 +125,11 @@ func stepApplyCheck(t *testing.T, h *hub) {
 	h.topology(t, "apply", service("topology"), "").want(t, 0)
 }
 
-// stepDeclaredSettings reads, as the jsread service, the four streams and the one durable by their
+// stepDeclaredSettings reads, as the jsread service, the five streams and the one durable by their
 // names, and requires their settings. Those settings are literals here, not values read from
 // topology.Declared(), so a declaration that drifts from them fails this step. Only the revisions
 // stream's byte limit is the declared value, since it is sized from measured readings in
-// topology/testdata/revisions-measured.json. topology.Declared() must name exactly these four
+// topology/testdata/revisions-measured.json. topology.Declared() must name exactly these five
 // streams and this one durable, so a table that grows or shrinks fails here too.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string
@@ -173,6 +174,15 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, []string{"$KV.legion_tasks.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
+		}},
+		{"KV_envoy_ci_evidence", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_ci_evidence.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Equal(t, 192*time.Hour, got.MaxAge, "age")
+			require.Equal(t, int32(983_040), got.MaxMsgSize, "stored-value bound")
+			require.Equal(t, int64(151_960_682_496), got.MaxBytes, "byte limit")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.Zero(t, got.SubjectDeleteMarkerTTL, "subject-delete-marker TTL")
 		}},
 	}
 	var names []string

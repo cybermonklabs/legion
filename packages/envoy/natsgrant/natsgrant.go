@@ -661,8 +661,9 @@ func DispatchDurables() []string {
 // notification; and a consumer it creates can deliver any payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
-// and every session's agent stream control subject. Subscribe: every session's agent stream
-// frames.
+// every session's agent stream control subject, the document-room subjects, and the CI evidence
+// reader's calls (dispatchCIEvidence). Subscribe: every session's agent stream frames, the
+// document-room subjects and that reader's reply prefix.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
@@ -701,11 +702,11 @@ func Dispatch(machineID string) Permissions {
 	}
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
-	return Permissions{
+	return dispatchCIEvidence.grantedTo(Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
-	}
+	})
 }
 
 // session is the grant of the session sessionID names, which SessionPattern fills with * and
@@ -1165,12 +1166,13 @@ func Topology() Permissions {
 // published inside JetStream's account and reach a client only through a subject that account
 // exports. A request's reply needs no export, since it comes back through the service import's
 // response mapping. The operator's prefix (OperatorInbox), the measurement job's moved one
-// (MeasureInbox), and the webhook listener's and Dispatch's dedicated evidence prefixes are under
-// it. The listener's and Dispatch's other connections and the Legion daemon still use nats.go's
-// _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon subscribe _INBOX.>), and the edge
-// listener its own machine's prefix, _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the
-// machine id in the listener's spelling (bus.ListenerSpelling): a dotted id is one token, each dot
-// as %2E. Until each moves under the root, such a render exports those prefixes as well: _INBOX.>
+// (MeasureInbox) and the CI evidence readers' prefixes (ListenerCIEvidenceInbox,
+// DispatchCIEvidenceInbox) are under it. The listener, Dispatch and the Legion daemon still use
+// nats.go's _INBOX. on their other connections (Listener, ListenerHost, Host, Dispatch and Daemon
+// subscribe _INBOX.>), and the edge listener its own machine's prefix,
+// _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the machine id in the listener's spelling
+// (bus.ListenerSpelling): a dotted id is one token, each dot as %2E. Until each moves under the
+// root, such a render exports those prefixes as well: _INBOX.>
 // once, and EdgeInboxPrefix's prefix and .> once per edge machine, so
 // _INBOX_envoy_edge_host%2Eexample.> for the machine host.example. That prefix shares the root's
 // characters but not its token, so the root's export does not reach it, and a wildcard matches
@@ -1178,18 +1180,18 @@ func Topology() Permissions {
 // before its move (legacyMeasureInbox) is outside the root too, and goes once no job sets it.
 const ReplyRoot = "_INBOX_envoy"
 
-// ListenerCIEvidenceInbox and DispatchCIEvidenceInbox are the private reply prefixes on which the
-// webhook listener's fold and Dispatch's writer read envoy_ci_evidence, so no holder of _INBOX.>
-// receives an evidence payload. No grant subscribes them in this change. The provisioning change
-// adds the first subscription only to WebhookListener and WebhookListenerHost, and the second only
-// to Dispatch; its exported constants replace these interim declarations at that cutover.
-const (
-	ListenerCIEvidenceInbox = ReplyRoot + "._listener_ci_evidence"
-	DispatchCIEvidenceInbox = ReplyRoot + "._dispatch_ci_evidence"
-)
-
 // MeasureInbox is the measurement job's inbox prefix (nats.js's inboxPrefix) under ReplyRoot.
 const MeasureInbox = ReplyRoot + "._measure"
+
+// ListenerCIEvidenceInbox is the inbox prefix (nats.CustomInboxPrefix) of the webhook listener's
+// connection to the CI evidence bucket (topology.CIEvidenceBucket), under ReplyRoot. Every
+// listener and Host user subscribes _INBOX.>, so an evidence read answered there would reach each
+// session on a shared host user.
+const ListenerCIEvidenceInbox = ReplyRoot + "._listener_ci_evidence"
+
+// DispatchCIEvidenceInbox is the inbox prefix of Dispatch's connection to the CI evidence bucket,
+// under ReplyRoot, for ListenerCIEvidenceInbox's reason.
+const DispatchCIEvidenceInbox = ReplyRoot + "._dispatch_ci_evidence"
 
 // legacyMeasureInbox is the measurement job's inbox prefix before it moved under ReplyRoot, which
 // the deployed job still sets. It shares the root's characters but not its token, so ReplyRoot's

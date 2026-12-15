@@ -47,10 +47,10 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// The table holds exactly four stores and one durable in declaration order, with the declared
+// The table holds exactly five stores and one durable in declaration order, with the declared
 // settings, each row naming its owner and the source of its settings; the revisions subjects
 // lie outside the notification stream's.
-func TestTheTableDeclaresExactlyTheFourStoresAndOneDurable(t *testing.T) {
+func TestTheTableDeclaresExactlyTheFiveStoresAndOneDurable(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
 	var names, consumers []string
@@ -69,14 +69,15 @@ func TestTheTableDeclaresExactlyTheFourStoresAndOneDurable(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks"}; !slices.Equal(names, want) {
+	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "KV_envoy_ci_evidence"}; !slices.Equal(names, want) {
 		t.Fatalf("Declared() names %v, want exactly %v", names, want)
 	}
 	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions"}; !slices.Equal(consumers, want) {
 		t.Fatalf("Declared() declares the consumers %v, want exactly %v", consumers, want)
 	}
 
-	revisions, listener, measure, tasks := stores[0].Stream, stores[1].Bucket, stores[2].Stream, stores[3].Bucket
+	revisions, listener, measure, tasks, evidence := stores[0].Stream, stores[1].Bucket, stores[2].Stream, stores[3].Bucket, stores[4].Bucket
+	evidenceStream := stores[4].Config()
 	durable := stores[0].Consumers[0].Config
 	for _, row := range []struct {
 		field     string
@@ -114,6 +115,18 @@ func TestTheTableDeclaresExactlyTheFourStoresAndOneDurable(t *testing.T) {
 		{"legion_tasks storage", tasks.Storage, nats.FileStorage},
 		{"legion_tasks replicas", tasks.Replicas, 3},
 		{"legion_tasks byte limit (none)", tasks.MaxBytes, int64(0)},
+		{"envoy_ci_evidence bucket", evidence.Bucket, "envoy_ci_evidence"},
+		{"envoy_ci_evidence history", evidence.History, uint8(1)},
+		{"envoy_ci_evidence age", evidence.TTL, 192 * time.Hour},
+		{"envoy_ci_evidence stored-value bound", evidence.MaxValueSize, int32(983_040)},
+		{"envoy_ci_evidence byte limit", evidence.MaxBytes, int64(151_960_682_496)},
+		{"envoy_ci_evidence storage", evidence.Storage, nats.FileStorage},
+		{"envoy_ci_evidence replicas", evidence.Replicas, 3},
+		{"envoy_ci_evidence owner", stores[4].Owner, "dispatch://INFRA-8376"},
+		{"KV_envoy_ci_evidence subjects", evidenceStream.Subjects, []string{"$KV.envoy_ci_evidence.>"}},
+		{"KV_envoy_ci_evidence discard", evidenceStream.Discard, nats.DiscardNew},
+		{"KV_envoy_ci_evidence subject-delete-marker TTL (none)", evidenceStream.SubjectDeleteMarkerTTL, time.Duration(0)},
+		{"envoy_ci_evidence rate-sized limit (none)", stores[4].Limit == nil, true},
 	} {
 		if !reflect.DeepEqual(row.got, row.want) {
 			t.Errorf("%s = %v, want %v", row.field, row.got, row.want)
@@ -235,5 +248,23 @@ func TestTheRevisionsRowNamesEachInputWithItsSource(t *testing.T) {
 	}
 	if limit.Source == "" {
 		t.Error("the row names no source of its multiplier, budget and fill")
+	}
+}
+
+// The evidence bucket's byte limit is D16's budget, B = ⌈10 × [P(2s + 4,096) + 8,192A + 4,096X +
+// 1,024W + 65,536] ÷ 0.7⌉ bytes rounded up to a whole MiB with P = X = W = 2N and A = 3N, at the
+// inputs INFRA-8376 posted on dispatch://INFRA-8727.
+func TestTheEvidenceLimitIsD16sBudgetAtThePostedInputs(t *testing.T) {
+	t.Parallel()
+	const heads int64 = 107_851
+	budget := func(size int64) int64 {
+		payloads, sent, receipts, written := 2*heads, 3*heads, 2*heads, 2*heads
+		tenfold := 10 * (payloads*(2*size+4_096) + sent*8_192 + receipts*4_096 + written*1_024 + 65_536)
+		const denominator = 7 * (1 << 20)
+		return ((tenfold*10 + denominator - 1) / denominator) << 20
+	}
+	declared := rowNamed(t, "KV_envoy_ci_evidence").Bucket.MaxBytes
+	if want := budget(13_905); declared != want {
+		t.Fatalf("evidence byte limit = %d, want D16 at N=107851, s=13905: %d", declared, want)
 	}
 }

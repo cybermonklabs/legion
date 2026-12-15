@@ -16,6 +16,16 @@ import (
 // receives GitHub's webhook alone publishes. Each of those grants takes its own lane off.
 var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>"}
 
+// webhookEvidencePublish are the webhook listener's calls on the CI evidence bucket: both readers'
+// calls (evidenceReaderPublish), then a key's direct get, the ordered watcher's consumer create and
+// delete, and its flow-control replies.
+var webhookEvidencePublish = slices.Concat(evidenceReaderPublish, []string{
+	"$JS.API.DIRECT.GET.KV_envoy_ci_evidence.>",
+	"$JS.API.CONSUMER.CREATE.KV_envoy_ci_evidence.>",
+	"$JS.API.CONSUMER.DELETE.KV_envoy_ci_evidence.*",
+	"$JS.FC.KV_envoy_ci_evidence.>",
+})
+
 // publishes reports whether a user holding grant may publish subject, as nats-server judges it: an
 // allow entry matches the subject, and no deny entry does.
 func publishes(grant natsgrant.Permissions, subject string) bool {
@@ -104,8 +114,9 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // resume lane added to Dispatch's, and no deny in a session's, the daemon's, the measurement job's,
 // the JetStream reader's, the leader step-down service's, the OSS Verify find-index runner's or the
 // grant of the Job that makes its durable. The webhook listener's grants differ from the
-// listener's in that deny and in the CI revisions' subjects (cievidence.RevisionsSubjects) after
-// their publish list alone.
+// listener's in that deny, in the CI revisions' subjects (cievidence.RevisionsSubjects) after
+// their publish list, and in the CI evidence calls and reply prefix that end their lists
+// (webhookEvidencePublish).
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		edge, err := natsgrant.Edge(id, []string{"PRIV"})
@@ -129,8 +140,8 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"WebhookListener":     {natsgrant.Listener(id), natsgrant.WebhookListener(id)},
 			"WebhookListenerHost": {natsgrant.ListenerHost(id), natsgrant.WebhookListenerHost(id)},
 		} {
-			require.Equal(t, append(slices.Clone(pair[0].Publish), cievidence.RevisionsSubjects), pair[1].Publish, "%s(%q) publish", name, id)
-			require.Equal(t, pair[0].Subscribe, pair[1].Subscribe, "%s(%q) subscribe", name, id)
+			require.Equal(t, slices.Concat(pair[0].Publish, []string{cievidence.RevisionsSubjects}, webhookEvidencePublish), pair[1].Publish, "%s(%q) publish", name, id)
+			require.Equal(t, slices.Concat(pair[0].Subscribe, []string{"_INBOX_envoy._listener_ci_evidence.>"}), pair[1].Subscribe, "%s(%q) subscribe", name, id)
 		}
 	}
 	session, err := natsgrant.Session("ses_a")

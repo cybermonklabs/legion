@@ -116,15 +116,33 @@ func withRoomSubjects(dispatch set) set {
 	}
 }
 
+// evidenceReaderPublish are the calls both CI evidence readers make on the bucket: its stream's
+// info, the leader read of a key's last record, and the writes to its keys.
+var evidenceReaderPublish = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_ci_evidence",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_ci_evidence",
+	"$KV.envoy_ci_evidence.>",
+}
+
+// withCIEvidence is dispatch, a Dispatch set of the merge-base fixture, with the CI evidence
+// reader's calls (evidenceReaderPublish) after its publish list and its own reply prefix,
+// _INBOX_envoy._dispatch_ci_evidence.>, after its subscribe list.
+func withCIEvidence(dispatch set) set {
+	return set{
+		Publish:   slices.Concat(dispatch.Publish, evidenceReaderPublish),
+		Subscribe: slices.Concat(dispatch.Subscribe, []string{"_INBOX_envoy._dispatch_ci_evidence.>"}),
+	}
+}
+
 // Every set this package builds is, element for element and in order, the set infra/core built at
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state and last-seen buckets' subjects (withStateBuckets), JetStream's stream
 // names and the known-session bucket's purge (sinceMergeBase), each added to every set built on
-// listenerGrant, the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added
-// to the Dispatch set alone, and the selection bucket. The listener's two sets end their publish
-// list with the selection bucket's reads and writes (withSelectionBucket), which the fresh consumer
-// naming mode needs, while Host, Dispatch, the session's set and the daemon's gain none of them.
-// Every row compares the full list.
+// listenerGrant, the three grants Dispatch gained (withLegionStateDurable, withRoomSubjects,
+// withCIEvidence), added to the Dispatch set alone, and the selection bucket. The listener's two
+// sets end their publish list with the selection bucket's reads and writes (withSelectionBucket),
+// which the fresh consumer naming mode needs, while Host, Dispatch, the session's set and the
+// daemon's gain none of them. Every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -136,7 +154,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withSelectionBucket(withStateBuckets(t, base.Listener[id], id)), natsgrant.Listener(id)},
 			"ListenerHost": {withSelectionBucket(withStateBuckets(t, base.ListenerHost[id], id)), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withCIEvidence(withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), natsgrant.Dispatch(id)},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -796,11 +814,13 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 // the JetStream reader's prefix (JSReadInbox), the proof frontier service's prefix
 // (ProofFrontierInbox), the leader step-down service's prefix (StepDownInbox), the OSS Verify
 // find-index runner's prefix (OSSVFindInbox) and the prefix of the Job that makes its durable
-// (OSSVFindConsumersInbox). For each row, every reply inbox of the grant is under the root or one
-// the row names; each one the row names is one the grant subscribes and one the root's export does
-// not reach; and a prefix under the root is reached by the root's export and admitted by the
-// grant. So a kind that subscribes any other inbox outside the root fails, naming it. The control
-// is the edge row's grant checked without its listing, which names the edge's prefix.
+// (OSSVFindConsumersInbox). The webhook listener's and Dispatch's rows name the prefix of their CI
+// evidence connection under the root (ListenerCIEvidenceInbox, DispatchCIEvidenceInbox) beside the
+// _INBOX.> of their other connections. For each row, every reply inbox of the grant is under the
+// root or one the row names; each one the row names is one the grant subscribes and one the root's
+// export does not reach; and a prefix under the root is reached by the root's export and admitted
+// by the grant. So a kind that subscribes any other inbox outside the root fails, naming it. The
+// control is the edge row's grant checked without its listing, which names the edge's prefix.
 func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy", natsgrant.ReplyRoot)
 	export := natsgrant.ReplyRoot + ".>"
@@ -818,7 +838,9 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	}{
 		{"listener", natsgrant.Listener("m"), "", []string{"_INBOX.>"}},
 		{"listener host", natsgrant.ListenerHost("m"), "", []string{"_INBOX.>"}},
-		{"dispatch", natsgrant.Dispatch("m"), "", []string{"_INBOX.>"}},
+		{"webhook listener", natsgrant.WebhookListener("m"), natsgrant.ListenerCIEvidenceInbox, []string{"_INBOX.>"}},
+		{"webhook listener host", natsgrant.WebhookListenerHost("m"), natsgrant.ListenerCIEvidenceInbox, []string{"_INBOX.>"}},
+		{"dispatch", natsgrant.Dispatch("m"), natsgrant.DispatchCIEvidenceInbox, []string{"_INBOX.>"}},
 		{"host", natsgrant.Host("m"), "", []string{"_INBOX.>"}},
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
@@ -873,7 +895,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 				"%s's prefix %q is not under the reply root %q", row.name, row.prefix, natsgrant.ReplyRoot)
 			require.True(t, natsserver.SubjectMatchesFilter(reply, export),
 				"the reply root's export %s does not reach %s's reply %q", export, row.name, reply)
-			require.True(t, subscribes(t, row.grant, subscription),
+			require.True(t, subscribes(t, withoutQueueGroups(t, row.grant), subscription),
 				"%s's grant does not admit its own inbox's subscription %q", row.name, subscription)
 		})
 	}
@@ -1340,13 +1362,13 @@ func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []s
 }
 
 // A grant that holds the create or the update of a stream outside topology.Declared() can give
-// that stream a configuration whose source is ENVOY_CI_REVISIONS, and read the copies through any
-// read of that stream it holds (the comment on natsgrant.Measure). This indirect read stays open
-// until the production cut. This inventory names, for each row of grantTable that holds such a
-// call (undeclaredStreamChanges), the cut that removes stream creates and updates from serving
-// grants in production and in the grant table. The held operator keeps those calls: after the
-// cut it alone makes and changes a stream, inside a writer hold that refuses every other client.
-// Topology() is walked and holds none, since each
+// that stream a configuration whose source is ENVOY_CI_REVISIONS or the CI evidence bucket,
+// KV_envoy_ci_evidence, and read the copies through any read of that stream it holds (the comment
+// on natsgrant.Measure). This indirect read stays open until the production cut. This inventory
+// names, for each row of grantTable that holds such a call (undeclaredStreamChanges), the cut that
+// removes stream creates and updates from serving grants in production and in the grant table.
+// The held operator keeps those calls: after the cut it alone makes and changes a stream, inside a
+// writer hold that refuses every other client. Topology() is walked and holds none, since each
 // of its stream calls names a declared stream. So a grant that gains such a call, or one that
 // loses its last, fails here, naming it. It asserts no read: whether a read through such a source
 // succeeds is no claim of it. The control is the reader itself: a wildcard over the JetStream API

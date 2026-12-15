@@ -33,10 +33,11 @@ const (
 // text of the revision it keeps and the frozen text of its current revision's first send, each
 // compressed as it was sent, and the sending state it carries, with their frame (D7, D16), and
 // beside it the header block of the fenced write that carries it (headWriteHeaderBytes). The server
-// holds a message's headers and data together to the bucket's stored-value bound, which
-// EvidenceBucketConfig sets to this, so a change the store takes is never one the server refuses for
-// its size. A change or a first send whose write would pass it is refused before commit; no frozen
-// text is trimmed to fit.
+// holds a message's headers and data together to the bucket's stored-value bound, which the
+// bucket's row in topology.Declared() sets to this (EvidenceBucketConfig answers that row, and
+// TestEvidenceBucketConfigIsTheDeclaredRow holds the two equal), so a change the store takes is
+// never one the server refuses for its size. A change or a first send whose write would pass it is
+// refused before commit; no frozen text is trimmed to fit.
 const maxEvidenceValueBytes = 960 << 10
 
 // headPublishWait bounds the wait for the acknowledgement of one write of a head's state. A write

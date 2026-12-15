@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -35,8 +37,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -59,6 +63,18 @@ const (
 	// deliveryCreate is the delivery durable's filtered consumer create, the permission the
 	// negative control removes.
 	deliveryCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>"
+
+	ciStateWrites     = "$KV." + bus.CIStateBucket + ".>"
+	dispatchCIOwner   = "acme"
+	dispatchCIName    = "widgets"
+	dispatchCINumber  = 7
+	dispatchCIHeadSHA = "cccccccccccccccccccccccccccccccccccccccc"
+	dispatchCIContext = "ci/example"
+	// Legacy projections keep only terminal statuses; evidence readers also need source identity.
+	dispatchCIStatus = `{"id":31,"context":"` + dispatchCIContext + `","state":"success",` +
+		`"target_url":"https://ci.example.com/build/31","description":"example build passed",` +
+		`"created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z",` +
+		`"creator":{"login":"example-ci","id":41,"type":"Bot"}}`
 )
 
 func TestDispatchPermissionsOnRealServers(t *testing.T) {
@@ -79,6 +95,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				requireCommentQuietPublished(t, live.process, live.conn, live.port)
 				requireAgentStreamRelayed(t, live.sessionConn, live.port)
 				requireWebhookRedeliveryBucket(t, live.conn, live.js, live.process, live.github)
+				requireDispatchCIReconciled(t, live)
 
 				// The server refused the session nothing: SessionPermissions holds the control
 				// subject it subscribed, the frame it published and the inbox it answered the
@@ -142,15 +159,36 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				}
 				require.Contains(t, live.process.Output.String(), "dispatch delivery: create NATS consumer")
 			})
+			t.Run("without the CI-state key writes Dispatch records no CI", func(t *testing.T) {
+				t.Parallel()
+				grant := core.DispatchPermissions(dispatchMachineID)
+				before := len(grant.Publish.Allow)
+				grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(subject string) bool {
+					return subject == ciStateWrites
+				})
+				require.Len(t, grant.Publish.Allow, before-1, "the grant does not hold %s", ciStateWrites)
+				live := startLiveDispatch(t, dispatch, image.Ref, grant)
+
+				requireOnlyCIStateWritesRefused(t, live.server)
+				reader, err := cistore.OpenReader(live.conn, live.js)
+				require.NoError(t, err)
+				_, found, err := reader.Head(t.Context(), dispatchCIOwner, dispatchCIName, strconv.Itoa(dispatchCINumber), dispatchCIHeadSHA)
+				require.NoError(t, err)
+				require.False(t, found, "Dispatch recorded the head despite its refused writes")
+				requests, err := live.js.KeyValue(bus.CIStateBucket)
+				require.NoError(t, err)
+				_, err = requests.Get(dispatchCIReadRequest)
+				require.NoError(t, err, "Dispatch deleted the read request despite its refused writes")
+			})
 		})
 	}
 }
 
-// liveDispatch is one envoy-dispatch process started under a grant: the NATS server holding three
-// users, Dispatch's (the grant), the test client's (testClientPermissions) and the session's
-// (core.SessionPermissions), the fake GitHub App API behind Dispatch, the test client's
-// connection, the session's, and a connection as Dispatch's own user for the checks of that grant
-// itself.
+// liveDispatch is one envoy-dispatch process started under a grant: the NATS server holding six
+// users, Dispatch's (the grant), the test client's (testClientPermissions), the session's
+// (core.SessionPermissions), the listener's, the topology service's and the operator's, the fake
+// GitHub App API behind Dispatch, the test client's connection, the session's, and a connection as
+// Dispatch's own user for the checks of that grant itself.
 type liveDispatch struct {
 	server  natsServer
 	github  *dispatchGitHub
@@ -171,18 +209,24 @@ type liveDispatch struct {
 	dispatchErrs <-chan error
 }
 
-// startLiveDispatch starts a NATS server and provisions the notification stream as the listener.
-// It seeds the delivery settings in a fresh Postgres, starts envoy-dispatch against both, waits
-// for it to answer healthy, and connects the test client as its own user, the session as its own,
-// and a second connection as Dispatch's.
+// startLiveDispatch starts a NATS server, makes the declared stores as the topology service and
+// the buckets a listener copies as the operator (provisionAsOperator), and provisions the
+// notification stream as the listener, which still owns it. It seeds the head's CI read request on
+// the server (seedDispatchCIState) and Dispatch's database in a fresh Postgres, starts
+// envoy-dispatch against both, waits for it to answer healthy, and connects the test client as its
+// own user, the session as its own, and a second connection as Dispatch's. No fixture lends its
+// grant to Dispatch.
 func startLiveDispatch(t *testing.T, binary, image string, grant core.Permissions) liveDispatch {
 	t.Helper()
 	seeds, server, uri := startDispatchServer(t, image, grant)
+	applyLiveTopology(t, uri, seeds.topology)
+	provisionAsOperator(t, uri, seeds.operator)
 	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{
 		Environment: testnats.SeedOnly(seeds.listener),
 	})
+	seedDispatchCIState(t, uri, seeds.listener)
 	databaseURL := testpg.URL(t)
-	seedDispatchDeliverySettings(t, databaseURL)
+	seedDispatchDatabase(t, databaseURL)
 	github := newDispatchGitHub(t)
 	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.server.URL)
 	requireHealthy(t, process, port, dispatchHealthWindow, dispatchHealthy)
@@ -196,12 +240,12 @@ func startLiveDispatch(t *testing.T, binary, image string, grant core.Permission
 		dispatchConn: dispatchConn, dispatchErrs: dispatchErrs}
 }
 
-// dispatchSeeds are the nkey seeds of the four users the live server holds.
-type dispatchSeeds struct{ dispatch, client, session, listener string }
+// dispatchSeeds are the nkey seeds of the six users the live server holds.
+type dispatchSeeds struct{ dispatch, client, session, listener, topology, operator string }
 
-// startDispatchServer runs image with separate users for Dispatch, the test client, the session
-// and the listener. Only the listener's user provisions the notification stream. It returns the
-// four seeds, the server and its client URL.
+// startDispatchServer runs image with separate users for Dispatch, the test client, the session,
+// the listener, the topology service and the operator. It returns the six seeds, the server and
+// its client URL.
 func startDispatchServer(t *testing.T, image string, grant core.Permissions) (dispatchSeeds, natsServer, string) {
 	t.Helper()
 	dispatchSeed, dispatchKey := testnats.User(t)
@@ -211,15 +255,19 @@ func startDispatchServer(t *testing.T, image string, grant core.Permissions) (di
 	const listenerMachineID = "example-dispatch-test-listener"
 	listenerSeed, listenerKey := testnats.User(t)
 	listener := core.ListenerPermissions(listenerMachineID)
+	topologySeed, topologyUser := liveTopologyUser(t)
+	operatorSeed, operator := liveOperator(t)
 	config, err := core.Authorization{Users: []core.User{
 		{Name: dispatchMachineID, NKey: dispatchKey, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
 		{Name: testClientMachineID, NKey: clientKey, Publish: &client.Publish, Subscribe: &client.Subscribe, HasSeed: true},
 		{Name: dispatchSessionUser, NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe, HasSeed: true},
 		{Name: listenerMachineID, NKey: listenerKey, Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true},
+		topologyUser, operator,
 	}}.Render(nil)
 	require.NoError(t, err)
 	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, false)
-	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed, listener: listenerSeed}, server, uri
+	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed, listener: listenerSeed,
+		topology: topologySeed, operator: operatorSeed}, server, uri
 }
 
 // testClientPermissions is the grant of the live test's own NATS user: HostPermissions for a
@@ -255,7 +303,8 @@ func testClientPermissions() core.Permissions {
 	return client
 }
 
-func seedDispatchDeliverySettings(t *testing.T, databaseURL string) {
+// The first CI pass must find the head past the grace period left for its webhooks.
+func seedDispatchDatabase(t *testing.T, databaseURL string) {
 	t.Helper()
 	database, err := store.Open(t.Context(), databaseURL)
 	require.NoError(t, err)
@@ -269,6 +318,54 @@ func seedDispatchDeliverySettings(t *testing.T, databaseURL string) {
 		PopulationAuthors:    []string{"octocat"},
 	}, model.Actor{Kind: "system", ID: "dispatch-permissions-test"})
 	require.NoError(t, err)
+	eventAt := time.Now().Add(-time.Hour)
+	checkedAt := time.Now()
+	repository := dispatchCIOwner + "/" + dispatchCIName
+	require.NoError(t, delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+		Repo: repository, Number: dispatchCINumber, HeadSHA: dispatchCIHeadSHA, HeadRef: "topic", BaseRef: "main",
+		State: "open", AttributionSource: "none", AttributionComplete: true, Title: "example work",
+		URL: "https://github.com/" + repository + "/pull/" + strconv.Itoa(dispatchCINumber), EventAt: &eventAt, CheckedAt: &checkedAt,
+	}))
+}
+
+var dispatchCIReadRequest = "read." + cistore.Key(dispatchCIOwner, dispatchCIName, strconv.Itoa(dispatchCINumber), dispatchCIHeadSHA)
+
+// The listener asks only after ten quiet minutes, and Dispatch lists at most once a minute.
+// Seed its request before the first listing so the fixture waits for neither production interval.
+func seedDispatchCIState(t *testing.T, uri, listenerSeed string) {
+	t.Helper()
+	conn, _ := connect(t, uri, listenerSeed)
+	listenertest.OpenCIStore(t, conn)
+	js, err := conn.JetStream()
+	require.NoError(t, err)
+	requests, err := js.KeyValue(bus.CIStateBucket)
+	require.NoError(t, err)
+	_, err = requests.Create(dispatchCIReadRequest, fmt.Appendf(nil, `{"kind":"read","owner":%q,"repo":%q,"number":%q,"sha":%q}`,
+		dispatchCIOwner, dispatchCIName, strconv.Itoa(dispatchCINumber), dispatchCIHeadSHA))
+	require.NoError(t, err)
+}
+
+func requireDispatchCIReconciled(t *testing.T, live liveDispatch) {
+	t.Helper()
+	reader, err := cistore.OpenReader(live.conn, live.js)
+	require.NoError(t, err)
+	testwait.Until(t, "Dispatch's CI reconcile to record the open head's commit status", func() (cistore.State, bool) {
+		requireOnlyLiveViolations(t, live.server)
+		state, found, err := reader.Head(t.Context(), dispatchCIOwner, dispatchCIName, strconv.Itoa(dispatchCINumber), dispatchCIHeadSHA)
+		require.NoError(t, err)
+		return state, found && state.Statuses[dispatchCIContext].State == "success"
+	})
+	requests, err := live.js.KeyValue(bus.CIStateBucket)
+	require.NoError(t, err)
+	testwait.Until(t, "Dispatch to answer the open head's read request", func() (string, bool) {
+		requireOnlyLiveViolations(t, live.server)
+		entry, err := requests.Get(dispatchCIReadRequest)
+		if errors.Is(err, natsgo.ErrKeyNotFound) {
+			return "answered", true
+		}
+		require.NoError(t, err)
+		return string(entry.Value()), false
+	})
 }
 
 // startDispatch runs the Dispatch binary against databaseURL and natsURL on a held loopback port,
@@ -298,6 +395,12 @@ func startDispatch(t *testing.T, binary, databaseURL, natsURL, seed, githubURL s
 		"DISPATCH_WEB_DIST=" + home,
 		"HOME=" + home,
 		"XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
+		// No test waits out the five-minute production interval, and the deadline keeps a pass from
+		// ending at the shortened one before it reaches the head.
+		"DISPATCH_TEST_HOOKS=1",
+		"DISPATCH_TEST_CI_RECONCILE_INTERVAL=1s",
+		"DISPATCH_TEST_CI_RECONCILE_AT_START=1",
+		"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE=" + clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 	}
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	return cmdtest.Start(t, "Dispatch", cmd), held.Port
@@ -576,12 +679,40 @@ func newDispatchGitHub(t *testing.T) *dispatchGitHub {
 			case path == "GET /app":
 				_, _ = fmt.Fprint(w, `{"id":1,"slug":"example","name":"Example"}`)
 			case path == "GET /app/installations":
-				_, _ = fmt.Fprint(w, `[{"id":1,"app_slug":"example","account":{"login":"example"},"permissions":{"actions":"read","pull_requests":"read"}}]`)
+				_, _ = fmt.Fprint(w, `[{"id":1,"app_slug":"example","account":{"login":"example"},"permissions":{"actions":"read","checks":"read","pull_requests":"read","statuses":"read"}}]`)
 			case path == "GET /repos/acme/widgets/installation":
-				_, _ = fmt.Fprint(w, `{"id":1,"app_slug":"example","permissions":{"actions":"read","pull_requests":"read"}}`)
+				_, _ = fmt.Fprint(w, `{"id":1,"app_slug":"example","permissions":{"actions":"read","checks":"read","pull_requests":"read","statuses":"read"}}`)
+			// Status reads depend on the minted token's permissions, not the installation's.
 			case path == "POST /app/installations/1/access_tokens":
+				var asked struct {
+					Permissions map[string]string `json:"permissions"`
+				}
+				if err := json.NewDecoder(request.Body).Decode(&asked); err != nil {
+					t.Errorf("decode the token mint's request: %v", err)
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				minted, err := json.Marshal(map[string]any{
+					"token":       "example-installation-token",
+					"expires_at":  time.Now().Add(time.Hour).Format(time.RFC3339),
+					"permissions": asked.Permissions,
+				})
+				if err != nil {
+					t.Errorf("encode the minted token: %v", err)
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
 				w.WriteHeader(http.StatusCreated)
-				_, _ = fmt.Fprintf(w, `{"token":"example-installation-token","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+				_, _ = w.Write(minted)
+			case path == "GET "+dispatchCICommitPath+"/check-runs":
+				_, _ = fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
+			case path == "GET "+dispatchCICommitPath+"/check-suites":
+				_, _ = fmt.Fprint(w, `{"total_count":0,"check_suites":[]}`)
+			// Serve both GitHub APIs while the consumer moves from combined to individual statuses.
+			case path == "GET "+dispatchCICommitPath+"/status":
+				_, _ = fmt.Fprint(w, `{"state":"success","total_count":1,"statuses":[`+dispatchCIStatus+`]}`)
+			case path == "GET "+dispatchCICommitPath+"/statuses":
+				_, _ = fmt.Fprint(w, `[`+dispatchCIStatus+`]`)
 			case path == "GET /installation/repositories":
 				_, _ = fmt.Fprint(w, `{"total_count":1,"repositories":[{"full_name":"acme/widgets"}]}`)
 			case path == "POST /graphql":
@@ -611,6 +742,8 @@ func newDispatchGitHub(t *testing.T) *dispatchGitHub {
 	})
 	return fake
 }
+
+const dispatchCICommitPath = "/repos/" + dispatchCIOwner + "/" + dispatchCIName + "/commits/" + dispatchCIHeadSHA
 
 func (f *dispatchGitHub) requireCalled(t *testing.T, want string) {
 	t.Helper()
