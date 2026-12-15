@@ -408,7 +408,7 @@ func (s *server) turnOutcome(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var refused *supervise.RefusedError
 		if errors.As(err, &refused) && refused.State == supervise.StateRetired {
-			s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim is retired; the report was not recorded")
+			s.refuseRetiredReport(w, r)
 		} else {
 			s.claimFailure(w, r, "turn outcome", token, err)
 		}
@@ -443,7 +443,11 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 // container outlived its stop — would otherwise add its provider's refusals to the run the daemon
 // counts for the pane that replaced it, and its unprompted refusals to that claim's run of
 // provider-error turns, which a refusal that cannot clear fails the claim on (supervise's
-// turnOutcome).
+// turnOutcome). A retired claim's current boot token, reporting for that launch's generation, is
+// answered 409 CLAIM_RETIRED, whether the daemon still holds the claim's machine (supervise refuses
+// the report) or not (the stored claim is read). A token of an earlier launch is refused
+// InvalidBootToken; a report for another generation is refused StaleGeneration while the machine
+// is held and InvalidBootToken once it is not.
 func (s *server) turnOutcomeByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64) (claim.Token, *supervise.Machine, bool) {
 	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
 	if err != nil {
@@ -452,7 +456,21 @@ func (s *server) turnOutcomeByBootToken(w http.ResponseWriter, r *http.Request, 
 		return "", nil, false
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)
-	if !known || launch.Stale || !supervised {
+	if !known || launch.Stale {
+		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
+		return "", nil, false
+	}
+	if !supervised {
+		if generation == launch.Generation {
+			c, _, found, read := s.claimWithoutSecret(w, r, launch.Claim, "a turn outcome", "the turn outcome")
+			if !read {
+				return "", nil, false
+			}
+			if found && c.State == supervise.StateRetired && c.Generation == launch.Generation {
+				s.refuseRetiredReport(w, r)
+				return "", nil, false
+			}
+		}
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return "", nil, false
 	}
@@ -482,31 +500,6 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 		return "", nil, false
 	}
 	return caller.ClaimToken, m, true
-}
-
-const claimRetired = "CLAIM_RETIRED"
-
-// refuseReportClaim names a retired claim after a report's authentication fails. A live
-// machine's state takes precedence over the row; a machine absent from memory is read from the
-// store. Neither report records anything on this path.
-func (s *server) refuseReportClaim(w http.ResponseWriter, r *http.Request, token claim.Token) {
-	var retired bool
-	if machine, found := s.supervisor.Machine(token); found {
-		retired = machine.Claim().State == supervise.StateRetired
-	} else {
-		c, found, err := s.supervisor.ClaimOfProject(r.Context(), token)
-		if err != nil {
-			s.logRequestFailure(r, err, "api: could not read the claim of a report", "claim", token)
-			s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the report")
-			return
-		}
-		retired = found && c.State == supervise.StateRetired
-	}
-	if retired {
-		s.writeFailure(w, r, http.StatusConflict, claimRetired, "the claim is retired; the report was not recorded")
-		return
-	}
-	s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 }
 
 // ReleaseRecord is one release of an issue pod as a reader of the records sees it: the run it
@@ -669,7 +662,8 @@ func recordedAt(at time.Time) string {
 // authenticated is the claim's machine, with the claim as it stood when secret was checked
 // against it, when secret is the one its registration was issued. A claim the daemon does not
 // supervise, one no agent has registered on, and a wrong secret return false. Each route decides
-// what to answer: activity and turn outcome name a retired claim even without its secret.
+// what to answer: activity and turn outcome name a retired claim even without its secret, and
+// owed answers a retired claim's recorded session that it owes nothing.
 func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
 	m, ok := s.supervisor.Machine(token)
 	if !ok {
