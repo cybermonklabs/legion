@@ -531,6 +531,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), engine: engine, admission: admission,
 		handlers: []intake.Handler{engine, admission}, dispatchProject: upgradeProject, bootID: "test-boot",
 		log: log, entrySweep: 10 * time.Millisecond}
+	w.wireCore()
 	if err := w.openUncountedRuns(ctx); err != nil {
 		t.Fatalf("open the uncounted runs of the upgraded record at boot: %v", err)
 	}
