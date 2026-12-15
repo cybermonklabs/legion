@@ -669,6 +669,7 @@ func TestNoSettledLineReportsATakeWhoseRowsSyncFailed(t *testing.T) {
 	receipts.noAnswer()
 	r.release("late")
 	r.waitFor("the late take", func() bool { return r.journalHolds(JournalTake, dispatchUUID) != nil })
+	receipts.noAnswer()
 	r.logged("the native transcript could not be synced at")
 	receipts.noAnswer()
 }

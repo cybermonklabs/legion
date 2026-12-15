@@ -2097,6 +2097,7 @@ func TestJournalRewriteKeepsTheSyncFailureThatBarsTheMostOfEachFile(t *testing.T
 type syncRig struct {
 	t                      *testing.T
 	rows                   *transcriptRows
+	journal                *Journal
 	path                   string
 	inode                  transcriptInode
 	end                    int64
@@ -2120,7 +2121,8 @@ func newSyncRig(t *testing.T) *syncRig {
 	stat := info.Sys().(*syscall.Stat_t)
 	s.inode = transcriptInode{dev: uint64(stat.Dev), ino: stat.Ino}
 	s.rows = &transcriptRows{fsync: s.sync}
-	s.rows.opened(journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}))
+	s.journal = journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")})
+	s.rows.opened(s.journal)
 	t.Cleanup(func() {
 		close(s.done)
 		s.rows.close()
@@ -2255,6 +2257,11 @@ func TestARowAppendedBeforeAFailedFsyncReturnedNeverCounts(t *testing.T) {
 	s.began("the fsync of a")
 	b := s.write("b")
 	s.answer(errors.New("input/output error"))
+	if !testwait.Holds(10*time.Second, 5*time.Millisecond, func() bool {
+		return slices.ContainsFunc(s.journal.Records(), func(r JournalRecord) bool { return r.Kind == JournalSyncFailed })
+	}) {
+		t.Fatal("the failed fsync was never recorded")
+	}
 	s.found(b)
 	s.found(s.write("c"))
 	s.began("the fsync of c")
