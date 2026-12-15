@@ -66,7 +66,7 @@ func TestMergeBotGroupCheckAStalledClaimantConvergesAfterTakeover(t *testing.T) 
 	h := newTreeHarness(t)
 	h.group(treeQueue())
 	barrier := &checkLookupBarrier{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
-	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w, StagingDispatch: h.w}
+	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w, Builder: h.w, Tokens: h.w}
 	h.bot.TreeGitHub = barrier
 	done := make(chan struct{})
 	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
@@ -81,8 +81,8 @@ func TestMergeBotGroupCheckAStalledClaimantConvergesAfterTakeover(t *testing.T) 
 	close(barrier.release)
 	awaitTreeDone(t, done, "stalled check sender")
 	h.step()
-	if len(h.w.posts) != 1 || len(h.w.dispatches) != 1 {
-		t.Fatalf("posts=%d dispatches=%d", len(h.w.posts), len(h.w.dispatches))
+	if len(h.w.posts) != 1 || len(h.w.pushes) != 1 {
+		t.Fatalf("posts=%d dispatches=%d", len(h.w.posts), len(h.w.pushes))
 	}
 	assertTreeRunsCompleted(t, h, 501)
 	assertTreeRecordedIDs(t, h, 501)
@@ -123,7 +123,7 @@ func TestMergeBotGroupCheckAnAcceptedPostHiddenPastTheGraceConverges(t *testing.
 	h.bot.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	h.group(treeQueue())
 	delayed := &delayedCheckAcceptance{LandWrites: h.w, gh: h.gh, accepted: make(chan struct{}), release: make(chan struct{})}
-	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: h.gh, Writes: delayed, StagingDispatch: h.w, Log: h.bot.Log}
+	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: h.gh, Writes: delayed, Builder: h.w, Tokens: h.w, Log: h.bot.Log}
 	done := make(chan struct{})
 	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
 	awaitTreeBarrier(t, delayed.accepted, delayed.release, "accepted check post")
@@ -149,20 +149,17 @@ func TestMergeBotGroupCheckDuplicateCIRunsNeverChangeTheCanonicalResult(t *testi
 	h.group(treeQueue())
 	h.step()
 	h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 800}}, {GroupRun: mergebot.GroupRun{ID: 700, Completed: true}}}
-	h.gh.jobsByRun[800] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "failure"}}
+	h.gh.jobsByRun[800] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure"}}
 	h.settle()
 	h.step()
 	if c := h.row(); c.CIRun != 700 || c.Conclusion != "success" {
 		t.Fatalf("canonical row=%+v", c)
 	}
 	h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Completed: true}}, {GroupRun: mergebot.GroupRun{ID: 600}}}
-	h.gh.jobsByRun[600] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "failure"}}
+	h.gh.jobsByRun[600] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure"}}
 	h.step()
 	if c := h.row(); c.CIRun != 700 || c.Conclusion != "success" {
 		t.Fatalf("late earlier run replaced the canonical result: %+v", c)
-	}
-	if !reflect.DeepEqual(h.w.cancels, []int64{800, 600}) {
-		t.Fatalf("cancelled=%v", h.w.cancels)
 	}
 }
 
@@ -300,19 +297,21 @@ func TestMergeBotGroupCheckRecordingRunsNeverForgetsAnEarlierObservation(t *test
 	}
 }
 
-func TestMergeBotGroupCheckACIRunVisibleAfterStartFailureIsCancelled(t *testing.T) {
+// A check whose CI could not be started has ended failed; a run GitHub lists later on its branch
+// changes nothing, and the bot cancels no run.
+func TestMergeBotGroupCheckACIRunVisibleAfterStartFailureLeavesTheResult(t *testing.T) {
 	h := newTreeHarness(t)
 	h.w.visible = false
 	h.group(treeQueue())
 	h.step()
 	for range 3 {
-		h.exec(`update merge_bot_tree_checks set sending_at=clock_timestamp()-interval '6 minutes'`)
+		h.settle()
 		h.step()
 	}
 	h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700}}}
 	h.step()
-	if c := h.row(); c.Conclusion != "failure" || c.CIRun != 0 || !reflect.DeepEqual(h.w.cancels, []int64{700}) {
-		t.Fatalf("late CI row=%+v cancels=%v", c, h.w.cancels)
+	if c := h.row(); c.Conclusion != "failure" || c.CIRun != 0 || c.State != mergebot.TreeDone {
+		t.Fatalf("late CI row=%+v", c)
 	}
 }
 
@@ -351,46 +350,44 @@ func TestMergeBotGroupCheckRecordedGroupTimeBoundsReconciliationWithoutAQueueRea
 
 type staleIntentReads struct {
 	mergebot.TreeCheckReads
+	branch           string
 	started, release chan struct{}
 	first            bool
 }
 
-func (g *staleIntentReads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]mergebot.StagingRun, error) {
+func (g *staleIntentReads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
 	if !g.first {
 		g.first = true
 		close(g.started)
 		<-g.release
-		return []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100}}, {GroupRun: mergebot.GroupRun{ID: 200}}}, nil
+		return []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100}, Branch: g.branch}, {GroupRun: mergebot.GroupRun{ID: 200}, Branch: g.branch}}, nil
 	}
-	return g.TreeCheckReads.IntentRuns(ctx, repo, sha, intent)
+	return g.TreeCheckReads.EventRuns(ctx, repo, sha, event)
 }
 
-func TestMergeBotGroupCheckStalePodCannotCancelStoredCanonicalRun(t *testing.T) {
-	t.Run("control_later_visible_earlier_run_is_extra", TestMergeBotGroupCheckDuplicateCIRunsNeverChangeTheCanonicalResult)
+// A pod that listed the runs before another bound one cannot replace that binding: its CAS from
+// the unbound state fails, and the stored run and its result stand.
+func TestMergeBotGroupCheckStalePodCannotReplaceTheStoredRun(t *testing.T) {
+	t.Run("control_later_visible_earlier_run_is_ignored", TestMergeBotGroupCheckDuplicateCIRunsNeverChangeTheCanonicalResult)
 	t.Run("stale_first_follow_loses_to_stored_binding", func(t *testing.T) {
 		h := newTreeHarness(t)
 		h.w.visible = false
 		h.group(treeQueue())
 		h.step()
+		branch := h.w.pushes[0]
 		h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 200}}}
-		h.gh.jobsByRun[200] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "cancelled"}}
-		h.settle()
-		barrier := &staleIntentReads{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
-		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w, StagingDispatch: h.w}
+		h.gh.jobsByRun[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "cancelled"}}
+		barrier := &staleIntentReads{TreeCheckReads: h.gh, branch: branch, started: make(chan struct{}), release: make(chan struct{})}
+		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w, Builder: h.w, Tokens: h.w}
 		done := make(chan struct{})
 		go func() { defer close(done); stale.TreeStepForTest(t.Context(), treeRepo) }()
-		awaitTreeBarrier(t, barrier.started, barrier.release, "stale intent lookup")
+		awaitTreeBarrier(t, barrier.started, barrier.release, "stale run lookup")
 		h.step()
 		before := h.row()
 		close(barrier.release)
-		awaitTreeDone(t, done, "stale intent reader")
+		awaitTreeDone(t, done, "stale run reader")
 		if before.CIRun != 200 {
 			t.Fatalf("control failed to bind run 200: %+v", before)
-		}
-		for _, id := range h.w.cancels {
-			if id == 200 {
-				t.Fatalf("stale pod cancelled stored canonical run 200: cancellations=%v after=%+v", h.w.cancels, h.row())
-			}
 		}
 		if after := h.row(); after.CIRun != 200 || after.Conclusion == "cancelled" {
 			t.Fatalf("stale pod changed the canonical result: %+v", after)
@@ -626,14 +623,14 @@ type missingIntentReads struct {
 	first            bool
 }
 
-func (g *missingIntentReads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]mergebot.StagingRun, error) {
+func (g *missingIntentReads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
 	if !g.first {
 		g.first = true
 		close(g.started)
 		<-g.release
 		return nil, nil
 	}
-	return g.TreeCheckReads.IntentRuns(ctx, repo, sha, intent)
+	return g.TreeCheckReads.EventRuns(ctx, repo, sha, event)
 }
 
 type pausedCISendClaim struct {
@@ -651,15 +648,15 @@ func (s *pausedCISendClaim) AdvanceTreeCheck(ctx context.Context, repo string, i
 }
 
 func TestMergeBotGroupCheckOverlappingPassesResendOnlyOnce(t *testing.T) {
-	t.Run("control_sequential_resends_are_bounded", TestMergeBotGroupCheckSendsAgainOnlyAfterTheGraceAndAtMostThrice)
+	t.Run("control_sequential_resends_are_bounded", TestMergeBotGroupCheckPushesAgainOnlyAfterTheGraceAndAtMostThrice)
 	t.Run(string(mergebot.TreeCISending), func(t *testing.T) {
 		h := newTreeHarness(t)
 		h.w.visible = false
 		h.group(treeQueue())
 		h.step()
-		h.exec(`update merge_bot_tree_checks set state=$1,sending_at=clock_timestamp()-interval '6 minutes' where kind='merge_group'`, mergebot.TreeCISending)
+		h.exec(`update merge_bot_tree_checks set state=$1,sending_at=clock_timestamp()-interval '11 minutes' where kind='merge_group'`, mergebot.TreeCISending)
 		barrier := &missingIntentReads{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
-		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w, StagingDispatch: h.w}
+		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w, Builder: h.w, Tokens: h.w}
 		staleDone := make(chan struct{})
 		go func() { defer close(staleDone); stale.TreeStepForTest(t.Context(), treeRepo) }()
 		awaitTreeBarrier(t, barrier.started, barrier.release, "overlapping intent lookup")
@@ -676,8 +673,8 @@ func TestMergeBotGroupCheckOverlappingPassesResendOnlyOnce(t *testing.T) {
 		if before.CISends != 2 {
 			t.Fatalf("control did not claim generation 2: %+v", before)
 		}
-		if after := h.row(); after.CISends != 2 || len(h.w.dispatches) != 2 {
-			t.Fatalf("overlapping resend advanced one observed generation twice: sends=%d dispatches=%d row=%+v", after.CISends, len(h.w.dispatches), after)
+		if after := h.row(); after.CISends != 2 || len(h.w.pushes) != 2 {
+			t.Fatalf("overlapping resend advanced one observed generation twice: sends=%d pushes=%d row=%+v", after.CISends, len(h.w.pushes), after)
 		}
 	})
 }
@@ -722,7 +719,7 @@ func TestMergeBotGroupCheckSlowPostStopsAtItsReadDeadline(t *testing.T) {
 	if elapsed > mergebot.OutcomeReadTimeout+5*time.Second {
 		t.Fatalf("slow post took %s beyond its %s bound", elapsed, mergebot.OutcomeReadTimeout)
 	}
-	if h.row().State != mergebot.TreePostSending || len(h.w.posts) != 0 || len(h.w.dispatches) != 0 {
+	if h.row().State != mergebot.TreePostSending || len(h.w.posts) != 0 || len(h.w.pushes) != 0 {
 		t.Fatalf("uncertain post did not retain its recovery claim: %+v", h.row())
 	}
 }

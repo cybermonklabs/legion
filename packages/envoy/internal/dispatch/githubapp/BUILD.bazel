@@ -58,7 +58,6 @@ go_test(
         "issue_close_events_test.go",
         "limit_record_context_test.go",
         "limits_test.go",
-        "merge_base_test.go",
         "native_receipts_test.go",
         "poll_test.go",
         "pull_request_writes_test.go",
@@ -114,12 +113,4 @@ exports_files(
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/delivery:__pkg__",
     ],
-)
-
-# .github/scripts/ci-route.test.sh routes the request DispatchStagingWorkflow sends through ci.yaml
-# and ci-route.sh.
-# keep
-exports_files(
-    ["testdata/staging-dispatch-request.json"],
-    visibility = ["//.github/scripts:__pkg__"],
 )

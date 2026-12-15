@@ -39,7 +39,7 @@ func TestStagingRecoveryPreservesRetryEvidence(t *testing.T) {
 				r.g.executed[300] = []mergebot.ExecutedTarget{{Label: "//pkg:x_test", Status: "PASSED", Spawns: []mergebot.ExecutedSpawn{{Key: tc.key, CacheHit: tc.cached}}}}
 			}
 			r.step(t)
-			r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, StagingDispatch: r.d, Builder: r.builder, Tokens: r.tokens, Flaky: r.b.Flaky, Log: r.b.Log}
+			r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Flaky: r.b.Flaky, Log: r.b.Log}
 			r.g.jobs[300] = greenStagingJobs()
 			r.step(t)
 			s := r.first(t)

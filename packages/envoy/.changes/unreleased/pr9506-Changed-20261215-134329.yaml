@@ -1,18 +1,21 @@
 kind: Changed
 body: |-
-  The merge bot has one CI route: it starts every staging's CI, and a final merge
-  group's, by a workflow_dispatch of ci.yaml with merge-bot-staging, and judges
-  the run it started by ci.yaml's ci-ok (dispatch) and private-names (dispatch)
-  jobs. Cancelled or setup-only work runs again. The bot reads a red run's cause
-  from each failed job's bazel-failed-<check run id> artifact, which ci.yaml does
-  not upload yet, so today every red run's cause is unknown: the group splits in
-  halves, and a group of one ends unknown. Only when ci.yaml uploads that file
-  (#9728) does the member whose own test failed leave and a failure no member
-  reaches land. Flaky-test retries stay off: they also need each failed target's
-  input keys in that file and main's flaky-test record, and neither has a
-  producer yet. Production sets no bot mode before then. The
-  DISPATCH_MERGE_BOT_CI setting is removed: ci.yaml runs on no push, so the
-  push-started staging CI could never run.
+  The merge bot's CI is ci.yaml's run on the push of each staging: ci.yaml runs on
+  a push of the bot's automation/merge-bot/ branches, routed as a merge group, and
+  the bot judges the push run on the staging's own branch by its ci-ok at the
+  staged head, as main's ruleset reads a merge group. A final merge group whose
+  tree no passed staging tested gets CI the same way: the bot pushes the group's
+  head to automation/merge-bot/<check>/<n> and follows that push run; a tested
+  tree passes merge-bot with no CI. The bot starts and cancels no workflow run,
+  so it needs no Actions write. Cancelled or setup-only work runs again. The bot
+  reads a red run's cause from each failed job's bazel-failed-<check run id>
+  artifact, which ci.yaml does not upload yet, so today every red run's cause is
+  unknown: the group splits in halves, and a group of one ends unknown. Only when
+  ci.yaml uploads that file (#9728) does the member whose own test failed leave
+  and a failure no member reaches land. Flaky-test retries stay off: they also
+  need each failed target's input keys in that file and main's flaky-test record,
+  and neither has a producer yet. Production sets no bot mode before then. The
+  DISPATCH_MERGE_BOT_CI setting and the workflow_dispatch route are removed.
 time: 2026-12-15T13:43:29Z
 custom:
   Issue: pr9506

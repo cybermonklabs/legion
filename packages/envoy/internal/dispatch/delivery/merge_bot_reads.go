@@ -97,10 +97,10 @@ func FetchRecordProducer(ctx context.Context, waits pageClock, client *githubapp
 	return RecordProducer{ID: payload.ID, Workflow: payload.Path, Branch: payload.Branch, HeadRepository: payload.HeadRepository.FullName, Conclusion: payload.Conclusion}, nil
 }
 
-// ListDispatchRunsAt lists ci.yaml workflow dispatches at the exact commit.
-func ListDispatchRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
-	path := fmt.Sprintf("/repos/%s/%s/actions/workflows/ci.yaml/runs?event=workflow_dispatch&head_sha=%s&", url.PathEscape(owner), url.PathEscape(repo), url.QueryEscape(headSHA))
-	return readRunPages(ctx, waits, client, owner, repo, "merge bot CI dispatches", path, workflowRunsPageSize, true, decodeWorkflowRunsPage)
+// ListRunsAt lists ci.yaml's runs of event at the exact commit.
+func ListRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, event, headSHA string) ([]FetchedRun, error) {
+	path := fmt.Sprintf("/repos/%s/%s/actions/workflows/ci.yaml/runs?event=%s&head_sha=%s&", url.PathEscape(owner), url.PathEscape(repo), url.QueryEscape(event), url.QueryEscape(headSHA))
+	return readRunPages(ctx, waits, client, owner, repo, "merge bot CI "+event+" runs", path, workflowRunsPageSize, true, decodeWorkflowRunsPage)
 }
 
 // FetchMergeGroupAttempt reads one historical attempt using the same decoding

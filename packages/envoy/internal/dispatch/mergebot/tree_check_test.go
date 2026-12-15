@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -42,6 +43,7 @@ type treeGitHub struct {
 	heads     map[int]string
 	closed    map[int]bool
 	runs      []mergebot.StagingRun
+	lastRef   string // the branch the bot pushed last
 	jobs      []mergebot.RunJob
 	jobsByRun map[int64][]mergebot.RunJob
 }
@@ -52,7 +54,6 @@ func (g *treeGitHub) PullRequest(_ context.Context, _ string, number int) (merge
 	return mergebot.PullRequestState{Head: g.heads[number], Closed: g.closed[number]}, nil
 }
 func (g *treeGitHub) CommitTree(context.Context, string, string) (string, error) { return g.tree, nil }
-func (g *treeGitHub) MergeBase(context.Context, string, string) (string, error)  { return "base", nil }
 func (g *treeGitHub) CheckRunsByExternalID(_ context.Context, _, _, id string) ([]int64, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -76,16 +77,18 @@ func (g *treeGitHub) TreeCheckRuns(_ context.Context, _, head, name, external st
 	return runs, nil
 }
 
-// IntentRuns lists the scripted runs carrying the check's intent. GitHub lists every run on a
-// branch, so a run a test scripts without one is listed on the merge group's branch, the one the
-// bot dispatched; a test that names another branch keeps it.
-func (g *treeGitHub) IntentRuns(context.Context, string, string, string) ([]mergebot.StagingRun, error) {
+// EventRuns lists the scripted push runs. A run a test scripts without a branch is listed on the
+// branch the bot pushed last; a test that names another branch keeps it.
+func (g *treeGitHub) EventRuns(_ context.Context, _, _, event string) ([]mergebot.StagingRun, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if event != mergebot.StagingRunEvent {
+		return nil, fmt.Errorf("listed %s runs", event)
+	}
 	runs := append([]mergebot.StagingRun(nil), g.runs...)
 	for i := range runs {
 		if runs[i].Branch == "" {
-			runs[i].Branch = strings.TrimPrefix(groupRef, "refs/heads/")
+			runs[i].Branch = g.lastRef
 		}
 	}
 	return runs, nil
@@ -102,12 +105,11 @@ func (g *treeGitHub) RunJobs(_ context.Context, _ string, run int64) ([]mergebot
 type treeWrites struct {
 	gh               *treeGitHub
 	posts            []githubapp.CheckRunPost
-	dispatches       []string
+	pushes           []string
+	deleted          []string
 	completions      []string
 	completionTitles []string
-	cancels          []int64
 	visible          bool
-	answers          bool // Start answers the run it started instead of losing the answer
 }
 
 func (w *treeWrites) PostCheck(_ context.Context, _ string, p githubapp.CheckRunPost) (int64, error) {
@@ -130,43 +132,32 @@ func (w *treeWrites) CompleteCheck(_ context.Context, _ string, id int64, c, tit
 	return nil
 }
 
-// Start is the merge-group CI dispatch. GitHub starts run 700 while visible, and none otherwise.
-// Its answer is lost unless answers is set, so a check in this harness binds its run by intent,
-// the path a lost answer takes, which these tests exercise; a test that needs the answered path,
-// which binds the run at once, sets answers, as tree_check_dispatch_test.go's treeDispatch does.
-func (w *treeWrites) Start(_ context.Context, repo, ref, base, intent string) (int64, error) {
+// treeCIRefPattern is the bot's branch a tree check pushes its merge group's head to.
+var treeCIRefPattern = regexp.MustCompile(`^automation/merge-bot/[0-9a-f-]{36}/[1-9][0-9]*$`)
+
+// Stage is the staging worker's push of the merge group's head to the bot's branch, alone: GitHub
+// then starts ci.yaml's push run 700 there while visible, and none otherwise.
+func (w *treeWrites) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
 	w.gh.mu.Lock()
 	defer w.gh.mu.Unlock()
-	if repo != treeRepo || ref != groupRef || base != "base" {
-		return 0, fmt.Errorf("wrong dispatch %s %s %s", repo, ref, base)
+	if req.Repo != treeRepo || req.Base != groupCommit || req.ExpectSHA != groupCommit || !req.Push || len(req.Members) != 0 || !treeCIRefPattern.MatchString(req.Ref) {
+		return conflicts.StageAnswer{}, fmt.Errorf("wrong push %+v", req)
 	}
-	w.dispatches = append(w.dispatches, intent)
+	w.pushes = append(w.pushes, req.Ref)
+	w.gh.lastRef = req.Ref
 	if w.visible {
-		w.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Attempt: 1, Completed: true}, Branch: strings.TrimPrefix(ref, "refs/heads/")}}
-		if w.answers {
-			return 700, nil
-		}
+		w.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Attempt: 1, Completed: true}, Branch: req.Ref}}
 	}
-	return 0, errLostDispatchAnswer
+	return conflicts.StageAnswer{SHA: groupCommit, Pushed: true}, nil
 }
-
-var errLostDispatchAnswer = errors.New("dispatch answer lost")
-
-func (w *treeWrites) Runs(context.Context, string, string) ([]mergebot.StagingRun, error) {
+func (w *treeWrites) DeleteStagingRefs(_ context.Context, req conflicts.DeleteRefsRequest) error {
 	w.gh.mu.Lock()
 	defer w.gh.mu.Unlock()
-	return slices.Clone(w.gh.runs), nil
-}
-func (w *treeWrites) CancelCI(_ context.Context, _ string, run int64) error {
-	w.gh.mu.Lock()
-	defer w.gh.mu.Unlock()
-	w.cancels = append(w.cancels, run)
-	for i := range w.gh.runs {
-		if w.gh.runs[i].ID == run {
-			w.gh.runs[i].Completed = true
-		}
-	}
+	w.deleted = append(w.deleted, req.Refs...)
 	return nil
+}
+func (w *treeWrites) ContentsWriteToken(context.Context, string) (string, error) {
+	return "contents-write", nil
 }
 
 type treeHarness struct {
@@ -182,9 +173,9 @@ func newTreeHarness(t *testing.T) *treeHarness {
 	t.Helper()
 	pool := storetest.Open(t).Pool
 	st := mergebotstore.New(pool)
-	gh := &treeGitHub{tree: "tree", checks: map[string][]int64{}, checkRuns: map[int64]githubapp.CheckRun{}, hidden: map[int64]bool{}, heads: map[int]string{}, closed: map[int]bool{}, jobsByRun: map[int64][]mergebot.RunJob{}, jobs: []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: groupCommit, Status: "completed", Conclusion: "success"}}}
+	gh := &treeGitHub{tree: "tree", checks: map[string][]int64{}, checkRuns: map[int64]githubapp.CheckRun{}, hidden: map[int64]bool{}, heads: map[int]string{}, closed: map[int]bool{}, jobsByRun: map[int64][]mergebot.RunJob{}, jobs: []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: groupCommit, Status: "completed", Conclusion: "success"}}}
 	w := &treeWrites{gh: gh, visible: true}
-	return &treeHarness{t, pool, st, &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: st, TreeGitHub: gh, Writes: w, StagingDispatch: w, Now: func() time.Time { panic("tree check read the pod clock") }}, gh, w}
+	return &treeHarness{t, pool, st, &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: st, TreeGitHub: gh, Writes: w, Builder: w, Tokens: w, Now: func() time.Time { panic("tree check read the pod clock") }}, gh, w}
 }
 func (h *treeHarness) exec(q string, args ...any) {
 	h.t.Helper()
@@ -194,11 +185,11 @@ func (h *treeHarness) exec(q string, args ...any) {
 }
 func (h *treeHarness) step() { h.t.Helper(); h.bot.TreeStepForTest(h.t.Context(), treeRepo) }
 
-// settle ages every in-flight CI send past mergebot.IntentRunSettle, as the bot's clock reads it
-// once that delay has passed, so the next pass may bind the run it finds.
+// settle ages every in-flight CI push past mergebot.StagingRunGrace, as the bot's clock reads it
+// once that grace has passed, so the next pass pushes again when no run started.
 func (h *treeHarness) settle() {
 	h.t.Helper()
-	h.exec(`update merge_bot_tree_checks set sending_at=sending_at-make_interval(secs => $1) where state='ci_sending'`, mergebot.IntentRunSettle.Seconds())
+	h.exec(`update merge_bot_tree_checks set sending_at=sending_at-make_interval(secs => $1) where state='ci_sending'`, mergebot.StagingRunGrace.Seconds())
 }
 func (h *treeHarness) staging(ms []mergebot.Member, tree string, verdict string) uuid.UUID {
 	h.t.Helper()
@@ -267,8 +258,8 @@ func (h *treeHarness) row() mergebot.TreeCheck {
 func (h *treeHarness) assertVerdict(verdict mergebot.TreeCheckVerdict, starts int) {
 	h.t.Helper()
 	c := h.row()
-	if c.Verdict != verdict || len(h.w.dispatches) != starts {
-		h.t.Fatalf("verdict=%s dispatches=%d, want %s/%d", c.Verdict, len(h.w.dispatches), verdict, starts)
+	if c.Verdict != verdict || len(h.w.pushes) != starts {
+		h.t.Fatalf("verdict=%s pushes=%d, want %s/%d", c.Verdict, len(h.w.pushes), verdict, starts)
 	}
 }
 
@@ -461,7 +452,7 @@ func TestMergeBotGroupCheckAnUnnamedEntryBindsNothing(t *testing.T) {
 	q[0].Entries[0].Head = ""
 	h.group(q)
 	h.step()
-	if c := h.row(); c.State != mergebot.TreeBinding || len(h.w.dispatches) != 0 {
+	if c := h.row(); c.State != mergebot.TreeBinding || len(h.w.pushes) != 0 {
 		t.Fatalf("row=%+v", c)
 	}
 }
@@ -504,7 +495,7 @@ func TestMergeBotGroupCheckSendsNothingOutsideLand(t *testing.T) {
 			h.gh.checkRuns[501] = githubapp.CheckRun{ID: 501, Name: "merge-bot", HeadSHA: groupCommit, ExternalID: treeExternalID(id), Status: "in_progress"}
 			h.bot.Modes[treeRepo] = mode
 			h.step()
-			if len(h.w.posts)+len(h.w.dispatches)+len(h.w.completions)+len(h.w.cancels) != 0 {
+			if len(h.w.posts)+len(h.w.pushes)+len(h.w.completions)+len(h.w.deleted) != 0 {
 				t.Fatal("inactive mode wrote")
 			}
 		})
@@ -535,25 +526,23 @@ func TestMergeBotGroupCheckAStopAfterGitHubAcceptedThePostPostsOnce(t *testing.T
 		t.Fatalf("stop was retried within one step: %+v", h.row())
 	}
 	h.exec(`update merge_bot_tree_checks set sending_at=clock_timestamp()-interval '2 minutes' where kind='merge_group'`)
-	h.bot = &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: h.gh, Writes: h.w, StagingDispatch: h.w, Now: func() time.Time { panic("tree check read the pod clock") }}
+	h.bot = &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: h.gh, Writes: h.w, Builder: h.w, Tokens: h.w, Now: func() time.Time { panic("tree check read the pod clock") }}
 	h.step()
 	if len(h.w.posts) != 1 || h.row().CheckRun != 501 {
 		t.Fatalf("POSTs=%d row=%+v", len(h.w.posts), h.row())
 	}
 }
-func TestMergeBotGroupCheckAStopAfterGitHubAcceptedTheDispatchSendsNoSecond(t *testing.T) {
+func TestMergeBotGroupCheckAStopAfterThePushPushesNoSecond(t *testing.T) {
 	h := newTreeHarness(t)
-	h.w.answers = true
 	h.group(treeQueue())
 	h.bot.TreeChecks = &stopTreeAdvance{TreeCheckStore: h.st, from: mergebot.TreeCISending}
 	h.step()
 	if h.row().State != mergebot.TreeCISending {
 		t.Fatalf("stop was retried within one step: %+v", h.row())
 	}
-	h.exec(`update merge_bot_tree_checks set sending_at=now()-interval '6 minutes' where kind='merge_group'`)
 	h.step()
-	if len(h.w.dispatches) != 1 || h.row().CIRun != 700 {
-		t.Fatalf("dispatches=%d row=%+v", len(h.w.dispatches), h.row())
+	if len(h.w.pushes) != 1 || h.row().CIRun != 700 {
+		t.Fatalf("pushes=%d row=%+v", len(h.w.pushes), h.row())
 	}
 }
 func TestMergeBotGroupCheckAStopRightAfterTheIntentPostsOnce(t *testing.T) {
@@ -584,47 +573,51 @@ func TestMergeBotGroupCheckALateRunIsAwaitedNotSentAgain(t *testing.T) {
 	h.step()
 	h.exec(`update merge_bot_tree_checks set sending_at=now()-interval '3 minutes'`)
 	h.step()
-	if len(h.w.dispatches) != 1 {
-		t.Fatal("sent before grace")
+	if len(h.w.pushes) != 1 {
+		t.Fatal("pushed again before grace")
 	}
 	h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Completed: true}}}
 	h.step()
-	if len(h.w.dispatches) != 1 || h.row().State != mergebot.TreeDone {
-		t.Fatalf("dispatches=%v row=%+v", h.w.dispatches, h.row())
+	if len(h.w.pushes) != 1 || h.row().State != mergebot.TreeDone {
+		t.Fatalf("pushes=%v row=%+v", h.w.pushes, h.row())
 	}
 }
-func TestMergeBotGroupCheckSendsAgainOnlyAfterTheGraceAndAtMostThrice(t *testing.T) {
+
+// A push GitHub started no run for is pushed again, on the next branch, only after the grace, and
+// at most three times; the check then fails, and every branch it pushed is deleted.
+func TestMergeBotGroupCheckPushesAgainOnlyAfterTheGraceAndAtMostThrice(t *testing.T) {
 	h := newTreeHarness(t)
 	h.w.visible = false
 	h.group(treeQueue())
 	h.step()
 	h.step()
-	if len(h.w.dispatches) != 1 {
+	if len(h.w.pushes) != 1 {
 		t.Fatal("repeated within grace")
 	}
 	for range 3 {
-		h.exec(`update merge_bot_tree_checks set sending_at=now()-interval '6 minutes'`)
+		h.settle()
 		h.step()
 	}
-	if len(h.w.dispatches) != 3 || h.row().State != mergebot.TreeDone || h.row().Conclusion != "failure" {
-		t.Fatalf("dispatches=%v row=%+v", h.w.dispatches, h.row())
+	id := h.row().ID.String()
+	refs := []string{"automation/merge-bot/" + id + "/1", "automation/merge-bot/" + id + "/2", "automation/merge-bot/" + id + "/3"}
+	if !slices.Equal(h.w.pushes, refs) || h.row().State != mergebot.TreeDone || h.row().Conclusion != "failure" || !slices.Equal(h.w.deleted, refs) {
+		t.Fatalf("pushes=%v deleted=%v row=%+v", h.w.pushes, h.w.deleted, h.row())
 	}
 }
 func TestMergeBotGroupCheckResumesEveryState(t *testing.T) {
 	for _, state := range []mergebot.TreeCheckState{mergebot.TreeBinding, mergebot.TreePostIntended, mergebot.TreePostSending, mergebot.TreeCIIntended, mergebot.TreeCISending, mergebot.TreeCIRunning, mergebot.TreeCompleteIntended, mergebot.TreeDone} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newTreeHarness(t)
-			h.w.answers = true
 			h.group(treeQueue())
 			id := uuid.Must(uuid.NewV7())
-			c := mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "merge_group", HeadSHA: groupCommit, HeadRef: groupRef, BaseSHA: "base", State: state, Verdict: "runs_ci", CheckRun: 501, CIRun: 700, Conclusion: "success"}
+			c := mergebot.TreeCheck{Repo: treeRepo, ID: id, Kind: "merge_group", HeadSHA: groupCommit, HeadRef: groupRef, BaseSHA: "base", State: state, Verdict: "runs_ci", CheckRun: 501, CIRun: 700, CISends: 1, Conclusion: "success"}
 			if _, err := h.st.StartTreeCheck(t.Context(), c); err != nil {
 				t.Fatal(err)
 			}
 			if state == mergebot.TreePostSending {
 				h.exec(`update merge_bot_tree_checks set sending_at=clock_timestamp()-interval '2 minutes' where id=$1`, id)
 			}
-			h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Completed: true}}}
+			h.gh.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 700, Completed: true}, Branch: "automation/merge-bot/" + id.String() + "/1"}}
 			h.step()
 			if h.row().State != mergebot.TreeDone {
 				t.Fatalf("row %+v", h.row())
@@ -638,8 +631,8 @@ func TestMergeBotGroupCheckResumesEveryState(t *testing.T) {
 			case mergebot.TreeDone:
 				wantCompletes = 0
 			}
-			if len(h.w.posts) != wantPosts || len(h.w.dispatches) != wantStarts || len(h.w.completions) != wantCompletes {
-				t.Fatalf("requests posts/starts/completes = %d/%d/%d, want %d/%d/%d", len(h.w.posts), len(h.w.dispatches), len(h.w.completions), wantPosts, wantStarts, wantCompletes)
+			if len(h.w.posts) != wantPosts || len(h.w.pushes) != wantStarts || len(h.w.completions) != wantCompletes {
+				t.Fatalf("requests posts/pushes/completes = %d/%d/%d, want %d/%d/%d", len(h.w.posts), len(h.w.pushes), len(h.w.completions), wantPosts, wantStarts, wantCompletes)
 			}
 		})
 	}
@@ -737,12 +730,12 @@ func TestMergeBotGroupCheckMissingOrUnfinishedSummaryFails(t *testing.T) {
 		jobs []mergebot.RunJob
 	}{
 		{"missing", nil},
-		{"unfinished", []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "in_progress"}}},
-		{"failure", []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "failure"}}},
-		{"skipped", []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "skipped"}}},
-		{"cancelled", []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "cancelled"}}},
-		{"neutral", []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "neutral"}}},
-		{"unknown", []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "future-conclusion"}}},
+		{"unfinished", []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}},
+		{"failure", []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "failure"}}},
+		{"skipped", []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "skipped"}}},
+		{"cancelled", []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "cancelled"}}},
+		{"neutral", []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "neutral"}}},
+		{"unknown", []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "future-conclusion"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTreeHarness(t)
@@ -830,8 +823,8 @@ func TestMergeBotGroupCheckConcurrentPodsPostOneCheck(t *testing.T) {
 	}
 	barrier := &checkLookupBarrier{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
 	writes := &serialCheckWrites{LandWrites: h.w}
-	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: writes, StagingDispatch: h.w}
-	second := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: writes, StagingDispatch: h.w}
+	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: writes, Builder: h.w, Tokens: h.w}
+	second := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: writes, Builder: h.w, Tokens: h.w}
 	done := make(chan struct{})
 	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
 	awaitTreeBarrier(t, barrier.started, barrier.release, "concurrent check lookup")

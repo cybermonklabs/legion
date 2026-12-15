@@ -368,11 +368,13 @@ func TestFailedTargetsExplainsALegThatFailedInItsVerdict(t *testing.T) {
 	}
 }
 
+// The staging reader drops the push run's own verdict, ci-ok, from the failed jobs (run 56), and
+// keeps a job of any other name (run 55's retired dispatch verdict).
 func TestStagingFailedTargetsDropsTheStagingVerdictAlone(t *testing.T) {
 	for _, tc := range []struct {
 		run   int64
 		count int
-	}{{55, 1}, {56, 2}} {
+	}{{55, 2}, {56, 1}} {
 		reads, _ := newReads(t)
 		result, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: tc.run, Attempt: 1})
 		if err != nil || len(result.Jobs) != tc.count {

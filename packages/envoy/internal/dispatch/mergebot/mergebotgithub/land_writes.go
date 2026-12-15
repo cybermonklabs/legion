@@ -9,18 +9,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// LandWrites supplies check writes and workflow dispatches.
+// LandWrites supplies the tested-tree check's writes.
 type LandWrites struct {
 	client *githubapp.Client
-	reads  Reads
 	pool   *store.Pool
 }
 
 var _ mergebot.LandWrites = LandWrites{}
-var _ mergebot.StagingDispatch = LandWrites{}
 
 func NewLandWrites(client *githubapp.Client, pool *store.Pool) LandWrites {
-	return LandWrites{client: client, pool: pool, reads: New(client)}
+	return LandWrites{client: client, pool: pool}
 }
 func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
 	ctx, owner, name, token, err := w.checksWrite(ctx, repo)
@@ -36,26 +34,6 @@ func (w LandWrites) CompleteCheck(ctx context.Context, repo string, id int64, co
 	}
 	return w.client.CompleteCheckRun(ctx, token, owner, name, id, conclusion, title, summary)
 }
-func (w LandWrites) Start(ctx context.Context, repo, ref, migrationBase, intent string) (int64, error) {
-	ctx, owner, name, token, err := w.actionsWrite(ctx, repo)
-	if err != nil {
-		return 0, err
-	}
-	return w.client.DispatchStagingWorkflow(ctx, token, owner, name, ref, migrationBase, intent)
-}
-
-func (w LandWrites) Runs(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
-	return w.reads.DispatchRuns(ctx, repo, sha)
-}
-
-func (w LandWrites) CancelCI(ctx context.Context, repo string, run int64) error {
-	ctx, owner, name, token, err := w.actionsWrite(ctx, repo)
-	if err != nil {
-		return err
-	}
-	return w.client.CancelWorkflowRun(ctx, token, owner, name, run)
-}
-
 func (w LandWrites) checksWrite(ctx context.Context, repo string) (context.Context, string, string, string, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -73,13 +51,4 @@ func (w LandWrites) checksWrite(ctx context.Context, repo string) (context.Conte
 		return ctx, "", "", "", mergebot.ErrCheckWriteBudget
 	}
 	return ctx, owner, name, token, nil
-}
-
-func (w LandWrites) actionsWrite(ctx context.Context, repo string) (context.Context, string, string, string, error) {
-	ctx, owner, name, err := botRepo(ctx, repo)
-	if err != nil {
-		return ctx, "", "", "", err
-	}
-	token, _, err := w.client.RepositoryActionsWriteToken(ctx, owner, name)
-	return ctx, owner, name, token, err
 }

@@ -58,7 +58,6 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Store:           mergeBotRecords{Store: records, pool: pool},
 		GitHub:          &reads,
 		Stagings:        records,
-		StagingDispatch: mergebotgithub.NewLandWrites(gitHub, pool),
 		StagingGitHub:   &stagingReads,
 		TreeChecks:      records,
 		TreeGitHub:      &reads,
@@ -113,15 +112,6 @@ func (r mergeBotRecords) PersonOrderCandidates(ctx context.Context) ([]mergebot.
 		}
 	}
 	return candidates, nil
-}
-
-func (t mergeBotTokens) ActionsWriteToken(ctx context.Context, repo string) (string, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
-	if err != nil {
-		return "", err
-	}
-	token, _, err := t.client.RepositoryActionsWriteToken(githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name)
-	return token, err
 }
 
 // startMergeBotLoop launches the existing loop only for an enabled repository.

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -81,31 +79,6 @@ func TestMergeBotStagingTokenRefusalLogsOncePerRepositoryPerHour(t *testing.T) {
 	}
 }
 
-// Only an answer that proves GitHub started no run releases a dispatch claim: a 4xx, a rate limit,
-// or a refused Actions: write token. A 5xx, a lost answer or a timeout may hide a started run.
-func TestMergeBotStagingDefiniteDispatchRefusal(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"422", fmt.Errorf("POST dispatches: %w", &githubapp.StatusError{Status: 422}), true},
-		{"403", fmt.Errorf("POST dispatches: %w", &githubapp.StatusError{Status: 403}), true},
-		{"404", &githubapp.StatusError{Status: 404}, true},
-		{"rate_limit", fmt.Errorf("POST dispatches: %w", &githubapp.RateLimitError{}), true},
-		{"actions_write_refused", fmt.Errorf("mint: %w", githubapp.ErrNoActionsWrite), true},
-		{"500", &githubapp.StatusError{Status: 500}, false},
-		{"502", fmt.Errorf("POST dispatches: %w", &githubapp.StatusError{Status: 502}), false},
-		{"lost_answer", errors.New("dispatch answer lost"), false},
-		{"timeout", context.DeadlineExceeded, false},
-	} {
-		if got := definiteDispatchRefusal(tc.err); got != tc.want {
-			t.Errorf("%s: definite = %t, want %t", tc.name, got, tc.want)
-		}
-	}
-}
-
 func TestMergeBotStagingRetryRecordErrorsLogOncePerStaging(t *testing.T) {
 	t.Parallel()
 	var logs bytes.Buffer
@@ -121,16 +94,23 @@ func TestMergeBotStagingRetryRecordErrorsLogOncePerStaging(t *testing.T) {
 	}
 }
 
+// A run without ci-ok, or whose ci-ok did not run at the staging head, is incomplete: it cannot
+// reach cause-based landing. The run's own private-names decides nothing either way.
 func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
 	t.Parallel()
 	for _, jobs := range [][]RunJob{
-		{{Name: StagingCIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-		{{Name: StagingPrivateNamesCheck, Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-		{{Name: StagingCIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure"}, {Name: StagingPrivateNamesCheck, Status: "completed", Conclusion: "skipped"}},
+		{{Name: PrivateNamesCheck, Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
+		{{Name: CIOKCheck, HeadSHA: "other", Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
+		{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "skipped"}, {Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}},
 	} {
 		if got := judgeRun(jobs, "sha"); got != RunIncomplete {
 			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
 		}
+	}
+	// The control: ci-ok at the head decides, and a failed private-names beside it does not.
+	if got := judgeRun([]RunJob{{Name: CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: PrivateNamesCheck, Status: "completed", Conclusion: "failure"}}, "sha"); got != RunGreen {
+		t.Fatalf("a green ci-ok beside a failed private-names = %s, want green", got)
 	}
 }
 
@@ -138,9 +118,6 @@ type stagingRequestTestTokens struct{}
 
 func (stagingRequestTestTokens) ContentsWriteToken(context.Context, string) (string, error) {
 	return "contents-write", nil
-}
-func (stagingRequestTestTokens) ActionsWriteToken(context.Context, string) (string, error) {
-	return "actions-write", nil
 }
 
 func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
@@ -175,13 +152,14 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 	}
 }
 
-// judgeRun reads ci.yaml's gates on a merge-bot staging dispatch, its ci-ok at the staging head.
+// judgeRun reads ci.yaml's verdict on a merge-bot staging push run: its ci-ok at the staging head.
+// The run's private-names decides nothing, and the retired routes' gate names are no verdict.
 func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 	job := func(name, conclusion string) RunJob {
 		return RunJob{Name: name, HeadSHA: "sha", Status: "completed", Conclusion: conclusion}
 	}
 	at := func(head string) RunJob {
-		j := job("ci-ok (dispatch)", "success")
+		j := job(CIOKCheck, "success")
 		j.HeadSHA = head
 		return j
 	}
@@ -190,15 +168,15 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 		jobs []RunJob
 		want RunState
 	}{
-		{"dispatch gates", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success"), job("test-arm64 (1)", "success")}, RunGreen},
-		{"plain gates", []RunJob{job("ci-ok", "success"), job("private-names", "success")}, RunIncomplete},
-		{"plain ci gate", []RunJob{job("ci-ok", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
-		{"push-run gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success")}, RunIncomplete},
-		{"missing private names", []RunJob{job("ci-ok (dispatch)", "success")}, RunIncomplete},
-		{"failed private names", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "failure")}, RunRed},
-		{"ci-ok at another head", []RunJob{at("other"), job("private-names (dispatch)", "success")}, RunIncomplete},
-		{"ci-ok with no head", []RunJob{at(""), job("private-names (dispatch)", "success")}, RunIncomplete},
-		{"two ci-ok jobs", []RunJob{job("ci-ok (dispatch)", "success"), job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
+		{"push run gates", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "success"), job("test-arm64 (1)", "success")}, RunGreen},
+		{"ci-ok alone", []RunJob{job(CIOKCheck, "success")}, RunGreen},
+		{"failed private names", []RunJob{job(CIOKCheck, "success"), job(PrivateNamesCheck, "failure")}, RunGreen},
+		{"failed ci-ok", []RunJob{job(CIOKCheck, "failure"), job(PrivateNamesCheck, "success")}, RunRed},
+		{"dispatch gates", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
+		{"push-mode gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success")}, RunIncomplete},
+		{"ci-ok at another head", []RunJob{at("other"), job(PrivateNamesCheck, "success")}, RunIncomplete},
+		{"ci-ok with no head", []RunJob{at(""), job(PrivateNamesCheck, "success")}, RunIncomplete},
+		{"two ci-ok jobs", []RunJob{job(CIOKCheck, "success"), job(CIOKCheck, "success")}, RunIncomplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := judgeRun(tc.jobs, "sha"); got != tc.want {

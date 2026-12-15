@@ -26,10 +26,10 @@ import (
 const stagingRepo = "acme/widgets"
 
 func greenStagingJobs() []mergebot.RunJob {
-	return []mergebot.RunJob{{Name: mergebot.StagingCIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: mergebot.StagingPrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
+	return []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: mergebot.PrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
 }
 
-// everyRun scripts jobs for every run the rig's dispatch can answer (100, 200, … 3000), for a test
+// everyRun scripts jobs for every run the rig's pushes can start (100, 200, … 3000), for a test
 // that stages the same unit again and means the next staging's run, whatever its number.
 func (g *stagingReads) everyRun(jobs []mergebot.RunJob) {
 	g.mu.Lock()
@@ -47,8 +47,8 @@ func redStagingJobs() []mergebot.RunJob {
 	return jobs
 }
 
-// stagingReads stands in for GitHub's reads of a staging's dispatched run. Each job carries the
-// run's head, as GitHub answers it, unless keepHeads leaves a job's scripted head as written.
+// stagingReads stands in for GitHub's reads of a staging's push run. Each job carries the run's
+// head, as GitHub answers it, unless keepHeads leaves a job's scripted head as written.
 type stagingReads struct {
 	mu        sync.Mutex
 	builder   *stagingBuilder
@@ -56,7 +56,7 @@ type stagingReads struct {
 	failures  map[int64]mergebot.RunFailures
 	executed  map[int64][]mergebot.ExecutedTarget
 	started   map[int64]time.Time
-	runs      []mergebot.StagingRun // a scripted run listing, answered whole instead of the dispatched runs
+	runs      []mergebot.StagingRun // a scripted run listing, answered whole instead of the pushes' runs
 	noRuns    bool                  // the run listing shows no run
 	keepHeads bool
 	onJobs    func(int64)
@@ -109,6 +109,51 @@ func (g *stagingReads) runState(run int64) (bool, string) {
 	}
 	return true, conclusion
 }
+
+// EventRuns is GitHub's listing of ci.yaml's push runs at the staged commit: the nth push the
+// worker sent started run n*100 on its branch (stagingPushRuns). A test that scripts runs sets
+// which exist and whether each ended; a run it marks completed without a conclusion ends as
+// GitHub ends it from its jobs.
+func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]mergebot.StagingRun, error) {
+	if event != mergebot.StagingRunEvent {
+		return nil, fmt.Errorf("listed %s runs", event)
+	}
+	g.mu.Lock()
+	hidden, scripted := g.noRuns, slices.Clone(g.runs)
+	g.mu.Unlock()
+	if hidden {
+		return nil, nil
+	}
+	if scripted != nil {
+		for i, run := range scripted {
+			if run.Completed && run.Conclusion == "" {
+				_, scripted[i].Conclusion = g.runState(run.ID)
+			}
+		}
+		return scripted, nil
+	}
+	g.builder.mu.Lock()
+	push := g.builder.runs
+	calls := slices.Clone(push.calls)
+	g.builder.mu.Unlock()
+	var runs []mergebot.StagingRun
+	for i, call := range calls {
+		if push.foreign {
+			runs = append(runs, foreignPushRun)
+		}
+		run := mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: int64(i+1) * 100, Attempt: 1}, Branch: call.ref}
+		switch conclusion, ok := push.ended[run.ID]; {
+		case ok:
+			run.Completed, run.Conclusion = true, conclusion
+		case push.completed || push.conclusion != "":
+			run.Completed, run.Conclusion = push.completed, push.conclusion
+		default:
+			run.Completed, run.Conclusion = g.runState(run.ID)
+		}
+		runs = append(runs, run)
+	}
+	return runs, nil
+}
 func (g *stagingReads) FailedTargets(_ context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	if run.Attempt != 1 {
 		return mergebot.RunFailures{}, errors.New("read another attempt")
@@ -150,6 +195,7 @@ type stagingBuilder struct {
 	conflict      *conflicts.StageConflict
 	changed       bool
 	stopAfterSend bool
+	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
@@ -170,6 +216,9 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 			return out, nil
 		}
 		g.sent = append(g.sent, req)
+		if g.runs != nil {
+			g.runs.calls = append(g.runs.calls, stagingPush{req.Repo, req.Ref, req.Base})
+		}
 		out.Pushed = true
 		if g.stopAfterSend {
 			g.stopAfterSend = false
@@ -186,16 +235,11 @@ func (g *stagingBuilder) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 }
 
 type stagingTokens struct {
-	err, actionsErr error
-	actionsMints    int
+	err error
 }
 
 func (g *stagingTokens) ContentsWriteToken(context.Context, string) (string, error) {
 	return "test-token", g.err
-}
-func (g *stagingTokens) ActionsWriteToken(context.Context, string) (string, error) {
-	g.actionsMints++
-	return "test-actions-token", g.actionsErr
 }
 
 type stagingTeller struct{ pool *store.Pool }
@@ -210,7 +254,7 @@ type stagingRig struct {
 	s         *mergebotstore.Store
 	p         *store.Pool
 	g         *stagingReads
-	d         *stagingDispatchFake
+	d         *stagingPushRuns
 	builder   *stagingBuilder
 	tokens    *stagingTokens
 	group     mergebot.Group
@@ -225,9 +269,10 @@ func newStagingRig(t *testing.T) *stagingRig {
 	builder := &stagingBuilder{}
 	g := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{}, failures: map[int64]mergebot.RunFailures{}, executed: map[int64][]mergebot.ExecutedTarget{}, started: map[int64]time.Time{}, pull: map[int]mergebot.PullRequestState{}}
 	tokens := &stagingTokens{}
-	d := &stagingDispatchFake{builder: builder, reads: g}
+	d := &stagingPushRuns{}
+	builder.runs = d
 	r := &stagingRig{s: s, p: p, g: g, d: d, builder: builder, tokens: tokens}
-	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, GateAbsentAllow: true, Store: s, Stagings: s, StagingGitHub: g, StagingDispatch: d, Builder: builder, Tokens: tokens, Teller: stagingTeller{p}}
+	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, GateAbsentAllow: true, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p}}
 	r.b.Log = slog.New(slog.NewTextHandler(&r.logs, nil))
 	r.group = mergebot.Group{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), BaseSHA: "base", Size: 4, Mode: mergebot.ModeStage, Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}}
 	r.readiness.Snapshot = mergewindow.Snapshot{Repo: stagingRepo, DefaultBranch: botBranch, BaseSHA: r.group.BaseSHA, RequiredChecks: botRequired}
@@ -461,7 +506,7 @@ func TestMergeBotStagingGraceUsesDatabaseTime(t *testing.T) {
 func TestMergeBotStagingARunStaysInFlightAcrossTenSteps(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.StagingCIOKCheck, Status: "in_progress"}}
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
 	for range 10 {
 		r.step(t)
 	}

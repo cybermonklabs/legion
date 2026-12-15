@@ -77,9 +77,11 @@ func parseStagingRef(ref string) (string, error) {
 	return ref, nil
 }
 
+// parseStage admits a staging chain of 1 to maxQuestions members, or, with Push, none: a push of
+// Base itself to the staging ref, as the tree check pushes a merge group's head for its CI.
 func parseStage(req StageRequest) (StageRequest, error) {
-	if len(req.Members) == 0 || len(req.Members) > maxQuestions {
-		return StageRequest{}, fmt.Errorf("a staging request carries 1 to %d members", maxQuestions)
+	if len(req.Members) == 0 && !req.Push || len(req.Members) > maxQuestions {
+		return StageRequest{}, fmt.Errorf("a staging request carries 1 to %d members, or none with push", maxQuestions)
 	}
 	var err error
 	if req.Repo, err = parseRepo(req.Repo); err != nil {

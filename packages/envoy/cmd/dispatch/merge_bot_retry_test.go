@@ -110,7 +110,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		case "/repos/" + repo + "/actions/workflows/ci.yaml/runs":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflow_runs": []any{map[string]any{
 				"id": 99, "run_attempt": 1, "head_sha": strings.Repeat("a", 40), "head_branch": "automation/merge-bot/019404f0-0000-7000-8000-000000000099/1",
-				"event": "workflow_dispatch", "display_title": "merge-bot check 019404f0-0000-7000-8000-000000000098", "path": ".github/workflows/ci.yaml", "status": "completed", "conclusion": "failure", "updated_at": "2026-12-09T02:00:00Z",
+				"event": "push", "display_title": "merge bot staging", "path": ".github/workflows/ci.yaml", "status": "completed", "conclusion": "failure", "updated_at": "2026-12-09T02:00:00Z",
 			}}})
 		case "/repos/" + repo + "/actions/runs/99/attempts/1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 99, "run_attempt": 1, "head_sha": strings.Repeat("a", 40), "status": "completed",
@@ -120,9 +120,9 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 3, "jobs": []any{
 				map[string]any{"name": "test-arm64 (1)", "head_sha": strings.Repeat("a", 40), "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "failure",
 					"completed_at": "2026-12-09T02:00:00Z", "steps": []any{map[string]any{"name": mergebot.FailedTargetsStep, "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": mergebot.StagingCIOKCheck, "head_sha": strings.Repeat("a", 40), "status": "completed", "conclusion": "failure",
+				map[string]any{"name": mergebot.CIOKCheck, "head_sha": strings.Repeat("a", 40), "status": "completed", "conclusion": "failure",
 					"steps": []any{map[string]any{"name": "Check every job", "status": "completed", "conclusion": "failure"}}},
-				map[string]any{"name": mergebot.StagingPrivateNamesCheck, "head_sha": strings.Repeat("a", 40), "status": "completed", "conclusion": "success"},
+				map[string]any{"name": mergebot.PrivateNamesCheck, "head_sha": strings.Repeat("a", 40), "status": "completed", "conclusion": "success"},
 			}})
 		case "/repos/" + repo + "/actions/runs/99/artifacts":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 2, "name": mergebot.FailedTargetsArtifactPrefix + "501",

@@ -15,21 +15,22 @@ const (
 	RunRed        RunState = "red"
 )
 
-// The gates a staging run must pass, as ci.yaml names them on a merge-bot staging dispatch
-// (.github/scripts/workflow-expressions.test.sh, StagingVerdictNames).
-const (
-	StagingCIOKCheck         = "ci-ok (dispatch)"
-	StagingPrivateNamesCheck = "private-names (dispatch)"
-)
+// StagingRunEvent is the event of a staging's CI run: ci.yaml runs on a push of the bot's
+// automation/merge-bot/ branches, as a merge group of the bot's.
+const StagingRunEvent = "push"
 
-// judgeRun permits a pass only with the complete jobs listing and both mandatory gates, the
-// ci-ok gate at the staging head. Missing gates and unknown conclusions are never a green result.
+// judgeRun reads a staging run's verdict as main's ruleset reads a merge group's: ci-ok, once, at
+// the staging head, once every job of the run completed. The run's own private-names, which the
+// ruleset does not require and ci-ok does not need, decides nothing. A missing verdict and
+// unknown conclusions are never a green result.
 func judgeRun(jobs []RunJob, head string) RunState {
-	ci, private := false, false
-	red := false
+	ci, red := false, false
 	for _, job := range jobs {
 		if job.Status != "completed" {
 			return RunIncomplete
+		}
+		if job.Name == PrivateNamesCheck {
+			continue
 		}
 		class := cievidence.Conclusion(job.Conclusion).Class()
 		switch class {
@@ -37,22 +38,15 @@ func judgeRun(jobs []RunJob, head string) RunState {
 		default:
 			red = true
 		}
-		if job.Name == StagingCIOKCheck || job.Name == StagingPrivateNamesCheck {
-			if class == cievidence.ClassNoResult || job.Conclusion == "" {
+		if job.Name == CIOKCheck {
+			// ci-ok judges the run it ran in, so it must have run at the tree staged.
+			if class == cievidence.ClassNoResult || job.Conclusion == "" || ci || head == "" || job.HeadSHA != head {
 				return RunIncomplete
 			}
-			if job.Name == StagingCIOKCheck {
-				// ci-ok judges the run it ran in, so it must have run at the tree staged.
-				if ci || head == "" || job.HeadSHA != head {
-					return RunIncomplete
-				}
-				ci = true
-			} else {
-				private = true
-			}
+			ci = true
 		}
 	}
-	if !ci || !private {
+	if !ci {
 		return RunIncomplete
 	}
 	if red {

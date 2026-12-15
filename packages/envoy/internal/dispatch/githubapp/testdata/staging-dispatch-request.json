@@ -1,9 +1,0 @@
-{
-  "ref": "automation/merge-bot/019404f0-0000-7000-8000-000000000001/1",
-  "inputs": {
-    "migration-base": "1111111111111111111111111111111111111111",
-    "merge-bot-staging": "true",
-    "merge-bot-intent": "019404f0-0000-7000-8000-000000000002"
-  },
-  "return_run_details": true
-}

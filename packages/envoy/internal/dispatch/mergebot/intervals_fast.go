@@ -9,5 +9,4 @@ const (
 	StepInterval    = time.Second
 	StagingInterval = 2 * time.Second
 	StagingRunGrace = 10 * time.Second
-	IntentRunSettle = 2 * time.Second
 )

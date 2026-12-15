@@ -14,7 +14,7 @@ import (
 func TestMergeBotTreeStepUsesTheSharedDatabaseClaim(t *testing.T) {
 	s := &modeStepStore{}
 	for range 2 {
-		bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeLand}, Store: s, Stagings: s, TreeChecks: s, GitHub: newFakeReads(t), TreeGitHub: &treeGitHub{}, Writes: &modeWritePaths{}, StagingDispatch: &modeWritePaths{}, Now: func() time.Time { return botPassAt }}
+		bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeLand}, Store: s, Stagings: s, TreeChecks: s, GitHub: newFakeReads(t), TreeGitHub: &treeGitHub{}, Writes: &modeWritePaths{}, Builder: &modeWritePaths{}, Tokens: &modeWritePaths{}, Now: func() time.Time { return botPassAt }}
 		bot.OnPass(t.Context(), botRepo)
 		bot.Step(t.Context())
 	}
@@ -36,9 +36,9 @@ func (g *countingTreeReads) TreeCheckRuns(ctx context.Context, repo, head, name,
 	g.reads++
 	return g.TreeCheckReads.TreeCheckRuns(ctx, repo, head, name, external)
 }
-func (g *countingTreeReads) IntentRuns(ctx context.Context, repo, head, intent string) ([]mergebot.StagingRun, error) {
+func (g *countingTreeReads) EventRuns(ctx context.Context, repo, head, event string) ([]mergebot.StagingRun, error) {
 	g.reads++
-	return g.TreeCheckReads.IntentRuns(ctx, repo, head, intent)
+	return g.TreeCheckReads.EventRuns(ctx, repo, head, event)
 }
 
 func (g *countingTreeReads) CheckRunsByExternalID(ctx context.Context, repo, head, external string) ([]int64, error) {
@@ -48,10 +48,6 @@ func (g *countingTreeReads) CheckRunsByExternalID(ctx context.Context, repo, hea
 func (g *countingTreeReads) CommitTree(ctx context.Context, repo, sha string) (string, error) {
 	g.reads++
 	return g.TreeCheckReads.CommitTree(ctx, repo, sha)
-}
-func (g *countingTreeReads) MergeBase(ctx context.Context, repo, head string) (string, error) {
-	g.reads++
-	return g.TreeCheckReads.MergeBase(ctx, repo, head)
 }
 func (g *countingTreeReads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
 	g.reads++
@@ -128,7 +124,7 @@ func TestMergeBotGroupCheckRefusedWriteBudgetStaysPending(t *testing.T) {
 			if h.row().State != expected || len(h.w.completions) != 0 {
 				t.Fatalf("refused %s row=%+v completions=%v", operation, h.row(), h.w.completions)
 			}
-			if operation == "post" && (len(h.w.posts) != 0 || len(h.w.dispatches) != 0) {
+			if operation == "post" && (len(h.w.posts) != 0 || len(h.w.pushes) != 0) {
 				t.Fatal("refused post sent a request")
 			}
 			writes.post, writes.complete = false, false

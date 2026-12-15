@@ -136,7 +136,6 @@ type Bot struct {
 	Store           BotStore
 	GitHub          GitHubReads
 	Stagings        StagingStore
-	StagingDispatch StagingDispatch
 	StagingGitHub   StagingReads
 	TreeChecks      TreeCheckStore
 	TreeGitHub      TreeCheckReads
@@ -171,10 +170,6 @@ type Bot struct {
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
 }
-type StagingDispatch interface {
-	Start(ctx context.Context, repo, ref, migrationBase, intent string) (int64, error)
-	Runs(ctx context.Context, repo, sha string) ([]StagingRun, error)
-}
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
 type StagingBuilder interface {
@@ -182,11 +177,10 @@ type StagingBuilder interface {
 	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
 }
 
-// StagingTokens mints the repository-scoped tokens a staging needs: Contents: write to push its
-// refs, and Actions: write to start its CI.
+// StagingTokens mints the repository-scoped token a staging needs: Contents: write to push its
+// refs. The push starts the staging's CI, as ci.yaml runs on a push of the bot's branches.
 type StagingTokens interface {
 	ContentsWriteToken(ctx context.Context, repo string) (string, error)
-	ActionsWriteToken(ctx context.Context, repo string) (string, error)
 }
 
 // Teller tells the issue why a member left a staging, once per staging and head.
@@ -212,12 +206,11 @@ type FlakyRecord interface {
 	Confirmed(ctx context.Context, repo, target, key string, failureRun int64, failedAt time.Time) (bool, error)
 }
 
-// LandWrites posts the tested-tree check and stops an extra run of its CI; only land mode calls
-// it. The check's CI starts through StagingDispatch.
+// LandWrites posts the tested-tree check; only land mode calls it. The check follows the run
+// GitHub's merge queue starts on the merge group, so it starts no CI of its own.
 type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
 	CompleteCheck(ctx context.Context, repo string, id int64, conclusion, title, summary string) error
-	CancelCI(ctx context.Context, repo string, run int64) error
 }
 
 // evaluated is one evaluation the window handed the bot, at the moment it handed it.

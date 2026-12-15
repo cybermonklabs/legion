@@ -216,43 +216,6 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 	}
 }
 
-// DispatchStagingWorkflow starts ci.yaml as a merge-bot staging dispatch of ref: with
-// merge-bot-staging, the durable merge-bot intent and migration-base, the inputs ci.yaml's scope
-// step accepts with an intent. It answers the run GitHub started.
-func (c *Client) DispatchStagingWorkflow(ctx context.Context, token, owner, repo, ref, migrationBase, intent string) (int64, error) {
-	if c == nil {
-		return 0, ErrNoAppKey
-	}
-	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/workflows/ci.yaml/dispatches", http.StatusOK,
-		map[string]any{"ref": ref, "inputs": map[string]string{"migration-base": migrationBase, "merge-bot-staging": "true", "merge-bot-intent": intent}, "return_run_details": true})
-	if err != nil {
-		return 0, err
-	}
-	var result struct {
-		RunID int64 `json:"workflow_run_id"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return 0, fmt.Errorf("decode staging workflow dispatch: %w", err)
-	}
-	if result.RunID <= 0 {
-		return 0, errors.New("staging workflow dispatch returned no run ID")
-	}
-	return result.RunID, nil
-}
-
-// CancelWorkflowRun stops an extra run of a durable CI intent. An already-ended run is harmless.
-func (c *Client) CancelWorkflowRun(ctx context.Context, token, owner, repo string, run int64) error {
-	if c == nil {
-		return ErrNoAppKey
-	}
-	_, err := c.writeRepositoryJSON(ctx, token, http.MethodPost, RepoPath(owner, repo)+"/actions/runs/"+strconv.FormatInt(run, 10)+"/cancel", http.StatusAccepted, nil)
-	var status *StatusError
-	if errors.As(err, &status) && status.Status == http.StatusConflict {
-		return nil
-	}
-	return err
-}
-
 // writeRepositoryJSON sends payload as JSON to path with method under the token's installation
 // scope, and answers the body of GitHub's want answer; a limit GitHub answered is its
 // *RateLimitError, recorded as every REST call's is (request), and any other status an error

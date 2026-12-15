@@ -14,18 +14,18 @@ func (g *unreadableCompletedJobs) RunJobs(context.Context, string, int64) ([]mer
 	return nil, errors.New("permanent attempt-jobs refusal")
 }
 
-// onceRunListing lists the dispatched runs once, then answers an error.
+// onceRunListing lists the push runs once, then answers an error.
 type onceRunListing struct {
-	*stagingDispatchFake
+	mergebot.StagingReads
 	listed bool
 }
 
-func (d *onceRunListing) Runs(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
+func (d *onceRunListing) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
 	if d.listed {
 		return nil, errors.New("run listing is temporarily unavailable")
 	}
 	d.listed = true
-	return d.stagingDispatchFake.Runs(ctx, repo, sha)
+	return d.StagingReads.EventRuns(ctx, repo, sha, event)
 }
 
 func TestStagingCompletedRunStartsItsBoundBeforeUnreadableJobs(t *testing.T) {
@@ -64,8 +64,7 @@ func TestStagingBindingPersistsTheFirstCompletedObservation(t *testing.T) {
 	r.g.noRuns = true
 	r.step(t)
 	r.g.noRuns = false
-	r.b.StagingGitHub = &unreadableCompletedJobs{StagingReads: r.g}
-	r.b.StagingDispatch = &onceRunListing{stagingDispatchFake: r.d}
+	r.b.StagingGitHub = &onceRunListing{StagingReads: &unreadableCompletedJobs{StagingReads: r.g}}
 	r.step(t)
 	if s := stagingForTimeout(t, r); s.Pushes[0].Run != 100 || s.Pushes[0].CompletedAt.IsZero() {
 		t.Fatalf("binding discarded its completed observation: %+v", s)
@@ -78,7 +77,7 @@ func TestStagingCancelRecoverySurvivesAnUnreadableCompletionListing(t *testing.T
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 	r.step(t)
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
-	r.b.StagingDispatch = &unreadableRunListing{stagingDispatchFake: r.d, listingErr: errors.New("run listing unavailable")}
+	r.b.StagingGitHub = &unreadableRunListing{StagingReads: r.g, listingErr: errors.New("run listing unavailable")}
 	r.step(t)
 	if got := stagingForTimeout(t, r); len(got.Pushes) != 2 || got.Pushes[1].Reason != mergebot.PushOutsideCancel {
 		t.Fatalf("completion-listing error stopped cancellation recovery: %+v", got)

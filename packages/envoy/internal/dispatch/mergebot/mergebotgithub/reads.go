@@ -171,9 +171,6 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	var failed []delivery.FetchedJob
 	cancelled := 0
 	verdictName := mergebot.CIOKCheck
-	if r.staging {
-		verdictName = mergebot.StagingCIOKCheck
-	}
 	for _, job := range jobs {
 		if job.Conclusion != nil {
 			switch cievidence.Conclusion(*job.Conclusion).Class() {
@@ -393,31 +390,21 @@ func (r Reads) CommitTree(ctx context.Context, repo, sha string) (string, error)
 	return r.client.CommitTree(ctx, token, owner, name, sha)
 }
 
-// MergeBase reads the head's merge base with main.
-func (r Reads) MergeBase(ctx context.Context, repo, head string) (string, error) {
-	ctx, owner, name, err := botRepo(ctx, repo)
-	if err != nil {
-		return "", err
-	}
-	token, err := r.client.RepositoryToken(ctx, owner, name)
-	if err != nil {
-		return "", err
-	}
-	return r.client.MergeBase(ctx, token, owner, name, head)
-}
-
-func (r Reads) DispatchRuns(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
+// EventRuns lists ci.yaml's runs of event at the exact commit, each as its first attempt: a
+// staging's push run (mergebot.StagingRunEvent), or a tree check's. The caller picks the run of
+// its own branch.
+func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	runs, err := delivery.ListDispatchRunsAt(ctx, r.clock, r.client, owner, name, sha)
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, event, sha)
 	if err != nil {
 		return nil, err
 	}
 	var out []mergebot.StagingRun
 	for _, run := range runs {
-		if run.HeadSHA != sha || run.Event == nil || *run.Event != "workflow_dispatch" {
+		if run.HeadSHA != sha || run.Event == nil || *run.Event != event {
 			continue
 		}
 		if run.RunAttempt != nil && *run.RunAttempt > 1 {
@@ -426,36 +413,7 @@ func (r Reads) DispatchRuns(ctx context.Context, repo, sha string) ([]mergebot.S
 				return nil, err
 			}
 			if run.HeadSHA != sha {
-				return nil, fmt.Errorf("dispatch attempt answered another commit")
-			}
-		}
-		out = append(out, stagingRunOf(run))
-	}
-	return out, nil
-}
-
-// IntentRuns binds a dispatch to its exact commit and persisted intent identity.
-func (r Reads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]mergebot.StagingRun, error) {
-	ctx, owner, name, err := botRepo(ctx, repo)
-	if err != nil {
-		return nil, err
-	}
-	runs, err := delivery.ListDispatchRunsAt(ctx, r.clock, r.client, owner, name, sha)
-	if err != nil {
-		return nil, err
-	}
-	var out []mergebot.StagingRun
-	for _, run := range runs {
-		if run.HeadSHA != sha || run.DisplayTitle != "merge-bot check "+intent || run.Event == nil || *run.Event != "workflow_dispatch" {
-			continue
-		}
-		if run.RunAttempt != nil && *run.RunAttempt > 1 {
-			run, err = delivery.FetchMergeGroupAttempt(ctx, r.clock, r.client, owner, name, run.RunID, 1)
-			if err != nil {
-				return nil, err
-			}
-			if run.HeadSHA != sha {
-				return nil, fmt.Errorf("dispatch attempt answered another commit")
+				return nil, fmt.Errorf("%s run's first attempt answered another commit", event)
 			}
 		}
 		out = append(out, stagingRunOf(run))

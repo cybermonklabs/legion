@@ -35,7 +35,7 @@ func TestStagingPauseAfterCompletionDoesNotDiscardAGreenResult(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, StagingDispatch: r.d, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Now: func() time.Time { t.Fatal("resume read the pod clock"); return time.Time{} }}
+			r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Now: func() time.Time { t.Fatal("resume read the pod clock"); return time.Time{} }}
 			r.step(t)
 			if got := stagingForTimeout(t, r); got.Verdict != mergebot.StagingPassed {
 				t.Fatalf("a ready completed result was discarded after a pause: %+v", got)

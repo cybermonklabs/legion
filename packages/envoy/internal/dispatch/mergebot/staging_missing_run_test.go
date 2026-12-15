@@ -9,37 +9,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-// deletedStagingRun answers no jobs for a dispatched run GitHub deleted.
+// deletedStagingRun answers no jobs for a push run GitHub deleted.
 type deletedStagingRun struct{ *stagingReads }
 
 func (deletedStagingRun) RunJobs(context.Context, string, int64) ([]mergebot.RunJob, error) {
 	return nil, errors.New("recorded run was deleted")
 }
 
-// unreadableRunListing answers listingErr for the dispatched runs while it is set.
+// unreadableRunListing answers listingErr for the push runs while it is set.
 type unreadableRunListing struct {
-	*stagingDispatchFake
+	mergebot.StagingReads
 	listingErr error
 }
 
-func (d *unreadableRunListing) Runs(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
+func (d *unreadableRunListing) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
 	if d.listingErr != nil {
 		return nil, d.listingErr
 	}
-	return d.stagingDispatchFake.Runs(ctx, repo, sha)
+	return d.StagingReads.EventRuns(ctx, repo, sha, event)
 }
 
+// A push run that GitHub deleted after the bot bound it, and that a listing no longer shows, is a
+// start that ended: past the grace it takes the start cancel bound, and the cooldown after it.
 func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.g.noRuns = true
 	r.b.StagingGitHub = deletedStagingRun{r.g}
-	r.step(t)
+	r.g.everyRun([]mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}})
 	for n := 1; n <= 3; n++ {
+		r.g.noRuns = false
+		r.step(t)
 		s := r.first(t)
 		if got := s.Pushes[n-1]; got.Run != int64(n*100) {
-			t.Fatalf("push %d did not bind its dispatched run: %+v", n, got)
+			t.Fatalf("push %d did not bind its run: %+v", n, got)
 		}
+		r.g.noRuns = true
 		r.step(t)
 		if got := r.first(t); got.Cancels["start"] != n-1 {
 			t.Fatalf("missing run cancelled before its grace: %+v", got)
@@ -83,17 +87,18 @@ func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) 
 func TestStagingUnreadableRunListingDoesNotInventAStartCancel(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.g.noRuns = true
+	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
 	r.step(t)
 	s := r.first(t)
 	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
-		t.Fatalf("the push did not bind its dispatched run: %+v", s)
+		t.Fatalf("the push did not bind its run: %+v", s)
 	}
 	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes' where staging=$1`, s.ID); err != nil {
 		t.Fatal(err)
 	}
-	d := &unreadableRunListing{stagingDispatchFake: r.d, listingErr: errors.New("listing unavailable")}
-	r.b.StagingDispatch = d
+	r.g.noRuns = true
+	d := &unreadableRunListing{StagingReads: r.g, listingErr: errors.New("listing unavailable")}
+	r.b.StagingGitHub = d
 	r.step(t)
 	if got := r.first(t); len(got.Cancels) != 0 || len(got.Pushes) != 1 || got.Verdict != "" {
 		t.Fatalf("unreadable listing invented a disappearance: %+v", got)
