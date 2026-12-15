@@ -165,7 +165,10 @@ func (r Reads) queueHistory(ctx context.Context, repo string, number int, since 
 			if event.At.IsZero() || (event.Type != "AddedToMergeQueueEvent" && event.Type != "RemovedFromMergeQueueEvent") {
 				return "", time.Time{}, errors.New("queue timeline contains an unread event")
 			}
-			byApp := event.Actor != nil && event.Actor.Type == "Bot" && strings.EqualFold(event.Actor.Login, slug+"[bot]")
+			// GraphQL names an App actor by its bare account login ("sjawhar-agent"), while REST
+			// spells the same account with the "[bot]" suffix the slug does not carry
+			// (delivery/github_prs.go). Read either spelling as the App's own event.
+			byApp := event.Actor != nil && event.Actor.Type == "Bot" && strings.EqualFold(strings.TrimSuffix(event.Actor.Login, "[bot]"), slug)
 			events = append(events, mergebot.QueueEvent{Added: event.Type == "AddedToMergeQueueEvent", At: event.At, ByApp: byApp})
 		}
 		if !page.Page.More {

@@ -20,10 +20,16 @@ import (
 
 func landClient(t *testing.T, handle http.HandlerFunc, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
+	return landClientForApp(t, "merge-bot-tests", handle, options...)
+}
+
+// landClientForApp is landClient with the App's slug under test, as /app answers it.
+func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, options ...githubapp.Option) *githubapp.Client {
+	t.Helper()
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/app":
-			_, _ = fmt.Fprint(w, `{"id":42,"slug":"merge-bot-tests"}`)
+			_, _ = fmt.Fprintf(w, `{"id":42,"slug":%q}`, slug)
 		case "/repos/acme/widgets/installation":
 			_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"write","checks":"write","contents":"write","pull_requests":"write","metadata":"read"}}`)
 		case "/repos/acme/widgets":

@@ -58,10 +58,10 @@ func TestQueueHistoryRefusesUnattributedOrIncompleteEvidence(t *testing.T) {
 		wantErr                 bool
 	}{
 		{"none", `[]`, `{"hasNextPage":false,"endCursor":null}`, "none", false},
-		{"added", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests[bot]"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false},
-		{"removed", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests[bot]"}},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-01-02T00:00:03Z"}]`, `{"hasNextPage":false,"endCursor":null}`, "removed", false},
+		{"added", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false},
+		{"removed", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-01-02T00:00:03Z"}]`, `{"hasNextPage":false,"endCursor":null}`, "removed", false},
 		{"foreign", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"User","login":"other"}}]`, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false},
-		{"same-second", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:00Z","actor":{"__typename":"Bot","login":"merge-bot-tests[bot]"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false},
+		{"same-second", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:00Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false},
 		{"incomplete", `[]`, `{"hasNextPage":true,"endCursor":null}`, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,7 +81,7 @@ func TestQueueHistoryRefusesUnattributedOrIncompleteEvidence(t *testing.T) {
 }
 
 func TestQueueRemovalHistoryRequiresTheSameApp(t *testing.T) {
-	const app, otherBot, person = `{"__typename":"Bot","login":"merge-bot-tests[bot]"}`, `{"__typename":"Bot","login":"other"}`, `{"__typename":"User","login":"octocat"}`
+	const app, otherBot, person = `{"__typename":"Bot","login":"merge-bot-tests"}`, `{"__typename":"Bot","login":"other"}`, `{"__typename":"User","login":"octocat"}`
 	added := func(at, actor string) string {
 		return fmt.Sprintf(`{"__typename":"AddedToMergeQueueEvent","createdAt":%q,"actor":%s}`, at, actor)
 	}
@@ -142,5 +142,36 @@ func TestQueueRemovalObservationReadsTheReasonFromTheWholeTimeline(t *testing.T)
 	event, found, err := reader.QueueRemovalObservation(t.Context(), repo, 7, time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
 	if err != nil || !found || event.Reason != "FAILED_CHECKS" || !event.At.Equal(time.Date(2026, 1, 2, 0, 0, 2, 0, time.UTC)) {
 		t.Fatalf("removal = %+v found=%t err=%v", event, found, err)
+	}
+}
+
+// GitHub's GraphQL names a queue event's App actor by its bare account login, the form a live
+// read of cybermonklabs/legion#9519 recorded ("__typename":"Bot","login":"sjawhar-agent"), while
+// REST spells the identical account with the "[bot]" suffix the App's slug does not carry
+// (delivery/github_prs.go documents both). The bot's own queue events must read as its own in
+// either spelling, and another App's must not.
+func TestQueueHistoryReadsTheAppFromGitHubsRecordedActorShapes(t *testing.T) {
+	const recorded = `{"__typename":"Bot","login":"sjawhar-agent"}`
+	for _, tc := range []struct {
+		name, slug, actor, want string
+	}{
+		{"the recorded GraphQL login of #9519", "sjawhar-agent", recorded, "added"},
+		{"REST's suffixed spelling of the same account", "sjawhar-agent", `{"__typename":"Bot","login":"sjawhar-agent[bot]"}`, "added"},
+		{"another App whose login ends in the slug", "sjawhar-agent", `{"__typename":"Bot","login":"not-sjawhar-agent"}`, "ambiguous"},
+		{"another App of the recorded shape", "merge-bot-tests", recorded, "ambiguous"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := landClientForApp(t, tc.slug, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"__typename":"AddedToMergeQueueEvent","id":"AQ1","createdAt":"2026-01-02T00:00:02Z","actor":%s}]}}}}}`, tc.actor)
+			})
+			reader, ok := any(mergebotgithub.New(client)).(queueReader)
+			if !ok {
+				t.Fatal("queue reads are unavailable")
+			}
+			state, _, err := reader.QueueHistory(t.Context(), repo, 7, time.Date(2026, 1, 2, 0, 0, 0, 5e8, time.UTC))
+			if err != nil || state != tc.want {
+				t.Fatalf("history = %q, %v; want %q", state, err, tc.want)
+			}
+		})
 	}
 }
