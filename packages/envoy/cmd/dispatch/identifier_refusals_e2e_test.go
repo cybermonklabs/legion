@@ -1404,7 +1404,7 @@ type identifierDutyHolder struct {
 // identifierIdleDuties are the leases of the background passes no window of a stack may meet: a
 // stack holds each (holdIdleDuties), but those of the passes its case drives itself. duty.Exclusive
 // takes a lease with pg_try_advisory_lock, so a pass whose lease the stack holds is skipped.
-var identifierIdleDuties = []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index"}
+var identifierIdleDuties = []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index", "search-term-stats"}
 
 // identifierIdleDutiesBut is identifierIdleDuties less driven, the leases of the passes a stack's
 // case drives. A driven name that is no idle duty is refused: the stack would then hold the lease of

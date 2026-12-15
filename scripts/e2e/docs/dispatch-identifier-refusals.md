@@ -17,7 +17,7 @@
     A seeder registered without the App whose requests reached the route of a registered GitHub entry, as its process's access lines show, fails the seeding, named.
     The read baselines need no App, so they run on a `W` process without it, as `B` and `H` read without one.
 
-  Before the first case, the harness holds each stack's real `architecture-import`, `delivery-reconcile`, `ci-reconcile`, and `webhook-redelivery` lease.
+  Before the first case, the harness holds each stack's real `architecture-import`, `delivery-reconcile`, `ci-reconcile`, `webhook-redelivery`, `settlement-resumption`, `block-index` and `search-term-stats` lease (`identifierIdleDuties`).
   Quiesce waits for unsettled live documents, outbox work, in-flight GitHub stand-in calls, and the native listener durable to drain.
   Probe diffs retain each new stored notification's subject, headers and exact data, each observed HTTP request's query, headers and exact payload beside its method, path and status, each stop frame a stack's interrupt responders took (subject, headers and exact data), and each frame a hook stack's agent view received (session, event and exact data).
   Never boots `W` on a database migrated beyond `W`.
@@ -551,7 +551,7 @@ Against the recovery image the test asserts:
 
 - Negative controls reject changed or missing Date, length and transfer encoding, dropped bytes, leaked private headers, absent or non-null envelope values, unknown members, changed recipient and status-entry values, missing evidence, duplicate effects and a nonzero versions exit.
 
-The test holds the `architecture-import`, `delivery-reconcile`, `ci-reconcile`, `webhook-redelivery` and `settlement-resumption` duty leases for the whole run (`holdIdleDuties`), so `W`, `H` and the recovery image skip those background passes.
+The test holds the idle-duty leases (`identifierIdleDuties`, through `holdIdleDuties`) for the whole run, so `W`, `H` and the recovery image skip those background passes.
 Before each effect snapshot it waits for live-document settlements to finish (`quiesce`).
 Other background writers are not held: the leased fills, the parent-status fix, window reconcile, the merge window, the request key sweep, and any duty a later recovery image adds.
 A write by one of them inside a snapshot window fails the run; it cannot pass one.
