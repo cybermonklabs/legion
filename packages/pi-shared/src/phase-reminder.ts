@@ -382,11 +382,11 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * claim the daemon failed runs no further turn in this process — its retry relaunches this
    * session in a new process, or starts a new session once the daemon's `forgetSession` has
    * dropped this one — and a reminder written now reaches nobody who can act on it. That ends
-   * the reminding of a session whose provider refuses a turn with a status that cannot clear
-   * (dispatch://INFRA-4508); a refusal that can clear fails no claim, so its reminders keep their
-   * pace. An architect's claim owes nothing by the daemon's own rule, since it works no phase of its
-   * own (`claimOwed` in `packages/daemon/internal/api/owed.go` answers it without a read), so that
-   * answer is given here and nothing is asked. An answer that could not be read is `UNREAD_CHECK`:
+   * the reminding of a session whose provider refuses a turn with a status that cannot clear; a
+   * refusal that can clear fails no claim, so its reminders keep their pace. An architect's claim
+   * owes nothing by the daemon's own rule, since it works no phase of its own (`claimOwed` in
+   * `packages/daemon/internal/api/owed.go` answers it without a read), so that answer is given
+   * here and nothing is asked. An answer that could not be read is `UNREAD_CHECK`:
    * it reminds no one, and its cause goes to the log (`logUnread`). The cause of a read past the
    * bound is `withBound`'s, `no answer within 3000ms`.
    */

@@ -180,3 +180,43 @@ func TestProjectSaveWorkspacesReadsTheStateWithTheOperatorBearer(t *testing.T) {
 		})
 	}
 }
+
+// Given both --config and --operator-token-file, a state read presents the flag's bearer, not the
+// operator_token_file of the legion.yaml (connectStateReader). Each stand-in daemon admits only the
+// flag's bearer, and the legion.yaml names it with an operator_token_file holding another, so a
+// command that let the legion.yaml's file win would be refused 403.
+func TestTheOperatorTokenFileFlagWinsOverTheLegionYAMLs(t *testing.T) {
+	// Not parallel: it unsets an environment variable of the whole process; it changes the whole process's working directory.
+	t.Setenv("LEGION_DAEMON_URL", "")
+	os.Unsetenv("LEGION_DAEMON_URL")
+	const flagBearer, configBearer = "bearer-of-the-flag", "bearer-of-the-legion-yaml"
+	flagFile := writePrivate(t, t.TempDir(), "flag-token", flagBearer+"\n")
+	stateConfig := stateLegionYAML(t, t.TempDir(), bearerCheckingDaemon(t, "FLAG", flagBearer), configBearer)
+
+	saveDaemon, err := url.Parse(newSaveFixture(t).daemon(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveDir := t.TempDir()
+	writePrivate(t, saveDir, "operator-token", configBearer+"\n")
+	saveConfig := writePrivate(t, saveDir, "legion.yaml", "project: LEGION\nbind: 127.0.0.1\nport: "+saveDaemon.Port()+
+		"\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: "+saveDir+"\noperator_token_file: ./operator-token\n")
+	saveFlagFile := writePrivate(t, t.TempDir(), "flag-token", saveBearer+"\n")
+	t.Chdir(t.TempDir())
+
+	t.Run("legion state", func(t *testing.T) {
+		var out, errb bytes.Buffer
+		code := run(context.Background(), []string{"legion", "state", "--config", stateConfig, "--operator-token-file", flagFile}, &out, &errb)
+		if code != 0 || !strings.HasPrefix(out.String(), "legion FLAG on ") {
+			t.Fatalf("legion state = %d, stdout %q, stderr %q; want 0 and the state read with the flag's bearer", code, out.String(), errb.String())
+		}
+	})
+	t.Run("legion project save-workspaces", func(t *testing.T) {
+		var out, errb bytes.Buffer
+		args := []string{"legion", "project", "save-workspaces", "--work-dir", t.TempDir(), "--config", saveConfig, "--operator-token-file", saveFlagFile}
+		code := run(context.Background(), args, &out, &errb)
+		if code != 1 || !strings.Contains(errb.String(), "project WIDGETS is not paused") {
+			t.Fatalf("legion project save-workspaces = %d, stderr %q; want 1 and the not-paused refusal of a state read with the flag's bearer", code, errb.String())
+		}
+	})
+}

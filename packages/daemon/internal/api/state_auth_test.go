@@ -44,8 +44,8 @@ func (c countedSource) ObservedState(ctx context.Context, tx pgx.Tx) (State, []s
 }
 
 // stateReadServer is a daemon of project testProject whose operator bearer is testOperatorToken
-// and whose read-only bearer is stateToken ("" for none), answering a state that records
-// LEGION-208, and the counter of its state reads.
+// and whose read-only bearer is stateToken ("" for none), answering a state that records one
+// issue, and the counter of its state reads.
 func stateReadServer(stateToken string, opts Options) (http.Handler, *atomic.Int32) {
 	reads := &atomic.Int32{}
 	state := State{Issues: map[string]Issue{"LEGION-208": {Key: "LEGION-208"}}}
