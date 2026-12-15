@@ -335,6 +335,13 @@ func idleRigSessionFile(issue, role string) string {
 // test binary has a deadline, the script also names in idleRigDeadlineVariable the moment the
 // process's requests to the daemon's API end, replySpare before that deadline, since the
 // process runs with -test.timeout=0 and reads none of its own; under -timeout 0 it names none.
+//
+// A binary built with -race sleeps atexit_sleep_ms, a second by default, before it exits, and the
+// launcher answers a stop only once its child has exited (internal/launcher's manager.wait), so
+// that sleep held every release's stop of a role a second longer (CI run 49487165472: 38 stops,
+// 0.97 to 1.09 s from the process's last line to its launcher's wait). The script turns the sleep
+// off and keeps whatever else the test process's GORACE asks for, as the launcher's own re-entered
+// helpers do (internal/launcher's roleInitHelperLaunch).
 func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 	t.Helper()
 	self, err := os.Executable()
@@ -342,7 +349,9 @@ func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "legion")
-	script := "#!/bin/sh\n" + idleRigURLVariable + "=" + shellQuote(rigURL) + "\nexport " + idleRigURLVariable + "\n"
+	gorace := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
+	script := "#!/bin/sh\n" + idleRigURLVariable + "=" + shellQuote(rigURL) + "\nexport " + idleRigURLVariable + "\n" +
+		"GORACE=" + shellQuote(gorace) + "\nexport GORACE\n"
 	if deadline, bounded := t.Deadline(); bounded {
 		script += idleRigDeadlineVariable + "=" + shellQuote(deadline.Add(-replySpare).UTC().Format(time.RFC3339Nano)) +
 			"\nexport " + idleRigDeadlineVariable + "\n"
