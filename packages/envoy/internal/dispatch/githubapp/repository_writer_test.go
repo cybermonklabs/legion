@@ -148,6 +148,57 @@ func TestARepositoryWriterRefusesAMintAnswerThatListsNoRepository(t *testing.T) 
 	}
 }
 
+// GraphQLScope holds a limit the primary App met with a token no installation names, so it holds
+// the primary App's queries, and no other App's: a repository writer's queries read the writer
+// App's own GraphQL scope, `graphql:app:<id>`, and its token's installation scope instead. The
+// control is the primary client, which the same limit holds, so the limits can hold a query.
+func TestARepositoryWriterQueriesApartFromThePrimaryAppsGraphQLScope(t *testing.T) {
+	t.Parallel()
+	const query = "query { viewer { login } }"
+	for _, row := range []struct {
+		held        string
+		writerHeld  bool
+		primaryHeld bool
+	}{
+		{held: GraphQLScope, primaryHeld: true},
+		{held: "graphql:" + AppIDScope(writerTestAppID), writerHeld: true},
+		{held: GraphQLInstallationScope(writerTestInstallation), writerHeld: true},
+	} {
+		t.Run(row.held, func(t *testing.T) {
+			t.Parallel()
+			fake := startCancelGitHub(t)
+			fake.addWriterApp()
+			fake.change(func(f *cancelGitHub) {
+				f.answer["POST /graphql"] = func(w http.ResponseWriter, _ *http.Request) {
+					fmt.Fprint(w, `{"data":{"viewer":{"login":"writer"}}}`)
+				}
+			})
+			limits := &holdingLimits{held: row.held}
+			_, pemText := testKeyPEM(t)
+			writer, err := NewRepositoryWriter(&auth.AppConfig{ID: writerTestAppID, ClientID: writerTestClientID, PEM: pemText}, fake.server.URL, WithLimits(limits))
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, _, err := writer.RepositoryQueueToken(t.Context(), "acme", "web")
+			if err != nil {
+				t.Fatalf("queue token: %v", err)
+			}
+			_, _, _, err = writer.GraphQL(t.Context(), token, query, nil)
+			if limited, held := AsRateLimit(err); (held && limited.Held) != row.writerHeld || !held && err != nil {
+				t.Errorf("the writer's query under a limit on %s: %v; want held %t", row.held, err, row.writerHeld)
+			}
+			primary, err := New(&auth.AppConfig{ClientID: cancelTestClientID, PEM: pemText}, fake.server.URL, WithLimits(limits))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, _, err = primary.GraphQL(t.Context(), "ghs_not_minted_here", query, nil)
+			if limited, held := AsRateLimit(err); (held && limited.Held) != row.primaryHeld || !held && err != nil {
+				t.Errorf("the primary client's query under a limit on %s: %v; want held %t", row.held, err, row.primaryHeld)
+			}
+		})
+	}
+}
+
 // A repository writer needs the App's client ID, private key and numeric ID; it refuses an App
 // short of any of them.
 func TestARepositoryWriterNeedsTheWholeApp(t *testing.T) {
