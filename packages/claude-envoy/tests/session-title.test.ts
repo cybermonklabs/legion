@@ -441,7 +441,9 @@ test("queryTmux is bounded even by a tmux that ignores SIGTERM", () => {
   const marker = join(directory, "ran")
   writeFileSync(
     join(directory, "tmux"),
-    `#!/bin/sh\ntrap "" TERM\ntouch ${shellQuote(marker)}\nsleep 5\n`,
+    // The marker first, as the ps stub below writes its own: the call kills this tmux at its
+    // bound, and a step before the marker can leave a run that happened unrecorded.
+    `#!/bin/sh\ntouch ${shellQuote(marker)}\ntrap "" TERM\nsleep 5\n`,
     { mode: 0o755 },
   )
   // A child of its own, so the stub is first on the PATH it starts with, wherever the spawn looks
@@ -894,10 +896,13 @@ if [ "$4" = "pgid=,tpgid=" ] && [ "${phase}" = leader ]; then
   printf '800 800\\n'
   exit 0
 fi
+# The marker first: the lookup kills this ps at its bound, so a step before the marker can leave
+# the run unrecorded on a loaded runner, and the assertion that the ps ran would read a file
+# nothing wrote.
+printf started > "$FOREGROUND_STARTED"
 trap "" TERM
 sleep 5 &
 printf '%s' "$!" > "$FOREGROUND_DESCENDANT.tmp" && mv "$FOREGROUND_DESCENDANT.tmp" "$FOREGROUND_DESCENDANT"
-printf started > "$FOREGROUND_STARTED"
 wait
 `,
       { mode: 0o755 },
