@@ -180,6 +180,91 @@ class Expressions(unittest.TestCase):
         self.assertEqual(evaluated_env(step, evaluator),
                          {"LEG": "2", "OUT": "/runner/temp/bazel-test/daemon-go-legs-2", "UNIT": "legs"})
 
+    def test_go_event_collector_handles_service_wrappers_and_cache(self):
+        action = yaml.safe_load((REPO / ".github/actions/bazel-test/action.yml").read_text())
+        step = next(step for step in action["runs"]["steps"]
+                    if step.get("name") == "Keep each Go test target's test2json events")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workspace = root / "workspace"
+            package = workspace / "packages/example"
+            package.mkdir(parents=True)
+            (package / "go.mod").write_text("module example.org/example\n")
+            out = root / "bazel-test/job-unit-1"
+            out.mkdir(parents=True)
+            index = root / "go-test-events/bazel/job-unit-1"
+            index.mkdir(parents=True)
+            (index / "executed.jsonl").write_text("")
+            log = root / "test.log"
+            log.write_text('{"Action":"pass","Test":"TestRuns"}\n'
+                           '{"Action":"skip","Test":"TestSkipped"}\n'
+                           '{"Action":"pass"}\n')
+            labels = {
+                "plain": "go_test rule",
+                "wrapped": "service_test rule",
+                "shell": "service_test rule",
+                "cached": "service_test rule",
+                "local": "service_test rule",
+            }
+            bep = []
+            for name, kind in labels.items():
+                label = f"//packages/example:{name}"
+                bep.append({"id": {"targetConfigured": {"label": label}},
+                            "configured": {"targetKind": kind}})
+                result = {"testActionOutput": [{"name": "test.log", "uri": log.as_uri()}],
+                          "testAttemptDurationMillis": "1200"}
+                if name == "cached":
+                    result["executionInfo"] = {"cachedRemotely": True}
+                if name == "local":
+                    result["cachedLocally"] = True
+                bep.append({"id": {"testResult": {"label": label}}, "testResult": result})
+            (out / "bep.json").write_text("\n".join(map(json.dumps, bep)) + "\n")
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            bazel = bin_dir / "bazel"
+            query_log = root / "bazel-args.txt"
+            bazel.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$BAZEL_ARGS\"\n"
+                             "printf '%s\\n' "
+                             "'@@//packages/example:wrapped_inner' "
+                             "'//packages/example:cached_inner' "
+                             "'//packages/example:local_inner'\n")
+            bazel.chmod(0o755)
+            go = bin_dir / "go"
+            go.write_text("#!/bin/sh\ncat\n")
+            go.chmod(0o755)
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ.get('PATH', '')}",
+                       RUNNER_TEMP=str(root), GITHUB_WORKSPACE=str(workspace),
+                       OUT=str(out), UNIT="unit", LEG="1", BAZEL_ARGS=str(query_log))
+            run = subprocess.run(["bash", "-c", step["run"]], cwd=workspace,
+                                 env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            rows = [json.loads(line) for line in (index / "executed.jsonl").read_text().splitlines()]
+            self.assertEqual({row["id"]["label"] for row in rows},
+                             {"//packages/example:plain", "//packages/example:wrapped"})
+            for row in rows:
+                events = [json.loads(line) for line in
+                          (root / "go-test-events" / row["events"]).read_text().splitlines()]
+                self.assertIn({"Action": "skip", "Test": "TestSkipped"}, events)
+                self.assertIn({"Action": "pass", "Elapsed": 1.2}, events)
+            self.assertEqual((index / "go-targets.txt").read_text().splitlines(),
+                             ["//packages/example:cached", "//packages/example:local",
+                              "//packages/example:plain", "//packages/example:wrapped"])
+            query = query_log.read_text()
+            self.assertIn("query --output=label kind('go_test rule', deps(set(", query)
+            for name in ("wrapped", "shell", "cached", "local"):
+                self.assertIn(f"//packages/example:{name}", query)
+            self.assertNotIn("//packages/example:plain", query)
+
+            build = root / "bazel-test/job-build-1"
+            build.mkdir()
+            (build / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in bep
+                                                    if "targetConfigured" in event["id"]))
+            build_env = dict(env, OUT=str(build), UNIT="build")
+            built = subprocess.run(["bash", "-c", step["run"]], cwd=workspace,
+                                   env=build_env, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            self.assertFalse((root / "go-test-events/bazel/job-build-1").exists())
+
     def test_interpolation_preserves_native_types(self):
         evaluator = Evaluator({})
         for expression, expected in [("${{ false }}", False), ("${{ 2.5 }}", 2.5),
@@ -721,19 +806,39 @@ class RetainedStepGates(unittest.TestCase):
                                  "        uses: ./.github/actions/ci-unit-result\n        with:\n          proof: workflow-regression")
         self.assertTrue(plan_runs(broken, "failure"))
 
-    def test_fail_open_text_checks_sub_job(self):
+    def text_checks(self, document, event, changes):
+        ctx = called_context(event, {"ci-ok-changes": changes})
+        return {job: runs(document["jobs"][job], Evaluator(ctx), job)
+                for job in ("text-checks", "text-checks-daemon-textcheck")}
+
+    def test_fail_open_text_checks_sub_jobs(self):
         document = yaml.safe_load(workflow_text("ci-job-text-checks.yaml"))
-        job = document["jobs"]["text-checks"]
-        for changes, expected in ((changes_input("failure"), True), (changes_input("success", {}), False),
-                                  (changes_input("success", {"text-checks": {"text-checks": [1]}}), True)):
-            ctx = called_context("merge_group", {"ci-ok-changes": changes})
-            self.assertEqual(runs(job, Evaluator(ctx), "text-checks"), expected, changes)
-        broken = broken_workflow("ci-job-text-checks.yaml",
-                                 "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || ",
-                                 "    if: ")
-        self.assertFalse(runs(broken["jobs"]["text-checks"],
-                              Evaluator(called_context("merge_group", {"ci-ok-changes": changes_input("failure")})),
-                              "broken text-checks"))
+        both = {"text-checks": True, "text-checks-daemon-textcheck": True}
+        neither = {"text-checks": False, "text-checks-daemon-textcheck": False}
+        held = {"text-checks": True, "text-checks-daemon-textcheck": False}
+        daemon = {"text-checks": False, "text-checks-daemon-textcheck": True}
+        for changes, expected in ((changes_input("failure"), both), (changes_input("success", {}), neither),
+                                  (changes_input("success", {"text-checks": {"text-checks": [1]}}), held),
+                                  (changes_input("success", {"text-checks": {"daemon-textcheck": [1]}}), daemon)):
+            self.assertEqual(self.text_checks(document, "merge_group", changes), expected, changes)
+        # A pull request runs the daemon's text checks alone: the held job skips whether changes
+        # failed or reached its unit.
+        for changes in (changes_input("failure"),
+                        changes_input("success", {"text-checks": {"text-checks": [1], "daemon-textcheck": [1]}})):
+            self.assertEqual(self.text_checks(document, "pull_request", changes), daemon, changes)
+        # Broken copies: each job's fail-open term, and the held job's pull-request guard.
+        held_if = ("    if: github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
+                   " || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null)")
+        no_held_term = broken_workflow("ci-job-text-checks.yaml", held_if,
+                                       "    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null")
+        self.assertFalse(self.text_checks(no_held_term, "merge_group", changes_input("failure"))["text-checks"])
+        no_daemon_term = broken_workflow("ci-job-text-checks.yaml",
+                                         "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || ",
+                                         "    if: ")
+        self.assertFalse(self.text_checks(no_daemon_term, "merge_group", changes_input("failure"))["text-checks-daemon-textcheck"])
+        no_guard = broken_workflow("ci-job-text-checks.yaml", held_if,
+                                   held_if.replace("github.event_name != 'pull_request' && ", ""))
+        self.assertTrue(self.text_checks(no_guard, "pull_request", changes_input("failure"))["text-checks"])
 
 
 class BrowserProducerAdmission(unittest.TestCase):
