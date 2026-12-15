@@ -34,9 +34,10 @@ export function resolveModule(specifier: string, from: string, read: Read): stri
   return candidates.find((candidate) => read(candidate) !== undefined);
 }
 
-// The two imports in delivery.e2e.ts run inside page.evaluate, where `chunk` is a URL read from
-// the page. The target is the already-declared web_dist, not a module in the test's filesystem.
-// Refuse every other computed path until its possible sources have been accounted for.
+// A computed module path is accepted only inside a callback that Playwright runs in the browser
+// (page.evaluate, evaluateHandle): delivery.e2e.ts imports the page's own ECharts chunk there,
+// by a URL read from the page, and that chunk is part of the declared web build. Refuse every
+// other computed path until its possible sources have been accounted for.
 export function dependencies(source: string, path: string): string[] {
   const file = ts.createSourceFile(
     path,
@@ -46,6 +47,21 @@ export function dependencies(source: string, path: string): string[] {
     path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
   );
   const result: string[] = [];
+  function runsInBrowser(node: TypeScript.CallExpression): boolean {
+    if (node.expression.kind !== ts.SyntaxKind.ImportKeyword) return false;
+    for (let child: TypeScript.Node = node; child.parent; child = child.parent) {
+      const parent = child.parent;
+      if (
+        (ts.isArrowFunction(child) || ts.isFunctionExpression(child)) &&
+        ts.isCallExpression(parent) &&
+        parent.arguments[0] === child &&
+        ts.isPropertyAccessExpression(parent.expression) &&
+        ["evaluate", "evaluateHandle"].includes(parent.expression.name.text)
+      )
+        return true;
+    }
+    return false;
+  }
   function addCall(node: TypeScript.CallExpression): void {
     const argument = node.arguments[0];
     if (
@@ -55,48 +71,10 @@ export function dependencies(source: string, path: string): string[] {
       result.push(argument.text);
       return;
     }
-    if (
-      path.endsWith("/delivery.e2e.ts") &&
-      argument &&
-      ts.isIdentifier(argument) &&
-      argument.text === "chunk" &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword
-    ) {
-      // Limit the exception to the two callbacks that read the page's loaded ECharts chunk.
-      let loop = false;
-      let callback: TypeScript.Node | undefined;
-      let owner = "";
-      let parent: TypeScript.Node | undefined = node.parent;
-      while (parent && !ts.isSourceFile(parent)) {
-        if (
-          ts.isForOfStatement(parent) &&
-          parent.expression.getText(file) === "chunks" &&
-          parent.initializer.getText(file) === "const chunk"
-        )
-          loop = true;
-        if (ts.isCallExpression(parent) && parent.expression.getText(file) === "page.evaluate")
-          callback = parent.arguments[0];
-        if (ts.isFunctionDeclaration(parent) && parent.name) owner = parent.name.text;
-        parent = parent.parent;
-      }
-      let knownChunkSource = false;
-      function findChunkSource(child: TypeScript.Node): void {
-        if (
-          ts.isVariableDeclaration(child) &&
-          child.name.getText(file) === "chunks" &&
-          child.initializer
-        ) {
-          const expression = child.initializer.getText(file).replace(/\s+/g, "");
-          knownChunkSource =
-            expression ===
-            String.raw`performance.getEntriesByType("resource").map((resource)=>resource.name).filter((name)=>/\/assets\/echarts-parts-[\w-]+\.js$/.test(name))`;
-        }
-        ts.forEachChild(child, findChunkSource);
-      }
-      if (callback) findChunkSource(callback);
-      if (loop && callback && knownChunkSource && ["chartReading", "chartColours"].includes(owner))
-        return;
-    }
+    // A callback passed to Playwright's page.evaluate or evaluateHandle runs in the browser, so
+    // its import() loads a module the served page offers, which every group declares as the
+    // web build. Nothing in this process reads such a path.
+    if (argument && runsInBrowser(node)) return;
     const where = file.getLineAndCharacterOfPosition(node.getStart(file));
     throw new Error(
       `${path}:${where.line + 1}: unaccounted dynamic module path: ${node.getText(file)}`

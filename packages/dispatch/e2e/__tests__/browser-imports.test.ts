@@ -68,13 +68,30 @@ test("Playwright setup, teardown and reporter paths are module roots", () => {
   ).toEqual(["./setup.ts", "./teardown.ts", "./reporter.ts"]);
 });
 
-test("a different computed import in delivery is not accepted as a browser chunk", () => {
-  expect(() =>
+test("a computed import is accepted only in a callback Playwright runs in the browser", () => {
+  // Any helper name and any variable name: the boundary is the evaluate callback.
+  expect(
     dependencies(
-      "function other(page) { return page.evaluate(() => import(chunk)); }",
-      "/e2e/delivery.e2e.ts"
+      "async function anyName(page) { return page.evaluate(async () => { for (const u of urls) await import(u); }); }",
+      "/e2e/any.e2e.ts"
     )
-  ).toThrow("dynamic");
+  ).toEqual([]);
+  expect(
+    dependencies(
+      "const h = await page.evaluateHandle(function () { return import(u); });",
+      "/e2e/any.e2e.ts"
+    )
+  ).toEqual([]);
+  // The second argument of evaluate is computed in this process.
+  expect(() => dependencies("page.evaluate((x) => x, import(name))", "/e2e/any.e2e.ts")).toThrow(
+    "dynamic"
+  );
+  // A require inside the callback is still refused.
+  expect(() => dependencies("page.evaluate(() => require(name))", "/e2e/any.e2e.ts")).toThrow(
+    "dynamic"
+  );
+  // A callback of any other method runs in this process.
+  expect(() => dependencies("items.map(() => import(name))", "/e2e/any.e2e.ts")).toThrow("dynamic");
 });
 
 test("listener and static-server command roots follow their launch declarations", () => {
