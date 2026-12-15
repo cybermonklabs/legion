@@ -230,6 +230,7 @@ _ENVOY_BINARIES = [
 
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     ":commands_go_srcs",  # keep
+    ":daemon_go_srcs",  # keep
     "//packages/contracts:files_all",  # keep
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -1269,11 +1270,10 @@ go_test(
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log",
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log.command.json",
     ],
-    # testnats's own nats-server processes, not the job's NATS: that is core-only nats 2.15.1,
-    # shared by every test process of the leg, and testnats needs JetStream on 2.15.3 for one binary
-    # at a time.
-    # The test binaries the daemon's tests start come from Bazel (_ENVOY_BINARIES), named here.
-    # daemon_group1_test, daemon_group2_test and daemon_kept_property_test inherit this env.
+    # testnats starts its own nats-server processes from the declared releases; the target names
+    # no job's NATS. The test binaries the daemon's tests start come from Bazel (_ENVOY_BINARIES),
+    # named here. daemon_group1_test, daemon_group2_test and daemon_kept_property_test inherit this
+    # env.
     env = {
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
@@ -1281,22 +1281,23 @@ go_test(
         "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
         "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
         "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
-        "LEGION_TEST_NATS_MONITOR_URL": "",
-        "LEGION_TEST_NATS_URL": "",
     },  # keep
     race = "on",  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests use a Postgres server of the target's own (services), nats-server processes of the
+    # declared releases (testnats) and the declared go (tools): compiledImports runs go list -deps
+    # -export over the daemon library, whose sources daemon_go_srcs declares. So it runs in the
+    # sandbox under block-network, reaches no server a job runs, and its passes are cached.
     # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
     # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
     # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
-    # machine and its Postgres. daemon_group1_test inherits the tag; daemon_group2_test names it.
+    # machine. daemon_group1_test inherits the tags; daemon_group2_test names them.
+    services = ["postgres"],
     tags = [
         "exclusive",
-        "no-sandbox",
-        "requires-network",
         "slow",
         "x86_64",
     ],  # keep
+    tools = ["go"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
@@ -1466,8 +1467,9 @@ go_test_part(
 )
 
 # Group 1's TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord reads daemon
-# source and runs go list -deps -export through testtypes.CompiledDependencies.
-# Its declared inputs include the module trees and workspace files that go list reads.
+# source and runs the declared go's go list -deps -export through testtypes.CompiledDependencies.
+# Its declared inputs include the module trees and workspace files that go list reads. Tools are
+# each part's own, so it names the go that daemon_test names.
 # keep
 go_test_part(
     name = "daemon_group1_test",
@@ -1483,6 +1485,7 @@ go_test_part(
     ],
     deadline = 1800,
     race = "on",
+    tools = ["go"],
 )
 
 # keep
@@ -1499,8 +1502,6 @@ go_test_part(
     # .github/ci/test-times.json, and slow is only for a test above 600 s.
     tags = [
         "exclusive",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
 )
@@ -1522,8 +1523,6 @@ go_test_part(
     race = "on",
     tags = [
         "exclusive",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
 )
@@ -1563,6 +1562,10 @@ go_test_part(
     # Not daemon_test's env: the test binaries it names are no data of this part.
     env = {},
     env_inherit = ["HOME"],
+    # Not daemon_test's server: the host's Oh My Pi and HOME keep this part out of the sandbox
+    # (no-sandbox, requires-network) and external, where a server of its own would buy no cached
+    # pass, so it reads the job's URLs as every external test does.
+    services = [],
     # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here.
     tags = [
         "no-sandbox",
@@ -1691,4 +1694,14 @@ go_srcs(
     deps = [
         "//packages/daemon/cmd/legion",
     ],
+)
+
+# The sources of the daemon library and of every package of this repository it imports, which the
+# declared go reads when compiledImports runs go list -deps -export over the library
+# (testtypes.CompiledDependencies); the decision-senders tests type-check record, workflow, admit
+# and the daemon itself from the same files (testtypes.CheckPackage).
+# keep
+go_srcs(
+    name = "daemon_go_srcs",
+    deps = [":daemon"],
 )
