@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A production deploy that the delivery timeline records now names the attempt that ran its
+  production job, with that job's commit and completion. Before, it took the run's latest attempt:
+  a re-run named the deploy as soon as it was requested, and kept naming it after its own
+  production job failed or was skipped, and the request owed the deploy's deploy.recorded events
+  again when another build was current. A re-run moves the deploy now only when its own production
+  job passes; a re-run of the failed jobs alone, which GitHub lists with the kept production job
+  under the re-run's attempt, moves nothing. Dispatch keeps when each attempt of a run started and
+  each started job of a deploy run (migration `20261215184011`), so a later attempt's job no longer
+  hides an earlier attempt's pass. A deploy whose job names no known attempt keeps the attempt it
+  holds, and a listing that names it renames the deploy with no event.
+time: 2026-12-15T18:22:53Z
+custom:
+  Issue: pr9716
