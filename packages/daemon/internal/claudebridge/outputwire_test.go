@@ -102,9 +102,12 @@ func TestAnOutputRecordNamesEveryFrameOfItsTurn(t *testing.T) {
 	first := r.dialInbox()
 	first.writeLine(marked("first", dispatchUUID, "script init,row,result:empty:1"))
 	r.expect("agent_start", nil)
+	// The second frame is another message's: a UUID of dispatchUUID's family, such as exactUUID,
+	// is superseded once a read records the first frame's row (superseded).
+	const secondUUID = "44444444-4444-4444-8444-444444444444"
 	second := r.dialInbox()
-	second.writeLine(marked("second", exactUUID, "script init,echo,tool:toolu_2,result:both:1"))
-	want := []JournalAttempt{{ID: "first", UUID: dispatchUUID}, {ID: "second", UUID: exactUUID}}
+	second.writeLine(marked("second", secondUUID, "script init,echo,tool:toolu_2,result:both:1"))
+	want := []JournalAttempt{{ID: "first", UUID: dispatchUUID}, {ID: "second", UUID: secondUUID}}
 	r.waitFor("the output record of toolu_2 naming both frames", func() bool {
 		return slices.ContainsFunc(r.journalOf(JournalOutput), func(record JournalRecord) bool {
 			return slices.Equal(record.ToolUseIDs, []string{"toolu_2"}) && slices.Equal(record.Handovers, want)
