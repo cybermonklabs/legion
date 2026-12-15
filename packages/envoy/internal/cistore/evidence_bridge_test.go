@@ -1862,8 +1862,11 @@ func TestAReadAnswerRenewsItsRequestOnlyForACauseNewerThanItsBoundary(t *testing
 				t.Fatalf("the answer left the record holding for a read: %t, want %t", v.holdsForRead(), row.held)
 			}
 			if !row.renews {
-				if after != before || (v.AskReason != "") != row.held {
-					t.Fatalf("the answer left the read request at %d after %d and the record asking %q; want no renewal, a reason only for the held run", after, before, v.AskReason)
+				// A held run the answer returned still lacking a field is one no read can make
+				// whole: the answer marks it and asks nothing for it.
+				if after != before || v.AskReason != "" || v.unmendable(int64(o.CheckRunID)) != row.held {
+					t.Fatalf("the answer left the read request at %d after %d, the record asking %q and the marks %v; want no renewal, no reason, and the held run marked",
+						after, before, v.AskReason, v.Unmendable)
 				}
 				doneAsking(t, r.writer, head, listed)
 				noAsks(t, r.writer)

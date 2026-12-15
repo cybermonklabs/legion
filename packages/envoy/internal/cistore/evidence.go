@@ -141,6 +141,13 @@ type evidenceValue struct {
 	// conclusion, sorted: a record that carries one again changes nothing, also after a read settled
 	// the run. Entries stay for the series' life, within the value's stored bounds, and go with it.
 	CarriedConflicts []carriedConflict `json:"carried_conflicts,omitempty"`
+	// Unmendable names, sorted, each held run of the record that a read answer covering it could
+	// not make whole (markUnmendable): one it returned without a field GitHub never gives it, or a
+	// verdict-named one it left out. Such a run asks no read of its fields (askForHeldRuns); it
+	// stays held, so no revision carries it and the record stays not complete, and its unresolved
+	// state and guard still ask theirs. A whole state of the run ends its entry (takeRun). It is no
+	// field of cievidence: no revision carries it.
+	Unmendable []int64 `json:"unmendable,omitempty"`
 	// Kept is the one revision the head owes besides the current one: its range and its text,
 	// frozen when a change replaced it as the current revision (D3, healthy changes). It is kept
 	// until a change finds it acknowledged.
@@ -416,12 +423,17 @@ func (w *Writer) RecordPartialAnswer(ctx context.Context, answer cievidence.Read
 // version its boundary covers (clearGuard), whole or partial, and clears LegacyGuardUnreadable.
 // Where its boundary is at or above the series' first version, it is the series' whole read: it
 // releases the whole-read hold (WholeReadAt), since it read every run the series could not. Any
-// remaining live guard keeps the head owing a read.
+// remaining live guard keeps the head owing a read. A run it returns still lacking a field, or a
+// held verdict-named run it leaves out, is marked as one no read can make whole (markUnmendable),
+// which stops only the read of that run's fields; each run it newly marks is logged once, at INFO,
+// `ci check run no read can make whole`, with the head's repository and SHA, the run and the field.
 func (s *Store) recordAnswer(ctx context.Context, answer cievidence.ReadAnswer, unread string) (uint64, bool, error) {
 	if answer.Read.ReadAt.IsZero() {
 		return 0, false, fmt.Errorf("cistore: a read answer of %s has no read time", answer.Head)
 	}
+	var marked []unmendableRun
 	value, newer, err := s.writeAnswer(ctx, answer.Head, answer.Read.Boundary, func(value *evidenceValue, seq uint64, _ bool) bool {
+		before := value.heldSeqs()
 		point := answer.Read
 		for _, run := range answer.CheckRuns {
 			run.Read = &point
@@ -441,11 +453,16 @@ func (s *Store) recordAnswer(ctx context.Context, answer cievidence.ReadAnswer, 
 		value.AskReason, value.LegacyGuardUnreadable = "", false
 		value.AnswersRead = true
 		value.Unreadable = unread
+		marked = value.markUnmendable(answer, before)
 		value.askForHeldRuns()
 		return true
 	})
 	if err != nil {
 		return value.Seq, value.Complete, err
+	}
+	for _, m := range marked {
+		s.logger.Slog().Info("ci check run no read can make whole", "repo", answer.Head.Owner+"/"+answer.Head.Repo, "sha", answer.Head.SHA,
+			"run", m.run.ID, "name", m.run.Name, "field", m.field, "record_seq", value.Seq)
 	}
 	return value.Seq, value.Complete, s.renewAfterAnswer(ctx, answer.Head, value, newer)
 }

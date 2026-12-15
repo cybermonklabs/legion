@@ -495,6 +495,7 @@ func (value evidenceValue) clone() evidenceValue {
 	value.LowerBounds = maps.Clone(value.LowerBounds)
 	value.LastFull = maps.Clone(value.LastFull)
 	value.BridgedPulls = slices.Clone(value.BridgedPulls)
+	value.Unmendable = slices.Clone(value.Unmendable)
 	return value
 }
 
