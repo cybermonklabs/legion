@@ -391,6 +391,26 @@
       "test": "TestLean_Faults_AwaitAgentRetakes_refutes"
     },
     {
+      "name": "Workflow.settle_moves",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_settle_moves"
+    },
+    {
+      "name": "Workflow.settle_moves_rule_coverage",
+      "module": "Cores.Workflow.SettleAttest",
+      "test": "TestLean_settle_moves_rule_coverage"
+    },
+    {
+      "name": "Workflow.SettlePasses.identity_does_not_settle",
+      "module": "Cores.Workflow.SettlePasses",
+      "test": "TestLean_SettlePasses_identity_does_not_settle"
+    },
+    {
+      "name": "Workflow.Faults.SettleLeavesComplete.refutes",
+      "module": "Cores.Workflow.Faults.SettleLeavesComplete",
+      "test": "TestLean_Faults_SettleLeavesComplete_refutes"
+    },
+    {
       "name": "Workflow.Witnesses.ReturnSettle.return_ends_wait",
       "module": "Cores.Workflow.Witnesses.ReturnSettle",
       "test": "TestLean_Witnesses_ReturnSettle_return_ends_wait"
@@ -1298,6 +1318,14 @@
       "refutes": "Workflow.await_agent_again_changes_nothing",
       "witness": "Workflow.Faults.AwaitAgentRetakes.refutes",
       "test": "TestLean_Faults_AwaitAgentRetakes_refutes"
+    },
+    {
+      "id": "settle-leaves-complete",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SettleLeavesComplete",
+      "refutes": "Workflow.settle_moves",
+      "witness": "Workflow.Faults.SettleLeavesComplete.refutes",
+      "test": "TestLean_Faults_SettleLeavesComplete_refutes"
     },
     {
       "id": "c5-moot-unentered-take",

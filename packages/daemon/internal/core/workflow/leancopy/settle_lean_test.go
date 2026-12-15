@@ -172,3 +172,25 @@ var awaitAgentRetakes = leanlink.NewTheorems("../../lean", "Cores.Workflow.Fault
 func TestLean_Faults_AwaitAgentRetakes_refutes(t *testing.T) {
 	awaitAgentRetakes.Check(t, "Workflow.Faults.AwaitAgentRetakes.refutes")
 }
+
+var settleAttest = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettleAttest",
+	"Workflow.settle_moves", "Workflow.settle_moves_rule_coverage")
+
+func TestLean_settle_moves(t *testing.T) { settleAttest.Check(t, "Workflow.settle_moves") }
+func TestLean_settle_moves_rule_coverage(t *testing.T) {
+	settleAttest.Check(t, "Workflow.settle_moves_rule_coverage")
+}
+
+var settlePassesIdentity = leanlink.NewTheorems("../../lean", "Cores.Workflow.SettlePasses",
+	"Workflow.SettlePasses.identity_does_not_settle")
+
+func TestLean_SettlePasses_identity_does_not_settle(t *testing.T) {
+	settlePassesIdentity.Check(t, "Workflow.SettlePasses.identity_does_not_settle")
+}
+
+var settleLeavesComplete = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SettleLeavesComplete",
+	"Workflow.Faults.SettleLeavesComplete.refutes")
+
+func TestLean_Faults_SettleLeavesComplete_refutes(t *testing.T) {
+	settleLeavesComplete.Check(t, "Workflow.Faults.SettleLeavesComplete.refutes")
+}
