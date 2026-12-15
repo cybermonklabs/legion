@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -394,6 +395,31 @@ func TestAnEditUnderAnotherSpellingIsNotRevertedByTheWalk(t *testing.T) {
 			t.Fatalf("after pass %d the issues carry %v attribution events, want %v: the walk moved the edit back", pass, got, want)
 		}
 	}
+
+	// A second edit, back to the bystander, whose head write is incomplete: an envelope that names
+	// no head repository keeps the head row's issue (upsertHeadRow). Only the forget's mark, which
+	// must reach the delivery row under the old spelling, has the backfill read the edited text, and
+	// the walk then makes the move, with its events.
+	pull.body, pull.updated = "Dispatch: "+m.issues.bystander, "2026-11-28T14:30:00Z"
+	if err := ForgetAttributionInputs(m.ctx, m.pool, renamed, number); err != nil {
+		t.Fatalf("mark #%d's inputs stale under %s again: %v", number, renamed, err)
+	}
+	reedited := time.Now()
+	if err := UpsertPullRequestHead(m.ctx, m.pool, m.broker, PullRequestHead{
+		Repo: renamed, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
+		State: "merged", URL: firstSourceURL(number), EventAt: &reedited,
+	}); err != nil {
+		t.Fatalf("write the second edit's head row, incomplete: %v", err)
+	}
+	m.pass()
+	if got := creditedTo(readHead(t, m.ctx, m.pool, renamed, number).IssueKey); got != m.issues.bystander {
+		t.Fatalf("after the incomplete edit and a pass #%d's head row is credited to %q, want %s: the forget missed the delivery row",
+			number, got, m.issues.bystander)
+	}
+	want = map[string]int{m.issues.bystander: 3, m.issues.own: 2}
+	if got := m.moves(); !sameCounts(got, want) {
+		t.Fatalf("after the incomplete edit and a pass the issues carry %v attribution events, want %v", got, want)
+	}
 }
 
 // TestANewerReadOfTheHeadRowIsNotUndoneByOlderStoredInputs: an edit whose webhook never reached
@@ -491,9 +517,12 @@ func TestARowThatStartsFollowingAnotherHeadRowDuringAWalkMovesNothing(t *testing
 // write moves the pull request to the issue the edited text names. The backfill's re-read then
 // gets a "gone" answer (the App's installation removed). The stored inputs are the text from
 // before the edit, so the backfill must neither store them back nor end the mark: the row stays
-// unread, the walk writes nothing of it, and the edit's issue stands, with no move appended. Once
-// the App is installed again, the backfill reads the edited text and the walk agrees with the head
-// row, still with no move.
+// unread, the walk writes nothing of it, and the edit's issue stands, with no move appended. The
+// gone answer backs the row off (attributionGoneBackOff), so it holds no slot of the backfill's
+// list meanwhile. A reparent while GitHub is gone uncredits the pull request by the edited text,
+// a move the walk cannot make from the older stored text; once the App is installed again and
+// the back-off ends, the backfill reads the edited text and the walk makes that move, with its
+// event.
 func TestAGoneReadAfterAnEditKeepsTheEditsIssue(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)
@@ -523,19 +552,31 @@ func TestAGoneReadAfterAnEditKeepsTheEditsIssue(t *testing.T) {
 		if got := m.moves(); !sameCounts(got, want) {
 			t.Fatalf("after pass %d the issues carry %v attribution events, want %v: the older inputs moved the edit back", pass, got, want)
 		}
-		if !m.unread(number) {
-			t.Fatalf("after pass %d the backfill no longer lists #%d, whose stored inputs are older than the edit", pass, number)
+		if !m.stale(number) {
+			t.Fatalf("after pass %d #%d's stale mark is gone, though its stored inputs are older than the edit", pass, number)
+		}
+		if m.unread(number) {
+			t.Fatalf("after pass %d the backfill still lists #%d: a gone answer backs the row off", pass, number)
 		}
 	}
 
-	m.fake.answerInstallation("acme/gadgets", 0)
+	// A reparent while GitHub is gone: under the edited text the pull request now credits nobody.
+	elsewhere := "GDGT-649"
+	m.reparentOwn(&elsewhere)
 	m.pass()
-	m.credited(number, "a pass after the App was installed again", m.issues.own)
-	if got := m.moves(); !sameCounts(got, want) {
-		t.Fatalf("after the App was installed again the issues carry %v attribution events, want %v", got, want)
+	m.credited(number, "a reparent while GitHub is gone", m.issues.own)
+
+	m.fake.answerInstallation("acme/gadgets", 0)
+	if _, err := m.pool.Exec(m.ctx, `update delivery_pull_requests set attribution_retry_after = now() - interval '1 second'
+		where repo = 'acme/gadgets' and number = $1`, number); err != nil {
+		t.Fatalf("end #%d's back-off: %v", number, err)
 	}
-	if m.unread(number) {
-		t.Fatalf("after the App was installed again the backfill still lists #%d", number)
+	m.pass()
+	m.credited(number, "a pass after the App was installed again and the back-off ended", "")
+	m.moved("a pass after the App was installed again and the back-off ended", number, m.issues.own, "", sourceNone,
+		map[string]int{m.issues.bystander: 2, m.issues.own: 2})
+	if m.stale(number) {
+		t.Fatalf("after the App was installed again #%d is still marked stale", number)
 	}
 }
 
@@ -584,5 +625,162 @@ func TestAPartialRowUnderTheHeadRowsSpellingDoesNotOwnThePullRequest(t *testing.
 	}
 	if got := m.moves(); !sameCounts(got, want) {
 		t.Fatalf("after the link and two passes the issues carry %v attribution events, want %v: one move", got, want)
+	}
+}
+
+// stale reports whether pull request number's stored inputs are marked stale.
+func (m *everyMove) stale(number int) bool {
+	m.t.Helper()
+	var stale bool
+	if err := m.pool.QueryRow(m.ctx, `select attribution_inputs_stale from delivery_pull_requests where repo = 'acme/gadgets' and number = $1`,
+		number).Scan(&stale); err != nil {
+		m.t.Fatalf("read #%d's stale mark: %v", number, err)
+	}
+	return stale
+}
+
+// TestManyGoneRowsDoNotStarveAnOlderUnreadRow: a row whose inputs are stale and whose pull
+// request GitHub answers gone keeps its mark and stays unread (StoreGoneAttributionInputs), and
+// the backfill lists unread rows newest merge first, attributionBackfillRows a pass. More such
+// rows than that, all merged after an older unread row, must not hold every slot at every pass:
+// each gone answer backs its row off, so the older row is read within a few passes.
+func TestManyGoneRowsDoNotStarveAnOlderUnreadRow(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const older, first = 3000, 3001
+	gone := attributionBackfillRows + 1
+	pull := firstSourcePull{
+		title: "feat: the work", body: "Dispatch: " + m.issues.own, branch: "topic", commits: []string{"Do the work"}, merged: true,
+	}
+	for number := first; number < first+gone; number++ {
+		m.fake.handle(fmt.Sprintf("GET /repos/acme/gadgets/pulls/%d", number), func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+		})
+		storeFirstSourceDelivery(t, m.ctx, m.pool, number, pull, &m.issues.own)
+	}
+	olderPull := pull
+	serveFirstSourcePull(t, m.fake, older, &olderPull)
+	storeFirstSourceDelivery(t, m.ctx, m.pool, older, olderPull, &m.issues.own)
+	for number := older; number < first+gone; number++ {
+		if err := ForgetAttributionInputs(m.ctx, m.pool, "acme/gadgets", number); err != nil {
+			t.Fatalf("mark #%d's inputs stale: %v", number, err)
+		}
+	}
+	if _, err := m.pool.Exec(m.ctx, `
+		update delivery_pull_requests set merged_at = case when number = $1 then now() - interval '365 days' else now() end
+		where repo = 'acme/gadgets'`, older); err != nil {
+		t.Fatalf("merge the gone pull requests after #%d: %v", older, err)
+	}
+
+	for pass := 1; pass <= 3; pass++ {
+		m.backfill()
+		if !m.stale(older) {
+			return
+		}
+	}
+	t.Fatalf("after three backfill passes #%d is still unread: %d rows GitHub answers gone, merged after it, hold the backfill's %d slots",
+		older, gone, attributionBackfillRows)
+}
+
+// TestACompletionOfTextOlderThanTheHeadRowDoesNotMoveItBack: a merge's completion fetches the
+// pull request from GitHub, then an edit lands and a full read moves the head row to the issue the
+// edited text names, while no delivery row exists for the read's copy to mark. The completion then
+// stores the text it fetched before the edit, crediting the head row's issue. Its inputs disagree
+// with the head row, so the completion marks them stale, and the backfill's read of the edited text
+// settles it: whole passes leave the head row at the edited issue, with no move of their own.
+func TestACompletionOfTextOlderThanTheHeadRowDoesNotMoveItBack(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number = 2391
+	pull := &firstSourcePull{
+		title: "feat: the work", body: "Dispatch: " + m.issues.bystander, branch: "topic", commits: []string{"Do the work"}, merged: true,
+	}
+	serveFirstSourcePull(t, m.fake, number, pull)
+	m.refresh(number)
+	client := m.fake.newTestClient()
+	fetched, err := FetchPullRequest(m.ctx, clock.Real(), client, "acme", "gadgets", number)
+	if err != nil {
+		t.Fatalf("fetch #%d as the completion does: %v", number, err)
+	}
+
+	pull.body, pull.updated = "Dispatch: "+m.issues.own, "2026-11-28T13:30:00Z"
+	m.refresh(number)
+	before := m.moves()
+	if err := NewAttributor().completePullRequest(m.ctx, clock.Real(), m.pool, client, "acme", "gadgets", "acme/gadgets", number,
+		fetched, pull.commits); err != nil {
+		t.Fatalf("complete #%d with the text fetched before the edit: %v", number, err)
+	}
+	m.credited(number, "the completion", m.issues.own)
+	for pass := 1; pass <= 2; pass++ {
+		m.pass()
+		m.credited(number, fmt.Sprintf("pass %d after the completion", pass), m.issues.own)
+		if got := m.moves(); !sameCounts(got, before) {
+			t.Fatalf("after pass %d the issues carry %v attribution events, carried %v: the completion's older text moved the head row back",
+				pass, got, before)
+		}
+	}
+}
+
+// TestDroppingALegacyDuplicateHeadRowRecordsTheMove: a pull request has a head row under each
+// spelling of its repository, stored before a write landed on one stored spelling, and the two
+// credit different issues. A write under the spelling that does not survive lands on the one that
+// does (storedHeadSpelling) and drops the other (upsertHeadKeepingOneRow). The issue the dropped
+// row credited loses the pull request, so the drop appends the move from that issue to the
+// surviving row's, once.
+func TestDroppingALegacyDuplicateHeadRowRecordsTheMove(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number = 2392
+	pull := &firstSourcePull{
+		title: "feat: the work", body: "Works on it.", branch: "legion/gdgt-48", commits: []string{"Do the work"},
+	}
+	m.merge(number, pull)
+	stored := time.Now().Add(-time.Hour)
+	if _, err := m.pool.Exec(m.ctx, insertHeadForAttribution, "Acme/Gadgets", number, firstSourceHead(number), pull.branch, "main",
+		"merged", &stored, &stored, AttributionRuleVersion, m.issues.bystander, string(sourceTitleBody)); err != nil {
+		t.Fatalf("store the legacy head row: %v", err)
+	}
+	var survivor string
+	if err := m.pool.QueryRow(m.ctx, `select repo from pull_request_heads where lower(repo) = 'acme/gadgets' and number = $1 order by repo limit 1`,
+		number).Scan(&survivor); err != nil {
+		t.Fatalf("read which spelling survives: %v", err)
+	}
+	dropped := "Acme/Gadgets"
+	if survivor == dropped {
+		dropped = "acme/gadgets"
+	}
+	kept := readHead(t, m.ctx, m.pool, survivor, number)
+	left := readHead(t, m.ctx, m.pool, dropped, number).IssueKey
+	if sameText(kept.IssueKey, left) {
+		t.Fatalf("the two head rows credit %q alike; the test needs them to differ", creditedTo(left))
+	}
+	before := m.moves()
+
+	written := time.Now()
+	if err := upsertHeadKeepingOneRow(m.ctx, m.pool, m.broker, PullRequestHead{
+		Repo: dropped, Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main", State: "merged",
+		IssueKey: kept.IssueKey, AttributionSource: kept.AttributionSource, AttributionComplete: true,
+		AttributionReason: "the head branch " + pull.branch, URL: firstSourceURL(number), EventAt: &written, CheckedAt: &written,
+	}); err != nil {
+		t.Fatalf("write #%d under %s: %v", number, dropped, err)
+	}
+	if got := headRepos(t, m.ctx, m.pool, number); len(got) != 1 || got[0] != survivor {
+		t.Fatalf("after the write the head rows are %v, want [%s]", got, survivor)
+	}
+	want := map[string]int{}
+	for issue, count := range before {
+		want[issue] = count
+	}
+	want[creditedTo(left)]++
+	want[creditedTo(kept.IssueKey)]++
+	if got := m.moves(); !sameCounts(got, want) {
+		t.Fatalf("after the drop the issues carry %v attribution events, want %v: the drop's move, once", got, want)
+	}
+	found := attributionEvents(t, m.ctx, m.pool, creditedTo(left))
+	move := found[len(found)-1].Payload
+	if move.Repo != survivor || move.Number != number || creditedTo(move.From) != creditedTo(left) ||
+		creditedTo(move.To) != creditedTo(kept.IssueKey) || move.Reason == "" {
+		t.Fatalf("the drop's move = %+v, want %s#%d from %s to %s with a reason", move, survivor, number, creditedTo(left), creditedTo(kept.IssueKey))
 	}
 }

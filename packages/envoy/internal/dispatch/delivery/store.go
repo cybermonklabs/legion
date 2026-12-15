@@ -302,6 +302,15 @@ func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 // clears unfetchable_at/unfetchable_reason to null: a successful write is itself the "it is
 // fetchable after all" signal, whichever path (a webhook retry, a later reconcile pass) made it.
 func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
+	return appliedOnce(ctx, pool, effectPullRequest, func(q dbWriter) error {
+		return upsertPullRequestRow(ctx, q, pr, false)
+	})
+}
+
+// upsertPullRequestRow is UpsertPullRequest's one statement, on q, and also marks the row's stored
+// inputs stale where stale is set (storeCompletedPullRequest). A write that carries inputs read
+// GitHub, so it ends any back-off a gone answer set (attributionGoneBackOff).
+func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullRequest, stale bool) error {
 	sessions := pr.Sessions
 	if sessions == nil {
 		// pgx sends a nil slice as SQL NULL, not the column default: an explicit insert value
@@ -322,15 +331,14 @@ func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullReq
 			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys)}
 		headRepo = a.HeadRepo
 	}
-	return appliedOnce(ctx, pool, effectPullRequest, func(q dbWriter) error {
-		_, err := q.Exec(ctx, `
+	_, err := q.Exec(ctx, `
 		insert into delivery_pull_requests (
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
 			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_head_repo, attribution_inputs_stale
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
 		on conflict (repo, number) do update set
 			title = excluded.title,
 			url = excluded.url,
@@ -352,17 +360,19 @@ func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullReq
 			attribution_body_trailer_keys = coalesce(excluded.attribution_body_trailer_keys, delivery_pull_requests.attribution_body_trailer_keys),
 			attribution_commit_trailer_keys = coalesce(excluded.attribution_commit_trailer_keys, delivery_pull_requests.attribution_commit_trailer_keys),
 			attribution_head_repo = coalesce(excluded.attribution_head_repo, delivery_pull_requests.attribution_head_repo),
+			attribution_inputs_stale = delivery_pull_requests.attribution_inputs_stale or excluded.attribution_inputs_stale,
+			attribution_gone_since = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_gone_since end,
+			attribution_retry_after = case when excluded.attribution_title_keys is null then delivery_pull_requests.attribution_retry_after end,
 			unfetchable_at = null,
 			unfetchable_reason = null,
 			updated_at = now()
 		where delivery_pull_requests.partial or not excluded.partial
 	`,
-			pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
-			pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
-			inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo,
-		)
-		return err
-	})
+		pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
+		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
+		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], headRepo, stale,
+	)
+	return err
 }
 
 func nonNil(list []string) []string {
@@ -406,13 +416,28 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 // those inputs are the text from before an edit, or from before a read of GitHub that credited
 // the head row otherwise, and storing them back would end the mark and let the walk move the head
 // row back to the issue that older text names. Such a row stays unread, the walk writes nothing of
-// it, and the issue the newer read gave stands until a read of GitHub answers again. Its retry
-// costs nothing of the backfill's call budget where the App has no installation for the
-// repository (fetchAttributionFacts counts no call before its token), and one call where the pull
-// request answers 404.
+// it, and the issue the newer read gave stands until a read of GitHub answers again. It backs the
+// row off instead (attributionGoneBackOff), so a row GitHub keeps answering gone does not take one
+// of the backfill's newest-first slots at every pass.
 func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
-	return storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, " and not attribution_inputs_stale")
+	if err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions, " and not attribution_inputs_stale"); err != nil {
+		return err
+	}
+	_, err := pool.Exec(ctx, attributionGoneBackOff, repo, number, listed)
+	return err
 }
+
+// attributionGoneBackOff backs off the stale row $1#$2 the backfill listed at updated_at $3, which
+// GitHub answered gone: the backfill lists it again (ListUnreadAttributionPullRequests) only after
+// a wait as long as the time it has been gone, at least 15 minutes and at most a day, so the waits
+// double from 15 minutes. It leaves updated_at alone, so the walk and a concurrent store are
+// unaffected, and writes nothing of a row an edit or a head write marked since the listing.
+const attributionGoneBackOff = `
+	update delivery_pull_requests
+	set attribution_gone_since = coalesce(attribution_gone_since, now()),
+		attribution_retry_after = now() + least(interval '1 day',
+			greatest(interval '15 minutes', now() - coalesce(attribution_gone_since, now())))
+	where repo = $1 and number = $2 and updated_at = $3 and attribution_inputs_stale`
 
 func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) error {
 	_, err := pool.Exec(ctx, `
@@ -421,7 +446,7 @@ func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 			attribution_commit_keys = $6, sessions = $7, attribution_checked_at = null,
 			attribution_body_trailer_keys = $8, attribution_commit_trailer_keys = $9,
 			attribution_head_repo = coalesce($11, attribution_head_repo),
-			attribution_inputs_stale = false, updated_at = now()
+			attribution_inputs_stale = false, attribution_gone_since = null, attribution_retry_after = null, updated_at = now()
 		where repo = $1 and number = $2 and updated_at = $10`+also,
 		repo, number, nonNil(inputs.TitleKeys), nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys),
 		nonNil(inputs.CommitKeys), nonNil(sessions), nonNil(inputs.BodyTrailerKeys), nonNil(inputs.CommitTrailerKeys), listed,
@@ -454,10 +479,13 @@ func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 // it now, and the row whose stored inputs move the pull request (its owner row) can hold the
 // spelling of an earlier write. A row the mark missed would keep the text from before the edit as
 // read inputs, and the walk would move the head row back to the issue that text names.
+// An edit's envelope means GitHub answers for the pull request, so the forget also ends any
+// back-off a gone answer set (attributionGoneBackOff), and the next pass reads the edited text.
 func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int) error {
 	_, err := pool.Exec(ctx, `
 		update delivery_pull_requests
-		set attribution_inputs_stale = true, updated_at = greatest(clock_timestamp(), updated_at + interval '1 microsecond')
+		set attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
+			updated_at = greatest(clock_timestamp(), updated_at + interval '1 microsecond')
 		where lower(repo) = lower($1) and number = $2
 	`, repo, number)
 	if err != nil {
@@ -603,12 +631,14 @@ const attributionInputsUnread = `(attribution_title_keys is null or attribution_
 
 // ListUnreadAttributionPullRequests lists up to limit complete rows whose attribution inputs
 // the backfill reads (attributionInputsUnread), newest merge first: the reconcile's backfill of
-// them, through delivery_pull_requests_attribution_unread.
+// them, through delivery_pull_requests_attribution_unread. A row a gone answer backed off
+// (attributionGoneBackOff) waits out its retry time, so it holds no slot meanwhile.
 func ListUnreadAttributionPullRequests(ctx context.Context, pool *store.Pool, limit int) ([]DeliveryPullRequest, error) {
 	return listPullRequests(ctx, pool, `
 		select `+PullRequestColumns+`
 		from delivery_pull_requests
 		where `+attributionInputsUnread+` and not partial and unfetchable_at is null
+			and (attribution_retry_after is null or attribution_retry_after <= now())
 		order by merged_at desc nulls last, repo, number
 		limit $1
 	`, limit)

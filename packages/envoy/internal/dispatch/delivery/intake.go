@@ -1004,15 +1004,11 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 		HeadRef: fetched.HeadRef, CommitMessages: messages,
 	})
 	inputs.HeadRepo = &fetched.HeadRepo
-	issueKey, err := storedPullIssue(ctx, pool, repoFull, number)
-	if err != nil {
-		return err
-	}
-	return UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+	return a.storeCompletedPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: repoFull, Number: number, Title: fetched.Title, URL: fetched.URL, Author: fetched.Author,
 		CreatedAt: &fetched.CreatedAt, MergedAt: fetched.MergedAt, FirstCommitAt: fetched.FirstCommitAt,
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
-		Rework: IsRework(fetched.Title), IssueKey: issueKey, Sessions: sessionTrailers(messages),
+		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
 		Attribution: &inputs, Partial: false,
 	})
 }

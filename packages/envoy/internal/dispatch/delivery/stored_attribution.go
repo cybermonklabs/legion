@@ -588,27 +588,67 @@ const writeStoredRows = `
 	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
 	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
-// storedPullIssue is the issue the merge's completion (completePullRequest) stores for pull
-// request repo#number beside the inputs it read: the issue of the head row the delivery row follows
+// storeCompletedPullRequest is the merge's completion's write of pull request pr.Repo#pr.Number's
+// complete delivery row (completePullRequest), with the inputs it read from GitHub
+// (pr.Attribution). It stores the issue of the head row the delivery row follows
 // (followedHeadJoin), whatever write left it, since a pull request's issue is its head row's; and
 // where no head row stands, its owner row's (ownerRowJoin), nobody where it has none yet. It
 // decides no issue from the inputs: the walk of the stored rows judges them at its next pass and
-// makes any move they call for, with its events (AttributePullRequests). The backfill stores no
-// issue at all (reconcileAttributionInputs).
-func storedPullIssue(ctx context.Context, pool *store.Pool, repo string, number int) (*string, error) {
+// makes any move they call for, with its events (AttributePullRequests).
+//
+// The read of the head row and the write run in one transaction under the pull request's lock
+// (refs.PullRequestHeadLock), which a head write takes first and holds through its copy to the
+// delivery row (followHeadIssue). So a head write either committed before the read, and the
+// completion sees its issue, or waits for the completion's commit, and its copy then finds the row
+// and marks it. Where the head row holds another issue than the completion's own inputs credit
+// (attributedTo), one of the two read older text than the other, so the write marks the stored
+// inputs stale, and the backfill's read of GitHub, newer than both, settles it: without the mark,
+// a completion that fetched before an edit would store the older text as read inputs, and the walk
+// would move the head row back to the issue that text names.
+func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return fmt.Errorf("complete %s#%d: %w", pr.Repo, pr.Number, err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, pr.Repo, pr.Number); err != nil {
+		return fmt.Errorf("lock %s#%d: %w", pr.Repo, pr.Number, err)
+	}
+	if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
+		return err
+	}
 	var headed bool
-	var headIssue, recordIssue *string
-	if err := pool.QueryRow(ctx, `
+	var headIssue, ownerIssue *string
+	if err := tx.QueryRow(ctx, `
 		select h.repo is not null, h.issue_key, r.issue_key
 		from (select $1::text as repo, $2::int as number) pr
 		`+followedHeadJoin("pr")+`
-		`+ownerRowJoin("pr"), repo, number).Scan(&headed, &headIssue, &recordIssue); err != nil {
-		return nil, fmt.Errorf("read the head row of %s#%d: %w", repo, number, err)
+		`+ownerRowJoin("pr"), pr.Repo, pr.Number).Scan(&headed, &headIssue, &ownerIssue); err != nil {
+		return fmt.Errorf("read the head row of %s#%d: %w", pr.Repo, pr.Number, err)
 	}
+	stale := false
+	pr.IssueKey = ownerIssue
 	if headed {
-		return headIssue, nil
+		pr.IssueKey = headIssue
+		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, *pr.Attribution)
+		if err != nil {
+			return err
+		}
+		var picked *attributionCandidate
+		if i := firstHeldCandidate(candidates); i >= 0 {
+			picked = &candidates[i]
+		}
+		headRepo := pr.Repo
+		if pr.Attribution.HeadRepo != nil {
+			headRepo = *pr.Attribution.HeadRepo
+		}
+		verdict, _ := attributedTo(pr.Repo, headRepo, picked)
+		stale = !sameText(verdict, headIssue)
 	}
-	return recordIssue, nil
+	if err := upsertPullRequestRow(ctx, tx, pr, stale); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // goneHeadRepository is the head repository the backfill stores for pull request repo#number

@@ -711,10 +711,12 @@ func writeHeadAttributionAndLinkRead(
 // mark the walk would judge that older text and move the head row back; with it, the walk waits
 // for the backfill's read, and a store already in flight stores nothing (StoreAttributionInputs).
 // The same mark ends a gone row's stored empty head repository once a read of GitHub credits its
-// head row again, since a complete read credits only a head in the pull request's own repository.
+// head row again, since a complete read credits only a head in the pull request's own repository,
+// and since the write read GitHub, it also ends any back-off a gone answer set
+// (attributionGoneBackOff), so the next pass reads the inputs again.
 var followHeadIssue = `
 	update delivery_pull_requests pr
-	set issue_key = $3::text, attribution_inputs_stale = true,
+	set issue_key = $3::text, attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
 		updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
 	from (
 		select stored.repo, stored.number, h.repo as head_repo
@@ -1079,6 +1081,10 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 // leave the pull request unknown until another event arrived. A delivery that wrote the head before
 // writes no head and drops no row (upsertPullRequestHead answers no key): the row stays for those
 // same passes, as after a failed drop.
+//
+// Where the dropped row credited another issue than the surviving row, that issue loses the pull
+// request with the drop, so the drop appends the move from the one to the other, in its
+// transaction, through broker (rekeyAndDropHead), and publishes it after the commit.
 func upsertHeadKeepingOneRow(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
 	survivingRepo, err := upsertPullRequestHead(ctx, pool, broker, head)
 	if err != nil {
@@ -1087,15 +1093,19 @@ func upsertHeadKeepingOneRow(ctx context.Context, pool *store.Pool, broker *even
 	if survivingRepo == "" || survivingRepo == head.Repo {
 		return nil
 	}
+	var moved []model.Event
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err == nil {
 		defer rollbackOnItsOwnContext(ctx, tx)
-		if err = rekeyAndDropHead(ctx, tx, head.Repo, survivingRepo, head.Number); err == nil {
+		if moved, err = rekeyAndDropHead(ctx, tx, broker, head.Repo, survivingRepo, head.Number); err == nil {
 			err = tx.Commit(ctx)
 		}
 	}
 	if err != nil {
 		return fmt.Errorf("drop the head of %s#%d, kept as %s#%d: %w", head.Repo, head.Number, survivingRepo, head.Number, err)
+	}
+	for _, event := range moved {
+		broker.Publish(event)
 	}
 	return nil
 }
@@ -1104,15 +1114,83 @@ func upsertHeadKeepingOneRow(ctx context.Context, pool *store.Pool, broker *even
 // heads have moved onto the surviving row (survivingRepo, number), the exact key the write landed
 // on (check_states_rekey_former_heads), under the surviving row's lock (refs.PullRequestHeadLock),
 // which every write of that row takes before it reads the bounds a former head is kept by.
-func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, dropped, survivingRepo string, number int) error {
+//
+// Where the dropped row credits another issue than the surviving row, it appends, through broker,
+// the move of the pull request from the dropped row's issue to the surviving row's
+// (attributionMoveEvents), and answers the stored events for publication after the commit. It
+// locks both rows for no key update, in key order, and then the move's owners, before the delete,
+// the order a head write takes its row and its owners in. A nil broker appends nothing.
+func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int) ([]model.Event, error) {
 	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, survivingRepo, number); err != nil {
-		return err
+		return nil, err
+	}
+	var moved []model.Event
+	if broker != nil {
+		var err error
+		if moved, err = dropMoveEvents(ctx, tx, broker, dropped, survivingRepo, number); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := tx.Exec(ctx, `select check_states_rekey_former_heads($1, $2, $3)`, dropped, survivingRepo, number); err != nil {
-		return err
+		return nil, err
 	}
-	_, err := tx.Exec(ctx, `delete from pull_request_heads where repo = $1 and number = $2`, dropped, number)
-	return err
+	if _, err := tx.Exec(ctx, `delete from pull_request_heads where repo = $1 and number = $2`, dropped, number); err != nil {
+		return nil, err
+	}
+	return moved, nil
+}
+
+// dropMoveEvents appends, in tx, the move a drop of the head row (dropped, number) makes where it
+// credits another issue than the surviving row (survivingRepo, number), and answers the stored
+// events; none where the two credit one issue, or either row is gone.
+func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int) ([]model.Event, error) {
+	rows, err := tx.Query(ctx, `
+		select repo, issue_key, attribution_source, url from pull_request_heads
+		where number = $1 and repo in ($2, $3)
+		order by repo collate "C"
+		for no key update`, number, dropped, survivingRepo)
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		issue       *string
+		source, url string
+	}
+	found := map[string]row{}
+	for rows.Next() {
+		var repo string
+		var r row
+		if err := rows.Scan(&repo, &r.issue, &r.source, &r.url); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		found[repo] = r
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	left, leftFound := found[dropped]
+	kept, keptFound := found[survivingRepo]
+	if !leftFound || !keptFound || sameText(left.issue, kept.issue) {
+		return nil, nil
+	}
+	moved := attributionMoveEvents(survivingRepo, number, kept.url, left.issue, kept.issue, kept.source,
+		"the head row stored as "+dropped+" was dropped for the one stored as "+survivingRepo)
+	if err := broker.LockOwners(ctx, tx, moved...); err != nil {
+		return nil, err
+	}
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		for i, event := range moved {
+			if err := broker.QueueAppend(batch, event, func(written model.Event) { moved[i] = written }); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return moved, nil
 }
 
 // AttributedHead is one pull request Dispatch holds for an issue, as the results read names it

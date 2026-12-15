@@ -14,14 +14,17 @@ body: |-
     of every spelling stale, so the pass never moves the edit back, and a head write that changes
     the copy marks it stale too, so stored text older than a read of GitHub never undoes that
     read; a re-read GitHub answers gone leaves stale inputs and their mark as they are, so the
-    newer issue stands until GitHub answers again. A pull request with no head row
-    has its moves made on and appended from its owner row, and its first head row moves from that
-    row's issue. Migration `20261215043907_delivery_pull_requests_head_repo` stores the head
-    branch's repository beside the attribution inputs, read against the base of the same GitHub
-    answer, so the pass credits a fork's head to nobody as a read of GitHub does and a renamed or
-    transferred repository is not read as a fork. The attribution backfill reads every pull request
-    stored before it again, about 58 a pass, newest merge first; until its read the pass leaves
-    that pull request as it is, and after it the pass moves it with its events.
+    newer issue stands until GitHub answers again, and backs the row off for 15 minutes to a day,
+    so such rows cannot starve the backfill. A merge's completion writes under the pull request's
+    lock and marks text it fetched before an edit stale. Dropping a legacy head row stored under a
+    second spelling appends the move from its issue to the surviving row's. A pull request with no
+    head row has its moves made on and appended from its owner row, and its first head row moves
+    from that row's issue. Migration `20261215043907_delivery_pull_requests_head_repo` stores the
+    head branch's repository beside the attribution inputs, read against the base of the same
+    GitHub answer, so the pass credits a fork's head to nobody as a read of GitHub does and a
+    renamed or transferred repository is not read as a fork. The attribution backfill reads every
+    pull request stored before it again, about 58 a pass, newest merge first; until its read the
+    pass leaves that pull request as it is, and after it the pass moves it with its events.
 time: 2026-12-15T04:09:42.000000000Z
 custom:
     Issue: attribution-events-every-move

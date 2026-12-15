@@ -50,15 +50,21 @@ func TestEveryStoredPullRequestReadsNoHeadRepository(t *testing.T) {
 		t.Fatalf("migrate to %d: %v", deliveryPullRequestsHeadRepoVersion, err)
 	}
 	after := row(1)
-	headRepo, added := after["attribution_head_repo"]
-	delete(after, "attribution_head_repo")
-	if !added || headRepo != nil || !maps.EqualFunc(before, after, func(a, b any) bool {
+	added := map[string]any{}
+	for _, column := range []string{"attribution_head_repo", "attribution_gone_since", "attribution_retry_after"} {
+		value, found := after[column]
+		if !found || value != nil {
+			t.Fatalf("#1 after the migration holds %s %v (column read %v), want null", column, value, found)
+		}
+		added[column] = value
+		delete(after, column)
+	}
+	if !maps.EqualFunc(before, after, func(a, b any) bool {
 		left, _ := json.Marshal(a)
 		right, _ := json.Marshal(b)
 		return string(left) == string(right)
 	}) {
-		t.Fatalf("#1 after the migration = %v with head repository %v (added %v), want every column it held before, %v, and a null head repository",
-			after, headRepo, added, before)
+		t.Fatalf("#1 after the migration = %v with the new columns %v, want every column it held before, %v", after, added, before)
 	}
 
 	if _, err := store.Pool.Exec(ctx, `

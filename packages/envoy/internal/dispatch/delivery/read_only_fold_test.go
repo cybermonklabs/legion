@@ -1109,7 +1109,7 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 				t.Fatalf("the oracle's step %d, %s of %s#%d: %v", index, step.writer, head.Repo, head.Number, err)
 			}
 			if written.repo != head.Repo {
-				if err := rekeyAndDropHead(ctx, tx, head.Repo, written.repo, head.Number); err != nil {
+				if _, err := rekeyAndDropHead(ctx, tx, nil, head.Repo, written.repo, head.Number); err != nil {
 					t.Fatalf("the oracle's step %d, drop %s#%d: %v", index, head.Repo, head.Number, err)
 				}
 			}

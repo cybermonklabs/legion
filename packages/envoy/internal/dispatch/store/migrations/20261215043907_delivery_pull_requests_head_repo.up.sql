@@ -44,7 +44,18 @@
 -- column, and its writes name their columns, so it serves beside this one unchanged. Rolling back
 -- past this migration is an image rollback alone, with no down step (cmd/dispatch/README.md,
 -- "Database migrations"). This migration refuses and rewrites no row.
-alter table delivery_pull_requests add column attribution_head_repo text;
+-- attribution_gone_since and attribution_retry_after back off a row whose stored inputs are stale
+-- (an edit's forget, or a head write's copy) when GitHub answers its pull request gone: the row
+-- keeps its inputs and its mark (delivery.StoreGoneAttributionInputs), and without a back-off it
+-- would take one of the backfill's newest-first slots at every pass, so enough such rows would
+-- starve every older unread row. gone_since is when GitHub first answered gone since the last
+-- successful read; retry_after is when the backfill lists the row again, each wait as long as the
+-- time gone so far, between 15 minutes and a day, so the waits double. Every write that read
+-- GitHub (the backfill's store, a completion's inputs, a head write's copy, an edit's forget)
+-- clears both. Both are nullable with no default, a change to the catalog alone.
+alter table delivery_pull_requests add column attribution_head_repo text,
+  add column attribution_gone_since timestamptz,
+  add column attribution_retry_after timestamptz;
 -- The ALTER above already holds ACCESS EXCLUSIVE on the table until the commit, so a concurrent
 -- drop or build would block nothing less, and neither can run inside this transaction, which the
 -- ALTER needs to precede the build (the predicate names its column). The table holds the delivery
