@@ -1853,6 +1853,7 @@ go_test(
         "session_answers_test.go",
         "settings_delivery_test.go",
         "settings_legion_test.go",
+        "sight_followers_test.go",
         "sight_org_reads_test.go",
         "sight_reads_test.go",
         "sight_refs_reads_test.go",
