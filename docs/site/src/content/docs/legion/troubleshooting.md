@@ -2955,7 +2955,11 @@ tells nothing: that completion decides the issue.
     request, held on a workflow run waiting for approval or not, and a head whose record a
     listener of a release before #6376 wrote, until a webhook of a listener that marks records
     marks it. Envoy's webhook intake repairs a check a webhook missed, and Dispatch reads such a
-    head from its copy of intake's record; Dispatch reads no head from GitHub.
+    head from its copy of intake's record. Dispatch reads no check run of a head from GitHub; its
+    commit status recovery pass reads the commit statuses of such a head, writes them into the
+    record, and reads them again 10 minutes later, then on a wait that doubles up to 6 hours, while
+    the pull request is open at that commit, logging one line a pass, `dispatch ci statuses:
+    recovered the commit statuses no event delivered`.
   - The listener writes `checks settlement published` for each settlement it publishes.
   - The daemon writes one line for each checks settlement it drops before it applies it:
     `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the

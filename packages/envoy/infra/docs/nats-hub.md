@@ -173,9 +173,13 @@ It refuses:
   topology table declares it, and the reader binds it.
   The reader subscribes its own inbox prefix, `_INBOX_envoy._dispatch_ci_revisions.>`
   (`natsgrant.DispatchCIRevisionsInbox`), never `_INBOX.`, so a pull's answer reaches no session.
-  Of `envoy_ci_state` the set holds the calls of intake's read request alone
+  Of `envoy_ci_state` the set holds the calls of intake's read request
   (`natsgrant.ReadRequestCalls()`): the bucket's stream info, the put of a request's key
-  `$KV.envoy_ci_state.ci.ask.*.*.*` and that key's direct get.
+  `$KV.envoy_ci_state.ci.ask.*.*.*` and that key's direct get; and the calls of the commit status
+  recovery pass's write (`natsgrant.RecordStatusCalls()`): the put of a pull request's record
+  `$KV.envoy_ci_state.*.*.*.*` and that key's direct get.
+  The set admits any write of a pull request's record there, a check run's as well as a status's;
+  only the pass's code keeps Dispatch's writes to commit statuses.
   It holds the key-value calls of `envoy_webhook_redelivery`, the state of Dispatch's webhook
   redelivery sweep, with that bucket's raise ([Permission sets](../README.md#permission-sets)).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
@@ -227,7 +231,7 @@ The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state` and
 `envoy_dpop_proofs`, with `envoy_webhook_redelivery` for `DispatchPermissions` alone.
 Each is granted to every one of these users but `envoy_ci_state` to
-`DispatchPermissions`, which holds of it the read request's calls alone, and
+`DispatchPermissions`, which holds of it the read request's calls and the commit status write's, and
 [Permission sets](../README.md#permission-sets) says what that lets a session on a host write.
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket
 until the grant reaches it ([Permission sets](../README.md#permission-sets)).

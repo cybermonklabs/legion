@@ -508,6 +508,28 @@ Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_
 It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
 a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.
 
+## Commit status recovery
+
+The listener drops GitHub's `status` event, which names no pull request, and the GitHub App is not subscribed to `status` events, so a commit status reaches a head's CI record only through Dispatch's commit status recovery pass (`statusRecovery`, `cmd/dispatch/cistatuses.go`).
+It needs NATS and the GitHub App private key; at start Dispatch logs `dispatch: recovering the commit statuses no event delivered`, or `dispatch: commit status recovery off: it needs NATS and the GitHub App private key`.
+
+- Every 5 minutes, from one interval after start, one process runs a pass under the lease `ci-reconcile` (`duty.RunLeased`, `duty_passes`), the lease a build before this one runs its CI reconcile under, so a release that rolls reads the statuses once in each period.
+  The pass's bound is its interval, and the pass leaves 500 ms between two GitHub requests of status pages.
+- It takes up, as the CI reconcile's head pass did, the open heads of `pull_request_heads` whose event is at least 10 minutes old and that no pass stamped at their commit (`ci_read_sha`), at most 500 a pass: the heads it has not read first, the newest event first, then the heads due again, the one read longest ago first.
+- For each it reads the head's record in the CI store (`cistore.Writer.ReadHead`).
+  A record that carries its head on by itself (a listener's webhook marked it and it holds a check run or a suite that holds the head, or it overflowed) is stamped with no GitHub request.
+  Any other head is read: the combined status of its commit (`GET /repos/{owner}/{repo}/commits/{sha}/status`, every page of 100) with the installation token of the head's repository, where that token holds Commit statuses, and each status in `success`, `failure` or `error` is written through the CI store's writer (`cistore.Writer.RecordStatus`), under the name GitHub gives the repository.
+  The pass then reads the record again: a record that carries its head stamps it; any other head is read again after 10 minutes, doubling up to 6 hours, while its pull request is open at that commit.
+- A failed read is read again after 1 minute, doubling up to 8; a failure no later read mends (the App not installed, GitHub's 403 with no rate limit behind it, 404 or 410, an answer past the response limit, a listing past 100 pages) gives the head up: it is stamped and named at WARN, `dispatch ci statuses: gave up a head's commit statuses: no later read mends its failure`.
+  A rate limit in force on the App or the head's installation, or one GitHub answers, ends the pass where it stands, and the next pass takes the head up again.
+- It reads and writes nothing else: no check run, check suite or workflow run of GitHub, and no verify request or read request of the CI store.
+  Dispatch's NATS grant admits any write of a pull request's record in `envoy_ci_state` (`natsgrant.RecordStatusCalls`), a check run's as well as a status's; only the pass's code keeps those writes to commit statuses.
+- Each pass logs one INFO line, `dispatch ci statuses: recovered the commit statuses no event delivered`, with `heads` (taken up), `heads_carried` (stamped with no GitHub read), `heads_compared` (read to the last page and every status written), `statuses_compared` (statuses written), `recovered_statuses_new` (those that added a status to the record or changed one it held, `RecordStatus`'s own answer), `failed_reads` (heads whose read or write failed, a rate limit that ended the pass at a head included), `heads_given_up`, `heads_without_statuses` (a token without Commit statuses), `github_calls` (every request it sent GitHub, installation lookups and token mints included), `rate_limited` with `rate_limit_scope` and `rate_limit_until`, `deadline_reached`, `clean` and `duration`.
+  A pass is `clean` when `heads_compared` and `statuses_compared` are above zero, `failed_reads` is 0 and `recovered_statuses_new` is 0.
+  It records no attempt in the record of GitHub reads, and the rate reading counts its calls under `ci_statuses`.
+- The pass goes when, with the GitHub App subscribed to `status` events, a 7-day window passes in which every pass logs `failed_reads=0` and `recovered_statuses_new=0`, the window's `heads_compared` and `statuses_compared` are above zero, and the heads whose only CI evidence is commit statuses answer from delivered `status` events.
+  A head given up counts in `heads_given_up` and in no compared count, never in `failed_reads`, so a window whose heads were all given up has `heads_compared=0` and does not count.
+
 ## Closing stale pull requests
 
 Set `DISPATCH_CLOSE_PULL_REQUESTS=on` to let the delivery reconcile close stale pull requests after refreshing their heads, whether or not delivery settings are saved.
@@ -2711,6 +2733,8 @@ A process that finds it held tries again
   An ask that runs out of its 5 s ends the pass's asks, so a CI store that does not answer holds the prune's goroutine for one ask, and a GitHub that answers no installation lookup holds it for one lookup.
   Each pass also runs the copy's retention: it keeps the rows of every head the results read can read, at any age, and deletes those of each other head from all four copy tables (`ci_heads`, `ci_head_checks`, `ci_head_statuses` and `ci_head_suites`) together 7 days after its newest revision.
   Each pass logs one INFO line `ci_head_backfill_pass` with the heads enrolled, the heads held, the heads held back for budget (`held_back`), the heads asked, the heads that wait for a revision more than an hour and the heads it deleted.
+
+- The commit status recovery pass (`statusRecovery.pass`, `cmd/dispatch/cistatuses.go`) runs every 5 minutes from one interval after start, under the lease `ci-reconcile` and on a lease-pool connection of its own, where the process has NATS and the GitHub App private key; Commit status recovery, above, says what it reads and writes and the one line each pass logs.
 
 - The GitHub rate reading (`runRateReading`, `cmd/dispatch/ratereading.go`) reads each installation of the App at start, then every 10 minutes (`githubrate.Interval`), and in the last minute before each counter reset of any installation (`githubrate.LastMinute`): the next pass is due at the earliest of the interval and, for each counter reset the reading knows and has not yet tried in its last minute, 45 s before it (`githubrate.BeforeReset`), or at once when that reset is already inside its last minute (`githubrate.Next`).
   So a pass that read an installation outside a counter's last minute and ended inside it is followed at once by a pass that reads that installation there.

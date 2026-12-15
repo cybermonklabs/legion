@@ -2,14 +2,25 @@ package main
 
 // cistatuses.go is the commit status recovery pass. The listener drops GitHub's `status` event,
 // which names no pull request, and the GitHub App is not subscribed to `status` events, so a
-// commit status reaches a head's CI record through this pass alone. It reads each open head's
+// commit status reaches a head's CI record through this pass alone. It reads the open heads'
 // commit statuses from GitHub and writes each through the CI store's writer
-// (cistore.Writer.RecordStatus), and reads and writes nothing else.
+// (cistore.Writer.RecordStatus), and reads and writes nothing else of GitHub or of the store: it
+// reads a head's record (Writer.ReadHead) to know whether to read the head at all. Dispatch's NATS
+// grant admits any write of a pull request's record in envoy_ci_state, a check run's as well as a
+// status's (natsgrant.RecordStatusCalls); only this code keeps those writes to commit statuses.
+//
+// It takes heads up as the CI reconcile's head pass of a build before this one does: an open
+// head, once its event is ciStatusesGrace old, that no pass stamped at its commit. A head whose
+// record carries it on by itself is stamped with no GitHub read; any other is read from GitHub,
+// written, and read again on ciStatusesReadBackoff while its pull request is open at that commit
+// and its record carries nothing.
 //
 // The pass goes when, with the GitHub App subscribed to `status` events, a 7-day window passes in
 // which every pass logs failed_reads=0 and recovered_statuses_new=0, the window's heads_compared
 // and statuses_compared are above zero, and the heads whose only CI evidence is commit statuses
-// answer from delivered `status` events.
+// answer from delivered `status` events. A head given up for a failure no later read mends counts
+// in heads_given_up and in no compared count, never in failed_reads, so a window whose heads were
+// all given up has heads_compared=0 and does not count.
 
 import (
 	"cmp"
@@ -79,9 +90,11 @@ var (
 	errTooManyStatusPages = fmt.Errorf("the combined status did not end within %d pages", ciStatusesMaxPages)
 )
 
-// statusRecorder is what the pass writes through: the CI store's writer, of which it calls
-// RecordStatus alone.
+// statusRecorder is what the pass reads and writes through: the CI store's writer, of which it
+// reads a head's record (ReadHead), to know whether the record carries the head, and writes its
+// commit statuses (RecordStatus), each a call on a pull request's record key alone.
 type statusRecorder interface {
+	ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error)
 	RecordStatus(context.Context, contracts.StatusObservation) (bool, error)
 }
 
@@ -133,6 +146,9 @@ type statusCounts struct {
 	// among them; givenUp those whose read failed for a reason no later read mends;
 	// withoutStatuses those whose token holds no Commit statuses, which the pass did not read.
 	failed, givenUp, withoutStatuses int
+	// carried is the heads whose record carried them on by itself, which the pass stamped with no
+	// GitHub read.
+	carried int
 	// pages is the status pages the pass asked GitHub for, which it paces.
 	pages int
 	// limit is the rate limit that ended the pass, nil for none; deadline says its own bound
@@ -160,6 +176,8 @@ type statusRecovery struct {
 	open func() (statusRecorder, error)
 	// heads reads the heads a pass takes up (pullRequestHeads).
 	heads statusHeads
+	// stamp marks a head's row taken up at its commit (stampStatusHead).
+	stamp func(ctx context.Context, head statusHead) error
 	// logger takes the pass's line and its WARN lines.
 	logger *slog.Logger
 	// pace is the pause between two status pages; zero waits for nothing.
@@ -203,6 +221,7 @@ func newStatusRecovery(natsClient *bus.Client, database *store.Store, app *auth.
 			return writer, nil
 		},
 		heads:  pullRequestHeads(database.Pool),
+		stamp:  stampStatusHead(database.Pool),
 		logger: slog.Default(),
 		pace:   ciStatusesPace,
 		bound:  ciStatusesInterval,
@@ -210,15 +229,16 @@ func newStatusRecovery(natsClient *bus.Client, database *store.Store, app *auth.
 }
 
 // statusHeadsQuery reads the heads a pass takes up: every open pull request's head Dispatch
-// stores, the rows the `pull_request` events write, whose event is at least $1 seconds old, less
-// the heads the pass waits on ($3, $4, $5); those the pass has not read first, the newest event
-// first, then those due again ($6, $7, $8 with each read time $9), the one read longest ago first;
-// at most $2 of them.
+// stores, the rows the `pull_request` events write, that no pass stamped at its commit
+// (ci_read_sha, which pull_request_heads_ci_unread indexes) and whose event is at least $1 seconds
+// old, less the heads the pass waits on ($3, $4, $5); those the pass has not read first, the newest
+// event first, then those due again ($6, $7, $8 with each read time $9), the one read longest ago
+// first; at most $2 of them.
 const statusHeadsQuery = `
 	select h.repo, h.number, h.head_sha from pull_request_heads h
 	left join unnest($6::text[], $7::bigint[], $8::text[], $9::timestamptz[]) as r(repo, number, sha, read_at)
 	  on r.repo = h.repo and r.number = h.number and r.sha = h.head_sha
-	where h.state = 'open' and h.head_sha <> ''
+	where h.state = 'open' and h.head_sha <> '' and h.ci_read_sha is distinct from h.head_sha
 	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))
 	  and not exists (
 		select 1 from unnest($3::text[], $4::bigint[], $5::text[]) as w(repo, number, sha)
@@ -309,7 +329,10 @@ func (r *statusRecovery) pass(ctx context.Context) {
 func (r *statusRecovery) takeUp(ctx context.Context, writer statusRecorder, head statusHead, c *statusCounts) (end bool) {
 	owner, name, err := refs.SplitGitHubRepo(head.repo)
 	if err != nil {
-		r.gaveUp(head, c, err)
+		r.gaveUp(ctx, head, c, err)
+		return false
+	}
+	if carried, ok := r.carries(ctx, writer, head, owner, name, c); !ok || carried {
 		return false
 	}
 	if r.limited(ctx, c, githubapp.AppScope) {
@@ -367,7 +390,9 @@ func (r *statusRecovery) takeUp(ctx context.Context, writer statusRecorder, head
 		return false
 	}
 	c.headsCompared++
-	r.readLater(head)
+	if carried, ok := r.carries(ctx, writer, head, owner, name, c); ok && !carried {
+		r.readLater(head)
+	}
 	return false
 }
 
@@ -418,7 +443,7 @@ func (r *statusRecovery) readFailed(ctx context.Context, head statusHead, c *sta
 		return true
 	}
 	if lastingFailure(err) {
-		r.gaveUp(head, c, err)
+		r.gaveUp(ctx, head, c, err)
 		return false
 	}
 	c.failed++
@@ -445,14 +470,58 @@ func lastingFailure(err error) bool {
 	return false
 }
 
-// gaveUp counts head given up for a failure no later read mends, names it at WARN, and reads it
-// again only after ciStatusesReadBackoff's cap.
-func (r *statusRecovery) gaveUp(head statusHead, c *statusCounts, err error) {
+// gaveUp counts head given up for a failure no later read mends, names it at WARN, and stamps it,
+// so no pass takes it up again at that commit.
+func (r *statusRecovery) gaveUp(ctx context.Context, head statusHead, c *statusCounts, err error) {
 	c.givenUp++
-	now := r.clock()
-	r.remember(head, statusWait{readAt: now, dueAt: now.Add(ciStatusesReadBackoff.Cap)})
 	r.logger.Warn("dispatch ci statuses: gave up a head's commit statuses: no later read mends its failure",
-		"repository", head.repo, "pr", head.number, "sha", head.sha, "retry_in", ciStatusesReadBackoff.Cap.String(), "error", err)
+		"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	r.stampRead(ctx, head)
+}
+
+// carries reads the record of head under owner/name and answers whether it carries the head on
+// by itself (cistore.Carriage.Carried): a record a listener's webhook marked that holds a check run
+// or a suite that holds the head, whose own settlement or the listener's read requests take it on,
+// or one that overflowed. A record that carries its head is stamped and counted carried. A read
+// that fails is a failed read, read again after ciStatusesFailBackoff, and answers ok false.
+func (r *statusRecovery) carries(ctx context.Context, writer statusRecorder, head statusHead, owner, name string, c *statusCounts) (carried, ok bool) {
+	record, err := writer.ReadHead(owner, name, strconv.Itoa(head.number), head.sha)
+	if err != nil {
+		c.failed++
+		retry := r.failedAgain(head)
+		r.logger.Warn("dispatch ci statuses: did not read whether a head's CI record carries it",
+			"repository", head.repo, "pr", head.number, "sha", head.sha, "retry_in", retry.String(), "error", err)
+		return false, false
+	}
+	if !record.Carried {
+		return false, true
+	}
+	c.carried++
+	r.stampRead(ctx, head)
+	return true, true
+}
+
+// stampRead marks head taken up at its commit and forgets its wait. A stamp that fails is named at
+// WARN, and a later pass takes the head up again.
+func (r *statusRecovery) stampRead(ctx context.Context, head statusHead) {
+	delete(r.waits, head)
+	if err := r.stamp(ctx, head); err != nil {
+		r.logger.Warn("dispatch ci statuses: did not stamp a head it took up",
+			"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	}
+}
+
+// stampStatusHead stamps a head on pool: its row's ci_read_sha becomes the head it was taken up
+// at, only where the row still holds that head and not that stamp already, so a head an event
+// moved since stays unread for the next pass.
+func stampStatusHead(pool *store.Pool) func(context.Context, statusHead) error {
+	return func(ctx context.Context, head statusHead) error {
+		_, err := pool.Exec(ctx, `
+			update pull_request_heads set ci_read_sha = $3
+			where repo = $1 and number = $2 and head_sha = $3 and ci_read_sha is distinct from $3`,
+			head.repo, head.number, head.sha)
+		return err
+	}
 }
 
 // readLater remembers a read of head that took every status it could, and when it is due again.
@@ -555,6 +624,7 @@ func (r *statusRecovery) clock() time.Time {
 func (r *statusRecovery) report(c *statusCounts, calls int64, took time.Duration) {
 	attrs := []any{
 		"heads", c.heads,
+		"heads_carried", c.carried,
 		"heads_compared", c.headsCompared,
 		"statuses_compared", c.statusesCompared,
 		"recovered_statuses_new", c.recovered,

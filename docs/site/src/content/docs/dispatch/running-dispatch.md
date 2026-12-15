@@ -502,8 +502,11 @@ itself.
 
 ### GitHub reads
 
-Three background loops read GitHub. Each runs under a lease, so one server makes each read in each
-period. `github` holds one entry for each loop, in this order:
+Four background loops read GitHub, each under a lease, so one server makes each read in each
+period. The commit status recovery pass, which reads the commit statuses of the open pull request
+heads whose CI record does not carry them every 5 minutes, records no attempt here: its one log
+line per pass says what it read. `github` holds one entry for each of the other three loops, in
+this order:
 
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes.
@@ -681,7 +684,8 @@ before. It holds:
   used count is the largest observed in the established window, not necessarily the latest answer.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
-  (two of the loops above), `webhook_intake` (the delivery intakes), `api`
+  (two of the loops above), `ci_statuses` (the commit status recovery pass), `webhook_intake` (the
+  delivery intakes), `api`
   (the API and the GitHub proxy), `rate_reading` (the reading itself) and `other` (anything
   else). `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token;
   today it calls with the App's own credential alone.

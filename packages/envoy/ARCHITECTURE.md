@@ -35,7 +35,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
 
 - `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
-  Dispatch writes nothing to it, and the listener drops GitHub's `status` event, which names no pull request, so a commit status reaches the record only through the CI store's writer (`cistore.Writer.RecordStatus`).
+  The listener drops GitHub's `status` event, which names no pull request, so a commit status reaches the record only through the CI store's writer (`cistore.Writer.RecordStatus`), which Dispatch's commit status recovery pass calls (`cmd/dispatch/cistatuses.go`), its one write to the store beside intake's read requests.
   A commit status is a separate entry from a check run with the same name, so a check run cannot retire that status (`internal/cistore/cistore.go`).
 
 - `cmd/natstail` prints the envelopes on a NATS subject;

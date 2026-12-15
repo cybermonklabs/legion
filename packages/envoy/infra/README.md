@@ -6042,6 +6042,9 @@ daemon's state lane); the info, pull and acknowledgements of its durable
 `NakWithDelay` and `InProgress`); the other two calls of intake's read request
 (`natsgrant.ReadRequestCalls()`), the put of a request's key `$KV.envoy_ci_state.ci.ask.*.*.*`
 and that key's direct get `$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*`;
+the two other calls of its commit status recovery pass's write (`natsgrant.RecordStatusCalls()`),
+the put of a pull request's record `$KV.envoy_ci_state.*.*.*.*` and that key's direct get
+`$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.*.*.*.*`;
 the key-value calls for `envoy_webhook_redelivery`; publication of every session's agent-stream
 control subject;
 subscription to the inbox prefix of its reader of the CI revisions,
@@ -6087,23 +6090,31 @@ have the durable's revisions sent to a reply subject of its choosing. The read r
 the bucket's stream info, which opens Dispatch's handle of `envoy_ci_state`, the put of a request
 (`kvask.Ask`'s create), and the direct get that create makes of a key it found written, to tell a
 request that waits from one intake answered and deleted; a request's key has five tokens
-(`cievidence.AskKey`), so the put reaches no pull request's record, whose key has four. Those three
-are all the set holds of `envoy_ci_state`: it writes and reads no pull request's record, watches
-nothing of the bucket, and creates, updates and raises none of its stream; the listener makes and
-keeps the bucket. The listener beside `envoy-dispatch` shares this user and keeps each bucket of the
+(`cievidence.AskKey`), so the put reaches no pull request's record, whose key has four. The
+commit status write's calls are the same stream info, the put of a pull request's record, a key of
+four tokens (`cistore.Key`), and the direct get the CI store's writer makes of the record before
+each write; a verify request's and a listener read request's keys have five tokens, so neither
+reaches one. Those five are all the set holds of `envoy_ci_state`: it watches nothing of the
+bucket, answers no verify or read request, and creates, updates and raises none of its stream; the
+listener makes and keeps the bucket. The set admits any write of a pull request's record, a check
+run's as well as a status's, since a grant tells no record from another by its subject: only the
+pass's code (`cmd/dispatch/cistatuses.go`) keeps Dispatch's writes there to commit statuses. The
+listener beside `envoy-dispatch` shares this user and keeps each bucket of the
 base entries, so where it finds `envoy_ci_state` with fewer copies than `ENVOY_NATS_REPLICAS`, the
 server refuses its keeper's raise, and it logs `envoy nats keeper could not raise a bucket` at WARN
 at each 30-second pass until a listener whose grant holds the raise raises it.
 `natsgrant`'s `TestDispatchsGrantBindsTheCIRevisionsDurable` runs the set on a server, binding,
 pulling and acknowledging the durable and refused each create, update and delete of a consumer and
 both gets on the stream; `TestTheReadRequestCallsAreTheCallsAnAskMakes` runs `kvask.Ask` under the
-read request's calls alone; and
-`TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndWritesTheRedeliveryBucket` holds the set
-to those calls of `envoy_ci_state` and to the key-value calls of `envoy_webhook_redelivery`, and
-on a server asks a read, puts the redelivery bucket's cursor and is refused a record's put and a
-consumer create.
-`core/dispatch_permissions_live_test.go`'s `TestDispatchAsksAReadUnderItsGrantOnARealServer` runs
-Dispatch's sender of the read request under the rendered set on both images.
+read request's calls alone; `TestTheRecordStatusCallsAreTheCallsAStatusWriteMakes` runs the CI
+store's writer's status write under the commit status write's calls alone; and
+`TestDispatchsGrantPutsOnlyReadRequestsAndRecordsInTheCIBucketAndWritesTheRedeliveryBucket` holds
+the set to those calls of `envoy_ci_state` and to the key-value calls of
+`envoy_webhook_redelivery`, and on a server asks a read, records two statuses, puts the redelivery
+bucket's cursor and is refused a verify answer, a read request's answer, a write to
+`envoy_ci_evidence` and a consumer create.
+`core/dispatch_permissions_live_test.go`'s `TestDispatchAsksAReadAndRecordsAStatusUnderItsGrantOnARealServer`
+runs Dispatch's sender of the read request and the status write under the rendered set on both images.
 
 Seven grants have no static set on a hub with the auth callout, since no such hub renders a user
 for them: the auth service alone answers them, to the `BROKER_NATS_SERVICES` entries of kinds

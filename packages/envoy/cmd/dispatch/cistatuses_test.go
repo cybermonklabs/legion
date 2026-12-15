@@ -42,6 +42,7 @@ type statusRig struct {
 	mu       sync.Mutex
 	requests []string
 	answers  map[string]statusAnswer
+	stamped  []statusHead
 	now      time.Time
 }
 
@@ -161,9 +162,58 @@ func (rig *statusRig) recovery(heads ...statusHead) *statusRecovery {
 			return writer, nil
 		},
 		heads: func(_ context.Context, plan statusPlan) ([]statusHead, error) {
-			return slices.DeleteFunc(slices.Clone(heads), func(head statusHead) bool { return slices.Contains(plan.waiting, head) }), nil
+			return slices.DeleteFunc(slices.Clone(heads), func(head statusHead) bool {
+				return slices.Contains(plan.waiting, head) || slices.Contains(rig.stampedHeads(), head)
+			}), nil
+		},
+		stamp: func(_ context.Context, head statusHead) error {
+			rig.mu.Lock()
+			defer rig.mu.Unlock()
+			rig.stamped = append(rig.stamped, head)
+			return nil
 		},
 		now: rig.clock,
+	}
+}
+
+func (rig *statusRig) stampedHeads() []statusHead {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	return slices.Clone(rig.stamped)
+}
+
+// A head whose CI record carries it on by itself, here one that overflowed, is stamped with no
+// GitHub read: the pass sends no status read for it, writes nothing, and counts it carried and not
+// compared, so the pass is not clean. A head with no record is read and not stamped, since a
+// record of statuses alone carries nothing, and is read again once due. The mutation that reads a
+// carried head anyway fails here on the status request it sends.
+func TestTheStatusPassStampsAHeadWhoseRecordCarriesItWithNoGitHubRead(t *testing.T) {
+	t.Parallel()
+	rig := newStatusRig(t)
+	carried := statusHead{repo: "acme/widgets", number: 11, sha: strings.Repeat("e", 40)}
+	bare := statusHead{repo: "acme/widgets", number: 12, sha: strings.Repeat("f", 40)}
+	record, err := json.Marshal(cistore.State{Owner: "acme", Repo: "widgets", Number: "11", SHA: carried.sha, Overflowed: true})
+	if err != nil {
+		t.Fatalf("encode the carried record: %v", err)
+	}
+	if _, err := rig.store.Put(cistore.Key("acme", "widgets", "11", carried.sha), record); err != nil {
+		t.Fatalf("store the carried record: %v", err)
+	}
+	rig.answer(bare.sha, statuses(bare.sha, "ci/build", "success"))
+	fields, _ := rig.pass(t, rig.recovery(carried, bare))
+	requireFields(t, "the pass", fields, map[string]string{
+		"heads": "2", "heads_carried": "1", "heads_compared": "1", "statuses_compared": "1", "recovered_statuses_new": "1", "failed_reads": "0",
+	})
+	if stamped := rig.stampedHeads(); !slices.Equal(stamped, []statusHead{carried}) {
+		t.Errorf("the pass stamped %+v, want the carried head alone", stamped)
+	}
+	for _, request := range rig.sent() {
+		if strings.Contains(request, carried.sha) {
+			t.Errorf("the pass sent GitHub %s for a head whose record carries it", request)
+		}
+	}
+	if state := rig.record(t, carried); len(state.Statuses) != 0 {
+		t.Errorf("the pass wrote statuses %v into the carried head's record", state.Statuses)
 	}
 }
 
@@ -320,9 +370,10 @@ func TestTheStatusPassCountsAsCleanOnlyWhenItComparedStatusesWithNoFailure(t *te
 
 // The pass's read of the heads (pullRequestHeads) takes the open heads Dispatch stores whose event
 // is at least the grace old, and leaves out a closed or merged pull request, a head with no
-// commit, a head whose event is newer than the grace and a head the plan waits on. It takes first
-// the heads the pass has not read, the newest event first, then the heads due again, the one read
-// longest ago first, and at most the plan's limit.
+// commit, a head whose event is newer than the grace, a head a pass stamped at its commit
+// (ci_read_sha) and a head the plan waits on. It takes first the heads the pass has not read, the
+// newest event first, then the heads due again, the one read longest ago first, and at most the
+// plan's limit. The pass's stamp (stampStatusHead) leaves the head out of the next read.
 func TestTheStatusPassReadsTheOpenHeadsPastTheGraceInTurn(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -340,13 +391,19 @@ func TestTheStatusPassReadsTheOpenHeadsPastTheGraceInTurn(t *testing.T) {
 		{6, "", "open", 60},
 		{7, sha("7"), "open", 90},
 		{8, sha("8"), "open", 120},
+		{9, sha("9"), "open", 60},
 	} {
 		if _, err := database.Pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state, event_at)
 			values ('acme/widgets', $1, $2, $3, now() - make_interval(mins => $4))`, row.number, row.sha, row.state, row.eventMinute); err != nil {
 			t.Fatalf("store head %d: %v", row.number, err)
 		}
 	}
-	head := func(number int, c string) statusHead { return statusHead{repo: "acme/widgets", number: number, sha: sha(c)} }
+	if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set ci_read_sha = head_sha where number = 9`); err != nil {
+		t.Fatalf("stamp head 9: %v", err)
+	}
+	head := func(number int, c string) statusHead {
+		return statusHead{repo: "acme/widgets", number: number, sha: sha(c)}
+	}
 	read := pullRequestHeads(database.Pool)
 	readAt := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
 	got, err := read(t.Context(), statusPlan{
@@ -361,7 +418,7 @@ func TestTheStatusPassReadsTheOpenHeadsPastTheGraceInTurn(t *testing.T) {
 	}
 	want := []statusHead{head(1, "1"), head(7, "7"), head(8, "8")}
 	if !slices.Equal(got, want) {
-		t.Errorf("the heads read = %+v, want %+v: head 1 not read yet, then 7 read before 8; 2 waits, 3 is inside the grace, 4 and 5 are not open, 6 names no commit", got, want)
+		t.Errorf("the heads read = %+v, want %+v: head 1 not read yet, then 7 read before 8; 2 waits, 3 is inside the grace, 4 and 5 are not open, 6 names no commit, 9 is stamped", got, want)
 	}
 	got, err = read(t.Context(), statusPlan{grace: ciStatusesGrace, limit: 2})
 	if err != nil {
@@ -369,5 +426,15 @@ func TestTheStatusPassReadsTheOpenHeadsPastTheGraceInTurn(t *testing.T) {
 	}
 	if want := []statusHead{head(2, "2"), head(1, "1")}; !slices.Equal(got, want) {
 		t.Errorf("the heads read with none read before and a limit of 2 = %+v, want the two newest events %+v", got, want)
+	}
+	if err := stampStatusHead(database.Pool)(t.Context(), head(1, "1")); err != nil {
+		t.Fatalf("stamp head 1: %v", err)
+	}
+	got, err = read(t.Context(), statusPlan{grace: ciStatusesGrace, limit: 10})
+	if err != nil {
+		t.Fatalf("read the heads once 1 is stamped: %v", err)
+	}
+	if want := []statusHead{head(2, "2"), head(7, "7"), head(8, "8")}; !slices.Equal(got, want) {
+		t.Errorf("the heads read once the pass stamped head 1 = %+v, want %+v", got, want)
 	}
 }

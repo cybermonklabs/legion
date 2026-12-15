@@ -203,7 +203,9 @@ commit status: whether CI is red at a head reaches the daemon as Envoy's settled
 that head's check runs and commit statuses, which is also where it reads whether a required check
 is green on a conflicting head. The settlement names each commit status the record holds with its
 state; Envoy's webhook intake repairs a check a webhook missed, and Dispatch reads CI from its copy
-of intake's record.
+of intake's record. No event delivers a commit status, so Dispatch's commit status recovery pass
+reads the commit statuses of each open head whose record does not carry it, where the Envoy App's
+token holds the Commit statuses permission, and writes them into the record.
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
 The read as the workflow runtime starts and the read after a handoff can bring the record up
