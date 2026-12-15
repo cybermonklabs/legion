@@ -12,7 +12,7 @@ var c5Helpers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
 	"Workflow.step_good", "Workflow.Ok.enter", "Workflow.Ok.returnWork",
 	"Workflow.ok_moot_owe_frame", "Workflow.ok_moot_mergeBase", "Workflow.ok_moot_takeMerge",
 	"Workflow.merge_take_cause_coverage", "Workflow.merge_base_cause_coverage",
-	"Workflow.merged_with_owed_refutes_old_moot_contract")
+	"Workflow.merged_with_owed_refutes_old_moot_contract", "Workflow.workflow_moot_kind", "Workflow.workflow_moot_reason")
 
 var c5Frames = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Frames",
 	"Workflow.C5Frames.lines_refl", "Workflow.C5Frames.linked_of_fields", "Workflow.C5Frames.linked_getD",
@@ -37,7 +37,9 @@ func TestLean_merge_base_cause_coverage(t *testing.T) {
 func TestLean_merged_with_owed_refutes_old_moot_contract(t *testing.T) {
 	c5Helpers.Check(t, "Workflow.merged_with_owed_refutes_old_moot_contract")
 }
-func TestLean_C5Frames_lines_refl(t *testing.T) { c5Frames.Check(t, "Workflow.C5Frames.lines_refl") }
+func TestLean_workflow_moot_kind(t *testing.T)   { c5Helpers.Check(t, "Workflow.workflow_moot_kind") }
+func TestLean_workflow_moot_reason(t *testing.T) { c5Helpers.Check(t, "Workflow.workflow_moot_reason") }
+func TestLean_C5Frames_lines_refl(t *testing.T)  { c5Frames.Check(t, "Workflow.C5Frames.lines_refl") }
 func TestLean_C5Frames_linked_of_fields(t *testing.T) {
 	c5Frames.Check(t, "Workflow.C5Frames.linked_of_fields")
 }

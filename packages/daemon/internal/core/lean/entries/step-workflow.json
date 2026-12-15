@@ -22,6 +22,8 @@
     { "name": "Workflow.merge_take_cause_coverage", "module": "Cores.Workflow.C5", "test": "TestLean_merge_take_cause_coverage" },
     { "name": "Workflow.merge_base_cause_coverage", "module": "Cores.Workflow.C5", "test": "TestLean_merge_base_cause_coverage" },
     { "name": "Workflow.merged_with_owed_refutes_old_moot_contract", "module": "Cores.Workflow.C5", "test": "TestLean_merged_with_owed_refutes_old_moot_contract" },
+    { "name": "Workflow.workflow_moot_kind", "module": "Cores.Workflow.C5", "test": "TestLean_workflow_moot_kind" },
+    { "name": "Workflow.workflow_moot_reason", "module": "Cores.Workflow.C5", "test": "TestLean_workflow_moot_reason" },
     { "name": "Workflow.C5Frames.lines_refl", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_lines_refl" },
     { "name": "Workflow.C5Frames.linked_of_fields", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_linked_of_fields" },
     { "name": "Workflow.C5Frames.linked_getD", "module": "Cores.Workflow.C5Frames", "test": "TestLean_C5Frames_linked_getD" },
