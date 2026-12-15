@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // windowCaller is the caller kind the rate reading's lines name the window's calls by: the value
@@ -55,7 +56,7 @@ func (r rateHeaders) RoundTrip(request *http.Request) (*http.Response, error) {
 // fails.
 func TestWindowCallerCountsEveryGitHubCallOfTheWindow(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	x := newPair(t)
 	h := x.h
 	ctx := t.Context()

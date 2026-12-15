@@ -8,11 +8,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestBotRepositoryReceivesOneJudgedEvaluationAfterEachBoot(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	for _, wants := range []bool{false, true} {
 		name := "control_without_bot"
 		if wants {
@@ -61,7 +62,7 @@ func TestBotRepositoryReceivesOneJudgedEvaluationAfterEachBoot(t *testing.T) {
 
 func TestBotReplicaReceivesTheInputAnotherReplicaAlreadyJudged(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	x := newPair(t)
 	h := x.h
 	first := h.Evaluator
@@ -107,7 +108,7 @@ func TestBotReplicaReceivesTheInputAnotherReplicaAlreadyJudged(t *testing.T) {
 
 func TestPrintBotBootJudgementRespectsRefusedCheckMintBackoff(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	x := newPair(t)
 	h := x.h
 	h.Pass()

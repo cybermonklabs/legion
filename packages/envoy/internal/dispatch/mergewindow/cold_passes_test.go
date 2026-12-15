@@ -208,7 +208,7 @@ func (cw *coldConflictWorker) stats(base string) (totalReqs, passReqs, passAnswe
 // drops old-base answers when BaseSHA moves.
 func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 
 	const (
 		prCount           = 24

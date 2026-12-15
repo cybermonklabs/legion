@@ -221,7 +221,7 @@ func deliverEvaluation(t *testing.T, pool *store.Pool, bot *mergebot.Bot, repo s
 // but cannot reclassify or retime that already observed removal.
 func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	pool := storetest.Open(t).Pool
 	s := mergebotstore.New(pool)
 	gh := newFakeReads(t)
@@ -300,7 +300,7 @@ func TestMergeBotRecordsOneOutcomeForEachHeadThatEnded(t *testing.T) {
 // outcome remains when the same head later re-enters the queue or CI concludes.
 func TestObservedExitRemainsWhenTheSameHeadReturns(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	pool := storetest.Open(t).Pool
 	s := mergebotstore.New(pool)
 	gh := newFakeReads(t)

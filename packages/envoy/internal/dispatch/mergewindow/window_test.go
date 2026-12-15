@@ -786,7 +786,7 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	})
 	t.Run("never read, through the evaluator: no give-way until 15 minutes after its first pass", func(t *testing.T) {
 		t.Parallel()
-		requireDatabaseInCI(t)
+		storetest.RequireDatabaseInCI(t)
 		x := newPair(t)
 		x.h.Approve(2, x.q)
 		if _, err := x.h.Store.Pool.Exec(t.Context(), `delete from merge_window_repositories`); err != nil {
@@ -813,7 +813,7 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	// first's give-way, and then a title of its own.
 	t.Run("never read, two replicas starting 10 minutes apart give way alike", func(t *testing.T) {
 		t.Parallel()
-		requireDatabaseInCI(t)
+		storetest.RequireDatabaseInCI(t)
 		x := newPair(t)
 		x.h.Approve(2, x.q)
 		if _, err := x.h.Store.Pool.Exec(t.Context(), `delete from merge_window_repositories`); err != nil {
@@ -890,7 +890,7 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 // row fails.
 func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	// requireNext fails the test unless step answered its next pass no later than bound.
 	requireNext := func(t *testing.T, step string, next, bound time.Time) {
 		t.Helper()

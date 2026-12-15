@@ -269,7 +269,7 @@ func zipOf(t *testing.T, name string, data []byte) []byte {
 // because it wrote nothing.
 func TestMergeBotPrintWritesNothing(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	for _, row := range []struct {
 		name string
 		// set up GitHub and the queue reads, and answers the evaluation the pass hands the bot.

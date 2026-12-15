@@ -69,6 +69,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -414,6 +415,50 @@ func ready(t testing.TB) {
 	shared.once.Do(func() { shared.err = openAdmin(raw, end, bounded) })
 	if shared.err != nil {
 		t.Fatalf("open the admin pool: %v", shared.err)
+	}
+}
+
+// RequireDatabaseInCI skips t where no server is named, and fails it on GitHub Actions, where
+// every job that runs these tests names one and a skip would count as a pass
+// (testdb.SkipOutsideCI). A test calls it before anything that would hide the skip: Open skips a
+// subtest alone, and a test whose checks after its subtests read what they found would judge a
+// subtest that skipped, and found nothing, as one that passed.
+func RequireDatabaseInCI(t testing.TB) {
+	t.Helper()
+	if _, set, _ := serverFromEnv(); !set {
+		testdb.SkipOutsideCI(t, "set %s or a populated variable named by %s to run this test", DatabaseURLEnv, DatabaseURLFromEnv)
+	}
+}
+
+// RequireSkipWithoutADatabase runs row, a top-level test of binary, again in a child of t
+// (testwait.RunChild) with no server named and outside GitHub Actions, and fails t unless row
+// starts there and skips. CI names a server, so no other run reads row without one. The caller
+// names binary, os.Args[0], as RunChild says. The child's -timeout of two minutes is a hang guard:
+// such a run skips in under a second.
+func RequireSkipWithoutADatabase(t testing.TB, binary, row string) {
+	t.Helper()
+	out, stderr, err := testwait.RunChild(t, binary, 2*time.Minute, "^"+row+"$",
+		DatabaseURLEnv+"=", DatabaseURLFromEnv+"=", "GITHUB_ACTIONS=")
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		t.Fatalf("start the run of %s without a database: %v", row, err)
+	}
+	// A -test.run that matches no test exits 0 with no skip to read, so a renamed row would leave
+	// this check passing on nothing.
+	if !strings.Contains(out, "=== RUN   "+row+"\n") {
+		t.Fatalf("UNKNOWN: the run without a database never started %s (exit: %v):\n%s\nstderr:\n%s", row, err, out, stderr)
+	}
+	// A panic ends the whole child binary, so in a run without a database every other test of the
+	// package would lose its result too. Go writes it to stderr and exits non-zero.
+	if err != nil && strings.Contains(stderr, "panic: ") {
+		t.Fatalf("%s panicked in a run without a database:\n%s\nstderr:\n%s", row, out, stderr)
+	}
+	if err != nil {
+		t.Fatalf("the run of %s without a database exited with %v, want 0:\n%s\nstderr:\n%s", row, err, out, stderr)
+	}
+	// A pass is no answer either: it passed on checks that read no database.
+	if !strings.Contains(out, "--- SKIP: "+row+" (") {
+		t.Fatalf("%s did not skip in a run without a database:\n%s", row, out)
 	}
 }
 

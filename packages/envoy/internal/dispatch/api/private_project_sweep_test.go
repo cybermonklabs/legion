@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -45,6 +46,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // sweepKinds are the kinds of object a route's path can name first, each as the path's first
@@ -295,6 +297,8 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 		}
 		byKind[kind] = append(byKind[kind], route)
 	}
+	// The walk's count, read after its kinds, stays at zero where every kind skipped.
+	storetest.RequireDatabaseInCI(t)
 	// written counts whole tables, so no two routes of one server may write at once: each kind of
 	// object has a server of its own, whose routes run one after another, and the kinds run beside
 	// each other. The counts are read once the group has returned, when every kind has.
@@ -360,6 +364,14 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 	if refused.Load() == 0 {
 		t.Fatal("the walk reached no route's project check")
 	}
+}
+
+// TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOneSkipsWithoutADatabase: the walk
+// skips in a run with no database, rather than fail with "the walk reached no route's project
+// check" when every kind skipped.
+func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOneSkipsWithoutADatabase(t *testing.T) {
+	t.Parallel()
+	storetest.RequireSkipWithoutADatabase(t, os.Args[0], "TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne")
 }
 
 // foreignKeys is the keys that an answer's issues list names.

@@ -24,7 +24,7 @@ import (
 // pass posts again. Each phase has a publication pending, so a pass that runs must post.
 func TestAPassStandsDownOnARefusedSetting(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
@@ -67,7 +67,7 @@ func TestAPassStandsDownOnARefusedSetting(t *testing.T) {
 // which the window's snapshot (delivery.LoadWindowSnapshot) does not read.
 func TestAPassStandsDownWhenTheSettingReadFails(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	w := &writes{h: h}
 	h.Issue("ACME-1", "ACME", 2, "M")

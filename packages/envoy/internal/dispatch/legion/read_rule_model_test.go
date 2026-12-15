@@ -1833,6 +1833,8 @@ func logCount(value slog.Value) uint64 {
 // TestARefusedHandBackCannotPayForARepeatedCount holds the oracle to a refused decision,
 // followed by a new hold and a defective redelivery that repeats its count.
 func TestARefusedHandBackCannotPayForARepeatedCount(t *testing.T) {
+	// A child that skipped exits 0, which the check below would read as an accepted count.
+	storetest.RequireDatabaseInCI(t)
 	const child = "LEGION_HOLD_TRACE_CHILD"
 	if os.Getenv(child) != "1" {
 		out, stderr, err := testwait.RunChild(t, os.Args[0], 2*time.Minute,
@@ -1868,6 +1870,14 @@ func TestARefusedHandBackCannotPayForARepeatedCount(t *testing.T) {
 	}
 	m.checkHandBacks(0)
 	t.Fatal("the oracle accepted the repeated hand-back")
+}
+
+// TestARefusedHandBackCannotPayForARepeatedCountSkipsWithoutADatabase: the row skips in a run with
+// no database, rather than fail with "child did not reject the repeated count" when its child
+// skipped.
+func TestARefusedHandBackCannotPayForARepeatedCountSkipsWithoutADatabase(t *testing.T) {
+	t.Parallel()
+	storetest.RequireSkipWithoutADatabase(t, os.Args[0], "TestARefusedHandBackCannotPayForARepeatedCount")
 }
 
 // TestHoldDecisionTraceDiscardsRolledBackStatements checks that an aborted owe does not shift the

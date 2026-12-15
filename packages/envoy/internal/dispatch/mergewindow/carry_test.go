@@ -299,7 +299,7 @@ func TestAHeldApprovalCarryLeavesTimeForConflictQuestions(t *testing.T) {
 	// The test logs where its time goes, the shared fixture's span and the rest's: the evaluator's
 	// log lines mark no end of the fixture, and go test -json gives a parallel test other tests' lines.
 	start := time.Now()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	fixture := time.Since(start)
 	o := h.Origin
@@ -335,7 +335,7 @@ func TestAHeldApprovalCarryLeavesTimeForConflictQuestions(t *testing.T) {
 func TestAPartialCarryKeepsAnsweredBases(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	fixture := time.Since(start)
 	o := h.Origin
@@ -374,7 +374,7 @@ func TestAPartialCarryKeepsAnsweredBases(t *testing.T) {
 func TestAPartialCarryRetriesOnlyUnansweredPairs(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	fixture := time.Since(start)
 	base := h.Origin.SHA("main")

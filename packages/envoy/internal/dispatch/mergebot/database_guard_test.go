@@ -15,7 +15,7 @@ const databaseGuardReached = "database guard reached Postgres"
 
 func TestDatabaseGuardHonorsStoretestConfiguration(t *testing.T) {
 	if os.Getenv(databaseGuardChild) == "1" {
-		requireDatabaseInCI(t)
+		storetest.RequireDatabaseInCI(t)
 		database := storetest.Open(t)
 		var one int
 		if err := database.Pool.QueryRow(t.Context(), "select 1").Scan(&one); err != nil || one != 1 {
@@ -25,7 +25,7 @@ func TestDatabaseGuardHonorsStoretestConfiguration(t *testing.T) {
 		return
 	}
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	raw := os.Getenv(storetest.DatabaseURLEnv)
 	if from := os.Getenv(storetest.DatabaseURLFromEnv); from != "" && os.Getenv(from) != "" {
 		raw = os.Getenv(from)

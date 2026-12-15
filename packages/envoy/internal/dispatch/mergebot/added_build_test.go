@@ -22,7 +22,7 @@ import (
 // change it reads of #3.
 func TestMergeBotReadsAnAddedBuildFileAsAddedForTheCause(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	pool := storetest.Open(t).Pool
 	s := mergebotstore.New(pool)
 	g, client := newRecordingGitHub(t)

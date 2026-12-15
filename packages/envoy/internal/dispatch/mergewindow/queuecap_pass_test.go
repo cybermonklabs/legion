@@ -60,7 +60,7 @@ func newCapHarness(t *testing.T) (*mergewindowtest.Harness, *writes, map[int]str
 // merger; and a new value of the setting changes the next pass's verdicts.
 func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
 	setting("o/r=1")
 	h.Pass()
@@ -99,7 +99,7 @@ func TestTheEvaluatorPostsWhatTheQueueCapSettingDecides(t *testing.T) {
 // waits until the backlog leaves the hour, then posts.
 func TestTheEvaluatorKeepsHalfOfEachPostBoundForCreates(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
 	setting("o/r=1")
 	h.Reconcile()
@@ -130,7 +130,7 @@ func TestTheEvaluatorKeepsHalfOfEachPostBoundForCreates(t *testing.T) {
 // numbers are patched, and #1's wait until the backlog leaves the hour.
 func TestAnAdoptedRunIsPostedWhenThePassAdoptsIt(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
 	setting("o/r=1")
 	h.Reconcile()
@@ -162,7 +162,7 @@ func TestAnAdoptedRunIsPostedWhenThePassAdoptsIt(t *testing.T) {
 // one attempt after the pass's creates, the stay's patch posts and #3's waits.
 func TestTheEvaluatorPostsTheStayPatchOfAWaitsRunOnTheWholeBound(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
 	setting("o/r=1")
 	h.Reconcile()
@@ -283,7 +283,7 @@ func (x *twoRepositories) grow(repos ...string) {
 // repositories' heads interleaved.
 func TestTheEvaluatorPostsEveryCreateBeforeAnyPatchAndPatchesStalestFirstAcrossRepositories(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	x := newTwoRepositories(t)
 	h, w, heads := x.h, x.w, x.heads
 	h.Pass()
@@ -317,7 +317,7 @@ func TestTheEvaluatorPostsEveryCreateBeforeAnyPatchAndPatchesStalestFirstAcrossR
 // token, and o/r's patches post with a new one.
 func TestTheEvaluatorReadsTheCheckTokenAgainBeforeARepositorysPatches(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	x := newTwoRepositories(t)
 	h, w, heads := x.h, x.w, x.heads
 	h.Pass()
@@ -348,7 +348,7 @@ func TestTheEvaluatorReadsTheCheckTokenAgainBeforeARepositorysPatches(t *testing
 // first one keeps the grant it read before.
 func TestTheEvaluatorLogsAMissingChecksWriteOnceWhicheverMintFindsIt(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	x := newTwoRepositories(t)
 	h := x.h
 	var logged logtest.Buffer
@@ -395,7 +395,7 @@ func TestTheEvaluatorLogsAMissingChecksWriteOnceWhicheverMintFindsIt(t *testing.
 // and the test fails.
 func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	x := newTwoRepositories(t)
 	h, w, heads := x.h, x.w, x.heads
 	h.Pass()
@@ -455,7 +455,7 @@ func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testin
 // head alone would post its success before the two failures.
 func TestTheEvaluatorPostsEveryFailureBeforeAnySuccess(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.RequireChecks("ci-ok", mergewindow.CheckRunName)
 	w := &writes{h: h}
@@ -506,7 +506,7 @@ func TestTheEvaluatorPostsEveryFailureBeforeAnySuccess(t *testing.T) {
 // judges #3, and with its own entry still counted it waits behind #2 and #1.
 func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
 	setting("o/r=1")
 	h.Reconcile()
@@ -529,7 +529,7 @@ func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *t
 // takes the free place, and #3 waits behind #1.
 func TestTheEvaluatorKeepsTheRunOfADequeuedPullRequestUntilTheQueueIsRead(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
 	setting("o/r=1")
 	h.Reconcile()
@@ -550,7 +550,7 @@ func TestTheEvaluatorKeepsTheRunOfADequeuedPullRequestUntilTheQueueIsRead(t *tes
 // cap on a pull request in the queue, and nothing after the read finds it queued again.
 func TestTheEvaluatorKeepsTheRunOfAPullRequestInTheQueueWhileALateEnqueueWaitsForARead(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
 	setting("o/r=1")
 	h.Reconcile()
@@ -571,7 +571,7 @@ func TestTheEvaluatorKeepsTheRunOfAPullRequestInTheQueueWhileALateEnqueueWaitsFo
 // those two again.
 func TestQueueCapEvaluatorTracksRequiredCheckChanges(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h, w, heads, setting := newCapHarness(t)
 	setting("o/r=1")
 	h.RequireChecks("ci-ok")

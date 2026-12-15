@@ -16,7 +16,7 @@ import (
 
 func TestTruncatedChangesPublishUnknownWithoutRetry(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	pool := storetest.Open(t).Pool
 	s := mergebotstore.New(pool)
 	gh := newFakeReads(t)
@@ -59,7 +59,7 @@ func TestCauseReadsRetryUntilOutcomeReachEnds(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			requireDatabaseInCI(t)
+			storetest.RequireDatabaseInCI(t)
 			pool := storetest.Open(t).Pool
 			s := mergebotstore.New(pool)
 			gh := newFakeReads(t)
@@ -111,7 +111,7 @@ func TestCauseReadsRetryUntilOutcomeReachEnds(t *testing.T) {
 
 func TestUnreadableArtifactCanRecoverBeforeReachEnds(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	pool := storetest.Open(t).Pool
 	s := mergebotstore.New(pool)
 	gh := newFakeReads(t)

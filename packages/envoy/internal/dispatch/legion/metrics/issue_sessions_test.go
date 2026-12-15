@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -1812,6 +1813,8 @@ var emptyLogCases = []struct {
 // The real cases, full-head check and each control run beside one another on independent clones.
 // Each parallel subtest owns its testing.T, so a failed migration ends only its own scenario.
 func TestAnEmptyLogOwesNoFill(t *testing.T) {
+	// The controls below read their cases' findings, which a case that skipped leaves empty.
+	storetest.RequireDatabaseInCI(t)
 	t.Run("the fill-row migration", func(t *testing.T) {
 		t.Parallel()
 		for _, c := range emptyLogCases {
@@ -1877,4 +1880,12 @@ func TestAnEmptyLogOwesNoFill(t *testing.T) {
 			requireControlFails(t, control.name, all, control.fails...)
 		})
 	}
+}
+
+// TestAnEmptyLogOwesNoFillSkipsWithoutADatabase: TestAnEmptyLogOwesNoFill skips in a run with no
+// database, as the other tests of this package that open one do, rather than fail each control
+// with "passed every check" when no check ran.
+func TestAnEmptyLogOwesNoFillSkipsWithoutADatabase(t *testing.T) {
+	t.Parallel()
+	storetest.RequireSkipWithoutADatabase(t, os.Args[0], "TestAnEmptyLogOwesNoFill")
 }

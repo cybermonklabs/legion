@@ -68,7 +68,7 @@ func cleanWorker(t *testing.T, method int) *conflicts.Client {
 // and replaces the stale success; after that its passes, and another replica's of it, skip.
 func TestACompletedInputStandsOnlyForItsBuild(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	x := newPair(t)
 	h, w := x.h, x.w
 	h.Approve(2, x.q)
@@ -111,7 +111,7 @@ func TestACompletedInputStandsOnlyForItsBuild(t *testing.T) {
 // it is not kept, and the pass is not complete, so the next pass asks again.
 func TestAnAnswerOfAnotherMethodPostsNoSuccess(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	x := newPair(t)
 	h, w := x.h, x.w
 	h.Approve(2, x.q)
@@ -130,7 +130,7 @@ func TestAnAnswerOfAnotherMethodPostsNoSuccess(t *testing.T) {
 // (Not judged: GitHub not read yet), and completes, so it is not retried until its input changes.
 func TestAnUnreadBaseAsksTheWorkerNothing(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	w := &writes{h: h}
 	worker, requests := countingWorker(t, h)

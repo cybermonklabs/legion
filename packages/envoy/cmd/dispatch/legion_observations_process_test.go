@@ -31,9 +31,9 @@ import (
 // TestLegionObservationsProcess boots this checkout's real Dispatch with cmdtest.BuildStamped and
 // the actual checkout commit, not an in-process handler. It uses startDispatchProcessWith and a
 // run-owned storetest.Open database; the process is stopped and reaped before that database is
-// dropped. A missing DISPATCH_TEST_DATABASE_URL fails the scenario rather than skipping it. The
-// database needs the ordinary Dispatch migration prerequisites, not pg_stat_statements or a
-// server-setting change.
+// dropped. A missing DISPATCH_TEST_DATABASE_URL skips the scenario, and fails it on GitHub Actions
+// (storetest.RequireDatabaseInCI). The database needs the ordinary Dispatch migration
+// prerequisites, not pg_stat_statements or a server-setting change.
 //
 // The server README does not describe this scenario: its guard refuses a README edit in a change
 // that adds an API route. The route's own contract is its row description in the generated OpenAPI
@@ -84,9 +84,7 @@ import (
 // those assertions.
 func TestLegionObservationsProcess(t *testing.T) {
 	t.Parallel()
-	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
-		t.Fatalf("%s is required; this process scenario must not skip its database proof", storetest.DatabaseURLEnv)
-	}
+	storetest.RequireDatabaseInCI(t)
 	proof := newObservationHistoryProof(t)
 	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" DISPATCH_OBSERVATIONS_BASE_BINARY=\"${OBSERVATIONS_BASE_BINARY:?}\" GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")
 	t.Log("Generate contracts first: go run ./cmd/dispatch openapi; check them with: go run ./cmd/dispatch openapi --check")
@@ -250,6 +248,13 @@ func TestLegionObservationsProcess(t *testing.T) {
 	}
 	proof.keepJSON(t, "run.json", map[string]any{"commit": commit, "database": database.Pool.Config().ConnConfig.Database, "items": len(primaryItems), "base_binary_requested": os.Getenv("DISPATCH_OBSERVATIONS_BASE_BINARY") != ""})
 	t.Logf("Observation history HTTP, expected population, rejected controls, generated schemas and SQL plans: %s", proof.dir)
+}
+
+// TestLegionObservationsProcessSkipsWithoutADatabase: the scenario skips in a run with no database
+// outside GitHub Actions, as the other tests of this package that open one do.
+func TestLegionObservationsProcessSkipsWithoutADatabase(t *testing.T) {
+	t.Parallel()
+	storetest.RequireSkipWithoutADatabase(t, os.Args[0], "TestLegionObservationsProcess")
 }
 
 type observationHistoryItem struct {

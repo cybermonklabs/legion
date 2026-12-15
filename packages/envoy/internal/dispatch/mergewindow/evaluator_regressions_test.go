@@ -48,7 +48,7 @@ func TestForeignAppRepairLogsTheForgottenRun(t *testing.T) {
 // with the minute retry schedules the next pass 58 seconds after the bound.
 func TestEvaluatorGivesWayAtTheBoundAfterAPassStateReadFails(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	g := newGapWindow(t, mergewindow.GitHubReadBound-3*time.Second)
 	h := g.h
 	h.Pass()
@@ -84,7 +84,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPassStateReadFails(t *testing.T) {
 // schedules the next pass 58 seconds after the bound, although the read has recovered.
 func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	g := newGapWindow(t, mergewindow.GitHubReadBound-3*time.Second)
 	h := g.h
 	h.Evaluator.QueueCaps = mergewindow.QueueCaps{mergewindowtest.Repo: 1}
@@ -120,7 +120,7 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFails(t *testing.T) {
 // posts to deferred at the cap overwrites the withheld success and logs one instead of two.
 func TestEvaluatorPostOrderCountsWithheldSuccessesAndCappedFailuresAsDeferred(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Second))
 	h.Evaluator.Clock = h.Clock

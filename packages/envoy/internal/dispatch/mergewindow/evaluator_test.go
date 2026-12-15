@@ -134,7 +134,7 @@ func newPairWith(t *testing.T, pFile string, settleQ bool) *pair {
 
 func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	x := newPair(t)
 	h, w := x.h, x.w
 	h.Pass()
@@ -195,7 +195,7 @@ func TestEventsRecomputeTouchedVerdicts(t *testing.T) {
 
 func TestReconcileFindsALostEvent(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	x := newPair(t)
 	h, w := x.h, x.w
 	h.Pass()
@@ -211,7 +211,7 @@ func TestReconcileFindsALostEvent(t *testing.T) {
 // Q, a P1, as any P3 would be.
 func TestNoSignalPasses(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
@@ -308,7 +308,7 @@ func TestPostsAreBoundedPerPass(t *testing.T) {
 // a failure before either; two posts go to the failure and then the front group.
 func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
@@ -474,7 +474,7 @@ func TestEvaluatorDoesNotPostAGroupDestroyedDuringBudgetWait(t *testing.T) {
 // posts o/r's P1 and P2 before o/q's failures, and the test fails.
 func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	w := &writes{h: h}
 	base := h.Origin.SHA("main")
@@ -531,7 +531,7 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 // installation before any post asks x/r's question before o/r's run is posted, and the test fails.
 func TestEvaluatorPostOrderOfTwoInstallations(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.GitHub.SetInstallation("x", 2)
 	w := &writes{h: h}
@@ -631,7 +631,7 @@ func TestEvaluatorPostOrderOfTwoInstallations(t *testing.T) {
 // pass that could not mint, posts it before o/r's failure can, and the last row fails.
 func TestEvaluatorPostOrderWaitsForARepositoryInItsBackoff(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	const (
 		first, second = "POST failure o/r #1", "POST success o/q #1"
 	)
@@ -801,7 +801,7 @@ func refuseVerdictReads(t *testing.T, h *mergewindowtest.Harness, repo string) (
 // and unread rows fail; minting held input makes the new-input row fail inside its backoff.
 func TestEvaluatorPostOrderTriesAFailingMintOncePerBackoff(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	for _, row := range []struct {
 		name string
 		// complete is whether a pass whose mint works first completes the repository's input,
@@ -893,7 +893,7 @@ func TestEvaluatorPostOrderTriesAFailingMintOncePerBackoff(t *testing.T) {
 // success before the failure.
 func TestEvaluatorPostOrderHoldsWithoutATokenAcrossReplicas(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	for _, row := range []struct {
 		name                      string
 		mintRefused, changedInput bool
@@ -1102,7 +1102,7 @@ func TestEvaluatorGroupAcknowledgementsIgnoreUnavailableSiblings(t *testing.T) {
 // even when a sibling's changing input makes grouping necessary at every pass.
 func TestEvaluatorPostOrderBoundsUnreadInstallationLookups(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	h.Evaluator.Clock = h.Clock
@@ -1156,7 +1156,7 @@ func TestEvaluatorPostOrderBoundsUnreadInstallationLookups(t *testing.T) {
 // After that bound, the installation lookup can discover a move; its cache avoids another read.
 func TestEvaluatorPostOrderRefreshesExpiredMintFailureInstallation(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	h.Evaluator.Clock = h.Clock
@@ -1243,7 +1243,7 @@ func (d *mintRefusalDelay) RoundTrip(request *http.Request) (*http.Response, err
 // An unreadable pending write leaves no stored retry time, and changing input must not mint early.
 func TestEvaluatorPostOrderStartsMintBackoffAfterTheRefusal(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	h.Evaluator.Clock = h.Clock
@@ -1363,7 +1363,7 @@ func failedChecks(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok
 // test fails.
 func TestEvaluatorPostOrderPostsChangedInputOnAFreshReplicaAfterARefusedPost(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	g := newGapWindow(t, 0)
 	h := g.h
 	changed := strings.Repeat("c", 40)
@@ -1389,7 +1389,7 @@ func TestEvaluatorPostOrderPostsChangedInputOnAFreshReplicaAfterARefusedPost(t *
 // bound, and the test fails.
 func TestEvaluatorPostOrderGivesWayOnAFreshReplicaAfterARefusedPost(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	g := newGapWindow(t, mergewindow.GitHubReadBound-3*time.Second)
 	h := g.h
 	h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
@@ -1410,7 +1410,7 @@ func TestEvaluatorPostOrderGivesWayOnAFreshReplicaAfterARefusedPost(t *testing.T
 // through the hold at the bound posts nothing there, and the test fails.
 func TestEvaluatorPostOrderGivesWayThroughAMintBackoff(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	g := newGapWindow(t, mergewindow.GitHubReadBound-3*time.Second)
 	h := g.h
 	h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 1)
@@ -1434,7 +1434,7 @@ func TestEvaluatorPostOrderGivesWayThroughAMintBackoff(t *testing.T) {
 // fails.
 func TestEvaluatorPostOrderTriesTheGiveWayMintOncePerGap(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	g := newGapWindow(t, mergewindow.GitHubReadBound-3*time.Second)
 	h := g.h
 	h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 100)
@@ -1473,7 +1473,7 @@ func TestEvaluatorPostOrderTriesTheGiveWayMintOncePerGap(t *testing.T) {
 // a pass completes lets the last replica mint at once, and the test fails.
 func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	g := newGapWindow(t, 0)
 	h := g.h
 	h.Pass()
@@ -1509,7 +1509,7 @@ func TestEvaluatorPostOrderKeepsAMintBackoffThroughAnotherReplicasPublication(t 
 // controls: the longer of the two, or a fixed minute for a missing grant, fails its row.
 func TestEvaluatorPostOrderHoldsAMintForTheWaitGitHubNames(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	for _, row := range []struct {
 		name string
 		// refuse arranges the refusal; wait is how long the repository is held after it.
@@ -1889,7 +1889,7 @@ func TestAKnownBaseConflictNeedsNoApprovalProof(t *testing.T) {
 // A mint refused when an expired token is renewed for patches must establish the same
 // repository-wide mint cooldown as a mint refused at the beginning of a pass.
 func TestEvaluatorPostOrderKeepsRenewalMintBackoffAcrossReplicas(t *testing.T) {
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	x := newTwoRepositories(t)
 	h := x.h
 	h.Clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))

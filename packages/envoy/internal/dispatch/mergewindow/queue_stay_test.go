@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // queuedTitle is the title of a head whose pull request n is in the merge queue.
@@ -99,7 +100,7 @@ func (s *stay) requireKept(t *testing.T, step string, extra ...write) {
 // head, a retarget, and a head with no run published are judged as any pull request whose queue
 // place is unread.
 func TestAQueuedRequestKeepsItsPublishedSuccessWhileTheQueueIsUnread(t *testing.T) {
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	t.Run("a failed queue read", func(t *testing.T) {
 		t.Parallel()
 		s := newStay(t, false)

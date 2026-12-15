@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -130,7 +131,7 @@ func countsOf(gh *mergewindowtest.GitHub, seen []seenRequest) []loggedRequestCou
 // writes, the one GitHub refuses among them, and the reads of a check-token mint that fails.
 func TestEvaluatorPassCountsEachRequest(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	for _, row := range []struct {
 		name string
 		// arrange readies the window before the measured pass.

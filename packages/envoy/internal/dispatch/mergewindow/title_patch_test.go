@@ -103,7 +103,7 @@ func requireCreatedLines(t *testing.T, logged *logtest.Buffer, want ...string) {
 // and keeping the row's old title on a patch fails the next-pass row.
 func TestAHolderChangeWithTheSameConclusionPatchesTheRun(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	t.Run("holder-change", func(t *testing.T) {
 		t.Parallel()
 		x := newHeldTwice(t)
@@ -183,7 +183,7 @@ func TestAHolderChangeWithTheSameConclusionPatchesTheRun(t *testing.T) {
 // GitHub holds and the row does not as a run not confirmed makes a new run, and the test fails.
 func TestALostTitlePatchPatchesTheSameRunAgain(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	x := newHeldTwice(t)
 	x.joinHold(t)
 	// The row and the patch's attempt as a lost answer leaves them: the row as before the patch,

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // evaluationSeen is one call of Evaluator.OnEvaluation as the hook below records it, with how many
@@ -29,7 +30,7 @@ type evaluationSeen struct {
 // the second row.
 func TestTheEvaluationHookSeesTheJudgedEvaluationBeforeThePosts(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	for _, row := range []struct {
 		name   string
 		hooked bool

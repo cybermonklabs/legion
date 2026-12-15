@@ -26,7 +26,7 @@ func (r maximumEntriesReads) MaximumEntries() int { return r.maximum }
 
 func TestMergeBotGroupSizeStaysFourAcrossJournalFailuresAndGitHubCapacity(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	for _, maximum := range []int{4, 50} {
 		t.Run(fmt.Sprintf("GitHub_maximum_%d", maximum), func(t *testing.T) {
 			pool := storetest.Open(t).Pool

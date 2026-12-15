@@ -18,7 +18,7 @@ import (
 
 func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModePrint)
 	base := w.h.Origin.SHA("main")
 

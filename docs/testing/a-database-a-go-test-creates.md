@@ -96,6 +96,11 @@ Each binary writes one line to stderr for the template: `storetest: Open's templ
 A template that cannot be made does not stop the binary, and each test that asks for it fails with the error.
 A run of one test by name looks for the template even where that test opens no database, and makes the template where the server does not have it.
 
+Where `DISPATCH_TEST_DATABASE_URL` is unset, `Open` and every other database `storetest` hands out skip the test that asks, so a run of a package with no server prints `ok`.
+A test whose own checks, after its subtests, read what those subtests found calls `storetest.RequireDatabaseInCI(t)` before them: a subtest that skipped found nothing, and the checks would judge that nothing as a result.
+`RequireDatabaseInCI` skips the test where no server is named and fails it under `GITHUB_ACTIONS`, where every job that runs these tests names one, so any test whose proof a skip would hide calls it too.
+`storetest.RequireSkipWithoutADatabase(t, os.Args[0], "<test>")` runs a test again in a child with no server named and outside GitHub Actions, and fails unless that test skips there: CI names a server, so no other run reads the test without one.
+
 A process that finds the template uses it at once.
 A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.
 It then looks again, so two processes that start together make the template once.

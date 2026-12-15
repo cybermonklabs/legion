@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // Check runs and commit statuses are independent producers of the same name. The window can
@@ -33,7 +34,7 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			requireDatabaseInCI(t)
+			storetest.RequireDatabaseInCI(t)
 			w := newBotWindow(t, mergebot.ModePrint)
 			// ci-ok is a bot readiness fact, not a required window check after cutover.
 			w.h.Exec(`update merge_window_repositories set required_checks = $1 where repo = $2`, []string{"lint"}, mergewindowtest.Repo)

@@ -36,7 +36,7 @@ type botWindow struct {
 
 func newBotWindow(t *testing.T, mode string) *botWindow {
 	t.Helper()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	database := storetest.Open(t)
 	h := mergewindowtest.NewHarness(t, database)
 	w := &botWindow{h: h, store: mergebotstore.New(database.Pool), gh: newFakeReads(t)}
@@ -95,7 +95,7 @@ func (w *botWindow) requireHooked(t *testing.T, step string, n int32) {
 // the pass, or that records nothing at its step, fails.
 func TestMergeBotRecordsOneGroupForAPassThatJudges(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModePrint)
 
 	w.h.Pass()
@@ -116,7 +116,7 @@ func TestMergeBotRecordsOneGroupForAPassThatJudges(t *testing.T) {
 
 func TestMergeBotReadsResultsForTheAdmittedPullRequest(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModePrint)
 	w.bot.Results = func(_ context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
 		if issue != "ACME-1" || head != w.head || repo != mergewindowtest.Repo || base != w.h.Origin.SHA("main") || number != 1 {
@@ -137,7 +137,7 @@ func TestMergeBotReadsResultsForTheAdmittedPullRequest(t *testing.T) {
 // that records each group it builds fails.
 func TestMergeBotRecordsNoGroupForARepeatPassWithTheSameInputs(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModePrint)
 	w.h.Pass()
 	w.bot.Step(t.Context())
@@ -155,7 +155,7 @@ func TestMergeBotRecordsNoGroupForARepeatPassWithTheSameInputs(t *testing.T) {
 // A change to issue results re-decides the group even when the window has no new judgement.
 func TestMergeBotRecordsChangedResultsWithoutANewWindowJudgement(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModePrint)
 	w.h.Pass()
 	w.bot.Step(t.Context())
@@ -178,7 +178,7 @@ func TestMergeBotRecordsChangedResultsWithoutANewWindowJudgement(t *testing.T) {
 // and reads nothing of GitHub. A bot that keeps an evaluation of a repository in mode off fails.
 func TestMergeBotRecordsNothingInModeOff(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModeOff)
 
 	w.h.Pass()
@@ -203,7 +203,7 @@ func TestMergeBotRecordsNothingInModeOff(t *testing.T) {
 // pass on the read, and the test runs out of its deadline.
 func TestTheMergeBotsHookHoldsNoPassWhileItsGitHubReadsWait(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModePrint)
 	w.bot.TimeoutClock = clocktest.New(w.h.Clock.Now())
 	now := w.h.Clock.Now()

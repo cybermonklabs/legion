@@ -67,7 +67,7 @@ func TestAnUnrecordedReplacementCannotHideStaleSuccess(t *testing.T) {
 // A refused create and an output patch log no new run.
 func TestACreateLogsItsRunBeforeRecordingTheVerdict(t *testing.T) {
 	t.Parallel()
-	requireDatabaseInCI(t)
+	storetest.RequireDatabaseInCI(t)
 	t.Run("journal-failure", func(t *testing.T) {
 		t.Parallel()
 		x := newPair(t)

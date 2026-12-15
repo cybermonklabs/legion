@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -225,6 +227,8 @@ func jsonText(t *testing.T, v any) string {
 // the table holds no case of (TestCancelCallBudgetBoundaries).
 func TestEverySharedCaseCountsCancelRequests(t *testing.T) {
 	t.Parallel()
+	// The maxima below, read after the cases, stay at zero where every case skipped.
+	storetest.RequireDatabaseInCI(t)
 	cases := readSharedCases(t)
 	counted := make([]eventCalls, len(cases))
 	t.Run("case", func(t *testing.T) {
@@ -264,6 +268,13 @@ func TestEverySharedCaseCountsCancelRequests(t *testing.T) {
 			t.Errorf("the most attempts of each kind one %s case sent are %v, want %v", mode, kinds[mode], want)
 		}
 	}
+}
+
+// TestEverySharedCaseCountsCancelRequestsSkipsWithoutADatabase: the table skips in a run with no
+// database, rather than fail its maxima with zeros when every case skipped.
+func TestEverySharedCaseCountsCancelRequestsSkipsWithoutADatabase(t *testing.T) {
+	t.Parallel()
+	storetest.RequireSkipWithoutADatabase(t, os.Args[0], "TestEverySharedCaseCountsCancelRequests")
 }
 
 // budgetBoundaries are the boundaries of an event's calls past the shared table: the asking run
@@ -488,6 +499,9 @@ func projectionLine(t *testing.T, basis string, started, removed, startedOnInsta
 // of the shared table's maxima and of the boundaries' maxima (cancel_call_projection).
 func TestCancelCallBudgetBoundaries(t *testing.T) {
 	t.Parallel()
+	// The boundaries' maxima and projection below, read after them, would be zeros where every
+	// boundary skipped.
+	storetest.RequireDatabaseInCI(t)
 	counted := make([]eventCalls, len(budgetBoundaries))
 	t.Run("boundary", func(t *testing.T) {
 		for i, boundary := range budgetBoundaries {
@@ -520,4 +534,11 @@ func TestCancelCallBudgetBoundaries(t *testing.T) {
 		sharedMostStartedOnInstallation, sharedMostRemovedOnInstallation))
 	t.Logf("cancel_call_projection %s", projectionLine(t, "boundaries", most["started"], most["removal"],
 		onInstallation["started"], onInstallation["removal"]))
+}
+
+// TestCancelCallBudgetBoundariesSkipsWithoutADatabase: the boundaries skip in a run with no
+// database, rather than pass and print projections of zeros when every boundary skipped.
+func TestCancelCallBudgetBoundariesSkipsWithoutADatabase(t *testing.T) {
+	t.Parallel()
+	storetest.RequireSkipWithoutADatabase(t, os.Args[0], "TestCancelCallBudgetBoundaries")
 }
