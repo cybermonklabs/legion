@@ -111,6 +111,9 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		// A worker's declared wait, the news its session reports and the wait's time are the
 		// daemon's own reading of a claim's request and its timer, never a reading of Dispatch.
 		intake.WaitDeclared{}, intake.WaitNews{}, intake.WaitDue{},
+		// A backlog's save, its failure and its pod's release are the daemon's own outcomes of the
+		// pause; the move to backlog itself is a DispatchIssue.
+		intake.BacklogSaved{}, intake.BacklogSaveFailed{}, intake.BacklogReleased{},
 	} {
 		rows = append(rows, row{fact: fact})
 	}
