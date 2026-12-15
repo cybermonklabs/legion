@@ -652,3 +652,27 @@ func TestALineWhoseClientSawItsRowIsAnsweredAsTheRestartsReplay(t *testing.T) {
 		t.Fatalf("the restart did not replay the frame; the bridge logged:\n%s", r.log)
 	}
 }
+
+// A person's Send whose client takes receipts is answered taken only once a sync of the transcript
+// covers its row: where the bridge's fsync of that row fails, the Send is answered
+// transcript_unread though the journal holds its take, so its client posts the cannot-tell reply.
+func TestASendWhoseRowsSyncFailsIsAnsweredTranscriptUnread(t *testing.T) {
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) {
+		cfg.syncTranscript = func(file *os.File) error {
+			if info, err := file.Stat(); err == nil && info.IsDir() {
+				return file.Sync()
+			}
+			return fmt.Errorf("input/output error")
+		}
+	}, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, sendScript))
+	var got InboxAnswer
+	inbox.readLine(&got)
+	if got.ID != "send" || got.OK || got.Code != codeTranscriptUnread {
+		t.Fatalf("the Send whose row's fsync failed got %+v, want %s", got, codeTranscriptUnread)
+	}
+	if r.journalHolds(JournalTake, dispatchUUID) == nil {
+		t.Fatal("the journal holds no take of the Send")
+	}
+}
