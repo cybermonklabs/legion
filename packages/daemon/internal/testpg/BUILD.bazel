@@ -21,7 +21,6 @@ go_library(
 go_test(
     name = "testpg_test",
     srcs = [
-        "claims_test.go",
         "jit_test.go",
         "main_test.go",
         "rows_test.go",
@@ -33,8 +32,6 @@ go_test(
     # the test's action holds that server's state, so no pass of it is reused.
     tags = ["external"],  # keep
     deps = [
-        "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",

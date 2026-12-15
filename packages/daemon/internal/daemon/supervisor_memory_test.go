@@ -89,7 +89,9 @@ func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
 	goruntime.GC()
 	var after goruntime.MemStats
 	goruntime.ReadMemStats(&after)
-	const measuredMachine = 14049 // S1-base TestTheHeapOfAMachineIsMeasured.
+	// Heap in use per idle machine with a 4 KiB pending task, over 1,000 machines at S1's base
+	// (c3d06c95:packages/daemon/internal/daemon/machine_heap_measure_test.go).
+	const measuredMachine = 14049
 	const bound = 50 * measuredMachine * 11 / 10
 	growth := int64(after.HeapInuse) - int64(before.HeapInuse)
 	t.Logf("heap in use before %d, after %d, growth %d bytes; bound %d", before.HeapInuse, after.HeapInuse, growth, bound)

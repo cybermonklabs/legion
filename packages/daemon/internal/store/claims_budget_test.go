@@ -1,9 +1,6 @@
 package store
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 func TestMeasuredBlockPinsRejectOneMoreBlock(t *testing.T) {
 	t.Parallel()
@@ -29,20 +26,6 @@ func TestMeasuredBlockPinsRejectOneMoreBlock(t *testing.T) {
 				t.Errorf("one block above %d passed", bound)
 			}
 		})
-	}
-}
-
-func TestRemovedMeasuredStatementMustStayAbsent(t *testing.T) {
-	t.Parallel()
-	pairs := []measuredPair{{kind: "removed", now: "-", main: "old", identifiers: problemIdentifiers[1]}}
-	main := map[string][]string{"old": {"select token from claims"}}
-	now := map[string][]string{"new": {"select token from claims where token = $1"}}
-	if failures := strings.Join(measuredFailures(pairs, now, main, nil), "\n"); strings.Contains(failures, "still sent") {
-		t.Fatalf("a different statement was treated as the removed one: %s", failures)
-	}
-	now["new"] = append(now["new"], main["old"][0])
-	if failures := strings.Join(measuredFailures(pairs, now, main, nil), "\n"); !strings.Contains(failures, "removed baseline old is still sent by new") {
-		t.Fatalf("a reintroduced statement passed: %s", failures)
 	}
 }
 

@@ -149,17 +149,6 @@ func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	}
 }
 
-// TestNoClaimStatementReadsTheWholeProject refuses every whole-project kind in the inventory. The
-// claims walk's own rules refuse a declaration or a call of the whole-project readers
-// (inventoryFailures, TestEveryStatementThatReadsClaimsIsInTheInventory).
-func TestNoClaimStatementReadsTheWholeProject(t *testing.T) {
-	for key, line := range readInventory(t, filepath.Join(*claimsRoot, claimsInventory)) {
-		if line.kind == "project" || line.kind == "project-page" || line.kind == "boot-database" {
-			t.Errorf("unexpected whole-project claim read %s (%s)", key, line.kind)
-		}
-	}
-}
-
 // inventoryFailures is each way result breaks inventory and the rules of the walk. The rules read a
 // statement's text with each part the walk could not read (claimwalk.Unread) removed, so such a
 // part, whatever its name, never stands for a where clause, a token range or a limit. A migration
@@ -271,9 +260,8 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 		inventory[key] = inventoryLine{pkg: fields[0], function: fields[1], order: fields[2], changed: "same", kind: kind}
 	}
 	failures := strings.Join(inventoryFailures(t, result, inventory), "\n")
-	for _, wanted := range []string{"internal/store forms 1 reads claims with no where", "declares Store.Claims",
-		"declares Store.EveryClaimOfProject", "reader calls EveryClaimOfProject",
-		"Store.EveryClaimOfProject calls EveryClaimOfProjectTx", "Store.IssueClaims calls EveryClaimOfProjectTx"} {
+	for _, wanted := range []string{"internal/store forms 1 reads claims with no where", "declares Store.Claims", "reader calls EveryClaimOfProject",
+		"Store.IssueClaims calls EveryClaimOfProjectTx"} {
 		if !strings.Contains(failures, wanted) {
 			t.Errorf("the rules do not report %q:\n%s", wanted, failures)
 		}

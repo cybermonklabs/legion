@@ -512,7 +512,6 @@ go_test(
         "look_id_boot_order_test.go",
         "look_names_its_check_live_test.go",
         "look_task_ends_test.go",
-        "machine_heap_measure_test.go",
         "main_test.go",
         "memory_guard_test.go",
         "memory_test.go",
