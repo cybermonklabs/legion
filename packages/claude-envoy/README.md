@@ -827,8 +827,7 @@ the implementer's Legion plugin alone), and a per-claim
   the count is the reminders counted since that hook, and the marker goes only if it was left
   before the hook, so a `ready_for_update` answered after the prompt keeps its marker. A confirmed
   prompt drops every prompt kept before it, since its later reset supersedes theirs. These rules
-  rest on the prompt identity probe on Claude Code 2.1.310 and 2.1.311
-  (`gs://theorem-build-io/out/legion/linux-2471/promptid-probe-ESpj2s/`).
+  rest on a probe of the prompt identity on Claude Code 2.1.310 and 2.1.311.
 
 The inbox supplies a stable native user UUID for each delivery.
 A person's Send and its replay card use the same UUID, not their text or envelope ids.
