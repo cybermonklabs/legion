@@ -392,7 +392,7 @@ func (b *bridge) rereadOwed() {
 	if !b.recovered || b.recoverRetry != nil {
 		return
 	}
-	if len(b.owedAttempts()) == 0 && !b.lateOwedWaits() {
+	if true {
 		b.owedReads = 0
 		return
 	}
