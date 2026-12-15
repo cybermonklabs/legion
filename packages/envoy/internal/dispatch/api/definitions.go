@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -200,6 +201,11 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	sees, err := s.heldSight(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	input := v2Body[defineInput](r)
 	if s.deps.RewriteDefine == nil {
 		writeError(w, r, apicode.DefineNoModel,
@@ -218,7 +224,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	where, err := s.defineSubject(ctx, input, person, words)
+	where, err := s.defineSubject(ctx, input, person, sees, words)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -796,8 +802,9 @@ func refuseDeletedAskDocument(ctx context.Context, q queryer, documentID string)
 // document's own, or the one the ask is held in, anchored to or owned by (reviewer.Subject's
 // DocumentID). A document its delete marked is 410 ARTIFACT_DELETED (artifactDeletedError), naming
 // who deleted it and when, before any model call, so nothing of it is defined and no definition is
-// stored.
-func (s *server) defineSubject(ctx context.Context, input defineInput, person model.Actor, words []string) (defineSubject, error) {
+// stored. An ask or a document that sees (nil for a caller that sees every row) does not see is
+// answered as one nobody holds, before anything else of it is read.
+func (s *server) defineSubject(ctx context.Context, input defineInput, person model.Actor, sees *model.Viewer, words []string) (defineSubject, error) {
 	askID, document := strings.TrimSpace(input.AskID), strings.TrimSpace(input.Document)
 	if (askID == "") == (document == "") {
 		return defineSubject{}, errorf(apicode.DefinitionInput, "name the words' ask in ask_id or their document in document, one of the two")
@@ -809,9 +816,18 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 		if _, err := uuid.Parse(askID); err != nil {
 			return defineSubject{}, errorf(apicode.DefinitionInput, "ask_id is not an ask's id")
 		}
+		if sees != nil {
+			hidden, err := markTargetHidden(ctx, s.deps.Store.Pool, *sees, "ask", askID)
+			if err != nil {
+				return defineSubject{}, err
+			}
+			if hidden {
+				return defineSubject{}, definedAskMissing(askID)
+			}
+		}
 		subject, err := reviewer.AskSubject(ctx, s.deps.Store, askID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
+			return defineSubject{}, definedAskMissing(askID)
 		}
 		if err != nil {
 			return defineSubject{}, err
@@ -822,7 +838,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 		subject.Reader = person.ID
 		project, err := readAskProject(ctx, s.deps.Store.Pool, askID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return defineSubject{}, errorf(apicode.NotFound, "no ask has the id %s", askID)
+			return defineSubject{}, definedAskMissing(askID)
 		}
 		if err != nil {
 			return defineSubject{}, err
@@ -856,7 +872,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 		deletedAt               *time.Time
 		deletedBy               []byte
 	)
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	read, args := `
 		select a.kind, a.session_id is not null,
 			coalesce((select i.project_key from issues i where i.key = a.issue_key), a.project_key, ''),
 			v.number, coalesce(v.markdown, ''), a.slug, a.name, ad.deleted_at, ad.deleted_by
@@ -867,7 +883,11 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 			order by number desc limit 1
 		) v on true
 		left join artifact_deletions ad on ad.artifact_id = a.id
-		where a.id = $1::uuid`, document, input.Version).Scan(&kind, &agentOwned, &project, &version, &markdown,
+		where a.id = $1::uuid`, []any{document, input.Version}
+	if sees != nil {
+		read, args = read+definedDocumentHeld, append(args, access.VisibilityArgument(*sees))
+	}
+	err := s.deps.Store.Pool.QueryRow(ctx, read, args...).Scan(&kind, &agentOwned, &project, &version, &markdown,
 		&held.Slug, &held.Name, &deletedAt, &deletedBy)
 	if err == nil {
 		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
@@ -897,6 +917,16 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 		subject: subject, answers: fmt.Sprintf("version:%s:%d", document, *version), project: project,
 		artifactID: &document, version: version,
 	}, nil
+}
+
+// definedDocumentHeld is what Define's read of the document it names adds for a caller that does
+// not see every row, which binds its viewer at $3: a document that viewer does not see is no row,
+// and so answers as one nobody holds.
+var definedDocumentHeld = ` and ` + access.DocumentClause("a", "$3")
+
+// definedAskMissing is Define's 404 of an ask_id no ask has, and of one the caller does not see.
+func definedAskMissing(askID string) error {
+	return errorf(apicode.NotFound, "no ask has the id %s", askID)
 }
 
 // blockWordingAt is the question and the options of the decision block subject is, the ask askID,

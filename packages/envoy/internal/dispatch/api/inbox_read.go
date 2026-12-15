@@ -7,10 +7,12 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -645,10 +647,13 @@ func readInboxReadThreads(
 // readInboxReplyRows reads the Reply threads one statement matches, the owners to lock for them
 // and the version of each row, each list sorted. Both write routes over these rows read through
 // it: their statements differ in the state they match and in the mark they narrow by
-// (inboxReplyMatchQuery), and every one of them answers the version (api/inbox_dismiss.go).
+// (inboxReplyMatchQuery), and every one of them answers the version (api/inbox_dismiss.go). A
+// caller that does not see every row reads only the threads it may (inboxReplyRowsSeen), so a
+// thread it may not read is one it holds no row of.
 func readInboxReplyRows(
 	ctx context.Context, tx pgx.Tx, read *inboxReadThreads, query string, args ...any,
 ) error {
+	query, args = inboxReplyRowsSeen(ctx, query, args)
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("read the inbox's threads: %w", err)
@@ -686,10 +691,12 @@ func readInboxReplyRows(
 // replies a write that marks the thread read writes by id, sorted as those writes take them, and
 // the newest session reply in the root's own thread, which every one of these statements answers
 // (inboxAgentRootsQuery). The roots are sorted too, for the dismissal that writes one row per
-// root (api/inbox_dismiss.go).
+// root (api/inbox_dismiss.go). A caller that does not see every row reads only the roots it may
+// (inboxAgentRowsSeen), so a root it may not read is one nobody holds.
 func readInboxAgentRows(
 	ctx context.Context, tx pgx.Tx, read *inboxReadThreads, query string, args []any,
 ) error {
+	query, args = inboxAgentRowsSeen(ctx, query, args)
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("read the inbox's agent threads: %w", err)
@@ -723,6 +730,44 @@ func readInboxAgentRows(
 		read.sessions = append(read.sessions, sessions[reply])
 	}
 	return nil
+}
+
+// inboxReplyRowsSeen is query, a read of the caller's Reply rows that binds their login at $1 and
+// answers readInboxReplyRows' four columns, and args, held to the viewer ctx carries where it does
+// not see every row (viewerHidesRows): a row is kept where the viewer sees its thread's project
+// (myRepliesSeenBy), with the viewer bound after args. Every such read answers the same columns,
+// so the hold wraps each one whole rather than spelling a held form of each.
+func inboxReplyRowsSeen(ctx context.Context, query string, args []any) (string, []any) {
+	if !viewerHidesRows(ctx) {
+		return query, args
+	}
+	viewer, _ := viewerFrom(ctx)
+	args = append(slices.Clip(args), access.VisibilityArgument(viewer))
+	return `
+	select held.thread_id, held.issue_key, held.artifact_id, held.version
+	from (` + query + `) held (thread_id, issue_key, artifact_id, version)
+	where exists (
+		select 1 from user_threads u
+		where u.login = $1 and u.thread_id = held.thread_id::uuid` + myRepliesSeenBy(len(args)) + `
+	)
+	order by held.thread_id::uuid`, args
+}
+
+// inboxAgentRowsSeen is query, a read of the caller's Agent roots that answers readInboxAgentRows'
+// four columns, and args, held to the viewer ctx carries where it does not see every row: a root
+// is kept where the viewer may read it and the thread under it (myAgentRootSeenBy), with the
+// viewer bound after args.
+func inboxAgentRowsSeen(ctx context.Context, query string, args []any) (string, []any) {
+	if !viewerHidesRows(ctx) {
+		return query, args
+	}
+	viewer, _ := viewerFrom(ctx)
+	args = append(slices.Clip(args), access.VisibilityArgument(viewer))
+	return `
+	select held.root_id, held.session_id, held.replies, held.newest
+	from (` + query + `) held (root_id, session_id, replies, newest)
+	where ` + myAgentRootSeenBy("held.root_id::uuid", "$"+strconv.Itoa(len(args))) + `
+	order by held.root_id::uuid`, args
 }
 
 // lockInboxReadOwners takes the owner of every thread this request marks, step 1 of the lock order

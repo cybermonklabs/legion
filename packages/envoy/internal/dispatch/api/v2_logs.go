@@ -29,6 +29,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -234,13 +235,21 @@ func sqlDirection(sort querySort) string {
 }
 
 // listEventLogV2 answers GET /api/v2/events: one page of the global event log by id, capped at the
-// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total.
+// safe horizon as GET /api/v1/events/log is (listEventLog), with a null total. A caller that does
+// not see every row is answered the events it sees (eventSeenClause, in the statement, so limit
+// and offset count only those), each with the names of the rows it does not see left out
+// (leaveOutHiddenNames).
 func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	query := v2Query[eventLogV2Query](r)
 	positions, err := integerPositions(query.After, query.Before, eventIDPosition.Field, s.highestEventID(r.Context()))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	viewer, holds, err := s.heldViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -257,9 +266,13 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	}
 	arguments := []any{after, through}
 	statement := eventSelect + ` where e.id > $1 and e.id <= $2`
+	if holds {
+		arguments = append(arguments, access.VisibilityArgument(viewer))
+		statement += ` and ` + eventLogSeenClause
+	}
 	if positions.before != nil {
 		arguments = append(arguments, *positions.before)
-		statement += ` and e.id < $3`
+		statement += fmt.Sprintf(` and e.id < $%d`, len(arguments))
 	}
 	arguments = append(arguments, query.Limit, query.Offset)
 	statement += fmt.Sprintf(` order by e.id %s limit $%d offset $%d`, sqlDirection(order), len(arguments)-1, len(arguments))
@@ -267,6 +280,12 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if holds {
+		if err := s.leaveOutHiddenNames(r.Context(), viewer, events); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	WriteJSON(w, http.StatusOK, logPage[model.Event]{Items: events, Total: nil, Limit: query.Limit, Offset: query.Offset})
 }
@@ -353,8 +372,9 @@ const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
 // eventFeedV2ETag is eventFeedETag for the /api/v2 feed: the issue, its newest event sequence and
 // the query that pages it, read as read names it, under a line naming the version, so no
-// validator one version gave matches the other's answer.
-func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, trees bool) string {
+// validator one version gave matches the other's answer, and the caller's sight as eventFeedETag
+// writes it.
+func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, trees bool, sight string) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -367,14 +387,23 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
+	if sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
+	}
 	return s.listETag(hash, trees)
 }
 
 // listIssueEventsV2 answers GET /api/v2/issues/{key}/events: one page of an issue's event log by
 // seq, under the ETag and the kept answers GET /api/v1/issues/{key}/events answers under
-// (listIssueEvents), keyed apart from that feed's.
+// (listIssueEvents), keyed apart from that feed's, each payload with the names of the rows its
+// caller does not see left out as there.
 func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	viewer, holds, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	key := r.PathValue("key")
@@ -393,7 +422,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
+	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees, eventFeedSight(r, holds))
 	if answerNotModified(w, r, etag) {
 		return
 	}
@@ -405,6 +434,12 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if holds {
+		if err := s.leaveOutHiddenNames(r.Context(), viewer, events.Items); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	attachEventTrees(events.Items, reader)
@@ -419,9 +454,15 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 
 // listArtifactEventsV2 answers GET /api/v2/artifacts/{id}/events: one page of a project document's
 // event log by seq, the document held to what GET /api/v1/artifacts/{id}/events holds it to
-// (documentOwnerFromRequest).
+// (documentOwnerFromRequest), each payload with the names of the rows its caller does not see left
+// out (leaveOutHiddenNames).
 func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
+		return
+	}
+	viewer, holds, err := s.heldViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	artifact, owner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r, readsDeleted)
@@ -449,6 +490,12 @@ func (s *server) listArtifactEventsV2(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if holds {
+		if err := s.leaveOutHiddenNames(r.Context(), viewer, events.Items); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events.Items, reader)
