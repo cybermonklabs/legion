@@ -75,14 +75,14 @@ import (
 // nats.ErrConnectionClosed. A call made inside BoundedOn or BoundedOnConnection takes that watch
 // too, and they read its loss as their own.
 //
-// EnsureKeyValue and OpenKeyValue are how the listener and Dispatch open every bucket, and
-// WrapKeyValue pairs a legacy handle a caller already holds with its connection. A test that
-// injects faults builds its handle with NewKeyValue, from the legacy handle (Legacy), the jetstream
-// one (WatchHandle) and the jetstream context (Streams) it wraps. A write fault goes into both
-// handles: a write under its caller's context (CreateWithin, UpdateWithin, PutWithin,
-// DeleteWithin) goes through the jetstream handle, so a test that wraps the legacy handle alone
-// misses every such write. A zero KeyValue has none of them and is a programming error: every call
-// on it panics.
+// EnsureKeyValue and OpenKeyValue are how the listener and Dispatch open their buckets, except the
+// known-session store's, which OpenKeyValueWaiting opens with a wait of its own, and WrapKeyValue
+// pairs a legacy handle a caller already holds with its connection. A test that injects faults
+// builds its handle with NewKeyValue, from the legacy handle (Legacy), the jetstream one
+// (WatchHandle) and the jetstream context (Streams) it wraps. A write fault goes into both handles:
+// a write under its caller's context (CreateWithin, UpdateWithin, PutWithin, DeleteWithin) goes
+// through the jetstream handle, so a test that wraps the legacy handle alone misses every such
+// write. A zero KeyValue has none of them and is a programming error: every call on it panics.
 type KeyValue struct {
 	// legacy is the bucket's legacy handle, which every checked read goes through, and every write
 	// a caller does not bound by its context. It is not embedded, so none of its watcher calls is
