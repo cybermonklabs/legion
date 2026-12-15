@@ -92,7 +92,8 @@ func TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut(t *testing.T) 
 	for _, fixture := range taskFormCutFixtures() {
 		t.Run(fixture.name, func(t *testing.T) {
 			t.Parallel()
-			whole := pmdoc.ReadTaskFormComments(fixture.text)
+			grammar := pmdoc.DisplayGrammarNow()
+			whole := grammar.ReadTaskFormComments(fixture.text)
 			if whole.Stopped || whole.Unread {
 				t.Fatalf("the whole text's reading is %+v, want that of a complete parse", whole)
 			}
@@ -107,12 +108,12 @@ func TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut(t *testing.T) 
 			decided := map[string]int{}
 			for offset := 0; offset <= min(len(fixture.text), cutReach); offset++ {
 				cut := fixture.text[:offset]
-				drawing := drawExcerptComments(cut, excerptWhole{text: fixture.text})
+				drawing := drawExcerptComments(cut, false, grammar, excerptWhole{text: fixture.text})
 				if len(drawing.misses) > 0 {
 					t.Errorf("the cut at %d, %q, misses %v with its whole text at hand", offset, cut, drawing.misses)
 				}
 				closed := map[int]bool{}
-				for _, place := range pmdoc.ReadTaskFormComments(cut).Comments {
+				for _, place := range grammar.Cut().ReadTaskFormComments(cut).Comments {
 					closed[place.Start] = place.Closed
 				}
 				for _, start := range drawing.hidden {
@@ -127,7 +128,7 @@ func TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut(t *testing.T) 
 				}
 			}
 			if len(fixture.text) <= cutReach {
-				if got := drawExcerptComments(fixture.text, excerptWhole{text: fixture.text}).hidden; !slices.Equal(got, wanted) {
+				if got := drawExcerptComments(fixture.text, false, grammar, excerptWhole{text: fixture.text}).hidden; !slices.Equal(got, wanted) {
 					t.Errorf("the whole text, cut nowhere, leaves out the comments at %v, want %v", got, wanted)
 				}
 			}
@@ -165,7 +166,7 @@ func TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			drawing := drawExcerptComments(cut, row.whole)
+			drawing := drawExcerptComments(cut, false, pmdoc.DisplayGrammarNow(), row.whole)
 			if !slices.Equal(drawing.hidden, row.hidden) {
 				t.Errorf("the cut leaves out the comments at %v, want %v", drawing.hidden, row.hidden)
 			}
@@ -180,9 +181,151 @@ func TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText(t *testing.T
 	}
 	t.Run("the guard's text cut where its heading closes the task", func(t *testing.T) {
 		t.Parallel()
-		drawing := drawExcerptComments(taskFormTask, excerptWhole{text: stopped})
+		drawing := drawExcerptComments(taskFormTask, false, pmdoc.DisplayGrammarNow(), excerptWhole{text: stopped})
 		if !slices.Equal(drawing.hidden, []int{6}) || len(drawing.misses) != 0 {
 			t.Errorf("the cut leaves out %v and misses %v, want the comment at 6 left out on the cut", drawing.hidden, drawing.misses)
+		}
+	})
+}
+
+// An excerpt's comments are decided in the grammar its tree is drawn in, the grammar of the text it
+// was cut from, and on a build that creates math as on one that does not, so each comment the
+// decision leaves out is the one the drawing holds as a task's empty paragraph, and the drawing
+// holds no comment it leaves out. A task whose first block is a display formula is left out where
+// the formula is math, a math-stamped cut, and kept where it is text that continues the comment's
+// paragraph, a base-stamped cut and a block ask's flat text, even on a creating build, whose own
+// grammar reads the formula as math. A task after a display formula written with CR LF, decided on
+// the whole text the cut ends in, is found at the bytes the math read keeps in the formula's body,
+// and so is one after a formula its list item ends, whose CR LF the cut's reading writes as a line
+// feed and the whole text's keeps: the two are matched by their bytes of the markdown. A comment
+// whose paragraph runs to the cut's end before a formula its list item ends is the task form's,
+// since the whole text, read whole as its document draws it, reads the formula as math, where a cut
+// reading would leave it open and read its dollar line on into the comment's paragraph. A cut
+// behind a byte order mark is a piece, decided and drawn on its spelled reading, which keeps the
+// mark as text: that reading opens no formula in the quote before the task, reads a fence behind
+// the mark as words a list interrupts, and reads a formula the task's list interrupts as words too,
+// and in each the comment is the task form's; its whole text, proven by its sum over its bytes as
+// stored, is spelled the same way where the comment's paragraph runs to the cut's end. A head that
+// is a whole text, not a piece, drops its mark in the cut's reading and in its whole text's alike.
+// A decision read in this build's grammar, with every CR LF written as a line feed, matched by its
+// place in each reading, reading the whole text cut, reading a piece with its mark dropped,
+// spelling a whole text that is no piece, or summing a piece's spelling, fails a row.
+func TestAnExcerptDecidesItsCommentsInTheGrammarItsTreeIsDrawnIn(t *testing.T) {
+	const formula = "- [x] <!-- -->\n  $$\n  x^2\n  $$\n"
+	const before = "$$\r\nx\r\n$$\r\n\r\n- [x] <!-- -->"
+	const ended = "- $$\n  x\r\n- [x] <!-- -->"
+	const quoted = "\ufeff> $$\r\n> x\r\n> $$\r\n\r\n- [x] <!-- -->\r\n  # K\r\n"
+	const fenced = "\ufeff```\n- [x] <!-- -->\n  # K\n"
+	const opened = "\ufeffW\n$$\n- [x] <!-- -->\n  # K\n"
+	const marked = "\ufeffWords.\n\n- [x] <!-- -->"
+	math := pmdoc.RenderingRead{Rendered: true, Math: true}
+	for _, row := range []struct {
+		name       string
+		read       pmdoc.RenderingRead
+		creating   bool
+		cut, whole string
+		left       bool
+		piece      bool
+	}{
+		{"a math-stamped task before a formula", math, false, formula, formula, true, false},
+		{"a math-stamped task before a formula, creating", math, true, formula, formula, true, false},
+		{"a base-stamped task before a formula", pmdoc.RenderingRead{Rendered: true}, false, formula, formula, false, false},
+		{"a base-stamped task before a formula, creating", pmdoc.RenderingRead{Rendered: true}, true, formula, formula, false, false},
+		{"a block ask's flat task before a formula, creating", pmdoc.FlatTextRead(), true, formula, formula, false, false},
+		{"a math-stamped task after a CR LF formula", math, false, before, before + "\r\n  # KEEP\r\n", true, false},
+		{"a math-stamped task after a CR LF formula, creating", math, true, before, before + "\r\n  # KEEP\r\n", true, false},
+		{"an input task after a CR LF formula its item ends, creating", pmdoc.RenderingRead{}, true, ended, ended + "\n  # KEEP\n", true, false},
+		{"a math-stamped task before a formula its item ends", math, false, "- [x] <!-- -->", "- [x] <!-- -->\n  $$\n  x\n- next\n", true, false},
+		{"a math-stamped task before a formula its item ends, creating", math, true, "- [x] <!-- -->", "- [x] <!-- -->\n  $$\n  x\n- next\n", true, false},
+		{"a math-stamped piece behind a mark, after a CR LF formula in a quote", math, false, quoted, quoted, true, true},
+		{"a base-stamped piece behind a mark that opens a fence when dropped", pmdoc.RenderingRead{Rendered: true}, false, fenced, fenced, true, true},
+		{"a math-stamped piece behind a mark, after a formula the task's list interrupts", math, false, opened, opened, true, true},
+		{"a math-stamped piece behind a mark whose whole text decides the task", math, false, marked, marked + "\n  # K\n", true, true},
+		{"an input head behind a mark whose whole text decides the task", pmdoc.RenderingRead{}, false, marked, marked + "\n  # K\n", true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+			if row.creating {
+				defer pmdoc.CreateStagedForTest()()
+			}
+			source := blockTreeSource{read: row.read, piece: row.piece}
+			whole := excerptWhole{text: row.whole}
+			if row.piece {
+				// A piece is a document block's cut, whose whole text carries its sum as stored.
+				whole.sum = refs.BlockTextSum(row.whole)
+			}
+			drawing := drawExcerptComments(row.cut, row.piece, source.read.Grammar(), whole)
+			if len(drawing.misses) > 0 || (len(drawing.hidden) > 0) != row.left {
+				t.Fatalf("the cut %q leaves out %v and misses %v, want a comment left out: %t", row.cut, drawing.hidden, drawing.misses, row.left)
+			}
+			tree := excerptTreeWithout(pmdoc.DisplayLatest, row.cut, source, drawing.hidden)
+			var drawn drawnNode
+			if err := json.Unmarshal(tree, &drawn); err != nil {
+				t.Fatalf("decode the excerpt's tree: %v", err)
+			}
+			if _, html := drawnTask(drawn); html == row.left {
+				t.Fatalf("the excerpt's tree %s holds an html node: %t, want %t", tree, html, !row.left)
+			}
+		})
+	}
+}
+
+// A document block's stored cut that holds a task form before a display formula, cited from a
+// comment, is decided by the references read in the grammar of the renderer stamp of the version
+// it was cut from, the grammar its tree is drawn in: where a math renderer stamped the version the
+// formula ends the comment's paragraph and the comment draws as nothing, and where a base renderer
+// did the comment is a paragraph's words and draws, on a build that creates math and on one that
+// does not. A cut behind a byte order mark is a piece of its block's text, whose leading U+FEFF is
+// text, so it is decided and drawn on its spelled reading, in that grammar too.
+func TestAGraphReadDecidesAnExcerptsTaskFormInTheGrammarOfItsVersion(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
+	createReferenceAPIProject(t, handler, "FORMS")
+	issue := createReferenceAPIIssue(t, handler, "FORMS")
+	document := createProjectDocument(t, handler, "FORMS", "Forms", "Row 1.\n\nRow 2.\n")
+	blocks := decodeBody[[]blockWithReferences](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/blocks", nil, "alice"))
+	const task = "- [x] <!-- -->\n  $$\n  x^2\n  $$\n"
+	cuts := []string{task, "\ufeffWords.\n\n" + task}
+	if len(blocks) != len(cuts) {
+		t.Fatalf("the document's blocks are %+v, want one for each of the %d cuts", blocks, len(cuts))
+	}
+	var cited []string
+	for index, cut := range cuts {
+		body := map[string]any{"block_id": blocks[index].ID, "excerpt": cut, "text": cut}
+		if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/block-cut", body, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("the block cut %q: status=%d body=%s", cut, response.Code, response.Body.String())
+		}
+		cited = append(cited, "dispatch://FORMS/artifact/"+document.Slug+"#b-"+blocks[index].ID)
+	}
+	eachBuildAndStamp(t, database, document.ID, 1, func(t *testing.T, formula bool) {
+		comment := createReferenceAPIComment(t, handler, issue.Key, "See "+strings.Join(cited, " and "))
+		target := "/api/v1/references?" + url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + comment.ID}}.Encode()
+		var answer struct {
+			Edges []struct {
+				Node    model.GraphNode   `json:"node"`
+				Excerpt *graphExcerptRead `json:"excerpt"`
+			} `json:"edges"`
+		}
+		if err := json.Unmarshal(treesRequest(t, handler, target, true).Body.Bytes(), &answer); err != nil {
+			t.Fatalf("decode GET %s: %v", target, err)
+		}
+		excerpts := map[string]*graphExcerptRead{}
+		for _, edge := range answer.Edges {
+			excerpts[edge.Node.ID] = edge.Excerpt
+		}
+		for index, cut := range cuts {
+			node := document.RefKey + "#" + blocks[index].ID
+			excerpt := excerpts[node]
+			if excerpt == nil || excerpt.Text != cut {
+				t.Fatalf("the read shows the excerpt %+v of %s, want the stored cut %q", excerpt, node, cut)
+			}
+			var tree drawnNode
+			if err := json.Unmarshal(excerpt.TextTree, &tree); err != nil {
+				t.Fatalf("decode the excerpt's tree: %v", err)
+			}
+			if _, html := drawnTask(tree); html == formula {
+				t.Fatalf("the tree %s of the cut %q holds an html node: %t, want %t", excerpt.TextTree, cut, html, !formula)
+			}
 		}
 	})
 }
@@ -198,7 +341,7 @@ func TestAnExcerptLogsOneEventAndOneMissEventForEachCause(t *testing.T) {
 		Node:    model.GraphNode{Kind: "block", ID: "example-document#b1"},
 		Excerpt: &model.GraphExcerpt{BlockID: "b1", Text: "- [x] <!-- -->\n- [ ] <!-- -->"},
 	}
-	drawing := drawExcerptComments(edge.Excerpt.Text, excerptWhole{cause: graphExcerptMissNoProof})
+	drawing := drawExcerptComments(edge.Excerpt.Text, false, pmdoc.DisplayGrammarNow(), excerptWhole{cause: graphExcerptMissNoProof})
 	if drawing.comments != 2 || len(drawing.hidden) != 0 || drawing.misses[graphExcerptMissNoProof] != 2 {
 		t.Fatalf("the cut's drawing is %+v, want two comments, both missing for no proven whole text", drawing)
 	}

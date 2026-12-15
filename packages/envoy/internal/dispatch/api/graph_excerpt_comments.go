@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // A checked or unchecked task whose first paragraph is empty is written with the box and the
@@ -24,8 +23,14 @@ import (
 // checked state and its blocks draw, and the comment draws as nothing. The excerpt's text, the
 // stored cut and the text it was cut from keep every byte; the tree is built at the read and
 // stored nowhere. Each comment is decided in one of two ways, and both read the parse pmdoc builds
-// for the display read, before its conversion (pmdoc.ReadTaskFormComments), so a display fallback
-// that shows part of a text as literal text decides nothing:
+// for the display read, before its conversion (pmdoc.DisplayGrammar.ReadTaskFormComments), so a
+// display fallback that shows part of a text as literal text decides nothing. Both read in the
+// grammar of the text the excerpt was cut from (graphExcerptSource), the grammar its tree is drawn
+// in, so a block that only that grammar's math opens or closes decides as the drawing reads it:
+// the cut is read as the drawing reads it, cut, and a piece spelled as one (pmdoc.PieceMarkdown),
+// and the whole text whole, spelled the same way, and a comment of one is found in the other by
+// its bytes of the markdown (pmdoc.TaskFormPlace.Source), since the two readings can keep
+// different carriage returns in a formula the cut leaves open:
 //
 //   - On the cut. Where a whole line of the cut, its line feed included, stands after the
 //     comment's paragraph, that line closed the paragraph, no text after the cut can add to it,
@@ -188,18 +193,23 @@ type excerptWhole struct {
 	text, sum, cause string
 }
 
-// read is the reading of the whole text of cut (pmdoc.ReadTaskFormComments), or the cause of the
-// miss where it has none: the text's own cause, a text without its sum or without cut as its
-// prefix (no proven whole text), and a parse the element guard stopped (guard stopped) or that left
-// no tree (no proven whole text).
-func (whole excerptWhole) read(cut string) (pmdoc.TaskFormReading, string) {
+// read is the reading of the whole text of cut in grammar, the grammar the cut was written in,
+// spelled as a piece where cut is one (pmdoc.DisplayGrammar.ReadTaskFormComments,
+// pmdoc.PieceMarkdown), or the cause of the miss where it has none: the text's own cause, a text
+// without its sum or without cut as its prefix (no proven whole text), and a parse the element
+// guard stopped (guard stopped) or that left no tree (no proven whole text).
+func (whole excerptWhole) read(cut string, piece bool, grammar pmdoc.DisplayGrammar) (pmdoc.TaskFormReading, string) {
 	switch {
 	case whole.cause != "":
 		return pmdoc.TaskFormReading{}, whole.cause
 	case whole.sum != "" && refs.BlockTextSum(whole.text) != whole.sum, !strings.HasPrefix(whole.text, cut):
 		return pmdoc.TaskFormReading{}, graphExcerptMissNoProof
 	}
-	reading := pmdoc.ReadTaskFormComments(whole.text)
+	text := whole.text
+	if piece {
+		text = pmdoc.PieceMarkdown(text)
+	}
+	reading := grammar.ReadTaskFormComments(text)
 	switch {
 	case reading.Stopped:
 		return pmdoc.TaskFormReading{}, graphExcerptMissGuard
@@ -221,10 +231,19 @@ type excerptDrawing struct {
 // drawExcerptComments decides which comments of cut its tree leaves out, each by one of the two ways
 // (the head of this file): a task's empty paragraph that a whole line of the cut closes on the cut,
 // and one that runs to the cut's end on whole, which is read once, at the first comment that needs
-// it. A comment whole holds at the same Start as a task's empty paragraph is left out, one it holds
-// otherwise keeps its node, and so does one it holds at no such Start, which nothing can place.
-func drawExcerptComments(cut string, whole excerptWhole) excerptDrawing {
-	reading := pmdoc.ReadTaskFormComments(cut)
+// it. A comment whole holds at the same bytes of the markdown (pmdoc.TaskFormPlace.Source) as a
+// task's empty paragraph is left out, one it holds otherwise keeps its node, and so does one it
+// holds at no such bytes, which nothing can place. Both are read in grammar, the grammar of the text
+// the cut was written from, the cut as a cut is (pmdoc.DisplayGrammar.Cut), and where piece, both
+// spelled as a piece is (pmdoc.PieceMarkdown), so each decision and each Start left out is the
+// drawing's own (excerptTreeWithout); the whole text is read whole, and is matched by its bytes
+// rather than its Starts, which a formula the cut leaves open can move.
+func drawExcerptComments(cut string, piece bool, grammar pmdoc.DisplayGrammar, whole excerptWhole) excerptDrawing {
+	drawn := cut
+	if piece {
+		drawn = pmdoc.PieceMarkdown(cut)
+	}
+	reading := grammar.Cut().ReadTaskFormComments(drawn)
 	drawing := excerptDrawing{comments: len(reading.Comments)}
 	var read bool
 	var wholeReading pmdoc.TaskFormReading
@@ -238,7 +257,7 @@ func drawExcerptComments(cut string, whole excerptWhole) excerptDrawing {
 			continue
 		}
 		if !read {
-			wholeReading, cause = whole.read(cut)
+			wholeReading, cause = whole.read(cut, piece, grammar)
 			read = true
 		}
 		if cause != "" {
@@ -248,7 +267,7 @@ func drawExcerptComments(cut string, whole excerptWhole) excerptDrawing {
 			drawing.misses[cause]++
 			continue
 		}
-		at := slices.IndexFunc(wholeReading.Comments, func(place pmdoc.TaskFormPlace) bool { return place.Start == comment.Start })
+		at := slices.IndexFunc(wholeReading.Comments, func(place pmdoc.TaskFormPlace) bool { return place.Source == comment.Source })
 		if at >= 0 && wholeReading.Comments[at].Form {
 			drawing.hidden = append(drawing.hidden, comment.Start)
 		}
@@ -280,7 +299,8 @@ func (s *server) graphExcerptsHidden(list graphEdgeList, trees bool) map[int][]i
 		if !strings.Contains(edge.Excerpt.Text, pmdoc.TaskFormComment) {
 			continue
 		}
-		drawing := drawExcerptComments(edge.Excerpt.Text, list.wholeTextOf(index))
+		source := graphExcerptSource(edge.Node, *edge.Excerpt, blockTreeSource{})
+		drawing := drawExcerptComments(edge.Excerpt.Text, source.piece, source.read.Grammar(), list.wholeTextOf(index))
 		logExcerptComments(s.graphExcerptLog(), edge.GraphEdge, drawing)
 		if len(drawing.hidden) > 0 {
 			if hidden == nil {
@@ -315,16 +335,16 @@ func (s *server) graphExcerptLog() *slog.Logger {
 
 // excerptTreeWithout is the tree registerBlockTree reads of an excerpt, markdown read in mode with
 // source beside it, in the grammar of its read cut as an excerpt is, a piece spelled as one
-// (pmdoc.PieceMarkdown), with the comments whose Starts are hidden left out
+// (pmdoc.PieceMarkdown), with the comments whose Starts in that spelling are hidden left out
 // (pmdoc.DisplayGrammar.DisplayJSONWithout): read with a stand-in definition of each label source
 // holds after it, the stand-ins then taken out (withoutStandInDefinitions), or, where that tree
 // does not end in them, read alone. It is read where it stands, for one answer, and cached and
 // stored nowhere.
 func excerptTreeWithout(mode pmdoc.DisplayMode, markdown string, source blockTreeSource, hidden []int) displaymodel.DisplayTree {
-	if source.piece {
-		markdown, hidden = pieceHidden(markdown, hidden)
-	}
 	grammar := source.read.Grammar().Cut()
+	if source.piece {
+		markdown = pmdoc.PieceMarkdown(markdown)
+	}
 	if len(source.labels) > 0 {
 		tree := grammar.DisplayJSONWithout(pmdoc.WithStandInDefinitions(markdown, source.labels, source.read.ReadsMath()), mode, hidden)
 		if shown, ok := withoutStandInDefinitions(tree, len(source.labels)); ok {
@@ -332,29 +352,4 @@ func excerptTreeWithout(mode pmdoc.DisplayMode, markdown string, source blockTre
 		}
 	}
 	return displaymodel.DisplayTree(grammar.DisplayJSONWithout(markdown, mode, hidden))
-}
-
-// pieceHidden is markdown spelled as a piece is read (pmdoc.PieceMarkdown) and hidden moved to where
-// each Start stands in that spelling. A read of the cut alone drops a leading U+FEFF as a byte order
-// mark (pmdoc.ReadTaskFormComments), where the spelling keeps that character as the first of the
-// text behind a line feed, so each Start moves past both. The spelled read reads the character as
-// text, so a comment the cut's reading takes as a task form's can stand in a paragraph of the
-// spelled read: a Start the spelled reading takes as no form's is shown, as that reading draws it.
-func pieceHidden(markdown string, hidden []int) (string, []int) {
-	spelled := pmdoc.PieceMarkdown(markdown)
-	if len(spelled) == len(markdown) {
-		return markdown, hidden
-	}
-	lead := len(spelled) - len(markdown) + len(text.ByteOrderMark)
-	form := map[int]bool{}
-	for _, place := range pmdoc.ReadTaskFormComments(spelled).Comments {
-		form[place.Start] = place.Form
-	}
-	var kept []int
-	for _, start := range hidden {
-		if form[start+lead] {
-			kept = append(kept, start+lead)
-		}
-	}
-	return spelled, kept
 }

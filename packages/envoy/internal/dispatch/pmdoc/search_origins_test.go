@@ -207,6 +207,39 @@ func TestSearchTaskCommentOriginsRejectsBrokenProvenance(t *testing.T) {
 	}
 }
 
+// A bounded window that ends in a space search_text inserted, where the source holds a space of its
+// own next, aligns within the bounded text: matched against the whole text, the inserted space
+// would be taken for the source's, and the window would read as losing source bytes. A window of
+// the whole text over the same source, with or without an inserted space before the source's own,
+// still aligns against the whole text, each byte of the source's tail at its own place.
+func TestASearchWindowEndingInAnInsertedSpaceAlignsWithinItsBound(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("a", SearchWindowChars)
+	source := SearchSource{Text: head + " tail", WindowStart: 1}
+	for _, row := range []struct {
+		window string
+		tail   int
+	}{
+		{head + " ", -1},
+		{head + " tail", len(head) + 1},
+		{head + "  tail", len(head) + 2},
+	} {
+		origins, err := newSearchOrigins(row.window, source, DisplayRenderingGrammar(false))
+		if err != nil {
+			t.Fatalf("the window %q does not align: %v", row.window[len(head):], err)
+		}
+		if at, ok := contiguousSource(origins.alignment, 0, len(head)); !ok || at != 0 {
+			t.Errorf("the window %q places the bounded text at %d (%t), want 0", row.window[len(head):], at, ok)
+		}
+		if row.tail < 0 {
+			continue
+		}
+		if at, ok := contiguousSource(origins.alignment, row.tail, row.tail+len("tail")); !ok || at != len(head)+1 {
+			t.Errorf("the window %q places the tail at %d (%t), want %d", row.window[len(head):], at, ok, len(head)+1)
+		}
+	}
+}
+
 func requireSearchCutPieces(t *testing.T, cut SearchCut, source string) {
 	t.Helper()
 	last := 0

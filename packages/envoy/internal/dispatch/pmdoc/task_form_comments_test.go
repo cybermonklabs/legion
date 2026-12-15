@@ -19,17 +19,19 @@ import (
 // and is no task's empty paragraph, and a comment of another value, or the comment alone on its
 // line, which is a block of HTML and no inline atom, is not read at all. A byte order mark the text
 // starts with is dropped, as the display read drops it, so a task on the first line after it is read
-// and each place is in the text without the mark; a second mark is text, which leaves the line a
-// plain paragraph.
+// and each place is in the text without the mark, and its Source past the mark; a second mark is
+// text, which leaves the line a plain paragraph. Each CR LF before a comment is one line feed in its
+// place, and two bytes before its Source, and each U+0000 three bytes in its place, the U+FFFD the
+// read writes for it, and one before its Source.
 func TestATaskFormCommentIsAllATasksFirstParagraphHolds(t *testing.T) {
 	t.Parallel()
 	form := func(start int, closed bool) []TaskFormPlace {
-		return []TaskFormPlace{{Start: start, Stop: start + len(TaskFormComment), Form: true, Closed: closed}}
+		return []TaskFormPlace{{Start: start, Stop: start + len(TaskFormComment), Source: start, Form: true, Closed: closed}}
 	}
 	atom := func(starts ...int) []TaskFormPlace {
 		var places []TaskFormPlace
 		for _, start := range starts {
-			places = append(places, TaskFormPlace{Start: start, Stop: start + len(TaskFormComment)})
+			places = append(places, TaskFormPlace{Start: start, Stop: start + len(TaskFormComment), Source: start})
 		}
 		return places
 	}
@@ -44,6 +46,8 @@ func TestATaskFormCommentIsAllATasksFirstParagraphHolds(t *testing.T) {
 		{"in a quote", "> - [x] <!-- -->\n>   # KEEP\n", form(8, true)},
 		{"nested in an item", "- a\n  - [x] <!-- -->\n    # KEEP\n", form(12, true)},
 		{"carriage returns", "- [x] <!-- -->\r\n  # KEEP\r\n", form(6, true)},
+		{"carriage returns before the task", "Words.\r\n\r\n- [x] <!-- -->\r\n  # KEEP\r\n", []TaskFormPlace{{Start: 14, Stop: 22, Source: 16, Form: true, Closed: true}}},
+		{"a U+0000 and carriage returns before the task", "a\x00\r\n\r\n- [x] <!-- -->\r\n  # KEEP\r\n", []TaskFormPlace{{Start: 12, Stop: 20, Source: 12, Form: true, Closed: true}}},
 		{"a byte order mark before the task", "\ufeff- [x] <!-- -->\n  # KEEP\n", form(6, true)},
 		{"a byte order mark before a later task", "\ufeffWords.\n\n- [x] <!-- -->\n  # KEEP\n", form(14, true)},
 		{"a second byte order mark", "\ufeff\ufeff- [x] <!-- -->\n  # KEEP\n", atom(9)},
@@ -62,9 +66,15 @@ func TestATaskFormCommentIsAllATasksFirstParagraphHolds(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			reading := ReadTaskFormComments(row.markdown)
-			if reading.Stopped || reading.Unread || !slices.Equal(reading.Comments, row.want) {
-				t.Fatalf("ReadTaskFormComments(%q) = %+v, want the comments %+v of a complete parse", row.markdown, reading, row.want)
+			want := slices.Clone(row.want)
+			if strings.HasPrefix(row.markdown, "\ufeff") {
+				for index := range want {
+					want[index].Source += len("\ufeff")
+				}
+			}
+			reading := DisplayGrammarNow().ReadTaskFormComments(row.markdown)
+			if reading.Stopped || reading.Unread || !slices.Equal(reading.Comments, want) {
+				t.Fatalf("ReadTaskFormComments(%q) = %+v, want the comments %+v of a complete parse", row.markdown, reading, want)
 			}
 		})
 	}
@@ -90,15 +100,15 @@ func TestATaskFormReadingReadsTheCompleteParseAndNoneTheGuardStopped(t *testing.
 				encoded, _ := json.Marshal(shown.toDisplayJSON())
 				t.Fatalf("the display read shows %s, want the list as literal text, first `- [x] <!-- -->`", shorten(encoded))
 			}
-			want := []TaskFormPlace{{Start: 6, Stop: 14, Form: true, Closed: true}}
-			if reading := ReadTaskFormComments(row.markdown); reading.Stopped || reading.Unread || !slices.Equal(reading.Comments, want) {
+			want := []TaskFormPlace{{Start: 6, Stop: 14, Source: 6, Form: true, Closed: true}}
+			if reading := DisplayGrammarNow().ReadTaskFormComments(row.markdown); reading.Stopped || reading.Unread || !slices.Equal(reading.Comments, want) {
 				t.Fatalf("ReadTaskFormComments = %+v, want %+v of the complete parse", reading, want)
 			}
 		})
 	}
 	t.Run("the element guard", func(t *testing.T) {
 		t.Parallel()
-		if reading := ReadTaskFormComments(head + strings.Repeat("a\n", 70_000)); !reading.Stopped || len(reading.Comments) != 0 {
+		if reading := DisplayGrammarNow().ReadTaskFormComments(head + strings.Repeat("a\n", 70_000)); !reading.Stopped || len(reading.Comments) != 0 {
 			t.Fatalf("ReadTaskFormComments = %+v, want a Stopped reading holding no comment", reading)
 		}
 	})
@@ -143,7 +153,7 @@ func TestADefinitionOfTheBoxAfterATaskReadsAsNoLink(t *testing.T) {
 					first = append(first, child.Type+" "+attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value()+child.Text)
 				}
 			}
-			reading := ReadTaskFormComments(row.markdown)
+			reading := DisplayGrammarNow().ReadTaskFormComments(row.markdown)
 			t.Logf("observed: Go reads %q as a task %t, checked %t, first paragraph %q, %d links, form comments %+v", row.markdown, task, checked, first, links, reading.Comments)
 			if !task || checked != row.checked || !slices.Equal(first, []string{"html " + TaskFormComment}) || links != 0 {
 				t.Errorf("the display read is a task %t, checked %t, first paragraph %q, %d links; want a task checked %t, its first paragraph the empty comment alone, no link", task, checked, first, links, row.checked)
@@ -182,7 +192,7 @@ func TestATreeWithoutATaskFormCommentIsTheDisplayTreeLessThatNode(t *testing.T) 
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			reading := ReadTaskFormComments(row.markdown)
+			reading := DisplayGrammarNow().ReadTaskFormComments(row.markdown)
 			if len(reading.Comments) != 1 || !reading.Comments[0].Form {
 				t.Fatalf("ReadTaskFormComments = %+v, want one task-form comment", reading)
 			}

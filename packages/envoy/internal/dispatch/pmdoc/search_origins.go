@@ -39,6 +39,9 @@ type htmlSourceRead struct {
 	qualify    bool
 	candidates map[*ast.RawHTML]bool
 	comments   []htmlSourceSpan
+	// noTree says the display read drew the text as literal text (readForDisplay), which holds no
+	// comment and, where its line endings could not be read, no line-fed text to map back.
+	noTree bool
 }
 
 func (read *htmlSourceRead) spans(body int, _ []textRange) { read.body = body }
@@ -100,7 +103,7 @@ func (read *htmlSourceRead) drawn(root ast.Node, source []byte, offset int) {
 	})
 }
 
-func (read *htmlSourceRead) literal() { read.comments = nil }
+func (read *htmlSourceRead) literal() { read.comments, read.noTree = nil, true }
 
 // htmlNodeSpans associates the collector with converted nodes before highlighting. The converted
 // paragraph, not a second inline parse, decides sole-content status. A highlight-created HTML
@@ -151,7 +154,11 @@ func DisplaySearchSnippetJSON(cut SearchCut, window, start, stop string, mode Di
 	var origins *searchOrigins
 	var eligible []int
 	ordinal := 0
-	back, mark := offsetsBack(cut.Markdown, lineFed)
+	var back []int
+	var mark int
+	if !read.noTree {
+		back, mark = offsetsBack(cut.Markdown, lineFed)
+	}
 	pieces := cut.sourcePieces()
 	Walk(tree, func(node *Node) bool {
 		if node.Type != "html" || attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value() != TaskFormComment {
@@ -249,28 +256,19 @@ func newSearchOrigins(window string, source SearchSource, grammar DisplayGrammar
 	}
 	// The window is the bounded one, SearchWindowChars from start, or the whole text from start
 	// where the statement keeps the whole source for a reading that may hold math (api's
-	// searchSnippetSourceSQL); the match below reads either, and the end check names both.
+	// searchSnippetSourceSQL). It is matched against the bounded text first, so a space search_text
+	// inserted at the bounded window's end is not taken for a space of the source after it, and
+	// then against the whole text.
 	bounded, _ := runeByteAt(source.Text[start:], SearchWindowChars)
 	raw := source.Text[start:]
 	origins := &searchOrigins{source: source, grammar: grammar, windowStart: start}
-	// search_text inserts spaces only. Match the original bytes in order and record runs
-	// of bytes that really came from raw; unmatched normalized spaces map nowhere.
-	rawAt, run, rawRun := 0, 0, 0
-	for at := range len(window) {
-		if rawAt < len(raw) && window[at] == raw[rawAt] {
-			rawAt++
-			continue
+	alignment, err := alignedWindow(window, raw[:bounded])
+	if err != nil {
+		if alignment, err = alignedWindow(window, raw); err != nil {
+			return nil, err
 		}
-		if window[at] != ' ' {
-			return nil, fmt.Errorf("search snippet origin: normalized SQL window is not an insertion-only reading at byte %d", at)
-		}
-		origins.alignment = appendPiece(origins.alignment, run, at, rawRun)
-		run, rawRun = at+1, rawAt
 	}
-	origins.alignment = appendPiece(origins.alignment, run, len(window), rawRun)
-	if rawAt != bounded && rawAt != len(raw) {
-		return nil, fmt.Errorf("search snippet origin: normalized SQL window lost source bytes")
-	}
+	origins.alignment = alignment
 	texts := source.Pieces
 	if texts == nil {
 		origins.pieces = []searchOriginPiece{{to: len(source.Text)}}
@@ -289,6 +287,30 @@ func newSearchOrigins(window string, source SearchSource, grammar DisplayGrammar
 		return nil, fmt.Errorf("search snippet origin: authored pieces leave source bytes over")
 	}
 	return origins, nil
+}
+
+// alignedWindow is where the bytes of window, search_text's reading of raw, came from in raw:
+// search_text inserts spaces only, so the bytes of raw are matched in order and each run of bytes
+// that came from raw is recorded, and an unmatched space maps nowhere. A window that holds a byte
+// raw does not, or that leaves a byte of raw unmatched, is no reading of raw.
+func alignedWindow(window, raw string) ([]sourcePiece, error) {
+	var alignment []sourcePiece
+	rawAt, run, rawRun := 0, 0, 0
+	for at := range len(window) {
+		if rawAt < len(raw) && window[at] == raw[rawAt] {
+			rawAt++
+			continue
+		}
+		if window[at] != ' ' {
+			return nil, fmt.Errorf("search snippet origin: normalized SQL window is not an insertion-only reading at byte %d", at)
+		}
+		alignment = appendPiece(alignment, run, at, rawRun)
+		run, rawRun = at+1, rawAt
+	}
+	if rawAt != len(raw) {
+		return nil, fmt.Errorf("search snippet origin: normalized SQL window lost source bytes")
+	}
+	return appendPiece(alignment, run, len(window), rawRun), nil
 }
 
 func (origins *searchOrigins) form(at int) (bool, error) {
@@ -314,6 +336,9 @@ func (origins *searchOrigins) form(at int) (bool, error) {
 			placed, err := htmlNodeSpans(tree, read.comments)
 			if err != nil {
 				return false, err
+			}
+			if read.noTree {
+				return false, nil
 			}
 			back, mark := offsetsBack(text, lineFed)
 			for _, span := range placed {

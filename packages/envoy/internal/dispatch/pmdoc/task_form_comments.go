@@ -20,9 +20,9 @@ import (
 // while the tree, the stored markdown and every source output keep the comment.
 const TaskFormComment = "<!-- -->"
 
-// TaskFormReading is what ReadTaskFormComments read of a text: each inline HTML atom of its
-// display parse whose value is exactly TaskFormComment, and whether the parse left a tree to read
-// them in at all.
+// TaskFormReading is what DisplayGrammar.ReadTaskFormComments read of a text: each inline HTML atom
+// of its display parse whose value is exactly TaskFormComment, and whether the parse left a tree to
+// read them in at all.
 type TaskFormReading struct {
 	// Comments is each such atom, in the order of the text.
 	Comments []TaskFormPlace
@@ -36,11 +36,19 @@ type TaskFormReading struct {
 
 // TaskFormPlace is one inline HTML atom whose value is exactly TaskFormComment.
 type TaskFormPlace struct {
-	// Start and Stop are the atom's bytes [Start, Stop) in the text as the display read reads it,
-	// without the one U+FEFF it may start with, with line feeds alone and U+FFFD for each U+0000
-	// (ReadForDisplay). A text and a prefix of it read so give each atom inside the prefix the same
-	// Start.
+	// Start and Stop are the atom's bytes [Start, Stop) in the text as the display read in the
+	// reading's grammar reads it, without the one U+FEFF it may start with, with its line endings
+	// as that read writes them (DisplayGrammar.LineFeeds) and U+FFFD for each U+0000
+	// (ReadForDisplay). A text and a prefix of it read in one grammar give each atom inside the
+	// prefix the same Start.
 	Start, Stop int
+	// Source is the atom's first byte in the markdown the reading was given, its byte order mark
+	// included: Start mapped back through the read's line endings and replacements (offsetsBack).
+	// A text and a prefix of it give each atom inside the prefix the same Source in any two
+	// grammars, where their Starts can differ by the carriage returns one keeps in a formula's
+	// body and the other writes as line feeds, a cut grammar's reading of a formula the prefix
+	// leaves open among them.
+	Source int
 	// Form says the atom is all that a task's first paragraph holds: the paragraph is the first
 	// child of a list item whose box is read (`[ ]`, `[x]` or `[X]`), and the paragraph's content
 	// converts to the one html node the atom is, as the tree the read draws would hold it. It is
@@ -54,12 +62,14 @@ type TaskFormPlace struct {
 	Closed bool
 }
 
-// ReadTaskFormComments reads markdown as the display read parses it and answers each inline HTML
-// atom its tree holds whose value is exactly TaskFormComment (TaskFormReading). The parse is the
-// display read's own - its reader (displayReader), its front matter and its normalization
-// (text.WithoutLeadingMark, LineFeeds, nulAsReplacement) - and its tree is read before any of the
-// drawing's steps and before its conversion: a block that the display read then shows as literal
-// text, as it shows a top-level block the schema refuses (an over-wide table row,
+// ReadTaskFormComments reads markdown as the display read in g parses it and answers each inline
+// HTML atom its tree holds whose value is exactly TaskFormComment (TaskFormReading). The parse is
+// the display read's own - g's reader, its front matter and its normalization
+// (text.WithoutLeadingMark, DisplayGrammar.LineFeeds, nulAsReplacement) - so each atom's Start is
+// where a display read in g finds it (DisplayGrammar.DisplayJSONWithout), and a block that only
+// g's math opens or closes decides the comment as that read draws it. Its tree is read before any
+// of the drawing's steps and before its conversion: a block that the display read then shows as
+// literal text, as it shows a top-level block the schema refuses (an over-wide table row,
 // displaySpanNodes), or a whole text whose complete parse the weighed element limit refuses
 // (displayRoot), is read here as goldmark parsed it. A parse the element guard stopped part-way is
 // Stopped, and nothing gets around the guard to read past it.
@@ -67,9 +77,9 @@ type TaskFormPlace struct {
 // It serves a reader that draws a cut of a text, a graph excerpt, and asks which comments of the
 // cut are a task's empty first paragraph: the cut's own reading answers that for a comment whose
 // paragraph a whole line of the cut closes (Closed), and the reading of the whole text the cut was
-// made from answers it for the rest, by each atom's Start. A text that holds no TaskFormComment is
+// made from answers it for the rest, by each atom's Source. A text that holds no TaskFormComment is
 // not parsed at all.
-func ReadTaskFormComments(markdown string) (reading TaskFormReading) {
+func (g DisplayGrammar) ReadTaskFormComments(markdown string) (reading TaskFormReading) {
 	if !strings.Contains(markdown, TaskFormComment) {
 		return TaskFormReading{}
 	}
@@ -80,10 +90,15 @@ func ReadTaskFormComments(markdown string) (reading TaskFormReading) {
 		}
 	}()
 	unmarked, _ := text.WithoutLeadingMark(markdown)
-	source := []byte(nulAsReplacement(LineFeeds(unmarked)))
+	lineFed, err := g.reader().lineFeeds(unmarked, true, keepLeadingMark)
+	if err != nil {
+		return TaskFormReading{Unread: true}
+	}
+	source := []byte(nulAsReplacement(lineFed))
+	back, mark := offsetsBack(markdown, lineFed)
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	body := source[rest:]
-	root, count, _, err := displayReader.read(body, unclosedFrontmatter, NewWriteBudget(), 0)
+	root, count, _, err := g.reader().read(body, unclosedFrontmatter, NewWriteBudget(), 0)
 	switch {
 	case err != nil:
 		return TaskFormReading{Unread: true}
@@ -101,6 +116,10 @@ func ReadTaskFormComments(markdown string) (reading TaskFormReading) {
 	})
 	for _, html := range atoms {
 		place := TaskFormPlace{Start: rest + html.Segments.At(0).Start, Stop: rest + html.Segments.At(html.Segments.Len()-1).Stop}
+		place.Source = place.Start + mark
+		if back != nil {
+			place.Source = back[place.Start]
+		}
 		if paragraph, form := taskFormParagraph(html, body); form {
 			place.Form, place.Closed = true, closedWithin(paragraph, body)
 		}
@@ -162,15 +181,15 @@ func closedWithin(paragraph ast.Node, source []byte) bool {
 }
 
 // DisplayJSONWithout is DisplayJSON of markdown in mode with each inline HTML atom of value
-// TaskFormComment whose Start is in hidden left out of the tree: each Start is one a TaskFormReading
-// of the same markdown answered (ReadTaskFormComments), or one of a text the markdown is a prefix
-// of. The atom is taken out of goldmark's tree before the drawing converts it (hidingRead), in the
-// read of the whole text and in each read of one top-level block the display read falls back to, so
-// the paragraph that held it draws empty and every other node is the one DisplayJSON draws. A text
-// the display read shows as literal text holds no atom to take out, and draws as DisplayJSON draws
-// it. With no Start in hidden it is DisplayJSON. It reads text with no stamp in this build's grammar
-// (DisplayGrammarNow); a cut of a stored version reads in its own through
-// DisplayGrammar.DisplayJSONWithout.
+// TaskFormComment whose Start is in hidden left out of the tree: each Start is one a
+// TaskFormReading of the same markdown answered (DisplayGrammar.ReadTaskFormComments), or one of a
+// text the markdown is a prefix of. The atom is taken out of goldmark's tree before the drawing
+// converts it (hidingRead), in the read of the whole text and in each read of one top-level block
+// the display read falls back to, so the paragraph that held it draws empty and every other node is
+// the one DisplayJSON draws. A text the display read shows as literal text holds no atom to take
+// out, and draws as DisplayJSON draws it. With no Start in hidden it is DisplayJSON. It reads text
+// with no stamp in this build's grammar (DisplayGrammarNow); a cut of a stored version reads in its
+// own through DisplayGrammar.DisplayJSONWithout.
 //
 // The tree is one reader's drawing of a cut and is kept in no cache: the display cache keys a tree
 // by its text and mode alone, which would answer this tree to a reader of the text's own. It counts
