@@ -230,7 +230,7 @@ func (g *codecGen) effect() workflow.Effect {
 		Notice: g.notice(), Refuse: g.refusal(),
 		Open: core.Open{Kind: g.text(), Subject: g.text(), Episode: g.num(), Owner: g.text(),
 			WorkLimit: core.Bound(g.text()), Until: core.Time(g.num())},
-		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: g.text()},
+		Close: core.Close{Kind: g.text(), Subject: g.text(), Episode: g.num(), Outcome: core.Outcome(g.text())},
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
 		Inputs: g.readInputs(), Join: g.join(), Message: g.message()}
@@ -455,7 +455,7 @@ func TestCodecReadsTheStepItWrites(t *testing.T) {
 		{ID: 9, Kind: workflow.EffectOweTask, Owe: workflow.Owe{Claim: "LEG-7/tester", Role: workflow.Tester,
 			Task: "T1", Phase: workflow.Testing}},
 		{ID: 10, Kind: workflow.EffectClose, Close: core.Close{Kind: workflow.ObligationStep, Subject: "LEG-7",
-			Episode: 8, Outcome: workflow.OutcomeAdvanced}},
+			Episode: 8, Outcome: core.Advanced}},
 	}
 	b := leancopy.EncodeStep(state, effects)
 	gotState, gotEffects, err := leancopy.DecodeStep(b)
