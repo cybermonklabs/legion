@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"testing"
@@ -258,6 +259,66 @@ func TestBothResultsRoutesCompare(t *testing.T) {
 			}
 			if fields := ciParityFields(rig.mismatches(t, issue)); fields["ci.state"] != [2]string{"fail", "pass"} {
 				t.Fatalf("GET %s recorded %q, want the state's row, fail in the copy and pass in GitHub", target, fields)
+			}
+		})
+	}
+}
+
+// TestACheckCIProvesThatNamesABranchIsComparedAtThatBranchsHead: c1, whose ci_check names
+// go-checks, names the part's branch, and the issue has two open pull requests, the part's and
+// another, each at a head where GitHub lists a run of go-checks and the copy holds none. A
+// writer's read compares c1 at the part's head alone: it counts one head_absent and enrolls that
+// head and not the other. Control: c1 naming no branch compares at both heads.
+func TestACheckCIProvesThatNamesABranchIsComparedAtThatBranchsHead(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	useTheNextReleasesManifest(t)
+	const partBranch = "legion/RPAR-1-p1"
+	const atPart, atOther = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5", "e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6"
+	for _, row := range []struct {
+		name     string
+		branches string
+		want     map[string]int64
+		enrolled []string
+	}{
+		{"a check naming the part's branch", ` branches="` + partBranch + `"`, map[string]int64{"head_absent": 1}, []string{atPart}},
+		{"control: a check naming no branch", "", map[string]int64{"head_absent": 2}, []string{atPart, atOther}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newCIParityRig(t)
+			verification := ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\"" +
+				row.branches + "}\nThe server builds at the head.\n:::\n"
+			issue := issueOfProject(t, rig.handler, ciParityProject, row.name, verification)
+			rig.open(t, issue, 7, atPart)
+			rig.open(t, issue, 8, atOther)
+			if _, err := rig.database.Pool.Exec(t.Context(),
+				`update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`, ciParityRepo, 7, partBranch); err != nil {
+				t.Fatalf("put %s#7 on %s: %v", ciParityRepo, partBranch, err)
+			}
+			rig.lists(atPart, completedRun(71, ciParityRunName, "success"))
+			rig.lists(atOther, completedRun(72, ciParityRunName, "success"))
+
+			if counted := rig.read(t, issue); !maps.Equal(counted, row.want) {
+				t.Fatalf("the writer's read counted %v, want %v", counted, row.want)
+			}
+			rows, err := rig.database.Pool.Query(t.Context(),
+				`select head_sha from ci_heads where repo = $1 and enrolled_at is not null order by head_sha`, ciParityRepo)
+			if err != nil {
+				t.Fatalf("read the enrolled heads: %v", err)
+			}
+			defer rows.Close()
+			var enrolled []string
+			for rows.Next() {
+				var sha string
+				if err := rows.Scan(&sha); err != nil {
+					t.Fatalf("scan an enrolled head: %v", err)
+				}
+				enrolled = append(enrolled, sha)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("read the enrolled heads: %v", err)
+			}
+			if !slices.Equal(enrolled, row.enrolled) {
+				t.Fatalf("the copy enrolled %v, want %v", enrolled, row.enrolled)
 			}
 		})
 	}

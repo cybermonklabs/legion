@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // projectListQuery counts every project's open asks in one grouped read, in place of a subquery
@@ -22,11 +23,13 @@ import (
 // the two in one transaction (asks.Settle), so they differ only inside a roll's window, between a
 // process of the release before writing an answer state to the row alone and the decisions step's
 // catch-up tick that states it on the node; R3 holds the reads that show an answer to the node,
-// and a count shows none.
-const projectListQuery = `
+// and a count shows none. It reads each project's rank revision through one joined read too
+// (store.ProjectRankRevisionJoin); it and projectRowQuery are vars because they splice store's
+// join helpers, which are functions.
+var projectListQuery = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
-			p.created_at, ` + deliveryrank.SettingColumn + ` as rank_order
-		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + `
+			p.created_at, ` + deliveryrank.SettingColumn + ` as rank_order, ` + store.ProjectRankRevisionColumn("rank_revision") + ` as rank_revision
+		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + store.ProjectRankRevisionJoin("rank_revision", "p.key") + `
 		order by p.key
 	`
 
@@ -51,7 +54,7 @@ const projectOpenAsksJoin = `
 
 // projectRowQuery reads one project as GET /api/v1/projects lists it (projectListQuery), so the
 // answer of the proven-sessions routes carries the open-ask count the list shows, not a zero.
-const projectRowQuery = `select * from (` + projectListQuery + `) listed where listed.key = $1`
+var projectRowQuery = `select * from (` + projectListQuery + `) listed where listed.key = $1`
 
 // scanListedProject reads one row of projectListQuery or projectRowQuery. A stored list of gated
 // steps may hold the retired `decisions` step until the decisions step rewrites it, and the
@@ -60,7 +63,7 @@ const projectRowQuery = `select * from (` + projectListQuery + `) listed where l
 func scanListedProject(row pgx.Row) (model.Project, error) {
 	var project model.Project
 	if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps,
-		&project.DefaultRepo, &project.ProvenSessions, &project.CreatedAt, &project.RankOrder); err != nil {
+		&project.DefaultRepo, &project.ProvenSessions, &project.CreatedAt, &project.RankOrder, &project.RankRevision); err != nil {
 		return model.Project{}, err
 	}
 	// kept for one release: check-narrowings
@@ -234,6 +237,11 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
+	}
+	// The answer carries the rank revision project.created stored, which the broker read in the
+	// event's own statement, as a project read answers it.
+	if payload, ok := event.Payload.(model.Project); ok {
+		created.RankRevision = payload.RankRevision
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)

@@ -72,17 +72,17 @@ type CopiedHead struct {
 	Checks            []CopiedCheck
 }
 
-// ciHeadCopyColumns is what a read of the copy answers of one head's row h of ci_heads and of one
-// check c of it: whether the copy has the row and holds a revision of it, the revision and its two
-// flags, whether the row holds a check, and the check's 18 columns (ciCheckRow), each column of a
-// row the join found none of coalesced, in the order ciHeadCopyRow scans them.
-const ciHeadCopyColumns = `h.repo is not null, h.revision is not null, coalesce(h.revision, 0),
+// The two reads use the same scanner. Only the named-check read needs
+// output text. The public head read fills those two slots with empty text
+// so PostgreSQL never has to load or send the stored check output.
+const ciHeadCheckFields = `h.repo is not null, h.revision is not null, coalesce(h.revision, 0),
 		coalesce(h.settled, false), coalesce(h.complete, false), c.repo is not null,
 		coalesce(c.app_id, 0), coalesce(c.check_run_id, 0), coalesce(c.app_slug, ''),
 		coalesce(c.check_suite_id, 0), coalesce(c.workflow_event, ''), coalesce(c.name, ''),
 		coalesce(c.status, ''), coalesce(c.conclusion, ''), c.started_at, c.completed_at,
-		coalesce(c.url, ''), coalesce(c.output_title, ''), coalesce(c.output_summary, ''),
-		coalesce(c.unresolved, false), coalesce(c.seq, 0), c.read_boundary, c.read_at, coalesce(c.revision, 0)`
+		coalesce(c.url, '')`
+const ciHeadCheckEvidence = `coalesce(c.unresolved, false), coalesce(c.seq, 0), c.read_boundary, c.read_at, coalesce(c.revision, 0)`
+const ciHeadCopyColumns = ciHeadCheckFields + `, coalesce(c.output_title, ''), coalesce(c.output_summary, ''), ` + ciHeadCheckEvidence
 
 // readCIHeadCopiesStatement answers one row for each head of $1 and $2, joined to its row of
 // ci_heads and to each of its checks whose name $3 holds, through ci_head_checks_name, the checks
@@ -102,7 +102,7 @@ const readCIHeadCopiesStatement = `
 // never c×s, and a part with none answers one row whose columns of that table are null. A
 // status's description is not read.
 const readCIHeadStatement = `
-	select ` + ciHeadCopyColumns + `, h.revision_at, s.repo is not null,
+	select ` + ciHeadCheckFields + `, ''::text, ''::text, ` + ciHeadCheckEvidence + `, h.revision_at, s.repo is not null,
 		coalesce(s.context, ''), coalesce(s.state, ''), coalesce(s.target_url, ''), s.created_at,
 		coalesce(s.creator_login, ''), coalesce(s.creator_id, 0), coalesce(s.revision, 0)
 	from (values ($1::text, $2::text)) as want(repo, head_sha)
@@ -184,10 +184,9 @@ type WholeCopiedHead struct {
 	Statuses   []CopiedStatus
 }
 
-// ReadCIHead reads what the copy holds of head, every check and every status of it, in one
-// statement: a revision commits the head's row, its checks and its statuses in one transaction
-// (ApplyCIHeadRevision), and one statement reads one snapshot, so the checks and statuses are those
-// the revision the row names left. A head the copy has no row of is the zero WholeCopiedHead.
+// ReadCIHead reads the head, checks without output, and statuses without
+// descriptions in one snapshot of ApplyCIHeadRevision's transaction.
+// An absent head returns the zero WholeCopiedHead.
 func ReadCIHead(ctx context.Context, q store.Queryer, head CIHead) (WholeCopiedHead, error) {
 	rows, err := q.Query(ctx, readCIHeadStatement, head.Repo, head.HeadSHA)
 	if err != nil {

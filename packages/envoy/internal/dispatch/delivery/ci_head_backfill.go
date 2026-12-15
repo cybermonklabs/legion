@@ -51,6 +51,11 @@ const ciHeadBackfillLease = "ci-head-backfill"
 // ciHeadBackfillPassLine is the message of the line each pass logs.
 const ciHeadBackfillPassLine = "ci_head_backfill_pass"
 
+// ciHeadBackfillCaller is the caller kind of every call to GitHub a pass makes
+// (githubrate.WithCaller), by which the rate reading and the GitHub series on /metrics count the
+// process's calls: the lookups of the installations whose budget it reads (holdsBack).
+const ciHeadBackfillCaller = "ci_head_backfill"
+
 // ciHeadAskRecordTimeout bounds each record of an ask and each restore after a failed ask.
 // Each write runs on its own detached context, as the merge window reconcile's one-statement
 // writes do (answerApprovalCheckAsks).
@@ -227,6 +232,7 @@ func (b *CIHeadBackfill) Run(ctx context.Context, leases duty.Leases, beside Lea
 // read. A shutdown, which ends ctx, is no failure: the pass stops where it sees it, logs no line,
 // and duty.Exclusive leaves its period unserved.
 func (b *CIHeadBackfill) pass(ctx context.Context) {
+	ctx = githubrate.WithCaller(ctx, ciHeadBackfillCaller)
 	now := b.clock.Now()
 	asked, heldBack := b.askIntake(ctx, now)
 	deleted, deleteErr := b.attributor.DeleteCIHeadsTheResultsReadCannotRead(ctx, b.pool, now)

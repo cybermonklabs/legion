@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -302,6 +303,15 @@ func handshakeReadFailed(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &readErr)
 }
 
+// peerClosedWrite says whether err is a write that failed because the peer closed or reset the
+// connection: the kernel answers such a write EPIPE or ECONNRESET, which nats.go's flusher reports
+// as the *net.OpError of its write.
+func peerClosedWrite(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "write" &&
+		(errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET))
+}
+
 // connectCallbacks are what a connection tells its client of its own events. nats.go runs every
 // callback of one connection on that connection's dispatcher goroutine, one at a time and in the
 // order of the events, so none of them may block: a callback that waits holds every later event of
@@ -494,7 +504,8 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			// so it is logged as one, on the same throttle. Only that report is: the connection is
 			// still in that handshake (CONNECTING) or waiting for the next attempt (RECONNECTING)
 			// when the callback runs, and every other async error, the same read error on a
-			// connected connection included, stays an ERROR.
+			// connected connection included, stays an ERROR, but for a write the peer's close
+			// failed (below).
 			reconnectAttemptFailed(err)
 			if callbacks.asyncErr != nil {
 				callbacks.asyncErr(nc, err)
@@ -520,6 +531,19 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 			// disconnect logged above, once per watcher. The listener's durable carries no heartbeat
 			// as long as cmd/listener's startListenerSubscription bound it, since that refuses one that
 			// does; a replaced connection binds the same durable again without that check.
+			level = slog.LevelWarn
+		}
+		if sub == nil && peerClosedWrite(err) {
+			// nats.go's flusher writes what the client buffered and reports a failed write here
+			// (nats.go v1.55.0 flusher). A write the peer's close or reset of the connection failed
+			// is that connection's loss: its read loop sees the same close, and the client reconnects,
+			// or, on a connection it was draining, closes it, the drain cut off. On a connection that
+			// was connected, whether this report runs before the read loop moves the connection to
+			// RECONNECTING is a race: after it, the branch above logs the write as a failed reconnect
+			// attempt at WARN; before it, the same drop logged an ERROR. It is a WARN either way: what
+			// the buffer held is lost, as with any drop. A drain the peer cut off closes the connection
+			// and ends Client.Drain with no error, so this WARN and the INFO disconnect and close lines
+			// are its only record. A write that failed otherwise, its deadline among them, stays an ERROR.
 			level = slog.LevelWarn
 		}
 		// The error by its class (natsconn.ConnectionClass), as every bus line names one: nats.go's
@@ -572,9 +596,11 @@ const (
 // A failed connect through a proxy names the setting and proxy address, whether its attempts
 // ran out, its credential was refused, or ctx ended first. nats.go returns only ErrNoServers
 // for a refused dial, so the proxy's own dial error is joined with nats.go's error, keeping
-// both identities. CheckSOCKS5Proxy admits only an IP address without a zone or a DNS name,
-// so the address carries no credentials. natsconn.ConnectionError prints the failure as its
-// class alone: a dial error can name a server host that holds a credential (refuseRemoteNATS).
+// both identities: a running client reads a dial that found no server the same through the
+// proxy as without one, as the loss of its closed connection (lostIfClosed). CheckSOCKS5Proxy
+// admits only an IP address without a zone or a DNS name, so the address carries no
+// credentials. natsconn.ConnectionError prints the failure as its class alone: a dial error can
+// name a server host that holds a credential (refuseRemoteNATS).
 func connectWithContext(ctx context.Context, lines *callbackLines, name string, urls []string, settings nats.Option, dialer *socks5Dialer, dialClock clock.Clock, callbacks connectCallbacks, now func() time.Time) (*nats.Conn, error) {
 	return connectTrying(ctx, connectTries, connectRetryWait, dialClock, lines, name, urls, settings, dialer, callbacks, now)
 }

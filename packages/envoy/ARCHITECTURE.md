@@ -90,8 +90,10 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   The copy keys each head by its lowercased repository name and unchanged SHA, without repository rename mapping.
   The reader binds its durable (`cievidence.DispatchDurable`) and never creates, changes or deletes a consumer or a stream.
   A writer's results read compares its CI answer from GitHub with the copy, records each difference and each head the copy lacks, and serves GitHub's answer (`internal/dispatch/api/results_ci_parity.go`); a read-only read reads no copy and writes nothing to it.
-  `GET /api/v2/ci/heads/{owner}/{repo}/{sha}` and `dispatch ci-head` serve one head from the copy alone, its every check and status and the time of its newest revision, in one statement (`delivery.ReadCIHead`, `internal/dispatch/api/ci_head.go`): they ask GitHub and intake nothing, write nothing and enroll no head, so the backfill is never asked for a head they find absent, and a head the copy does not hold is answered unread, never as a pass.
-  That time says how old the answer is and not that it is current: the copy applies a revision only as it arrives, and the backfill asks intake only for an enrolled head that holds no revision.
+  `GET /api/v2/ci/heads/{owner}/{repo}/{sha}` and `dispatch ci-head` read the checks and commit statuses for one commit from this copy (`delivery.ReadCIHead`).
+  They make no GitHub request and do not enroll missing commits for backfill.
+  Missing evidence is unread, not a pass.
+  The revision time shows the age of the evidence, not whether it is current.
   The backfill asks intake for a head the copy lacks through `cievidence/kvask` (`delivery.CIHeadReads`), and deletes a head that no stored pull request row selects once its newest revision is older than `delivery.CIHeadRetainedFor` (`delivery.CIHeadBackfill`).
   The same pass deletes each row of `ci_parity_mismatches` that no read has seen for `delivery.CIParityMismatchRetainedFor`.
 

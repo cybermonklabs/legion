@@ -151,7 +151,9 @@ func (g *rateGitHub) answerGrant(granted string) {
 // A client built with a Counter counts each call made with a token it minted under the token's
 // installation, by the counter GitHub's answer names and the caller kind the call's context
 // carries, and one untagged as other. A call under the App's JWT and a call with a token the client
-// did not mint are in no count.
+// did not mint are in neither of the installation's own counts: the Counter counts the first among
+// the App's calls (Counter.AppJWT, the reading's app_jwt_own) and the second under installation
+// none, and tells its recorder of both, as of every call, for the series on /metrics.
 func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *testing.T) {
 	counter := githubrate.NewCounter()
 	_, client := startRateGitHub(t, WithRateCounter(counter))
@@ -174,7 +176,7 @@ func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *test
 	if _, _, _, err := client.Read(githubrate.WithCaller(ctx, "api"), "ghs_not_minted_here", "/repos/acme/web/pulls/1"); err != nil {
 		t.Fatalf("read with a token the client did not mint: %v", err)
 	}
-	core, graphql := client.OwnCalls(7)
+	core, graphql, _ := client.OwnCalls(7)
 	if fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
 		t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:2] and map[other:1]", core, graphql)
 	}
@@ -209,7 +211,7 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 			if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 				t.Fatalf("read as the API: status %d, %v", status, err)
 			}
-			if core, graphql := client.OwnCalls(7); fmt.Sprint(core) != "map[api:1]" || len(graphql) != 0 {
+			if core, graphql, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[api:1]" || len(graphql) != 0 {
 				t.Errorf("installation 7's own calls are core %v and GraphQL %v, want map[api:1] and none: the read sent through the given HTTP client, counted", core, graphql)
 			}
 			if given.Transport != nil {
@@ -219,7 +221,7 @@ func TestARateCounterCountsThroughAGivenHTTPClientInEitherOrder(t *testing.T) {
 	}
 }
 
-// A client built without a Counter reads as before and counts nothing: its OwnCalls answers two
+// A client built without a Counter reads as before and counts nothing: its OwnCalls answers three
 // empty maps, never nil, as does a nil client's.
 func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 	_, client := startRateGitHub(t)
@@ -233,9 +235,9 @@ func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 		t.Fatalf("read: %d %q %v, want GitHub's 200 answer", status, body, err)
 	}
 	for name, own := range map[string]*Client{"a client without a Counter": client, "a nil client": nil} {
-		core, graphql := own.OwnCalls(7)
-		if core == nil || graphql == nil || len(core) != 0 || len(graphql) != 0 {
-			t.Errorf("%s's own calls are %#v and %#v, want two empty maps, never nil", name, core, graphql)
+		core, graphql, points := own.OwnCalls(7)
+		if core == nil || graphql == nil || points == nil || len(core) != 0 || len(graphql) != 0 || len(points) != 0 {
+			t.Errorf("%s's own calls are %#v and %#v, and their GraphQL points %#v, want three empty maps, never nil", name, core, graphql, points)
 		}
 	}
 }
