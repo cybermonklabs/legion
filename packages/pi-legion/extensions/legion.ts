@@ -1147,11 +1147,16 @@ export default function legionExtension(pi: PiApi): void {
   // record envoy.ts keeps of the turns it sent in says which message that is, whichever of the
   // two extensions asks first. The one turn that record misses is a `/skill:` the host starts
   // under a new session id (queued across a branch or a session file's move-off, or a session
-  // change during its `sendUserInput`), which then puts no count back at zero. Every message,
-  // classified or not, says a turn is running and leaves every armed reminder timer stale.
+  // change during its `sendUserInput`), which then puts no count back at zero. Every message of a
+  // running turn, classified or not, says a turn is running and leaves every armed reminder timer
+  // stale. A message the host saves while it runs no turn (`ctx.isIdle()` true) starts none: Oh My
+  // Pi hands the extensions `message_start` of a displayed custom message sent idle with no
+  // `triggerTurn`, the recreated-workspace notice this plugin saves at a resumed worker's boot
+  // among them, and no turn and no `session_stop` follow it, so a turn marked running there would
+  // keep every reminder from going out, the boot's resume reminder included.
   pi.on("message_start", async (event, context) => {
     if (!remindedSession(context)) return;
-    phaseReminder.turnStarted();
+    if (context.isIdle?.() !== true) phaseReminder.turnStarted();
     const injected =
       matchInjectedUserTurn(context.sessionManager.getSessionId(), event.message) !== undefined;
     if (injected || isInbound(event.message)) phaseReminder.apply({ kind: "inbound" });

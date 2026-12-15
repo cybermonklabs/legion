@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A phase worker resumed with its workspace recreated is woken by its resume reminder again. Oh My Pi hands the plugin `message_start` of the recreated-workspace notice the plugin saves at the worker's boot, though no turn runs or follows it, and the plugin took that for a turn's start: the reminder armed at the boot was left stale and the worker read as in a turn until a real turn ended, so a worker the daemon gives no task, as after a pod replacement, was woken by nothing until its pod was released. A message the host starts while it runs no turn (`ctx.isIdle()`) now starts no turn for the reminder.
+time: 2026-12-15T09:17:09Z
+custom:
+  Issue: pr9118

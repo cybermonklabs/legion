@@ -2124,6 +2124,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       readonly activity?: (init: RequestInit | undefined) => Response | Promise<Response>;
       /** What `ctx.getAsyncJobSnapshot()` answers this pane. */
       readonly asyncJobs?: () => AsyncJobSnapshot | null;
+      /** The host's live idle answer (`ctx.isIdle()`); absent leaves the context without it. */
+      readonly idle?: () => boolean;
       /** Which extension handles a session event first: the manifest's `envoy.ts` unless given. */
       readonly order?: "envoy.ts" | "legion.ts";
       /** The session manager's `ensureOnDisk`: a publish that succeeds at once, unless given. */
@@ -2178,6 +2180,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         workspace,
         branch: options.branch,
         asyncJobs: options.asyncJobs,
+        idle: options.idle,
         order: options.order,
         ensureOnDisk: options.ensureOnDisk,
         extraRoutes: (url, _body, init) => {
@@ -3267,6 +3270,30 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       expect(steered(resumed)).toEqual([steeredReminder(STALL_REMINDER)]);
       expect(recorded(resumed)).toEqual([{ state: "active", count: 3, reported: false }]);
+    });
+
+    // Oh My Pi hands the extensions `message_start` and `message_end` of a displayed custom message
+    // sent while no turn runs and with no `triggerTurn`, and no turn follows it
+    // (`AgentSession.sendCustomMessage` of omp/18.18.6): the recreated-workspace notice a resumed
+    // worker saves at its boot is one. Such a message starts no turn, so the boot's resume reminder
+    // stays armed and the pane reports its wake: a worker the daemon gives no task in a pod that
+    // replaced its own is woken by that reminder alone.
+    test("a message saved while no turn runs leaves the resume reminder armed", async () => {
+      process.env.LEGION_WORKSPACE_RECREATED = "true";
+      const resumed = await bootStalling({ idle: () => true });
+      const notice = resumed.sentMessages.find(
+        (message) => "customType" in message && message.customType === "legion-workspace-recreated"
+      );
+      if (notice === undefined) throw new Error("the resumed worker saved no recreated-workspace notice");
+
+      await resumed.arrives({ message: { role: "custom", ...notice } });
+      await ticks(resumed);
+
+      expect(activityReports(resumed).at(-1)).toMatchObject({
+        activity: { phase: { nextReminderAt: expect.any(String) } },
+      });
+      await fires(resumed);
+      expect(steered(resumed)).toEqual([steeredReminder(STALL_REMINDER)]);
     });
 
     // What the worker said before the relaunch rides the record with the count, so the architect
