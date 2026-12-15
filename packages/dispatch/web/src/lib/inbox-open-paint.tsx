@@ -100,11 +100,21 @@ function renewRenamed(result: Element): void {
  * An answer always changes the state mark, from the dashed unknown to a known state, so a session
  * the registry answers for repaints a byline in view even where its name stays.
  *
- * Two renewals leave a body's earlier paint standing: one that keeps its element (a block holding
- * the selection or the focus) gets no later paint the watch counts, since it keeps an element's
- * earliest; and the holders of a body that renewed them already in this open's wait are not
- * renewed again (`queueHolders`). The open then ends at that earlier paint.
+ * The holders of a body that renewed them already in this open's wait are not renewed again
+ * (`queueHolders`), so where every visible target is such a holder, the open ends at their
+ * earlier paint.
  */
+/** Draws the bodies of the result `element` is in again, where `bylines`' open still waits and
+ *  `element` is in view: what `element` draws changed after those bodies painted. */
+export function renewInboxOpenResultAround(
+  bylines: InboxOpenBylines | undefined,
+  element: Element
+): void {
+  if (bylines?.waits() !== true) return;
+  const around = element.closest(bylines.result);
+  if (around !== null && visible(element)) renewRenamed(around);
+}
+
 export function useInboxOpenByline<T extends HTMLElement>(
   bylines: InboxOpenBylines | undefined,
   drawn: string,
@@ -124,11 +134,8 @@ export function useInboxOpenByline<T extends HTMLElement>(
     const before = drawnWhileNaming.current;
     drawnWhileNaming.current = undefined;
     const byline = ref.current;
-    if (before === undefined || before === drawn || byline === null || bylines?.waits() !== true) {
-      return;
-    }
-    const around = byline.closest(bylines.result);
-    if (around !== null && visible(byline)) renewRenamed(around);
+    if (before === undefined || before === drawn || byline === null) return;
+    renewInboxOpenResultAround(bylines, byline);
   }, [bylines, drawn, naming]);
   return { naming, ref };
 }

@@ -68,9 +68,10 @@ export function inboxOpenRecordId(prefix: string, identifier: string): string {
 }
 
 /** The checks an Inbox open's result watch makes of each element entry it is offered, in the
- *  order it makes them; `accepted` names a paint it kept, `clipped_earlier` an entry of an element
- *  whose paint had already come clipped, and `unjudged` an entry received before the watch armed
- *  that the watch never judged. */
+ *  order it makes them; `before_renewal` names a paint from a frame before its element's last
+ *  renewal in place, `accepted` a paint it kept, `clipped_earlier` an entry of an element whose
+ *  paint had already come clipped, and `unjudged` an entry received before the watch armed that
+ *  the watch never judged. */
 export const INBOX_ENTRY_CHECK = {
   notCurrent: "not_current",
   noRenderTime: "no_render_time",
@@ -81,6 +82,7 @@ export const INBOX_ENTRY_CHECK = {
   outsideResult: "outside_result",
   otherIdentifier: "other_identifier",
   identifierChanged: "identifier_changed",
+  beforeRenewal: "before_renewal",
   afterNow: "after_now",
   pastBound: "past_bound",
   notVisible: "not_visible",

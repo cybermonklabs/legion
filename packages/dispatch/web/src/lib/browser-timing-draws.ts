@@ -6,6 +6,7 @@ import {
   INBOX_OPEN_LATER_ATTRIBUTE,
   INBOX_OPEN_NAMING_ATTRIBUTE,
   INBOX_OPEN_RECORD_LIMIT,
+  INBOX_RENEWAL_OUTCOME,
   type InboxEntryCheck,
   type InboxOpenIncomplete,
   type InboxOpenMissedPaint,
@@ -415,6 +416,24 @@ export class BrowserDraws {
     let frameBound: Draw | undefined;
     let painted = false;
     const paints = inboxOpen === undefined ? undefined : new Map<Element, InboxPaint>();
+    // A renewal that keeps its element asks the browser for a new paint of that same element, so
+    // the element's paint from a frame before it no longer stands for the body: only a later
+    // frame's does. A frame is judged by when its paint phase began, where the browser says.
+    const retainedAt = new Map<string, number>();
+    const paintPhases = new Map<Element, number>();
+    let retainedFolded = 0;
+    const foldRetained = (): void => {
+      const renewals = inboxOpen?.renewals ?? [];
+      for (; retainedFolded < renewals.length; retainedFolded++) {
+        const renewal = renewals[retainedFolded];
+        if (renewal?.outcome !== INBOX_RENEWAL_OUTCOME.retained || paints === undefined) continue;
+        retainedAt.set(renewal.identifier, renewal.at);
+        for (const [element, paint] of paints) {
+          const phase = paintPhases.get(element) ?? paint.at;
+          if (paint.identifier === renewal.identifier && phase < renewal.at) paints.delete(element);
+        }
+      }
+    };
     const visibleTargets = inboxOpen === undefined ? undefined : new Map<Element, string>();
     const clipped =
       inboxOpen === undefined
@@ -634,6 +653,7 @@ export class BrowserDraws {
      *  asked for could not paint first, and its record names only the renewals the wait had;
      *  where the wait goes on, the next frame's pass asks for them. */
     const completeContent = (recover = true): boolean => {
+      foldRetained();
       if (inboxOpen === undefined || paints === undefined || visibleTargets === undefined) {
         return false;
       }
@@ -765,6 +785,9 @@ export class BrowserDraws {
       if (entry.identifier !== element.getAttribute("elementtiming")) {
         return INBOX_ENTRY_CHECK.identifierChanged;
       }
+      foldRetained();
+      const retained = retainedAt.get(entry.identifier) ?? Number.NEGATIVE_INFINITY;
+      if ((entry.paintTime ?? renderTime) < retained) return INBOX_ENTRY_CHECK.beforeRenewal;
       if (renderTime > performance.now()) return INBOX_ENTRY_CHECK.afterNow;
       if (renderTime - started >= PRESS_LIMIT_MS) return INBOX_ENTRY_CHECK.pastBound;
     };
@@ -792,6 +815,7 @@ export class BrowserDraws {
         const prior = paints.get(element);
         if (prior === undefined || prior.identifier !== entry.identifier || renderTime < prior.at) {
           paints.set(element, { at: renderTime, identifier: entry.identifier });
+          paintPhases.set(element, entry.paintTime ?? renderTime);
         }
         // The content is checked once the batch has passed, not per entry: Chromium hands over
         // a long thread's paints in batches of thousands.
@@ -865,7 +889,8 @@ export class BrowserDraws {
     const bound = twoFrameBound(since);
     const sample = () => {
       if (!isCurrent()) {
-        finish();
+        // A frame can come before the bound's timer: past the bound, the open ends over it.
+        if (finish() && untilBound(started) === 0) inboxOpen?.overBound();
         return;
       }
       if (completeContent() || frameBound !== undefined || drawing) return;

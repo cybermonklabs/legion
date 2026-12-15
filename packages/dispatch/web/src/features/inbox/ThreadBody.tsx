@@ -25,10 +25,12 @@ import { type QueryObserverResult, useQuery, useQueryClient } from "@tanstack/re
 import {
   memo,
   type ReactNode,
+  type RefObject,
   use,
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -54,6 +56,7 @@ import { useE2EDrawnValue } from "../../lib/e2e-delay";
 import {
   InboxOpenBylineContext,
   type InboxOpenBylines,
+  renewInboxOpenResultAround,
   useInboxOpenByline,
 } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
@@ -814,14 +817,16 @@ const AgentThreadView = memo(function AgentThreadView({
   const read = useE2EDrawnValue(answered);
   const sessionId = thread.session.id;
   const agent = registeredAgent(live.agents, sessionId);
-  // The composer is drawn only once the registry has answered for the session, so its place
-  // takes part in the open as a byline does: it holds the open while that answer is out and the
-  // place is in view, and the bodies are drawn again with the composer once it is drawn.
-  const { settled } = useRegistrySettled({ sessions: [sessionId] }, bylines?.waits() === true);
-  const composerPlace = useInboxOpenByline<HTMLDivElement>(
-    bylines,
-    agent === undefined ? "" : "composer",
-    settled
+  const placeHeld = useRef(false);
+  // The composer drawn while its place still held the open joins the result after its bodies
+  // painted, so they are drawn again with it.
+  const composerShown = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (element === null || !placeHeld.current) return;
+      placeHeld.current = false;
+      renewInboxOpenResultAround(bylines, element);
+    },
+    [bylines]
   );
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
@@ -860,16 +865,11 @@ const AgentThreadView = memo(function AgentThreadView({
           bylines={bylines}
           composer={
             agent === undefined || read === undefined || newest === undefined ? (
-              composerPlace.naming ? (
-                <div
-                  className="my-0! min-h-px"
-                  data-inbox-agent-composer-place=""
-                  ref={composerPlace.ref}
-                  {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: "" }}
-                />
+              bylines?.waits() === true ? (
+                <AgentComposerPlace bylines={bylines} held={placeHeld} sessionId={sessionId} />
               ) : null
             ) : (
-              <div data-inbox-agent-composer="" ref={composerPlace.ref}>
+              <div data-inbox-agent-composer="" ref={composerShown}>
                 {noDelivery !== undefined ? (
                   <>
                     <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
@@ -928,6 +928,38 @@ const AgentThreadView = memo(function AgentThreadView({
     </>
   );
 });
+
+/**
+ * The Agent composer's place while an Inbox open waits and the agent registry has not settled for
+ * the thread's session: the composer draws only once it has, so the place holds the open as a
+ * byline does (`useInboxOpenByline`). A component of its own, so it follows the registry only
+ * while the open waits and the registry's changes draw it alone, never the thread. `held` says
+ * whether it still held the open when it last drew.
+ */
+function AgentComposerPlace({
+  bylines,
+  held,
+  sessionId,
+}: {
+  bylines: InboxOpenBylines;
+  held: RefObject<boolean>;
+  sessionId: string;
+}): ReactNode {
+  const names = useMemo(() => ({ sessions: [sessionId] }), [sessionId]);
+  const { settled } = useRegistrySettled(names);
+  const place = useInboxOpenByline<HTMLDivElement>(bylines, "", settled);
+  useLayoutEffect(() => {
+    held.current = place.naming;
+  });
+  return place.naming ? (
+    <div
+      className="my-0! min-h-px"
+      data-inbox-agent-composer-place=""
+      ref={place.ref}
+      {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: "" }}
+    />
+  ) : null;
+}
 
 /**
  * A one-off message the reader sent an agent session, with every message under it: the reader's
