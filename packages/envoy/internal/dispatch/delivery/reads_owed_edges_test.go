@@ -21,8 +21,8 @@ import (
 )
 
 // edgeRun is what edgeRunGitHub's GitHub answers of deploy run 78 of acme/widgets when asked: a 500
-// while failing, and otherwise its attempt, none where attempt is 0, completed and successful or
-// still in progress.
+// while failing, and otherwise its attempt, none where attempt is 0 (on the run and on its job),
+// completed and successful or still in progress.
 type edgeRun struct {
 	mu        sync.Mutex
 	attempt   int
@@ -70,10 +70,14 @@ func edgeRunGitHub(t *testing.T, run *edgeRun) *fakeGitHub {
 	})
 	fake.handle("GET /repos/acme/widgets/actions/runs/78/jobs", func(w http.ResponseWriter, _ *http.Request) {
 		attempt, _, _ := read()
-		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []any{map[string]any{
+		job := map[string]any{
 			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success", "run_attempt": attempt,
 			"started_at": started, "completed_at": finished,
-		}}})
+		}
+		if attempt == 0 {
+			job["run_attempt"] = nil
+		}
+		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []any{job}})
 	})
 	answerGitHub(t, fake, nil)
 	return fake
@@ -637,19 +641,20 @@ func TestALatePartialCompletionLeavesTheNewerReadsRowStored(t *testing.T) {
 // (ForgetAttributionInputs), and a `closed` delivery of it is owed after GitHub fails its read. The
 // reconcile's repair reads #42, and GitHub's answer, 10 additions and the body as it stood, reaches
 // the repair only after the attribution backfill read #42. Where the body was edited to name ABC-2
-// first, the backfill stores ABC-2 and ends the stale mark, and the repair's late answer then
-// writes nothing, since the backfill's read began after it (takeMergeRead): #42 keeps ABC-2. Where
-// a second edit marks the row stale while the backfill reads its commits, the backfill's updated_at
-// guard voids its store, and a store that wrote nothing overtakes no read: the repair's late answer
-// is stored, and #42 holds its 10 additions. Where GitHub answers the backfill #42 gone, the
-// backfill stores the row's own ABC-1 back and ends the stale mark; that store carries no answer of
-// GitHub and takes no ticket, so the repair's late answer, the body edited to name ABC-2, is stored.
-// Each way the repair finishes, and nothing stays owed.
+// first, the backfill stores ABC-2 and ends the stale mark. The backfill read the inputs alone, so
+// the repair's late answer, whose read began before it, writes its 10 additions and keeps the
+// backfill's ABC-2 (mergeRead.claim, claimInputs). Where the body names ABC-3 and a second edit
+// marks the row stale while the backfill reads its commits, the backfill's updated_at guard voids
+// its store, and a store that wrote nothing overtakes no read: the repair's late answer is stored
+// whole, its 10 additions and ABC-3. Where GitHub answers the backfill #42 gone, the backfill stores
+// the row's own ABC-1 back and ends the stale mark; that store carries no answer of GitHub and takes
+// no ticket, so the repair's late answer, the body edited to name ABC-2, is stored. Each way the
+// repair finishes, and nothing stays owed.
 // Negative controls: a backfill whose store takes no ticket leaves the repair's late answer to
-// write ABC-1 over ABC-2, and with the stale mark ended no later pass reads #42 again; a voided
-// store that keeps its ticket leaves the repair's answer unwritten, and #42 keeps 1 addition; a
-// store-back that claims a ticket leaves the repair's ABC-2 unwritten under the stale mark it
-// ended.
+// write ABC-1 over ABC-2, and with the stale mark ended no later pass reads #42 again; a backfill
+// whose store orders the whole row leaves the repair's 10 additions unwritten; a voided store that
+// keeps its ticket leaves the repair's ABC-3 unwritten; a store-back that claims a ticket leaves the
+// repair's ABC-2 unwritten under the stale mark it ended.
 func TestALateAnswerOfAMergeIsOrderedAgainstTheBackfill(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"applied", "voided", "gone"} {
@@ -733,6 +738,7 @@ func TestALateAnswerOfAMergeIsOrderedAgainstTheBackfill(t *testing.T) {
 				owedMerge = `select count(*) from delivery_reads_owed where repo = 'acme/widgets' and subject = 'merge' and number = 42`
 				trailered = `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42 and not partial and not attribution_inputs_stale and attribution_body_trailer_keys = $1::text[]`
 				added     = `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42 and not partial and additions = $1`
+				bodyKeys  = `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42 and not partial and attribution_body_trailer_keys = $1::text[]`
 			)
 
 			publishDelivery(t, natsClient, contracts.GithubResourceSubject("acme", "widgets", "pr", "42"), "delivery-merge", map[string]string{
@@ -761,7 +767,11 @@ func TestALateAnswerOfAMergeIsOrderedAgainstTheBackfill(t *testing.T) {
 
 			mu.Lock()
 			failing, holdPull = false, true
-			if mode == "gone" {
+			switch mode {
+			case "voided":
+				// The body the repair and the backfill both read, which the voided store does not write.
+				body = "Dispatch: ABC-3"
+			case "gone":
 				// The body as the edit left it, which the repair reads before GitHub answers #42 gone.
 				body = "Dispatch: ABC-2"
 			}
@@ -800,10 +810,12 @@ func TestALateAnswerOfAMergeIsOrderedAgainstTheBackfill(t *testing.T) {
 				}
 				releaseBackfill()
 				err := testwait.Receive(t, "the backfill's end", backfilled)
-				if got := count(t, ctx, pool, added, 1); err != nil || got != 1 || count(t, ctx, pool, trailered, []string{"ABC-1"}) != 0 {
+				stale := count(t, ctx, pool, bodyKeys+` and attribution_inputs_stale and additions = 1`, []string{"ABC-1"})
+				claimed := count(t, ctx, pool, `select count(*) from delivery_merge_reads where repo = 'acme/widgets' and number = 42 and inputs_written > 0`)
+				if err != nil || stale != 1 || claimed != 0 {
 					releaseRepair()
 					<-passed
-					t.Fatalf("control: the backfill an edit voided left %d complete rows of #42 with 1 addition, want 1, or ended the stale mark (error %v)", got, err)
+					t.Fatalf("control: the backfill an edit voided left %d complete rows of #42 with 1 addition, ABC-1 and the stale mark, want 1, and %d claims of its inputs, want none (error %v)", stale, claimed, err)
 				}
 			case "gone":
 				mu.Lock()
@@ -827,9 +839,12 @@ func TestALateAnswerOfAMergeIsOrderedAgainstTheBackfill(t *testing.T) {
 				if got := count(t, ctx, pool, trailered, []string{"ABC-2"}); got != 1 {
 					t.Errorf("#42 has %d complete rows naming the edited body's ABC-2 once the repair's late answer landed, want 1: the late answer wrote ABC-1 over the backfill's newer read", got)
 				}
-			case "voided":
 				if got := count(t, ctx, pool, added, 10); got != 1 {
-					t.Errorf("#42 has %d complete rows with the repair's 10 additions once its late answer landed, want 1: the backfill's voided store, which wrote nothing, overtook the repair's read", got)
+					t.Errorf("#42 has %d complete rows with the repair's 10 additions once its late answer landed, want 1: the backfill, which read the inputs alone, overtook the repair's read of every other fact", got)
+				}
+			case "voided":
+				if got, keys := count(t, ctx, pool, added, 10), count(t, ctx, pool, bodyKeys, []string{"ABC-3"}); got != 1 || keys != 1 {
+					t.Errorf("#42 has %d complete rows with the repair's 10 additions and %d naming its ABC-3 once its late answer landed, want 1 and 1: the backfill's voided store, which wrote nothing, overtook the repair's read", got, keys)
 				}
 			case "gone":
 				if got := count(t, ctx, pool, trailered, []string{"ABC-2"}); got != 1 {
@@ -840,6 +855,501 @@ func TestALateAnswerOfAMergeIsOrderedAgainstTheBackfill(t *testing.T) {
 				t.Errorf("#42's read is owed %d times once the repair's late answer landed, want none: the row as stored agrees with that answer", got)
 			}
 		})
+	}
+}
+
+// edgeJobsRun is what edgeJobsGitHub's GitHub answers of deploy run 78 of acme/widgets: a 500 while
+// failing, and otherwise the run at attempt, none where attempt is 0, completed and successful, and
+// its jobs as list makes them for the attempt the run was at when the listing was asked for, or a
+// 500 while jobsFailing. Where hold is set, the next listing is held once asked for, closing held,
+// until release is closed. listings counts the listings asked for.
+type edgeJobsRun struct {
+	mu          sync.Mutex
+	attempt     int
+	failing     bool
+	jobsFailing bool
+	hold        bool
+	listings    int
+	list        func(attempt int) (total int, jobs []any)
+	held        chan struct{}
+	release     chan struct{}
+}
+
+// set changes what GitHub answers from now on.
+func (r *edgeJobsRun) set(change func(*edgeJobsRun)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	change(r)
+}
+
+// edgeJobsGitHub is a GitHub answering run 78 and its jobs as run holds them, and a reconcile pass
+// nothing new (answerGitHub). A page past the first lists no job, under the same total.
+func edgeJobsGitHub(t *testing.T, run *edgeJobsRun) *fakeGitHub {
+	fake := newFakeGitHub(t)
+	const started, finished = "2024-01-01T07:00:00Z", "2024-01-01T08:00:00Z"
+	fake.handle("GET /repos/acme/widgets/actions/runs/78", func(w http.ResponseWriter, _ *http.Request) {
+		run.mu.Lock()
+		attempt, failing := run.attempt, run.failing
+		run.mu.Unlock()
+		if failing {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Server Error"}`)
+			return
+		}
+		answer := map[string]any{
+			"id": 78, "run_attempt": attempt, "head_sha": fmt.Sprintf("%040x", 78), "status": "completed", "conclusion": "success",
+			"html_url": "https://github.com/acme/widgets/actions/runs/78", "head_branch": "main", "event": "push",
+			"created_at": started, "run_started_at": started, "updated_at": finished,
+			"head_commit": map[string]any{"id": fmt.Sprintf("%040x", 78), "message": "chore: a commit", "timestamp": started},
+		}
+		if attempt == 0 {
+			answer["run_attempt"] = nil
+		}
+		mustEncode(t, w, answer)
+	})
+	fake.handle("GET /repos/acme/widgets/actions/runs/78/jobs", func(w http.ResponseWriter, r *http.Request) {
+		first := r.URL.Query().Get("page") == "" || r.URL.Query().Get("page") == "1"
+		run.mu.Lock()
+		attempt, hold, list, jobsFailing := run.attempt, run.hold, run.list, run.jobsFailing
+		run.hold = false
+		if first {
+			run.listings++
+		}
+		run.mu.Unlock()
+		if jobsFailing {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Server Error"}`)
+			return
+		}
+		if hold {
+			close(run.held)
+			select {
+			case <-run.release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		total, jobs := list(attempt)
+		if !first {
+			jobs = []any{}
+		}
+		mustEncode(t, w, map[string]any{"total_count": total, "jobs": jobs})
+	})
+	answerGitHub(t, fake, nil)
+	return fake
+}
+
+// edgeJob is GitHub's answer for a job named name that ran in attempt, none where attempt is 0,
+// completed with conclusion, or still running where conclusion is empty.
+func edgeJob(name, conclusion string, attempt int) map[string]any {
+	job := map[string]any{"name": name, "status": "completed", "conclusion": conclusion, "run_attempt": attempt,
+		"started_at": "2024-01-01T07:00:00Z", "completed_at": "2024-01-01T08:00:00Z"}
+	if conclusion == "" {
+		job["status"], job["conclusion"], job["completed_at"] = "in_progress", nil, nil
+	}
+	if attempt == 0 {
+		job["run_attempt"] = nil
+	}
+	return job
+}
+
+// edgeReleaseJob is run 78's production job.
+const edgeReleaseJob = "widgets-release / widgets-release"
+
+// edgeJobAs counts run 78's jobs named $1 that concluded $2.
+const edgeJobAs = `select count(*) from delivery_run_jobs where repo = 'acme/widgets' and run_id = 78 and name = $1 and conclusion = $2`
+
+// TestALateJobsListingOfAnEarlierAttemptLeavesTheLaterAttemptsJobs: a `completed` delivery of
+// attempt 1 of run 78 is owed after GitHub fails its read. The reconcile's repair reads attempt 1
+// completed, and its listing of the run's jobs, attempt 1's production job failed, is held. Attempt
+// 2 is then stored, ended, with its production job successful. The held listing lands: it is attempt
+// 1's, which the stored run has passed, so it writes nothing (upsertRunJobs), and the read stays owed
+// as behind, since the jobs it was owed for are not stored. Once the owe is due, the next repair
+// reads attempt 2 and its jobs, and ends it.
+// Negative control: a jobs write fenced on nothing stores attempt 1's failed job over attempt 2's.
+func TestALateJobsListingOfAnEarlierAttemptLeavesTheLaterAttemptsJobs(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	run := &edgeJobsRun{attempt: 1, failing: true, held: make(chan struct{}), release: make(chan struct{}),
+		list: func(attempt int) (int, []any) {
+			conclusion := "success"
+			if attempt == 1 {
+				conclusion = "failure"
+			}
+			return 1, []any{edgeJob(edgeReleaseJob, conclusion, attempt)}
+		}}
+	fake := edgeJobsGitHub(t, run)
+	// Registered after the fake's own close, so it runs first: a held listing never keeps the close waiting.
+	releaseHeld := sync.OnceFunc(func() { close(run.release) })
+	t.Cleanup(releaseHeld)
+	client, broker, attributor := fake.newTestClient(), events.NewBroker(), NewAttributor()
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, broker, loadedSettingsCache(t, ctx, pool), attributor))
+	awaitBoundDurable(t, natsClient)
+	pass, _ := leasedReconciles(t, ctx, pool, NewReconcile(pool, client, broker, attributor))
+
+	publishDelivery(t, natsClient, contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "completed"),
+		"delivery-completed", edgeRunEnvelope(settings.DeployWorkflowPath, "completed", 1))
+	awaitAcknowledged(t, natsClient)
+	if got := count(t, ctx, pool, edgeOwedCompleted); got != 1 {
+		t.Fatalf("control: a completed delivery GitHub failed the read of left %d owed completions of run 78, want 1", got)
+	}
+
+	run.set(func(r *edgeJobsRun) { r.failing, r.hold = false, true })
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		pass()
+	}()
+	select {
+	case <-run.held:
+	case <-passed:
+		t.Fatal("control: the repair's pass ended without listing run 78's jobs")
+	}
+	started := time.Date(2024, 1, 1, 9, 0, 0, 0, time.UTC)
+	ended := started.Add(time.Hour)
+	if err := UpsertRun(ctx, pool, DeliveryRun{
+		Repo: "acme/widgets", RunID: 78, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040x", 78), HeadCommitAt: started,
+		StartedAt: started, CompletedAt: &ended, Conclusion: new(DeliveryRunConclusionSuccess),
+		URL: "https://github.com/acme/widgets/actions/runs/78", RunAttempt: new(2),
+	}); err != nil {
+		releaseHeld()
+		<-passed
+		t.Fatalf("store attempt 2 of run 78: %v", err)
+	}
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 78, []DeliveryRunJob{{
+		Repo: "acme/widgets", RunID: 78, Name: edgeReleaseJob, StartedAt: &started, CompletedAt: &ended, Conclusion: new(DeliveryJobConclusionSuccess),
+	}}, true); err != nil {
+		releaseHeld()
+		<-passed
+		t.Fatalf("store attempt 2's production job: %v", err)
+	}
+	releaseHeld()
+	<-passed
+
+	if failed, succeeded := count(t, ctx, pool, edgeJobAs, edgeReleaseJob, "failure"), count(t, ctx, pool, edgeJobAs, edgeReleaseJob, "success"); failed != 0 || succeeded != 1 {
+		t.Fatalf("run 78 holds its production job failed %d times and successful %d times once attempt 1's late listing landed, want 0 and 1: the listing of attempt 1 wrote over attempt 2's jobs", failed, succeeded)
+	}
+	if got := count(t, ctx, pool, edgeOwedCompleted+` and reason = 'behind'`); got != 1 {
+		t.Fatalf("run 78's completion is owed as behind %d times once the repair's jobs listing was refused, want 1: the read ended without storing the jobs it was owed for", got)
+	}
+
+	run.set(func(r *edgeJobsRun) { r.attempt = 2 })
+	if _, err := pool.Exec(ctx, `update delivery_reads_owed set next_read_at = now() where repo = 'acme/widgets' and subject = 'run' and number = 78`); err != nil {
+		t.Fatalf("make run 78's owed read due: %v", err)
+	}
+	pass()
+	if owed, succeeded := count(t, ctx, pool, edgeOwedRuns), count(t, ctx, pool, edgeJobAs, edgeReleaseJob, "success"); owed != 0 || succeeded != 1 {
+		t.Errorf("the repair that read attempt 2 left %d owed reads of run 78 and %d successful production jobs, want 0 and 1", owed, succeeded)
+	}
+}
+
+// TestARunReadTheStoredRunPassedListsNoJobs: attempt 2 of run 78 is stored, ended. A `completed`
+// delivery of attempt 1 is read while GitHub still answers attempt 1, ended. The answer leaves the
+// stored attempt 2 as it is (UpsertRun), whose jobs are no listing of attempt 1's, so the read
+// lists no jobs and stays owed as behind; a replay of the delivery once GitHub answers attempt 2
+// lists its jobs and ends the owe.
+// Negative control: a read that lists the jobs whatever the stored run holds asks GitHub for
+// attempt 1's listing, which it cannot store.
+func TestARunReadTheStoredRunPassedListsNoJobs(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	run := &edgeJobsRun{attempt: 1, list: func(attempt int) (int, []any) {
+		return 1, []any{edgeJob(edgeReleaseJob, "success", attempt)}
+	}}
+	fake := edgeJobsGitHub(t, run)
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	started := time.Date(2024, 1, 1, 9, 0, 0, 0, time.UTC)
+	ended := started.Add(time.Hour)
+	if err := UpsertRun(ctx, pool, DeliveryRun{
+		Repo: "acme/widgets", RunID: 78, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040x", 78), HeadCommitAt: started,
+		StartedAt: started, CompletedAt: &ended, Conclusion: new(DeliveryRunConclusionSuccess),
+		URL: "https://github.com/acme/widgets/actions/runs/78", RunAttempt: new(2),
+	}); err != nil {
+		t.Fatalf("store attempt 2 of run 78: %v", err)
+	}
+	topic := contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "completed")
+	envelope := edgeRunEnvelope(settings.DeployWorkflowPath, "completed", 1)
+
+	publishDelivery(t, natsClient, topic, "delivery-completed", envelope)
+	awaitAcknowledged(t, natsClient)
+	run.mu.Lock()
+	listings := run.listings
+	run.mu.Unlock()
+	if owed := count(t, ctx, pool, edgeOwedRuns+` and reason = 'behind'`); listings != 0 || owed != 1 {
+		t.Fatalf("a read GitHub answered attempt 1 over a stored attempt 2 listed run 78's jobs %d times and left %d owed reads as behind, want none and 1", listings, owed)
+	}
+
+	run.set(func(r *edgeJobsRun) { r.attempt = 2 })
+	publishDelivery(t, natsClient, topic, "delivery-completed", envelope)
+	awaitAcknowledged(t, natsClient)
+	if owed, succeeded := count(t, ctx, pool, edgeOwedRuns), count(t, ctx, pool, edgeJobAs, edgeReleaseJob, "success"); owed != 0 || succeeded != 1 {
+		t.Errorf("a replay once GitHub answered attempt 2 left %d owed reads of run 78 and %d successful production jobs, want 0 and 1", owed, succeeded)
+	}
+}
+
+// TestAReplayThatWroteAnEarlierAttemptsJobsStoresTheLaterOnes: delivery A of run 78 stores attempt 1
+// ended, with its production job failed. Delivery B of attempt 2 then stores attempt 2 ended, but
+// GitHub fails its jobs listing, so attempt 2's completion stays owed. A comes again, as the
+// redelivery sweep brings it, once GitHub lists attempt 2's production job successful. A wrote the
+// run's jobs before, but its read finishes on the listing it made now, so it stores attempt 2's job
+// and ends the owe.
+// Negative control: a read whose jobs write skips the effect its delivery applied before ends the
+// owe while run 78 holds attempt 1's failed job beside attempt 2.
+func TestAReplayThatWroteAnEarlierAttemptsJobsStoresTheLaterOnes(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	run := &edgeJobsRun{attempt: 1, list: func(attempt int) (int, []any) {
+		conclusion := "success"
+		if attempt == 1 {
+			conclusion = "failure"
+		}
+		return 1, []any{edgeJob(edgeReleaseJob, conclusion, attempt)}
+	}}
+	fake := edgeJobsGitHub(t, run)
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	topic := contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "completed")
+
+	publishDelivery(t, natsClient, topic, "delivery-a", edgeRunEnvelope(settings.DeployWorkflowPath, "completed", 1))
+	awaitAcknowledged(t, natsClient)
+	if failed, owed := count(t, ctx, pool, edgeJobAs, edgeReleaseJob, "failure"), count(t, ctx, pool, edgeOwedRuns); failed != 1 || owed != 0 {
+		t.Fatalf("control: delivery A of attempt 1 left %d failed production jobs and %d owed reads of run 78, want 1 and 0", failed, owed)
+	}
+	run.set(func(r *edgeJobsRun) { r.attempt, r.jobsFailing = 2, true })
+	publishDelivery(t, natsClient, topic, "delivery-b", edgeRunEnvelope(settings.DeployWorkflowPath, "completed", 2))
+	awaitAcknowledged(t, natsClient)
+	if got := count(t, ctx, pool, edgeOwedCompleted+` and run_attempt = 2`); got != 1 {
+		t.Fatalf("control: delivery B of attempt 2, whose jobs GitHub failed, left %d owed completions of attempt 2, want 1", got)
+	}
+
+	run.set(func(r *edgeJobsRun) { r.jobsFailing = false })
+	publishDelivery(t, natsClient, topic, "delivery-a", edgeRunEnvelope(settings.DeployWorkflowPath, "completed", 1))
+	awaitAcknowledged(t, natsClient)
+	failed, succeeded, owed := count(t, ctx, pool, edgeJobAs, edgeReleaseJob, "failure"), count(t, ctx, pool, edgeJobAs, edgeReleaseJob, "success"), count(t, ctx, pool, edgeOwedRuns)
+	if failed != 0 || succeeded != 1 || owed != 0 {
+		t.Errorf("delivery A again left run 78's production job failed %d times and successful %d times, and %d owed reads, want 0, 1 and 0: the read skipped attempt 2's jobs because A wrote attempt 1's", failed, succeeded, owed)
+	}
+}
+
+// TestAJobsListingNamingNoAttemptLeavesTheStoredAttemptsJobs: attempt 2 of run 78 is stored, ended,
+// with its production job successful. A `completed` delivery of attempt 1 is read while GitHub
+// answers run 78 ended and its production job failed, naming no attempt on either. That listing
+// cannot be ordered against attempt 2, so it writes nothing over attempt 2's job (listingAttempt),
+// and the read stays owed as behind.
+// Negative control: a listing that names no attempt fences nothing, and attempt 1's failed job
+// replaces attempt 2's successful one.
+func TestAJobsListingNamingNoAttemptLeavesTheStoredAttemptsJobs(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	run := &edgeJobsRun{attempt: 0, list: func(attempt int) (int, []any) {
+		return 1, []any{edgeJob(edgeReleaseJob, "failure", attempt)}
+	}}
+	fake := edgeJobsGitHub(t, run)
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
+		loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	started := time.Date(2024, 1, 1, 9, 0, 0, 0, time.UTC)
+	ended := started.Add(time.Hour)
+	if err := UpsertRun(ctx, pool, DeliveryRun{
+		Repo: "acme/widgets", RunID: 78, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040x", 78), HeadCommitAt: started,
+		StartedAt: started, CompletedAt: &ended, Conclusion: new(DeliveryRunConclusionSuccess),
+		URL: "https://github.com/acme/widgets/actions/runs/78", RunAttempt: new(2),
+	}); err != nil {
+		t.Fatalf("store attempt 2 of run 78: %v", err)
+	}
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 78, []DeliveryRunJob{{
+		Repo: "acme/widgets", RunID: 78, Name: edgeReleaseJob, StartedAt: &started, CompletedAt: &ended, Conclusion: new(DeliveryJobConclusionSuccess),
+	}}, true); err != nil {
+		t.Fatalf("store attempt 2's production job: %v", err)
+	}
+
+	publishDelivery(t, natsClient, contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "completed"),
+		"delivery-completed", edgeRunEnvelope(settings.DeployWorkflowPath, "completed", 1))
+	awaitAcknowledged(t, natsClient)
+	run.mu.Lock()
+	listings := run.listings
+	run.mu.Unlock()
+	if listings == 0 {
+		t.Fatal("control: the read listed no jobs of run 78")
+	}
+	failed, succeeded := count(t, ctx, pool, edgeJobAs, edgeReleaseJob, "failure"), count(t, ctx, pool, edgeJobAs, edgeReleaseJob, "success")
+	if failed != 0 || succeeded != 1 {
+		t.Errorf("run 78 holds its production job failed %d times and successful %d times after a listing naming no attempt, want 0 and 1: the listing wrote over attempt 2's job", failed, succeeded)
+	}
+	if got := count(t, ctx, pool, edgeOwedRuns+` and reason = 'behind'`); got != 1 {
+		t.Errorf("run 78's read is owed as behind %d times after a listing it could not order, want 1", got)
+	}
+}
+
+// TestAJobsListingOfACompletedRunThatIsNotSettledStaysOwed: a `completed` delivery of run 78 is read
+// while GitHub reports the run completed and answers its jobs with a listing short of its total, or
+// with the production job still running. The run is stored, and the read stays owed as behind,
+// since that listing is no account of the run's jobs. Its jobs write records no effect for the
+// delivery, so once GitHub lists the jobs whole and finished, a replay of the same delivery stores
+// the production job and ends the owe. A re-run's listing, which holds a job attempt 1 ran beside
+// attempt 2's own, all finished and whole, settles at once.
+// Negative controls: a read that finishes on any listing GitHub answers 200 ends the owe on the
+// short or unfinished listing; one whose unsettled write records the delivery's effect has the replay
+// skip the write, and the production job is never stored finished.
+func TestAJobsListingOfACompletedRunThatIsNotSettledStaysOwed(t *testing.T) {
+	t.Parallel()
+	whole := func(attempt int) (int, []any) {
+		return 2, []any{edgeJob("build", "success", attempt), edgeJob(edgeReleaseJob, "success", attempt)}
+	}
+	for _, c := range []struct {
+		name    string
+		attempt int
+		first   func(attempt int) (int, []any)
+		settled bool
+	}{
+		{"a listing short of its total", 1, func(attempt int) (int, []any) {
+			return 2, []any{edgeJob("build", "success", attempt)}
+		}, false},
+		{"a listing with a job still running", 1, func(attempt int) (int, []any) {
+			return 2, []any{edgeJob("build", "success", attempt), edgeJob(edgeReleaseJob, "", attempt)}
+		}, false},
+		{"a re-run's listing with a job an earlier attempt ran", 2, func(attempt int) (int, []any) {
+			return 2, []any{edgeJob("build", "success", 1), edgeJob(edgeReleaseJob, "success", attempt)}
+		}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			run := &edgeJobsRun{attempt: c.attempt, list: c.first}
+			fake := edgeJobsGitHub(t, run)
+			natsClient := intakeTestClient(t)
+			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
+				loadedSettingsCache(t, ctx, pool), NewAttributor()))
+			awaitBoundDurable(t, natsClient)
+			topic := contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "completed")
+			envelope := edgeRunEnvelope(settings.DeployWorkflowPath, "completed", c.attempt)
+
+			publishDelivery(t, natsClient, topic, "delivery-completed", envelope)
+			awaitAcknowledged(t, natsClient)
+			if got := count(t, ctx, pool, edgeCompletedRuns); got != 1 {
+				t.Fatalf("control: the completed delivery left %d completed rows of run 78, want 1", got)
+			}
+			if c.settled {
+				if owed, succeeded := count(t, ctx, pool, edgeOwedRuns), count(t, ctx, pool, edgeJobAs, edgeReleaseJob, "success"); owed != 0 || succeeded != 1 {
+					t.Errorf("a re-run's whole, finished listing left %d owed reads of run 78 and %d successful production jobs, want 0 and 1: the job attempt 1 ran keeps the read owed", owed, succeeded)
+				}
+				return
+			}
+			if got := count(t, ctx, pool, edgeOwedCompleted+` and reason = 'behind'`); got != 1 {
+				t.Fatalf("run 78's completion is owed as behind %d times after a listing that is no account of its jobs, want 1", got)
+			}
+
+			run.set(func(r *edgeJobsRun) { r.list = whole })
+			publishDelivery(t, natsClient, topic, "delivery-completed", envelope)
+			awaitAcknowledged(t, natsClient)
+			if owed, succeeded := count(t, ctx, pool, edgeOwedRuns), count(t, ctx, pool, edgeJobAs, edgeReleaseJob, "success"); owed != 0 || succeeded != 1 {
+				t.Errorf("a replay of delivery-completed once GitHub listed the jobs whole left %d owed reads of run 78 and %d successful production jobs, want 0 and 1: the unsettled listing recorded the delivery's jobs effect, and the replay skipped the write", owed, succeeded)
+			}
+		})
+	}
+}
+
+// TestAScanCountsTheJobsItAloneBrought: the deploy listing names runs 92 to 95, each completed and
+// stored already, and GitHub lists each run's build and production jobs. Run 92 has no job stored
+// and no read owed. Run 93's build job is stored as the job events' read (JobIntake) left it while
+// the run ran, its production job left out, and no read is owed. Run 94 has no job stored and a
+// read owed. Run 95's jobs are stored as GitHub lists them, with no final listing. The scan reads the
+// jobs of all four, since no final listing covers any, and counts runs 92's and 93's as jobs it
+// alone brought: run 94's owed read would have brought its jobs, and run 95's read wrote no job row.
+// Negative control: a count that reads only run rows and owed reads counts none of them.
+func TestAScanCountsTheJobsItAloneBrought(t *testing.T) {
+	// Not parallel: it replaces the process's default logger, which the reconcile logs its tallies to (logtest.SetDefault).
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	recentAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	recent := recentAt.Format(time.RFC3339)
+	ids := []int64{92, 93, 94, 95}
+	handlers := map[string]http.HandlerFunc{
+		deployRunsRoute: func(w http.ResponseWriter, _ *http.Request) {
+			var runs []map[string]any
+			for _, id := range ids {
+				runs = append(runs, map[string]any{
+					"id": id, "run_attempt": 1, "head_sha": fmt.Sprintf("%040x", id), "html_url": fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id),
+					"status": "completed", "conclusion": "success", "run_started_at": recent, "created_at": recent, "updated_at": recent,
+					"head_commit": map[string]any{"timestamp": recent}, "pull_requests": []any{},
+				})
+			}
+			mustEncode(t, w, map[string]any{"total_count": len(runs), "workflow_runs": runs})
+		},
+	}
+	for _, id := range ids {
+		handlers[fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", id)] = func(w http.ResponseWriter, r *http.Request) {
+			var jobs []any
+			for _, name := range []string{"build", edgeReleaseJob} {
+				jobs = append(jobs, map[string]any{"name": name, "status": "completed", "conclusion": "success", "run_attempt": 1,
+					"started_at": recent, "completed_at": recent})
+			}
+			if page := r.URL.Query().Get("page"); page != "" && page != "1" {
+				jobs = []any{}
+			}
+			mustEncode(t, w, map[string]any{"total_count": 2, "jobs": jobs})
+		}
+	}
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, handlers)
+	for _, id := range ids {
+		if err := UpsertRun(ctx, pool, DeliveryRun{
+			Repo: "acme/widgets", RunID: id, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040x", id), HeadCommitAt: recentAt,
+			StartedAt: recentAt, CreatedAt: &recentAt, CompletedAt: &recentAt, Conclusion: new(DeliveryRunConclusionSuccess),
+			URL: fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%d", id), RunAttempt: new(1),
+		}); err != nil {
+			t.Fatalf("store run %d: %v", id, err)
+		}
+	}
+	stored := func(id int64, names ...string) {
+		t.Helper()
+		var jobs []DeliveryRunJob
+		for _, name := range names {
+			jobs = append(jobs, DeliveryRunJob{Repo: "acme/widgets", RunID: id, Name: name, StartedAt: &recentAt, CompletedAt: &recentAt,
+				Conclusion: new(DeliveryJobConclusionSuccess)})
+		}
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, jobs, true); err != nil {
+			t.Fatalf("store run %d's jobs %v: %v", id, names, err)
+		}
+	}
+	stored(93, "build")
+	stored(95, "build", edgeReleaseJob)
+	if err := writeOwedRead(ctx, pool, owedRead{
+		owedReadKey: owedReadKey{repo: "acme/widgets", subject: OwedReadRun, number: 94}, runKind: DeliveryRunKindDeploy,
+		need: runObligation{attempt: new(int64(1)), completed: true}, reason: OwedReadFailure, deliveryID: "delivery-94",
+	}, time.Now().Add(24*time.Hour)); err != nil {
+		t.Fatalf("owe run 94's read for a day from now: %v", err)
+	}
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+
+	tallies := edgeTallies(t, &logged)
+	if len(tallies) != 1 {
+		t.Fatalf("the pass logged %d tallies of its scans, want 1", len(tallies))
+	}
+	group := edgeScan(t, tallies[0], "deploy_runs")
+	if group["status"] != "finished" || group["recovered"] != float64(0) || group["jobs_read"] != float64(4) || group["jobs_recovered"] != float64(2) || group["jobs_unknown"] != float64(0) {
+		t.Errorf("the deploy scan's tally = %v, want it finished, no run row recovered, the jobs of 4 runs read and those of 2 recovered", group)
+	}
+	for _, id := range []int64{92, 93} {
+		if _, found := logtest.LineWhere(logtest.JSONLines(t, logged.String()), func(line map[string]any) bool {
+			return line["msg"] == "dispatch delivery: a scan stored jobs no event or owed read brought" && line["run_id"] == float64(id)
+		}); !found {
+			t.Errorf("the pass logged no line naming run %d, whose jobs its deploy scan alone brought", id)
+		}
 	}
 }
 
@@ -1321,5 +1831,60 @@ func TestAScanThatFailedOrNeverRanNeverReadsAsFindingNothing(t *testing.T) {
 	}
 	if group := edgeScan(t, tallies[1], "deploy_runs"); group["status"] != "finished" || group["examined"] != float64(0) || group["recovered"] != float64(0) {
 		t.Errorf("control: a deploy listing that answered nothing reads %v, want finished with nothing examined and nothing recovered", group)
+	}
+}
+
+// TestAWholeReadRecreatingARowAnOlderReadDeletedMarksItsInputsStale: merged pull request #42 is
+// stored with the body trailer ABC-1. Three reads of it take tickets in turn: one that will find
+// #42 outside the population, a whole read that will find it in with the trailer ABC-2, and the
+// attribution backfill, which stores ABC-3 first and ends the stale mark. The first read then
+// deletes #42, the backfill's ABC-3 with it, and the whole read stores #42 again. It stores its own
+// ABC-2, since no row holds the backfill's inputs any more, and marks them stale, so the backfill
+// reads the text again.
+// Negative control: a recreated row whose inputs carry no stale mark is credited by ABC-2, an older
+// text than the one the backfill read, and no pass reads it again.
+func TestAWholeReadRecreatingARowAnOlderReadDeletedMarksItsInputsStale(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	merged := time.Date(2024, 1, 1, 2, 0, 0, 0, time.UTC)
+	created := merged.Add(-2 * time.Hour)
+	row := func(key string) DeliveryPullRequest {
+		return DeliveryPullRequest{
+			Repo: "acme/widgets", Number: 42, Title: "feat: a widget", URL: "https://github.com/acme/widgets/pull/42",
+			Author: "octocat", CreatedAt: &created, MergedAt: &merged, MergeCommitSHA: new(fmt.Sprintf("%040x", 4242)),
+			Attribution: &AttributionInputs{BodyTrailerKeys: []string{key}},
+		}
+	}
+	if err := UpsertPullRequest(ctx, pool, row("ABC-1")); err != nil {
+		t.Fatalf("seed #42: %v", err)
+	}
+	var reads [3]mergeRead
+	for i := range reads {
+		read, err := takeMergeRead(ctx, pool, "acme/widgets", 42)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reads[i] = read
+	}
+	outside, whole, backfill := reads[0], reads[1], reads[2]
+	var listed time.Time
+	if err := pool.QueryRow(ctx, `select updated_at from delivery_pull_requests where repo = 'acme/widgets' and number = 42`).Scan(&listed); err != nil {
+		t.Fatal(err)
+	}
+	if err := StoreAttributionInputs(ctx, pool, "acme/widgets", 42, &backfill, listed, AttributionInputs{BodyTrailerKeys: []string{"ABC-3"}}, nil, nil); err != nil {
+		t.Fatalf("store the backfill's inputs: %v", err)
+	}
+	const keys = `select count(*) from delivery_pull_requests where repo = 'acme/widgets' and number = 42 and attribution_body_trailer_keys = $1::text[] and attribution_inputs_stale = $2`
+	if got := count(t, ctx, pool, keys, []string{"ABC-3"}, false); got != 1 {
+		t.Fatalf("control: the backfill left %d rows of #42 naming ABC-3 with the stale mark ended, want 1", got)
+	}
+	if err := deletePullRequestAsRead(ctx, pool, outside); err != nil {
+		t.Fatalf("delete #42 as the read that found it outside the population: %v", err)
+	}
+	if err := upsertPullRequestAsRead(ctx, pool, row("ABC-2"), whole); err != nil {
+		t.Fatalf("store #42 as the whole read: %v", err)
+	}
+	if got := count(t, ctx, pool, keys, []string{"ABC-2"}, true); got != 1 {
+		t.Errorf("#42 has %d rows naming the whole read's ABC-2 under the stale mark, want 1: the recreated row is credited by an older text than the backfill read, and nothing reads it again", got)
 	}
 }

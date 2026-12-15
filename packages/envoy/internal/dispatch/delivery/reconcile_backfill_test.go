@@ -544,9 +544,9 @@ func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
-		if err := upsertRunJobs(ctx, pool, "acme/widgets", id, []DeliveryRunJob{{
+		if _, err := upsertRunJobs(ctx, pool, "acme/widgets", id, []DeliveryRunJob{{
 			Repo: "acme/widgets", RunID: id, Name: "build", CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
-		}}, true, new(1), ""); err != nil {
+		}}, true, nil, new(1), ""); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
 	}
@@ -583,10 +583,10 @@ func TestBackfillRunsListsTheJobsOfARerunsNewAttempt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed run 103's attempt 1: %v", err)
 	}
-	if err := upsertRunJobs(ctx, pool, "acme/widgets", 103, []DeliveryRunJob{{
+	if _, err := upsertRunJobs(ctx, pool, "acme/widgets", 103, []DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: 103, Name: "widgets-release / widgets-release", StartedAt: &created, CompletedAt: &ended,
 		Conclusion: new(DeliveryJobConclusionFailure),
-	}}, true, new(1), ""); err != nil {
+	}}, true, nil, new(1), ""); err != nil {
 		t.Fatalf("seed the jobs of run 103's attempt 1: %v", err)
 	}
 	rerun := backfillRun(103, created)

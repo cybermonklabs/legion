@@ -1005,7 +1005,10 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 		for i, run := range runs {
 			attempted++
 			window.noteRun(i, repoFull, run)
-			err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, skipJobs)
+			readJobs, changed, err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, skipJobs)
+			if readJobs {
+				window.noteJobs(i, repoFull, run, changed)
+			}
 			if err == nil {
 				continue
 			}
@@ -1055,16 +1058,19 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 // completePartialPullRequest gives an already-unfetchable pull request, or one whose stored jobs a
 // final listing of the attempt listed proves. A listing it reads records the final listing of
 // that attempt where it is one (finalListingAttempt), so a later pass reads the run's jobs again
-// only once GitHub lists another attempt or a write has changed them.
-func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull string, kind DeliveryRunKind, production Production, run FetchedRun, skipJobs map[int64]bool) error {
+// only once GitHub lists another attempt or a write has changed them, and writes nothing where the
+// stored run names a later attempt than the listing's (upsertRunJobs). It answers whether it read
+// the run's jobs and how many job rows its write inserted or changed, which its caller counts
+// (scanWindow.noteJobs).
+func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull string, kind DeliveryRunKind, production Production, run FetchedRun, skipJobs map[int64]bool) (bool, int64, error) {
 	if err := UpsertRun(ctx, r.pool, StoredRun(repoFull, kind, run)); err != nil {
-		return fmt.Errorf("upsert run: %w", err)
+		return false, 0, fmt.Errorf("upsert run: %w", err)
 	}
 	if run.CompletedAt == nil {
-		return nil
+		return false, 0, nil
 	}
 	if skipJobs[run.RunID] {
-		return nil
+		return false, 0, nil
 	}
 	fetchedJobs, whole, err := listWorkflowRunJobs(ctx, r.clock, r.github, owner, repo, run.RunID)
 	if err != nil {
@@ -1072,12 +1078,16 @@ func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull stri
 			if markErr := MarkRunJobsUnfetchable(ctx, r.pool, repoFull, run.RunID, err.Error()); markErr != nil {
 				slog.Warn("dispatch delivery: mark run jobs unfetchable", "repo", repoFull, "run_id", run.RunID, "error", markErr)
 			}
-			return nil
+			return false, 0, nil
 		}
-		return fmt.Errorf("list jobs: %w", err)
+		return false, 0, fmt.Errorf("list jobs: %w", err)
 	}
 	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
-	return upsertRunJobs(ctx, r.pool, repoFull, run.RunID, jobs, JobsComplete(jobs), finalListingAttempt(run, fetchedJobs, whole), jobsRule(production))
+	changed, err := upsertRunJobs(ctx, r.pool, repoFull, run.RunID, jobs, JobsComplete(jobs), listingAttempt(fetchedJobs, run.RunAttempt), finalListingAttempt(run, fetchedJobs, whole), jobsRule(production))
+	if errors.Is(err, errJobsSuperseded) {
+		return true, 0, nil
+	}
+	return true, changed, err
 }
 
 // mapRunConclusionPtr is mapRunConclusion of FetchedRun.Conclusion's pointer, nil while a run is

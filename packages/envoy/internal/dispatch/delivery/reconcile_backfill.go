@@ -125,7 +125,7 @@ func (r *Reconcile) backfillWindow(ctx context.Context, owner, repo, repoFull, w
 		return fmt.Errorf("list %s runs whose jobs the backfill skips: %w", kind, err)
 	}
 	for _, run := range runs {
-		if err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, skipJobs); err != nil {
+		if _, _, err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, skipJobs); err != nil {
 			return fmt.Errorf("run %d: %w", run.RunID, err)
 		}
 	}

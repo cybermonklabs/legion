@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -90,7 +92,10 @@ import (
 //   - delivery_reconcile: delivery/reconcile.go, the delivery reads it shares with the intakes,
 //     and prclose/close.go and records.go, the close of stale pull requests that a pass runs on
 //     its own context after its head refresh (delivery.Reconcile.ClosePullRequests), which the
-//     row leaves off.
+//     row leaves off. The same pass first repairs the reads the GitHub intake owed
+//     (delivery/reconcile_reads_owed.go), under delivery_read_repair: the row owes a due read of a
+//     merged pull request and requires calls under both kinds, since one lease period runs one
+//     pass, so no second row can drive the repair alone.
 //   - ci_reconcile: cireconcile/pass.go, start.go, apps.go and heads.go, from the leased pass,
 //     start.go's from the start read of a process's first pass (readStart), whose query of the
 //     CI rollups of the heads it takes up (askRollups's RepositoryToken, queryRollups's GraphQL)
@@ -319,6 +324,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, []string{"acme/window"}, nil).
 		WithHeads(attributor, broker)
 
+	// alsoCounted is, by row, a second kind the row's calls must count under beside its own, where
+	// its drive reaches two callers.
+	alsoCounted := map[string]string{"delivery_reconcile": "delivery_read_repair"}
 	for _, row := range []struct {
 		name, caller, kind string
 		drive              func(t *testing.T)
@@ -423,7 +431,13 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			testwait.Eventually(t, "the push's import to record its sync", func() bool { return synced().After(before) })
 			importer.Close()
 		}},
-		{"delivery_reconcile", "the delivery reconcile's leased pass", "delivery_reconcile", func(t *testing.T) {
+		{"delivery_reconcile", "the delivery reconcile's leased pass and its repair of an owed read", "delivery_reconcile", func(t *testing.T) {
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into delivery_reads_owed (repo, subject, number, reason, delivery_id, owed_at, last_owed_at, next_read_at)
+				values ('acme/deploy', 'merge', 78, 'failure', 'callers-owed', now(), now(), now())
+			`); err != nil {
+				t.Fatalf("owe a read of the merged pull request acme/deploy#78: %v", err)
+			}
 			reconcileLeases := leases(t, "delivery reconcile")
 			leasedPass(t, "the delivery reconcile", func(ctx context.Context, record githubreads.Recorder) {
 				delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(record).FirstPassAtStart().
@@ -515,8 +529,19 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if len(counted) == 0 {
 				t.Fatalf("%s made no call to GitHub the counter recorded", row.caller)
 			}
-			if _, own := counted[row.kind]; !own || len(counted) > 1 {
-				t.Errorf("%s's calls to GitHub counted under %v, want every one under %s", row.caller, counted, row.kind)
+			want := map[string]bool{row.kind: true}
+			if also := alsoCounted[row.name]; also != "" {
+				want[also] = true
+			}
+			for kind := range want {
+				if _, own := counted[kind]; !own {
+					t.Errorf("%s's calls to GitHub counted under %v, with none under %s", row.caller, counted, kind)
+				}
+			}
+			for kind := range counted {
+				if !want[kind] {
+					t.Errorf("%s's calls to GitHub counted under %v, want every one under %v", row.caller, counted, slices.Sorted(maps.Keys(want)))
+				}
 			}
 		})
 	}

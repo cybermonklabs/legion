@@ -222,7 +222,7 @@ func TestAnAttributionBatchLeavesARowAWriteMovedMeanwhile(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	pr.Title, pr.IssueKey, pr.Attribution = "ATTR-242: the work", new("ATTR-242"), &AttributionInputs{TitleKeys: []string{"ATTR-242"}}
-	if err := writePullRequest(ctx, tx, pr); err != nil {
+	if err := writePullRequest(ctx, tx, pr, false); err != nil {
 		t.Fatalf("write #240's new inputs: %v", err)
 	}
 	batched := make(chan error, 1)

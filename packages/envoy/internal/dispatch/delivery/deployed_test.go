@@ -364,7 +364,6 @@ func TestARepeatedDeliveryOfAProvedRunReadsNoJobs(t *testing.T) {
 		}
 		listings.Add(1)
 		jobs := shippedRunJobs()
-		jobs["total_count"] = 1
 		jobs["jobs"].([]map[string]any)[0]["run_attempt"] = 1
 		mustEncode(t, w, jobs)
 	})
@@ -421,10 +420,11 @@ func shippedRun(id int64) map[string]any {
 	}
 }
 
-// shippedRunJobs is GitHub's jobs listing for shippedRun: the one production job, succeeded at
-// 02:10, the completion the event names.
+// shippedRunJobs is GitHub's jobs listing for shippedRun, whole under the total GitHub names on
+// every page: the one production job, succeeded at 02:10, the completion the event names.
 func shippedRunJobs() map[string]any {
 	return map[string]any{
+		"total_count": 1,
 		"jobs": []map[string]any{
 			{"name": "widgets-release / widgets-release", "started_at": "2024-01-01T02:00:00Z", "completed_at": "2024-01-01T02:10:00Z", "conclusion": "success", "steps": []any{}},
 		},

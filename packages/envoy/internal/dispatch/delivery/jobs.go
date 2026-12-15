@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -221,7 +222,7 @@ func (j *JobIntake) schedule(key runKey, production Production) {
 
 // fire ends a run's burst and reads its jobs once a read slot is free (reads). An event that
 // arrives during the read starts the next burst; two reads of one run that overlap are safe, since
-// a read never undoes a later one (UpsertRunJobs). The read's deadline, the intake's message
+// a read never undoes a later one (upsertRunJobs). The read's deadline, the intake's message
 // timeout (intakeTuning.messageTimeout) on its clock, starts once it has its slot.
 func (j *JobIntake) fire(key runKey, run *pendingRun) {
 	j.mu.Lock()
@@ -244,7 +245,9 @@ func (j *JobIntake) fire(key runKey, run *pendingRun) {
 
 // read lists the run's jobs from GitHub and stores that listing. It marks the run's jobs complete
 // only when the same listing shows every job finished, so a listing taken before the run ended
-// never marks the run complete because another consumer recorded its end meanwhile.
+// never marks the run complete because another consumer recorded its end meanwhile. A listing of an
+// earlier attempt than the stored run's, read before a re-run was stored, writes nothing
+// (upsertRunJobs, listingAttempt).
 func (j *JobIntake) read(ctx context.Context, key runKey, production Production) {
 	owner, repo, err := refs.SplitGitHubRepo(key.repo)
 	if err != nil {
@@ -257,7 +260,7 @@ func (j *JobIntake) read(ctx context.Context, key runKey, production Production)
 		return
 	}
 	jobs := RunJobs(key.repo, key.runID, fetched, production)
-	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, jobs, JobsComplete(jobs)); err != nil {
+	if _, err := upsertRunJobs(ctx, j.pool, key.repo, key.runID, jobs, JobsComplete(jobs), listingAttempt(fetched, nil), nil, ""); err != nil && !errors.Is(err, errJobsSuperseded) {
 		j.tuning.log.Error("dispatch delivery: store the jobs of a running deploy run", "repo", key.repo, "run_id", key.runID, "error", err)
 	}
 }

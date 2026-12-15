@@ -362,8 +362,8 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 // a repository two projects default to, naming them. A read that is pending, an attempt GitHub has
 // not completed or names no such attempt of yet, a read that failed, and an envelope whose run_id
 // or run_attempt is malformed are answered as an error, which deliver logs at WARN
-// (`process event`) and acknowledges, as it does a failed read of a deploy run: the CI reconcile
-// pass lists every completed run no read is recorded of and reads it. A recorded and a refused read
+// (`process event`) and acknowledges: the CI reconcile pass lists every completed run no read is
+// recorded of and reads it. A recorded and a refused read
 // are logged at INFO. A run_attempt past the int32 range is malformed: an attempt is a small
 // number, spec_check_run_reads keeps it in an integer (int4) column, and the reader converts it to
 // int, which is 32 bits wide on a 32-bit platform.

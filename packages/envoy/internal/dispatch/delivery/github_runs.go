@@ -778,3 +778,24 @@ func finalListingAttempt(run FetchedRun, fetched []FetchedJob, whole bool) *int 
 	}
 	return run.RunAttempt
 }
+
+// listingAttempt is the attempt a jobs listing reflects at the least: the latest of run, the attempt
+// of the run answer it was listed after (nil where it was listed after none), and the attempt each
+// job it lists ran in, as GitHub names on each job. GitHub lists a run's latest attempt, a re-run's
+// with the jobs an earlier attempt ran beside its own, so a listing made after an answer of attempt
+// n is of attempt n or a later one. Where neither names an attempt it is 0, which orders the
+// listing before any attempt: such a listing cannot be ordered against a stored run that names
+// one, so it writes nothing over that run's jobs, and it is written over a run that names none
+// (upsertRunJobs).
+func listingAttempt(fetched []FetchedJob, run *int) *int {
+	latest := run
+	for _, job := range fetched {
+		if job.RunAttempt != nil && (latest == nil || *job.RunAttempt > *latest) {
+			latest = job.RunAttempt
+		}
+	}
+	if latest == nil {
+		return new(0)
+	}
+	return latest
+}

@@ -55,7 +55,7 @@ func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 		t.Fatalf("UpsertRun once ended: %v", err)
 	}
 	build.CompletedAt, build.Conclusion = &finished, &success
-	if err := upsertRunJobs(ctx, pool, "acme/widgets", 800, []DeliveryRunJob{build}, true, new(1), ""); err != nil {
+	if _, err := upsertRunJobs(ctx, pool, "acme/widgets", 800, []DeliveryRunJob{build}, true, nil, new(1), ""); err != nil {
 		t.Fatalf("upsertRunJobs once ended: %v", err)
 	}
 	jobs, err = ListRunJobs(ctx, pool, "acme/widgets", 800)
@@ -548,5 +548,64 @@ func TestReconcilePrunesChangesOlderThanADay(t *testing.T) {
 	}
 	if old != 0 || recent != 1 {
 		t.Fatalf("after a pass: %d changes older than a day and %d newer, want 0 and 1", old, recent)
+	}
+}
+
+// TestAJobsWriteCountsTheRowsItChangesBehindAnotherWrite: run 820's production job is stored failed.
+// Another write holds the run's lock while it stores the job successful, and a jobs write of a
+// listing that names the job failed waits for that lock. Once the lock is released, the waiting
+// write replaces the successful job with the failed one and answers that it changed one job row,
+// which the scans' tally counts (scanWindow.noteJobs).
+// Negative control: a write that compares the rows it leaves with those it read before it waited
+// answers that it changed none.
+func TestAJobsWriteCountsTheRowsItChangesBehindAnotherWrite(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
+	ended := started.Add(time.Hour)
+	run := changeTestRun(820, DeliveryRunKindDeploy, started, started)
+	run.RunAttempt, run.CompletedAt, run.Conclusion = new(1), &ended, new(DeliveryRunConclusionSuccess)
+	if err := UpsertRun(ctx, pool, run); err != nil {
+		t.Fatalf("store run 820: %v", err)
+	}
+	failed := DeliveryRunJob{Repo: "acme/widgets", RunID: 820, Name: "production", StartedAt: &started, CompletedAt: &ended,
+		Conclusion: new(DeliveryJobConclusionFailure)}
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 820, []DeliveryRunJob{failed}, true); err != nil {
+		t.Fatalf("store run 820's production job failed: %v", err)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `select 1 from delivery_runs where repo = 'acme/widgets' and run_id = 820 for no key update`); err != nil {
+		t.Fatalf("lock run 820: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `update delivery_run_jobs set conclusion = 'success' where repo = 'acme/widgets' and run_id = 820 and name = 'production'`); err != nil {
+		t.Fatalf("store run 820's production job successful: %v", err)
+	}
+	type written struct {
+		changed int64
+		err     error
+	}
+	writes := make(chan written, 1)
+	go func() {
+		changed, err := upsertRunJobs(ctx, pool, "acme/widgets", 820, []DeliveryRunJob{failed}, true, new(1), nil, "")
+		writes <- written{changed, err}
+	}()
+	storetest.WaitForLockWaiters(t, tx, 1)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the successful job: %v", err)
+	}
+	got := testwait.Receive(t, "the jobs write behind the run's lock", writes)
+	if got.err != nil {
+		t.Fatalf("the jobs write behind the run's lock: %v", got.err)
+	}
+	if n := count(t, ctx, pool, `select count(*) from delivery_run_jobs where repo = 'acme/widgets' and run_id = 820 and name = 'production' and conclusion = 'failure'`); n != 1 {
+		t.Fatalf("control: run 820 holds its production job failed %d times after the waiting write, want 1", n)
+	}
+	if got.changed != 1 {
+		t.Errorf("the write that replaced the successful job with the failed one answered %d changed job rows, want 1", got.changed)
 	}
 }

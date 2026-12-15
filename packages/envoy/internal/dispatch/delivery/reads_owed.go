@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"time"
 
@@ -330,18 +331,37 @@ func mergeReadTicket(ctx context.Context, pool *store.Pool) (int64, error) {
 }
 
 // claim records, in q's transaction, that read writes its pull request's row, and answers
-// errMergeReadOvertaken where a read that began after it has written the row already. A failed
-// read, a delivery's effect already applied (appliedInTx), a backfill's store its updated_at guard
-// voids (StoreAttributionInputs) and the backfill's store-back of a row's own inputs claim nothing,
-// so they overtake no read. The search's partial row over a complete one claims its ticket though
-// it changes nothing, since its answer still orders the pull request's membership in the
-// population (upsertPullRequestAsRead). The row lock it takes holds every other claim of the pull
-// request until the transaction ends.
-func (read mergeRead) claim(ctx context.Context, q dbWriter) error {
-	tag, err := q.Exec(ctx, `
+// errMergeReadOvertaken where a whole read that began after it has written the row already. It
+// answers too whether an attribution backfill that began after it has stored the row's attribution
+// inputs (claimInputs), whose inputs, sessions and issue the write then keeps. A failed read, a
+// delivery's effect already applied (appliedInTx), a backfill's store its updated_at guard voids
+// (StoreAttributionInputs) and the backfill's store-back of a row's own inputs claim nothing, so
+// they overtake no read. The search's partial row over a complete one claims its ticket though it
+// changes nothing, since its answer still orders the pull request's membership in the population
+// (upsertPullRequestAsRead). The row lock it takes holds every other claim of the pull request until
+// the transaction ends.
+func (read mergeRead) claim(ctx context.Context, q dbWriter) (keepInputs bool, err error) {
+	err = q.QueryRow(ctx, `
 		insert into delivery_merge_reads (repo, number, written) values ($1, $2, $3)
 		on conflict (repo, number) do update set written = excluded.written
-		where delivery_merge_reads.written < excluded.written`, read.repo, read.number, read.ticket)
+		where delivery_merge_reads.written < excluded.written
+		returning inputs_written > $3`, read.repo, read.number, read.ticket).Scan(&keepInputs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, errMergeReadOvertaken
+	}
+	return keepInputs, err
+}
+
+// claimInputs is claim for the attribution backfill, which reads the pull request's attribution
+// inputs alone: it records read as the read whose inputs the row holds, and answers
+// errMergeReadOvertaken where a read that began after it, a whole read or another backfill, has
+// written the row already. A whole read that began before it still writes every other fact (claim).
+func (read mergeRead) claimInputs(ctx context.Context, q dbWriter) error {
+	tag, err := q.Exec(ctx, `
+		insert into delivery_merge_reads (repo, number, inputs_written) values ($1, $2, $3)
+		on conflict (repo, number) do update set inputs_written = excluded.inputs_written
+		where delivery_merge_reads.written < excluded.inputs_written
+			and delivery_merge_reads.inputs_written < excluded.inputs_written`, read.repo, read.number, read.ticket)
 	if err != nil {
 		return err
 	}
@@ -352,12 +372,12 @@ func (read mergeRead) claim(ctx context.Context, q dbWriter) error {
 }
 
 // deletePullRequestAsRead deletes the delivery row of read's pull request, outside the population,
-// where no read of it that began after read has written it (mergeRead.claim), and answers
+// where no whole read of it that began after read has written it (mergeRead.claim), and answers
 // errMergeReadOvertaken where one has. It deletes rather than flags the row: a pull request
 // outside the population is no row of the timeline, and a flag would be a second way of saying so.
 func deletePullRequestAsRead(ctx context.Context, pool *store.Pool, read mergeRead) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := read.claim(ctx, tx); err != nil {
+		if _, err := read.claim(ctx, tx); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `delete from delivery_pull_requests where repo = $1 and number = $2`, read.repo, read.number)
@@ -460,8 +480,16 @@ func mergeStoredAs(ctx context.Context, pool *store.Pool, repo string, number in
 // (UpsertRun) and counts as stored, since the row holds what the answer reported or later. The
 // read is held to the row its write leaves, not to GitHub's answer alone: an answer naming no
 // attempt leaves a row that names one as it is, and where that row is behind need the read stays
-// owed (OwedReadBehind). It answers whether it stored the run, and, where the read did not finish,
-// the reason it stays owed, with the read's error, as readMerge does.
+// owed (OwedReadBehind). The jobs are held the same way: where the stored run is a later attempt
+// than GitHub's answer, the read lists no jobs and stays owed; a listing the stored run has passed,
+// one read under an earlier attempt that landed after a later attempt was stored, writes nothing
+// (upsertRunJobs) and leaves the read owed; and so does a listing of the completed run that is not
+// settled (jobsListingSettled), which is stored for no delivery, so a later read of the same
+// delivery still stores the settled listing. A settled listing is stored even where the delivery
+// wrote the run's jobs before, for no delivery then: the read finishes on the listing it made, which
+// can be a later attempt's than the one the delivery wrote. It answers whether it stored the run,
+// and, where the read did not finish, the reason it stays owed, with the read's error, as readMerge
+// does.
 func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, kind DeliveryRunKind, production Production, runID int64, need runObligation) (bool, OwedReadReason, error) {
 	fetched, err := FetchWorkflowRun(ctx, waits, github, owner, repo, runID)
 	if err != nil {
@@ -494,6 +522,10 @@ func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, git
 	if fetched.CompletedAt == nil {
 		return true, "", nil
 	}
+	if storedAttempt != nil && fetched.RunAttempt != nil && *storedAttempt > *fetched.RunAttempt {
+		return true, OwedReadBehind, fmt.Errorf("run %d of %s: the stored row holds attempt %d, past the attempt %d GitHub reported, whose jobs it would list",
+			runID, repoFull, *storedAttempt, *fetched.RunAttempt)
+	}
 	if proved, err := runJobsProved(ctx, pool, repoFull, fetched, production); err != nil {
 		slog.Warn("dispatch delivery: read whether a run's jobs are proved; reading them", "repo", repoFull, "run_id", runID, "error", err)
 	} else if proved {
@@ -504,10 +536,35 @@ func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, git
 		return true, owedReasonOf(err), fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, production)
-	if err := upsertRunJobs(ctx, pool, repoFull, runID, jobs, JobsComplete(jobs), finalListingAttempt(fetched, fetchedJobs, whole), jobsRule(production)); err != nil {
+	settled := jobsListingSettled(jobs, whole)
+	jobsCtx := ctx
+	if !settled {
+		jobsCtx = withoutDeliveryID(ctx)
+	}
+	listed, final, rule := listingAttempt(fetchedJobs, fetched.RunAttempt), finalListingAttempt(fetched, fetchedJobs, whole), jobsRule(production)
+	_, err = upsertRunJobs(jobsCtx, pool, repoFull, runID, jobs, JobsComplete(jobs), listed, final, rule)
+	if errors.Is(err, errJobsEffectApplied) {
+		_, err = upsertRunJobs(withoutDeliveryID(ctx), pool, repoFull, runID, jobs, JobsComplete(jobs), listed, final, rule)
+	}
+	switch {
+	case errors.Is(err, errJobsSuperseded):
+		return true, OwedReadBehind, fmt.Errorf("jobs of run %d of %s listed under attempt %s: %w", runID, repoFull, attemptText(fetched.RunAttempt), err)
+	case err != nil:
 		return true, OwedReadFailure, fmt.Errorf("upsert jobs of run %d: %w", runID, err)
+	case !settled:
+		return true, OwedReadBehind, fmt.Errorf("jobs of run %d of %s, which GitHub reports completed: the listing of %d jobs is short of its total, changed its total between pages, or lists an unfinished job", runID, repoFull, len(jobs))
 	}
 	return true, "", nil
+}
+
+// jobsListingSettled reports whether a jobs listing of a run GitHub reports completed is one a read
+// may finish on: whole (every page named one total, and the pages held that many jobs) with no job
+// that has neither a completion time nor a conclusion (jobUnfinished). A re-run of failed jobs
+// lists the jobs an earlier attempt ran beside its own, finished, so they settle the listing as the
+// attempt's own do. An empty whole listing settles too: a run that ended with no job, as one whose
+// workflow could not start, has none to come.
+func jobsListingSettled(jobs []DeliveryRunJob, whole bool) bool {
+	return whole && !slices.ContainsFunc(jobs, jobUnfinished)
 }
 
 // attemptText is attempt for a log line or an error, "none" where it is nil.

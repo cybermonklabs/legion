@@ -197,24 +197,31 @@ func runScan(kind DeliveryRunKind) scanKind {
 // failed, with why (reason: why it was skipped, or what failed); what it covered, the earliest start
 // of the windows it read (from, zero for none), the windows it visited and the facts it examined;
 // and of those, the facts it alone brought (recovered), those of them younger than
-// scanRecoveryGrace (lagging), and those whose check Postgres did not answer (unknown).
+// scanRecoveryGrace (lagging), and those whose check Postgres did not answer (unknown). A run scan
+// also counts the concluded runs whose jobs it read because no final listing covered the stored
+// ones (jobsRead), the runs among them whose job rows its read inserted or changed while no read of
+// the run was owed (jobsRecovered), and those whose owed read Postgres did not answer (jobsUnknown).
 type scanTally struct {
 	status, reason                                 string
 	from                                           time.Time
 	windows, examined, recovered, lagging, unknown int64
+	jobsRead, jobsRecovered, jobsUnknown           int64
 }
 
 // scanRecoveries counts, for one pass, what each fallback scan stored that neither an event nor an
 // owed read had brought: a merged pull request of the population the merged-PR search found with no
-// row stored and no read owed, and a run a listing named whose attempt, or whose completion, no
-// stored row and no owed read held. Snapshot the whole window in one statement before
-// writing it. An event arriving during the write, or a failed write, can overcount
-// a recovery. This is conservative: the counts decide when a scan may stop.
-// Each recovery log includes the fact's age. The summary distinguishes
-// a failed or skipped scan from one that found nothing. The first pass of a
-// deployment backfills BackfillWindow and counts what it imports; the passes after it are the
-// comparison a scan is removed on. Each PR-checks run of a pull request of the deploy repository's
-// own is counted, since the listener publishes no envelope of a run that names a pull request.
+// row stored and no read owed, a run a listing named whose attempt, or whose completion, no stored
+// row and no owed read held, and the job rows of a run a listing named that its read inserted or
+// changed while no read of the run was owed. Each window is checked in one statement before any of
+// it is written, so an event that lands during the write, or a write that fails and is counted again
+// at the pass that stores it, counts a fact the scan did not alone bring: the counts err high. They
+// do not tell a job fact an event would have brought later from one it never would: a run whose
+// event stored its row and whose jobs no read stored is counted where the scan stores them. Each
+// recovery log includes the fact's age. The summary distinguishes a failed or skipped scan from one
+// that found nothing. The first pass of a deployment backfills BackfillWindow and counts what it
+// imports; the passes after it are the comparison a scan is removed on. Each PR-checks run of a pull
+// request of the deploy repository's own is counted, since the listener publishes no envelope of a
+// run that names a pull request.
 //
 // The merged-PR search visits its installations' windows on goroutines of its own, so every
 // method takes mu. A nil *scanRecoveries counts nothing.
@@ -281,13 +288,14 @@ func (s *scanRecoveries) visited(scan scanKind, facts int) {
 	s.scans[scan].examined += int64(facts)
 }
 
-// The boolean array follows the listing order, including repeated IDs. A
+// The boolean arrays follow the listing order, including repeated IDs: alone, whether the fact is
+// one no stored row and no owed read held, and unowed, for a run, whether no read of it was owed. A
 // failed comparison makes every visited fact unknown, not a zero recovery.
 type scanWindow struct {
-	finds *scanRecoveries
-	kind  scanKind
-	alone []bool
-	err   error
+	finds         *scanRecoveries
+	kind          scanKind
+	alone, unowed []bool
+	err           error
 }
 
 func (s *scanRecoveries) mergeWindow(ctx context.Context, q store.Queryer, repos []string, numbers []int) scanWindow {
@@ -322,7 +330,11 @@ func (s *scanRecoveries) runWindow(ctx context.Context, q store.Queryer, repo st
 						and (r.completed_at is not null or not x.completed))
 				and not exists (select 1 from delivery_reads_owed o where o.repo = $1 and o.subject = 'run' and o.number = x.id)
 			from unnest($2::bigint[], $3::integer[], $4::boolean[]) with ordinality as x(id, attempt, completed, pos)
-			order by x.pos)`, repo, ids, attempts, completed).Scan(&w.alone)
+			order by x.pos),
+		array(
+			select not exists (select 1 from delivery_reads_owed o where o.repo = $1 and o.subject = 'run' and o.number = x.id)
+			from unnest($2::bigint[]) with ordinality as x(id, pos)
+			order by x.pos)`, repo, ids, attempts, completed).Scan(&w.alone, &w.unowed)
 	return w
 }
 
@@ -333,6 +345,31 @@ func (w scanWindow) noteRun(i int, repoFull string, run FetchedRun) {
 	}
 	w.note(i, at, "repo", repoFull, "run_id", run.RunID, "run_attempt", attemptText(run.RunAttempt),
 		"completed", run.CompletedAt != nil)
+}
+
+// noteJobs counts the read of the jobs of run, the window's i-th, which reconcileRun made because no
+// final listing covered the stored ones, and whose write inserted or changed changed job rows.
+func (w scanWindow) noteJobs(i int, repoFull string, run FetchedRun, changed int64) {
+	if w.finds == nil {
+		return
+	}
+	s, scan := w.finds, w.kind
+	unknown := w.err != nil && changed > 0
+	recovered := w.err == nil && changed > 0 && w.unowed[i]
+	s.mu.Lock()
+	tally := &s.scans[scan]
+	tally.jobsRead++
+	switch {
+	case unknown:
+		tally.jobsUnknown++
+	case recovered:
+		tally.jobsRecovered++
+	}
+	s.mu.Unlock()
+	if recovered {
+		slog.Info("dispatch delivery: a scan stored jobs no event or owed read brought",
+			"scan", scanNames[scan], "repo", repoFull, "run_id", run.RunID, "run_attempt", attemptText(run.RunAttempt), "jobs_changed", changed)
+	}
 }
 
 func (w scanWindow) note(i int, at time.Time, fields ...any) {
@@ -375,7 +412,8 @@ func (s *scanRecoveries) log() {
 		}
 		attrs = append(attrs, slog.Group(scanNames[kind],
 			"status", tally.status, "reason", tally.reason, "from", from, "windows", tally.windows, "examined", tally.examined,
-			"recovered", tally.recovered, "lagging", tally.lagging, "unknown", tally.unknown))
+			"recovered", tally.recovered, "lagging", tally.lagging, "unknown", tally.unknown,
+			"jobs_read", tally.jobsRead, "jobs_recovered", tally.jobsRecovered, "jobs_unknown", tally.jobsUnknown))
 	}
 	slog.Info("dispatch delivery: what the scans stored that no event or owed read brought", attrs...)
 }

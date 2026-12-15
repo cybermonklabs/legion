@@ -291,21 +291,24 @@ func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 // ticket: the write of a row a test or a seed stores as a read would have. Every read of GitHub
 // writes through upsertPullRequestAsRead, which claims the read's ticket first.
 func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
-	return appliedOnce(ctx, pool, effectPullRequest, func(q dbWriter) error { return writePullRequest(ctx, q, pr) })
+	return appliedOnce(ctx, pool, effectPullRequest, func(q dbWriter) error { return writePullRequest(ctx, q, pr, false) })
 }
 
-// upsertPullRequestAsRead is UpsertPullRequest made by read: it writes pr only where no read of the
-// pull request that began after read has written it (mergeRead.claim), and answers
-// errMergeReadOvertaken where one has, recording no effect for the delivery. A partial row over a
-// complete one changes nothing (writePullRequest), and its claim stands all the same: the search's
-// answer that the pull request is in the population then refuses a delete by a read that began
-// before the search, whose read stays owed (readMerge).
+// upsertPullRequestAsRead is UpsertPullRequest made by read: it writes pr only where no whole read
+// of the pull request that began after read has written it (mergeRead.claim), and answers
+// errMergeReadOvertaken where one has, recording no effect for the delivery. Where an attribution
+// backfill that began after read has stored the row's inputs, it writes every other fact and keeps
+// those inputs, with the sessions and the issue resolved from them. A partial row over a complete
+// one changes nothing (writePullRequest), and its claim stands all the same: the search's answer
+// that the pull request is in the population then refuses a delete by a read that began before the
+// search, whose read stays owed (readMerge).
 func upsertPullRequestAsRead(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, read mergeRead) error {
 	return appliedInTx(ctx, pool, effectPullRequest, func(q dbWriter) error {
-		if err := read.claim(ctx, q); err != nil {
+		keepInputs, err := read.claim(ctx, q)
+		if err != nil {
 			return err
 		}
-		return writePullRequest(ctx, q, pr)
+		return writePullRequest(ctx, q, pr, keepInputs)
 	})
 }
 
@@ -321,7 +324,12 @@ func upsertPullRequestAsRead(ctx context.Context, pool *store.Pool, pr DeliveryP
 // complete fields and Partial false, which the WHERE clause always allows (excluded.partial = false
 // never regresses anything). Every write also clears unfetchable_at/unfetchable_reason to null: a
 // successful write is itself the "it is fetchable after all" signal, whichever path made it.
-func writePullRequest(ctx context.Context, q dbWriter, pr DeliveryPullRequest) error {
+// keepInputs keeps the stored row's attribution inputs, sessions and issue, which a backfill that
+// began after this write's read stored (mergeRead.claim). Where no row is stored, as after an older
+// read deleted the one that backfill wrote, the write inserts its own inputs and marks them stale
+// (attribution_inputs_stale), so the backfill reads the text again rather than leave the row
+// credited by an older text than the one it read.
+func writePullRequest(ctx context.Context, q dbWriter, pr DeliveryPullRequest, keepInputs bool) error {
 	sessions := pr.Sessions
 	if sessions == nil {
 		// pgx sends a nil slice as SQL NULL, not the column default: an explicit insert value
@@ -344,9 +352,9 @@ func writePullRequest(ctx context.Context, q dbWriter, pr DeliveryPullRequest) e
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,
 			merge_commit_sha, additions, deletions, rework, issue_key, sessions, partial,
 			attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
-			attribution_body_trailer_keys, attribution_commit_trailer_keys
+			attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_inputs_stale
 		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
 		on conflict (repo, number) do update set
 			title = excluded.title,
 			url = excluded.url,
@@ -358,15 +366,21 @@ func writePullRequest(ctx context.Context, q dbWriter, pr DeliveryPullRequest) e
 			additions = excluded.additions,
 			deletions = excluded.deletions,
 			rework = excluded.rework,
-			issue_key = excluded.issue_key,
-			sessions = excluded.sessions,
+			issue_key = case when $22 then delivery_pull_requests.issue_key else excluded.issue_key end,
+			sessions = case when $22 then delivery_pull_requests.sessions else excluded.sessions end,
 			partial = excluded.partial,
-			attribution_title_keys = coalesce(excluded.attribution_title_keys, delivery_pull_requests.attribution_title_keys),
-			attribution_cited_issues = coalesce(excluded.attribution_cited_issues, delivery_pull_requests.attribution_cited_issues),
-			attribution_branch_keys = coalesce(excluded.attribution_branch_keys, delivery_pull_requests.attribution_branch_keys),
-			attribution_commit_keys = coalesce(excluded.attribution_commit_keys, delivery_pull_requests.attribution_commit_keys),
-			attribution_body_trailer_keys = coalesce(excluded.attribution_body_trailer_keys, delivery_pull_requests.attribution_body_trailer_keys),
-			attribution_commit_trailer_keys = coalesce(excluded.attribution_commit_trailer_keys, delivery_pull_requests.attribution_commit_trailer_keys),
+			attribution_title_keys = case when $22 then delivery_pull_requests.attribution_title_keys
+				else coalesce(excluded.attribution_title_keys, delivery_pull_requests.attribution_title_keys) end,
+			attribution_cited_issues = case when $22 then delivery_pull_requests.attribution_cited_issues
+				else coalesce(excluded.attribution_cited_issues, delivery_pull_requests.attribution_cited_issues) end,
+			attribution_branch_keys = case when $22 then delivery_pull_requests.attribution_branch_keys
+				else coalesce(excluded.attribution_branch_keys, delivery_pull_requests.attribution_branch_keys) end,
+			attribution_commit_keys = case when $22 then delivery_pull_requests.attribution_commit_keys
+				else coalesce(excluded.attribution_commit_keys, delivery_pull_requests.attribution_commit_keys) end,
+			attribution_body_trailer_keys = case when $22 then delivery_pull_requests.attribution_body_trailer_keys
+				else coalesce(excluded.attribution_body_trailer_keys, delivery_pull_requests.attribution_body_trailer_keys) end,
+			attribution_commit_trailer_keys = case when $22 then delivery_pull_requests.attribution_commit_trailer_keys
+				else coalesce(excluded.attribution_commit_trailer_keys, delivery_pull_requests.attribution_commit_trailer_keys) end,
 			unfetchable_at = null,
 			unfetchable_reason = null,
 			updated_at = now()
@@ -374,7 +388,7 @@ func writePullRequest(ctx context.Context, q dbWriter, pr DeliveryPullRequest) e
 	`,
 		pr.Repo, pr.Number, pr.Title, pr.URL, pr.Author, pr.CreatedAt, pr.MergedAt, pr.FirstCommitAt,
 		pr.MergeCommitSHA, pr.Additions, pr.Deletions, pr.Rework, pr.IssueKey, sessions, pr.Partial,
-		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5],
+		inputs[0], inputs[1], inputs[2], inputs[3], inputs[4], inputs[5], keepInputs,
 	)
 	return err
 }
@@ -406,9 +420,10 @@ func nonNil(list []string) []string {
 // request that began before the backfill's read and writes after the store would replace the
 // stored inputs with older text and leave the mark ended. So the backfill's read takes a ticket
 // before it asks GitHub, as a merge's read does (takeMergeRead), and the store claims read, that
-// ticket, in the write's transaction (mergeRead.claim): a read that began earlier then writes
-// nothing over it. A store the guard voids rolls its claim back, so a store that wrote nothing
-// overtakes no read.
+// ticket, for the row's inputs alone, in the write's transaction (mergeRead.claimInputs): a whole
+// read that began earlier then writes every other fact it read and keeps these inputs, with the
+// sessions and the issue resolved from them (mergeRead.claim). A store the guard voids rolls its
+// claim back, so a store that wrote nothing overtakes no read.
 //
 // The backfill also stores a row's own inputs back where GitHub answers its pull request or
 // repository gone (readAttributionInputs): the row keeps the inputs, sessions and issue it has, a
@@ -420,7 +435,7 @@ func nonNil(list []string) []string {
 func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, read *mergeRead, listed time.Time, inputs AttributionInputs, sessions []string, issueKey *string) error {
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if read != nil {
-			if err := read.claim(ctx, tx); err != nil {
+			if err := read.claimInputs(ctx, tx); err != nil {
 				return err
 			}
 		}
@@ -764,15 +779,30 @@ var ErrRunGone = errors.New("the run is not stored")
 // itself the "it is fetchable after all" signal, the same way a successful writePullRequest
 // clears unfetchable_at/unfetchable_reason.
 //
-// One statement locks the run for no key update, then upserts its jobs in name order, then takes
-// the change log's advisory lock in its triggers (lockChangesStatement). Its primary query, which
-// answers whether it found the run, reads the locked run, and Postgres runs it before the writes
-// of its WITH list. The insert reads the locked run too, so it cannot reach a job row first.
+// A first statement locks the run for no key update, in the write's transaction, and the upsert
+// that follows takes its snapshot once that lock is granted, so it reads the job rows every jobs
+// write that held the lock before it left. The upsert then upserts the jobs in name order, then
+// takes the change log's advisory lock in its triggers (lockChangesStatement). Its primary query,
+// which answers whether it found the run, reads the locked run, and Postgres runs it before the
+// writes of its WITH list. The insert reads the locked run too, so it cannot reach a job row first.
 // Taking the run first keeps the order of the previous release.
 // Sorting by name also keeps this write from cycling with a transaction that locks job rows alone.
 func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, jobs []DeliveryRunJob, complete bool) error {
-	return upsertRunJobs(ctx, pool, repo, runID, jobs, complete, nil, "")
+	_, err := upsertRunJobs(ctx, pool, repo, runID, jobs, complete, nil, nil, "")
+	if errors.Is(err, errJobsEffectApplied) {
+		return nil
+	}
+	return err
 }
+
+// errJobsSuperseded is upsertRunJobs' answer where the stored run names a later attempt than the
+// run answer its jobs were listed under: that listing is an earlier attempt's, read before the
+// later one was stored, and it writes nothing.
+var errJobsSuperseded = errors.New("the stored run names a later attempt than the listing's")
+
+// errJobsEffectApplied is upsertRunJobs' answer where the delivery ctx carries wrote the run's jobs
+// before (appliedInTx), so this write wrote nothing.
+var errJobsEffectApplied = errors.New("the delivery wrote the run's jobs before")
 
 // jobsDigest hashes job rows under the alias j, ordered by name under the C collation: each job's
 // name, started_at, completed_at, conclusion, apply_step and apply_step_conclusion, as JSON arrays,
@@ -790,23 +820,30 @@ const (
 		as j (name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion))`
 )
 
-// upsertRunJobs is UpsertRunJobs, which also records the final listing of attempt finalAttempt
-// where that is not nil: the caller listed the jobs after it saw that attempt end, in one whole
-// listing every job of which that attempt ran (finalListingAttempt), and made the rows under rule
-// (jobsRule). The write records it, as jobs_final_attempt, jobs_final_rule and the digest of the
-// run's job rows as the write leaves them (jobs_final_digest, runJobsDigest), only where the listing
-// is complete, the stored run has ended at that same attempt, and the run's job rows are then
-// exactly the jobs the listing names. A re-run stored meanwhile, ended or not, takes no proof from
-// an earlier attempt's listing; nor does a listing whose write kept a row it did not name: a stored
-// job of an earlier attempt that has a completion time where the listing names that job with none
-// (a skipped job may have no times), or a row under a name the listing does not hold, since no
-// write deletes a job row. The digest is taken in the write's transaction, under the run's lock
-// every jobs write takes first, so no other write of the run's jobs lands between the two.
-func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, jobs []DeliveryRunJob, complete bool, finalAttempt *int, rule string) error {
+// upsertRunJobs is UpsertRunJobs for a listing that reflects attempt listed at the least
+// (listingAttempt; nil fences nothing): under the run's lock, where the stored run names a later
+// attempt than listed, the listing is an earlier attempt's that landed after the later one was
+// stored, or one no attempt orders against the stored run's, and it writes nothing, answering
+// errJobsSuperseded, so it never replaces the later attempt's jobs, whose names it shares. It also
+// records the final listing of attempt finalAttempt where that is not nil: the caller listed the
+// jobs after it saw that attempt end, in one whole listing every job of which that attempt ran
+// (finalListingAttempt), and made the rows under rule (jobsRule). The write records it, as
+// jobs_final_attempt, jobs_final_rule and the digest of the run's job rows as the write leaves them
+// (jobs_final_digest, runJobsDigest), only where the listing is complete, the stored run has ended
+// at that same attempt, and the run's job rows are then exactly the jobs the listing names. A
+// re-run stored meanwhile, ended or not, takes no proof from an earlier attempt's listing; nor does
+// a listing whose write kept a row it did not name: a stored job of an earlier attempt that has a
+// completion time where the listing names that job with none (a skipped job may have no times), or
+// a row under a name the listing does not hold, since no write deletes a job row. The digest is
+// taken in the write's transaction, under the run's lock every jobs write takes first, so no other
+// write of the run's jobs lands between the two. It answers how many job rows the write inserted or
+// changed. A superseded listing records no effect for the delivery ctx carries, and where that
+// delivery wrote the run's jobs before it writes nothing and answers errJobsEffectApplied.
+func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, jobs []DeliveryRunJob, complete bool, listed, finalAttempt *int, rule string) (int64, error) {
 	if complete {
 		for _, job := range jobs {
 			if jobUnfinished(job) {
-				return fmt.Errorf("complete jobs write for run %d includes running job %q", runID, job.Name)
+				return 0, fmt.Errorf("complete jobs write for run %d includes running job %q", runID, job.Name)
 			}
 		}
 	}
@@ -853,22 +890,33 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 	}
 	// An empty listing (GitHub has not created a running run's jobs yet) writes the run row alone:
 	// its arrays are empty, and the jobs' upsert inserts nothing.
-	var found, proves bool
+	var found, superseded, proves bool
+	var changed int64
+	ran := false
 	write := func(q dbWriter) error {
+		ran = true
+		if _, err := q.Exec(ctx, `select 1 from delivery_runs where repo = $1 and run_id = $2 for no key update`, repo, runID); err != nil {
+			return fmt.Errorf("lock run %d: %w", runID, err)
+		}
 		if err := q.QueryRow(ctx, `
 		with locked as materialized (
-			select repo, run_id, $9 and completed_at is not null and run_attempt = $10::integer as proves
+			select repo, run_id, coalesce(run_attempt > $11::integer, false) as superseded,
+				$9 and completed_at is not null and run_attempt = $10::integer as proves
 			from delivery_runs where repo = $1 and run_id = $2 for no key update
 		), run as (
 			update delivery_runs r
 			set jobs_unfetchable_at = null, jobs_unfetchable_reason = null, jobs_complete = r.jobs_complete or $9
 			from locked
-			where r.repo = locked.repo and r.run_id = locked.run_id
+			where r.repo = locked.repo and r.run_id = locked.run_id and not locked.superseded
+		), before as (
+			select j.name, j.started_at, j.completed_at, j.conclusion, j.apply_step, j.apply_step_conclusion
+			from delivery_run_jobs j join locked on j.repo = locked.repo and j.run_id = locked.run_id
 		), job_rows as (
 			insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
 			select locked.repo, locked.run_id, job.name, job.started_at, job.completed_at, job.conclusion, job.apply_step, job.apply_step_conclusion
 			from locked cross join unnest($3::text[], $4::timestamptz[], $5::timestamptz[], $6::text[], $7::text[], $8::text[])
 				as job (name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
+			where not locked.superseded
 			order by job.name collate "C"
 			on conflict (repo, run_id, name) do update set
 				started_at = excluded.started_at,
@@ -877,13 +925,21 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 				apply_step = excluded.apply_step,
 				apply_step_conclusion = excluded.apply_step_conclusion
 			where delivery_run_jobs.completed_at is null or excluded.completed_at is not null
+			returning name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion
 		)
-		select exists (select 1 from locked), coalesce((select proves from locked), false)
-	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, finalAttempt).Scan(&found, &proves); err != nil {
+		select exists (select 1 from locked), coalesce((select superseded from locked), false),
+			coalesce((select proves from locked), false),
+			(select count(*) from job_rows n left join before b on b.name = n.name
+				where b.name is null or (b.started_at, b.completed_at, b.conclusion, b.apply_step, b.apply_step_conclusion)
+					is distinct from (n.started_at, n.completed_at, n.conclusion, n.apply_step, n.apply_step_conclusion))
+	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, finalAttempt, listed).Scan(&found, &superseded, &proves, &changed); err != nil {
 			return fmt.Errorf("write the jobs of run %d: %w", runID, err)
 		}
 		if !found {
 			return fmt.Errorf("write the jobs of run %d of %s: %w", runID, repo, ErrRunGone)
+		}
+		if superseded {
+			return errJobsSuperseded
 		}
 		if !proves {
 			return nil
@@ -895,10 +951,14 @@ func upsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		}
 		return nil
 	}
-	if finalAttempt == nil {
-		return appliedOnce(ctx, pool, effectRunJobs, write)
+	err := appliedInTx(ctx, pool, effectRunJobs, write)
+	switch {
+	case err != nil:
+		return 0, err
+	case !ran:
+		return 0, errJobsEffectApplied
 	}
-	return appliedInTx(ctx, pool, effectRunJobs, write)
+	return changed, nil
 }
 
 // JobsComplete reports whether one GitHub jobs listing proves that every listed job has finished.
