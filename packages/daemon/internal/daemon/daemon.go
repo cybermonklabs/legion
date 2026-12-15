@@ -233,6 +233,10 @@ type overrides struct {
 	// outboxSweep is how often the outbox sweeps its lanes (outbox.sweepEvery, which attach hands
 	// it); zero is outboxLease.
 	outboxSweep time.Duration
+	// podLoadSettle is how long after its agent's registration a role's session load holds the
+	// next start into its issue pod (supervise.NewPodStartsSettling), for a rig whose role
+	// processes are stand-ins that load no session; zero is the gate's own (supervise.NewPodStarts).
+	podLoadSettle time.Duration
 	// controllerRetry is the first wait before a failed daemon-launched controller is retried; zero
 	// is controllerRetryFirst.
 	controllerRetry time.Duration
@@ -2034,6 +2038,8 @@ type plan struct {
 	modelFallback func(ctx context.Context) string
 	clock         supervise.Clock
 	orphanSweep   time.Duration
+	// podLoadSettle is the pod start gate's settle (overrides.podLoadSettle); zero is the gate's own.
+	podLoadSettle time.Duration
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.
 	controllerRetry time.Duration
 	// stopBudget is how long the stop waits for the daemon's own work once it begins (stopBudget).
@@ -2320,7 +2326,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
 		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
+		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, stopBudget: stop,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
@@ -3453,7 +3459,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			Burst:    cfg.WorkerWakeBurst,
 		},
 		RefreshGate:        refreshGate,
-		PodStarts:          podStarts(cfg, p.clock),
+		PodStarts:          podStarts(cfg, p.clock, p.podLoadSettle),
 		PluginContract:     api.DaemonAPIVersion(),
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
@@ -4352,10 +4358,14 @@ func paneDataDirs(rt runtime.Runtime, cfg config.Config) func(supervise.Claim) [
 // (supervise.Deps.PodStarts): one per daemon, on the machines' own clock,
 // under the Kubernetes runtime alone, where every role of an issue runs in the issue's one pod
 // under one memory limit. tmux runs each role in a pane of the host's, with no pod for two loads
-// to meet in, so it gets none and no start waits.
-func podStarts(cfg config.Config, clock supervise.Clock) *supervise.PodStarts {
+// to meet in, so it gets none and no start waits. settle, where it is not zero, is how long after
+// its agent's registration a load holds the pod (overrides.podLoadSettle).
+func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *supervise.PodStarts {
 	if cfg.Runtime.Name != "kubernetes" {
 		return nil
+	}
+	if settle != 0 {
+		return supervise.NewPodStartsSettling(clock, settle)
 	}
 	return supervise.NewPodStarts(clock)
 }
