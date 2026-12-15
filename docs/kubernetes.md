@@ -9968,6 +9968,11 @@ The daemon probes a pod by reading it and consulting the worker stream's live re
   one that says hello and never registers is retired at hello plus the base deadline alone (6 min from the hello);
   and one whose agent registers and never says it is ready is retired at its registration plus the base deadline alone (6 min from the registration, again from a daemon restart that finds it registered), then resumed as the same session one generation later and counted as a launch failure.
   A tmux pane carries no bound to begin with, since it starts the agent at once with no init phase.
+  The state and the issue record show the deadline a machine watches a claim's process by as `registrationDeadline` on its claim view (API entry 20261215125644, `claim-registration-view`).
+  Beside it, `launchFailures` counts the claim's failed launches since its agent was last ready or the claim was last retried, and `launchFailureLimit` is `launch_failure_limit`, the count at which the claim fails.
+  All three are absent while no deadline watches the process the claim records: a launch that waits in the pacing or for its pod's start, and an agent that said it is ready.
+  The deadline is the machine's, kept in memory alone, and the daemon shows it only where the stored claim records the process it watches; the count is the stored claim's.
+  A caller below that entry is served none of the three.
   Nothing serializes the pods of one tree against each other:
   each issue pod is created as its launch comes, and only the relaunches, suspension, release and orphan deletion of one pod take turns, keyed by its Sandbox's name (`lockPod`);
 

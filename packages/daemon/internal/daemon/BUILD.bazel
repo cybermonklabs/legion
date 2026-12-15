@@ -822,6 +822,7 @@ go_test(
         "refuse_writes_test.go",
         "register_gate_basis_live_test.go",
         "registration_stop_test.go",
+        "registration_view_test.go",
         "registrations_test.go",
         "relaunch_sentence_test.go",
         "release_broker_test.go",

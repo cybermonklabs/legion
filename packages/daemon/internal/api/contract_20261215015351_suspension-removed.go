@@ -11,10 +11,10 @@ package api
 // `claim_stopped` as an issue's `why.state`; the readers of older contracts still admit those
 // words, so their domains stay as recorded.
 //
-// PluginFloor names this entry, the newest of its release: each entry the release adds from
-// plugin-serving-floor on changes what a session must do, so a session whose plugin speaks a
-// contract below this entry is relaunched onto the current plugin rather than served. No release
-// carries a plugin at any of those entries.
+// Each entry its release adds from plugin-serving-floor up to this one changes what a session must
+// do, so a session whose plugin speaks a contract below this entry is relaunched onto the current
+// plugin rather than served (PluginFloor, which names the release's newest entry,
+// claim-registration-view). No release carries a plugin at any of those entries.
 const suspensionRemovedContract = 20261215015351
 
 func init() {

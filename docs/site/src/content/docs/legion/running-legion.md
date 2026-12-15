@@ -2315,6 +2315,21 @@ Closing the terminal leaves the project without one, and the daemon logs
   legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {phase, status, holdReason, pullRequest, designGate, gatedSteps}'
   ```
 
+  A claim view of an agent that is coming up carries three keys while the daemon watches its
+  process for registration (contract entry `20261215125644_claim-registration-view`):
+
+  - `registrationDeadline`: when the daemon retires and relaunches the agent if it has not
+    registered and said it is ready by then. The first shim hello moves the deadline from the
+    launch's provisioning bound to the base registration bound.
+  - `launchFailures`: how many of the claim's launches failed since its agent was last ready or the
+    claim was last retried.
+  - `launchFailureLimit`: `launch_failure_limit`, the count at which the claim fails. That many
+    failed launches within an hour also hold its next launch (`launch-held`).
+
+  The three keys are absent when no deadline is armed: a launch that waits in the pacing or for
+  its pod's start has none, and neither has an agent that said it is ready. A plugin of an earlier
+  contract is served none of them.
+
 - **The daemon's log** (standard error) names every launch, death, refusal and relaunch; the lines
   [Troubleshooting](/legion/legion/troubleshooting/) quotes are the ones to search for, and each
   alert is a `legion alert` line ([Alerts](#alerts)).

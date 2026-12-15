@@ -277,7 +277,7 @@ func wakePluginCutover(t *testing.T, v wakePluginVariant) {
 	// equality.
 	floor := api.DaemonAPIVersion()
 	for _, entry := range api.NumberedEntries() {
-		if entry.Slug == "suspension-removed" {
+		if entry.Slug == "claim-registration-view" {
 			floor = entry.Number
 		}
 	}

@@ -3069,6 +3069,26 @@ func (s *supervision) waitingWakes() []supervise.WaitingWake {
 	return waiting
 }
 
+// registrationWatches is every registration deadline this daemon's machines watch a process by,
+// as each machine last published itself (supervise.Machine.RegistrationWatch), which the state
+// lays over the stored claims of the same incarnation (api.WithRegistrations, source.State). It
+// reads the published view as waitingWakes does, so the read never waits on a decision in flight,
+// takes the four values of each watch and no claim, and allocates nothing while no machine
+// watches a launch, which is every moment no claim is coming up. It reads memory alone: no store
+// holds a registration deadline, and a restart arms each one again from its own boot.
+func (s *supervision) registrationWatches() []supervise.RegistrationWatch {
+	if s.supervisor == nil {
+		return nil
+	}
+	var watched []supervise.RegistrationWatch
+	for _, m := range s.supervisor.supervised() {
+		if watch, watching := m.RegistrationWatch(); watching {
+			watched = append(watched, watch)
+		}
+	}
+	return watched
+}
+
 // openSupervision reads the claims the store holds and their sessions' capability reports, takes
 // the worker stream, and builds the runtime over it, for supervision's lifetime, with the
 // workflow's App tokens (nil without a workflow), the boot's reader of a claim's App
@@ -4470,6 +4490,11 @@ type source struct {
 	// wakes is every wake the daemon's machines hold, as each machine last published it
 	// (supervision.waitingWakes); nil for a daemon that supervises nothing.
 	wakes func() []supervise.WaitingWake
+	// registrations is every registration deadline the daemon's machines watch a process by, as
+	// each machine last published it (supervision.registrationWatches), which State and Record lay
+	// over the stored claims of the same incarnation (api.WithRegistrations); nil for a daemon that
+	// supervises nothing, whose state shows no deadline.
+	registrations func() []supervise.RegistrationWatch
 	// repositories is the repository state the workflow fills, empty for a daemon with no
 	// workflow, whose state serves no repository.
 	repositories *repositories
@@ -4522,7 +4547,8 @@ type architectStallReader interface {
 // over st and the records the route reads (records, the workflow's own where it runs one): the
 // configuration's project, runtime, cap, gated steps, experiments and settings; the boot's
 // start, clock and broker login (p); the supervision's deployment, capability reports, waiting
-// wakes and repository caches (s); p's repository state; the session the daemon's own Dispatch
+// wakes, registration deadlines and repository caches (s); p's repository state; the session the
+// daemon's own Dispatch
 // calls run under and the Sandbox runtime's Dispatch token counts, under dispatch_token_broker
 // alone (dispatchTokensOf); architectStalls, nil without a workflow; and
 // stateRun, the id of this daemon run that every state message it publishes carries, empty without
@@ -4535,24 +4561,25 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 	stateRun string,
 ) *source {
 	return &source{
-		store:        st,
-		records:      records,
-		project:      cfg.Project,
-		projectToken: p.project,
-		runtime:      cfg.Runtime.Name,
-		admissionCap: cfg.AdmissionCap,
-		p0Bound:      cfg.AdmissionP0Bound,
-		startedAt:    startedAt,
-		now:          p.clock.Now,
-		secretsLogin: p.secretsLogin,
-		deployment:   s.deploymentWith,
-		reports:      s.capabilityReports,
-		wakes:        s.waitingWakes,
-		repositories: p.repositories,
-		caches:       s.cacheStatuses,
-		gatedSteps:   cfg.Gates.Steps(),
-		experiments:  cfg.ExperimentsDeclared(),
-		settings:     api.SettingsOf(cfg),
+		store:         st,
+		records:       records,
+		project:       cfg.Project,
+		projectToken:  p.project,
+		runtime:       cfg.Runtime.Name,
+		admissionCap:  cfg.AdmissionCap,
+		p0Bound:       cfg.AdmissionP0Bound,
+		startedAt:     startedAt,
+		now:           p.clock.Now,
+		secretsLogin:  p.secretsLogin,
+		deployment:    s.deploymentWith,
+		reports:       s.capabilityReports,
+		wakes:         s.waitingWakes,
+		registrations: s.registrationWatches,
+		repositories:  p.repositories,
+		caches:        s.cacheStatuses,
+		gatedSteps:    cfg.Gates.Steps(),
+		experiments:   cfg.ExperimentsDeclared(),
+		settings:      api.SettingsOf(cfg),
 		// The count must use the lane's install rule and process start, but read plans through its
 		// own snapshot rather than acquiring another connection.
 		noPluginInstall: stateNoPluginInstall(cfg),
@@ -5082,6 +5109,16 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
+	// The registration deadline each machine watches its claim's process by, laid over the stored
+	// claim it watches: the store keeps no deadline, since a restart arms each one again, so the
+	// view takes it from the machines' memory, and only where the stored claim records the
+	// incarnation the deadline watches, so a deadline of another launch of the claim never shows
+	// over this one (api.WithRegistrations). The failed launches beside it are the stored claim's.
+	// The issue record is built by Record, which lays the same deadlines over its own projection.
+	// The observed view carries each claim's state alone, so ObservedState reads none of it.
+	if s.registrations != nil {
+		state = api.WithRegistrations(state, claims, s.registrations())
+	}
 	// Which arms of the architect-stalled reading hold for each root, read in the same snapshot
 	// by the reading the admission pass wakes the controller from (admit's ArchitectStallArms),
 	// and served on each root's own view whether or not the controller was told. It is the
@@ -5216,16 +5253,27 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if err != nil {
 		return api.State{}, nil, err
 	}
+	// The claims the projection read for key's entry, which its claim views are views of, kept
+	// for the registration deadlines laid over those views below.
+	var entryClaims []supervise.Claim
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
-			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.recordIssues(key, issues, live))
+			claims, err := s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.recordIssues(key, issues, live))
+			entryClaims = claims
+			return claims, err
 		},
 	})
 	if err != nil {
 		return api.State{}, nil, err
+	}
+	// The registration deadline each machine watches its claim's process by, laid over the stored
+	// claims the entry's views were projected from, as State lays it over the whole state, so the
+	// record shows the deadline and the failed launches the state's entry for key shows.
+	if s.registrations != nil {
+		state = api.WithRegistrations(state, entryClaims, s.registrations())
 	}
 	view, shown := state.Issues[key]
 	if !shown {

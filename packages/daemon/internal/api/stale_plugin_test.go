@@ -524,15 +524,17 @@ func TestAPluginAtOrAboveTheFloorIsServedAndOneBelowItIsStale(t *testing.T) {
 	}
 }
 
-// The release that made staleness a floor serves no plugin older than its newest entry: each entry
-// it adds from plugin-serving-floor on changes what a session must do (W9's stable delivery id
-// among them), so a session whose plugin speaks one of them is relaunched rather than served as a
-// plugin it is not. A plugin at suspension-removed, that newest entry, is served.
-func TestThePluginFloorServesNoEntryOfItsReleaseBelowSuspensionRemoved(t *testing.T) {
+// The release that made staleness a floor serves no plugin older than its newest entry,
+// claim-registration-view (the integration ruling that the floor names the release's newest
+// entry): each entry it adds from plugin-serving-floor on up to suspension-removed changes what a
+// session must do (W9's stable delivery id among them), and no release carries a plugin at any
+// entry below the newest, so a session whose plugin speaks one of them is relaunched rather than
+// served as a plugin it is not. A plugin at claim-registration-view, that newest entry, is served.
+func TestThePluginFloorServesNoEntryOfItsReleaseBelowClaimRegistrationView(t *testing.T) {
 	floor, daemon := PluginFloor(), DaemonAPIVersion()
 	checked := 0
 	for _, entry := range registeredEntries {
-		if entry.id < pluginServingFloorContract || entry.id >= suspensionRemovedContract {
+		if entry.id < pluginServingFloorContract || entry.id >= claimRegistrationViewContract {
 			continue
 		}
 		checked++
@@ -542,10 +544,10 @@ func TestThePluginFloorServesNoEntryOfItsReleaseBelowSuspensionRemoved(t *testin
 		}
 	}
 	if checked == 0 {
-		t.Fatal("no entry of this build sorts from plugin-serving-floor up to suspension-removed: this proves nothing")
+		t.Fatal("no entry of this build sorts from plugin-serving-floor up to claim-registration-view: this proves nothing")
 	}
-	if newest := entryNumber(suspensionRemovedContract); !supervise.ServesPlugin(newest, floor, daemon) {
-		t.Errorf("a plugin at suspension-removed, contract %d, is not served under the floor %d and this daemon's %d, want it served",
+	if newest := entryNumber(claimRegistrationViewContract); !supervise.ServesPlugin(newest, floor, daemon) {
+		t.Errorf("a plugin at claim-registration-view, contract %d, is not served under the floor %d and this daemon's %d, want it served",
 			newest, floor, daemon)
 	}
 }

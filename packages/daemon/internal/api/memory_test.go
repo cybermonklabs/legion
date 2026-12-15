@@ -695,6 +695,11 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 					}
 				}
 				for _, view := range decodedClaimViews(issue) {
+					if tc.contract < entryNumber(claimRegistrationViewContract) {
+						for _, key := range registrationViewKeys {
+							delete(view, key)
+						}
+					}
 					if !tc.rounds {
 						delete(view, "updateRound")
 						delete(view, "updateHead")

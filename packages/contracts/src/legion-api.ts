@@ -429,6 +429,20 @@ const legionClaimView = z.object({
    * entry `launch-profile` is served the state with no such key (the daemon's
    * `withoutLaunchProfile`), so every reader takes it as optional. */
   launchProfile: nonEmptyString.optional(),
+  /** When the daemon retires and relaunches the claim's process if its agent has not registered
+   * and said it is ready by then: the deadline the claim's machine watches that process by, from
+   * the launch with the runtime's provisioning bound beside the base bound, from the shim's first
+   * hello on the base bound alone, and from the agent's registration. `launchFailures` beside it is
+   * the stored claim's count of failed launches since its agent was last ready or the claim was
+   * last retried, zero included, and `launchFailureLimit` the count at which the claim fails
+   * (`launch_failure_limit`). All three are absent while no deadline watches the process the claim
+   * records, which includes a launch that waits in the pacing or for its pod's start and an agent
+   * that said it is ready. A caller whose contract is below the daemon entry
+   * `claim-registration-view` is served the state with none of them (the daemon's
+   * `withoutRegistrationView`), so every reader takes each as optional. */
+  registrationDeadline: timestamp.optional(),
+  launchFailures: z.number().int().nonnegative().optional(),
+  launchFailureLimit: z.number().int().positive().optional(),
 });
 
 /** `api.HandoffRecordView` — the Dispatch handoff record a worker's completion of its current

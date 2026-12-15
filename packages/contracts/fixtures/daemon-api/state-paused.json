@@ -103,7 +103,7 @@
       "cap": 7,
       "p0": 1,
       "working": {
-        "count": 3,
+        "count": 4,
         "oldest": "2126-09-22T08:36:09Z"
       },
       "stopped": {
@@ -117,8 +117,8 @@
         "count": 0
       },
       "idle": {
-        "count": 3,
-        "oldest": "2126-09-19T10:27:44Z"
+        "count": 2,
+        "oldest": "2126-09-22T08:01:30Z"
       },
       "waitOnlyForSlot": {
         "count": 0
@@ -130,7 +130,7 @@
         "count": 6,
         "first": "LEGION-211"
       },
-      "line": "slots: 8 of 7 in use (1 P0): 3 working (oldest 2126-09-22T08:36Z), 2 stopped (oldest 2126-09-22T08:55Z), 0 person, 0 issue, 3 idle (oldest 2126-09-19T10:27Z). Started work without a slot: 0 wait only for a slot, 0 in all. 6 holders rank below LEGION-211, which waits for a slot."
+      "line": "slots: 8 of 7 in use (1 P0): 4 working (oldest 2126-09-22T08:36Z), 2 stopped (oldest 2126-09-22T08:55Z), 0 person, 0 issue, 2 idle (oldest 2126-09-22T08:01Z). Started work without a slot: 0 wait only for a slot, 0 in all. 6 holders rank below LEGION-211, which waits for a slot."
     }
   },
   "issues": {
@@ -1047,7 +1047,7 @@
         "implementer": {
           "claim": {
             "session": "ses_implementer_219",
-            "state": "idle",
+            "state": "registered",
             "locator": {
               "runtime": "sandbox",
               "claim": "legion-legion-legion-219-implementer",
@@ -1061,7 +1061,10 @@
               }
             },
             "pluginContract": 46,
-            "updateState": "none"
+            "updateState": "none",
+            "registrationDeadline": "2126-09-22T09:24:10Z",
+            "launchFailures": 1,
+            "launchFailureLimit": 4
           },
           "handoffCommit": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
           "pass": 2,
@@ -1130,8 +1133,8 @@
       "slot": {
         "index": 4,
         "admittedAt": "2126-09-19T10:27:44Z",
-        "state": "idle",
-        "since": "2126-09-19T10:27:44Z"
+        "state": "working",
+        "since": "2126-09-22T09:12:00Z"
       },
       "mergeWait": {
         "waitsOn": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",

@@ -384,7 +384,20 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		// reported — so the claim built here carries none and the view's keys are the record's.
 		// `updateState` is no one field's either: it is a reading over several of the update
 		// columns (api.UpdateStateOf), so no entry of the table names it and it is named here.
-		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]))
+		// The launch-failure count stands on a claim view only beside a registration deadline a
+		// machine watches the claim's process by (api.WithRegistration), which the failed claim
+		// above has none of, so the key is held to a registered variant of the same claim laid
+		// over with a watch, as the daemon's state source lays it.
+		booting := current
+		booting.State, booting.Failure, booting.FailureCause, booting.FailedAt = supervise.StateRegistered, "", "", time.Time{}
+		watched := api.ClaimViewOf(booting).WithRegistration(&booting, supervise.RegistrationWatch{
+			Claim: booting.Token, Incarnation: booting.Locator.Incarnation,
+			Deadline: projectedAt.Add(time.Minute), LaunchFailureLimit: 5,
+		})
+		if watched.LaunchFailures == nil || *watched.LaunchFailures != current.Budgets.LaunchFailures {
+			t.Fatalf("the watched variant carries launchFailures %v, want the stored count %d", watched.LaunchFailures, current.Budgets.LaunchFailures)
+		}
+		servedKeys(t, "supervise.Claim", document, api.ClaimRecordFields, []string{"updateState"}, wire(t, state.Issues[root]), wire(t, watched))
 
 		want := wire(t, map[string]any{
 			"session":           current.Session,

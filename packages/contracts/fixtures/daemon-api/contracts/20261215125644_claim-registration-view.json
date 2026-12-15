@@ -1,0 +1,29 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "architect.launchFailureLimit",
+        "architect.launchFailures",
+        "architect.registrationDeadline",
+        "workers.*.claim.launchFailureLimit",
+        "workers.*.claim.launchFailures",
+        "workers.*.claim.registrationDeadline"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.architect.launchFailureLimit",
+        "issues.*.architect.launchFailures",
+        "issues.*.architect.registrationDeadline",
+        "issues.*.workers.*.claim.launchFailureLimit",
+        "issues.*.workers.*.claim.launchFailures",
+        "issues.*.workers.*.claim.registrationDeadline"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": []
+}

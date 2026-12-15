@@ -4021,7 +4021,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand eleven entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand twelve entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
@@ -4041,8 +4041,10 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // `rootRank`, and each slot's `state` and `since`; the pull-requests entry's
   // (dispatch://INFRA-5910), entry 20261204221307's, which serves each issue without its
   // `pullRequests` (`withoutPullRequests`) and leaves `pullRequest`, the task's own, else the
-  // newest open one, as it is; and the launch-profile entry's, entry 20261205232616's, which
-  // serves each claim view without its `launchProfile` (`withoutLaunchProfile`).
+  // newest open one, as it is; the launch-profile entry's, entry 20261205232616's, which serves
+  // each claim view without its `launchProfile` (`withoutLaunchProfile`); and the
+  // claim-registration-view entry's, entry 20261215125644's, which serves each claim view without
+  // its `registrationDeadline`, `launchFailures` and `launchFailureLimit` (`withoutRegistrationView`).
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
@@ -4088,8 +4090,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     }
   }
   // The caller is served each claim view without the two cause times contract 256 added (the
-  // daemon's `withoutCauseTimes`) and without the `launchProfile` the launch-profile entry added
-  // (the daemon's `withoutLaunchProfile`).
+  // daemon's `withoutCauseTimes`), without the `launchProfile` the launch-profile entry added
+  // (the daemon's `withoutLaunchProfile`), and without the three keys the claim-registration-view
+  // entry added (the daemon's `withoutRegistrationView`).
   const narrowedClaimView = (view: unknown): unknown => {
     if (!isJsonObject(view)) {
       return view;
@@ -4098,6 +4101,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       lastDeathAt: _deathAt,
       lastStartFailureAt: _startFailureAt,
       launchProfile: _launchProfile,
+      registrationDeadline: _registrationDeadline,
+      launchFailures: _launchFailures,
+      launchFailureLimit: _launchFailureLimit,
       ...kept
     } = view;
     return kept;
