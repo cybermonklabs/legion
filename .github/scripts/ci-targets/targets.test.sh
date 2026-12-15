@@ -731,9 +731,10 @@ class Partition(unittest.TestCase):
     def test_a_job_with_no_rows_packs_its_new_tests_at_the_tables_p90(self):
         # Every x86_64 test lacks a row: they pack at the p90 of the whole table's measurements, and run.
         table = self.table(**{"//a:api_test": {"uncached_seconds": 500}})
-        for label in X86:
-            del table["targets"][label]
-        del table["targets"]["//x:x86_slow_test"]
+        # The image readers are x86_64 tests too, in the image leg: their rows go as well.
+        for label in X86 + IMAGE + ["//x:x86_slow_test"]:
+            table["targets"].pop(label, None)
+        self.assertFalse([label for label in X86 + IMAGE if label in table["targets"]])
         graph = Graph(table=table)
         self.assertEqual(graph.select("full", event="schedule", ref="refs/heads/main").returncode, 0, graph.stderr)
         placed = sorted(label for leg in graph.selection()["legs"]["test-x86_64"].values() for label in leg["labels"])
