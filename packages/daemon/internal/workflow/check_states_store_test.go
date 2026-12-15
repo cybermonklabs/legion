@@ -46,14 +46,9 @@ func heldStates(t *testing.T, pool *pgxpool.Pool, issue, head, eventID string) (
 // heldLine is the line the engine logs for a state event that changed a row.
 const heldLine = "workflow: a check state is held"
 
-// A check.state_changed event of an issue the workflow records, applied through intake.ApplyFact
-// and the engine as the live consumer applies a fact, leaves the head's set and the check's state
-// in the record, which record.Store's HeadStates reads back, beside the event's record as
-// processed, logs that it is held, and moves nothing. A later event of the same check at a lower
-// Dispatch sequence changes nothing and logs nothing, and an event of an issue the workflow does
-// not record is held nowhere, though it leaves its record as processed too. Before the fact's
-// transaction, ReadFact reads no agent's totals while the tester has not completed; afterward a
-// state can end testing, so it reads the issue's agents.
+// State events retain the newest set and check state by Dispatch sequence, including events that
+// arrive before the issue is recorded. The event of an issue the workflow does not record is held
+// the same way and records no issue.
 func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -122,9 +117,22 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	const stranger = "dispatch-event:LEGION-999:1004"
 	apply(stranger, intake.DispatchCheckState{Key: "LEGION-999", Mark: record.EventMark{Seq: 1004, At: at}, Serial: 1, Repo: statesRepo, Head: headOne,
 		Checks: []string{"k1"}, Check: "k1", State: "yes", Roles: []string{"tester"}})
-	if held, processed := heldStates(t, pool, "LEGION-999", headOne, stranger); held.Checks != nil || len(held.States) != 0 || processed != 1 {
-		t.Fatalf("an event of LEGION-999, which the workflow does not record, left %#v and %d processed records; want nothing held and the record",
-			held, processed)
+	wantStranger := record.HeadStates{Checks: []string{"k1"}, States: map[string]record.HeldCheckState{"k1": {
+		Issue: "LEGION-999", Repo: statesRepo, Head: headOne, Check: "k1", State: "yes",
+		Roles: []string{"tester"}, Seq: 1004,
+	}}}
+	if held, processed := heldStates(t, pool, "LEGION-999", headOne, stranger); !reflect.DeepEqual(held, wantStranger) || processed != 1 {
+		t.Fatalf("an event of unrecorded LEGION-999 left %#v and %d processed records; want %#v and the record",
+			held, processed, wantStranger)
+	}
+	var strangerIssue *record.Issue
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		strangerIssue, err = record.NewStore().Issue(t.Context(), tx, "LEGION-999")
+		return err
+	})
+	if strangerIssue != nil {
+		t.Fatalf("the event of unrecorded LEGION-999 recorded it as %+v, want no record", strangerIssue)
 	}
 }
 
@@ -269,4 +277,48 @@ func TestAStateEventEndsNoStepOnAReadMadeForAnother(t *testing.T) {
 			assertPhase(t, r.pool, phase.Reviewing)
 		})
 	}
+}
+
+// A check.state_changed event of an issue the workflow does not record yet is held — the head's
+// set, the check's state and the serial, behind the same lower-sequence guards — and decides
+// nothing, since there is no move. When the workflow then records the issue in testing and the
+// tester completes naming the serial those early events reached, the move decides from the held
+// states: the fence of serial 1 is reached from the events held before the issue was recorded.
+// This is the shape an issue leaves whose first state events the live consumer took before the
+// workflow recorded it.
+func TestAnUnrecordedIssuesStateEventsAreHeldAndMoveTheLaterCompletionWithNoRead(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	var logged bytes.Buffer
+	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(&logged, nil)))
+	applyStates(t, pool, engine, "LEGION-208", statesRepo, headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"))
+
+	var held record.HeadStates
+	var reachedOne bool
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		var err error
+		if held, err = records.HeadStates(context.Background(), tx, "LEGION-208", statesRepo, headOne); err != nil {
+			return err
+		}
+		reachedOne, err = records.StatesFenceReached(context.Background(), tx, "LEGION-208", 1)
+		return err
+	})
+	if !reflect.DeepEqual(held.Checks, []string{"k1", "k2"}) || held.States["k1"].State != "yes" || held.States["k2"].State != "yes" || !reachedOne {
+		t.Fatalf("the events of unrecorded LEGION-208 left the set %v, states %+v and serial 1 %t; want [k1 k2], both yes, and the serial held", held.Checks, held.States, reachedOne)
+	}
+
+	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo, Tree: "LEGION-208", Project: "LEGION",
+		Title: "root", Phase: phase.Testing, Generation: 1, Status: PhaseStatus(phase.Testing), Rank: "U"})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208",
+		HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
+	result, err := intake.ApplyFact(context.Background(), pool, "api", "test-complete", intake.HandoffComplete{
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
+		Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(2)),
+	}, engine, admissionStub{})
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the tester's completion: %+v, %v", result.Refusal, err)
+	}
+	assertPhase(t, pool, phase.Reviewing)
 }

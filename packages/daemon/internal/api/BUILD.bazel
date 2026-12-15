@@ -168,6 +168,12 @@ go_library(
 # data reaches that part alone.
 PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
 
+# The dedicated check-states unit runs these tests; the leg runs every other test.
+CHECK_STATES_TESTS = [
+    "TestTheTesterMoveReadsNothingOfDispatchButTheHandoff",
+    "TestAPhaseCompletionCarriesNoVerdict",
+]
+
 go_test(
     name = "api_test",
     srcs = [
@@ -367,10 +373,10 @@ go_test(
         "why_state_test.go",
         "worker_claim_test.go",
     ],
-    # Every test but the census (PLAN_ROUTE_CENSUS), which api_census_test runs.
+    # The census and check-states tests run in their dedicated units.
     args = [
         "-test.skip",
-        anchored(PLAN_ROUTE_CENSUS),
+        anchored(PLAN_ROUTE_CENSUS + CHECK_STATES_TESTS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
@@ -489,18 +495,14 @@ go_test_part(
     ],
 )
 
-# The check-states job's plain unit (daemon-go/check-states): the two route tests its checks name,
-# under one name at every head. api_test runs them too.
+# The check-states job's plain unit runs the tests excluded from api_test.
 # keep
 go_test_part(
     name = "api_check_states_test",
     of = "api_test",
     args = [
         "-test.run",
-        anchored([
-            "TestTheTesterMoveReadsNothingOfDispatchButTheHandoff",
-            "TestAPhaseCompletionCarriesNoVerdict",
-        ]),
+        anchored(CHECK_STATES_TESTS),
     ],
 )
 

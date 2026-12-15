@@ -565,10 +565,8 @@ export interface PhaseOpRuntime {
    * answer.
    * In implementing it throws if the implementer's record names no head or its workspace's
    * commit is not pushed (save at the merged head of a branch GitHub deleted, `HandoffReporter`)
-   * or does not match the record. A tester's `test` record goes as it stands, in testing too:
-   * the daemon refuses a new completion whose record carries no check states serial
-   * (CHECK_STATES_SERIAL_REQUIRED) or, in testing, names no head (TESTED_HEAD_REQUIRED), and
-   * answers a completion the release before recorded, sent again, HANDOFF_ALREADY_RECORDED. */
+   * or does not match the record. A tester's `test` record goes as it stands in testing too;
+   * `handoff-record.ts` documents the daemon's refusals of such a completion. */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A
@@ -1069,6 +1067,9 @@ async function completeHandoff(
   // whatever its hold is from, so its completion takes the step path instead. Neither retro writes
   // a handoff or pushes anything. The daemon decides from the claim's own assignment whether it
   // serves that retro, with no handoff or commit lookup here.
+  // A retro is reported by the implementer, one of Legion's own roles, and executePhaseOp refuses
+  // a verdict on such a role's completion (VERDICT_NOT_TAKEN) before it calls this, so the retro's
+  // report carries none: the empty verdict below drops nothing the retro's agent set.
   const atMerge =
     record.phase === "merging" ||
     (record.phase === "held" && record.heldFrom === "merging" && record.holdReason !== "children");

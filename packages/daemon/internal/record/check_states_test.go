@@ -253,6 +253,50 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 	}
 }
 
+// The cursor of the boot's catch-up of check states of an issue the store records no row of is
+// kept all the same (check_state_cursors): a raise of it is answered by the read, a raise to a lower
+// sequence leaves it where it stands, and once the store records the issue the read still answers
+// the cursor raised before the issue's row, which a lower raise of the row does not lower either.
+// Control: with SetCheckStatesSeq writing nothing for a key with no issue row, the first read
+// answers 0.
+func TestTheCheckStatesCursorOfAnIssueWithNoRowIsKept(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	var records Store = NewStore()
+	issue := issueFixture("LEGION-287")
+	cursor := func() int64 {
+		t.Helper()
+		var cursors map[string]int64
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			cursors, err = records.CheckStatesSeqs(ctx, tx, []string{issue.Key})
+			must(t, err)
+		})
+		return cursors[issue.Key]
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 30)) })
+	if got := cursor(); got != 30 {
+		t.Fatalf("the cursor of an issue with no row raised to 30 = %d, want 30", got)
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 12)) })
+	if got := cursor(); got != 30 {
+		t.Fatalf("the cursor of an issue with no row after a raise to 12 = %d, want 30: it is never lowered", got)
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issue)) })
+	if got := cursor(); got != 30 {
+		t.Fatalf("the cursor once the store records the issue = %d, want 30, the one raised before its row", got)
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 20)) })
+	if got := cursor(); got != 30 {
+		t.Fatalf("the cursor of the recorded issue after a raise to 20 = %d, want 30: it is never lowered", got)
+	}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SetCheckStatesSeq(ctx, tx, issue.Key, 31)) })
+	if got := cursor(); got != 31 {
+		t.Fatalf("the cursor of the recorded issue after a raise to 31 = %d, want 31", got)
+	}
+}
+
 // The fence of a tester's handoff at serial S passes only where the daemon holds every state event
 // of the issue from serial 1 through S. With 3 and 4 held, no fence above 0 passes, the fence of 4
 // among them: 1 and 2 are missing, as they are for an issue whose first events the daemon never

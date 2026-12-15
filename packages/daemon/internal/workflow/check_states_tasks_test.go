@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,9 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The testing move runs for each task of a plan on the head that task's tester tested, as R1 and
-// R8 read under the base's per-task design:
-// dispatch://INFRA-7217/comment/387fedc5-e2f7-4d60-b9d0-6ff1eca83afc.
+// The testing move runs for each task of a plan on the head that task's tester tested, under the
+// plan's per-task design.
 // Tasks a and b each stand at their tester's step, `implementer tester reviewer` of agents of
 // their own, and each has its own pull request on its own branch: a's #44 on legion/LEGION-208.a at
 // headOne, b's #45 on legion/LEGION-208.b at headTwo; z needs both and waits. Each tester completes
@@ -31,9 +31,10 @@ import (
 //   - A head move of one pull request decides again only for the task whose branch it is on: reading
 //     every check, each move waits for k3 at its own head, a check a CI job runs whose job has not
 //     ended there. b's pull request is closed at another head first, a fact that records that head
-//     and decides no move, so a decision of b's move again would send b back too. The synchronize of
-//     a's pull request to a new head sends a back to its implementer's step naming k3, a's tested
-//     head and its new head (R8), and leaves b at its tester's step with its one wait and no start.
+//     and decides no move. The synchronize of a's pull request to a new head leaves both tasks at
+//     their testers' steps with no start, and owes one read of a's pull request; that read,
+//     answered after a's completion at the new head, sends a back to its implementer's step naming
+//     k3, a's tested head and its new head, and leaves b at its tester's step with its one wait.
 //   - A state at one task's head never counts for the other: each move waits for k1, held in each
 //     head's set with no state. k1 passing at a's head moves a on and leaves b waiting, with no start.
 //
@@ -41,10 +42,10 @@ import (
 // testing (its control: redecideTesting returns once it has decided one task, so b stays at its
 // tester's step in the first part); a head move that decides every task in testing (its control:
 // pullRequestSynchronized calls redecideTesting on the issue in place of redecideTestingOn on the
-// pull request's task, so b goes back in the second part); and a move that reads the states at
-// another task's head (its control: decideTesting reads the first task's tested head for every
-// task, so b moves on in the third part and in the first, and in the second goes back at its own
-// completion, which reads the CI wait at a's head while b's pull request stands at b's).
+// pull request's task, a decision of no head move, so no read of a's pull request is owed in the
+// second part); and a move that reads the states at another task's head (its control:
+// decideTesting reads the first task's tested head for every task, so b moves on in the third part
+// and in the first, and in the second its completion's notice names a's head).
 func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 	t.Parallel()
 	const (
@@ -172,6 +173,13 @@ func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 
 		mustTake(t, "the synchronize of a's pull request", apply("a-synchronized", intake.PullRequestSynchronized{
 			Repo: statesRepo, Number: 44, Branch: branchA, Before: headA, HeadSHA: movedA}))
+		standAt(t, pool, engine, 2, 2)
+		started(t, pool)
+		if reads := len(issueOutboxOf(t, pool, key, string(record.OutboxKindTestingHeadRead))); reads != 1 {
+			t.Fatalf("after the synchronize of a's pull request the outbox holds %d reads of a pull request, want one", reads)
+		}
+		mustTake(t, "the read of a's pull request", apply("a-read", intake.PullRequestMergeability{Repo: statesRepo, Number: 44, HeadSHA: movedA,
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: engine.now().Add(time.Second)}))
 		standAt(t, pool, engine, 1, 2)
 		starts := started(t, pool, "implementer of a")
 		if task := starts[0].Task; !carriesWord(task, "k3") || !strings.Contains(task, headA) || !strings.Contains(task, movedA) {
@@ -209,21 +217,25 @@ func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 // completes at the tested head naming serial 2, which the daemon holds, so the move waits for k3.
 // Each part starts from that record, and each linked pull request in it is one the issue links, a
 // link the daemon took, open on fix/widget.
-//   - The synchronize of sjawhar/legion#43, linked, to a new head leaves a at its tester's step with
-//     its one wait and no start.
+//   - The synchronize of sjawhar/legion#43, linked, to a new head, and then a GitHub read of #43
+//     at that head answered after the completion, leave a at its tester's step with its one wait,
+//     no start and no read of a pull request owed.
 //   - So does the synchronize of acme/widgets#7, linked, to a new head.
 //   - So does a reopen of sjawhar/legion#43, closed at its recorded head, at another head, with
-//     GitHub's clock after the recorded one, which the reopen's fence takes.
-//   - The synchronize of #42 to a new head sends a back to its implementer's step naming k3, the
-//     tested head and #42's new head (R8).
+//     GitHub's clock after the recorded one, which the reopen's fence takes, and then a read of #43
+//     at that head answered after the completion.
+//   - The synchronize of #42 to a new head leaves a at its tester's step and owes one read of #42;
+//     that read, answered after the completion at the new head, sends a back to its implementer's
+//     step naming k3, the tested head and #42's new head.
 //
 // The fault it catches is a move that decides again on whichever pull request a fact names (its
 // control: redecideTestingOn decides on the pull request it is given, and reads the task's own only
-// where it is given none). Under it the first and third parts read the waiting k3 as not passed at
-// #43's new head and send a back while #42 still stands at the tested head, and the second reads
-// the states under acme/widgets, where k3 passes, and moves a on to its reviewer's step. The fourth
-// part is the control that the task's own pull request still decides the move: a move that decides
-// on no pull request a fact names leaves a at its tester's step there.
+// where it is given none). Under it the first and third parts owe a read of #43, and its read sends
+// a back reading the waiting k3 as not passed at #43's new head while #42 still stands at the
+// tested head; the second reads the states under acme/widgets, where k3 passes, and moves a on to
+// its reviewer's step. The fourth part is the control that the task's own pull request still
+// decides the move: a move that decides on no pull request a fact names leaves a at its tester's
+// step there and owes no read.
 func TestOnlyTheTasksOwnPullRequestMovesItsTestingStep(t *testing.T) {
 	t.Parallel()
 	const (
@@ -306,6 +318,21 @@ func TestOnlyTheTasksOwnPullRequestMovesItsTestingStep(t *testing.T) {
 			HeadSHA: linkedHead, HeadUpdatedAt: stepClock, Failing: []string{}})
 		at(t, pool, repo, number, linkedHead)
 	}
+	// read applies a GitHub read of number of statesRepo at head, answered a second after the
+	// tester's completion, which the engine's clock took.
+	read := func(t *testing.T, engine *Engine, apply func(string, intake.Fact) intake.Result, number int, head string) {
+		t.Helper()
+		mustTake(t, fmt.Sprintf("the read of #%d at %s", number, head), apply(fmt.Sprintf("read-%d-%s", number, head), intake.PullRequestMergeability{
+			Repo: statesRepo, Number: number, HeadSHA: head, Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
+			ReadAt: engine.now().Add(time.Second)}))
+	}
+	// owed fails unless the outbox holds want reads of a pull request after the tester's completion.
+	owed := func(t *testing.T, pool *pgxpool.Pool, want int) {
+		t.Helper()
+		if got := len(issueOutboxOf(t, pool, key, string(record.OutboxKindTestingHeadRead))); got != want {
+			t.Fatalf("the outbox holds %d reads of a pull request after the completion, want %d", got, want)
+		}
+	}
 
 	t.Run("a push to a linked pull request of the same repository moves nothing", func(t *testing.T) {
 		pool, engine, apply := tested(t)
@@ -315,6 +342,9 @@ func TestOnlyTheTasksOwnPullRequestMovesItsTestingStep(t *testing.T) {
 			Repo: statesRepo, Number: 43, Branch: linkedBranch, Before: linkedHead, HeadSHA: linkedMoved}))
 		at(t, pool, statesRepo, 43, linkedMoved)
 		stands(t, pool, engine, 2, nil, waiting)
+		read(t, engine, apply, 43, linkedMoved)
+		stands(t, pool, engine, 2, nil, waiting)
+		owed(t, pool, 0)
 	})
 
 	t.Run("a push to a linked pull request of another repository moves nothing", func(t *testing.T) {
@@ -336,6 +366,9 @@ func TestOnlyTheTasksOwnPullRequestMovesItsTestingStep(t *testing.T) {
 			Branch: linkedBranch, Base: "main", HeadSHA: linkedMoved, UpdatedAt: stepClock.Add(time.Minute), Reopened: true}))
 		at(t, pool, statesRepo, 43, linkedMoved)
 		stands(t, pool, engine, 2, nil, waiting)
+		read(t, engine, apply, 43, linkedMoved)
+		stands(t, pool, engine, 2, nil, waiting)
+		owed(t, pool, 0)
 	})
 
 	t.Run("a push to its own pull request decides the move again", func(t *testing.T) {
@@ -343,6 +376,9 @@ func TestOnlyTheTasksOwnPullRequestMovesItsTestingStep(t *testing.T) {
 
 		mustTake(t, "the synchronize of a's own #42", apply("own-synchronized", intake.PullRequestSynchronized{
 			Repo: statesRepo, Number: 42, Branch: claim.IssueBranch(key), Before: headTested, HeadSHA: ownMoved}))
+		stands(t, pool, engine, 2, nil, waiting)
+		owed(t, pool, 1)
+		read(t, engine, apply, 42, ownMoved)
 		k3 := failingOf("k3", "no", "no_result")
 		k3.MovedTo = ownMoved
 		starts := stands(t, pool, engine, 1, []string{"implementer of a"}, waiting, record.Notice{Kind: "phase-finished", Role: claim.RoleTester,

@@ -98,7 +98,7 @@ func appliedFactKinds(t *testing.T) []string {
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestSynchronized Push
 			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
-			SessionStoreFault SignOff TaskStopped VolumeNearFull WorkerBackgroundStalled WorkerSilent`,
+			SessionStoreFault SignOff TaskStopped TestingHeadUnread VolumeNearFull WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
 			LingerDeadline OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
@@ -546,6 +546,9 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		// An older issue's merge read, which names no issue here, so it moves nothing.
 		intake.MergeRead{},
 		intake.ForwardMergeComputed{},
+		// The end of a read of a pull request after a tester's completion, which names no issue
+		// here, so it moves nothing.
+		intake.TestingHeadUnread{},
 		// A role's report of a defect and the architect's withdrawal of one, which name no issue
 		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
 		intake.DefectReport{}, intake.DefectWithdrawal{},

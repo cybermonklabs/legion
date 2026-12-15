@@ -411,7 +411,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
+		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindTestingHeadRead, OutboxKindMergeForward, OutboxKindPlanRecord,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound}
@@ -504,6 +504,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// A conflict's second read reads the pull request from GitHub and starts no turn; the merge
 		// forward its fact queues is held.
 		OutboxKindConflictConfirm: "",
+		// The read of a pull request after a tester's completion reads it from GitHub and applies
+		// what it read as a fact, as the conflict's second read does, and starts no turn.
+		OutboxKindTestingHeadRead: "",
 		// The read of a pull request an issue links reads it from GitHub in its own repository and
 		// applies what it read as a fact, as the conflict's second read does, and starts no turn.
 		OutboxKindPullRequestLinkRead: "",

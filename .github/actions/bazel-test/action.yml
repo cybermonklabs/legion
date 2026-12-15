@@ -148,6 +148,15 @@ runs:
             cp -RL -- "$dir/." "$OUT/testlogs/$relative/"
           done
 
+    # The check-state units must not pass when a test skips for a missing test database.
+    # Read each selected target's latest result, including cached results, from its BEP test.log.
+    - name: Check check-state tests did not skip for a missing database
+      if: steps.run.outcome == 'success' && inputs.list-only != 'true' && inputs.job == 'daemon-go' && (inputs.unit == 'check-states' || inputs.unit == 'check-states-race')
+      shell: bash
+      env:
+        OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+      run: python3 .github/actions/bazel-test/check-db-skips.py "$OUT"
+
     # Only results executed in this invocation become current-run events. The original logs and
     # cache provenance remain in the BEP artifact. Read each result's own log, so shards and
     # attempts stay distinct rather than borrowing another result's top-level test.log, and record

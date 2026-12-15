@@ -965,10 +965,8 @@ export function createLegionTool(deps: {
    * the commit the workspace stands on, alone. Throws naming the remedy when the phase the role
    * works has no record or Dispatch does not answer. In implementing it throws if the
    * implementer's record names no head or its workspace's commit is not pushed (save at that
-   * merged head) or does not match the record. A tester's `test` record goes as it stands, in
-   * testing too: the daemon refuses a new completion whose record carries no check states serial
-   * (CHECK_STATES_SERIAL_REQUIRED) or, in testing, names no head (TESTED_HEAD_REQUIRED), and
-   * answers a completion the release before recorded, sent again, HANDOFF_ALREADY_RECORDED. */
+   * merged head) or does not match the record. A tester's `test` record goes as it stands in
+   * testing too; `handoff-record.ts` documents the daemon's refusals of such a completion. */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` an update signal reports, read with the pane's jj
    * (`findPushedBranchHead`), and `""` when the branch is not on the remote. */
@@ -1003,10 +1001,9 @@ export function createLegionTool(deps: {
     // the issue it returns from accepting) and report_defect, the architect's withdraw_defect, the
     // shared sentence on read_build, then the architect's register_gate
     // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
-    // controller's operations. tools.test.ts holds two things of this text and no other word of
-    // it: every phase worker is given this one description, which names the `verdict` field and
-    // pass|fail, and the description carries the rules for ending a child and the sentence after
-    // them. Those rules are the words of the daemon's record.EndChildRule, and that sentence is the
+    // controller's operations. tools.test.ts holds one thing of this text and no other word of
+    // it: the description carries the rules for ending a child and the sentence after them. Those
+    // rules are the words of the daemon's record.EndChildRule, and that sentence is the
     // daemon's record.StatusNotTakenYet (both in packages/daemon/internal/record/project.go). The
     // daemon's TestTheEndChildRuleGolden writes both texts to
     // packages/contracts/fixtures/daemon-api/end-child-rule.json, and tools.test.ts holds this

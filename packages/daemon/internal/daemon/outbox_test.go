@@ -2235,6 +2235,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		// GitHub reads apply facts; any role message those facts queue is another row.
 		record.OutboxKindMergeQueueRead:        false,
 		record.OutboxKindConflictConfirm:       false,
+		record.OutboxKindTestingHeadRead:       false,
 		record.OutboxKindPullRequestLinkRead:   false,
 		record.OutboxKindPullRequestBranchRead: false,
 		// A supervise row starts, stops or tells a claim through its machine, not a role's topic.

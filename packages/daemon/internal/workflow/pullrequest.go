@@ -372,7 +372,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		}
 	}
 	if s.issue.Phase == phase.Testing && recorded != nil && classify.MovesBy(*recorded, pr.HeadSHA) {
-		return intake.Result{}, e.redecideTestingOn(ctx, tx, s, &pr)
+		return intake.Result{}, e.redecideTestingOn(ctx, tx, s, &pr, atHeadMove)
 	}
 	if s.issue.Phase != phase.Implementing {
 		// A reopen lands under whatever phase the task stands in, a reviewing round with an
@@ -526,7 +526,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		if !moved {
 			return intake.Result{}, nil
 		}
-		return intake.Result{}, e.redecideTestingOn(ctx, tx, s, pr)
+		return intake.Result{}, e.redecideTestingOn(ctx, tx, s, pr, atHeadMove)
 	case phase.Implementing:
 		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, pr, moved)
 	}

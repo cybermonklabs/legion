@@ -8,7 +8,7 @@
 // process and the webhooks a case sends it, check_states_live_reads_test.go what a case reads of
 // the broker, the CI record, Dispatch and the daemon, and check_states_live_ci_results_test.go the
 // case group ci-results-from-record. The cases of the testing move that reads those states
-// (dispatch://INFRA-4843's component C1) are in the files beside them: check_states_live_panes_test.go
+// are in the files beside them: check_states_live_panes_test.go
 // holds the real tester's pane, the driver's own tester and the daemon's proxy to Dispatch,
 // check_states_live_drive_test.go what a tester does, check_states_live_move_test.go and
 // check_states_live_ci_move_test.go the cases, check_states_live_serial_test.go the case group
@@ -96,8 +96,8 @@ type statesCase struct {
 	run    func(r *statesProof)
 }
 
-// statesCaseOrder is every case, in the order a run makes them: B1's group, then the cases of the
-// testing move (statesMoveCaseOrder).
+// statesCaseOrder is every case, in the order a run makes them: the ci-results-from-record group,
+// then the cases of the testing move (statesMoveCaseOrder).
 var statesCaseOrder = append([]statesCase{
 	{name: statesCIResultsGroup, issues: statesCIResultsIssues, run: (*statesProof).ciResultsFromRecord},
 }, statesMoveCaseOrder...)

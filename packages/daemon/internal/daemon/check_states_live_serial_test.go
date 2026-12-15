@@ -111,7 +111,7 @@ var statesSerialIssues = []statesIssueSpec{
 	{row: "rollback", title: "The way back reopens a tester whose completion waits in testing", document: statesVerificationCI, tester: statesLatePaneTester},
 }
 
-// statesCheckStatesMigrations is each migration of this release (cybermonklabs/legion#7029), newest
+// statesCheckStatesMigrations is each migration of this release, newest
 // first, the order their ways back run in.
 var statesCheckStatesMigrations = []int{20261207134406, 20261207134405, 20261207134404}
 

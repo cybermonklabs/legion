@@ -686,12 +686,17 @@ func (r *stepRecordsRig) finish(c *stepClaimant, word string, req api.HandoffCom
 	r.finishOf(r.key, c, word, req, next)
 }
 
-// finishOf seeds the default passing state when a tester moves on. Rigs that set their own state
-// call finishOfWithStates so a failing state is not overwritten.
+// finishOf calls finishOfWithStates with seedPassing true, so a tester's completion that moves
+// issue on out of testing is decided by a passing check state at its commit.
 func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase) {
 	r.finishOfWithStates(issue, c, word, req, next, true)
 }
 
+// finishOfWithStates writes the handoff word names, when word is not empty. When seedPassing is
+// true and c is a tester whose completion moves issue on out of testing, it applies a passing
+// check state at req's commit (testedAs); with seedPassing false it applies none, so the states a
+// caller applied, a fail among them, decide the move. It then completes c's turn with req and
+// waits for issue to reach next.
 func (r *stepRecordsRig) finishOfWithStates(issue string, c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase, seedPassing bool) {
 	t := r.t
 	t.Helper()

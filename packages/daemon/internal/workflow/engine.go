@@ -172,17 +172,6 @@ type Config struct {
 	// push's walk. Each entry says whether its pull request is owed one read rather than a ladder
 	// of reads (BaseRead.Once). Nil asks for none, as ReadMergeState's nil does.
 	ReadBaseMergeStates func(repo, base string, reads []BaseRead)
-	// ReadCheckStates is asked, on the commit of a tester's completion whose testing move waits on
-	// its fence while the daemon holds no serial 1 of the issue (askFirstStates), to read the
-	// issue's Dispatch event log on from its cursor of check states and apply each state event it
-	// finds (the daemon's readCheckStates, through the boot catch-up's own per-issue read). That is
-	// the shape an issue leaves whose first state events the live consumer took before the
-	// workflow recorded it, and which the workflow held nowhere (checkState): once the read applies
-	// them, the move reaches its fence without a restart. A process that stops between the commit
-	// and the read loses only the ask: its next boot's catch-up reads the log of every recorded
-	// issue that is not done and does not linger on from its cursor. Nil asks for none, as
-	// ReadMergeState's nil does.
-	ReadCheckStates func(issue string)
 	// HoldCatchUp is told the outbox row of a catch-up the engine wrote held, once the fact that
 	// wrote it has committed (claimReady, for an intake.ClaimReady the outbox's start row marked
 	// paced): the daemon joins that row to its wake pacing's queue, where it waits its turn with
@@ -473,6 +462,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.resultChanged(ctx, tx, fact)
 	case intake.ConflictConfirmDone:
 		return e.conflictConfirmDone(ctx, tx, fact)
+	case intake.TestingHeadUnread:
+		return e.testingHeadUnread(ctx, tx, fact)
 	case intake.ForwardMergeComputed:
 		return e.forwardMergeComputed(ctx, tx, fact)
 	case intake.PullRequestMissing:
@@ -1889,7 +1880,7 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 		// where it named none, as every failed step that names none does: to the first
 		// implementation step before it in the walk's task (transition's returnOf), or to
 		// implementing for a run with no plan rows. The step named was judged above (returnToOf).
-		return intake.Result{}, e.decideTesting(ctx, tx, s, row, pr, true)
+		return intake.Result{}, e.decideTesting(ctx, tx, s, row, pr, atTesterCompletion)
 	case phase.Reviewing:
 		_, err := e.settleRound(ctx, tx, s, row, pulls, found, byCompletion)
 		return intake.Result{}, err
@@ -4275,13 +4266,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// and the move on's head the tester's handoff commit, which the reviewer's task names.
 	switch trigger {
 	case TriggerTesterFailed:
-		// A move back with no testing move (an empty moveWhy) logs no head rather than reading a
-		// field of a nil why.Testing, as logTestingMove reads none of a nil m.
-		head := ""
-		if why.Testing != nil {
-			head = why.Testing.Head
-		}
-		e.logTestingMove(ctx, issue.Key, string(row.To), head, why.Testing)
+		e.logTestingMove(ctx, issue.Key, string(row.To), why.Testing.Head, why.Testing)
 	case TriggerTesterPassed:
 		e.logTestingMove(ctx, issue.Key, string(row.To), handoff.HandoffCommit, nil)
 	}
@@ -4921,12 +4906,6 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 		return record.Notice{Kind: "phase-finished", Role: ended, Phase: from,
 			Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, why.reason())}
 	case TriggerTesterFailed:
-		// A move back with no testing move has no head, waits or checks to name: its notice is
-		// written from why.reason(), as a backward move's is, and reads no field of a nil why.Testing.
-		if why.Testing == nil {
-			return record.Notice{Kind: "phase-finished", Role: ended, Phase: from,
-				Reason: fmt.Sprintf("moved back to %s by the %s: %s", to, ended, why.reason())}
-		}
 		return why.Testing.notice(handoff)
 	case TriggerSignOff, TriggerPullRequestMerged:
 		return record.Notice{}

@@ -14,6 +14,7 @@ import (
 // one that passed as a pass, not as a bare completion.
 func TestAHeldStepOfADeploymentRoleNamesItsPassOrFail(t *testing.T) {
 	t.Parallel()
+	causes := map[string]string{}
 	for _, tc := range []struct {
 		trigger TriggerKind
 		verdict string
@@ -23,11 +24,15 @@ func TestAHeldStepOfADeploymentRoleNamesItsPassOrFail(t *testing.T) {
 	} {
 		replaced := record.Notice{Kind: "phase-finished", Role: "checker", Phase: phase.Step, Summary: "Checked.", StepVerdict: tc.verdict}
 		got := heldCause(tc.trigger, phase.Step, "checker", replaced, "")
-		if want := "the checker reported " + tc.verdict + " for its step"; got != want {
-			t.Errorf("heldCause(%s) = %q, want %q", tc.trigger, got, want)
+		if !strings.Contains(got, tc.verdict) || !strings.Contains(got, "checker") {
+			t.Errorf("heldCause(%s) = %q, want it to name the checker and its %s", tc.trigger, got, tc.verdict)
 		}
+		causes[tc.verdict] = got
 		if !strings.Contains(childrenWaitReason("LEGION-1", childrenHold{Cause: got, Open: []record.OpenChild{{Key: "LEGION-2", Status: "todo"}}}), tc.verdict) {
 			t.Errorf("the wait reason of a held %s does not name %q", tc.trigger, tc.verdict)
 		}
+	}
+	if causes["pass"] == causes["fail"] {
+		t.Errorf("a held pass and a held fail both read %q, want causes that differ", causes["pass"])
 	}
 }

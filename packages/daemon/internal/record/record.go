@@ -1742,22 +1742,25 @@ type PhaseRow struct {
 	// StatesSerial is, on the tester's row, the check states serial of the record its completion
 	// of testing named (intake.HandoffComplete.StatesSerial): the testing move decides once the
 	// daemon holds every state event of the issue through it (Store.StatesFenceReached), and 0, a
-	// record written while the issue had no state event, passes that fence at once. Nil, a null
-	// column, where the row holds no serial: every other row, and a tester's row whose completion
-	// named none, on which the move decides nothing (workflow's decideTesting); the route refuses
-	// such a completion, so only a row written outside it can hold one. The next phase's start
-	// clears it with the rest of the handoff (workflow's clearHandoff), and so does a new
-	// generation (ClearGeneration).
+	// record written while the issue had no state event, passes that fence at once. This release
+	// writes a null column where the row holds no serial — every other row, and a tester's row
+	// whose completion named none, on which the move decides nothing (workflow's decideTesting);
+	// the route refuses such a completion, so only a row written outside it can hold one. The
+	// migration that adds the column gives every row it finds a 0 there instead; the move reads the
+	// serial only on a tester's row in testing, so that difference changes no move. The next
+	// phase's start clears it with the rest of the handoff (workflow's clearHandoff), and so does a
+	// new generation (ClearGeneration).
 	StatesSerial *int64
 	// Verdict is a deployment role's pass or fail; a tester's row reads no verdict.
 	Verdict string
-	// ReturnTo is, on the tester's row, the step of the issue's running task its completion of
-	// testing named for the task to return to (intake.HandoffComplete.ReturnTo), by its place in
-	// the task, 1 for its first, and 0 where it named none. The testing move reads no verdict and
-	// the check states can arrive after the completion, so the step is kept here with it: the
-	// testing move reads it when the states fail the step (workflow's decideTesting), and a pass
-	// does not use it. Every other row holds 0. The next phase's start clears it with the rest of
-	// the handoff (workflow's clearHandoff), and so does a new generation (ClearGeneration).
+	// ReturnTo is the step of the issue's running task a completion named for the task to return
+	// to (intake.HandoffComplete.ReturnTo), by its place in the task, 1 for its first, and 0 where
+	// it named none. On the tester's row the testing move reads no verdict and the check states can
+	// arrive after the completion, so the step is kept here with it and read when the states fail
+	// the step (workflow's decideTesting); a pass does not use it. A role of the deployment or of
+	// the plan names it on its fail, which goes back to that step at once. Every completion with no
+	// step, and every other row, holds 0. The next phase's start clears it with the rest of the
+	// handoff (workflow's clearHandoff), and so does a new generation (ClearGeneration).
 	ReturnTo int
 	// Summary is what the role reported with its completion, which the architect is told when the
 	// phase ends.
@@ -4906,12 +4909,15 @@ type Store interface {
 	// RestartCaughtUp sets issue's catch-up cursor back to 0, so its next catch-up reads from its
 	// last handout: a re-admission's new generation, whose old generation's events are not its own.
 	RestartCaughtUp(ctx context.Context, tx pgx.Tx, issue string) error
-	// CheckStatesSeqs is the cursor of the boot's catch-up of check states of each of issues the
-	// store records, by key: the sequence of the issue's Dispatch event log through which that
-	// catch-up has read its state events, 0 for an issue it has never read.
+	// CheckStatesSeqs is the cursor of the boot's catch-up of check states of each of issues, by
+	// key, whether or not the store records the issue: the sequence of the issue's Dispatch event
+	// log through which that catch-up has read its state events, the greater of the issue's row
+	// (issues.check_states_seq) and its row of check_state_cursors, and 0 for an issue it has never
+	// read.
 	CheckStatesSeqs(ctx context.Context, tx pgx.Tx, issues []string) (map[string]int64, error)
-	// SetCheckStatesSeq raises issue's cursor of the catch-up of check states to seq; it is never
-	// lowered.
+	// SetCheckStatesSeq raises issue's cursor of the catch-up of check states to seq: on the
+	// issue's row where the store records the issue, and on its row of check_state_cursors
+	// otherwise. It is never lowered.
 	SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue string, seq int64) error
 	// PutAssignments records rows, the answers drawn for issue, and reports how many rows it
 	// wrote. Each is written once: an experiment issue already holds a row for keeps that row

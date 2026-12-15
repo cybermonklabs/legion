@@ -1113,9 +1113,10 @@ type rateLimit struct {
 // githubBudgets is the GitHub budgets a row of each kind spends, as the implement App: its REST
 // calls (an issue branch's create, a task branch's create and merges) the REST core's, and every
 // call GitHub's secondary limit. A row of a kind it does not name is never deferred for a limit
-// another row met. The merge-queue read (record.MergeQueueRead, mergeQueueRead) and the
-// second read of a conflicting head (record.ConflictConfirm, conflictConfirm) read a pull
-// request outside this map on purpose: a deferral is a retry, which spends one of the read's
+// another row met. The merge-queue read (record.MergeQueueRead, mergeQueueRead), the second read
+// of a conflicting head (record.ConflictConfirm, conflictConfirm) and the testing head read
+// (record.TestingHeadRead, testingHeadRead) read a pull request outside this map on purpose: a
+// deferral is a retry, which spends one of the read's
 // mergeStateLadderReads attempts with no read made. A read GitHub refuses for its rate limit is a
 // failed read instead, and the next read waits for the longer of the runtime's wait and GitHub's
 // Retry-After. The read of the base's rules either makes on a conflicting answer (readBaseRules)
@@ -1424,6 +1425,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.designChanges(ctx, row)
 	case record.ConflictConfirm:
 		return r.conflictConfirm(ctx, row, value)
+	case record.TestingHeadRead:
+		return r.testingHeadRead(ctx, row, value)
 	case record.MergeForwardMessage:
 		return r.mergeForwardMessage(ctx, row, value)
 	case record.PullRequestLinkRead:

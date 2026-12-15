@@ -228,10 +228,18 @@ func verdict(regex string, status int, stream io.Reader, text io.Writer) string 
 				return "NO-TEST\tthe build declares one name twice, which no list of files can avoid: " + out
 			}
 		}
+		// Every compile error, each once and in go's order (red-at-base.sh builds with -gcflags=-e,
+		// so go reports them all): what the base lacks may be more than the first error names.
+		var errs []string
+		seen := map[string]bool{}
 		for _, out := range build {
-			if compileError.MatchString(out) {
-				return "BUILD-FAILED\t" + out
+			if compileError.MatchString(out) && !seen[out] {
+				seen[out] = true
+				errs = append(errs, out)
 			}
+		}
+		if len(errs) > 0 {
+			return "BUILD-FAILED\t" + strings.Join(errs, "; ")
 		}
 		for _, out := range build {
 			if out != "" && !strings.HasPrefix(out, "#") {

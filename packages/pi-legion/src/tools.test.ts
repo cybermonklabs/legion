@@ -2047,6 +2047,19 @@ const stateAt = (phase: LegionPhase) => ({
  * of its look gives the checking role. */
 const LOOK_ID = "AW4FVNJMOMMYLHJQ7XVPHX5RIA";
 
+async function expectStepVerdictRefused(
+  calls: readonly unknown[],
+  run: () => Promise<unknown>
+): Promise<void> {
+  const sent = calls.length;
+  const refused = await run();
+  expect(refused).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+  });
+  expect(calls).toHaveLength(sent);
+}
+
 test("a named look's report posts its check_opened_at and look_id, and a step's completion posts neither", async () => {
   const { calls, daemon } = recordingDaemon({ state: stateAt("testing") });
   const tool = createLegionTool({
@@ -2093,19 +2106,15 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
   expect(calls.at(-1)?.[1]).not.toHaveProperty("checkOpenedAt");
   expect(calls.at(-1)?.[1]).not.toHaveProperty("lookId");
   // A step's completion carrying a verdict is refused before any daemon call.
-  const sent = calls.length;
-  const refused = await tool.execute(
-    "",
-    { op: "handoff_complete", summary: "tested", verdict: "pass" },
-    undefined,
-    undefined,
-    context()
+  await expectStepVerdictRefused(calls, () =>
+    tool.execute(
+      "",
+      { op: "handoff_complete", summary: "tested", verdict: "pass" },
+      undefined,
+      undefined,
+      context()
+    )
   );
-  expect(refused).toMatchObject({
-    isError: true,
-    content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
-  });
-  expect(calls).toHaveLength(sent);
 });
 
 /** A report_defect call whose every field holds, at the head `TIP`. */
@@ -2536,19 +2545,15 @@ test("the planner, the tester and the reviewer post their phase's handoff record
       },
     ]);
     // The same completion carrying a verdict is refused before any read or daemon call.
-    const sent = calls.length;
-    const refused = await tool.execute(
-      "",
-      { op: "handoff_complete", summary: "Done.", verdict: "pass" },
-      undefined,
-      undefined,
-      context()
+    await expectStepVerdictRefused(calls, () =>
+      tool.execute(
+        "",
+        { op: "handoff_complete", summary: "Done.", verdict: "pass" },
+        undefined,
+        undefined,
+        context()
+      )
     );
-    expect(refused).toMatchObject({
-      isError: true,
-      content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
-    });
-    expect(calls).toHaveLength(sent);
     expect(reads).toEqual([`LEGION-208 ${word}`]);
   }
 });
@@ -2655,19 +2660,15 @@ test("a completion once the issue moved on posts the role's own newest record of
       },
     ]);
     // The same completion carrying a verdict is refused before any read or daemon call.
-    const sent = calls.length;
-    const refused = await tool.execute(
-      "",
-      { op: "handoff_complete", summary: "Done.", verdict: "pass" },
-      undefined,
-      undefined,
-      context()
+    await expectStepVerdictRefused(calls, () =>
+      tool.execute(
+        "",
+        { op: "handoff_complete", summary: "Done.", verdict: "pass" },
+        undefined,
+        undefined,
+        context()
+      )
     );
-    expect(refused).toMatchObject({
-      isError: true,
-      content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
-    });
-    expect(calls).toHaveLength(sent);
     expect(reads).toEqual([...read]);
   }
 });
@@ -2771,19 +2772,15 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
   });
   // The same completion carrying a verdict is refused before any read or daemon call: the agent
   // is told VERDICT_NOT_TAKEN, not the daemon's answer.
-  const sent = calls.length;
-  const refused = await tool.execute(
-    "",
-    { op: "handoff_complete", summary: "Tests finished.", verdict: "pass" },
-    undefined,
-    undefined,
-    context()
+  await expectStepVerdictRefused(calls, () =>
+    tool.execute(
+      "",
+      { op: "handoff_complete", summary: "Tests finished.", verdict: "pass" },
+      undefined,
+      undefined,
+      context()
+    )
   );
-  expect(refused).toMatchObject({
-    isError: true,
-    content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
-  });
-  expect(calls).toHaveLength(sent);
   expect(reads).toEqual(["LEGION-208 test"]);
 });
 

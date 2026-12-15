@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -11,38 +12,41 @@ import (
 )
 
 // A phase completion from a tester on the new contract is refused before any fact reaches the
-// workflow if it gives a verdict. The same completion without a verdict is recorded. A tester on
-// the contract before can still send a verdict, but the check states at its tested head decide
-// the move, and the tester's phase row holds no verdict.
+// workflow if it gives a verdict. The same completion without a verdict is recorded. Both hold
+// for a test record whose check states serial is 0, as Dispatch stores it for an issue with no
+// state event yet. A tester on the contract before can still send a verdict, but the check states
+// at its tested head decide the move, and the tester's phase row holds no verdict.
 func TestAPhaseCompletionCarriesNoVerdict(t *testing.T) {
 	const issue = "LEGION-208"
-	t.Run("current_contract", func(t *testing.T) {
-		h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
-		seedIssueAt(t, h, issue, phase.Testing)
-		seedPullRequest(t, h, issue, headSHA)
-		tester := newLiveClaim(t, h, issue, claim.RoleTester)
-		written := tester.writeTestHandoff(1, 1)
+	for _, serial := range []int64{1, 0} {
+		t.Run(fmt.Sprintf("current_contract_serial_%d", serial), func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedIssueAt(t, h, issue, phase.Testing)
+			seedPullRequest(t, h, issue, headSHA)
+			tester := newLiveClaim(t, h, issue, claim.RoleTester)
+			written := tester.writeTestHandoff(1, serial)
 
-		const route = "/legion/v1/handoff/complete"
-		request := map[string]any{
-			"grantId":        tester.grant(t),
-			"summary":        "tests finished",
-			"verdict":        "pass",
-			"commit":         headSHA,
-			"handoffId":      written,
-			"handoffVersion": 1,
-		}
-		refused(t, h.request(http.MethodPost, route, request, nil), http.StatusBadRequest, "VERDICT_NOT_TAKEN")
-		if got := facts.recorded(); len(got) != 0 {
-			t.Fatalf("facts after the refusal = %#v, want none", got)
-		}
+			const route = "/legion/v1/handoff/complete"
+			request := map[string]any{
+				"grantId":        tester.grant(t),
+				"summary":        "tests finished",
+				"verdict":        "pass",
+				"commit":         headSHA,
+				"handoffId":      written,
+				"handoffVersion": 1,
+			}
+			refused(t, h.request(http.MethodPost, route, request, nil), http.StatusBadRequest, "VERDICT_NOT_TAKEN")
+			if got := facts.recorded(); len(got) != 0 {
+				t.Fatalf("facts after the refusal = %#v, want none", got)
+			}
 
-		delete(request, "verdict")
-		completion(t, h.request(http.MethodPost, route, request, nil))
-		if fact := lastCompletion(t, facts); fact.Issue != issue || fact.Role != claim.RoleTester || fact.HandoffRecord != written {
-			t.Fatalf("completion = %+v, want the tester's handoff %s on %s", fact, written, issue)
-		}
-	})
+			delete(request, "verdict")
+			completion(t, h.request(http.MethodPost, route, request, nil))
+			if fact := lastCompletion(t, facts); fact.Issue != issue || fact.Role != claim.RoleTester || fact.HandoffRecord != written || !serialIs(fact.StatesSerial, serial) {
+				t.Fatalf("completion = %+v, want the tester's handoff %s on %s with serial %d", fact, written, issue, serial)
+			}
+		})
+	}
 
 	for _, tc := range []struct {
 		verdict string

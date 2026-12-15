@@ -11,8 +11,9 @@ import (
 
 // The cases of the testing move whose evidence is a CI job's: each issue's Verification document
 // holds k1 and k2, which the tester proves by its own results, and k3, whose ci_check names the CI
-// job acme-unit (statesVerificationCI). They extend B1's rows late-terminal, before-start and
-// former-head with a real tester's pane: the CI events go to the real listener's /webhook/github
+// job acme-unit (statesVerificationCI). They extend the rows late-terminal, before-start and
+// former-head of the ci-results-from-record group (check_states_live_ci_results_test.go) with a
+// real tester's pane: the CI events go to the real listener's /webhook/github
 // as signed GitHub deliveries, Dispatch reads each run from the listener's CI record, the daemon
 // runs with Config.TestingLeavesCI off, as it wires it, and in each case the stand-in of GitHub
 // logs no request attributable to Dispatch's state settlement (settler-requests).

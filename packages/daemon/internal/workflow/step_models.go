@@ -96,7 +96,7 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 		var issues []string
 		var err error
 		if isState {
-			if seen, err = e.testingReadOf(ctx, tx, state.Key); seen.decides {
+			if seen, err = e.testingReadOf(ctx, tx, state.Key); len(seen.moves) != 0 {
 				issues = []string{state.Key}
 			}
 		} else {
@@ -133,43 +133,65 @@ func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fa
 	return withAppliedFact(ctx, applied)
 }
 
-// testingRead is what one read finds of the testing move a check state event of issue can decide
-// (testingReadOf): decides, whether the issue stands in testing with its tester's completion
-// standing on the tester's row of the step it stands at, and, where it does, the issue's
-// generation and that row's step, entry and completion.
+// testingRead is every completed testing step a state event of issue can decide, in task order.
+// Its transaction must see the same set and the same entry and completion on each step.
 type testingRead struct {
-	issue      string
-	decides    bool
-	generation uint64
-	task       string
-	place      int
-	entry      int64
-	completed  time.Time
+	issue string
+	moves []testingReadMove
 }
 
-// same is whether r and o found the same move, the completions compared as instants, since the
-// store answers a time with a location of its own.
+type testingReadMove struct {
+	generation     uint64
+	task           string
+	place          int
+	entry          int64
+	commit, record string
+	version        int
+	completed      time.Time
+}
+
+// same compares the completions as instants: the store may answer with a different location.
 func (r testingRead) same(o testingRead) bool {
-	return r.issue == o.issue && r.decides == o.decides && r.generation == o.generation && r.task == o.task &&
-		r.place == o.place && r.entry == o.entry && r.completed.Equal(o.completed)
+	if r.issue != o.issue || len(r.moves) != len(o.moves) {
+		return false
+	}
+	for i, move := range r.moves {
+		other := o.moves[i]
+		if move.generation != other.generation || move.task != other.task || move.place != other.place ||
+			move.entry != other.entry || move.commit != other.commit || move.record != other.record ||
+			move.version != other.version || !move.completed.Equal(other.completed) {
+			return false
+		}
+	}
+	return true
 }
 
-// testingReadOf reads in tx what a check state event of key can decide of its testing move
-// (testingRead), from the tester's row of the step the issue stands at (phaseRow). ReadFact reads
-// it before the event's transaction, and the transaction reads it again under the fact lock
-// (staleTestingRead).
+// testingReadOf reads every task whose tester completed its current testing step. ReadFact reads
+// it before the event's transaction; staleTestingRead compares it with the transaction's read.
 func (e *Engine) testingReadOf(ctx context.Context, tx pgx.Tx, key string) (testingRead, error) {
 	read := testingRead{issue: key}
 	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil || issue.Phase != phase.Testing {
+	if err != nil || issue == nil {
 		return read, err
 	}
-	row, err := e.phaseRow(ctx, tx, *issue, claim.RoleTester)
-	if err != nil || !row.Completed() {
+	scopes, err := e.scopes(ctx, tx, *issue)
+	if err != nil {
 		return read, err
 	}
-	read.decides, read.generation = true, issue.Generation
-	read.task, read.place, read.entry, read.completed = row.StepTask, row.StepPlace, row.Entry, row.CompletedAt
+	for _, scope := range scopes {
+		if scope.issue.Phase != phase.Testing {
+			continue
+		}
+		row, err := e.phaseRowOn(ctx, tx, scope.issue, scope.walk, claim.RoleTester)
+		if err != nil {
+			return read, err
+		}
+		if row.Completed() {
+			read.moves = append(read.moves, testingReadMove{generation: issue.Generation, task: row.StepTask,
+				place: row.StepPlace, entry: row.Entry, commit: row.HandoffCommit, record: row.HandoffRecord,
+				version: row.HandoffVersion, completed: row.CompletedAt})
+		}
+	}
 	return read, nil
 }
 
@@ -187,7 +209,7 @@ func (e *Engine) staleTestingRead(ctx context.Context, tx pgx.Tx, key string) er
 		return nil
 	}
 	now, err := e.testingReadOf(ctx, tx, key)
-	if err != nil || !now.decides || now.same(*applied.testing) {
+	if err != nil || len(now.moves) == 0 || now.same(*applied.testing) {
 		return err
 	}
 	return fmt.Errorf("the testing move of %s changed between the read before its check state's transaction and the transaction: %w", key, intake.ErrStaleRead)

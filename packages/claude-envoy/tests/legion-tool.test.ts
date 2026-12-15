@@ -185,6 +185,10 @@ const grantRequest = {
  *  write makes that directory itself, as it does in a fresh session. */
 const scratch = temporaryDirectories("claude-envoy-legion-tool-")
 
+async function expectVerdictRefused(run: () => Promise<unknown>): Promise<void> {
+  await expect(run()).rejects.toThrow("VERDICT_NOT_TAKEN")
+}
+
 test("answerLegionTool tells the host an update answered, after marking it in the session's state directory, and nothing of a completion or a look", async () => {
   const { client, requests } = await daemon({ state: stateAtPhase("testing") })
   const stateDirectory = join(scratch(), "sessions", SESSION_OF_THE_PANE)
@@ -221,9 +225,9 @@ test("answerLegionTool tells the host an update answered, after marking it in th
   // A step's completion carrying a verdict is refused before it reaches the daemon, and tells the
   // host nothing.
   const sent = requests.length
-  await expect(
-    answerLegionTool(runtime, { op: "handoff_complete", summary: "tested", verdict: "pass" }, hook),
-  ).rejects.toThrow("VERDICT_NOT_TAKEN")
+  await expectVerdictRefused(() =>
+    answerLegionTool(runtime, { op: "handoff_complete", summary: "tested", verdict: "pass" }, hook)
+  )
   expect(requests).toHaveLength(sent)
   expect(calls).toEqual([])
   expect(updateAnsweredMarked(stateDirectory)).toBe(false)
@@ -477,13 +481,13 @@ test("handoff_complete finds the record and commit for the issue's phase and the
     },
   ])
   // The same completion carrying a verdict is refused before any lookup or request.
-  await expect(
+  await expectVerdictRefused(() =>
     executeLegionTool(runtime, {
       op: "handoff_complete",
       summary: "Implemented it.",
       verdict: "pass",
-    }),
-  ).rejects.toThrow("VERDICT_NOT_TAKEN")
+    })
+  )
   expect(lookups).toEqual(["implementing implementer"])
   expect(requests).toHaveLength(3)
 })

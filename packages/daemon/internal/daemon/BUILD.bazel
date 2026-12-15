@@ -2,6 +2,14 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "GROUPS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
+# The dedicated check-states unit runs these tests; daemon_test and its group parts run every other
+# test.
+CHECK_STATES_TESTS = [
+    "TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed",
+    "TestTheCheckStatesCatchUpResumesPageByPage",
+    "TestTheDaemonWiresTheTestingMoveToReadEveryCheck",
+]
+
 go_library(
     name = "daemon",
     srcs = [
@@ -105,6 +113,7 @@ go_library(
         "stranded.go",
         "supervisor.go",
         "task_text_send.go",
+        "testing_head_read.go",
         "tools.go",
         "wake.go",
         "wake_set.go",
@@ -334,6 +343,7 @@ go_test(
         "catch_up_settling_test.go",
         "catchup_duplicate_bus_test.go",
         "changes_request_delivery_test.go",
+        "check_states_catchup_pages_test.go",
         "check_states_catchup_test.go",
         "check_states_live_broker_test.go",
         "check_states_live_ci_move_test.go",
@@ -349,6 +359,7 @@ go_test(
         "check_states_live_serial_test.go",
         "check_states_live_test.go",
         "check_states_test.go",
+        "check_states_upgrade_gap_test.go",
         "check_states_wiring_test.go",
         "check_wake_test.go",
         "checker_wait_fences_test.go",
@@ -1024,6 +1035,7 @@ go_test(
         "task_text_send_test.go",
         "terminal_fact_behind_the_serializer_test.go",
         "tester_withdrawal_interleave_test.go",
+        "testing_head_read_test.go",
         "testpg_disk_test.go",
         "tls_timeout_test.go",
         "tools_test.go",
@@ -1060,11 +1072,11 @@ go_test(
         "workspace_reader_no_reader_test.go",
         "workspace_release_confirmation_test.go",
     ],
-    # The race legs' last group, and every test no group names (test_groups.bzl); the plugin-pack
-    # job's tests are daemon_plugin_pack_test's.
+    # The race legs' last group, and every test no group names (test_groups.bzl), less the tests
+    # the check-states unit runs; the plugin-pack job's tests are daemon_plugin_pack_test's.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
+        anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK + CHECK_STATES_TESTS),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
     embed = [":daemon"],
@@ -1361,18 +1373,14 @@ go_test_part(
 )
 
 # The check-states job's race unit (daemon-go/check-states-race): the two boot catch-up tests and
-# the testing-move wiring test its checks name. The ordinary package groups run them too.
+# the testing-move wiring test its checks name, excluded from daemon_test.
 # keep
 go_test_part(
     name = "daemon_check_states_test",
     of = "daemon_test",
     args = [
         "-test.run",
-        anchored([
-            "TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed",
-            "TestTheCheckStatesCatchUpResumesPageByPage",
-            "TestTheDaemonWiresTheTestingMoveToReadEveryCheck",
-        ]),
+        anchored(CHECK_STATES_TESTS),
     ],
 )
 

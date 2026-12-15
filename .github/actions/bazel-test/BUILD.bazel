@@ -1,3 +1,21 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+# Checks result selection and missing-database skips using Go test output.
+harness_test(
+    name = "check_db_skips_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/actions/bazel-test",
+        "check-db-skips_test",
+    ],
+    data = [
+        "check-db-skips.py",
+        "check-db-skips_test.py",
+        "//packages/daemon/internal/testpg/testdb:go_files",
+    ],
+    tags = ["no-sandbox"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",

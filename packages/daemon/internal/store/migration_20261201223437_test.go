@@ -384,6 +384,9 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // to a release that holds that migration does not run that way back. So the test queues a
 // branch-refused notice and controller notice after that way back ran, and block A deletes both.
 //
+// Before the way back the test checks that the store holds check_state_cursors, so the chain it
+// runs takes this release's check-state ways back and the comparison after them covers their drops.
+//
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
 // then holds that column, which the store it is compared with lacks. Block A without
 // branch-refused among its notice kinds leaves the two branch-refused rows, and the test fails at
@@ -392,6 +395,9 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
 	migrateThrough(t, store, phaseReturnToVersion)
+	if !tableExists(t, store, "check_state_cursors") {
+		t.Fatal("the store migrated through 20261207134406 lacks check_state_cursors, so the way back runs no check-state migration's way back")
+	}
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)

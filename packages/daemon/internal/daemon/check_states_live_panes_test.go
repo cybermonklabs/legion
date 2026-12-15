@@ -62,8 +62,8 @@ const statesBrokerPIDEnv = "nats_pid"
 // statesTesterProvider is the provider name of the testers' model stand-in in the run's models.yml.
 const statesTesterProvider = "statestester"
 
-// statesTester is who an issue's tester is: none the run drives (B1's group, whose tester the
-// daemon starts as a placeholder), a real pane, or the driver registered as that tester.
+// statesTester is who an issue's tester is: none the run drives (the ci-results-from-record group,
+// whose tester the daemon starts as a placeholder), a real pane, or the driver registered as that tester.
 type statesTester int
 
 const (

@@ -15,6 +15,8 @@ This package has no `AGENTS.md`.
   It removes a first-seen fact's mark when the fact is unspent or a production-check report is refused.
   That permits a later delivery to be judged again.
   Intake acknowledges the message after that commit (`internal/intake/consume.go`).
+  A handler that finds, under the fact lock, that what its `Reader` read before the transaction no longer stands (`internal/intake/reads.go`) refuses the transaction with `ErrStaleRead`.
+  `ApplyFact` then reads the fact again and applies it in a new transaction, up to three attempts in all (`internal/intake/facts.go`).
 
 - The rules that decide what an event does to the durable record are pure functions (`internal/classify`).
 
@@ -91,6 +93,18 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - Phase state lives in `internal/record` and the daemon's Postgres tables, not in GitHub or Dispatch labels.
   A role requests a phase move through `handoff_complete`, `request_backward_move` or its architect's `sign_off`; the workflow also acts on the named GitHub review and merge events (`internal/workflow/engine.go`).
+  Dispatch's `check.state_changed` events decide a completed tester's move from testing, by the check states at the head the tester tested (`internal/workflow/check_states.go`).
+  The workflow holds each event's state, head set and serial whether or not it has recorded the issue, so an issue's first testing move reads the states Dispatch published before its record.
+  So every issue of the project costs rows, recorded or not: one `check_state_sets` row per repository and head, one `check_states` row per repository, head and check, one `check_state_serials` row per serial, and one `check_state_cursors` row once the boot's catch-up has read it with no record.
+  Nothing prunes them.
+  The move reads nothing of Dispatch: it waits until the daemon holds every state event through the serial of the tester's test record.
+  A pull request synchronize, a reopen or a read of the pull request at the head the record holds decides the move again.
+  The move decides that the pull request left the tested head only on a GitHub read of it answered after the tester's completion (`formerHead`), so a CI check that has not ended at the tested head waits for such a read.
+  The tester's completion, or a head move while the move waits, queues a `testing_head_read` outbox row due 30 seconds later (`internal/daemon/testing_head_read.go`).
+  The row finishes with no GitHub call once the record holds such a read; otherwise it reads the pull request, up to five attempts, and at that bound holds the task in testing and tells the architect.
+  A GitHub read sent before the tester's cleanup push and answered after its completion can still show the head before the push, within the 30 seconds a read is bounded by; closing that window needs each read's request time kept beside the pull request's read time.
+  The boot's catch-up lists every issue of the project and reads each one's event log after its durable cursor, `issues.check_states_seq` for a recorded issue and `check_state_cursors` for one with no record, and passes over an issue whose cursor has reached the last sequence the listing names (`internal/daemon/check_states_catchup.go`).
+  Before the durable consumers start it reads only the recorded issues that are neither done nor lingering; it reads every other listed issue after they start, in the background.
 
 - `sessionStatusWrite` in `internal/workflow/engine.go` sets back a tree session's lifecycle-status write and an outside session's write on a running root.
   An owning architect may end or park a child it owns; a person's move or the daemon's own status write can take a running tree out of the workflow.

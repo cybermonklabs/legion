@@ -1,5 +1,11 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# The dedicated check-states unit runs these tests; the leg runs every other test.
+CHECK_STATES_TESTS = [
+    "TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead",
+    "TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices",
+]
+
 go_library(
     name = "record",
     srcs = [
@@ -238,6 +244,10 @@ go_test(
         "worker_claim_test.go",
         "workspace_no_reader_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(CHECK_STATES_TESTS),
+    ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/daemon:tree",  # keep
@@ -280,17 +290,13 @@ go_test(
     ],
 )
 
-# The check-states job's plain unit (daemon-go/check-states): the state-store and stored-notice
-# migration tests its checks name, under one name at every head. record_test runs them too.
+# The check-states job's plain unit runs the tests excluded from record_test.
 # keep
 go_test_part(
     name = "record_check_states_test",
     of = "record_test",
     args = [
         "-test.run",
-        anchored([
-            "TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead",
-            "TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices",
-        ]),
+        anchored(CHECK_STATES_TESTS),
     ],
 )

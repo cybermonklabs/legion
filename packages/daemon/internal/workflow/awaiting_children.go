@@ -528,8 +528,7 @@ func openChildNames(open []record.OpenChild) string {
 // the phase-finished notice it replaces carried, and the phase the parent left; it carries no
 // verdict: the tester's notice holds none, and a deployment role's pass or fail is in the held
 // start's cause (heldCause). The architect's levers are the children: the notice names no move of
-// a child under another started issue, which would make that issue wait too
-// (dispatch://INFRA-3320 R11).
+// a child under another started issue, which would make that issue wait too.
 func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold, returns childrenReturn) record.Notice {
 	reason := fmt.Sprintf("%s is in awaiting_children, holding the start of %s: %s. No phase of %s starts while Dispatch shows an open child under it: %s.",
 		parent, returns.Held.named(), hold.Cause, parent, openChildNames(hold.Open)) + childCycleSentences(hold.Open)

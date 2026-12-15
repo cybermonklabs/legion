@@ -1233,7 +1233,8 @@ job_steps_test(
     ],
 )
 
-# test: .github/workflows/ci-job-test.yaml.
+# test: .github/workflows/ci-job-test.yaml. Its step "Test check-state database skip evidence"
+# reads SkipMessage in internal/testpg/testdb's testdb.go (go_files).
 job_steps_test(
     name = "test_steps",
     data = [
@@ -1256,6 +1257,7 @@ job_steps_test(
         "//:go_work",
         "//packages/contracts:api_documents",
         "//packages/daemon:go.mod",
+        "//packages/daemon/internal/testpg/testdb:go_files",
     ],
 )
 

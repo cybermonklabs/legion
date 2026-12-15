@@ -23,8 +23,11 @@
 -- tables empty. Without the way back, the rows this release held stand, and the roll-forward's
 -- catch-up of check states holds the state events the release before took as no fact, which come
 -- after its cursor. With it, and with the way back of 20261207134403_check_states_seq, which runs
--- with it, the roll-forward's first boot reads from the start the event log of each issue that is
--- not done and does not linger, and holds that issue's states again.
+-- with it, the roll-forward's catch-up reads each issue's event log after a cursor of 0 and holds
+-- that issue's states again: the recorded issues that are not done and do not linger at the boot,
+-- before the durable consumers start, and every other issue Dispatch's listing names once they
+-- run. A rollback past this migration runs the way back of 20261207134404_check_state_serials
+-- first, which drops check_state_cursors, the cursors of the issues the workflow holds no row of.
 --
 --   begin;
 --   drop table if exists check_states;

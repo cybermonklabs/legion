@@ -263,6 +263,11 @@ jobs:
           cache: false
       - name: Test the red-at-base tool (a scratch repository)
         run: .github/scripts/harness-pool.sh start scripts/red-at-base.test.sh bash scripts/red-at-base.test.sh
+      - name: Test the census of the tests a change adds or changes (fixture repositories)
+        run: ../../.github/scripts/harness-pool.sh start scripts/red-at-base/census_test.py python3 -m unittest -v census_test
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        working-directory: scripts/red-at-base
       - name: Test the build cache prune of the cache fills
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cache-working-set.test.sh .github/scripts/go-cache-working-set.test.sh
       - name: Test the testcontainers link check
@@ -279,6 +284,11 @@ jobs:
           .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
       - name: Test the shared workflow expression and matrix reader
         run: .github/scripts/harness-pool.sh start .github/scripts/workflow-expressions.test.sh bash .github/scripts/workflow-expressions.test.sh
+      - name: Test check-state database skip evidence
+        run: ../../../.github/scripts/harness-pool.sh start .github/actions/bazel-test/check-db-skips_test.py python3 -m unittest -v check-db-skips_test
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        working-directory: .github/actions/bazel-test
       - name: Test the memory-guard stable proof declaration
         run: ./harness-pool.sh start .github/scripts/memory_guard_proof_test.py python3 -m unittest -v memory_guard_proof_test
         env:

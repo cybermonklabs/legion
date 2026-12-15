@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -55,6 +57,22 @@ func TestOnlyTheStateEventMovesTheTester(t *testing.T) {
 	assertPhase(t, r.pool, phase.Testing)
 
 	r.complete(headOne, 2)
+	assertPhase(t, r.pool, phase.Reviewing)
+}
+
+// The tester completes at H1 naming serial 2 while the daemon holds serial 2 alone: k1 yes and
+// the set k1 and k2. The move waits for the fence, since serial 1 is not held. The live event of
+// serial 1 then brings k2 yes, which reaches the fence and moves the issue on the states held.
+func TestACompletionMissingSerialOneWaitsForItsLiveEvent(t *testing.T) {
+	t.Parallel()
+	r := newStatesRig(t, phase.Testing)
+	r.states(headOne, 2, ofSet(passOf("k1", "tester"), "k1", "k2"))
+	r.complete(headOne, 2)
+	r.waitsFor(headOne, "fence")
+	r.states(headOne, 1, passOf("k2", "tester"))
+	if held := r.held(headOne); held.States["k2"].State != "yes" || !slices.Equal(held.Checks, []string{"k1", "k2"}) {
+		t.Fatalf("after the event of serial 1 the daemon holds %+v at %s, want k2 yes in the set k1 and k2", held, headOne)
+	}
 	assertPhase(t, r.pool, phase.Reviewing)
 }
 
@@ -148,10 +166,13 @@ func TestAnUnknownStateWordAtTheFirstSerialHoldsTheFence(t *testing.T) {
 // The move reads the states at the head the tester's record names, not at the head of the pull
 // request on record: k1 and k2 read yes from the tester at H1, and k2 reads no at H2, where the
 // pull request now stands. A record of H1 goes to reviewing, and one of H2 goes back to
-// implementing naming k2. Reading CI checks too, k3 has no result at H1 and its job has not ended,
-// but k3 reads yes at H2. The move waits while H1 is the pull request's head, and goes back once
-// the pull request stands at H2, whether that is known at the completion or learned from a
-// synchronize while the move waits. Both tasks name k3 and the two heads.
+// implementing naming k2.
+// Reading CI checks too, k3 has no result at H1 and its job has not ended, but k3 reads yes at H2.
+// At the tester's completion the move waits for k3 while the recorded head is not the tested head,
+// even where the pull request already stands at a different head: only a GitHub read answered
+// after the completion that finds the pull request at a head other than the tested one sends the
+// task back, naming that head, whether the record held that head at the completion or a
+// synchronize brought it there later. Both tasks name k3 and the two heads.
 func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -196,6 +217,11 @@ func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 		r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Waiting)
 		r.states(headTwo, 4, passOf("k1", "tester"), passOf("k2", "tester"), k3Passed)
 		r.complete(headOne, 6)
+		assertPhase(t, r.pool, phase.Testing)
+		if reads := r.headReads(); reads != 1 {
+			t.Fatalf("after the completion the outbox holds %d reads of the pull request, want one", reads)
+		}
+		r.read(headTwo, r.afterCompletion(time.Second))
 		movedBack(r)
 
 		// The two strict decoders read the actual notice the move queued, including moved_to.
@@ -211,6 +237,57 @@ func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 		}
 	})
 
+	t.Run("the tester's cleanup head is newer than the recorded head: the completion waits", func(t *testing.T) {
+		// The tester pushes its neutral cleanup commit (headTwo) and hands off there before the
+		// daemon applies GitHub's synchronize, so the pull request on record still stands at the
+		// pre-cleanup head (headOne, seeded by newStatesRig). A CI check has no result at the
+		// cleanup head. The completion must wait for a read of the pull request, not send the
+		// task back as a pull request that moved away.
+		r := newStatesRig(t, phase.Testing)
+		r.engine.cfg.TestingLeavesCI = false
+		r.states(headTwo, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Waiting)
+		r.complete(headTwo, 3)
+		r.waitsFor(headTwo, waitsForHead, "k3")
+		// The synchronize onto the cleanup head keeps the wait, since the recorded head is now the
+		// tested head; the CI result there then moves the task on.
+		if result, err := intake.ApplyFact(t.Context(), r.pool, "github", "synchronize-to-cleanup", intake.PullRequestSynchronized{
+			Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208", Before: headOne, HeadSHA: headTwo,
+		}, r.engine, admissionStub{}); err != nil || result.Refusal != nil {
+			t.Fatalf("apply the synchronize from %s to %s: %+v, %v", headOne, headTwo, result.Refusal, err)
+		}
+		assertPhase(t, r.pool, phase.Testing)
+		r.states(headTwo, 4, k3Passed)
+		assertPhase(t, r.pool, phase.Reviewing)
+	})
+
+	t.Run("an intermediate synchronize does not leave the tested head", func(t *testing.T) {
+		r := newStatesRig(t, phase.Testing)
+		r.engine.cfg.TestingLeavesCI = false
+		r.states(headThree, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Waiting)
+		r.complete(headThree, 3)
+		r.waitsFor(headThree, waitsForHead, "k3")
+		for _, move := range []struct{ before, after string }{
+			{headOne, headTwo}, {headTwo, headThree},
+		} {
+			if result, err := intake.ApplyFact(t.Context(), r.pool, "github", "sync-"+move.after, intake.PullRequestSynchronized{
+				Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208", Before: move.before, HeadSHA: move.after,
+			}, r.engine, admissionStub{}); err != nil || result.Refusal != nil {
+				t.Fatalf("synchronize %s to %s: %+v, %v", move.before, move.after, result.Refusal, err)
+			}
+			assertPhase(t, r.pool, phase.Testing)
+		}
+		if result, err := intake.ApplyFact(t.Context(), r.pool, "github", "sync-away", intake.PullRequestSynchronized{
+			Repo: statesRepo, Number: 42, Branch: "legion/LEGION-208", Before: headThree, HeadSHA: headEarlier,
+		}, r.engine, admissionStub{}); err != nil || result.Refusal != nil {
+			t.Fatalf("synchronize away from tested head: %+v, %v", result.Refusal, err)
+		}
+		assertPhase(t, r.pool, phase.Testing)
+		r.read(headEarlier, r.afterCompletion(time.Second))
+		failing := failingOf("k3", "no", "no_result")
+		failing.MovedTo = headEarlier
+		r.movedBackFailing(headThree, failing)
+	})
+
 	t.Run("the tested head is replaced while the move waits", func(t *testing.T) {
 		r := newStatesRig(t, phase.Testing)
 		r.engine.cfg.TestingLeavesCI = false
@@ -223,6 +300,8 @@ func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 		}, r.engine, admissionStub{}); err != nil || result.Refusal != nil {
 			t.Fatalf("apply the synchronize from %s to %s: %+v, %v", headOne, headTwo, result.Refusal, err)
 		}
+		assertPhase(t, r.pool, phase.Testing)
+		r.read(headTwo, r.afterCompletion(time.Second))
 		movedBack(r)
 
 		r.states(headTwo, 4, k3Passed)
@@ -233,93 +312,52 @@ func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 	})
 }
 
-// A tester's row naming no head, which the route never writes in testing, neither moves the
-// issue nor sends a wait notice, even when every check passes at the pull request's head.
-func TestATesterRowNamingNoHeadMovesNothing(t *testing.T) {
+// A tester's completion naming no head or no serial, which the route refuses, neither moves the
+// issue nor sends a wait notice. A later state event does not change that; a corrected completion
+// naming both fields does move it.
+func TestATesterRowMissingItsHeadOrSerialMovesNothing(t *testing.T) {
 	t.Parallel()
-	r := newStatesRig(t, phase.Testing)
-	r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"))
-
-	apply := func(completion intake.HandoffComplete) {
-		t.Helper()
-		if result, err := intake.ApplyFact(t.Context(), r.pool, "api", completion.HandoffRecord, completion, r.engine, admissionStub{}); err != nil || result.Refusal != nil {
-			t.Fatalf("apply the tester's completion naming head %q: %+v, %v", completion.Commit, result.Refusal, err)
-		}
+	for _, tc := range []struct {
+		name, head, warning string
+		serial              *int64
+	}{
+		{"no head", "", "workflow: the testing move has no tested head; the completion route refuses such a completion", new(int64(2))},
+		{"no serial", headOne, "workflow: the testing move has no check states serial; the completion route refuses such a completion", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStatesRig(t, phase.Testing)
+			r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"))
+			apply := func(completion intake.HandoffComplete) {
+				t.Helper()
+				if result, err := intake.ApplyFact(t.Context(), r.pool, "api", completion.HandoffRecord, completion, r.engine, admissionStub{}); err != nil || result.Refusal != nil {
+					t.Fatalf("apply tester completion: %+v, %v", result.Refusal, err)
+				}
+			}
+			stays := func(after string) {
+				t.Helper()
+				assertPhase(t, r.pool, phase.Testing)
+				if notices := noticesOf(t, r.pool, "LEGION-208", "phase-finished"); len(notices) != 0 {
+					t.Fatalf("after %s, phase-finished notices = %+v, want none", after, notices)
+				}
+				if starts := len(superviseRowsOf(t, r.pool, "LEGION-208", "start")); starts != 0 {
+					t.Fatalf("after %s, %d workers started, want none", after, starts)
+				}
+				if lines := r.lines(tc.warning); len(lines) != 1 || lines[0]["level"] != "WARN" {
+					t.Fatalf("after %s, warning lines = %+v, want one warning", after, lines)
+				}
+			}
+			completion := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester,
+				Claim: "test-claim", Summary: "Every check passes.", Commit: tc.head, HandoffRecord: "test-1",
+				HandoffVersion: 1, StatesSerial: tc.serial}
+			apply(completion)
+			stays("the incomplete completion")
+			r.states(headOne, 3, ofSet(passOf("k1", "tester"), "k1", "k2"))
+			stays("the later state event")
+			completion.Commit, completion.HandoffRecord, completion.HandoffVersion, completion.StatesSerial = headOne, "test-2", 2, new(int64(3))
+			apply(completion)
+			assertPhase(t, r.pool, phase.Reviewing)
+		})
 	}
-	staysInTesting := func(after string) {
-		t.Helper()
-		assertPhase(t, r.pool, phase.Testing)
-		if finishedNotices := noticesOf(t, r.pool, "LEGION-208", "phase-finished"); len(finishedNotices) != 0 {
-			t.Fatalf("after %s, phase-finished notices = %+v, want none", after, finishedNotices)
-		}
-		if starts := len(superviseRowsOf(t, r.pool, "LEGION-208", "start")); starts != 0 {
-			t.Fatalf("after %s, %d workers started, want none", after, starts)
-		}
-		lines := r.lines("workflow: the testing move has no tested head; the completion route refuses such a completion")
-		if len(lines) != 1 || lines[0]["level"] != "WARN" {
-			t.Fatalf("after %s, log lines for the missing tested head = %+v, want one warning", after, lines)
-		}
-	}
-
-	completion := intake.HandoffComplete{
-		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
-		Commit: "", HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(2)),
-	}
-	apply(completion)
-	staysInTesting("the completion naming no head")
-
-	r.states(headOne, 3, ofSet(passOf("k1", "tester"), "k1", "k2"))
-	staysInTesting("the later state event")
-
-	completion.Commit, completion.HandoffRecord, completion.HandoffVersion, completion.StatesSerial = headOne, "test-2", 2, new(int64(3))
-	apply(completion)
-	assertPhase(t, r.pool, phase.Reviewing)
-}
-
-// A tester's row naming no check states serial, which the route never writes (it refuses a
-// completion whose test record carries none, CHECK_STATES_SERIAL_REQUIRED), neither moves the
-// issue nor sends a wait notice, even when every check passes at the tested head and later state
-// events arrive: the move never reads an absent serial as 0. The tester's completion naming a
-// record that carries a serial moves it.
-func TestATesterRowNamingNoSerialMovesNothing(t *testing.T) {
-	t.Parallel()
-	r := newStatesRig(t, phase.Testing)
-	r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"))
-
-	apply := func(completion intake.HandoffComplete) {
-		t.Helper()
-		if result, err := intake.ApplyFact(t.Context(), r.pool, "api", completion.HandoffRecord, completion, r.engine, admissionStub{}); err != nil || result.Refusal != nil {
-			t.Fatalf("apply the tester's completion naming serial %s: %+v, %v", serialText(completion.StatesSerial), result.Refusal, err)
-		}
-	}
-	staysInTesting := func(after string) {
-		t.Helper()
-		assertPhase(t, r.pool, phase.Testing)
-		if finishedNotices := noticesOf(t, r.pool, "LEGION-208", "phase-finished"); len(finishedNotices) != 0 {
-			t.Fatalf("after %s, phase-finished notices = %+v, want none", after, finishedNotices)
-		}
-		if starts := len(superviseRowsOf(t, r.pool, "LEGION-208", "start")); starts != 0 {
-			t.Fatalf("after %s, %d workers started, want none", after, starts)
-		}
-		lines := r.lines("workflow: the testing move has no check states serial; the completion route refuses such a completion")
-		if len(lines) != 1 || lines[0]["level"] != "WARN" {
-			t.Fatalf("after %s, log lines for the missing serial = %+v, want one warning", after, lines)
-		}
-	}
-
-	completion := intake.HandoffComplete{
-		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
-		Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1,
-	}
-	apply(completion)
-	staysInTesting("the completion naming no serial")
-
-	r.states(headOne, 3, ofSet(passOf("k1", "tester"), "k1", "k2"))
-	staysInTesting("the later state event")
-
-	completion.HandoffRecord, completion.HandoffVersion, completion.StatesSerial = "test-2", 2, new(int64(3))
-	apply(completion)
-	assertPhase(t, r.pool, phase.Reviewing)
 }
 
 // The architect's one phase-finished notice of either testing move is the tester's, of testing,

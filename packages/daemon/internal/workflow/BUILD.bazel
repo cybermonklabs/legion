@@ -1,6 +1,18 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
+# The dedicated check-states unit runs these tests; the leg runs every other test.
+CHECK_STATES_TESTS = [
+    "TestOnlyTheStateEventMovesTheTester",
+    "TestTheMoveReadsTheStatesAtTheTestedHead",
+    "TestJudgeStates",
+    "TestTheTestingMoveStateTable",
+    "TestATestingStepPassesWhenItsChecksPass",
+    "TestAFailStateBeforeTheTesterCompletesStartsNothing",
+    "TestTheTestingMoveWaitsForCanonicalRepositoryStates",
+    "TestTheTestingMoveReadsTheCanonicalRepositoryKey",
+]
+
 go_library(
     name = "workflow",
     srcs = [
@@ -149,8 +161,10 @@ go_test(
         "check_backoff_test.go",
         "check_late_report_test.go",
         "check_of_each_merge_test.go",
+        "check_states_former_head_test.go",
         "check_states_judge_test.go",
         "check_states_move_test.go",
+        "check_states_multi_read_test.go",
         "check_states_restart_test.go",
         "check_states_store_test.go",
         "check_states_tasks_test.go",
@@ -463,6 +477,10 @@ go_test(
         "working_copy_name_test.go",
         "workspace_after_release_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(CHECK_STATES_TESTS),
+    ],  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
@@ -525,24 +543,14 @@ go_test(
     ],
 )
 
-# The check-states job's plain unit (daemon-go/check-states): the testing move's tests its checks
-# name, under one name at every head. workflow_test runs them too.
+# The check-states job's plain unit runs the tests excluded from workflow_test.
 # keep
 go_test_part(
     name = "workflow_check_states_test",
     of = "workflow_test",
     args = [
         "-test.run",
-        anchored([
-            "TestOnlyTheStateEventMovesTheTester",
-            "TestTheMoveReadsTheStatesAtTheTestedHead",
-            "TestJudgeStates",
-            "TestTheTestingMoveStateTable",
-            "TestATestingStepPassesWhenItsChecksPass",
-            "TestAFailStateBeforeTheTesterCompletesStartsNothing",
-            "TestTheTestingMoveWaitsForCanonicalRepositoryStates",
-            "TestTheTestingMoveReadsTheCanonicalRepositoryKey",
-        ]),
+        anchored(CHECK_STATES_TESTS),
     ],
 )
 

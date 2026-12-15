@@ -16,8 +16,8 @@ const phaseVerdictGoneVersion = 20261207134405
 // failure to read that block names it.
 const phaseVerdictGoneRelease = "the release whose record keeps no verdict of the tester's"
 
-// 20261207134405 keeps phases.verdict, gives it the empty string as a default, and adds
-// phases.states_serial at 0 on every row the release before wrote. It moves the verdict of a
+// 20261207134405 keeps phases.verdict without a default, and adds phases.states_serial at 0
+// on every row the release before wrote. It moves the verdict of a
 // phase-finished notice of the phase step that the release before queued, a role of the
 // deployment's pass or fail, to step_verdict, and strips the tester's: without the move the
 // checker's notice loses its fail, and without the strip the tester's keeps the key. The way back
@@ -66,10 +66,12 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	if got, want := rowsAsText(t, store, `select row(role, verdict, states_serial, summary)::text from phases`), []string{"(tester,pass,0,tested)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the tester's row after the migration = %v, want %v: kept as the release before wrote it, at serial 0", got, want)
 	}
-	// An insert that names no verdict takes the new default, '', which the release before reads as
-	// no verdict. PutPhase, the one insert of either release, names the column, so the default holds
-	// for any other statement that writes a phases row.
-	exec(`insert into phases (issue, role, claim, handoff_commit, rounds, summary) values ('ACME-1', 'reviewer', 'reviewer-claim', '', 0, '')`)
+	// PutPhase names verdict on every insert. A statement that omits the non-null column must not
+	// silently gain a verdict from a schema default.
+	if _, err := store.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, summary) values ('ACME-1', 'reviewer', 'reviewer-claim', '', 0, '')`); err == nil {
+		t.Fatal("a phase insert without verdict succeeded; want the non-null column to be required")
+	}
+	exec(`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, summary) values ('ACME-1', 'reviewer', 'reviewer-claim', '', 0, '', '')`)
 	if got, want := rowsAsText(t, store, `select row(role, verdict)::text from phases where role = 'reviewer'`), []string{"(reviewer,\"\")"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the reviewer's row this release inserted = %v, want %v", got, want)
 	}
@@ -153,12 +155,12 @@ func TestTheVerdictWayBackReopensEachTesterWhoseIssueWaitsInTesting(t *testing.T
 		('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'testing', 'A', 3),
 		('ACME-2', 'ACME-2', 'ACME', 'root', 'testing', 1, 'testing', 'B', 3),
 		('ACME-3', 'ACME-3', 'ACME', 'root', 'reviewing', 1, 'in_progress', 'C', 3)`)
-	exec(`insert into phases (issue, role, claim, handoff_commit, handoff_record, handoff_version, rounds, summary, last_handoff,
+	exec(`insert into phases (issue, role, claim, handoff_commit, handoff_record, handoff_version, rounds, verdict, summary, last_handoff,
 		decision, completed_at, states_serial) values
-		('ACME-1', 'tester', 'tester-1', 'h1', 'test-ACME-1', 2, 1, 'tested', 'test-ACME-1', '{"state": "approved"}', now(), 7),
-		('ACME-1', 'implementer', 'implementer-1', 'h0', 'impl-ACME-1', 1, 1, 'built', 'h0', null, now(), 0),
-		('ACME-2', 'tester', 'tester-2', '', '', 0, 0, '', '', null, '0001-01-01 00:00:00+00', 0),
-		('ACME-3', 'tester', 'tester-3', 'h3', 'test-ACME-3', 1, 1, 'tested', 'test-ACME-3', null, now(), 0)`)
+		('ACME-1', 'tester', 'tester-1', 'h1', 'test-ACME-1', 2, 1, '', 'tested', 'test-ACME-1', '{"state": "approved"}', now(), 7),
+		('ACME-1', 'implementer', 'implementer-1', 'h0', 'impl-ACME-1', 1, 1, '', 'built', 'h0', null, now(), 0),
+		('ACME-2', 'tester', 'tester-2', '', '', 0, 0, '', '', '', null, '0001-01-01 00:00:00+00', 0),
+		('ACME-3', 'tester', 'tester-3', 'h3', 'test-ACME-3', 1, 1, '', 'tested', 'test-ACME-3', null, now(), 0)`)
 	exec(`update phases set verdict = 'pass' where issue = 'ACME-3' and role = 'tester'`)
 
 	exec(wayBackOf(t, phaseVerdictGoneVersion, phaseVerdictGoneRelease))

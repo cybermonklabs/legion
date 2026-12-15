@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -22,24 +24,41 @@ import (
 // fact — read from that log and applied through the live decoder and the workflow's handler, so
 // the states and the heads' sets stand as the live events would have left them.
 //
-// Each issue keeps a cursor (issues.check_states_seq, record.Store.CheckStatesSeqs): the boot
-// reads only the events after it, a page of the log at a time (dispatch.Client.EventsPage). The
-// transaction of each state event the boot applies raises the cursor to that event
-// (checkStatesCursor), and after each page the cursor is raised to the page's last sequence, past
-// the events of other types; neither raise passes just below the first state event whose fact
-// failed to apply, or whose state this release does not know (intake.ErrUnknownCheckStateWord), so
-// the next boot reads that event again. Every issue starts at 0, the default of the migration that
-// adds the cursor, and 20261207134404_check_state_serials sets each back to 0, so the first
-// catch-up of each issue after either release reads its log from the start. An issue the workflow
-// records only later is read from the start at the boot after that, or before it, by the same
-// per-issue read (catchUpIssueStates), where its tester's completion waits on the fence with no
-// serial 1 held (readCheckStates). An interrupted runtime read keeps its progress until its retry
-// finishes.
+// Every issue keeps a durable cursor, recorded or not (record.Store.CheckStatesSeqs): a recorded
+// issue on its row (issues.check_states_seq), any other in check_state_cursors. The catch-up reads
+// an issue's log after that cursor, a page at a time (dispatch.Client.EventsPage), and advances it
+// only after the corresponding facts commit. A failed or unknown state event holds the cursor
+// below that event so the next boot reads it again. It reads an issue's log only where Dispatch's
+// project listing names a last sequence above the cursor (dispatch.IssueSummary.LastSeq), so a
+// quiet issue costs a boot no read. Migration 20261207134404 sets every recorded issue's cursor back
+// to 0, so the first boot after the upgrade reads each recorded issue's log from the start.
+//
+// The listing also names issues the workflow has not recorded, whose live events the workflow
+// holds even without an issue row (workflow's checkState). The boot reads, before the durable
+// consumers start, only the recorded issues that are not done and do not linger, the only ones
+// with a testing move to decide (catchUpCheckStates). It reads every other issue of the listing,
+// unrecorded, done or lingering, after the consumers start (catchUpListedCheckStates), so a project
+// of many such issues, every cursor at 0 on the first boot after the upgrade, holds no consumer
+// back. An unrecorded issue moves nothing until it is recorded and its tester completes, and that
+// move waits on its fence until the read holds every serial through the test record's.
 
-// checkStatesIssue is one issue the boot's catch-up of check states reads: its key and its cursor.
+// checkStatesIssue is one issue whose check states the boot's catch-up reads: its key, its durable
+// cursor, and lastSeq, the last sequence of its event log Dispatch's listing names, -1 for a
+// recorded issue the listing does not name.
 type checkStatesIssue struct {
-	key    string
-	cursor int64
+	key             string
+	cursor, lastSeq int64
+}
+
+// caughtUp says whether the listing names no event of i's log after its cursor.
+func (i checkStatesIssue) caughtUp() bool {
+	return i.lastSeq >= 0 && i.lastSeq <= i.cursor
+}
+
+// progress is how far the catch-up has read i's log before its first page: its cursor, finished
+// already where the listing names no event after it.
+func (i checkStatesIssue) progress() *checkStatesProgress {
+	return &checkStatesProgress{after: i.cursor, saved: i.cursor, done: i.caughtUp()}
 }
 
 // checkStatesProgress is how far one traversal of an issue's log read: after, the sequence of the
@@ -48,10 +67,11 @@ type checkStatesIssue struct {
 // the next boot reads again — one whose fact failed to apply, or one whose state this release does
 // not know — 0 for none; saved, the cursor the store holds as this traversal read it or last wrote
 // it; and done, whether the boot finished the issue, caught up or passed over. The boot
-// (workflowRuntime.checkStatesRead) and the runtime reader (readCheckStates) keep progress across
-// retries, so a retry reads on after the last event an attempt handled, even where an event holds
-// the cursor below it, and writes the page cursor an attempt lost after it handled events that
-// write nothing, even where the retry's page is empty.
+// (workflowRuntime.checkStatesRead) and the read after the consumers start
+// (catchUpListedCheckStates) keep progress across retries, so a retry reads on after the last
+// event an attempt handled, even where an event holds the cursor below it, and writes the page
+// cursor an attempt lost after it handled events that write nothing, even where the retry's page
+// is empty.
 type checkStatesProgress struct {
 	after, again, saved int64
 	done                bool
@@ -66,11 +86,11 @@ func (p checkStatesProgress) cursor() int64 {
 	return p.after
 }
 
-// catchUpCheckStates catches up the check states of every issue of the project that the workflow
-// records, is not done and does not linger, one after another, before the durable consumers start.
-// The workflow's handler holds the state of an issue in any phase it records; a state event can
-// move only an issue in testing whose tester completed (workflow's checkState and redecideTesting).
-// A done or lingering issue has no head left to test.
+// catchUpCheckStates is the boot's probe of check states: it catches up every issue of this
+// daemon's project the workflow records that is not done and does not linger, listed or not, one
+// after another, before the durable consumers start. It reads an issue's log only where the
+// listing names an event after the issue's cursor, or does not name the issue. It keeps every other
+// issue the listing names for catchUpListedCheckStates, which reads them after the consumers start.
 //
 // Each page of an issue's log follows the retry rule of every boot catch-up (readWithRetries): a
 // page Dispatch refuses is read again for an error Dispatch may stop giving, then the issue is
@@ -83,44 +103,18 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 	if w.dispatch == nil {
 		return nil
 	}
-	var issues []checkStatesIssue
-	listing, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
-	err := store.TransactWith(listing, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		recorded, err := w.records.Issues(ctx, tx)
-		if err != nil {
-			return err
-		}
-		keys := make([]string, 0, len(recorded))
-		for _, issue := range recorded {
-			if issue.Phase == phase.Done || issue.Lingers() {
-				continue
-			}
-			keys = append(keys, issue.Key)
-		}
-		cursors, err := w.records.CheckStatesSeqs(ctx, tx, keys)
-		if err != nil {
-			return err
-		}
-		issues = make([]checkStatesIssue, 0, len(keys))
-		for _, key := range keys {
-			issues = append(issues, checkStatesIssue{key: key, cursor: cursors[key]})
-		}
-		return nil
-	})
-	cancel()
+	probed, listed, err := w.checkStatesIssues(ctx)
 	if err != nil {
-		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			return &dispatch.TransientError{Err: fmt.Errorf("list the issues whose check states to catch up: %w", err)}
-		}
-		return fmt.Errorf("list the issues whose check states to catch up: %w", err)
+		return err
 	}
+	w.checkStatesListed = listed
 	if w.checkStatesRead == nil {
 		w.checkStatesRead = map[string]*checkStatesProgress{}
 	}
-	for _, issue := range issues {
+	for _, issue := range probed {
 		progress, ok := w.checkStatesRead[issue.key]
 		if !ok {
-			progress = &checkStatesProgress{after: issue.cursor, saved: issue.cursor}
+			progress = issue.progress()
 			w.checkStatesRead[issue.key] = progress
 		}
 		if progress.done {
@@ -134,13 +128,137 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 	return nil
 }
 
+// catchUpListedCheckStates catches up, one after another, every issue Dispatch's listing named at
+// the boot that its probe did not read (catchUpCheckStates): each issue of the project the
+// workflow has not recorded, and each recorded one that is done or lingers. run starts it beside
+// the durable consumers, after the boot, so neither holds the other up: a state event a consumer
+// delivers while this reads is applied twice at most, and the second application changes nothing,
+// since the store keeps a state and a head's set only over a lower sequence and holds a serial
+// once. It reads each issue as the probe does (catchUpIssueStates) and writes the same cursors. An
+// issue Dispatch does not answer for is read again after catchUpRetryDelay, on after the last event
+// its read handled; any other failure is logged, and the next boot reads the issue again after its
+// cursor. It returns once every issue is finished, or when ctx ends.
+func (w *workflowRuntime) catchUpListedCheckStates(ctx context.Context) {
+	delay := w.catchUpRetryDelay
+	if delay == 0 {
+		delay = catchUpRetryDelay
+	}
+	read := make(map[string]*checkStatesProgress, len(w.checkStatesListed))
+	for {
+		retry := false
+		for _, issue := range w.checkStatesListed {
+			progress, ok := read[issue.key]
+			if !ok {
+				progress = issue.progress()
+				read[issue.key] = progress
+			}
+			if progress.done {
+				continue
+			}
+			err := w.catchUpIssueStates(ctx, issue.key, progress)
+			if ctx.Err() != nil {
+				return
+			}
+			if dispatch.Unreachable(err) {
+				retry = true
+				w.log.Warn("the catch-up of the check states of a listed issue failed; retained for retry",
+					"issue", issue.key, "retryIn", delay, "error", err)
+				continue
+			}
+			progress.done = true
+			if err != nil {
+				w.log.Warn("the catch-up of the check states of a listed issue failed; its next boot reads them", "issue", issue.key, "error", err)
+			}
+		}
+		if !retry {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
+}
+
+// checkStatesIssues is every issue whose check states the boot's catch-up reads, each in key order
+// with its durable cursor and the last sequence the listing names: probed, each issue of this
+// daemon's project the workflow records that is not done and does not linger, whether the listing
+// names it or not; and listed, every other issue of the project the listing names. It reads
+// Dispatch outside the store transaction. The unpaged listing returns the project's whole issue
+// list; it rejects keys of other projects even if Dispatch answers one by mistake.
+func (w *workflowRuntime) checkStatesIssues(ctx context.Context) (probed, listed []checkStatesIssue, err error) {
+	listing, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
+	summaries, err := w.dispatch.ListIssues(listing, w.dispatchProject, nil)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return nil, nil, &dispatch.TransientError{Err: fmt.Errorf("list the project's issues for check states: %w", err)}
+		}
+		return nil, nil, fmt.Errorf("list the project's issues for check states: %w", err)
+	}
+	lastSeqs := make(map[string]int64, len(summaries))
+	for _, issue := range summaries {
+		if claim.IsIssueKey(issue.Key) && claim.KeyOfProject(w.dispatchProject, issue.Key) {
+			lastSeqs[issue.Key] = issue.LastSeq
+		}
+	}
+	listing, cancel = context.WithTimeout(ctx, programbound.Of(&bootTimeout))
+	err = store.TransactWith(listing, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		recorded, err := w.records.Issues(ctx, tx)
+		if err != nil {
+			return err
+		}
+		probes := make(map[string]bool, len(recorded))
+		for _, issue := range recorded {
+			if claim.KeyOfProject(w.dispatchProject, issue.Key) && issue.Phase != phase.Done && !issue.Lingers() {
+				probes[issue.Key] = true
+			}
+		}
+		keys := make([]string, 0, len(lastSeqs)+len(probes))
+		for key := range lastSeqs {
+			keys = append(keys, key)
+		}
+		for key := range probes {
+			if _, ok := lastSeqs[key]; !ok {
+				keys = append(keys, key)
+			}
+		}
+		slices.Sort(keys)
+		cursors, err := w.records.CheckStatesSeqs(ctx, tx, keys)
+		if err != nil {
+			return err
+		}
+		probed, listed = nil, nil
+		for _, key := range keys {
+			issue := checkStatesIssue{key: key, cursor: cursors[key], lastSeq: -1}
+			if lastSeq, ok := lastSeqs[key]; ok {
+				issue.lastSeq = lastSeq
+			}
+			if probes[key] {
+				probed = append(probed, issue)
+			} else {
+				listed = append(listed, issue)
+			}
+		}
+		return nil
+	})
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return nil, nil, &dispatch.TransientError{Err: fmt.Errorf("list the issues whose check states to catch up: %w", err)}
+		}
+		return nil, nil, fmt.Errorf("list the issues whose check states to catch up: %w", err)
+	}
+	return probed, listed, nil
+}
+
 // catchUpIssueStates reads key's event log on from progress a page at a time, each page under the
 // retry rule of every boot catch-up (readWithRetries), so each page read and the applications of
 // its events have a deadline of their own, and what each event applied is kept, in the cursor and
 // in progress, whatever a later event or page meets. It returns after the log's last page, when
 // readWithRetries passes over the issue, or with the error that fails the boot's attempt, progress
-// then holding the last event the retry reads on after. Outside the boot, readIssueStates runs it,
-// and readCheckStates retains transient failures for another read after a delay.
+// then holding the last event the retry reads on after.
 func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, key string, progress *checkStatesProgress) error {
 	for {
 		more := false
@@ -265,8 +383,10 @@ func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq
 // before the ways back recorded. Applying one again is safe: the store keeps a state and a head's
 // set only over a lower sequence (record.Store.PutCheckState, PutCheckSet), so an event the store
 // already holds changes nothing. Within one boot the id is the same, so a retry of the boot's
-// attempt does not apply an event twice. What it costs is one fact transaction per state event a
-// boot reads after the cursor, at a boot, before any consumer applies a fact.
+// attempt does not apply an event twice. What it costs is one fact transaction per state event the
+// catch-up reads after the cursor: at a boot, before any consumer applies a fact, for the issues
+// its probe reads (catchUpCheckStates), and beside the consumers for the rest of the listing
+// (catchUpListedCheckStates).
 func (w *workflowRuntime) applyCheckStateCatchUp(ctx context.Context, issue string, seq, cursor int64, fact intake.Fact) error {
 	id := fmt.Sprintf("check-states-catch-up:%s:%d:%s", issue, seq, w.bootID)
 	handlers := append(w.handlers[:len(w.handlers):len(w.handlers)], checkStatesCursor{records: w.records, issue: issue, seq: cursor})
@@ -289,91 +409,4 @@ type checkStatesCursor struct {
 
 func (c checkStatesCursor) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
 	return intake.Result{}, c.records.SetCheckStatesSeq(ctx, tx, c.issue, c.seq)
-}
-
-// queueCheckStatesRead queues a read of issue's event log for readCheckStates, the engine's
-// Config.ReadCheckStates: a tester's completion of issue committed whose testing move waits on
-// its fence while the daemon holds no serial 1 of issue (workflow's askFirstStates). It only
-// records the read and wakes it, so the completion's fact returns without waiting on Dispatch.
-func (w *workflowRuntime) queueCheckStatesRead(issue string) {
-	w.checkStateReads.add(issue)
-}
-
-// readCheckStates makes each read queueCheckStatesRead queued, until ctx ends: each wake takes
-// every issue queued since the last one, in key order. An interrupted read keeps its progress
-// and is queued again on a transient failure, even after page one holds serial 1. Each batch tries
-// every queued issue before waiting to retry, so one failing issue cannot keep the rest unread.
-// A completed traversal is removed even if an unknown word or failed application holds its cursor
-// back: those events are read again at the next boot, not in a runtime retry loop.
-func (w *workflowRuntime) readCheckStates(ctx context.Context) {
-	unfinished := map[string]*checkStatesProgress{}
-	delay := w.catchUpRetryDelay
-	if delay == 0 {
-		delay = catchUpRetryDelay
-	}
-	for {
-		issues, ok := w.checkStateReads.take(ctx)
-		if !ok {
-			return
-		}
-		retry := false
-		for _, issue := range issues {
-			if ctx.Err() != nil {
-				return
-			}
-			progress, err := w.readIssueStates(ctx, issue, unfinished[issue])
-			if ctx.Err() != nil {
-				return
-			}
-			if dispatch.Unreachable(err) {
-				unfinished[issue] = progress
-				w.checkStateReads.add(issue)
-				retry = true
-				w.log.Warn("the read of the check states of an issue whose testing move waits failed; retained for retry",
-					"issue", issue, "retryIn", delay, "error", err)
-				continue
-			}
-			delete(unfinished, issue)
-			if err != nil {
-				w.log.Warn("the read of the check states of an issue whose testing move waits failed; its next boot reads them", "issue", issue, "error", err)
-			}
-		}
-		if retry {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(delay):
-			}
-		}
-	}
-}
-
-// readIssueStates reads key's event log through the boot catch-up's own per-issue read
-// (catchUpIssueStates), starting at its durable cursor (record.Store.CheckStatesSeqs) when progress
-// is nil, or resuming after the last event it handled otherwise. It returns that progress even on
-// an error. Every page follows the same retry rule, every state event is applied as the live
-// consumer applies it, and the cursor stays below the first event the next boot reads again. Each
-// event it applies decides the testing move again, once every serial through the record's is held.
-func (w *workflowRuntime) readIssueStates(ctx context.Context, key string, progress *checkStatesProgress) (*checkStatesProgress, error) {
-	if w.dispatch == nil {
-		return progress, nil
-	}
-	if progress == nil {
-		var cursors map[string]int64
-		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			cursors, err = w.records.CheckStatesSeqs(ctx, tx, []string{key})
-			return err
-		}); err != nil {
-			return nil, fmt.Errorf("read the check states cursor of %s: %w", key, err)
-		}
-		progress = &checkStatesProgress{after: cursors[key], saved: cursors[key]}
-	}
-	from := progress.after
-	if err := w.catchUpIssueStates(ctx, key, progress); err != nil {
-		return progress, err
-	}
-	w.log.Info("read the check states of an issue whose testing move waits", "issue", key, "from", from, "through", progress.after,
-		"cursor", progress.cursor())
-	return progress, nil
 }

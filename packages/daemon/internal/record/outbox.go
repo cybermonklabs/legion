@@ -108,6 +108,10 @@ const (
 	// issue (MergeForwardMessage).
 	OutboxKindConflictConfirm OutboxKind = "conflict_confirm"
 	OutboxKindMergeForward    OutboxKind = "merge_forward"
+	// OutboxKindTestingHeadRead reads a pull request from GitHub after a tester's completion, where
+	// the record holds the pull request at another head than the tested one and no read of it was
+	// answered after that completion (TestingHeadRead).
+	OutboxKindTestingHeadRead OutboxKind = "testing_head_read"
 	// OutboxKindPlanRecord writes the plan one run of the issue carries out onto Dispatch
 	// (PlanRecord).
 	OutboxKindPlanRecord OutboxKind = "plan_record"
@@ -160,7 +164,9 @@ const (
 // issue's pod, its architect included (update_ask). It also runs the two reads of GitHub that
 // come before a message: the read before a merge-queue removal's message (merge_queue_read), and
 // the second read of a head a first read found conflicting, whose confirmation is what writes a
-// merge forward's messages (conflict_confirm). It is a lane of its own because the board lane's
+// merge forward's messages (conflict_confirm). It runs as well the read of a pull request after a
+// tester's completion that the testing move waits on (testing_head_read), whose bound tells the
+// architect. It is a lane of its own because the board lane's
 // architect notices are ordered among themselves and one of them waits for as long as its
 // architect holds no role (the daemon's errNoticeWaits): a worker told that its open children
 // ended its phase, a role given the words a hook fired on a move back or the cap's prompt, told
@@ -222,7 +228,7 @@ const (
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound},
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish},
-	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead},
+	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindTestingHeadRead, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead},
 	LaneClaim:       {OutboxKindClaimRelease},
 	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
@@ -526,9 +532,10 @@ type Notice struct {
 	StepVerdict string `json:"step_verdict,omitempty"`
 	// Head, WaitsFor, Waiting and Failing are what the tester's phase-finished notice of the
 	// testing move names in its Reason, as fields, and no other notice carries them
-	// (validateOutboxPayload): the tested head; on a wait, what the move waits for (fence, set or
-	// checks) and the checks whose states it waits for; on a move back, each check that does not
-	// pass there, with its state and reason.
+	// (validateOutboxPayload): the tested head; on a wait, what the move waits for (fence, set,
+	// checks, head for a read of the pull request after the tester's completion, or head-unread once
+	// that read ended with none) and the checks whose states it waits for; on a move back, each
+	// check that does not pass there, with its state and reason.
 	// The move writes the Reason and these from one value (workflow's testingMove), so the architect
 	// reads each as a value and not only inside a sentence. A release before these keys decodes a
 	// notice strictly (DisallowUnknownFields), so the way back of 20261207134405_phase_verdict_gone
@@ -3277,6 +3284,28 @@ func (ConflictConfirm) OutboxKind() OutboxKind { return OutboxKindConflictConfir
 // repository is issueRepo: Repo, and issueRepo for a row that names none (repoOrIssues).
 func (p ConflictConfirm) RepoOf(issueRepo string) string { return repoOrIssues(p.Repo, issueRepo) }
 
+// TestingHeadRead is the daemon's read from GitHub of pull request Number of Repo, the pull
+// request of task Task of the issue, after the tester's completion: the tester's row of entry
+// Entry completed at CompletedAt after testing head Tested, while the record held the pull
+// request open at another head that no read answered after that completion
+// (PullRequest.StateReadAt). The testing move sends the work back for that other head only on
+// such a read, and this row makes sure one is made. The transaction that decides the move at the
+// tester's completion, or on a move of the pull request's head, writes it, due 30 seconds later,
+// so the read the completion or the head move already asks for decides first; the row then
+// finishes with no read. A read that fails is made again a bounded number of times, and at the
+// bound the row applies intake.TestingHeadUnread, which holds the task in testing and tells the
+// architect. It is a durable row so that a restart loses no read the move waits on.
+type TestingHeadRead struct {
+	Repo        string    `json:"repo"`
+	Number      int       `json:"number"`
+	Task        string    `json:"task,omitempty"`
+	Entry       int64     `json:"entry"`
+	Tested      string    `json:"tested"`
+	CompletedAt time.Time `json:"completed_at"`
+}
+
+func (TestingHeadRead) OutboxKind() OutboxKind { return OutboxKindTestingHeadRead }
+
 // MergeForwardStep is which message of a merge forward a MergeForwardMessage carries
 // (PullRequest.MergeForward): the two the act on a confirmed conflict writes, the withdrawal it
 // writes where the merger's ask ends the implementer's, the landed the landing of a new head
@@ -4058,6 +4087,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindTestingHeadRead:
+		value := TestingHeadRead{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindMergeForward:
 		value := MergeForwardMessage{}
 		if err := decoder.Decode(&value); err != nil {
@@ -4645,6 +4680,13 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.FirstReadAt.IsZero() {
 			return fmt.Errorf("a conflict confirm names when the first read it reads again was made; its read of #%d at %q names no time", value.Number, value.Head)
+		}
+	case TestingHeadRead:
+		if value.Number < 1 || value.Tested == "" {
+			return fmt.Errorf("a testing head read names the pull request it reads and the head the tester tested; it names #%d at %q", value.Number, value.Tested)
+		}
+		if value.CompletedAt.IsZero() {
+			return fmt.Errorf("a testing head read names when the tester completed; its read of #%d after %q names no time", value.Number, value.Tested)
 		}
 	case ForwardMergeRead:
 		if value.ID == "" || value.Number < 1 || value.Generation == 0 || value.Head == "" {

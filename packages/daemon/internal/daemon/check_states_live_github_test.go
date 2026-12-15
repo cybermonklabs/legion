@@ -371,6 +371,10 @@ func (g *statesGitHub) installationAnswer(method, path string) (int, any) {
 	if path == "/installation/repositories" {
 		return http.StatusOK, map[string]any{"total_count": 1, "repositories": []any{statesRepository(liveRepo)}}
 	}
+	if strings.HasPrefix(path, "/repos/"+liveRepo+"/git/ref/heads/") {
+		return http.StatusOK, map[string]any{"ref": "refs/heads/" + strings.TrimPrefix(path, "/repos/"+liveRepo+"/git/ref/heads/"),
+			"object": map[string]any{"type": "commit", "sha": "00000000000000000000000000000000000c0de0"}}
+	}
 	if statesCIResultsListing.MatchString(path) {
 		return http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}}
 	}
@@ -425,6 +429,13 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 	if method != http.MethodGet {
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	}
+	if strings.HasPrefix(path, "/repos/"+liveRepo+"/git/ref/heads/") {
+		return http.StatusOK, map[string]any{"ref": "refs/heads/" + strings.TrimPrefix(path, "/repos/"+liveRepo+"/git/ref/heads/"),
+			"object": map[string]any{"type": "commit", "sha": "00000000000000000000000000000000000c0de0"}}
+	}
+	if strings.HasPrefix(path, "/repos/"+liveRepo+"/contents/") {
+		return http.StatusNotFound, map[string]any{"message": "Not Found"}
+	}
 	rest, isRepository := strings.CutPrefix(path, "/repos/")
 	parts := strings.Split(rest, "/")
 	switch {
@@ -469,7 +480,7 @@ func statesPullObject(pull statesPull) map[string]any {
 		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
 		"mergeable":  true, "mergeable_state": "clean", "merged": false, "draft": false,
 		"user": map[string]any{"login": "check-states-author"},
-		"base": map[string]any{"ref": "main", "repo": statesRepository(liveRepo)},
+		"base": map[string]any{"ref": "main", "sha": "00000000000000000000000000000000000c0de0", "repo": statesRepository(liveRepo)},
 		"head": map[string]any{"ref": pull.branch, "sha": pull.head, "repo": statesRepository(liveRepo)},
 	}
 }

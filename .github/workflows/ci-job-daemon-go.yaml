@@ -35,8 +35,9 @@ name: CI job daemon-go
 # internal/daemon's race tests; daemon-go-race-rest runs the race tests of the other four packages
 # and the admission operation tests (unit daemon-go-race), plus the stamped shape gate (unit
 # daemon-go-merge-order); and daemon-go-check-states, one runner, runs the check-state tests a
-# Verification document's checks name it for, internal/record's under the plain legs' flags (unit
-# daemon-go-check-states) and internal/intake's and internal/daemon's under the race detector (unit
+# Verification document's checks name it for: internal/record's, internal/api's and
+# internal/workflow's under the plain legs' flags (unit daemon-go-check-states), and
+# internal/intake's and internal/daemon's under the race detector (unit
 # daemon-go-check-states-race). Each leg runs its share of its configured group's targets, which
 # bazel-shards splits across the legs in contiguous runs with no target dropped, so every leg uses
 # one Bazel configuration. A new test lands in its package's last group without an edit. No two of
@@ -684,7 +685,7 @@ jobs:
 
   # A ci_check names this job. The catalog's whole_once_selected selects its two units together:
   # once reach selects either, both run every target they declare, not their reached subsets.
-  # Package targets still run these tests in their ordinary plain and race legs.
+  # Each package's leg and group targets skip the tests these units run, so each runs once, here.
   # why: .github/ci-notes/ci-job-daemon-go.md#why-the-check-states-tests-run-in-a-job-of-their-own
   # The setup's 1.7 minutes, ceiling's 0.3, plain step's 10 and race step's 25 total 37.
   # The build allowances are not measurements; timeout-minutes leaves 40 for the job.

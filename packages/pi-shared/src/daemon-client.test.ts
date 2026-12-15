@@ -588,7 +588,7 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       },
       "handoff-complete.json",
     ],
-    // A tester's fail names the step its task returns to (contract 219).
+    // A deployment or plan role's step fail carries a verdict and names the step its task returns to (contract 219).
     [
       "handoffComplete",
       "/legion/v1/handoff/complete",

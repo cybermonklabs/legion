@@ -659,7 +659,7 @@ control_compat ${JSON.stringify(tree)}`,
  * where TRANSACT says so, the second recordTaskAt where TASK says so, the third
  * versionNewsPluginContract where CONTRACT says so and the fourth versionNewsTesterPass where PASS
  * says so, and answers the tree, the run's output and its exit. */
-function controlCompat(transact: boolean, task: boolean, contract: boolean, pass: boolean) {
+function controlCompat(transact: boolean, task: boolean, contract: boolean, pass = true) {
   const tree = scratch();
   writeTree(tree, headSeams);
   writeTree(tree, {
@@ -835,7 +835,7 @@ describe("the control's adaptations", () => {
   });
 
   test("leave the copied files as they are where the base holds every seam", () => {
-    const run = controlCompat(true, true, true, true);
+    const run = controlCompat(true, true, true);
     expect(run.code).toBe(0);
     expect(run.out).not.toContain("adapted");
   });

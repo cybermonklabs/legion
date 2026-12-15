@@ -1080,14 +1080,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		// The catch-up of check states is a probe of its own after it: it reads the event log of
 		// every issue the workflow records that is not done and does not linger, after the issue's
-		// cursor, a page at a time, and applies the check.state_changed events it finds
-		// (catchUpCheckStates), so the daemon holds a state Dispatch published while it was down. It
-		// bounds each page by bootTimeout and keeps across retries how far it read each issue, so a
-		// retry reads on after the last event it handled. checkStatesAttempt classifies the
-		// attempt's own bound, as catchUpAttempt does the roots' one. It runs before the durable
-		// consumers start, as the roots' catch-up does: they exist from before the listing, so a
-		// state event Dispatch publishes while this reads is theirs to deliver after it, and an event
-		// both apply changes nothing the second time.
+		// cursor, where Dispatch's listing names an event after it, a page at a time, and applies the
+		// check.state_changed events it finds (catchUpCheckStates), so the daemon holds a state
+		// Dispatch published while it was down. It bounds each page by bootTimeout and keeps across
+		// retries how far it read each issue, so a retry reads on after the last event it handled.
+		// checkStatesAttempt classifies the attempt's own bound, as catchUpAttempt does the roots'
+		// one. It runs before the durable consumers start, as the roots' catch-up does: they exist
+		// from before the listing, so a state event Dispatch publishes while this reads is theirs to
+		// deliver after it, and an event both apply changes nothing the second time. Every other issue
+		// the listing names is read beside the consumers once they run (catchUpListedCheckStates).
 		if err == nil {
 			bound := o.catchUpAttemptBound
 			if bound == 0 {

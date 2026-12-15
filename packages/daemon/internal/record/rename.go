@@ -76,7 +76,7 @@ var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, Ren
 // (its key repo, since migration 20261204192929), as the SQL list the rename's reads and writes
 // name: a row of a kind of the release before names none, and means its issue's repository.
 var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
-	string(OutboxKindConflictConfirm), string(OutboxKindMergeForward),
+	string(OutboxKindConflictConfirm), string(OutboxKindTestingHeadRead), string(OutboxKindMergeForward),
 	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead)}, "', '") + "'")
 
 // RenameCandidate is one issue whose stored rows name a rename's old name: Rows is how many rows

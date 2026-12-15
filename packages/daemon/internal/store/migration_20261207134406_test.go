@@ -40,10 +40,10 @@ func runTheTestingMoveWaysBack(t *testing.T, conn *wayBackConn) {
 
 // 20261207134406 adds phases.return_to, on the tester's row the step its completion names for its
 // task to return to when the check states fail the testing step, at its default, 0, on every row
-// the migration finds, and a write of a phase row that names no return_to, as the release before's
-// PutPhase names none, still lands at 0. Its way back, the last paragraph of the migration's header
-// (migrations.WayBack), drops the column and deletes the migration's version row, so the
-// roll-forward's Migrate applies the file again, and only it, and adds the column again at 0.
+// the migration finds, and a write of a phase row that names no return_to still lands at that
+// default. Its way back, the last paragraph of the migration's header (migrations.WayBack), drops
+// the column and deletes the migration's version row, so the roll-forward's Migrate applies the
+// file again, and only it, and adds the column again at 0.
 func TestThePhaseReturnToComesAtZeroAndItsWayBackLetsItComeAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -58,8 +58,8 @@ func TestThePhaseReturnToComesAtZeroAndItsWayBackLetsItComeAgain(t *testing.T) {
 	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'testing', 'A', 3)`)
 	// A write of a phase row that names no return_to.
-	const insertNamingNoStep = `insert into phases (issue, role, claim, handoff_commit, handoff_record, handoff_version, rounds, states_serial, summary) values `
-	exec(insertNamingNoStep + `('ACME-1', 'tester', 'tester-claim', 'head', 'test-1', 1, 0, 4, 'tested')`)
+	const insertNamingNoStep = `insert into phases (issue, role, claim, handoff_commit, handoff_record, handoff_version, rounds, verdict, states_serial, summary) values `
+	exec(insertNamingNoStep + `('ACME-1', 'tester', 'tester-claim', 'head', 'test-1', 1, 0, '', 4, 'tested')`)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the phase's return_to: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestThePhaseReturnToComesAtZeroAndItsWayBackLetsItComeAgain(t *testing.T) {
 	if got, want := rowsAsText(t, store, kept), []string{"(tester,4,0)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the phase rows after the migration (role, states_serial, return_to) = %v, want %v: the row it found at 0", got, want)
 	}
-	exec(insertNamingNoStep + `('ACME-1', 'reviewer', 'reviewer-claim', '', '', 0, 0, 0, '')`)
+	exec(insertNamingNoStep + `('ACME-1', 'reviewer', 'reviewer-claim', '', '', 0, 0, '', 0, '')`)
 	if got, want := rowsAsText(t, store, kept), []string{"(reviewer,0,0)", "(tester,4,0)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the phase rows after an insert naming no return_to = %v, want %v: its row at 0", got, want)
 	}

@@ -503,6 +503,10 @@ test("each op refuses its arguments whole before any daemon request, naming ever
   expect(routes).toEqual([]);
 });
 
+async function expectVerdictRefused(run: () => Promise<unknown>): Promise<void> {
+  await expect(run()).rejects.toThrow("VERDICT_NOT_TAKEN");
+}
+
 test("handoff_complete reads the issue's phase, finds the record and commit for it and the claim's role, then mints its grant and posts them", async () => {
   const { ops, routes, posted, lookups } = runtime();
   await expect(executePhaseOp(ops, { op: "handoff_complete", summary: "Done." })).resolves.toEqual(
@@ -521,9 +525,9 @@ test("handoff_complete reads the issue's phase, finds the record and commit for 
     ...REPORT,
   });
   // The same completion carrying a verdict is refused before any lookup or request.
-  await expect(
+  await expectVerdictRefused(() =>
     executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass" })
-  ).rejects.toThrow("VERDICT_NOT_TAKEN");
+  );
   expect(lookups).toEqual(["implementing implementer"]);
   expect(routes).toHaveLength(3);
 });
@@ -1008,14 +1012,14 @@ test("read_record with no issue answers the claim's own record; handoff_complete
   }
   // A completion naming its own issue and carrying a verdict is refused before any request.
   const sent = routes.length;
-  await expect(
+  await expectVerdictRefused(() =>
     executePhaseOp(ops, {
       op: "handoff_complete",
       summary: "Done.",
       verdict: "pass",
       issue: "LEGION-208",
     })
-  ).rejects.toThrow("VERDICT_NOT_TAKEN");
+  );
   expect(routes).toHaveLength(sent);
 });
 
@@ -1072,9 +1076,9 @@ test("a record carrying keys no schema names at three depths is read, and read_r
     "/legion/v1/handoff/complete",
   ]);
   // The same completion carrying a verdict is refused before any request.
-  await expect(
+  await expectVerdictRefused(() =>
     executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass" })
-  ).rejects.toThrow("VERDICT_NOT_TAKEN");
+  );
   expect(routes).toHaveLength(4);
 });
 
@@ -1587,11 +1591,30 @@ test("a tester's phase completion cannot submit a verdict or mint a grant", asyn
   const { ops, routes, lookups } = runtime({ ...implementer, role: "tester" });
   await expect(
     executePhaseOp(ops, { op: "handoff_complete", summary: "Tests finished.", verdict: "pass" })
-  ).rejects.toThrow(
-    "VERDICT_NOT_TAKEN: A step of Legion's own roles completes with no verdict. For a production check report: Send check_opened_at and look_id from the task of the look."
-  );
+  ).rejects.toThrow("VERDICT_NOT_TAKEN");
   expect(routes).toEqual([]);
   expect(lookups).toEqual([]);
+});
+
+// A retro is reported by the implementer, one of Legion's own roles, so the verdict guard refuses
+// a retro report that carries a verdict before the record is read, and the retro path drops no
+// verdict the retro's agent set: after a close on a done issue, and beside the merge in merging.
+test("a retro report carrying a verdict is refused before any route", async () => {
+  for (const at of ["done", "merging"]) {
+    const { ops, routes, lookups } = runtime(implementer, stateAtPhase(at));
+    await expect(
+      executePhaseOp(ops, {
+        op: "handoff_complete",
+        summary: "Retro done.",
+        verdict: "pass",
+        plan_rating: 4,
+        plan_reason: "The plan named the tests the change needed.",
+      }),
+      at
+    ).rejects.toThrow("VERDICT_NOT_TAKEN");
+    expect(routes, at).toEqual([]);
+    expect(lookups, at).toEqual([]);
+  }
 });
 
 test("wake_at is a check report's: a phase completion carrying one is refused, since the daemon reads none there", async () => {
@@ -1948,9 +1971,9 @@ test("read_record and handoff_complete ask for their own issue's record and neve
   await executePhaseOp(ops, { op: "handoff_complete", summary: "Done." });
   // The same completion carrying a verdict is refused before it asks for any record.
   const sent = routes.length;
-  await expect(
+  await expectVerdictRefused(() =>
     executePhaseOp(ops, { op: "handoff_complete", summary: "Done.", verdict: "pass" })
-  ).rejects.toThrow("VERDICT_NOT_TAKEN");
+  );
   expect(routes).toHaveLength(sent);
 
   expect(routes).not.toContain("/legion/v1/state");

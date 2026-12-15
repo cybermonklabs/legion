@@ -5071,7 +5071,10 @@ func (s *Postgres) CheckStatesSeqs(ctx context.Context, tx pgx.Tx, issues []stri
 	if len(issues) == 0 {
 		return cursors, nil
 	}
-	rows, err := tx.Query(ctx, `select key, coalesce(check_states_seq, 0) from issues where key = any($1)`, issues)
+	rows, err := tx.Query(ctx, `select k.key, greatest(coalesce(i.check_states_seq, 0), coalesce(c.seq, 0))
+		from unnest($1::text[]) as k(key)
+		left join issues i on i.key = k.key
+		left join check_state_cursors c on c.issue = k.key`, issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the check states cursors of %d issues: %w", len(issues), err)
 	}
@@ -5090,8 +5093,16 @@ func (s *Postgres) SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue strin
 	if seq < 0 {
 		return fmt.Errorf("set the check states cursor of %s: sequence %d is negative", issue, seq)
 	}
-	if _, err := tx.Exec(ctx, `update issues set check_states_seq = greatest(coalesce(check_states_seq, 0), $2) where key = $1`, issue, seq); err != nil {
+	tag, err := tx.Exec(ctx, `update issues set check_states_seq = greatest(coalesce(check_states_seq, 0), $2) where key = $1`, issue, seq)
+	if err != nil {
 		return fmt.Errorf("set the check states cursor of %s at %d: %w", issue, seq, err)
+	}
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `insert into check_state_cursors (issue, seq) values ($1, $2)
+		on conflict (issue) do update set seq = greatest(check_state_cursors.seq, excluded.seq)`, issue, seq); err != nil {
+		return fmt.Errorf("set the check states cursor of %s, which the store records no row of, at %d: %w", issue, seq, err)
 	}
 	return nil
 }

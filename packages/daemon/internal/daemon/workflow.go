@@ -198,6 +198,11 @@ type workflowRuntime struct {
 	// after the last event it handled rather than from the issue's cursor, and passes over an issue
 	// it finished (catchUpCheckStates). The boot alone writes it, from its one readiness goroutine.
 	checkStatesRead map[string]*checkStatesProgress
+	// checkStatesListed is every issue the listing of the boot's catch-up of check states named that
+	// its probe does not read — unrecorded, done or lingering — each with its cursor and the last
+	// sequence the listing named (catchUpCheckStates), which catchUpListedCheckStates reads once run
+	// starts. The boot alone writes it, from its one readiness goroutine, before run starts.
+	checkStatesListed []checkStatesIssue
 	// catchUpRootTimeout bounds each attempt of a boot catch-up of one root, or of one page of an
 	// issue's log the catch-up of check states reads (readWithRetries); zero means bootTimeout. A
 	// test shortens it.
@@ -414,10 +419,6 @@ type workflowRuntime struct {
 	// and then their tasks (compareTaskReads), which is what makes a second completion of the same
 	// task, while the first is still queued, one read rather than two.
 	handedOff *wakeSet[taskRead]
-	// checkStateReads is each issue whose testing move asked for a read of its event log (the
-	// engine's Config.ReadCheckStates, queueCheckStatesRead) that readCheckStates has not made yet,
-	// which is what makes a second ask of an issue already queued one read rather than two.
-	checkStateReads *wakeSet[string]
 	// mergeStates is each pull request a fact owes a read of GitHub's merge state (queueMergeStateOf,
 	// the engine's Config.ReadMergeState: a review with unresolved GitHub state or a head move on an
 	// active issue), each the start read
@@ -927,7 +928,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
-		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), checkStateReads: newWakeSet[string](), mergeStates: newMergeStateSet(),
+		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newMergeStateSet(),
 		mergeStateRunning: map[pullRead]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
@@ -976,7 +977,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ReadMergeState, engineCfg.HearRepository, engineCfg.LinksTaken = w.queueMergeStateOf, w.hearRecorded, w.linksTaken
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.ReadBaseMergeStates = w.queueBaseMergeStates
-	engineCfg.ReadCheckStates = w.queueCheckStatesRead
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
 	// The one wake the engine causes is the catch-up a start writes in place of a launch
@@ -3546,6 +3546,13 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
+		// The catch-up of the check states of every issue the boot's listing named and its probe did
+		// not read runs beside the consumers, so a project of many such issues holds no consumer
+		// back (catchUpListedCheckStates).
+		w.catchUpListedCheckStates(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
 		w.outbox.Run(store.ForConcurrentWorker(running))
 		return nil
 	})
@@ -3601,10 +3608,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.readHandedOff(store.ForConcurrentWorker(running))
-		return nil
-	})
-	group.Go(func() error {
-		w.readCheckStates(store.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {

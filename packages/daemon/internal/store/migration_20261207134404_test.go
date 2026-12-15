@@ -17,16 +17,20 @@ const checkStateSerialsVersion = 20261207134404
 const checkStateSerialsRelease = "the release that holds the serials of the check state events it applied"
 
 // 20261207134404 creates check_state_serials, empty, beside every issue the release before
-// recorded, and its check refuses a serial below 1. The release before names no such table, and
-// its insert of an issue still lands. It sets every cursor of the boot's catch-up of check states
-// back to 0, a cursor a boot of the release before raised among them, so the first boot of this
-// release reads each issue's event log from the start and holds the serial of every state event an
-// earlier boot read (daemon's TestTheFirstBootAfterTheUpgradeHoldsTheSerialsAnEarlierBootRead).
+// recorded, and its check refuses a serial below 1. It creates check_state_cursors, empty, the
+// cursor of the boot's catch-up of check states of an issue with no issues row, and its check
+// refuses a negative sequence. The release before names neither table, and its insert of an issue
+// still lands. It sets every cursor of the boot's catch-up of check states back to 0, a cursor a
+// boot of the release before raised among them, so the first boot of this release reads each
+// issue's event log from the start and holds the serial of every state event an earlier boot read
+// (daemon's TestTheFirstBootAfterTheUpgradeHoldsTheSerialsAnEarlierBootRead).
 //
 // The way back in the header (migrations.WayBack), run as an operator runs it through psql (one
-// exec, the simple protocol), drops the table and deletes the migration's own row, keeping every
-// issue; the roll-forward's Migrate then applies the migration again, and only it, the table comes
-// back empty, and every cursor the release before raised after the way back is 0 again.
+// exec, the simple protocol), drops both tables, deletes each queued testing_head_read row, which
+// the release before does not decode, and deletes the migration's own row, keeping every issue and
+// every other outbox row; the roll-forward's Migrate then applies the migration again, and only it,
+// both tables come back empty, and every cursor the release before raised after the way back is 0
+// again.
 func TestTheCheckStateSerialsMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -51,22 +55,35 @@ func TestTheCheckStateSerialsMigrationAndItsWayBack(t *testing.T) {
 	if got, want := rowsAsText(t, store, cursors), []string{"(ACME-1,0)", "(ACME-2,0)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the catch-up cursors after the migration = %v, want %v: the release before's cursor set back to 0", got, want)
 	}
-	const table = `select coalesce(to_regclass('check_state_serials')::text, '')`
-	if got, want := rowsAsText(t, store, table), []string{"check_state_serials"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the table after the migration = %v, want %v", got, want)
+	const tables = `select row(to_regclass('check_state_serials')::text, to_regclass('check_state_cursors')::text)::text`
+	if got, want := rowsAsText(t, store, tables), []string{"(check_state_serials,check_state_cursors)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the tables after the migration = %v, want %v", got, want)
+	}
+	if got, want := rowsAsText(t, store, `select count(*)::text from check_state_cursors`), []string{"0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("check_state_cursors after the migration holds %v rows, want none", got)
 	}
 	exec(`insert into check_state_serials (issue, serial) values ('ACME-1', 1), ('ACME-1', 2)`)
 	if _, err := store.Pool().Exec(ctx, `insert into check_state_serials (issue, serial) values ('ACME-1', 0)`); err == nil {
 		t.Fatal("check_state_serials took serial 0, want the column's check to refuse a serial below 1")
 	}
+	exec(`insert into check_state_cursors (issue, seq) values ('ACME-3', 12)`)
+	if _, err := store.Pool().Exec(ctx, `insert into check_state_cursors (issue, seq) values ('ACME-4', -1)`); err == nil {
+		t.Fatal("check_state_cursors took sequence -1, want the column's check to refuse a negative sequence")
+	}
+	const queued = `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values `
+	exec(queued + `('testing_head_read', 'ACME-1', '{"repo":"acme/widgets","number":7,"entry":1,"tested":"abc","completed_at":"2026-12-15T00:00:00Z"}', 0, now(), ''),
+		('notice', 'ACME-1', '{"kind":"task-stopped","role":"implementer"}', 0, now(), '')`)
 
 	exec(wayBackOf(t, checkStateSerialsVersion, checkStateSerialsRelease))
 	const left = `select row((select count(*) from issues), (select count(*) from schema_version where version = 20261207134404))::text`
-	if got, want := rowsAsText(t, store, table), []string{""}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the table after the way back = %v, want none", got)
+	if got, want := rowsAsText(t, store, tables), []string{"(,)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the tables after the way back = %v, want none", got)
 	}
 	if got, want := rowsAsText(t, store, left), []string{"(2,0)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the way back (issues, the migration's row) = %v, want %v: both issues kept, the row gone", got, want)
+	}
+	if got, want := rowsAsText(t, store, `select kind from outbox where issue = 'ACME-1' order by id`), []string{"notice"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the outbox after the way back holds the kinds %v, want %v: each testing_head_read row deleted, every other row kept", got, want)
 	}
 	// The release before runs after the way back, and its boot reads both logs again.
 	exec(`update issues set check_states_seq = 5`)
@@ -75,8 +92,8 @@ func TestTheCheckStateSerialsMigrationAndItsWayBack(t *testing.T) {
 	if err != nil || applied != 1 {
 		t.Fatalf("the roll-forward's migrate applied %d, %v; want the check state serials' migration alone", applied, err)
 	}
-	if got, want := rowsAsText(t, store, `select count(*)::text from check_state_serials`), []string{"0"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("check_state_serials after the roll-forward holds %v rows, want none until the roll-forward's first boot", got)
+	if got, want := rowsAsText(t, store, `select row((select count(*) from check_state_serials), (select count(*) from check_state_cursors))::text`), []string{"(0,0)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("(check_state_serials, check_state_cursors) after the roll-forward hold %v rows, want none until the roll-forward's first boot", got)
 	}
 	if got, want := rowsAsText(t, store, cursors), []string{"(ACME-1,0)", "(ACME-2,0)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the catch-up cursors after the roll-forward = %v, want %v: set back to 0 again", got, want)

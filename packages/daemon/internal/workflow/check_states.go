@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -13,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The words of a check state the testing move reads, as Dispatch publishes them in
@@ -63,7 +63,10 @@ type testingJudgement struct {
 // there without a pass. If movedTo is set, the pull request is at that different head, and the
 // move reads the waiting CI check as not passed: Dispatch's CI reconcile pass reads only the
 // current head, so the result at the tested head may never come. No state at movedTo counts here.
-// A fail or a pass and a fail is a fail whatever its CI run says.
+// The move sets movedTo only where a GitHub read answered after the tester's completion found the
+// pull request at that head (formerHead): a different head the record holds with no such read
+// leaves the check waiting, and the move owes that read (decideTesting). A fail or a pass and a
+// fail is a fail whatever its CI run says.
 //
 // Every other state of a check judged is conclusive, and one that is not yes fails: a fail, a pass
 // and a fail, and a state Dispatch published because a read it needed failed (read_failed) of a
@@ -94,6 +97,28 @@ func judgeStates(head record.HeadStates, leaveCI bool, movedTo string) (testingJ
 		}
 	}
 	return judgement, true
+}
+
+// formerHead is the head the record holds the pull request open at, pr.HeadSHA, where that is not
+// tested, the head the tester tested, and "" where the pull request is not open, names no head or
+// stands at tested. observed says that the record's newest GitHub read of that head was answered
+// after the tester's completion (pr.StateReadAt after row.CompletedAt). Every move of the head and
+// every reopen clears StateReadAt, so a read time is always of the head the record holds, and a
+// read answered after the completion found the pull request there once the tester was done: it
+// left the tested head. A recorded head with no such read proves nothing, since the tester's own
+// cleanup push can have moved the pull request on GitHub while its synchronize has not arrived
+// yet. No history of the head is read.
+//
+// One window stays open: a read sent before the tester's cleanup push and answered after its
+// completion carries an answer time after the completion and can still show the head before the
+// push. It needs a GitHub answer slower than the tester's push, its test record and its completion
+// together, and each read is bounded at 30 seconds (the daemon's issueRead). Closing it would need
+// the time each read was sent, kept beside StateReadAt.
+func formerHead(pr *record.PullRequest, row record.PhaseRow, tested string) (head string, observed bool) {
+	if pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA == "" || pr.HeadSHA == tested {
+		return "", false
+	}
+	return pr.HeadSHA, pr.StateReadAt.After(row.CompletedAt)
 }
 
 // testedHead is where the testing move reads the states: the commit the tester's completion
@@ -157,12 +182,37 @@ func rowStepOf(w Walk) (string, int) {
 	return w.Task, w.Place.Position
 }
 
+// testingCause is the fact that decides a testing move (decideTesting). It says whether a wait
+// tells the architect (testingWaits) and whether the move writes the read of the pull request it
+// owes.
+type testingCause int
+
+const (
+	// atTesterCompletion is the tester's completion of testing.
+	atTesterCompletion testingCause = iota
+	// atStateEvent is a check state event of the issue (checkState).
+	atStateEvent
+	// atHeadMove is a pull request event that moved its head: a synchronize or a reopen.
+	atHeadMove
+	// atHeadRead is a GitHub read of the pull request at the head the record holds
+	// (mergeability).
+	atHeadRead
+	// atHeadUnread is the end, at its bound, of the read the move owed with no read GitHub
+	// answered (testingHeadUnread).
+	atHeadUnread
+)
+
+// testingHeadReadAfter is how long after the move that owes it the read of the pull request
+// (record.TestingHeadRead) is due. The read the tester's completion or a head move asks for of its
+// own is made within it as a rule, and the row then finishes with no read.
+const testingHeadReadAfter = 30 * time.Second
+
 // decideTesting moves s's task out of testing by the states the daemon holds of its issue's
 // checks at the tested head, the tester's completion row being row, the tester's row of the step
 // the task stands at, and pr the pull request of the task. Nothing of Dispatch is read here: the
-// states arrive as check.state_changed events (checkState), the serial of the tester's test record
-// came with its completion (api's handoffRecord), and a read of the issue's event log the move
-// needs is the daemon's, asked for once the completion commits (askFirstStates).
+// states arrive as check.state_changed events (checkState), which the workflow holds whether or
+// not the issue is recorded yet, and the serial of the tester's test record came with its
+// completion (api's handoffRecord).
 //
 // The route refuses a completion of testing that names no head, and one whose test record carries
 // no check states serial (api's handoffRecord, CHECK_STATES_SERIAL_REQUIRED). If such a row
@@ -171,54 +221,70 @@ func rowStepOf(w Walk) (string, int) {
 // holds every state event of the issue from serial 1 through the record's
 // (record.Store.StatesFenceReached), since each event the tester's results caused has a serial at
 // or below it: below that fence the states held may be the ones from before those results, or
-// lack a state an earlier event set and no later one replaced. A wait at the tester's completion
-// where the daemon holds no serial 1 asks for a read of the issue's event log (askFirstStates). At
+// lack a state an earlier event set and no later one replaced. At
 // the fence it decides only once every check it reads holds a conclusive state there
 // (judgeStates with Config.TestingLeavesCI: every check,
 // those a CI job runs among them, as the daemon wires it; only the checks that no CI job runs
 // where it is on): a head with no set held, or a check the judgement waits for, a check with no
 // state among them, moves nothing, whatever the other checks read, since a later state of the
-// waiting check changes what the task must name. The move reads only the tested head, even when
-// the pull request records a different head; a CI check that would otherwise wait there does not
-// pass and names the new head. Then every check it reads passing moves the task on to its next
-// step, and the step the completion named for its task to return to (row.ReturnTo) is not used,
+// waiting check changes what the task must name. The move reads only the tested head.
+//
+// A not-ended CI check at the tested head sends the task back only when the pull request left
+// that head: the record holds it open at another head, and a GitHub read of it was answered after
+// the tester's completion (formerHead). A different recorded head alone does not prove that, since
+// the tester may have completed at a cleanup head whose synchronize has not arrived yet, so the
+// move waits for such a read. It does not trust a read to come: where the move reads CI checks, at
+// the tester's completion or at a move of the pull request's head, it writes a durable read of
+// the pull request (record.TestingHeadRead), due testingHeadReadAfter later, which finishes with
+// no read once another read has decided, reads GitHub again on a failure, and at its bound
+// applies intake.TestingHeadUnread (testingHeadUnread). A wait whose only waiting checks are the
+// CI checks such a read could fail waits for the head (waitsForHead). A read of the pull request
+// at the head the record holds decides the move again (mergeability), as a synchronize or a reopen
+// that moves the head does. A read sent before the tester's cleanup push and answered after its
+// completion can still show the head before the push; formerHead says why that window is left.
+//
+// When every check passes, the task moves to its next step, and the step the completion named for
+// its task to return to (row.ReturnTo) is not used,
 // which the log says once, when the pass moves the task out of testing. Otherwise the work goes
 // back, the task naming each check it reads that does not pass with its state and its reason: to
 // the step the completion named (namedReturn), or, where it named none, by the walk's default,
 // the first implementation step before the tester (transition's returnOf), implementing for a run
 // with no plan rows. Each wait and each move back is one testingMove, which writes the words of
 // the task of the step the work goes back to and the architect's notice and the notice's fields
-// from the same values. atCompletion is whether the tester's completion is the fact deciding:
-// only that one tells the architect of a wait, in one phase-finished notice that names what the
-// move waits for, so each later check state or pull request head change that leaves the move
-// waiting tells nothing more.
-func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, atCompletion bool) error {
+// from the same values. by is the fact deciding: the tester's completion tells the architect of a
+// wait, in one phase-finished notice that names what the move waits for, and so does the end of
+// the owed read with no read where the move still waits for the head (testingWaits); each other
+// fact that leaves the move waiting tells nothing more.
+func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, by testingCause) error {
 	issue := s.issue
 	repo, head := testedHead(issue, row, pr)
 	if head == "" {
-		if atCompletion {
+		if by == atTesterCompletion {
 			e.warnOnCommit(ctx, "workflow: the testing move has no tested head; the completion route refuses such a completion", "issue", issue.Key)
 		}
 		return nil
 	}
 	if row.StatesSerial == nil {
-		if atCompletion {
+		if by == atTesterCompletion {
 			e.warnOnCommit(ctx, "workflow: the testing move has no check states serial; the completion route refuses such a completion", "issue", issue.Key)
 		}
 		return nil
 	}
 	serial := *row.StatesSerial
+	former, observed := formerHead(pr, row, head)
+	owesRead := former != "" && !observed && !e.cfg.TestingLeavesCI
+	if owesRead && (by == atTesterCompletion || by == atHeadMove) {
+		read := record.TestingHeadRead{Repo: pr.Repo, Number: pr.Number, Task: row.StepTask, Entry: row.Entry, Tested: head, CompletedAt: row.CompletedAt.Truncate(time.Microsecond)}
+		if err := e.enqueueAt(ctx, tx, issue.Key, read, e.now().Add(testingHeadReadAfter)); err != nil {
+			return err
+		}
+	}
 	reached, err := e.store.StatesFenceReached(ctx, tx, issue.Key, serial)
 	if err != nil {
 		return err
 	}
 	if !reached {
-		if atCompletion {
-			if err := e.askFirstStates(ctx, tx, issue.Key); err != nil {
-				return err
-			}
-		}
-		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForFence, Serial: serial})
+		return e.testingWaits(ctx, tx, issue, row, by, testingMove{Head: head, WaitsFor: waitsForFence, Serial: serial})
 	}
 	// Dispatch keys each state by the configured rename's new name, lower-cased, and lower-cases a
 	// name no rename moves as well. The move reads that key alone, so a state set under an old name
@@ -227,16 +293,22 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 	if err != nil {
 		return err
 	}
-	var movedTo string
-	if pr != nil && pr.HeadSHA != "" && pr.HeadSHA != head {
-		movedTo = pr.HeadSHA
+	movedTo := ""
+	if observed {
+		movedTo = former
 	}
 	judgement, judged := judgeStates(held, e.cfg.TestingLeavesCI, movedTo)
 	switch {
 	case !judged:
-		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForSet})
+		return e.testingWaits(ctx, tx, issue, row, by, testingMove{Head: head, WaitsFor: waitsForSet})
 	case len(judgement.Waiting) > 0:
-		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForChecks, Waiting: judgement.Waiting})
+		wait := testingMove{Head: head, WaitsFor: waitsForChecks, Waiting: judgement.Waiting}
+		if owesRead {
+			if atFormer, _ := judgeStates(held, e.cfg.TestingLeavesCI, former); len(atFormer.Waiting) == 0 {
+				wait.WaitsFor, wait.Recorded = waitsForHead, former
+			}
+		}
+		return e.testingWaits(ctx, tx, issue, row, by, wait)
 	case len(judgement.Failing) > 0:
 		move := testingMove{Head: head, Failing: judgement.Failing}
 		return e.transition(ctx, tx, s, TriggerTesterFailed, e.namedReturn(ctx, s, row), row, pr, moveWhy{Testing: &move})
@@ -270,19 +342,28 @@ const (
 	waitsForSet = "set"
 	// waitsForChecks is the states of the checks the judgement waits for.
 	waitsForChecks = "checks"
+	// waitsForHead is a GitHub read of the pull request answered after the tester's completion,
+	// which says whether it left the tested head for the head the record holds (formerHead): each
+	// check the move waits for is a CI check that such a read would fail.
+	waitsForHead = "head"
+	// waitsForHeadUnread is waitsForHead once the read the move owed ended at its bound with no
+	// read GitHub answered (testingHeadUnread): the move holds the task in testing.
+	waitsForHeadUnread = "head-unread"
 )
 
 // testingMove is one wait or one move back of the testing move at the tested head Head
-// (decideTesting): a wait names what it waits for (WaitsFor), the fence's serial (Serial) and the
-// checks whose states it waits for (Waiting); a move back has no WaitsFor, and names each check
-// that does not pass (Failing). Its sentence is the words of the task of the step the work goes
-// back to and of the architect's notice, and its notice carries the sentence and these values, so
-// the words and the fields are one value.
+// (decideTesting): a wait names what it waits for (WaitsFor), the fence's serial (Serial), the
+// checks whose states it waits for (Waiting) and, for a wait for the head, the head the record
+// holds (Recorded); a move back has no WaitsFor, and names each check that does not pass
+// (Failing). Its sentence is the words of the task of the step the work goes back to and of the
+// architect's notice, and its notice carries the sentence and these values, so the words and the
+// fields are one value.
 type testingMove struct {
 	Head     string
 	WaitsFor string
 	Serial   int64
 	Waiting  []string
+	Recorded string
 	Failing  []record.FailingCheck
 }
 
@@ -295,6 +376,12 @@ func (m testingMove) sentence() string {
 		return "the move waits for Dispatch's states at " + m.Head
 	case waitsForChecks:
 		return "the move waits for the states of " + strings.Join(m.Waiting, ", ") + " at " + m.Head
+	case waitsForHead:
+		return "the move waits for a read of the pull request after the tester's completion: the tester tested " + m.Head +
+			", the record holds " + m.Recorded + ", and " + strings.Join(m.Waiting, ", ") + " have not ended at " + m.Head
+	case waitsForHeadUnread:
+		return "the move could not read the pull request after the tester's completion, so it holds the task: the tester tested " + m.Head +
+			", the record holds " + m.Recorded + ", and " + strings.Join(m.Waiting, ", ") + " have not ended at " + m.Head
 	}
 	named := make([]string, len(m.Failing))
 	for i, check := range m.Failing {
@@ -331,12 +418,19 @@ func (e *Engine) namedReturn(ctx context.Context, s TaskScope, row record.PhaseR
 	return target
 }
 
-// testingWaits is the testing move holding issue in testing for wait. At the tester's completion
-// it tells the architect, in wait's phase-finished notice of the tester's, and logs the wait from
-// the same move (logTestingMove); at a later decision it does neither, since the architect was
-// told.
-func (e *Engine) testingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, atCompletion bool, wait testingMove) error {
-	if !atCompletion {
+// testingWaits is the testing move holding issue in testing for wait, decided by by. At the
+// tester's completion it tells the architect, in wait's phase-finished notice of the tester's,
+// and logs the wait from the same move (logTestingMove). At the end of the read the move owed with
+// no read (atHeadUnread) it does the same for a wait for the head alone, told as
+// waitsForHeadUnread, since the architect was told the move waits for a read that is not coming.
+// At any other decision, and for any other wait at that end, it does neither, since the architect
+// was told.
+func (e *Engine) testingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, by testingCause, wait testingMove) error {
+	switch {
+	case by == atTesterCompletion:
+	case by == atHeadUnread && wait.WaitsFor == waitsForHead:
+		wait.WaitsFor = waitsForHeadUnread
+	default:
 		return nil
 	}
 	if err := e.notice(ctx, tx, issue.Key, wait.notice(row)); err != nil {
@@ -346,40 +440,16 @@ func (e *Engine) testingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return nil
 }
 
-// askFirstStates asks the daemon, once the tester's completion commits, to read issue's Dispatch
-// event log (Config.ReadCheckStates) where its testing move waits on the fence and the daemon holds
-// no serial 1 of issue (the fence of serial 1, record.Store.StatesFenceReached). That is the shape
-// an issue leaves whose first state events the live consumer took before the workflow recorded
-// it, and held nowhere (checkState). Each event the read applies decides the move again
-// (redecideTesting), so the move decides once the read holds every serial through the record's.
-// Where serial 1 is held, the workflow recorded the issue before its first event, so the live
-// consumer delivers each serial still missing as Dispatch publishes it, and the boot's catch-up
-// one an outage kept from it: the move waits for their events and reads nothing. Only the
-// completion asks: the decisions the read's events make ask nothing, so an event the read holds
-// back, one whose state word this release does not know (intake.ErrUnknownCheckStateWord), sets
-// off no second read and keeps the fence below it. The commit logs the ask.
-func (e *Engine) askFirstStates(ctx context.Context, tx pgx.Tx, issue string) error {
-	if e.cfg.ReadCheckStates == nil {
-		return nil
-	}
-	first, err := e.store.StatesFenceReached(ctx, tx, issue, 1)
-	if err != nil || first {
-		return err
-	}
-	e.logOnCommit(ctx, "workflow: the testing move waits for state events of an issue whose serial 1 the daemon does not hold, so the daemon reads its event log", "issue", issue)
-	store.OnCommit(ctx, func() { e.cfg.ReadCheckStates(issue) })
-	return nil
-}
-
 // logTestingMove logs `workflow: the testing move decided` once the fact commits, from the move
 // the agent's objects are written from: transition calls it for the tester's moves back and on
 // (TriggerTesterFailed, TriggerTesterPassed) once the move's row is chosen, with the phase moved
 // to, its head and why.Testing, before a hold of the parent's children or of its retro takes the
-// start's place, so a held move logs it too; and testingWaits calls it, at the completion, with
-// waits, the wait's head and the move it gives notice. Its attributes are issue, head, leave_ci
-// (the engine's TestingLeavesCI), move, and, only where m is set, waits_for, waiting and failing
-// (the ids of m's failing checks), so a move with no testingMove logs no check and reads no field
-// of a nil m. A task that stops at the fail, since no step before the tester can take the work,
+// start's place, so a held move logs it too; and testingWaits calls it, where it tells the
+// architect of a wait, with waits, the wait's head and the move it gives notice. Its attributes
+// are issue, head, leave_ci (the engine's TestingLeavesCI), move, and, only where m is set,
+// waits_for, waiting and failing (the ids of m's failing checks), so a move with no testingMove
+// logs no check and reads no field of a nil m. A task that stops at the fail, since no step
+// before the tester can take the work,
 // logs its stop instead (stopUnreturned). Beside this line decideTesting logs two of its own, each
 // of the step the tester's completion named (row.ReturnTo): that a pass leaves it unused, and, in
 // namedReturn, that a fail finds it no step the task can go back to now.
@@ -395,8 +465,8 @@ func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m
 	e.logOnCommit(ctx, "workflow: the testing move decided", args...)
 }
 
-// checkState holds one of Dispatch's check.state_changed events of an issue the workflow records,
-// in the fact's own transaction, so the state, the head's set and the serial commit together with
+// checkState holds one of Dispatch's check.state_changed events of an issue, recorded or not, in
+// the fact's own transaction, so the state, the head's set and the serial commit together with
 // the event's record as processed, and never apart from it. A readable event holds the head's set
 // (record.Store.PutCheckSet) and any check state it names (PutCheckState), each behind the guard
 // that a lower Dispatch sequence changes nothing. An event that tells no set (a nil Checks) keeps
@@ -404,20 +474,27 @@ func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m
 // passing as a head with no check. An unreadable fact holds only its serial.
 // Both serials count toward the testing move's fence (PutCheckStateSerial). The handler logs a
 // changed set or state, or warns that it held only the serial and why. An event of an issue the
-// workflow does not record is held nowhere; once the workflow records the issue, a read of its
-// event log applies the event again (the boot's catch-up, or the one the testing move asks for
-// where it holds no serial 1, askFirstStates).
+// workflow does not record yet is held the same way and decides nothing, since no move of it
+// stands: the three tables key by the issue alone, so the states the issue is recorded with are
+// the ones its first testing move reads.
+//
+// So each issue of the project costs rows whether or not the workflow ever records it. It holds
+// one check_state_sets row for each repository and head a set was told at. It holds one
+// check_states row for each repository, head and check a state was told of. It holds one
+// check_state_serials row for each serial of its log. The boot's catch-up writes it one
+// check_state_cursors row, its cursor while it has no record. Nothing prunes any of these rows.
 //
 // After the tester has completed, the event decides the testing move again (redecideTesting),
 // whether or not it names a head: its serial can still be the one the fence waits for. A
-// changed pull request head also decides the move again, since a wait for CI at a former head can
-// no longer rely on Dispatch's CI reconcile pass. Before the tester completes, or outside
+// changed pull request head also decides the move again, and so does a GitHub read of the pull
+// request at the head the record holds, since either can say whether the pull request left the
+// tested head (formerHead). Before the tester completes, or outside
 // testing, the event is held and moves nothing. Where the read before the transaction (ReadFact)
 // found the move other than the transaction finds it able to decide, the transaction holds
 // nothing, ends nothing and is applied again on a new read (staleTestingRead).
 func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.DispatchCheckState) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
-	if err != nil || issue == nil {
+	if err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.staleTestingRead(ctx, tx, fact.Key); err != nil {
@@ -448,6 +525,9 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	if fact.Unreadable != "" {
 		e.warnOnCommit(ctx, "workflow: only the serial of an unreadable check state event is held", "issue", fact.Key, "serial", fact.Serial, "reason", fact.Unreadable)
 	}
+	if issue == nil {
+		return intake.Result{}, nil
+	}
 	return intake.Result{}, e.redecideTesting(ctx, tx, *issue)
 }
 
@@ -471,7 +551,7 @@ func (e *Engine) redecideTesting(ctx context.Context, tx pgx.Tx, issue record.Is
 		if s.issue.Phase != phase.Testing {
 			continue
 		}
-		if err := e.redecideTestingOn(ctx, tx, s, nil); err != nil {
+		if err := e.redecideTestingOn(ctx, tx, s, nil, atStateEvent); err != nil {
 			return err
 		}
 		decided = true
@@ -480,16 +560,13 @@ func (e *Engine) redecideTesting(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 // redecideTestingOn decides the move of s's task again where it stands in testing and its tester
-// has completed (decideTesting, on the tester's row of the step the task stands at), on the task's
-// own pull request alone (scopePullRequestRow). After a check state event (redecideTesting) pr is
-// nil, and the move reads that pull request. After a pull request event pr is the pull request as
-// the event just recorded it, and the move decides on it, at the head the event recorded, only
-// where it is the task's own (samePullRequest). An event of any other pull request moves nothing,
-// and neither does one where the task has no pull request of its own: the facts of a linked pull
-// request on a branch no task holds, and of one of another repository, are read on the scope of the
-// task that merges (pullRequestScope), and neither is any task's own, so the repository and the
-// head the move reads never come from one. It tells the architect of no other wait.
-func (e *Engine) redecideTestingOn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
+// has completed (decideTesting, on the tester's row of the step the task stands at, decided by
+// by), on the task's own pull request alone (scopePullRequestRow). After a check state event pr is
+// nil, and the move reads that pull request. After a pull request event or a read of it, pr is the
+// pull request as that fact just recorded it; a fact of any other pull request moves nothing. A
+// task with no pull request of its own moves nothing on another pull request's fact. It tells the
+// architect of no other wait.
+func (e *Engine) redecideTestingOn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, by testingCause) error {
 	if s.issue.Phase != phase.Testing {
 		return nil
 	}
@@ -507,5 +584,29 @@ func (e *Engine) redecideTestingOn(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	case own == nil || !e.samePullRequest(*own, *pr):
 		return nil
 	}
-	return e.decideTesting(ctx, tx, s, row, pr, false)
+	return e.decideTesting(ctx, tx, s, row, pr, by)
+}
+
+// testingHeadUnread decides the testing move again once the read of the pull request it owed
+// (record.TestingHeadRead) ended at its bound with no read GitHub answered
+// (intake.TestingHeadUnread). It acts only while the issue of the fact's pull request stands in
+// testing and its tester's row is still the completion the read was written for, of the same
+// entry and completed at the same time: the bound of a read an earlier completion owed moves
+// nothing. The move then decides on what the record holds. Where it still waits for the head, the
+// task stays in testing and the architect is told once (testingWaits, waitsForHeadUnread); a read
+// made later still decides, as any read of the pull request does (mergeability).
+func (e *Engine) testingHeadUnread(ctx context.Context, tx pgx.Tx, fact intake.TestingHeadUnread) (intake.Result, error) {
+	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
+	if err != nil || pr == nil || pr.Issue != fact.Issue {
+		return intake.Result{}, err
+	}
+	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
+	if err != nil || !ok || s.issue.Phase != phase.Testing {
+		return intake.Result{}, err
+	}
+	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
+	if err != nil || !row.Completed() || row.Entry != fact.Entry || !row.CompletedAt.Equal(fact.CompletedAt) {
+		return intake.Result{}, err
+	}
+	return intake.Result{}, e.decideTesting(ctx, tx, s, row, pr, atHeadUnread)
 }

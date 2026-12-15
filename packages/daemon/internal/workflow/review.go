@@ -394,6 +394,9 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, err
 		}
 	}
+	if issue.Phase == phase.Testing {
+		return intake.Result{}, e.redecideTestingOn(ctx, tx, s, pr, atHeadRead)
+	}
 	if issue.Phase != phase.Reviewing {
 		return intake.Result{}, nil
 	}

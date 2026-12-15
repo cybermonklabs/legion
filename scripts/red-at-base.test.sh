@@ -17,8 +17,10 @@
 #   change renames), bun (a workspace package that must resolve to the base's copy, an installed
 #   package that must resolve at all, a skip, no match, an import the base
 #   lacks, a package nobody installed, a teardown whose assertion the base breaks, a setup that
-#   fails, two files in one line), e2e (a case that fails in the worktree and would pass in the
-#   checkout, a case that passes, a case the script does not have, two cases in one line, a case
+#   fails, two files in one line), python (an enumerated test with missing production, a missing
+#   test, a missing interpreter, a failed setup, an assertion failure and a pass), e2e (a case
+#   that fails in the worktree and would pass in the checkout, a case that passes, a case the script
+#   does not have, two cases in one line, a case
 #   that skips, one that prints its start and no result, one that dies after its start, a driver
 #   that the line's Go file keeps from building at the base, a base whose own driver does not
 #   build, and a driver that builds after the copy) and cmd (a script that reads the base and exits
@@ -279,6 +281,12 @@ func TestOneE2E(t *testing.T) {
 		t.Fatal("One() is not 1")
 	}
 }'
+write pyguard/existing.py '# Production that already exists at the base.'
+write pyguard/basechecks.py 'import unittest
+class Base(unittest.TestCase):
+    def test_pass(self):
+        self.assertTrue(True)
+'
 # A directory of the base that is a symlink out of the checkout, and the Go test file it leads to,
 # which lives beside the repository and not in it: a line that names a file through the link reads
 # a path of the worktree that leads out of the worktree, and the tool refuses it.
@@ -301,7 +309,9 @@ func Add(a, b int) int { return a + b }
 
 func Neg(a int) int { return -a }
 
-func Mul(a, b int) int { return a * b }'
+func Mul(a, b int) int { return a * b }
+
+func Square(a int) int { return a * a }'
 write calc/add_test.go 'package calc
 
 import "testing"
@@ -359,6 +369,9 @@ import "testing"
 func TestMulOfTwoAndThree(t *testing.T) {
 	if Mul(2, 3) != 6 {
 		t.Fatal("Mul(2, 3) is not 6")
+	}
+	if Square(3) != 9 {
+		t.Fatal("Square(3) is not 9")
 	}
 }'
 write calc/skip_test.go 'package calc
@@ -782,6 +795,42 @@ func TestFirstE2E(t *testing.T) {
 		t.Fatal("the first is not 1")
 	}
 }'
+write pyguard/missing.py '# Production introduced by the change.'
+write pyguard/checks.py 'import pathlib
+import unittest
+
+class Present(unittest.TestCase):
+    def test_pass(self):
+        self.assertTrue(True)
+
+    def test_fail(self):
+        self.assertEqual(1, 2)
+
+    @unittest.skip("not run")
+    def test_skip(self):
+        pass
+
+class Missing(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = pathlib.Path(__file__).with_name("missing.py")
+        if not path.is_file():
+            raise FileNotFoundError(f"pyguard production implementation missing: {path}")
+
+    def test_exists(self):
+        self.assertTrue(True)
+
+class OtherSetup(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise ValueError("unrelated setup failure")
+
+    def test_exists(self):
+        self.assertTrue(True)
+'
+mkdir -p "${scratch}/no-python"
+printf '%s\n' '#!/bin/sh' 'exit 127' >"${scratch}/no-python/python3"
+chmod 0755 "${scratch}/no-python/python3"
 
 # ---- the installed packages, laid out as bun's isolated install lays them out -------------------------
 # An installed package lives in the root's store, node_modules/.bun, and each package's own
@@ -963,7 +1012,9 @@ run_tool "$(list go \
   'go apart ^TestApartReadsTwo$ apart/go.mod apart/apart_test.go')"
 expect_status 1
 expect_lines 19
+# The line names each compile error, not only go's first: the base lacks Square as well as Mul.
 expect_verdict 1 BUILD-FAILED 'undefined: Mul'
+expect_verdict 1 BUILD-FAILED 'undefined: Square'
 expect_verdict 2 NO-TEST 'skipped'
 expect_verdict 3 RED 'TestTable/two_and_two'
 expect_verdict 4 GREEN 'TestTable/zero'
@@ -1092,6 +1143,36 @@ expect_verdict 10 RED 'a hook failed, which bun counts as a failed test named (u
 # Each file runs on its own, and the line reads the more red of the two.
 expect_verdict 11 BUILD-FAILED "web/src/count.test.ts: the file does not load at the base"
 expect_nothing_left
+case_name='python: selected test, missing prerequisite, unrelated setup, skip, and absent test'
+run_tool "$(list python \
+  'python pyguard checks.Present.test_pass pyguard/existing.py pyguard/checks.py' \
+  'python pyguard checks.Present.test_fail pyguard/existing.py pyguard/checks.py' \
+  'python pyguard checks.Missing.test_exists pyguard/missing.py pyguard/checks.py' \
+  'python pyguard checks.Missing.test_absent pyguard/missing.py pyguard/checks.py' \
+  'python pyguard checks.OtherSetup.test_exists pyguard/missing.py pyguard/checks.py' \
+  'python pyguard checks.Present.test_skip pyguard/existing.py pyguard/checks.py' \
+  'python pyguard checks.Missing pyguard/missing.py pyguard/checks.py' \
+  'python pyguard basechecks.Base.test_pass pyguard/existing.py pyguard/checks.py')"
+expect_status 1
+expect_lines 8
+expect_verdict 1 GREEN
+expect_verdict 2 RED
+expect_verdict 3 BUILD-FAILED 'production implementation missing'
+expect_verdict 4 NO-TEST
+expect_verdict 5 NO-TEST
+expect_verdict 6 NO-TEST
+expect_verdict 7 NO-TEST
+expect_verdict 8 NO-TEST 'did not enumerate from a copied test file'
+expect_nothing_left
+
+case_name='python: a missing interpreter cannot be a missing implementation'
+run_tool "$(list python-unavailable 'python pyguard checks.Missing.test_exists pyguard/missing.py pyguard/checks.py')" \
+  PATH="${scratch}/no-python:${PATH}"
+expect_status 1
+expect_lines 1
+expect_verdict 1 NO-TEST
+expect_nothing_left
+
 
 case_name='cmd: each verdict of a cmd line'
 run_tool "$(list cmd \
@@ -1329,6 +1410,10 @@ refused 'a kind the tool does not have exits 2' "$(list kind 'rust calc ^TestX$ 
 refused 'a path out of the checkout exits 2' "$(list parent 'go calc ^TestX$ ../outside_test.go')"
 refused 'a line of fewer than four fields exits 2' "$(list short 'go calc ^TestX$')"
 refused 'a bun line with no test file under its directory exits 2' "$(list nobuntest 'bun web ^x$ lib/index.ts')"
+refused 'a python line cannot copy the required production through an alias' \
+  "$(list python-alias 'python pyguard checks.Missing.test_exists pyguard/missing.py ./pyguard/missing.py pyguard/checks.py')"
+grep -q 'does not copy its required production file' "${scratch}/err" ||
+  fail 'expected the refusal to name the required production file'
 refused 'an e2e line whose script is no .sh file of the checkout exits 2' \
   "$(list noscript 'e2e scripts/e2e/absent.sh some-case scripts/e2e/scratch-cases.sh')"
 refused 'a cmd line with no field -- exits 2' "$(list nodashes 'cmd . no-dashes version.txt true')"

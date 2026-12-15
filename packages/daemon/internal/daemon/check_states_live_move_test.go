@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The cases of the testing move (dispatch://INFRA-4843's component C1, cybermonklabs/legion#7029):
+// The cases of the testing move:
 // the tester records its results with the real `dispatch result`, its real `legion` tool completes
 // testing with no verdict, Dispatch publishes each change of a check's state as a
 // check.state_changed event on the run's broker, and the daemon, which takes those events and
@@ -52,9 +52,10 @@ import (
 //     reviewing.
 //   - serial-less-completion: a group of six rows, check_states_live_serial_test.go.
 
-// statesMoveCaseOrder is every case of the testing move, in the order a run makes them, after B1's
-// group. completion-before-event stops the broker every other case's events cross, and the group
-// serial-less-completion stops the daemon in its last row, so they come last.
+// statesMoveCaseOrder is every case of the testing move, in the order a run makes them, after the
+// ci-results-from-record group (statesCaseOrder). completion-before-event stops the broker every
+// other case's events cross, and the group serial-less-completion stops the daemon in its last
+// row, so they come last.
 var statesMoveCaseOrder = []statesCase{
 	{name: "one-record", issues: []statesIssueSpec{
 		{row: "one-record", title: "One record decides: the tester's fail of k2 sends the issue back", document: statesVerification, tester: statesPaneTester},

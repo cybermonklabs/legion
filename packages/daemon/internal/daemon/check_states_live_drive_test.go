@@ -176,8 +176,8 @@ func (r *statesProof) roleHolders(issue *statesIssue) []statesHolder {
 // holdRole gives session role on issue in Dispatch, as the Legion daemon of the issue's project
 // publishes its holders (holdRole): PUT /api/v1/issues/{key}/role-holders as its session
 // (dispatch.DaemonSession). Dispatch stores, as a result's role, the role its recording session
-// holds on the issue, never the role the call names (cybermonklabs/legion#6082), so a session that
-// holds no claim of the daemon's records with no role until it holds one. The publication replaces
+// holds on the issue, never the role the call names, so a session that holds no claim of the
+// daemon's records with no role until it holds one. The publication replaces
 // the issue's whole set, so it keeps every pair Dispatch holds that is not of role or of session.
 // It first waits for the tester's pair, which the daemon publishes from the tester's claim, so a
 // publication of the daemon's still on its way cannot replace this one before the record; and it

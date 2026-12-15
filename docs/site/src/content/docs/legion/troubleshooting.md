@@ -2348,6 +2348,10 @@ These arrive as messages on the Dispatch issue:
   completion changed nothing`, and nothing is recorded: the task of that role's entry was
   queued for the phase the issue has left, so the daemon drops it unsent and owes the claim
   none.
+  During the upgrade window a tester's completion that the release before recorded, sent again
+  with its record unchanged, is answered `HANDOFF_ALREADY_RECORDED` rather than
+  `HANDOFF_NOT_CURRENT_PHASE`: the daemon keys it by the release before's key, and that
+  completion already stands.
 
 The per-issue read, merge-state ladder, base's batch and conflict confirm follow a newer open
 head from GitHub before judging its merge state.

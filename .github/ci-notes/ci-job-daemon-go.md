@@ -193,9 +193,9 @@ The ordinary legs divide reached targets, so their names do not identify one sta
   `//packages/daemon/internal/intake:intake_check_states_test` runs `TestTheIntakeDecodesACheckStateChangedEvent`.
   `//packages/daemon/internal/daemon:daemon_check_states_test` runs the boot's catch-up of missed state events, its resumption page by page and the daemon's testing-move setting: `TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed`, `TestTheCheckStatesCatchUpResumesPageByPage` and `TestTheDaemonWiresTheTestingMoveToReadEveryCheck`.
 
-These parts remove no test from the ordinary package targets.
-`record_test`, `api_test`, `workflow_test`, `intake_test` and the daemon's ordinary groups still run them.
-Those groups keep both boot tests in group 2, the testing-move wiring test in group 1 and `TestATestingMoveResumesAnInterruptedStatesRead` in group 2.
+Each package's other test targets skip the tests its part runs, so each of these tests runs once, in this job.
+`record_test`, `api_test`, `workflow_test` and `intake_test` skip their parts' tests (`-test.skip` of the package's `CHECK_STATES_TESTS`).
+`daemon_test`, the race legs' last group, skips the daemon part's three tests too, and no group of `test_groups.bzl` names them, so no group part runs them either.
 The plain legs' configuration, `.github/ci/configurations.json#daemon-go-legs`, subtracts the record, API and workflow parts from its patterns.
 It already subtracts the intake and daemon packages, and the race configurations name their own targets.
 Each target therefore belongs to one unit.

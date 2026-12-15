@@ -17,13 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A tester's fail can reach the route after a later version of the plan took the tester's step
-// off its task's line: LEGION-208 stands in implementing at step 1 of task a, whose steps are now
-// `implementer reviewer`, and its tester, whose run the daemon ended without its report, sends its
-// fail naming returnTo 1. The fail names no step the task can return from, so the route answers
-// 409 RETURN_REFUSED with what to send instead, and the fail moves nothing; the same fail with no
-// returnTo, a new key, is then taken (200), on the tester's own row. A 500 would answer every
-// retry of the same fail the same way, since its key names the step.
+// A tester's completion can reach the route after a later plan version removed the tester's step
+// from its task. LEGION-208 stands at task a's implementing step; the tester's ended run sends a
+// completion naming returnTo 1. It names no step the task can return from, so the route answers
+// RETURN_REFUSED without a move. The same completion without returnTo has a new key and is taken
+// on the tester's own row. A 500 would instead answer every retry of the same completion alike.
 func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 	const root = "LEGION-208"
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
