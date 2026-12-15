@@ -16,7 +16,16 @@ type RetryClass int
 // RetryDaemonStore retries errors that may clear on a later daemon-store transaction.
 const RetryDaemonStore RetryClass = 1
 
-// UntilCommitted repeats a daemon-store operation only after a retryable failure.
+// UntilCommitted calls run, which runs one daemon-store transaction, until one run commits, and
+// returns nil then. A run whose outcome is unknown is waited for (pollOutcome) and taken as that
+// outcome. A run that did not commit runs again on fault.Backoff only when the Transact policy
+// calls the failure transient. Any other error, a definite error of run included, is returned at
+// once. When ctx ends first, or the pool closes while it waits for an outcome, it returns the last
+// run's error, so a run whose outcome is still unknown answers ErrCommitOutcomeUnknown. run must be
+// safe to run again after a run that did not commit.
+//
+// A run whose outcome was unknown and that the store then says committed returns nil while its
+// hooks are the watcher's (watchOutcome), which may run them after UntilCommitted returns.
 func UntilCommitted(ctx context.Context, class RetryClass, pool BeginPool, run func(context.Context, int) error) error {
 	if class != RetryDaemonStore {
 		return fmt.Errorf("platform/pg: unknown retry class %d", class)
