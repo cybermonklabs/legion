@@ -651,6 +651,7 @@ func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
 	case idRefModeWarningOnly:
 		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv, idRefWarningTreeEnv)
 	case idRefModeProduction:
+		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv, idRefWarningTreeEnv)
 		in.Head = loadRole("P", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv, idRefHeadTreeEnv)
 		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv, idRefPreStageSeedTreeEnv)
 		in.WarningSeedAPIHost = loadSeedBuild("warning-stage fixture seeder", idRefWAPIHostBinEnv, idRefWarningCommitEnv, idRefWarningTreeEnv)
@@ -3528,10 +3529,12 @@ func (h *identifierRefusalsHarness) releaseWarningEffects(id, form string) {
 }
 
 // compareWarningAnswer compares the W answer warning-build stored for id/form with right, the
-// answer B (compareWToB) or H (compareWToH) gave req, the same form's request on that side, under
-// compatibility list v1's rules for the case and, W-to-H, the builder's own W-to-H rules and the
-// case's R4 permissions: H incorporates B's main, so W may differ from either only as the list and
-// R4 allow. Outside collect mode each difference fails the case, and so does a form warning-build
+// answer B (compareWToB) or the head role (compareWToH) gave req, the same form's request on that
+// side, under compatibility list v1's rules for the case and, W-to-H, the builder's own W-to-H
+// rules and the case's R4 permissions: H incorporates B's main, so W may differ from either only as
+// the list and R4 allow, and production mode compares W with P by the same rules
+// (identifierRefusalBuildComparesWToHead).
+// Outside collect mode each difference fails the case, and so does a form warning-build
 // stored no W answer for; in collect mode, which gathers the differences the list does not yet
 // name, the comparison is recorded alone (identifierWarningComparisonFailure). The binder runs on
 // W's stack and the right side's, W on the left: the builder's W-to-H binder where it has one, and
@@ -3622,20 +3625,91 @@ func (h *identifierRefusalsHarness) compareWarningAnswer(t *testing.T, mode iden
 		var found bool
 		return pool.QueryRow(ctx, query, arg).Scan(&found) == nil && found
 	}
+	res := identifierWarningComparison(mode, wObs, right, req, built, binder, stored, h.effectConfig(t, req))
+	if failure := identifierWarningComparisonFailure(res, collect); failure != "" {
+		t.Errorf("%s (%s) %s", id, form, failure)
+	}
+}
+
+// identifierWarningComparison is the comparison compareWarningAnswer makes once the case's binder
+// has run: W's stored answer with right, req's answer on the other side, under list v1's rules for
+// the case and, W-to-H, req's own W-to-H rules and R4 permissions. built holds req's paths with
+// those the binder declared.
+func identifierWarningComparison(mode identifierComparisonMode, wObs, right identifierObservedAnswer, req, built identifierBuiltRequest, binder *identifierIDBinder, stored identifierWToBSourceCheck, effects identifierEffectConfig) identifierComparisonResult {
 	in := identifierRefusalBuildWToB{
 		Mode: mode, Binder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths, DeriveETag: built.DeriveETag, Stored: stored,
 		Rules: identifierRefusalBuildWToBRules(identifierWToBCase{
 			Method: req.Method, Path: req.Path, Keyed: req.IdempotencyKey != "", Prefer: req.Headers.Get("Prefer") == wbRecipientPreference,
 			W: wObs, B: right, BEffects: req.inventoryEffects,
 		}),
-		Effects: h.effectConfig(t, req),
+		Effects: effects,
 	}
 	if mode == compareWToH {
 		in.CompatRules, in.R4Permissions = req.WToHCompatRules, req.R4Permissions
 	}
-	res := compareIdentifierAnswers(wObs, right, identifierRefusalBuildWToBConfig(wObs, right, in))
-	if failure := identifierWarningComparisonFailure(res, collect); failure != "" {
-		t.Errorf("%s (%s) %s", id, form, failure)
+	return compareIdentifierAnswers(wObs, right, identifierRefusalBuildWToBConfig(wObs, right, in))
+}
+
+// identifierRefusalBuildComparesWToHead reports whether refusal-build compares W's stored answer to
+// a form of class with the head role's answer in mode: with H's in complete mode, and with P's in
+// production mode, which runs no B, by the same rules (compareWarningAnswer, compareWToH). The head
+// refuses a control or answered-by form, and that refusal is held to the approved one instead.
+func identifierRefusalBuildComparesWToHead(mode string, class identifierFormClass) bool {
+	if mode != idRefModeComplete && mode != idRefModeProduction {
+		return false
+	}
+	switch class {
+	case formClassCompat, formClassOrdinary, formClassLineEndings:
+		return true
+	}
+	return false
+}
+
+// TestIdentifierProductionComparesWWithP holds production mode's refusal-build to a W-to-P
+// comparison of every form P does not refuse, and that comparison to failing on a difference no
+// list v1 entry, W-to-H rule or R4 permission names, while the same difference passes where the
+// case's R4 permission names it.
+func TestIdentifierProductionComparesWWithP(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		mode  string
+		class identifierFormClass
+		want  bool
+	}{
+		{idRefModeProduction, formClassCompat, true},
+		{idRefModeProduction, formClassOrdinary, true},
+		{idRefModeProduction, formClassLineEndings, true},
+		{idRefModeProduction, formClassControl, false},
+		{idRefModeProduction, formClassAnsweredBy, false},
+		{idRefModeComplete, formClassOrdinary, true},
+		{idRefModeWarningOnly, formClassOrdinary, false},
+	} {
+		if got := identifierRefusalBuildComparesWToHead(c.mode, c.class); got != c.want {
+			t.Errorf("mode %s class %s: refusal-build compares W with the head role=%t, want %t", c.mode, c.class, got, c.want)
+		}
+	}
+	start := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	answer := func(at time.Duration, body string) identifierObservedAnswer {
+		return identifierObservedAnswer{Method: http.MethodPatch, Status: http.StatusOK, Header: http.Header{}, Body: []byte(body),
+			Window: identifierTimeWindow{Start: start.Add(at), End: start.Add(at + 2*time.Second)}}
+	}
+	w, p := answer(0, `{"title":"a\rb"}`+"\n"), answer(time.Minute, `{"title":"a\nb"}`+"\n")
+	failure := func(req identifierBuiltRequest) string {
+		res := identifierWarningComparison(compareWToH, w, p, req, req, newIdentifierIDBinder(), nil, identifierEffectConfig{})
+		return identifierWarningComparisonFailure(res, false)
+	}
+	req := identifierBuiltRequest{Method: http.MethodPatch, Path: "/api/v1/issues/K-1"}
+	if failure(req) == "" {
+		t.Fatal("a W-to-P difference no list v1 entry, W-to-H rule or R4 permission names must fail")
+	}
+	req.R4Permissions = []identifierR4Permission{{RuleID: "R4/lone-cr-as-lf", Path: "$.title", Check: func(l, r any) error {
+		if ls, _ := l.(string); r4StringLoneCRToLF(ls) == r {
+			return nil
+		}
+		return fmt.Errorf("P's value is not W's with each lone CR written as LF")
+	}}}
+	if got := failure(req); got != "" {
+		t.Fatalf("the same difference the case's R4 permission names must pass: %s", got)
 	}
 }
 
@@ -4049,7 +4123,7 @@ func (h *identifierRefusalsHarness) readPool(t *testing.T, s *identifierRoleStac
 
 func TestIdentifierRefusalsLive(t *testing.T) {
 	inputs := loadIdentifierRefusalsInputs(t)
-	if inputs.Mode == idRefModeComplete {
+	if inputs.Mode != idRefModeWarningOnly {
 		idRefEffectCapture.Store(true)
 		t.Cleanup(func() { idRefEffectCapture.Store(false) })
 	}
@@ -4074,8 +4148,9 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	}
 
 	slotsNeeded := 2
-	if inputs.Mode == idRefModeComplete {
-		// Up to H, B, Upgraded H, B-on-DB, and NATS-less hook stacks can run at once.
+	if inputs.Mode != idRefModeWarningOnly {
+		// Up to H or P, B or a W seeder, the upgraded head, B-on-DB, and NATS-less hook stacks can run
+		// at once.
 		slotsNeeded = 7
 	}
 	dispatchSlots.reserve(t, slotsNeeded)
@@ -4152,170 +4227,171 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 	entryRule := identifierEveryEntryRanRule(inputs.Mode, inv, builders, formSpecs, familyOrder, families, r4RegisteredCases())
 	rule = &entryRule
 
-	// 1. warning-build/<id>/<form> runs on W BEFORE any newer build touches W's DB.
+	// 1. warning-build/<id>/<form> runs on W BEFORE any newer build touches W's DB. Every mode runs
+	// W: production mode's W is the historical warning seed build, whose answers refusal-build
+	// compares with P's.
 	// Entries with warningBuild "absent" or "ignores" run under warning-build/not-applicable/<id>/<form>
 	// as observed evidence only (never counted as warning passes).
-	if inputs.Mode == idRefModeWarningOnly || inputs.Mode == idRefModeComplete {
-		w := h.ensureWarningStack(t)
-		t.Run("warning-build", func(t *testing.T) {
-			runWarningEntry := func(t *testing.T, id string, reg registeredEntryBuilder, entry identifierInventoryEntry, applicable bool) {
-				entryStack := w
-				if githubEntries[id] {
-					entryStack = h.startGitHubEntryStack(t, id, inputs.Warning, entry.TestHook)
-				}
-				for _, form := range reg.Forms {
-					spec := formSpecs[id][form]
-					t.Run(form, func(t *testing.T) {
-						identifierInventoryNoWToB(t, "warning-build runs W alone; refusal-build compares its stored answer to B and H")
-						caseStart := time.Now()
-						target := entryStack
-						if entry.TestHook && !githubEntries[id] {
-							target = h.ensureHookStack(t, "W")
-						}
-						env := &identifierCaseEnv{Stack: target, Project: idRefProjectKey, Form: form, Seq: h.caseSeq(id, form)}
-						req := reg.Builder(t, env, entry, form)
-						if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) {
-							req.inventoryEffects = &identifierRequestEffectDelta{}
-						}
-						if req.UserAgent == "" {
-							req.UserAgent = h.nextUserAgent("w-" + id + "-" + form)
-						}
-						var before identifierEffectSnapshot
-						if applicable && spec.Class == formClassCompat {
-							target.quiesce(t, "W before "+id+"/"+form)
-							before = captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
-						}
-						ans, _, win, logLines, wClocks := target.sendBuiltWitnessed(t, req)
-						logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
-						if err != nil {
-							t.Fatalf("parse W logs: %v", err)
-						}
-						wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: wClocks, Sent: target.sentRequest(req, entry.Pattern)}
-						wObs.RequestEffects = req.inventoryEffects
-						if strings.EqualFold(req.Method, http.MethodHead) && (!applicable || spec.Class != formClassCompat) {
-							wObs.PairedGET = target.sendPairedGETWitnessed(t, "W "+id+"/"+form, req, ans, win, wClocks)
-						}
-						h.recordWarningAnswer(id, form, wObs)
-						h.recordWarningSource(id, form, target)
+	w := h.ensureWarningStack(t)
+	t.Run("warning-build", func(t *testing.T) {
+		runWarningEntry := func(t *testing.T, id string, reg registeredEntryBuilder, entry identifierInventoryEntry, applicable bool) {
+			entryStack := w
+			if githubEntries[id] {
+				entryStack = h.startGitHubEntryStack(t, id, inputs.Warning, entry.TestHook)
+			}
+			for _, form := range reg.Forms {
+				spec := formSpecs[id][form]
+				t.Run(form, func(t *testing.T) {
+					identifierInventoryNoWToB(t, "warning-build runs W alone; refusal-build compares its stored answer with the other builds'")
+					caseStart := time.Now()
+					target := entryStack
+					if entry.TestHook && !githubEntries[id] {
+						target = h.ensureHookStack(t, "W")
+					}
+					env := &identifierCaseEnv{Stack: target, Project: idRefProjectKey, Form: form, Seq: h.caseSeq(id, form)}
+					req := reg.Builder(t, env, entry, form)
+					if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) || identifierRefusalBuildComparesWToHead(inputs.Mode, spec.Class) {
+						req.inventoryEffects = &identifierRequestEffectDelta{}
+					}
+					if req.UserAgent == "" {
+						req.UserAgent = h.nextUserAgent("w-" + id + "-" + form)
+					}
+					var before identifierEffectSnapshot
+					if applicable && spec.Class == formClassCompat {
+						target.quiesce(t, "W before "+id+"/"+form)
+						before = captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
+					}
+					ans, _, win, logLines, wClocks := target.sendBuiltWitnessed(t, req)
+					logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))
+					if err != nil {
+						t.Fatalf("parse W logs: %v", err)
+					}
+					wObs := identifierObservedAnswer{Method: req.Method, Status: ans.status, Header: ans.header, Body: ans.body, Window: win, BuildCommit: target.Health.Commit, HeadVolatileTimestamps: req.HeadVolatileTimestamps, Clocks: wClocks, Sent: target.sentRequest(req, entry.Pattern)}
+					wObs.RequestEffects = req.inventoryEffects
+					if strings.EqualFold(req.Method, http.MethodHead) && (!applicable || spec.Class != formClassCompat) {
+						wObs.PairedGET = target.sendPairedGETWitnessed(t, "W "+id+"/"+form, req, ans, win, wClocks)
+					}
+					h.recordWarningAnswer(id, form, wObs)
+					h.recordWarningSource(id, form, target)
 
-						if !applicable {
-							h.Coverage.recordWarningNotApplicable(id, spec.CanonicalForm)
-							t.Logf("observed warning-build/not-applicable/%s/%s (warningBuild=%s warningSince=%s status=%d warnings=%d in %s)",
-								id, form, entry.warningBuildMode(), entry.WarningSince, ans.status, len(logs.Warnings), time.Since(caseStart).Round(time.Millisecond))
-							return
-						}
+					if !applicable {
+						h.Coverage.recordWarningNotApplicable(id, spec.CanonicalForm)
+						t.Logf("observed warning-build/not-applicable/%s/%s (warningBuild=%s warningSince=%s status=%d warnings=%d in %s)",
+							id, form, entry.warningBuildMode(), entry.WarningSince, ans.status, len(logs.Warnings), time.Since(caseStart).Round(time.Millisecond))
+						return
+					}
 
-						switch spec.Class {
-						case formClassControl, formClassAnsweredBy:
-							if ans.status != spec.WarningStatus {
-								t.Fatalf("W %s %s (%s, class=%s): status=%d, want %d (body=%s)", req.Method, req.Path, form, spec.Class, ans.status, spec.WarningStatus, string(ans.body))
-							}
-							if spec.WarningCode != "" {
-								if strings.EqualFold(req.Method, http.MethodHead) {
-									if len(ans.body) != 0 {
-										t.Fatalf("W %s (%s): HEAD refusal carried %d body bytes, want 0", id, form, len(ans.body))
-									}
-									assertWarningLogCount(t, "W", id, form, logs, req)
-									t.Logf("observed warning-build/%s/%s HEAD refused on W as %d (expected code=%s; noControl=%s)",
-										id, form, ans.status, spec.WarningCode, entry.NoControl)
-								} else {
-									rb, err := parseRefusalBody(ans.body)
-									if err != nil {
-										t.Fatalf("W %s (%s): warningCode refusal body invalid: %v", id, form, err)
-									}
-									if rb.Code != spec.WarningCode {
-										t.Fatalf("W %s (%s): warningCode=%q, want %q", id, form, rb.Code, spec.WarningCode)
-									}
-									assertWarningLogCount(t, "W", id, form, logs, req)
-									t.Logf("observed warning-build/%s/%s refused on W as %d %s (not accepted/stored; noControl=%s)",
-										id, form, ans.status, rb.Code, entry.NoControl)
-								}
-							} else {
-								assertWarningLogCount(t, "W", id, form, logs, req)
-							}
-						case formClassCompat:
-							if ans.status != spec.Compat.Status {
-								t.Fatalf("W %s %s (%s, compat): status=%d, want %d (body=%s)", req.Method, req.Path, form, ans.status, spec.Compat.Status, string(ans.body))
-							}
+					switch spec.Class {
+					case formClassControl, formClassAnsweredBy:
+						if ans.status != spec.WarningStatus {
+							t.Fatalf("W %s %s (%s, class=%s): status=%d, want %d (body=%s)", req.Method, req.Path, form, spec.Class, ans.status, spec.WarningStatus, string(ans.body))
+						}
+						if spec.WarningCode != "" {
 							if strings.EqualFold(req.Method, http.MethodHead) {
 								if len(ans.body) != 0 {
-									t.Fatalf("W %s (%s, compat): HEAD response carried %d body bytes, want 0", id, form, len(ans.body))
+									t.Fatalf("W %s (%s): HEAD refusal carried %d body bytes, want 0", id, form, len(ans.body))
 								}
-							} else if spec.Compat.Code != "" {
+								assertWarningLogCount(t, "W", id, form, logs, req)
+								t.Logf("observed warning-build/%s/%s HEAD refused on W as %d (expected code=%s; noControl=%s)",
+									id, form, ans.status, spec.WarningCode, entry.NoControl)
+							} else {
 								rb, err := parseRefusalBody(ans.body)
 								if err != nil {
-									t.Fatalf("W %s (%s): compat refusal body invalid: %v", id, form, err)
+									t.Fatalf("W %s (%s): warningCode refusal body invalid: %v", id, form, err)
 								}
-								if rb.Code != spec.Compat.Code {
-									t.Fatalf("W %s (%s): compat code=%q, want %q", id, form, rb.Code, spec.Compat.Code)
+								if rb.Code != spec.WarningCode {
+									t.Fatalf("W %s (%s): warningCode=%q, want %q", id, form, rb.Code, spec.WarningCode)
 								}
+								assertWarningLogCount(t, "W", id, form, logs, req)
+								t.Logf("observed warning-build/%s/%s refused on W as %d %s (not accepted/stored; noControl=%s)",
+									id, form, ans.status, rb.Code, entry.NoControl)
 							}
-							after := captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
-							assertCompatEffectSnapshot(t, "W "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
-							if strings.EqualFold(req.Method, http.MethodHead) {
-								wObs.PairedGET = target.sendPairedGETWitnessed(t, "W "+id+"/"+form, req, ans, win, wClocks)
-								h.recordWarningAnswer(id, form, wObs)
+						} else {
+							assertWarningLogCount(t, "W", id, form, logs, req)
+						}
+					case formClassCompat:
+						if ans.status != spec.Compat.Status {
+							t.Fatalf("W %s %s (%s, compat): status=%d, want %d (body=%s)", req.Method, req.Path, form, ans.status, spec.Compat.Status, string(ans.body))
+						}
+						if strings.EqualFold(req.Method, http.MethodHead) {
+							if len(ans.body) != 0 {
+								t.Fatalf("W %s (%s, compat): HEAD response carried %d body bytes, want 0", id, form, len(ans.body))
 							}
-						case formClassOrdinary:
-							if ans.status != spec.WarningStatus {
-								t.Fatalf("W %s %s (%s): status=%d, want %d (body=%s)", req.Method, req.Path, form, ans.status, spec.WarningStatus, string(ans.body))
+						} else if spec.Compat.Code != "" {
+							rb, err := parseRefusalBody(ans.body)
+							if err != nil {
+								t.Fatalf("W %s (%s): compat refusal body invalid: %v", id, form, err)
 							}
-							if len(logs.Warnings) != 0 {
-								t.Errorf("W %s (%s): ordinary form must emit 0 identifier warnings, got %d", id, form, len(logs.Warnings))
-							}
-						case formClassLineEndings:
-							if len(logs.Warnings) != 0 {
-								t.Errorf("W %s (%s): %s form must emit 0 identifier warnings, got %d", id, form, form, len(logs.Warnings))
+							if rb.Code != spec.Compat.Code {
+								t.Fatalf("W %s (%s): compat code=%q, want %q", id, form, rb.Code, spec.Compat.Code)
 							}
 						}
+						after := captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
+						assertCompatEffectSnapshot(t, "W "+id+"/"+form, before, after, *spec.Compat, req.IdempotencyKey)
+						if strings.EqualFold(req.Method, http.MethodHead) {
+							wObs.PairedGET = target.sendPairedGETWitnessed(t, "W "+id+"/"+form, req, ans, win, wClocks)
+							h.recordWarningAnswer(id, form, wObs)
+						}
+					case formClassOrdinary:
+						if ans.status != spec.WarningStatus {
+							t.Fatalf("W %s %s (%s): status=%d, want %d (body=%s)", req.Method, req.Path, form, ans.status, spec.WarningStatus, string(ans.body))
+						}
+						if len(logs.Warnings) != 0 {
+							t.Errorf("W %s (%s): ordinary form must emit 0 identifier warnings, got %d", id, form, len(logs.Warnings))
+						}
+					case formClassLineEndings:
+						if len(logs.Warnings) != 0 {
+							t.Errorf("W %s (%s): %s form must emit 0 identifier warnings, got %d", id, form, form, len(logs.Warnings))
+						}
+					}
 
-						if req.AfterWarningWrite != nil {
-							req.AfterWarningWrite(t, target, ans)
-						}
-						h.Coverage.recordWarning(id, spec.CanonicalForm)
-						t.Logf("case warning-build/%s/%s finished in %s (class=%s status=%d warnings=%d)", id, form, time.Since(caseStart).Round(time.Millisecond), spec.Class, ans.status, len(logs.Warnings))
+					if req.AfterWarningWrite != nil {
+						req.AfterWarningWrite(t, target, ans)
+					}
+					h.Coverage.recordWarning(id, spec.CanonicalForm)
+					t.Logf("case warning-build/%s/%s finished in %s (class=%s status=%d warnings=%d)", id, form, time.Since(caseStart).Round(time.Millisecond), spec.Class, ans.status, len(logs.Warnings))
+				})
+			}
+		}
+
+		var notApplicableIDs []string
+		for _, id := range builderIDs {
+			reg := builders[id]
+			entry, ok := byID[id]
+			if !ok || !inputs.holds(identifierShardUnit{Kind: identifierUnitEntry, Name: id}) {
+				continue
+			}
+			if entry.warningBuildMode() != "reads" {
+				notApplicableIDs = append(notApplicableIDs, id)
+				continue
+			}
+			t.Run(id, func(t *testing.T) {
+				runWarningEntry(t, id, reg, entry, true)
+			})
+		}
+		if len(notApplicableIDs) > 0 {
+			t.Run("not-applicable", func(t *testing.T) {
+				for _, id := range notApplicableIDs {
+					reg := builders[id]
+					entry := byID[id]
+					t.Run(id, func(t *testing.T) {
+						runWarningEntry(t, id, reg, entry, false)
 					})
 				}
-			}
-
-			var notApplicableIDs []string
-			for _, id := range builderIDs {
-				reg := builders[id]
-				entry, ok := byID[id]
-				if !ok || !inputs.holds(identifierShardUnit{Kind: identifierUnitEntry, Name: id}) {
-					continue
-				}
-				if entry.warningBuildMode() != "reads" {
-					notApplicableIDs = append(notApplicableIDs, id)
-					continue
-				}
-				t.Run(id, func(t *testing.T) {
-					runWarningEntry(t, id, reg, entry, true)
-				})
-			}
-			if len(notApplicableIDs) > 0 {
-				t.Run("not-applicable", func(t *testing.T) {
-					for _, id := range notApplicableIDs {
-						reg := builders[id]
-						entry := byID[id]
-						t.Run(id, func(t *testing.T) {
-							runWarningEntry(t, id, reg, entry, false)
-						})
-					}
-				})
-			}
-		})
-	}
+			})
+		}
+	})
 
 	// W's row database stays at W for later source-column reads.
-	if h.Warning != nil && !h.Warning.stopped && inputs.Mode == idRefModeComplete {
+	if h.Warning != nil && !h.Warning.stopped && inputs.Mode != idRefModeWarningOnly {
 		h.Warning.stop(t)
 	}
-	if hookW := h.hookStacks["W"]; hookW != nil && !hookW.stopped && inputs.Mode == idRefModeComplete {
+	if hookW := h.hookStacks["W"]; hookW != nil && !hookW.stopped && inputs.Mode != idRefModeWarningOnly {
 		hookW.stop(t)
 	}
 
-	// 2. refusal-build/<id>/<form> runs on H (with B acceptance baseline and B-to-H comparison in complete mode).
+	// 2. refusal-build/<id>/<form> runs on H or P and compares each form P or H does not refuse with
+	// W's stored answer (with B acceptance baseline and B-to-H comparison in complete mode).
 	if inputs.Mode == idRefModeComplete || inputs.Mode == idRefModeProduction {
 		head := h.ensureHeadStack(t)
 		var base *identifierRoleStack
@@ -4340,11 +4416,10 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 					for _, form := range reg.Forms {
 						spec := formSpecs[id][form]
 						t.Run(form, func(t *testing.T) {
-							if inputs.Mode == idRefModeComplete {
-								h.markRefusalForm(id, form)
-								defer h.releaseWarningEffects(id, form)
-							} else {
-								identifierInventoryNotComparedReason(t, "no-w-or-b-in-mode", "production mode runs P alone")
+							h.markRefusalForm(id, form)
+							defer h.releaseWarningEffects(id, form)
+							if inputs.Mode == idRefModeProduction {
+								identifierInventoryNotComparedReason(t, "no-b-in-mode", "production mode runs no B; refusal-build compares W's answer with P's, and a form P refuses is held to the approved refusal")
 							}
 							caseStart := time.Now()
 							targetHead := entryHead
@@ -4450,9 +4525,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 							case formClassCompat:
 								targetHead.quiesce(t, targetHead.Role+" before "+id+"/"+form)
 								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
-								if inputs.Mode == idRefModeComplete {
-									req.inventoryEffects = &identifierRequestEffectDelta{}
-								}
+								req.inventoryEffects = &identifierRequestEffectDelta{}
 								ansHead, _, winHead, logLines, headClocks := targetHead.sendBuiltWitnessed(t, req)
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								if ansHead.status != spec.Compat.Status {
@@ -4511,15 +4584,13 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									}
 									h.compareWarningAnswer(t, compareWToB, id, form, baseReq, baseObs, targetBase)
 								}
-								if inputs.Mode == idRefModeComplete {
-									targetHead.quiesce(t, targetHead.Role+" before W-to-H comparison "+id+"/"+form)
+								if identifierRefusalBuildComparesWToHead(inputs.Mode, spec.Class) {
+									targetHead.quiesce(t, targetHead.Role+" before W-to-"+targetHead.Input.Role+" comparison "+id+"/"+form)
 									h.compareWarningAnswer(t, compareWToH, id, form, req, headObs, targetHead)
 								}
 
 							case formClassOrdinary, formClassLineEndings:
-								if inputs.Mode == idRefModeComplete {
-									req.inventoryEffects = &identifierRequestEffectDelta{}
-								}
+								req.inventoryEffects = &identifierRequestEffectDelta{}
 								ansHead, _, winHead, headLogsRaw, headClocks := targetHead.sendBuiltWitnessed(t, req)
 								if spec.Class == formClassOrdinary && ansHead.status != spec.HeadStatus {
 									t.Fatalf("%s (%s) on %s: status=%d, want %d", id, form, targetHead.Role, ansHead.status, spec.HeadStatus)
@@ -4564,8 +4635,8 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									}
 									h.compareWarningAnswer(t, compareWToB, id, form, baseReq, baseObs, targetBase)
 								}
-								if inputs.Mode == idRefModeComplete {
-									targetHead.quiesce(t, targetHead.Role+" before W-to-H comparison "+id+"/"+form)
+								if identifierRefusalBuildComparesWToHead(inputs.Mode, spec.Class) {
+									targetHead.quiesce(t, targetHead.Role+" before W-to-"+targetHead.Input.Role+" comparison "+id+"/"+form)
 									h.compareWarningAnswer(t, compareWToH, id, form, req, headObs, targetHead)
 								}
 							}
@@ -4579,15 +4650,13 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 		})
 	}
 
-	// Pre-start the upgraded W->H DB on top-level t when any implemented family this run holds
-	// requests it.
-	if inputs.Mode == idRefModeComplete {
-		for _, name := range familyOrder {
-			fam := families[name]
-			if fam.Implemented && fam.NeedsUpgradedDB && slices.Contains(fam.Modes, inputs.Mode) && inputs.holdsFamily(name) {
-				h.ensureUpgradedFromWarning(t)
-				break
-			}
+	// Pre-start the upgraded W->H (or W->P) DB on top-level t when any implemented family this run
+	// holds requests it.
+	for _, name := range familyOrder {
+		fam := families[name]
+		if fam.Implemented && fam.NeedsUpgradedDB && slices.Contains(fam.Modes, inputs.Mode) && inputs.holdsFamily(name) {
+			h.ensureUpgradedFromWarning(t)
+			break
 		}
 	}
 
@@ -4647,12 +4716,12 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 				}
 			}
 
-			if inputs.Mode == idRefModeComplete && identifierInventoryEnabled() {
+			if inputs.Mode != idRefModeWarningOnly && identifierInventoryEnabled() {
 				if only := h.warningOnlyForms(); len(only) > 0 {
 					for _, key := range only {
-						identifierInventoryNotCompared("warning-build/"+key, "ran-only-in-warning-build", "no refusal-build case observed B for this form")
+						identifierInventoryNotCompared("warning-build/"+key, "ran-only-in-warning-build", "no refusal-build case compared this form's W answer")
 					}
-					t.Logf("%d warning-build forms have no refusal-build case, so no W-to-B comparison: %s", len(only), strings.Join(only, ", "))
+					t.Logf("%d warning-build forms have no refusal-build case, so their W answers were compared with no other build: %s", len(only), strings.Join(only, ", "))
 				}
 			}
 
@@ -4690,8 +4759,7 @@ type identifierEntryRule struct {
 
 func identifierEveryEntryRanRule(mode string, inv identifierInventoryFile, builders map[string]registeredEntryBuilder, formSpecs map[string]map[string]identifierFormSpec, familyOrder []string, families map[string]identifierFamilyHook, r4Cases []r4Case) identifierEntryRule {
 	rule := identifierEntryRule{routes: map[string]identifierShardRoute{}}
-	warns := mode == idRefModeWarningOnly || mode == idRefModeComplete
-	refuses := mode == idRefModeComplete || mode == idRefModeProduction
+	refuses := mode != idRefModeWarningOnly
 	inInventory := make(map[string]bool, len(inv.Entries))
 	for _, entry := range inv.Entries {
 		inInventory[entry.ID] = true
@@ -4723,9 +4791,7 @@ func identifierEveryEntryRanRule(mode string, inv identifierInventoryFile, build
 			if !registeredCanonical[reqForm] {
 				rule.missingForms = append(rule.missingForms, identifierShardUnit{Kind: identifierUnitEntry, Name: entry.ID, Form: reqForm})
 			}
-			if warns {
-				rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitEntry, Phase: warningPhase, Name: entry.ID, Form: reqForm})
-			}
+			rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitEntry, Phase: warningPhase, Name: entry.ID, Form: reqForm})
 			if refuses {
 				rule.required = append(rule.required, identifierShardUnit{Kind: identifierUnitEntry, Phase: identifierPhaseRefusal, Name: entry.ID, Form: reqForm})
 			}

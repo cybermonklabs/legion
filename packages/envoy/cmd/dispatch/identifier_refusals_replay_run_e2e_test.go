@@ -45,10 +45,6 @@ func famReplayRun(t *testing.T, h *identifierRefusalsHarness) {
 		famReplayRunT35OnHead(t, h, head)
 	})
 
-	if h.Inputs.Mode != idRefModeComplete {
-		return
-	}
-
 	upgraded := h.ensureUpgradedFromWarning(t)
 
 	famReplayMu.Lock()
@@ -90,9 +86,11 @@ func famReplayRun(t *testing.T, h *identifierRefusalsHarness) {
 		})
 	}
 
-	t.Run("T2-inflight-b-barrier", func(t *testing.T) {
-		famReplayRunT2InFlightBarrier(t, h, head)
-	})
+	if h.Inputs.Mode == idRefModeComplete {
+		t.Run("T2-inflight-b-barrier", func(t *testing.T) {
+			famReplayRunT2InFlightBarrier(t, h, head)
+		})
+	}
 	t.Run("native-captured-W-B", func(t *testing.T) {
 		famReplayRunNativeCaptured(t, h, upgraded)
 	})
@@ -307,12 +305,15 @@ var famReplayRefusedRunTables = []string{
 }
 
 // famReplayRunRefusedRun repeats a W-stored refusal whose run withinGoingRun refuses, on
-// migration-compatible B and then on H against the same row: B's answer is today's
-// answerRefusedRun, which H must give but for the stored error's corrected slots, each repeat
-// with no effect.
+// migration-compatible B (complete mode alone runs B) and then on the head against the same row:
+// B's answer is today's answerRefusedRun, which the head must give but for the stored error's
+// corrected slots (famReplayAssertStoredReplay), each repeat with no effect.
 func famReplayRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded *identifierRoleStack, c famReplayCase) {
 	t.Helper()
-	base := h.ensureBaseOn(t, upgraded.DatabaseURL)
+	var base *identifierRoleStack
+	if h.Inputs.Mode == idRefModeComplete {
+		base = h.ensureBaseOn(t, upgraded.DatabaseURL)
+	}
 	label := "keyed/legacy-refusal-replay/" + c.Name
 	observe := func(stack *identifierRoleStack) (httpAnswer, identifierObservedAnswer, []string) {
 		t.Helper()
@@ -328,22 +329,28 @@ func famReplayRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded
 		return ans, obs, logLines
 	}
 
-	bAns, bObs, _ := observe(base)
-	if bAns.status != c.StoredStatus || !bytes.Equal(bAns.body, c.StoredBody) {
-		t.Errorf("%s: B answered %d sha256=%s, want the stored %d sha256=%s",
-			label, bAns.status, sha256HexString(string(bAns.body)), c.StoredStatus, sha256HexString(string(c.StoredBody)))
-	}
-	if bAns.header.Get(contracts.IdempotencyKeyHeader) != c.Key || bAns.header.Get(contracts.IdempotencyReplayedHeader) != "?1" {
-		t.Errorf("%s: B did not replay the stored answer under its key", label)
+	var bObs identifierObservedAnswer
+	if base != nil {
+		var bAns httpAnswer
+		bAns, bObs, _ = observe(base)
+		if bAns.status != c.StoredStatus || !bytes.Equal(bAns.body, c.StoredBody) {
+			t.Errorf("%s: B answered %d sha256=%s, want the stored %d sha256=%s",
+				label, bAns.status, sha256HexString(string(bAns.body)), c.StoredStatus, sha256HexString(string(c.StoredBody)))
+		}
+		if bAns.header.Get(contracts.IdempotencyKeyHeader) != c.Key || bAns.header.Get(contracts.IdempotencyReplayedHeader) != "?1" {
+			t.Errorf("%s: B did not replay the stored answer under its key", label)
+		}
 	}
 
 	hAns, hObs, hLogs := observe(upgraded)
 	famReplayAssertStoredReplay(t, c, hAns, hLogs)
-	if res := compareIdentifierAnswers(bObs, hObs, identifierComparisonConfig{
-		Mode:          compareBToH,
-		R4Permissions: famReplayStoredErrorPermissions(c),
-	}); !res.Equal {
-		t.Errorf("%s: B-to-H comparison found %d differences: %s", label, len(res.Differences), famKeyedComparisonSummary(res))
+	if base != nil {
+		if res := compareIdentifierAnswers(bObs, hObs, identifierComparisonConfig{
+			Mode:          compareBToH,
+			R4Permissions: famReplayStoredErrorPermissions(c),
+		}); !res.Equal {
+			t.Errorf("%s: B-to-H comparison found %d differences: %s", label, len(res.Differences), famKeyedComparisonSummary(res))
+		}
 	}
 }
 

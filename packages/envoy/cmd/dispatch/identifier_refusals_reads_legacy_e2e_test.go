@@ -365,11 +365,10 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 	t.Helper()
 
 	t.Run("label-filter", func(t *testing.T) {
-		targetStacks := []*identifierRoleStack{h.Head}
+		upgradedH := h.ensureUpgradedFromWarning(t)
+		targetStacks := []*identifierRoleStack{upgradedH}
 		if h.Inputs.Mode == idRefModeComplete {
-			upgradedH := h.ensureUpgradedFromWarning(t)
-			upgradedB := h.ensureBaseOn(t, h.UpgradedDB)
-			targetStacks = []*identifierRoleStack{upgradedB, upgradedH}
+			targetStacks = []*identifierRoleStack{h.ensureBaseOn(t, h.UpgradedDB), upgradedH}
 		}
 		for _, pat := range []string{"/api/v1/issues", "/api/v2/issues", "/api/v2/projects/" + actRowLegacyProject + "/issues"} {
 			for _, method := range []string{http.MethodGet, http.MethodHead} {
@@ -391,7 +390,7 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 						if ans.status != http.StatusOK {
 							t.Errorf("%s %s %s exact legacy label: status=%d want 200", stack.Role, method, pat, ans.status)
 						}
-						if h.Inputs.Mode == idRefModeComplete && actRowLegacy.IssueKey != "" && method == http.MethodGet {
+						if actRowLegacy.IssueKey != "" && method == http.MethodGet {
 							if !strings.Contains(string(ans.body), actRowLegacy.IssueKey) {
 								t.Errorf("%s %s %s exact legacy label did not return %s", stack.Role, method, pat, actRowLegacy.IssueKey)
 							}
@@ -405,7 +404,7 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 								t.Errorf("%s %s %s label read emitted %d warnings, want 0: the head build warns on no read", stack.Role, method, pat, len(parsed.Warnings))
 							}
 						}
-						if h.Inputs.Mode == idRefModeComplete && actRowLegacy.IssueKey != "" && method == http.MethodGet {
+						if actRowLegacy.IssueKey != "" && method == http.MethodGet {
 							lfAns, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
 								Method: method, Path: pLF, Credential: credPersonalPerson,
 								UserAgent: "actrow-label-lf-" + stack.Role + "-" + name,
@@ -460,9 +459,12 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 		}
 	})
 
-	if h.Inputs.Mode == idRefModeComplete && actRowLegacy.seeded {
+	if actRowLegacy.seeded {
 		upgradedH := h.ensureUpgradedFromWarning(t)
-		upgradedB := h.ensureBaseOn(t, h.UpgradedDB)
+		var upgradedB *identifierRoleStack
+		if h.Inputs.Mode == idRefModeComplete {
+			upgradedB = h.ensureBaseOn(t, h.UpgradedDB)
+		}
 
 		t.Run("unchanged-readers", func(t *testing.T) {
 			checkReader := func(name, method, path string, cred identifierCredentialKind, wantNeedle string) {
@@ -473,10 +475,19 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 					reqH := identifierBuiltRequest{
 						Method: method, Path: path, Credential: cred, UserAgent: "actrow-ur-h-" + name,
 					}
-					ansB, _, winB, _, clocksB := upgradedB.sendBuiltWitnessed(t, reqB)
+					var ansB httpAnswer
+					var winB identifierTimeWindow
+					var clocksB map[string]identifierClockValue
+					if upgradedB != nil {
+						ansB, _, winB, _, clocksB = upgradedB.sendBuiltWitnessed(t, reqB)
+					}
 					ansH, _, winH, logsH, clocksH := upgradedH.sendBuiltWitnessed(t, reqH)
-					if ansB.status != http.StatusOK || ansH.status != http.StatusOK {
-						t.Errorf("%s %s: status B=%d H=%d want 200", method, path, ansB.status, ansH.status)
+					if upgradedB != nil && ansB.status != http.StatusOK {
+						t.Errorf("%s %s: status B=%d want 200", method, path, ansB.status)
+						return
+					}
+					if ansH.status != http.StatusOK {
+						t.Errorf("%s %s: status %s=%d want 200", method, path, upgradedH.Input.Role, ansH.status)
 						return
 					}
 					if method == http.MethodGet && wantNeedle != "" {
@@ -485,28 +496,32 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 							needle = strings.Trim(actRowMustJSON(t, needle), `"`)
 						}
 						if !strings.Contains(string(ansH.body), needle) {
-							t.Errorf("%s %s: H response missing expected legacy identifier marker", method, path)
+							t.Errorf("%s %s: %s response missing expected legacy identifier marker", method, path, upgradedH.Input.Role)
 						}
 					}
-					obsB := identifierObservedAnswer{
-						Method: method, Status: ansB.status, Header: ansB.header,
-						Body: ansB.body, Window: winB, BuildCommit: upgradedB.Health.Commit, Clocks: clocksB,
-					}
-					obsH := identifierObservedAnswer{
-						Method: method, Status: ansH.status, Header: ansH.header,
-						Body: ansH.body, Window: winH, BuildCommit: upgradedH.Health.Commit, Clocks: clocksH,
-					}
-					if method == http.MethodHead {
-						obsB.PairedGET = upgradedB.sendPairedGET(t, "B "+name, reqB, ansB, winB)
-						obsH.PairedGET = upgradedH.sendPairedGET(t, "H "+name, reqH, ansH, winH)
-					}
-					cmp := compareIdentifierAnswers(obsB, obsH, identifierComparisonConfig{Mode: compareBToH})
-					if !cmp.Equal {
-						t.Errorf("%s %s: B-to-H mismatch: %s", method, path, strings.Join(cmp.Differences, "; "))
+					if upgradedB != nil {
+						obsB := identifierObservedAnswer{
+							Method: method, Status: ansB.status, Header: ansB.header,
+							Body: ansB.body, Window: winB, BuildCommit: upgradedB.Health.Commit, Clocks: clocksB,
+						}
+						obsH := identifierObservedAnswer{
+							Method: method, Status: ansH.status, Header: ansH.header,
+							Body: ansH.body, Window: winH, BuildCommit: upgradedH.Health.Commit, Clocks: clocksH,
+						}
+						if method == http.MethodHead {
+							obsB.PairedGET = upgradedB.sendPairedGET(t, "B "+name, reqB, ansB, winB)
+							obsH.PairedGET = upgradedH.sendPairedGET(t, "H "+name, reqH, ansH, winH)
+						}
+						cmp := compareIdentifierAnswers(obsB, obsH, identifierComparisonConfig{Mode: compareBToH})
+						if !cmp.Equal {
+							t.Errorf("%s %s: B-to-H mismatch: %s", method, path, strings.Join(cmp.Differences, "; "))
+						}
+					} else if method == http.MethodHead {
+						_ = upgradedH.sendPairedGET(t, upgradedH.Input.Role+" "+name, reqH, ansH, winH)
 					}
 					parsed, err := parseDispatchLogOutput([]byte(strings.Join(logsH, "\n")))
 					if err != nil || len(parsed.Warnings) != 0 {
-						t.Errorf("H %s %s emitted %d warnings, want 0", method, path, len(parsed.Warnings))
+						t.Errorf("%s %s %s emitted %d warnings, want 0", upgradedH.Input.Role, method, path, len(parsed.Warnings))
 					}
 				})
 			}
@@ -540,30 +555,40 @@ func actRowRunLegacyReaders(t *testing.T, h *identifierRefusalsHarness) {
 
 			t.Run("issueRefKeys-v2", func(t *testing.T) {
 				p := actRowAppendQueryParam("/api/v2/issues", "ref", "acme/widgets#42")
-				ansB, winB, _ := upgradedB.sendBuilt(t, identifierBuiltRequest{
-					Method: http.MethodGet, Path: p, Credential: credPersonalPerson, UserAgent: "actrow-ur-b-issueRefKeys",
-				})
+				var ansB httpAnswer
+				var winB identifierTimeWindow
+				if upgradedB != nil {
+					ansB, winB, _ = upgradedB.sendBuilt(t, identifierBuiltRequest{
+						Method: http.MethodGet, Path: p, Credential: credPersonalPerson, UserAgent: "actrow-ur-b-issueRefKeys",
+					})
+				}
 				ansH, winH, logsH := upgradedH.sendBuilt(t, identifierBuiltRequest{
 					Method: http.MethodGet, Path: p, Credential: credPersonalPerson, UserAgent: "actrow-ur-h-issueRefKeys",
 				})
-				if ansB.status != http.StatusOK || ansH.status != http.StatusOK {
-					t.Errorf("GET %s: status B=%d H=%d want 200", p, ansB.status, ansH.status)
+				if upgradedB != nil && ansB.status != http.StatusOK {
+					t.Errorf("GET %s: status B=%d want 200", p, ansB.status)
+					return
+				}
+				if ansH.status != http.StatusOK {
+					t.Errorf("GET %s: status %s=%d want 200", p, upgradedH.Input.Role, ansH.status)
 					return
 				}
 				if strings.Contains(string(ansH.body), actRowLegacy.IssueKey) {
 					t.Errorf("GET %s: exact url=any($1) unexpectedly normalized legacy CR URL to match %s", p, actRowLegacy.IssueKey)
 				}
-				cmp := compareIdentifierAnswers(
-					identifierObservedAnswer{Method: http.MethodGet, Status: ansB.status, Header: ansB.header, Body: ansB.body, Window: winB, BuildCommit: upgradedB.Health.Commit},
-					identifierObservedAnswer{Method: http.MethodGet, Status: ansH.status, Header: ansH.header, Body: ansH.body, Window: winH, BuildCommit: upgradedH.Health.Commit},
-					identifierComparisonConfig{Mode: compareBToH},
-				)
-				if !cmp.Equal {
-					t.Errorf("GET %s: B-to-H mismatch: %s", p, strings.Join(cmp.Differences, "; "))
+				if upgradedB != nil {
+					cmp := compareIdentifierAnswers(
+						identifierObservedAnswer{Method: http.MethodGet, Status: ansB.status, Header: ansB.header, Body: ansB.body, Window: winB, BuildCommit: upgradedB.Health.Commit},
+						identifierObservedAnswer{Method: http.MethodGet, Status: ansH.status, Header: ansH.header, Body: ansH.body, Window: winH, BuildCommit: upgradedH.Health.Commit},
+						identifierComparisonConfig{Mode: compareBToH},
+					)
+					if !cmp.Equal {
+						t.Errorf("GET %s: B-to-H mismatch: %s", p, strings.Join(cmp.Differences, "; "))
+					}
 				}
 				parsed, err := parseDispatchLogOutput([]byte(strings.Join(logsH, "\n")))
 				if err != nil || len(parsed.Warnings) != 0 {
-					t.Errorf("H GET %s emitted %d warnings, want 0", p, len(parsed.Warnings))
+					t.Errorf("%s GET %s emitted %d warnings, want 0", upgradedH.Input.Role, p, len(parsed.Warnings))
 				}
 			})
 

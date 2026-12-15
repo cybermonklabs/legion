@@ -386,13 +386,13 @@ func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 							headObs = obs
 						}
 					}
-					if h.Inputs.Mode == idRefModeComplete {
-						actRowReadCapturesMu.Lock()
-						wObs, hasW := actRowWarningReads[entry.ID+"/"+form]
-						actRowReadCapturesMu.Unlock()
-						if hasW && wObs.dirty.Status != headObs.dirty.Status {
-							t.Errorf("%s (%s): status drifted W=%d H=%d", entry.ID, form, wObs.dirty.Status, headObs.dirty.Status)
-						}
+					actRowReadCapturesMu.Lock()
+					wObs, hasW := actRowWarningReads[entry.ID+"/"+form]
+					actRowReadCapturesMu.Unlock()
+					if hasW && wObs.dirty.Status != headObs.dirty.Status {
+						t.Errorf("%s (%s): status drifted W=%d %s=%d", entry.ID, form, wObs.dirty.Status, head.Input.Role, headObs.dirty.Status)
+					}
+					if base != nil {
 						compareReadPair := func(label string, leftObs, rightObs identifierObservedAnswer) {
 							leftBody, rightBody := leftObs.Body, rightObs.Body
 							if entry.Method == http.MethodHead && leftObs.PairedGET != nil && rightObs.PairedGET != nil {

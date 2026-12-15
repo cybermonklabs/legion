@@ -104,6 +104,20 @@ bash "$REMOTE" --ref <P> --namespace builds-linux --project linux --one-shot --d
 
 Adding `IDENTIFIER_REFUSALS_SHARD=<shard>`, `IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence`, `RECOVERY_IMAGE` and `RECOVERY_INDEX_DIGEST`, with `--artifacts /work/evidence`, runs the production check as shards, and its union runs at `--ref <P>`; production mode has no tested main, so it takes no `EXPECTED_TESTED_MAIN`.
 
+In production mode `W` is the historical warning seed build (`HISTORICAL_WARNING_SEED_*`, recorded as `roles.W`), and `P` is compared with it as complete mode compares `H` with `W`.
+`warning-build` runs every form on `W` with request-effect capture, and `refusal-build` compares `W`'s stored answer and request effects for an ordinary, LF, CRLF or compatibility form with `P`'s, under compatibility list v1, the builder's `WToHCompatRules` and the case's R4 permissions (`identifierRefusalBuildComparesWToHead`, `compareWToH`); a difference none of them names fails the case.
+`P`'s refusal of a control or answered-by form is held to the approved refusal, with no effect.
+The families read the fixtures `W` seeds on a database that `P` then migrates (`ensureUpgradedFromWarning`), as `H` does in complete mode, and compare `W`'s answers with `P`'s where they compare them with `H`'s.
+What needs `B` keeps its complete-mode evidence and does not run at `P`:
+
+- the families `main-control` and `mixed-build`, which send each form to `B`, and `reply-controls`, `delivery-acceptance-controls` and `own-session-subscriber-controls`, whose one cross-build comparison is `B`-to-`H`;
+
+- in `keyed`, the in-flight cases, the SDK refused run and the `warning-key-finished` case of each entry `W` predates or ignores, which `B` seeds; in `keyed/legacy-refusal-replay`, the in-flight barrier `T2`; and the `B` side of each refused run;
+
+- in `client` and `upload-clients`, the steps that run `B`; in `free-text`, its `B` stack; and in `reads`, the `B`-to-`H` comparisons of the read forms and of the legacy readers.
+
+R4 cases hold `P` to the approved rule alone in production mode.
+
 Collect-all `W`-to-`B` difference inventory (non-proof evidence for amending the compatibility list): the complete before-merge case set with no development selector, `B` built from `H`'s exact incorporated main, and `--artifacts` storing the evidence directory, which holds the copied records.
 This collect mode records the refusal-build `W`-to-`B` and `W`-to-`H` differences in place of failing on them ([Difference inventory records](#difference-inventory-records)); a run without the inventory asserts both.
 Adding `IDENTIFIER_REFUSALS_SHARD=<shard>` collects it one shard at a time:
@@ -247,16 +261,17 @@ For the removed-builder control, run every shard and the union: each record hold
 
 - `WARNING_BIN`, `WARNING_COMMIT`, `WARNING_CLI`, `WARNING_LISTENER_BIN`, `WARNING_APIHOST_BIN` — historical warning release `W` (default `WARNING_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d`, including its per-revision API-host harness).
   Built from `RT_SECOND_ROOT` when its `HEAD` matches or from `git archive`.
+  In production mode `W`'s `envoy-dispatch`, listener and CLI are the historical warning seed build's, and the wrapper refuses `WARNING_BIN`, `WARNING_LISTENER_BIN` and `WARNING_CLI` there.
 
 - `PRESTAGE_SEED_BIN` — optional prebuilt pre-first-stage `envoy-dispatch` seeding binary at `02efb736c39624d5fc8333c724dfe20a36082655` (`4dd31079^1`).
   When omitted in complete and production modes, the wrapper fetches that exact commit by SHA if not already local, builds `./cmd/dispatch`, and records it separately under `seeding_builds.pre_first_stage_dispatch` (never as W/B/H/P or a serving proof).
-  In production mode, the wrapper also builds `WARNING_APIHOST_BIN` at `WARNING_COMMIT` as an isolated fixture-DB writer only (`seeding_builds.warning_apihost_seeder`, with `roles.W` remaining `null`).
+  In production mode, the wrapper also builds `WARNING_APIHOST_BIN` at `WARNING_COMMIT`, recorded as `roles.W`'s API-host harness and, as the R4 fixture writer, under `seeding_builds.warning_apihost_seeder`.
 
 - `HISTORICAL_BASE_SEED_COMMIT`, `HISTORICAL_WARNING_SEED_COMMIT` — explicit historical native fixture-writer pins required in production mode.
   The fixed base is `b5d250267c3126086841c5cf2901874bfeb7a212`; the warning build is `6cece6d2631cdcae657df24b08c873a9acc6e08d`.
   Each also accepts optional prebuilt `_BIN`, `_LISTENER_BIN` and `_CLI` inputs.
   Complete mode reuses its existing `B` and `W` inputs.
-  These seeders never populate compared `P` roles or prove serving identity.
+  In production mode the historical warning seed build is `W`, the role `P` is compared with, so `HISTORICAL_WARNING_SEED_COMMIT` must be `WARNING_COMMIT`; the historical base seeder never populates a compared role or proves serving identity.
   Stop each historical process before advancing its database schema; never restart `B` on a database that `P` has migrated.
   Current unmodified `P` separately performs the historical reads, replays, copies and pass-through writes.
 
@@ -388,7 +403,7 @@ An uncompared area is never evidence of no difference, even when the answers com
   A compatibility-list rule that did not hold is recorded as `kind=compat-rule` naming its entry (such as `WB-4`), and any other difference no check describes structurally as `kind=unclassified`, each with its location and message digest only.
   A table guard finding has `mode` `before-after`, `comparison` 0, `area` `storage`, `kind` `unlisted-table` and `location` `storage:<table>`, and its `left` and `right` are the table's rows before and after the window (roles `before` and `after`, `absent` for a table created or dropped in it); it counts among its case's and the summary's `unexplained_differences`.
 
-- `cases.jsonl` holds one record per case: `compared` (with `w_to_b_comparisons` and `unexplained_differences`) or `not-compared` with a `reason`: `not-built-at-head`, `unreachable-entry`, `did-not-run`, `ran-only-in-warning-build` (a `warning-build` form no `refusal-build` case ran), `w-answer-not-observed` (a `refusal-build` case whose form `warning-build` stored no answer for), `no-w-or-b-in-mode` (production), `ended-by-start-failure`, `ended-by-migration-failure`, `ended-by-sign-in-failure`, `ended-by-harness-failure` (with the last step), `skipped`, or `no-w-to-b-comparison-in-case` (with why, such as `warning-build` cases that run `W` alone).
+- `cases.jsonl` holds one record per case: `compared` (with `w_to_b_comparisons` and `unexplained_differences`) or `not-compared` with a `reason`: `not-built-at-head`, `unreachable-entry`, `did-not-run`, `ran-only-in-warning-build` (a `warning-build` form no `refusal-build` case ran), `w-answer-not-observed` (a `refusal-build` case whose form `warning-build` stored no answer for), `no-b-in-mode` (production, which compares `W` with `P` and runs no `B`), `ended-by-start-failure`, `ended-by-migration-failure`, `ended-by-sign-in-failure`, `ended-by-harness-failure` (with the last step), `skipped`, or `no-w-to-b-comparison-in-case` (with why, such as `warning-build` cases that run `W` alone).
   A test whose subtests are cases is not listed itself.
   A `compared` case also lists its sorted `uncompared_areas`: the union of the areas skipped by any of its W-to-B comparisons.
   Areas include `status`, `headers`, `body`, `storage`, `tables`, `logs`, `probes`, `effects` and explicit missing dimensions such as `listener.payload`, `nats.data` or `agent-stream.frames`.

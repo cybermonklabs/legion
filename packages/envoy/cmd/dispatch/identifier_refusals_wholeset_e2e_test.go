@@ -159,100 +159,6 @@ func famWholeSetSeedOnWarning(t *testing.T, w *identifierRoleStack) {
 	famWholeSetStateMu.Unlock()
 }
 
-func famWholeSetSeedDirectSQL(t *testing.T, stack *identifierRoleStack) {
-	t.Helper()
-	ctx := context.Background()
-	fieldRowEnsureProject(t, stack, famWholeSetProject)
-
-	labelIssue, _ := fieldRowCreateIssue(t, stack, famWholeSetProject, "Whole-set labels legacy issue")
-	if _, err := stack.Pool.Exec(ctx, `UPDATE issues SET labels = ARRAY[$2::text, $3::text] WHERE key = $1`,
-		labelIssue, famWholeSetLegacyLabel, "ws-existing-clean"); err != nil {
-		t.Fatal(err)
-	}
-
-	linkIssue, _ := fieldRowCreateIssue(t, stack, famWholeSetProject, "Whole-set links legacy issue")
-	if _, err := stack.Pool.Exec(ctx,
-		`INSERT INTO issue_external_links (issue_key, url, kind) VALUES ($1, $2, 'url'), ($1, $3, 'url')`,
-		linkIssue, famWholeSetLegacyURL, "https://example.test/clean/existing"); err != nil {
-		t.Fatal(err)
-	}
-
-	dismIssue, _ := fieldRowCreateIssue(t, stack, famWholeSetProject, "Whole-set dismissed legacy issue")
-	famWholeSetMustStatus(t, stack, credPersonalPerson, http.MethodPut, "/api/v1/me/issues/"+dismIssue+"/state", map[string]any{
-		"dismissed": []string{"ws-clean-dism-keep"},
-	}, http.StatusOK)
-	dismJSON, _ := json.Marshal([]string{famWholeSetLegacyDism, "ws-clean-dism-keep"})
-	if _, err := stack.Pool.Exec(ctx, `UPDATE user_issue_state SET dismissed = $2::jsonb WHERE issue_key = $1`,
-		dismIssue, string(dismJSON)); err != nil {
-		t.Fatal(err)
-	}
-
-	pinIssue, _ := fieldRowCreateIssue(t, stack, famWholeSetProject, "Whole-set pinned legacy issue")
-	famWholeSetMustStatus(t, stack, credPersonalPerson, http.MethodPatch, "/api/v2/me/marks/issue/"+pinIssue, map[string]any{
-		"pinned_items": []string{"ws-clean-pin-keep"},
-	}, http.StatusOK)
-	pinJSON, _ := json.Marshal([]string{famWholeSetLegacyPin, "ws-clean-pin-keep"})
-	if _, err := stack.Pool.Exec(ctx, `UPDATE user_issue_state SET dismissed = $2::jsonb WHERE issue_key = $1`,
-		pinIssue, string(pinJSON)); err != nil {
-		t.Fatal(err)
-	}
-
-	pinBulkIssue, _ := fieldRowCreateIssue(t, stack, famWholeSetProject, "Whole-set pinned bulk target")
-
-	groupID := fieldRowCreateSessionGroup(t, stack, "ws-legacy-group", []string{
-		famWholeSetCleanGrpMem, famWholeSetKeptGrpMem,
-	})
-	if _, err := stack.Pool.Exec(ctx,
-		`INSERT INTO delivery_session_group_members (group_id, session_id) VALUES ($1::uuid, $2)`,
-		groupID, famWholeSetLegacyGrpMem); err != nil {
-		t.Fatal(err)
-	}
-	groupCorrectedID := fieldRowCreateSessionGroup(t, stack, "ws-legacy-group-corrected", []string{
-		famWholeSetCleanGrpMemCorr, famWholeSetKeptGrpMemCorr,
-	})
-	if _, err := stack.Pool.Exec(ctx,
-		`INSERT INTO delivery_session_group_members (group_id, session_id) VALUES ($1::uuid, $2)`,
-		groupCorrectedID, famWholeSetLegacyGrpMemCorr); err != nil {
-		t.Fatal(err)
-	}
-
-	follIssue, _ := fieldRowCreateIssue(t, stack, famWholeSetProject, "Whole-set follower legacy issue")
-	askID := fieldRowCreateAsk(t, stack, follIssue, "Whole-set follower question?")
-	fieldRowSeedFollowerSQL(t, stack, "ask", askID, famWholeSetLegacyFoll)
-	fieldRowSeedFollowerSQL(t, stack, "ask", askID, famWholeSetCleanFoll)
-	askCorrectedID := fieldRowCreateAsk(t, stack, follIssue, "Whole-set follower corrected question?")
-	fieldRowSeedFollowerSQL(t, stack, "ask", askCorrectedID, famWholeSetLegacyFoll)
-	fieldRowSeedFollowerSQL(t, stack, "ask", askCorrectedID, famWholeSetCleanFoll)
-
-	commentID := fieldRowCreateComment(t, stack, follIssue, "Whole-set thread root")
-	fieldRowSeedFollowerSQL(t, stack, "comment", commentID, famWholeSetLegacyFoll)
-	fieldRowSeedFollowerSQL(t, stack, "comment", commentID, famWholeSetCleanFoll)
-	commentCorrectedID := fieldRowCreateComment(t, stack, follIssue, "Whole-set thread root corrected")
-	fieldRowSeedFollowerSQL(t, stack, "comment", commentCorrectedID, famWholeSetLegacyFoll)
-	fieldRowSeedFollowerSQL(t, stack, "comment", commentCorrectedID, famWholeSetCleanFoll)
-
-	famWholeSetMustStatus(t, stack, credPersonalPerson, http.MethodPut, "/api/v1/settings/delivery",
-		fieldRowDeliverySettingsPayload("deploy_workflow_path", ".github/workflows/clean-seed.yml"), http.StatusOK)
-	if _, err := stack.Pool.Exec(ctx, `UPDATE delivery_settings SET deploy_workflow_path = $1`, famWholeSetLegacyPath); err != nil {
-		t.Fatal(err)
-	}
-
-	famWholeSetStateMu.Lock()
-	famWholeSetState.seeded = true
-	famWholeSetState.labelIssue = labelIssue
-	famWholeSetState.linkIssue = linkIssue
-	famWholeSetState.dismIssue = dismIssue
-	famWholeSetState.pinIssue = pinIssue
-	famWholeSetState.pinBulkIssue = pinBulkIssue
-	famWholeSetState.groupID = groupID
-	famWholeSetState.groupCorrectedID = groupCorrectedID
-	famWholeSetState.askID = askID
-	famWholeSetState.askCorrectedID = askCorrectedID
-	famWholeSetState.commentID = commentID
-	famWholeSetState.commentCorrectedID = commentCorrectedID
-	famWholeSetStateMu.Unlock()
-}
-
 func famWholeSetMustStatus(t *testing.T, stack *identifierRoleStack, cred identifierCredentialKind, method, path string, body any, want int) httpAnswer {
 	t.Helper()
 	var bodyStr string
@@ -305,14 +211,7 @@ func famWholeSetAssertRefusedNoEffect(t *testing.T, stack *identifierRoleStack, 
 }
 
 func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
-	var stack *identifierRoleStack
-	if h.Inputs.Mode == idRefModeComplete {
-		stack = h.ensureUpgradedFromWarning(t)
-	} else {
-		// Production mode seeds delivery_settings directly, which requires the GitHub App.
-		stack = h.startGitHubEntryStack(t, "whole-set-production", h.Inputs.Head, false)
-		famWholeSetSeedDirectSQL(t, stack)
-	}
+	stack := h.ensureUpgradedFromWarning(t)
 
 	famWholeSetStateMu.Lock()
 	st := *famWholeSetState
@@ -447,24 +346,21 @@ func famWholeSetRun(t *testing.T, h *identifierRefusalsHarness) {
 	})
 
 	t.Run("delivery-settings", func(t *testing.T) {
-		deliveryStack := stack
-		if h.Inputs.Mode == idRefModeComplete {
-			// PUT /settings/delivery calls GitHub.CheckSource, so run this subtest on a short-lived
-			// App-enabled process on the upgraded DB and stop it before the next subtest.
-			started := time.Now()
-			deliveryStack = startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-ws-delivery", h.Inputs.Head, h.Rig, identifierStackOptions{
-				DatabaseURL: stack.DatabaseURL,
-				GitHub:      true,
-			})
-			t.Cleanup(func() {
-				elapsed := time.Since(started)
-				t.Logf("App family group whole-set/delivery-settings role=%s elapsed=%s window=10m", deliveryStack.Role, elapsed.Round(time.Millisecond))
-				if elapsed >= 10*time.Minute {
-					t.Errorf("App family group whole-set/delivery-settings outlasted its rate-reading window: %s", elapsed)
-				}
-				deliveryStack.stop(t)
-			})
-		}
+		// PUT /settings/delivery calls GitHub.CheckSource, so run this subtest on a short-lived
+		// App-enabled process on the upgraded DB and stop it before the next subtest.
+		started := time.Now()
+		deliveryStack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-ws-delivery", h.Inputs.Head, h.Rig, identifierStackOptions{
+			DatabaseURL: stack.DatabaseURL,
+			GitHub:      true,
+		})
+		t.Cleanup(func() {
+			elapsed := time.Since(started)
+			t.Logf("App family group whole-set/delivery-settings role=%s elapsed=%s window=10m", deliveryStack.Role, elapsed.Round(time.Millisecond))
+			if elapsed >= 10*time.Minute {
+				t.Errorf("App family group whole-set/delivery-settings outlasted its rate-reading window: %s", elapsed)
+			}
+			deliveryStack.stop(t)
+		})
 		tokens := []identifierSideTokenPair{{FieldID: "deploy_workflow_path", Left: famWholeSetLegacyPathLeft, Right: famWholeSetLegacyPathRight}}
 		t.Run("legacy-member-refused", func(t *testing.T) {
 			famWholeSetAssertRefusedNoEffect(t, deliveryStack, identifierBuiltRequest{
