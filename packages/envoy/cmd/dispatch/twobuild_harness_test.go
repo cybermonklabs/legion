@@ -29,6 +29,11 @@
 // reason the multiprocess suite has its own: a row waits for durable hand-overs and settings
 // polls, tens of seconds each. That job builds the previous release and the first-rollout release
 // with build-dispatch-build.sh, caches each build by its commit, and runs this suite against them.
+//
+// Rows normally call t.Parallel first. They resolve every shared database template before
+// reserving with dispatchSlots.reserve the maximum number of Dispatch processes they run at
+// once, and reserve before the first such process starts. A row that runs only one process at
+// a time needs no reservation. A row with a documented reason to run alone keeps that ordering.
 
 package main
 
