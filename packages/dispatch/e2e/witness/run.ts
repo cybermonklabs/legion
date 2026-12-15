@@ -14,9 +14,10 @@
  *  precondition is an unexercised schedule, never no loss.
  *
  *  Once every hold is released and the room has settled it reads the room's verdict on each
- *  process, waits one schema-admission re-check and reads it again, then reads the stored state,
- *  the live Markdown and newest version on each process, each writer page's pending edits before
- *  and after a reload, the reloaded page, and a fresh reader in a fresh context on each process.
+ *  process, has each process run one schema-admission re-check and reads it again, then reads the
+ *  stored state, the live Markdown and newest version on each process, each writer page's pending
+ *  edits before and after a reload, the reloaded page, and a fresh reader in a fresh context on
+ *  each process.
  *  Every read is made here, inside the row, before any quiesce or reset: `resetDatabase`'s
  *  quiesce closes rooms and cancels settlement (`docs/service.go`), so it is cleanup, never an
  *  observation barrier. It judges every surface (`judge.ts`), writes and attaches the record
@@ -24,13 +25,16 @@
  *  `WitnessError` after the record is attached, so no error reads as a loss or as no loss.
  *
  *  It runs on `main`'s server and web unchanged: it reads only routes, test hooks and tables `main`
- *  has, and adds no hook of its own. */
+ *  has, and asks a process for nothing its own ticker does not do. The one hook it calls that
+ *  earlier builds lack, the schema-admission re-check, runs the pass that build's ticker runs, and
+ *  a process of such a build gets a whole live window to run it instead (`recheckEachProcess`). */
 
 import { execFile } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE } from "@legion/contracts";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { Y } from "@legion/proof-editor/sync-wire";
 
@@ -38,6 +42,7 @@ import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import type { Actor } from "../../web/src/api/types";
 import { createIssue, createProject, e2eAgentToken } from "../api";
 import {
+  binaryB,
   type DispatchProcess,
   entryChunkOf,
   harnessProcessCount,
@@ -47,7 +52,7 @@ import { liveWindowSeconds } from "../seed";
 import { type Browser, type BrowserContext, expect, type TestInfo } from "../test";
 import { placeOf, surfaceBlocks } from "./blocks";
 import { ordersOf, type WitnessStep, type Writer } from "./cases";
-import { type DocWire, updateOf, type WireFrame } from "./doc-wire";
+import { type DocWire, updateOf, type WireClose, type WireFrame } from "./doc-wire";
 import { expectationOf, holdsWord, judge, judgeNotProducible, type SurfaceRead } from "./judge";
 import {
   emptyRecord,
@@ -87,6 +92,7 @@ import {
   pendingRows,
   proxiedSockets,
   readText,
+  recheckSchemaAdmission,
   releaseAppendPause,
   roomCounters,
   servingBuild,
@@ -113,9 +119,10 @@ const witnessActor: Actor = { id: "e2e-witness", kind: "session" };
  *  settlement, its version and the catch-up of the other process. */
 const QUIET_MS = 1_500;
 
-/** How long past a schema-admission re-check a run waits for one to have run: the re-check runs
- *  every live window of the registry (`RunSchemaAdmission`, `processes.LiveWindow`). */
-const RECHECK_MS = (liveWindowSeconds + 2) * 1_000;
+/** How long a process of a build without the schema-admission re-check's hook gets to run a pass
+ *  of its own: the re-check runs every live window of the registry (`RunSchemaAdmission`,
+ *  `processes.LiveWindow`), and 2 s more lets that pass end. */
+const RECHECK_WINDOW_MS = (liveWindowSeconds + 2) * 1_000;
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -423,26 +430,65 @@ function lastSyncAt(frames: readonly { readonly at: number; readonly frame: { ki
   return frames.filter((entry) => entry.frame.kind === "sync").at(-1)?.at ?? 0;
 }
 
-/** Waits until nothing moves: no sync frame on any wire or observer for `QUIET_MS`, and the store,
- *  each process's live text and each room the same on two reads in a row. */
-async function settle(driving: Driving, what: string): Promise<void> {
+/** Whether `close` is how a schema-admission re-check ends a socket: the server's close with the
+ *  admission-revoked code, or its abnormal end (1006, or no code) where the page was too slow to
+ *  take that frame (cmd/dispatch/README.md, "Two builds at once"). The provider reconnects after
+ *  either; after a refusal it does not reconnect on (4401, 4403, 1009, or its fifth 4422), no
+ *  replacement comes, so `settle` waits for none. */
+function endedByRecheck(close: WireClose): boolean {
+  if (close.by !== "server") return false;
+  return (
+    close.code === undefined ||
+    close.code === 1006 ||
+    close.code === DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE
+  );
+}
+
+/** Waits until nothing moves: no sync, close or navigation for `QUIET_MS` since `since`, and the
+ *  store, each process's live text and each room the same on two reads in a row. A writer whose
+ *  captured connection a re-check ended (`endedByRecheck`) must have its replacement answered
+ *  before the quiet read counts. */
+async function settle(
+  driving: Driving,
+  what: string,
+  since = 0,
+  connections?: ReadonlyMap<DocWire, string | undefined>
+): Promise<void> {
   const wires = [...driving.pages.values()].map((page) => page.wire);
   const probes = [...driving.probes.values()];
   let last: string | undefined;
   await expect
     .poll(
       async () => {
+        if (connections !== undefined) {
+          for (const wire of wires) {
+            const replaced = connections.get(wire);
+            if (
+              replaced !== undefined &&
+              wire.closes.some((close) => close.connection === replaced && endedByRecheck(close))
+            ) {
+              await awaitAdmission(wire, remaining(driving, 60_000), replaced);
+            }
+          }
+        }
         const stored = await readStored(driving.artifactId);
         const texts = await Promise.all(
           driving.processes.map((target) => readText(driving.artifactId, target))
         );
         const rooms = probes.map((probe) => Buffer.from(probe.state()).toString("base64"));
         const moved = Math.max(
-          0,
-          ...wires.map((wire) => lastSyncAt(wire.frames)),
-          ...probes.map((probe) => lastSyncAt(probe.frames))
+          since,
+          ...wires.map((wire) =>
+            Math.max(
+              lastSyncAt(wire.frames),
+              wire.closes.at(-1)?.at ?? 0,
+              wire.navigations.at(-1)?.at ?? 0
+            )
+          ),
+          ...probes.map((probe) => Math.max(lastSyncAt(probe.frames), probe.closes.at(-1)?.at ?? 0))
         );
-        const fingerprint = JSON.stringify([stored.head, stored.state, texts, rooms]);
+        const admissions = wires.map(admissionOf);
+        const fingerprint = JSON.stringify([stored.head, stored.state, texts, rooms, admissions]);
         const same = fingerprint === last;
         last = fingerprint;
         return same && Date.now() - moved >= QUIET_MS;
@@ -735,15 +781,63 @@ function recordMerge(driving: Driving, baseline: Uint8Array): void {
   );
 }
 
+/** Whether `target` may serve a build without the schema-admission re-check's hook: Dispatch B
+ *  running another binary (`DISPATCH_E2E_BINARY_B`), or every process of a run that lays this
+ *  harness over another source (`DISPATCH_E2E_WITNESS_HARNESS_COMMIT` naming another commit than
+ *  the source). A server this run built from its own tree has the hook. */
+function servesAnotherBuild(driving: Driving, target: DispatchProcess): boolean {
+  if (target === "b" && binaryB !== undefined) return true;
+  const { harness, source } = driving.record.commits;
+  return harness !== null && source !== null && harness !== source;
+}
+
+/** Runs each process's re-check hook, or waits a live window for a process of another build that
+ *  lacks it, then settles from after the last hook answered. A process of this run's own build that
+ *  answers the hook 404 or 405 fails the run: its hook is missing, or its test hooks are off. A zero
+ *  count does not mean no socket is closing: the concurrent ticker may have revoked it first. Closed
+ *  writers must finish their replacement connection's admission and initial state (or its refusal)
+ *  before the second verdict is read. */
+export async function recheckEachProcess(driving: Driving): Promise<void> {
+  const connections = new Map(
+    [...driving.pages.values()].map(({ wire }) => [wire, wire.current()] as const)
+  );
+  const closed: Partial<Record<DispatchProcess, number>> = {};
+  const withoutHook: DispatchProcess[] = [];
+  for (const target of driving.processes) {
+    const count = await recheckSchemaAdmission(target);
+    if (count !== null) closed[target] = count;
+    else if (servesAnotherBuild(driving, target)) withoutHook.push(target);
+    else {
+      throw new Error(
+        `${target} serves this run's own build, which has POST /api/v1/artifacts/_test/schema-recheck, ` +
+          "and answered it 404 or 405: the hook is missing or the process's test hooks are off. A " +
+          "process of another build is named by DISPATCH_E2E_BINARY_B (Dispatch B), or for every " +
+          "process by DISPATCH_E2E_WITNESS_HARNESS_COMMIT naming another commit than the source; " +
+          "a DISPATCH_E2E_SERVER_BIN of another commit's build needs that harness commit set"
+      );
+    }
+  }
+  const answeredAt = Date.now();
+  note(driving, "schema-admission re-check hook answers", { closed, withoutHook });
+  if (withoutHook.length > 0) {
+    // A build without the hook reports its re-check nowhere: give its ticker one whole live window and 2 s.
+    await sleep(RECHECK_WINDOW_MS);
+    note(driving, "waited a schema-admission re-check window for processes without the hook", {
+      processes: withoutHook,
+    });
+  }
+  await settle(driving, "the re-check", answeredAt, connections);
+}
+
 /** Reads every surface after the run, before any quiesce or reset: the verdict once settled and
  *  after a re-check, the stored state, each process's Markdown, each page reloaded and a fresh
  *  reader on each process; and judges them. */
 async function observe(driving: Driving): Promise<void> {
   const { record, run } = driving;
   record.verdict.settled = await verdictNow(driving);
-  // The claim is a span: the room's verdict once one schema-admission re-check has run, which the
-  // server makes on its own ticker, every live window of the registry, and reports nowhere.
-  await sleep(RECHECK_MS);
+  // The claim is a span: the room's verdict once one schema-admission re-check has run on each
+  // process.
+  await recheckEachProcess(driving);
   record.verdict.rechecked = await verdictNow(driving);
 
   const final = await readStored(driving.artifactId);
