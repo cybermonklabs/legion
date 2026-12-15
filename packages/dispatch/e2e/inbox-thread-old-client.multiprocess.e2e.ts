@@ -111,7 +111,10 @@ const BASE = FROZEN_THREAD_BASE;
 const SEATS = pairSeatsOf(process.env);
 
 test.setTimeout(180_000);
-test.use({ trace: "off" });
+// The paint browsers draw a frame only when the harness commands one, so the picture Playwright
+// takes of each open page when a context closes (the configuration's `screenshot`) waits for a
+// frame that never comes, and every close times out.
+test.use({ trace: "off", screenshot: "off" });
 for (const kind of PARITY_KINDS) {
   // SLOW(>=2s): the historical bundle loads in an isolated context, reads one real seeded thread and opens its live subscriptions against A.
   test(`the base client opens ${kind} against the candidate server`, async ({ browser }, info) => {
