@@ -45,6 +45,18 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   daemon's session), and stores any other publication as absent, a shared token that names the
   daemon's session included. So under `block`, only a daemon on `dispatch_token_broker` can open
   a gate.
+- `DISPATCH_MERGE_BOT_APP_CLIENT_ID`, `DISPATCH_MERGE_BOT_APP_ID` and `DISPATCH_MERGE_BOT_APP_PEM_B64`
+  give the bot a GitHub App of its own; set one and all three are required. Every GitHub write the
+  bot makes is then made as that App: the staging pushes and the staging dispatch, the `merge-bot`
+  check runs, the tree check's CI dispatches and cancels, and the queue entries and removals. Each
+  write mints a token of that App that names one repository and holds only the permission the
+  write needs: Checks write, Actions write, Contents write, or Contents write with Pull requests
+  write for a queue write. The App needs those writes granted on each repository the bot lands in.
+  The bot's reads stay on Dispatch's own App and take the bot's own check runs and queue events to
+  be the bot App's. The staging worker fetches with the push token too. With none of the three set,
+  the bot writes as Dispatch's own App. A ruleset that requires `merge-bot` from one App passes only
+  on that App's run, so the bot's App is the App such a ruleset names. The
+  `dispatch: merge window on` line names the App the bot writes as in `merge_bot_app_id`.
 
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
@@ -391,10 +403,11 @@ or merged; if so, it stops the staging even when a head check was never posted.
 If a member's unposted head check has been retired, the bot also stops the staging, even if the
 pull request has since reopened or returned to its tested head.
 A dequeue whose answer is lost or refused settles from GitHub's state once the entry has left the
-queue: through the App's own removal, a merge, or one removal by anyone else after the intent. The
-bot journals such a removal with the actor the timeline names (`unknown` where it names none) and
-logs a warning naming the repository, staging and pull request. A manual removal leaves the bot's
-dequeue unconfirmed, so the `writer` check still reports a removal the bot did not make.
+queue: through a removal by the App the bot writes as, a merge, or one removal by anyone else after
+the intent. The bot journals such a removal with the actor the timeline names (`unknown` where it
+names none) and logs a warning naming the repository, staging and pull request. A manual removal
+leaves the bot's dequeue unconfirmed, so the `writer` check still reports a removal the bot did not
+make.
 
 After a lost answer, a full pull-request timeline distinguishes an accepted write from one that
 was not sent. Only GitHub's turning a write down unapplied (`UNPROCESSABLE`, `NOT_FOUND` or

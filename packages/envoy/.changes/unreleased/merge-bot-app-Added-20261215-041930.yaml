@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  The merge bot can write to GitHub as a GitHub App of its own:
+  `DISPATCH_MERGE_BOT_APP_CLIENT_ID`, `DISPATCH_MERGE_BOT_APP_ID` and
+  `DISPATCH_MERGE_BOT_APP_PEM_B64`, all three or none. Set, every GitHub write of
+  the bot is made as that App: the staging pushes and the staging dispatch, the
+  `merge-bot` check runs, the tree check's CI dispatches and cancels, and the
+  merge-queue entries and removals. Each write mints a token of that App that
+  names one repository by its name and holds only that write's permission, and
+  the App mints no installation-wide token. The bot's reads, the merge window and
+  every other part of Dispatch stay on the `DISPATCH_APP_*` App; the bot's reads
+  take its own check runs and queue events to be its App's. Unset, the bot writes
+  as the `DISPATCH_APP_*` App, as before. The `dispatch: merge window on` line
+  names the App the bot writes as in `merge_bot_app_id`. A setting given in part,
+  an ID that is no positive number or a key that does not parse refuses startup,
+  and `DISPATCH_DEV_SIGNIN=1` holds the key to a loopback GitHub as it holds the
+  other Apps' keys.
+time: 2026-12-15T04:19:30Z
+custom:
+  Issue: merge-bot-app

@@ -110,6 +110,10 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 	})
 }
 
+// installationScopedPermissionsToken mints installation id's token of permissions for owner/repo
+// alone, once the installation's grant holds each write it asks for. A repository writer names the
+// repository in the mint (NewRepositoryWriter); any other client names it by the ID it reads with
+// its installation-wide token.
 func (c *Client) installationScopedPermissionsToken(ctx context.Context, id int64, owner, repo string, permissions map[string]string, missingGrant func(string) error) (string, time.Time, error) {
 	jwt, err := c.appJWT()
 	if err != nil {
@@ -127,6 +131,11 @@ func (c *Client) installationScopedPermissionsToken(ctx context.Context, id int6
 			return "", time.Time{}, missingGrant(permission)
 		}
 	}
+	name := owner + "/" + repo
+	if c.repositoryTokensOnly {
+		minted, err := c.mintScoped(ctx, id, jwt, name, map[string]any{"repositories": [1]string{repo}}, permissions, scopedRepository{FullName: name})
+		return minted.token, minted.expires, err
+	}
 	reader, err := c.Token(ctx, id)
 	if err != nil {
 		return "", time.Time{}, err
@@ -139,10 +148,10 @@ func (c *Client) installationScopedPermissionsToken(ctx context.Context, id int6
 		return "", time.Time{}, fmt.Errorf("read repository for scoped mint: %w", err)
 	}
 	var intended scopedRepository
-	if err := json.Unmarshal(body, &intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, owner+"/"+repo) {
+	if err := json.Unmarshal(body, &intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, name) {
 		return "", time.Time{}, errors.New("GitHub did not confirm the configured repository's identity")
 	}
-	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, map[string]any{"repository_ids": [1]int64{intended.ID}}, permissions, intended)
+	minted, err := c.mintScoped(ctx, id, jwt, name, map[string]any{"repository_ids": [1]int64{intended.ID}}, permissions, intended)
 	if err != nil {
 		return "", time.Time{}, err
 	}

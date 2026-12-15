@@ -331,13 +331,13 @@ type Limits interface {
 
 // AppScope is the scope of every call the primary App's JWT signs: installation lookups, token
 // mints and the App webhook's delivery endpoints, which GitHub budgets as the App's. A client
-// NewCancelClient builds signs as another App, whose calls GitHub budgets apart, and records them
-// under AppIDScope instead.
+// NewCancelClient or NewRepositoryWriter builds signs as another App, whose calls GitHub budgets
+// apart, and records them under AppIDScope instead.
 const AppScope = "app"
 
 // AppIDScope is the scope of every call the JWT of the App whose numeric ID is id signs, for a
-// client of an App other than the primary one (NewCancelClient): `app:<id>`, so a limit either App
-// meets holds that App's calls alone.
+// client of an App other than the primary one (NewCancelClient, NewRepositoryWriter): `app:<id>`,
+// so a limit either App meets holds that App's calls alone.
 func AppIDScope(id int64) string { return "app:" + strconv.FormatInt(id, 10) }
 
 // InstallationScope is the scope of every call made with installation id's token, which GitHub
@@ -532,8 +532,12 @@ type Client struct {
 	// AbsentAppRecheck.
 	limitClock clock.Clock
 	// appScope is the scope every call this client signs with its App's JWT is held and recorded
-	// under: AppScope, but for a cancel client's AppIDScope (NewCancelClient).
+	// under: AppScope, but for a cancel client's or a repository writer's AppIDScope
+	// (NewCancelClient, NewRepositoryWriter).
 	appScope string
+	// repositoryTokensOnly is a repository writer's (NewRepositoryWriter): every token it mints
+	// names one repository by its name, and the installation-wide token is refused.
+	repositoryTokensOnly bool
 	// requestTimeout bounds each API call the client sends (send, callTimeout): zero, which reads
 	// RequestTimeout at each call, unless WithRequestTimeout gives it a timeout of its own.
 	requestTimeout time.Duration
@@ -1270,6 +1274,9 @@ func (c *Client) Token(ctx context.Context, installationID int64) (string, error
 func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, error) {
 	if c == nil {
 		return cachedToken{}, ErrNoAppKey
+	}
+	if c.repositoryTokensOnly {
+		return cachedToken{}, errRepositoryTokensOnly
 	}
 	c.mu.Lock()
 	cached, ok := c.tokens[installationID]

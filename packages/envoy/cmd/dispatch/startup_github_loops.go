@@ -138,16 +138,26 @@ func (startup *startupState) startGitHubLoops() {
 		// bot is its hook: each pass that judges a repository hands it the evaluation, which it only
 		// keeps, and its own loop records the group that evaluation builds and the outcome of each
 		// head that left the merge queue, reading GitHub outside the window's passes. A repository
-		// DISPATCH_MERGE_BOT_MODES leaves off gets nothing recorded.
+		// DISPATCH_MERGE_BOT_MODES leaves off gets nothing recorded. The bot's GitHub writes go
+		// through its writer, the merge bot's own App where DISPATCH_MERGE_BOT_APP_* names one.
 		worker := appCtx.ConflictWorker()
-		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker)
+		writer, err := boot.mergeBotWriter(appCtx.GitHub(), ratelimit.New(database.Pool), gitHubCalls)
+		if err != nil {
+			slog.Error("dispatch: build the merge bot's App client", "error", err)
+			os.Exit(1)
+		}
+		mergeBotAppID := appCfg.ID
+		if boot.MergeBotApp != nil {
+			mergeBotAppID = boot.MergeBotApp.ID
+		}
+		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), writer, appCtx.APIDeps(), worker)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		bot.QueueLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
 			return evaluator.QueuePass(ctx, mergeWindowLeases, pass)
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
-			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,
-			"worker", redact.URL(boot.MergeWindowWorkerURL))
+			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "merge_bot_app_id", mergeBotAppID,
+			"approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID, "worker", redact.URL(boot.MergeWindowWorkerURL))
 		startMergeBotLoop(bot, mergeWindow, func() { go bot.Run(ctx) })
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
 	case len(boot.MergeWindowRepos) > 0:

@@ -34,7 +34,7 @@ func (w LandWrites) queueMutation(ctx context.Context, repo, node, head, intent 
 	if err != nil {
 		return 0, err
 	}
-	token, _, err := w.client.RepositoryQueueToken(ctx, owner, name)
+	token, _, err := w.writer.RepositoryQueueToken(ctx, owner, name)
 	if err != nil {
 		return 0, err
 	}
@@ -45,7 +45,7 @@ func (w LandWrites) queueMutation(ctx context.Context, repo, node, head, intent 
 		variables["head"] = head
 	}
 	slog.InfoContext(ctx, "dispatch: merge bot: queue request", "repo", repo, "operation", operation, "node", node, "head", head, "intent", intent)
-	body, status, _, callErr := w.client.GraphQL(ctx, token, query, variables)
+	body, status, _, callErr := w.writer.GraphQL(ctx, token, query, variables)
 	slog.InfoContext(ctx, "dispatch: merge bot: queue answer", "repo", repo, "operation", operation, "intent", intent, "status", status, "answer", string(body), "error", callErr)
 	if callErr != nil {
 		return 0, callErr

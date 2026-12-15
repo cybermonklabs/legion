@@ -52,23 +52,34 @@ func TestQueueReadsBindHeadAndReadEveryQueuePage(t *testing.T) {
 	}
 }
 
+// The queue timeline counts an event as the bot's only where its actor is the bot user of the App
+// the bot writes through: Dispatch's own App, or the App WrittenBy names.
 func TestQueueHistoryRefusesUnattributedOrIncompleteEvidence(t *testing.T) {
+	const writerAdded = `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-writer[bot]"}}]`
 	for _, tc := range []struct {
 		name, nodes, page, want string
 		wantErr                 bool
+		writer                  bool
 	}{
-		{"none", `[]`, `{"hasNextPage":false,"endCursor":null}`, "none", false},
-		{"added", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false},
-		{"removed", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-01-02T00:00:03Z"}]`, `{"hasNextPage":false,"endCursor":null}`, "removed", false},
-		{"foreign", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"User","login":"other"}}]`, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false},
-		{"same-second", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:00Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false},
-		{"incomplete", `[]`, `{"hasNextPage":true,"endCursor":null}`, "", true},
+		{"none", `[]`, `{"hasNextPage":false,"endCursor":null}`, "none", false, false},
+		{"added", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false, false},
+		{"removed", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}},{"__typename":"RemovedFromMergeQueueEvent","createdAt":"2026-01-02T00:00:03Z"}]`, `{"hasNextPage":false,"endCursor":null}`, "removed", false, false},
+		{"foreign", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"User","login":"other"}}]`, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false, false},
+		{"same-second", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:00Z","actor":{"__typename":"Bot","login":"merge-bot-tests"}}]`, `{"hasNextPage":false,"endCursor":null}`, "added", false, false},
+		{"incomplete", `[]`, `{"hasNextPage":true,"endCursor":null}`, "", true, false},
+		{"added by the writer's App", writerAdded, `{"hasNextPage":false,"endCursor":null}`, "added", false, true},
+		{"the writer's App beside a reader that writes nothing", writerAdded, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false, false},
+		{"the reader's App where another writes", `[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-01-02T00:00:02Z","actor":{"__typename":"Bot","login":"merge-bot-tests[bot]"}}]`, `{"hasNextPage":false,"endCursor":null}`, "ambiguous", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 				_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":%s,"nodes":%s}}}}}`, tc.page, tc.nodes)
 			})
-			r, ok := any(mergebotgithub.New(client)).(queueReader)
+			reads := mergebotgithub.New(client)
+			if tc.writer {
+				reads = reads.WrittenBy(writerClient(t, 99, "merge-bot-writer"))
+			}
+			r, ok := any(reads).(queueReader)
 			if !ok {
 				t.Fatal("queue reads are unavailable")
 			}

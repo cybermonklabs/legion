@@ -156,7 +156,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enabled := newMergeBot(enabledBoot, nil, client, api.Deps{}, nil)
+	enabled := newMergeBot(enabledBoot, nil, client, client, api.Deps{}, nil)
 	if enabled.Flaky == nil {
 		t.Fatal("the enabled boot wires no retry policy")
 	}
@@ -171,7 +171,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bot := newMergeBot(boot, nil, client, api.Deps{}, nil)
+	bot := newMergeBot(boot, nil, client, client, api.Deps{}, nil)
 	if bot.Flaky == nil {
 		t.Fatal("the boot wires no retry policy")
 	}
@@ -202,7 +202,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		boot.MergeBotModes = mergebot.Modes{repo: mergebot.ModeStage}
 		boot.MergeBotGroupSizes = mergebot.GroupSizes{repo: 4}
 		boot.MergeWindowWorkerURL = base
-		bot := newMergeBot(boot, database.Pool, client, api.Deps{Store: database}, conflicts.NewClient(boot.MergeWindowWorkerURL, nil))
+		bot := newMergeBot(boot, database.Pool, client, client, api.Deps{Store: database}, conflicts.NewClient(boot.MergeWindowWorkerURL, nil))
 		var passAt time.Time
 		if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
 			t.Fatal(err)

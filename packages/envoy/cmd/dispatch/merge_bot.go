@@ -45,11 +45,13 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 
 // newMergeBot supplies the boot's modes and retry policy, records, GitHub reads,
 // gate results, staging worker, issue teller and land-mode writes. Its loop runs
-// outside the merge window's evaluation passes.
-func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps, worker *conflicts.Client) *mergebot.Bot {
+// outside the merge window's evaluation passes. Every GitHub write it makes goes through writer
+// (mergeBotWriter), and every read through gitHub, Dispatch's own App client, which takes the
+// bot's own check runs and queue events to be writer's App's.
+func newMergeBot(boot bootConfig, pool *store.Pool, gitHub, writer *githubapp.Client, deps api.Deps, worker *conflicts.Client) *mergebot.Bot {
 	gate := api.NewGateReader(deps, worker)
 	records := mergebotstore.New(pool)
-	reads := mergebotgithub.New(gitHub)
+	reads := mergebotgithub.New(gitHub).WrittenBy(writer)
 	stagingReads := reads.ForStaging(slog.Default())
 	bot := &mergebot.Bot{
 		Modes:           boot.MergeBotModes,
@@ -63,10 +65,10 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		TreeGitHub:      &reads,
 		Results:         gate.ResultsAt,
 		Log:             slog.Default(),
-		Tokens:          mergeBotTokens{client: gitHub},
+		Tokens:          mergeBotTokens{client: writer},
 		Teller:          api.NewMergeBotTeller(deps),
 		Flaky:           mergebotgithub.FlakyRecordFor(boot.MergeBotRetryRecord, gitHub),
-		Writes:          mergebotgithub.NewLandWrites(gitHub, pool),
+		Writes:          mergebotgithub.NewLandWrites(gitHub, writer, pool),
 	}
 	if boot.MergeBotFast {
 		bot.Intervals = mergebot.FastIntervals()
@@ -79,6 +81,20 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	return bot
 }
 
+// mergeBotWriter is the client every GitHub write of the merge bot goes through: gitHub,
+// Dispatch's own App client, where no DISPATCH_MERGE_BOT_APP_* setting is set, and otherwise a
+// client of boot.MergeBotApp (githubapp.NewRepositoryWriter) on limits, the GitHub rate limits
+// every process shares, and counted, the process's one count of its calls to GitHub. Building it
+// sends nothing.
+func (boot *bootConfig) mergeBotWriter(gitHub *githubapp.Client, limits githubapp.Limits, counted *githubrate.Counter) (*githubapp.Client, error) {
+	if boot.MergeBotApp == nil {
+		return gitHub, nil
+	}
+	return githubapp.NewRepositoryWriter(boot.MergeBotApp, boot.GitHubAPIBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
+}
+
+// mergeBotTokens mints the staging worker's contents-write token through client, the merge bot's
+// writer: the worker pushes and deletes the staging refs, and fetches, with it.
 type mergeBotTokens struct {
 	client *githubapp.Client
 }

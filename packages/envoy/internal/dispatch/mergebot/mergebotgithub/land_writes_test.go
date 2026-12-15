@@ -72,6 +72,25 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, option
 	return c
 }
 
+// writerClient is the client of another App, id and slug, that the bot writes through; the reads
+// ask it only who it is.
+func writerClient(t *testing.T, id int64, slug string) *githubapp.Client {
+	t.Helper()
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/app" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "slug": slug})
+	}})
+	_, pem := githubapptest.Key(t)
+	c, err := githubapp.NewRepositoryWriter(&auth.AppConfig{ID: id, ClientID: "Iv1.writer", PEM: pem}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 // EventRuns lists ci.yaml's runs of one event at the exact commit: a staging's push runs, with the
 // branch each ran on, and never a run of another event or another commit.
 func TestEventRunsListsTheEventsRunsAtTheExactCommit(t *testing.T) {
@@ -129,9 +148,21 @@ func TestLandReadsTheTreeAndFiltersTheCheckExternalID(t *testing.T) {
 	}
 }
 
+// The tree-check reads keep only the check runs of the App the bot writes through: Dispatch's own
+// App where it writes through that, and the App WrittenBy names otherwise, whose runs the reads
+// still list through Dispatch's App.
 func TestTreeCheckReadersOnlyAcceptTheirOwnGitHubApp(t *testing.T) {
-	for _, foreign := range []bool{false, true} {
-		t.Run(fmt.Sprintf("foreign_same_name_and_external_id_%t", foreign), func(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		foreign bool
+		writer  int64
+		want    int64
+	}{
+		{name: "foreign_same_name_and_external_id_false", want: 501},
+		{name: "foreign_same_name_and_external_id_true", foreign: true, want: 501},
+		{name: "written_by_another_app", foreign: true, writer: 99, want: 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/repos/acme/widgets/commits/"+head+"/check-runs" {
 					t.Errorf("unexpected %s", r.URL)
@@ -139,7 +170,7 @@ func TestTreeCheckReadersOnlyAcceptTheirOwnGitHubApp(t *testing.T) {
 					return
 				}
 				runs := []map[string]any{{"id": 501, "name": "merge-bot", "head_sha": head, "external_id": "intent", "app": map[string]any{"id": 42}}}
-				if foreign {
+				if tc.foreign {
 					runs = append(runs, map[string]any{"id": 502, "name": "merge-bot", "head_sha": head, "external_id": "intent", "app": map[string]any{"id": 99}},
 						map[string]any{"id": 503, "name": "merge-bot", "head_sha": head, "external_id": "another", "app": map[string]any{"id": 42}},
 						map[string]any{"id": 504, "name": "merge-bot", "head_sha": head, "external_id": "intent"})
@@ -147,13 +178,16 @@ func TestTreeCheckReadersOnlyAcceptTheirOwnGitHubApp(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": runs})
 			})
 			reads := mergebotgithub.New(client)
+			if tc.writer != 0 {
+				reads = reads.WrittenBy(writerClient(t, tc.writer, "merge-bot-writer"))
+			}
 			runs, err := reads.TreeCheckRuns(t.Context(), repo, head, "merge-bot", "intent")
-			if err != nil || len(runs) != 1 || runs[0].ID != 501 {
-				t.Fatalf("owned check runs=%+v error=%v; want only 501", runs, err)
+			if err != nil || len(runs) != 1 || runs[0].ID != tc.want {
+				t.Fatalf("owned check runs=%+v error=%v; want only %d", runs, err, tc.want)
 			}
 			ids, err := reads.CheckRunsByExternalID(t.Context(), repo, head, "intent")
-			if err != nil || !reflect.DeepEqual(ids, []int64{501}) {
-				t.Fatalf("owned check ids=%v error=%v; want [501]", ids, err)
+			if err != nil || !reflect.DeepEqual(ids, []int64{tc.want}) {
+				t.Fatalf("owned check ids=%v error=%v; want [%d]", ids, err, tc.want)
 			}
 		})
 	}

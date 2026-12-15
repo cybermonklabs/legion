@@ -39,7 +39,7 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 					}
 					_, _ = fmt.Fprint(w, `{"id":501}`)
 				})
-				writer := mergebotgithub.NewLandWrites(client, pool)
+				writer := mergebotgithub.NewLandWrites(client, client, pool)
 				var err error
 				if operation == "post" {
 					_, err = writer.PostCheck(t.Context(), repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"})

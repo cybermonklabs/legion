@@ -389,40 +389,54 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entr
 	return cancels, nil
 }
 
-// cancelAppSettings are the merge-group cancel App's settings, every one of which its App needs.
-var cancelAppSettings = []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}
+// cancelApp is the merge-group cancel's own App, from the DISPATCH_CANCEL_APP_* settings
+// (separateApp), and a refusal where cancels names an entry and none of them is set.
+func cancelApp(env settingValues, cancels []mergecancel.Entry) (*auth.AppConfig, error) {
+	app, err := separateApp(env, "DISPATCH_CANCEL_APP_", "the merge-group cancel's App", "the cancel App's")
+	if err == nil && app == nil && len(cancels) > 0 {
+		return nil, errors.New("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set DISPATCH_CANCEL_APP_CLIENT_ID, DISPATCH_CANCEL_APP_ID, DISPATCH_CANCEL_APP_PEM_B64")
+	}
+	return app, err
+}
 
-// cancelApp is the merge-group cancel's own App as the boot takes it from the DISPATCH_CANCEL_APP_*
-// settings: nil where none is set, and a refusal naming the settings left unset where some are
-// set and others not, or where cancels names an entry and none is set. The key is read as
+// mergeBotApp is the App every GitHub write of the merge bot is made as, from the
+// DISPATCH_MERGE_BOT_APP_* settings (separateApp); nil leaves the bot writing as the
+// DISPATCH_APP_* App.
+func mergeBotApp(env settingValues) (*auth.AppConfig, error) {
+	return separateApp(env, "DISPATCH_MERGE_BOT_APP_", "the merge bot's App", "the merge bot App's")
+}
+
+// separateApp is an App apart from the DISPATCH_APP_* one as the boot takes it from its three
+// settings, prefix followed by CLIENT_ID, ID and PEM_B64, every one of which the App needs: nil
+// where none is set, and a refusal naming the settings left unset where some are set and others
+// not, a blank one counting as unset. what and whose name the App in a refusal. The key is read as
 // DISPATCH_APP_PEM_B64's is (auth.AppKey), a refusal naming the variable and never the value, and
 // the ID must be a positive decimal number: it names the scope the shared rate limits hold the
 // App's own calls under (githubapp.AppIDScope).
-func cancelApp(env settingValues, cancels []mergecancel.Entry) (*auth.AppConfig, error) {
+func separateApp(env settingValues, prefix, what, whose string) (*auth.AppConfig, error) {
+	clientID, idName, pemName := prefix+"CLIENT_ID", prefix+"ID", prefix+"PEM_B64"
 	var unset []string
-	for _, name := range cancelAppSettings {
+	for _, name := range []string{clientID, idName, pemName} {
 		if strings.TrimSpace(env.get(name)) == "" {
 			unset = append(unset, name)
 		}
 	}
-	switch {
-	case len(unset) == len(cancelAppSettings) && len(cancels) == 0:
+	switch len(unset) {
+	case 3:
 		return nil, nil
-	case len(unset) == len(cancelAppSettings):
-		return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(cancelAppSettings, ", "))
-	case len(unset) > 0:
-		return nil, fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
+	case 1, 2:
+		return nil, fmt.Errorf("%s is set only in part: set %s too, or unset every %s* setting", what, strings.Join(unset, " and "), prefix)
 	}
-	raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID"))
+	raw := strings.TrimSpace(env.get(idName))
 	id, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || id <= 0 {
-		return nil, fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
+		return nil, fmt.Errorf("%s=%q (expected %s numeric ID, a positive decimal number)", idName, raw, whose)
 	}
-	pem, err := auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", env.get("DISPATCH_CANCEL_APP_PEM_B64"))
+	pem, err := auth.AppKey(pemName, env.get(pemName))
 	if err != nil {
 		return nil, err
 	}
-	return &auth.AppConfig{ID: id, ClientID: strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID")), PEM: pem}, nil
+	return &auth.AppConfig{ID: id, ClientID: strings.TrimSpace(env.get(clientID)), PEM: pem}, nil
 }
 
 // httpURLSetting checks the shape of an absolute HTTP(S) URL with no credential.

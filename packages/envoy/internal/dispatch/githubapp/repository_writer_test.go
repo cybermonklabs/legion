@@ -1,0 +1,138 @@
+package githubapp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+)
+
+// The repository writer of these tests: an App beside the cancel App, with its own installation on
+// acme/web and every write grant the merge bot's writes need.
+const (
+	writerTestAppID        = 5150
+	writerTestClientID     = "Iv1.writer"
+	writerTestInstallation = 99
+)
+
+func (f *cancelGitHub) addWriterApp() {
+	f.change(func(f *cancelGitHub) {
+		f.installations[writerTestClientID] = writerTestInstallation
+		f.grants[writerTestClientID] = map[string]string{"actions": "write", "checks": "write", "contents": "write", "pull_requests": "write", "metadata": "read"}
+	})
+}
+
+// Each of a repository writer's write tokens is minted by the repository's name, for that
+// repository alone and with exactly the permissions its write needs, and every request the mint
+// sends is signed by the App's JWT: no installation-wide token is minted to read the repository's
+// ID first, so a mint spends nothing of the installation's budget. Each token is registered under
+// its installation, the scope its write is then sent and held under. The installation-wide token
+// itself is refused, sending nothing. The control is the same App's ordinary client, whose mint of
+// the same token first mints the installation-wide token and reads the repository with it.
+func TestARepositoryWriterMintsEachTokenForOneRepositoryByName(t *testing.T) {
+	t.Parallel()
+	type mint func(context.Context, string, string) (string, time.Time, error)
+	rows := func(c *Client) []struct {
+		name, body string
+		mint       mint
+	} {
+		return []struct {
+			name, body string
+			mint       mint
+		}{
+			{"checks", `{"permissions":{"checks":"write"},"repositories":["web"]}`, c.RepositoryChecksToken},
+			{"contents", `{"permissions":{"contents":"write"},"repositories":["web"]}`, c.RepositoryContentsWriteToken},
+			{"queue", `{"permissions":{"contents":"write","pull_requests":"write"},"repositories":["web"]}`, c.RepositoryQueueToken},
+		}
+	}
+	app := func(t *testing.T) *auth.AppConfig {
+		_, pemText := testKeyPEM(t)
+		return &auth.AppConfig{ID: writerTestAppID, ClientID: writerTestClientID, PEM: pemText}
+	}
+	jwtOnly := func(lines []string) bool {
+		return !slices.ContainsFunc(lines, func(line string) bool { return !strings.HasSuffix(line, " jwt "+writerTestClientID) })
+	}
+
+	fake := startCancelGitHub(t)
+	fake.addWriterApp()
+	writer, err := NewRepositoryWriter(app(t), fake.server.URL)
+	if err != nil {
+		t.Fatalf("new repository writer: %v", err)
+	}
+	for _, row := range rows(writer) {
+		sent, bodies := len(fake.sent()), len(fake.mintBodies())
+		token, _, err := row.mint(t.Context(), "acme", "web")
+		if err != nil {
+			t.Fatalf("%s token: %v", row.name, err)
+		}
+		if got := fake.since(sent); !jwtOnly(got) || !slices.Contains(got, "POST /app/installations/99/access_tokens jwt "+writerTestClientID) {
+			t.Errorf("%s token sent %q, want only the App's JWT calls, a mint among them", row.name, got)
+		}
+		if got := fake.mintBodies()[bodies:]; !slices.Equal(got, []string{row.body}) {
+			t.Errorf("%s token mint bodies %q, want %q", row.name, got, row.body)
+		}
+		if scope := writer.TokenScope(token); scope != InstallationScope(writerTestInstallation) {
+			t.Errorf("%s token's scope %q, want %q", row.name, scope, InstallationScope(writerTestInstallation))
+		}
+	}
+	sent := len(fake.sent())
+	if _, err := writer.Token(t.Context(), writerTestInstallation); !errors.Is(err, errRepositoryTokensOnly) {
+		t.Errorf("installation-wide token: %v, want errRepositoryTokensOnly", err)
+	}
+	if _, err := writer.RepositoryToken(t.Context(), "acme", "web"); !errors.Is(err, errRepositoryTokensOnly) {
+		t.Errorf("repository's installation token: %v, want errRepositoryTokensOnly", err)
+	}
+	if got := fake.since(sent); slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, "/access_tokens") }) {
+		t.Errorf("a refused installation-wide token sent a mint: %q", got)
+	}
+
+	t.Run("control: the ordinary client of the same App reads the repository with an installation-wide token", func(t *testing.T) {
+		t.Parallel()
+		fake := startCancelGitHub(t)
+		fake.addWriterApp()
+		fake.change(func(f *cancelGitHub) {
+			f.answer["GET /repos/acme/web"] = func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, `{"id":11,"full_name":"acme/web"}`)
+			}
+		})
+		ordinary, err := New(app(t), fake.server.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows(ordinary) {
+			sent := len(fake.sent())
+			if _, _, err := row.mint(t.Context(), "acme", "web"); err != nil {
+				t.Fatalf("%s token: %v", row.name, err)
+			}
+			if got := fake.since(sent); jwtOnly(got) {
+				t.Errorf("the ordinary client's %s mint sent only JWT calls %q, so the check above could not fail", row.name, got)
+			}
+		}
+		if got := fake.mintBodies(); slices.ContainsFunc(got, func(body string) bool { return strings.Contains(body, `"repositories"`) }) {
+			t.Errorf("the ordinary client named a repository by its name in %q, so the bodies above could not fail", got)
+		}
+	})
+}
+
+// A repository writer needs the App's client ID, private key and numeric ID; it refuses an App
+// short of any of them.
+func TestARepositoryWriterNeedsTheWholeApp(t *testing.T) {
+	t.Parallel()
+	_, pemText := testKeyPEM(t)
+	for name, app := range map[string]*auth.AppConfig{
+		"no App":       nil,
+		"no client ID": {ID: writerTestAppID, PEM: pemText},
+		"no key":       {ID: writerTestAppID, ClientID: writerTestClientID},
+		"no ID":        {ClientID: writerTestClientID, PEM: pemText},
+	} {
+		if client, err := NewRepositoryWriter(app, "http://127.0.0.1:1"); err == nil || client != nil {
+			t.Errorf("%s: %v, %v; want a refusal", name, client, err)
+		}
+	}
+}

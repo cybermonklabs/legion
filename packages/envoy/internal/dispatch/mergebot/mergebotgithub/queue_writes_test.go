@@ -39,7 +39,7 @@ func TestQueueWritesUseExpectedHeadAndRejectMismatch(t *testing.T) {
 				}
 				_, _ = fmt.Fprintf(w, `{"data":{"enqueuePullRequest":{"clientMutationId":"intent","mergeQueueEntry":{"position":1,"pullRequest":{"id":"PR_7","number":7,"headRefOid":%q}}}}}`, answerHead)
 			})
-			writer, ok := any(mergebotgithub.NewLandWrites(client, nil)).(interface {
+			writer, ok := any(mergebotgithub.NewLandWrites(client, client, nil)).(interface {
 				Enqueue(context.Context, string, string, string, string) (int, error)
 			})
 			if !ok {
@@ -79,7 +79,7 @@ func TestQueueWritesDequeueAndRejectAnotherAnswer(t *testing.T) {
 				}
 				_, _ = fmt.Fprint(w, tc.answer)
 			})
-			position, err := mergebotgithub.NewLandWrites(client, nil).Dequeue(t.Context(), repo, "PR_7", head, "intent")
+			position, err := mergebotgithub.NewLandWrites(client, client, nil).Dequeue(t.Context(), repo, "PR_7", head, "intent")
 			var refusal *mergebot.QueueRefusal
 			if tc.refused != errors.As(err, &refusal) || !tc.refused && (err != nil || position != 1) {
 				t.Fatalf("dequeue = %d, %v; want a refusal: %t", position, err, tc.refused)
@@ -138,7 +138,8 @@ func TestQueueWritesRefuseOnlyOnGitHubsRefusal(t *testing.T) {
 			if tc.limits {
 				options = append(options, githubapp.WithLimits(noLimits{}))
 			}
-			_, err := mergebotgithub.NewLandWrites(landClient(t, handle, options...), nil).Enqueue(t.Context(), repo, "PR_7", head, "intent")
+			client := landClient(t, handle, options...)
+			_, err := mergebotgithub.NewLandWrites(client, client, nil).Enqueue(t.Context(), repo, "PR_7", head, "intent")
 			var refusal *mergebot.QueueRefusal
 			if err == nil || errors.As(err, &refusal) != tc.refused {
 				t.Fatalf("enqueue answered %v; want an error that is a refusal: %t", err, tc.refused)
