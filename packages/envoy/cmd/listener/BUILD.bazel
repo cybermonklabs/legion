@@ -137,6 +137,7 @@ _PROMPT_DEFS = [
     ("main.discoveryRetrySpacingBuild", "10ms"),
     ("main.discoveryRetryFirstBuild", "20ms"),
     ("main.ciSummaryTickBuild", "10ms"),
+    ("main.ciEvidenceRecheckBuild", "100ms"),
 ]
 
 _LISTENER_DEFS = {
