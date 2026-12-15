@@ -9,7 +9,7 @@
           "kind": "pull_request",
           "learned_at": {
             "at": "2026-01-01T00:00:01Z",
-            "kind": "read_at"
+            "kind": "updated_at"
           },
           "pull_request": 102
         },
@@ -18,7 +18,7 @@
           "kind": "pull_request",
           "learned_at": {
             "at": "2026-01-01T00:00:00Z",
-            "kind": "read_at"
+            "kind": "updated_at"
           },
           "merged": true,
           "pull_request": 101
@@ -36,7 +36,7 @@
               "kind": "pull_request",
               "learned_at": {
                 "at": "2026-01-01T00:00:01Z",
-                "kind": "read_at"
+                "kind": "updated_at"
               },
               "pull_request": 102
             },

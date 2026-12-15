@@ -530,6 +530,11 @@ func (w *driveWorld) seed(t *testing.T) {
 	// delivery.BranchCommitStaleAfter ago as stale, so it stands fresh however late in the run the
 	// drive reads it.
 	storeDefaultBranch(t, w.raw, driveRepo, "main", time.Now().Add(runLeft(t)))
+	// The results read owes the delivery reconcile what Dispatch has not stored of these commits,
+	// and answers them unknown until a pass stores GitHub's answers: one read owes them and one pass
+	// answers them, as on a deployment, so each drive read reads the stored answers whole.
+	readResults(t, w.rig.handler, issue.Key)
+	drainResultsComparisonPass(t, w.rig.served)
 
 	// The delivery and going state the GETs that write read (seedWrites), and the session answers
 	// row's window, which starts at a moment fixed here, an hour back on the database's clock, the

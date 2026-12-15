@@ -54,7 +54,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 				ciCheckBlock("source", `ci_repo="acme/legion" run="Read the source head."`)+"\n"+
 					ciCheckBlock("unscoped", `run="Read all required heads."`)).Artifact.ID
 		})
-		read := func() issueResults { return readResultsAfterDrain(t, handler, issue.Key) }
+		read := func() issueResults { return readResults(t, handler, issue.Key) }
 		requireScope := func(stage string) {
 			t.Helper()
 			check := checkOf(t, read(), "source")
@@ -116,7 +116,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 			t.Fatalf("an unscoped check lost a previously required open head: %+v", got)
 		}
 		recordStored(t, handler, issue.Key, "unscoped", applicabilityOther)
-		if got := checkOf(t, read(), "unscoped"); got.PassStands.Answer != model.PassStandsYes {
+		if got := checkOf(t, readResultsAfterDrain(t, handler, issue.Key), "unscoped"); got.PassStands.Answer != model.PassStandsYes {
 			t.Fatalf("all three native required-head passes should stand: %+v", got)
 		}
 		// A browser can leave invalid scope briefly. It names no applicable head,
