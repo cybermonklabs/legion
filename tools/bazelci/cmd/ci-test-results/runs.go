@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -18,17 +17,16 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// eventFields is ci.yaml's event-fields.json: the event, commit, pull request and dispatch
-// inputs a run selected its suites by. The ref is read but not retained: a branch name can hold a
-// private identifier.
+// eventFields is ci.yaml's event-fields.json: the event, ref, commit, pull request and dispatch
+// inputs a run selected its suites by.
 type eventFields struct {
 	EventName            string                     `json:"event_name"`
+	Ref                  string                     `json:"ref"`
 	SHA                  string                     `json:"sha"`
 	MergeGroup           json.RawMessage            `json:"merge_group"`
 	PullRequest          *pullRequestFields         `json:"pull_request"`
 	SelectsAsPullRequest bool                       `json:"selects_as_pull_request"`
 	Inputs               map[string]json.RawMessage `json:"inputs"`
-	ref                  string
 }
 
 // pullRequestFields are the fields of the recorded pull request the reader keeps; the rest of the
@@ -237,13 +235,9 @@ func readEventFields(name string) (*eventFields, error) {
 		return nil, err
 	}
 	var fields eventFields
-	var ref struct {
-		Ref string `json:"ref"`
-	}
-	if err := errors.Join(json.Unmarshal(content, &fields), json.Unmarshal(content, &ref)); err != nil {
+	if err := json.Unmarshal(content, &fields); err != nil {
 		return nil, fmt.Errorf("event-fields.json: %w", err)
 	}
-	fields.ref = ref.Ref
 	if fields.EventName == "" || !commitPattern.MatchString(fields.SHA) {
 		return nil, fmt.Errorf("event-fields.json has no event name or commit")
 	}
@@ -260,7 +254,7 @@ func (f *eventFields) everyJob() bool {
 	if f.EventName != "workflow_dispatch" || f.input("two-builds-previous") != "" || f.input("formal-models-deep") == "true" {
 		return false
 	}
-	return f.input("every-job") == "true" || f.ref == "refs/heads/main" || !strings.HasPrefix(f.ref, "refs/heads/")
+	return f.input("every-job") == "true" || f.Ref == "refs/heads/main" || !strings.HasPrefix(f.Ref, "refs/heads/")
 }
 
 func (f *eventFields) labels() []string {
