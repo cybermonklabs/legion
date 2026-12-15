@@ -2,8 +2,8 @@ package record
 
 import (
 	"context"
-	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -75,31 +75,49 @@ func TestHeldTodoWakeReadsOnlyItsProjectsHeldRows(t *testing.T) {
 	}
 }
 
-// TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment reproduces the statistics CI's daemon-go
-// share 2 met at e006b340 (run 49005282886): held rows are few in all, and the project holds
-// 50,000 publishable controller notices, so outbox_project_kind would read them all and sort them
-// while outbox_due (next_at, id) answers next_at = TodoHeldAt in id order. On those statistics the
-// planner started the held read from outbox_due's next_at equality, which reads every project's
-// held rows once held rows are many. The test refuses that shape, as the outbox plan captures do.
-// It refuses nothing else: here the project is nearly the whole table, so whether the exists
-// subquery reads it by index or by a Seq Scan that stops at the first publishable row is a tie on
-// cost, and the no-Seq-Scan rule is held by the outbox plan captures and the growth test above.
+// TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment holds the held read off outbox_due under the
+// statistics that once chose it: statistics in which every value of next_at is a most common
+// value, so the planner believes no row stands at TodoHeldAt and outbox_due (next_at, id) answers
+// next_at = TodoHeldAt in id order for nothing. CI's analyze of the 50,003-row plan fixture sampled
+// such statistics now and then (run 49056648557), and the custom plan of the read at 47db6179 then
+// started from outbox_due's next_at equality. Production holds the same statistics whenever held
+// rows come after the last analyze, and then that plan reads every project's held rows.
+//
+// Here they come after it, so the plan depends on no sample. The analyze reads all 24,000 rows (a
+// sample of 300 times the default statistics target, 100, is the whole table) and finds two due
+// moments in physical order, at frequencies 7/8 and 1/8: exact in a float4, so their sum is 1 and
+// the estimate for any other moment is zero, and the correlation is 1. Autovacuum is off for the
+// table, so no analyze follows. Then come two thousand held wakes of other projects, this project's
+// publishable todo notice and its held wake, in that id order. The test refuses any plan that reads
+// outbox through outbox_due.
 func TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	todo, err := NewOutboxRow("LEGION-1", ControllerNotice{Kind: TodoNotice}, TodoHeldAt)
 	must(t, err)
+	due := time.Now().UTC().Add(-time.Hour)
 	seedHeldFixture(ctx, t, st,
+		heldFixtureStatement{`alter table outbox set (autovacuum_enabled = false)`, nil},
 		heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			select 'controller_notice', 'OTHR' || i || '-1', $1, 0, $2, '' from generate_series(1, 10) i`,
+			select case when i % 10 = 0 then 'notice' else 'dispatch_message' end,
+				(case when i % 100 = 0 then 'LEGION' else 'OTHER' || (i % 100)::text end) || '-' || i, '{}'::jsonb, 0,
+				case when i <= 21000 then $1::timestamptz else $1::timestamptz + interval '2 hours' end, ''
+			from generate_series(1, 24000) i`, []any{due}},
+		heldFixtureStatement{`analyze outbox`, nil},
+		heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			select 'controller_notice', 'OTHR' || i || '-1', $1, 0, $2, '' from generate_series(1, 2000) i`,
 			[]any{todo.Payload, TodoHeldAt}},
 		heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			select 'controller_notice', 'LEGION-' || (100000 + i), $1, 0, now() - interval '1 hour', '' from generate_series(1, 50000) i`,
-			[]any{todo.Payload}},
+			values ('controller_notice', 'LEGION-2', $1, 0, $2, '')`, []any{todo.Payload, due}},
 		heldFixtureStatement{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('controller_notice', 'LEGION-1', $1, 0, $2, '')`, []any{todo.Payload, TodoHeldAt}},
-		heldFixtureStatement{`analyze outbox`, nil})
+			values ('controller_notice', 'LEGION-1', $1, 0, $2, '')`, []any{todo.Payload, TodoHeldAt}})
+	var common string
+	must(t, st.Pool().QueryRow(ctx, `select concat_ws(' ', n_distinct, most_common_freqs, correlation, histogram_bounds)
+		from pg_stats where tablename = 'outbox' and attname = 'next_at'`).Scan(&common))
+	if common != "2 {0.875,0.125} 1" {
+		t.Fatalf("next_at statistics are %q, want two most common values at 7/8 and 1/8 with correlation 1", common)
+	}
 	meter := pgplan.New(t, "outbox")
 	inTx(t, st, func(tx pgx.Tx) {
 		row, covered, err := HeldTodoWake(ctx, meter.Tx(tx), "LEGION")
@@ -114,11 +132,8 @@ func TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment(t *testing.T) {
 	}
 	for _, measured := range statements[0].Measured {
 		for _, node := range pgplan.Nodes(t, measured.Plan) {
-			if node.Relation != "outbox" {
-				continue
-			}
-			if node.Index == "outbox_due" && strings.Contains(node.IndexCond, "next_at =") {
-				t.Errorf("%s plan starts from outbox_due's next_at equality (%s), which every project's held rows share",
+			if node.Relation == "outbox" && node.Index == "outbox_due" {
+				t.Errorf("%s plan reads outbox through outbox_due (%s), whose next_at every project's held rows share",
 					measured.Form, node.IndexCond)
 			}
 		}

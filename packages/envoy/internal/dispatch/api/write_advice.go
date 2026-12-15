@@ -513,7 +513,7 @@ func (s *server) adviseWrite(
 }
 
 func (s *server) logAdviceError(route, issueKey, query string, err error) {
-	slog.Warn("dispatch: write advice omitted", "route", route, "issue", issueKey, "query", query, "error", docs.LoggedError(err))
+	s.log().Warn("dispatch: write advice omitted", "route", route, "issue", issueKey, "query", query, "error", docs.LoggedError(err))
 }
 
 // adviceSavepoint opens the savepoint one document report runs behind and bounds its statements,
@@ -917,7 +917,7 @@ func movedApprovalArtifacts(
 	// and cost the whole report, where this read simply returns no row for it.
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where id::text = any($1::text[])
+		from artifacts`+docs.ArtifactDeletionJoin+` where id::text = any($1::text[])
 	`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the documents an approval request names: %w", err)

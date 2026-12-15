@@ -14,10 +14,11 @@
  *  JetStream on, on a loopback address it claims for itself (127.0.0.1 off Linux), so no client of
  *  another stack on the machine reaches it; packages/envoy/scripts/e2e-local.sh and
  *  packages/envoy-client/test/envoy-stack.ts run it as their bus too. Its binary is `natsd` in
- *  `DISPATCH_E2E_BROKER_BIN_DIR` when that is set, the directory the binaries job of
- *  .github/workflows/dispatch-browser.yaml builds it into beside the server and the broker, since
- *  the jobs that run the suite run no Go; otherwise this module builds it once per run with the
- *  caller's own toolchain, under a lock, as e2e/run-server.sh builds the server.
+ *  `DISPATCH_E2E_BROKER_BIN_DIR` when that is set, the directory of
+ *  //packages/envoy:dispatch_e2e_binaries that .github/scripts/dispatch-browser-built-inputs.sh
+ *  hands a Bazel browser target, since the containers that run the suite carry no Go; otherwise
+ *  this module builds it once per run with the caller's own toolchain, under a lock, as
+ *  e2e/run-server.sh builds the server.
  *
  *  It binds a port the kernel chooses (`-p -1`, nats-server's RANDOM_PORT: a `-p 0` would be
  *  the default 4222) and logs it with its address, so the client address is read from its own log
@@ -41,7 +42,7 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-/** The directory whose `natsd` a run starts instead of building one: the binaries job's. */
+/** The directory whose `natsd` a run starts instead of building one. */
 const busBinDirVariable = "DISPATCH_E2E_BROKER_BIN_DIR";
 
 /** The envoy module, which natsd is a command of. */
@@ -78,8 +79,8 @@ export interface StackBusProvider {
   start(index: number, logDir: string | undefined, signal?: AbortSignal): Promise<StackBus>;
 }
 
-/** The natsd a run's stacks start: the binaries job's when `busBinDirVariable` names a directory,
- *  refused by name when that directory holds none, else this checkout's, built here. */
+/** The natsd a run's stacks start: the one in the directory `busBinDirVariable` names, refused by
+ *  name when that directory holds none, else this checkout's, built here. */
 async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> {
   const given = (env[busBinDirVariable] ?? "").trim();
   if (given !== "") {
@@ -89,9 +90,10 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
     } catch {
       throw new Error(
         `The Dispatch e2e harness cannot start a bus: ${busBinDirVariable}=${given} holds no ` +
-          "executable natsd. That directory is where the binaries job of " +
-          ".github/workflows/dispatch-browser.yaml lands what it built, and that job builds " +
-          "./internal/testnats/cmd/natsd beside the server; unset it to build natsd here."
+          "executable natsd. That variable names the directory of " +
+          "//packages/envoy:dispatch_e2e_binaries, which " +
+          ".github/scripts/dispatch-browser-built-inputs.sh hands a Bazel browser target; unset " +
+          "it to build natsd here."
       );
     }
     return binary;

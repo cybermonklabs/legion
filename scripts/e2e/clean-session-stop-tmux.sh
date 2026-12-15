@@ -714,6 +714,8 @@ go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener 
   fail "./cmd/listener did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
+go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  fail "./internal/testnats/cmd/fixturebuckets did not build"
 while IFS= read -r line; do note "$line"; done < <(
   bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/bin/legion" "$work/bin/envoy-listener"
 ) || fail "lib/built-from.sh could not say what the run built"
@@ -805,6 +807,9 @@ nats_address=$(report_address "$evidence/logs/natsd.log" 'Listening for client c
   fail "natsd logged no client address; see $evidence/logs/natsd.log"
 nats_url=nats://$nats_address
 note "NATS on $nats_url, its JetStream store in $work/nats-store"
+# No listener creates a bucket it copies: the run provisions its own server with them
+# before the listener starts.
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
 
 keep_port listener_keeper listener_port
 # Each setting is a --setting, so it is the listener's environment and nothing else's: its bearer

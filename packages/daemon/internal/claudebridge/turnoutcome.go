@@ -57,8 +57,13 @@ type turnReports struct {
 	// clock is the bridge's (Config.Clock), which the report's bound runs on.
 	clock Clock
 	log   *log.Logger
-	// sequence is the bridge's own count of the turns it has ended at generation, from 1. It is
-	// atomic because the posts run off the loop, though only the loop ever takes a number.
+	// sequence is the bridge's own count of the report numbers it has taken at generation, from 1.
+	// The numbers order the reports by when the provider answered each turn's newest step, which
+	// is the order the daemon judges them in (supervise's compareTurnOutcomes): a turn's number is
+	// taken when it ends, unless another turn's result is reported while it already holds a result
+	// of its own, which reserves it first (reserve). A reserved number a newer result of the turn
+	// leaves unused is skipped. It is atomic because the posts run off the loop, though only the
+	// loop ever takes a number.
 	sequence atomic.Uint64
 }
 
@@ -111,19 +116,32 @@ func missingReportInputs(cfg Config) string {
 	return strings.Join(missing, ", ")
 }
 
+// reserve takes the next sequence for a turn whose report comes later, and 0 for a pane that
+// reports to nobody.
+func (r *turnReports) reserve() uint64 {
+	if r == nil {
+		return 0
+	}
+	return r.sequence.Add(1)
+}
+
 // turnEnded reports the turn the bridge has just ended: refused, with what the provider said and
 // the HTTP status it answered (0 where Claude Code named none), when a step of it failed, and clean
 // otherwise. prompted is whether the turn ran the daemon's prompt, whose prompt_result then judges
 // it: the report of a turn that ran none is marked unprompted, which is what has the daemon judge
-// it. It takes the next sequence and returns at once.
-func (r *turnReports) turnEnded(refusal string, status int, prompted bool) {
+// it. It reports under sequence where the turn reserved one (reserve), else under the next, and
+// returns at once with the sequence it used, 0 for a pane that reports to nobody.
+func (r *turnReports) turnEnded(sequence uint64, refusal string, status int, prompted bool) uint64 {
 	if r == nil {
-		return
+		return 0
+	}
+	if sequence == 0 {
+		sequence = r.sequence.Add(1)
 	}
 	request := claim.TurnOutcomeRequest{
 		BootToken:  r.bootToken,
 		Generation: r.generation,
-		Sequence:   r.sequence.Add(1),
+		Sequence:   sequence,
 		Outcome:    claim.TurnClean,
 		Unprompted: !prompted,
 	}
@@ -137,6 +155,7 @@ func (r *turnReports) turnEnded(refusal string, status int, prompted bool) {
 		}
 	}
 	go r.post(request)
+	return sequence
 }
 
 // post makes one report and logs what the daemon made of it: the run of refused turns the claim's

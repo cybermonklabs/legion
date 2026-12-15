@@ -175,7 +175,7 @@ func ApplyCheckSettlement(pr record.PullRequest, candidate SettlementCandidate) 
 	}
 	step := record.Settlement{Head: candidate.Head, CheckRuns: clone(candidate.CheckRuns), Generation: candidate.Generation,
 		Snapshot: candidate.Snapshot, Failing: clone(candidate.Failing), Cancelled: clone(candidate.Cancelled),
-		Statuses: clone(candidate.Statuses)}
+		Concluded: clone(candidate.Concluded), Statuses: clone(candidate.Statuses)}
 	if redundantSettlement(pr, step) {
 		return pr, false
 	}
@@ -221,7 +221,8 @@ func redundantSettlement(pr record.PullRequest, settlement record.Settlement) bo
 // (SettlementStatusesOnly).
 func sameSettlement(a, b record.Settlement) bool {
 	return a.Head == b.Head && a.Generation == b.Generation && a.Snapshot == b.Snapshot && sameItems(a.CheckRuns, b.CheckRuns) &&
-		sameItems(a.Failing, b.Failing) && sameItems(a.Cancelled, b.Cancelled) && sameItems(a.Statuses, b.Statuses)
+		sameItems(a.Failing, b.Failing) && sameItems(a.Cancelled, b.Cancelled) && sameItems(a.Concluded, b.Concluded) &&
+		sameItems(a.Statuses, b.Statuses)
 }
 
 // settle applies candidate when it stands for the head and is newer than the fence it is weighed
@@ -252,7 +253,7 @@ func settle(pr record.PullRequest, candidate SettlementCandidate) (record.PullRe
 
 func candidateOf(s record.Settlement) SettlementCandidate {
 	return SettlementCandidate{Head: s.Head, CheckRuns: clone(s.CheckRuns), Generation: s.Generation, Snapshot: s.Snapshot,
-		Failing: clone(s.Failing), Cancelled: clone(s.Cancelled), Statuses: clone(s.Statuses)}
+		Failing: clone(s.Failing), Cancelled: clone(s.Cancelled), Concluded: clone(s.Concluded), Statuses: clone(s.Statuses)}
 }
 
 // judgementOf is the part of pr a head run replays.

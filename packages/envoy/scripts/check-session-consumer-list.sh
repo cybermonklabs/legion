@@ -6,6 +6,8 @@
 # reaches with the floor that consumer stood at, deletes nothing it was not handed, and deletes
 # nothing when the list is refused.
 #
+# fixturebuckets provisions the copied buckets on the run's server before the listener starts.
+#
 # Builds and starts natsd (internal/testnats/cmd/natsd, its file store under the work directory, on
 # a loopback address claimed for the run) and runs the listener under test against it through
 # refillrig's list proxy (internal/testnats/cmd/refillrig listproxy), the listener's only way to
@@ -159,6 +161,7 @@ readonly bin_dir="${work_dir}/bin"
 readonly nats_store_dir="${work_dir}/nats-store"
 readonly lock_file="${work_dir}/run.lock"
 readonly rig="${bin_dir}/refillrig"
+readonly fixturebuckets="${bin_dir}/fixturebuckets"
 readonly rules_file="${work_dir}/rules.json"
 readonly proxy_log="${work_dir}/listproxy.jsonl"
 readonly standin_fixture="${envoy_dir}/internal/bus/testdata/consumer-list/all-offline.json"
@@ -216,15 +219,16 @@ trap 'cleanup 143' TERM
 mkdir -p "$bin_dir"
 claim_nats_host "$bin_dir" || exit 3
 say "NATS address: ${nats_host}"
-say "building refillrig, and natsd unless given"
+say "building refillrig and fixturebuckets, and natsd unless given"
 if ! (
   cd "$envoy_dir" || exit 1
   go build -o "$rig" ./internal/testnats/cmd/refillrig || exit 1
+  go build -o "$fixturebuckets" ./internal/testnats/cmd/fixturebuckets || exit 1
   if [[ -z "$natsd_bin" ]]; then
     go build -o "${bin_dir}/natsd" ./internal/testnats/cmd/natsd || exit 1
   fi
 ); then
-  say "ERR: refillrig or natsd did not build"
+  say "ERR: refillrig, fixturebuckets or natsd did not build"
   exit 3
 fi
 natsd_binary="${natsd_bin:-${bin_dir}/natsd}"
@@ -403,6 +407,10 @@ run_case() {
 }
 
 start_nats || exit 3
+if ! "$fixturebuckets" -url "$nats_url" >"${work_dir}/fixturebuckets.log" 2>&1; then
+  say "ERR: fixturebuckets could not provision this run's NATS; see ${work_dir}/fixturebuckets.log"
+  exit 3
+fi
 start_proxy || exit 3
 say "NATS: ${nats_url}; the listener reaches it through the list proxy at ${proxy_url}"
 if run_setup; then

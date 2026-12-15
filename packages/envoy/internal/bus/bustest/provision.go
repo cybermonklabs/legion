@@ -73,12 +73,13 @@ func RemoveStreamNamed(t testing.TB, js natsgo.JetStreamContext, name string) {
 	}
 }
 
-// OpenTestBucket opens a bucket with the given configuration, creating it if needed.
+// OpenTestBucket opens a bucket with the given configuration, creating it if needed, a bucket a
+// listener copies too, since it marks client's connection as a fixture's (Fixture).
 // Tests that need a bucket for setup can create it here rather than write its backing stream
 // from either of Dispatch's trees.
 func OpenTestBucket(t testing.TB, client *bus.Client, config natsgo.KeyValueConfig) bus.KeyValue {
 	t.Helper()
-	bucket, err := bus.EnsureKeyValue(testnats.Context(t), client.Connection(), client.JS(), &config)
+	bucket, err := bus.EnsureKeyValue(testnats.Context(t), Fixture(client.Connection()), client.JS(), &config)
 	if err != nil {
 		t.Fatalf("open test bucket %s: %v", config.Bucket, err)
 	}

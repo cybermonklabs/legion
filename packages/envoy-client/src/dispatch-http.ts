@@ -166,7 +166,7 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
-import { rowStores, WRITE_ROWS } from "./dispatch-write-rows";
+import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
 import { LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
@@ -730,6 +730,12 @@ export interface DocumentRead extends AsOfRead {
 /** A read that learns any cut its answer names (`Dispatch-As-Of`) and any fields it left out, and
  *  never sends an `as_of` of its own (`readRoute`, whose URL is `path` alone). */
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
+
+/** What a list of an owner's documents asks beside its cut: `includeDeleted` lists each deleted
+ *  document too, with its mark (`include_deleted=true`), which a default list leaves out. */
+export interface ArtifactListOptions {
+  readonly includeDeleted?: boolean;
+}
 
 /**
  * A read of the present that learns the cut its answer was given at: undefined for an answer of
@@ -1977,6 +1983,12 @@ export interface DispatchClientOptions {
   readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
 }
 
+/** The members of `PATCH /api/v1/issues/{key}` that add and remove blocked-by links of the issue,
+ *  each a list of issue keys Dispatch merges into the links the issue holds when the write commits
+ *  (`dispatch issue blocker add` and `dispatch issue blocker remove`). A Dispatch older than them
+ *  ignores both, and its answer then carries no `needs_change` (`WRITE_ROWS.updateIssue`). */
+export type IssueNeedsMember = "needs_add" | "needs_remove";
+
 /**
  * JSON HTTP client for Dispatch's native-tool API. Reads, PUTs, DELETEs and `sendRoute`'s write
  * go through `#send` with no key, and one is sent again only after an answer Dispatch asks the
@@ -2159,11 +2171,16 @@ export class DispatchClient {
 
   /** `GET /api/v1/issues/{key}/artifacts`: every document and file the issue holds, each with
    *  its versions, which is what `dispatch artifact` reads to refuse a name the issue already
-   *  holds. */
-  async listIssueArtifacts(issue: string, read: AsOfRead = {}): Promise<Artifact[]> {
+   *  holds. A deleted document is left out, unless `includeDeleted` asks for it
+   *  (`include_deleted=true`): it is then listed with its mark, `deleted_at` and `deleted_by`. */
+  async listIssueArtifacts(
+    issue: string,
+    read: AsOfRead = {},
+    { includeDeleted = false }: ArtifactListOptions = {}
+  ): Promise<Artifact[]> {
     return this.#read(
       ["api", "v1", "issues", await this.#resolveIssue(issue, read), "artifacts"],
-      undefined,
+      includeDeleted ? { include_deleted: "true" } : undefined,
       read
     );
   }
@@ -2219,14 +2236,21 @@ export class DispatchClient {
     return answer.markdown;
   }
 
+  /** `GET /api/v1/projects/{key}/artifacts`: the project's documents and files, its own alone
+   *  where `unlinked`. A deleted document is left out, unless `includeDeleted` asks for it, as
+   *  `listIssueArtifacts` lists one. */
   async listProjectArtifacts(
     project: string,
     unlinked = false,
-    read: AsOfRead = {}
+    read: AsOfRead = {},
+    { includeDeleted = false }: ArtifactListOptions = {}
   ): Promise<Artifact[]> {
     return this.#read(
       ["api", "v1", "projects", project, "artifacts"],
-      unlinked ? { unlinked: "true" } : undefined,
+      {
+        ...(unlinked ? { unlinked: "true" } : {}),
+        ...(includeDeleted ? { include_deleted: "true" } : {}),
+      },
       read
     );
   }
@@ -2333,12 +2357,13 @@ export class DispatchClient {
     );
   }
 
-  /** `PATCH /api/v1/issues/{key}`: the server replaces every field the body names. A call that
-   *  writes `components` reads them back, so its answer is held to the row that requires them. */
+  /** `PATCH /api/v1/issues/{key}`: the server replaces every field the body names, and merges the
+   *  keys of `needs_add` and `needs_remove` into the issue's links. A call that writes
+   *  `components` reads them back, so its answer is held to the row that requires them. */
   async updateIssue(
     issue: string,
     input: UpdateIssueInput
-  ): Promise<WithWriteRecipients<Advised<Issue>>> {
+  ): Promise<WithWriteRecipients<Advised<Issue>> & IssueNeedsAnswer> {
     return this.#write(
       "PATCH",
       ["api", "v1", "issues", await this.#resolveIssue(issue)],
@@ -3341,6 +3366,34 @@ export class DispatchClient {
 
   async getArtifact(id: string, read: DocumentRead = {}): Promise<Artifact> {
     return this.#read(["api", "v1", "artifacts", id], undefined, read);
+  }
+
+  /** `DELETE /api/v1/artifacts/{id}`: marks a document of an issue or a project deleted, as
+   *  `actor`. Dispatch keeps its rows and answers 204 with no body, or the write's recipients where
+   *  it answers them, and a second delete answers the same and changes nothing, so the mark is read
+   *  from `listIssueArtifacts` or `listProjectArtifacts` with `includeDeleted`. */
+  async deleteArtifact(id: string, actor: Actor): Promise<undefined | WriteValue<null>> {
+    const answer = await this.#json<"" | WriteValue<null>>(
+      "DELETE",
+      ["api", "v1", "artifacts", id],
+      { actor },
+      undefined,
+      undefined,
+      {},
+      { Prefer: WRITE_RECIPIENTS_PREFERENCE }
+    );
+    return answer === "" ? undefined : answer;
+  }
+
+  /** `POST /api/v1/artifacts/{id}/restores`: clears a deleted document's mark, as `actor`, and
+   *  answers the document as the restore left it; a live document is answered as it is. */
+  async restoreArtifact(id: string, actor: Actor): Promise<WithWriteRecipients<Artifact>> {
+    return this.#write(
+      "POST",
+      ["api", "v1", "artifacts", id, "restores"],
+      WRITE_ROWS.restoreArtifact,
+      { actor }
+    );
   }
 
   /** The live document's text (`#liveText`), or with `version` that version as Dispatch's JSON of

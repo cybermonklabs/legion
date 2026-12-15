@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -196,7 +197,7 @@ func (r *storedRecords) entry(sessionID, machine string, heartbeat time.Time) {
 // completed. A store has no other moment that says it holds a record written after it opened.
 func openFilledStores(tb testing.TB, uri string, now time.Time, records storedRecords) *listenerDeps {
 	tb.Helper()
-	conn := testnats.Connect(tb, uri)
+	conn := bustest.Connect(tb, uri)
 	tb.Cleanup(conn.Close)
 	for _, config := range []*natsgo.KeyValueConfig{
 		{Bucket: bus.InterestBucket, Storage: natsgo.FileStorage},

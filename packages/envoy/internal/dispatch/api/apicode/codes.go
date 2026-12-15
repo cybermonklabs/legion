@@ -146,18 +146,28 @@ var (
 	AnchorOrphaned                     = both("ANCHOR_ORPHANED", http.StatusConflict)
 	// AnsweredAskKept refuses a document write by a credential with no person scope that would
 	// drop or retype the block of an answered ask (docs.ErrAnsweredAskKept).
-	AnsweredAskKept                = both("ANSWERED_ASK_KEPT", http.StatusConflict)
-	ApprovalWaitsOnHuman           = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
-	ApproverMeOnly                 = both("APPROVER_ME_ONLY", http.StatusBadRequest)
-	ArtifactAgentOwned             = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
-	ArtifactInput                  = both("ARTIFACT_INPUT", http.StatusBadRequest)
-	ArtifactKindMismatch           = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
-	ArtifactLinked                 = both("ARTIFACT_LINKED", http.StatusBadRequest)
-	ArtifactNameTaken              = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
+	AnsweredAskKept      = both("ANSWERED_ASK_KEPT", http.StatusConflict)
+	ApprovalWaitsOnHuman = both("APPROVAL_WAITS_ON_HUMAN", http.StatusConflict)
+	ApproverMeOnly       = both("APPROVER_ME_ONLY", http.StatusBadRequest)
+	ArtifactAgentOwned   = both("ARTIFACT_AGENT_OWNED", http.StatusBadRequest)
+	// ArtifactDeleted refuses a read or a write of a document its delete marked: every route keyed
+	// by the document answers it but for its events, comments, asks, reviews, check results and
+	// references, and so does an upload under its name or its slug. Its body names who deleted the
+	// document and when (deleted_at, deleted_by) beside the code and the message, which names the
+	// document, who deleted it and when, and says how it comes back (dispatch artifact-restore).
+	// The answer carries Cache-Control: no-store, since a browser may keep a 410 that carries no
+	// cache header and read a restored document as deleted. The document websocket's counterpart
+	// is DOCUMENT_DELETED_CLOSE_CODE (4410).
+	ArtifactDeleted      = both("ARTIFACT_DELETED", http.StatusGone)
+	ArtifactInput        = both("ARTIFACT_INPUT", http.StatusBadRequest)
+	ArtifactKindMismatch = both("ARTIFACT_KIND_MISMATCH", http.StatusBadRequest)
+	ArtifactLinked       = both("ARTIFACT_LINKED", http.StatusBadRequest)
+	ArtifactNameTaken    = both("ARTIFACT_NAME_TAKEN", http.StatusConflict)
+	// ArtifactNotDeletable refuses the delete of an issue's primary document and of a document
+	// that plays a role, naming which.
+	ArtifactNotDeletable           = both("ARTIFACT_NOT_DELETABLE", http.StatusConflict)
 	ArtifactNotFound               = both("ARTIFACT_NOT_FOUND", http.StatusNotFound)
-	ArtifactNotUntouched           = both("ARTIFACT_NOT_UNTOUCHED", http.StatusConflict)
 	ArtifactPrimary                = both("ARTIFACT_PRIMARY", http.StatusBadRequest)
-	ArtifactProjectDocument        = both("ARTIFACT_PROJECT_DOCUMENT", http.StatusBadRequest)
 	ArtifactReferenceAmbiguous     = both("ARTIFACT_REFERENCE_AMBIGUOUS", http.StatusBadRequest)
 	ArtifactRoleName               = both("ARTIFACT_ROLE_NAME", http.StatusBadRequest)
 	AskAnswerChanged               = both("ASK_ANSWER_CHANGED", http.StatusConflict)
@@ -257,17 +267,18 @@ var (
 	// InternalError is INTERNAL. It is not named after the code alone: the leak guard's
 	// private-host rule (.github/private-names.toml, private_host_rule) reads a selector of that
 	// name followed by a method call as a host under the internal domain, and refuses the push.
-	InternalError    = both("INTERNAL", http.StatusInternalServerError)
-	InvalidAdvances  = both("INVALID_ADVANCES", http.StatusBadRequest)
-	InvalidAnchor    = both("INVALID_ANCHOR", http.StatusBadRequest)
-	InvalidAnswer    = both("INVALID_ANSWER", http.StatusBadRequest)
-	InvalidArtifact  = both("INVALID_ARTIFACT", http.StatusBadRequest)
-	InvalidAsk       = both("INVALID_ASK", http.StatusBadRequest)
-	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
-	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest)
-	InvalidAskThread = both("INVALID_ASK_THREAD", http.StatusBadRequest)
-	InvalidAuthor    = both("INVALID_AUTHOR", http.StatusBadRequest)
-	InvalidBody      = both("INVALID_BODY", http.StatusBadRequest)
+	InternalError        = both("INTERNAL", http.StatusInternalServerError)
+	InvalidAdvances      = both("INVALID_ADVANCES", http.StatusBadRequest)
+	InvalidAnchor        = both("INVALID_ANCHOR", http.StatusBadRequest)
+	InvalidAnswer        = both("INVALID_ANSWER", http.StatusBadRequest)
+	InvalidArtifact      = both("INVALID_ARTIFACT", http.StatusBadRequest)
+	InvalidAsk           = both("INVALID_ASK", http.StatusBadRequest)
+	InvalidAskBlock      = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
+	InvalidAskState      = both("INVALID_ASK_STATE", http.StatusBadRequest)
+	InvalidAskThread     = both("INVALID_ASK_THREAD", http.StatusBadRequest)
+	InvalidAuthor        = both("INVALID_AUTHOR", http.StatusBadRequest)
+	InvalidBody          = both("INVALID_BODY", http.StatusBadRequest)
+	InvalidCheckBranches = both("INVALID_CHECK_BRANCHES", http.StatusBadRequest)
 	// InvalidCICheck is INVALID_CI_CHECK.
 	//
 	// A document write leaves a check block carrying `ci_check` that breaks one of the four rules of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its `ci_check` and the rule: `check <id> (ci_check "<name>"): <rule>`.
@@ -280,7 +291,7 @@ var (
 	// Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
 	// an edit elsewhere in a document never meets another writer's block.
 	// A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
-	// This build keeps `ci_repo` creation staged until block schema version 17 and retains valid ordinary scope already stored in a document; `docs`' `ciRepoRule` names what must hold before a release enables that creation.
+	// This build keeps `ci_repo` creation staged until block schema version 19 and retains valid ordinary scope already stored in a document; `docs`' `ciRepoRule` names what must hold before a release enables that creation.
 	// A browser's edit is never refused: settlement removes a broken `ci_check` without erasing valid scope, removes an invalid `ci_repo`, and posts one `block.invalid` per repaired block naming the rule as `reason` and `block_type: "check"`.
 	InvalidCICheck       = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore  = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
@@ -325,7 +336,8 @@ var (
 	IssueClosed          = both("ISSUE_CLOSED", http.StatusConflict)
 	IssueNotFound        = both("ISSUE_NOT_FOUND", http.StatusNotFound)
 	// IssueCreateScopeRequired refuses issue creation when enforcement is on and the request's
-	// credential holds neither person nor issue-create; its challenge names issue-create.
+	// credential holds neither person nor issue-create, or holds issue-create but not person and
+	// names a project other than the create's; its challenge names issue-create.
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)

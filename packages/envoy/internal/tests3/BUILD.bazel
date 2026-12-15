@@ -30,14 +30,21 @@ go_test(
     deps = ["@com_github_testcontainers_testcontainers_go//:testcontainers-go"],
 )
 
-# Files the step targets of //.github/ci/jobs read: the file store's check the browser legs' steps
-# run, and the image pin the pull step reads.
+# The browser targets reuse the same file-store preparation and check as tests3.Start.
 # keep
 exports_files(
-    [
-        "one-collection.sh",
-        "seaweedfs.go",
+    ["one-collection.sh"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//packages/dispatch:__pkg__",
     ],
+)
+
+# The image pull step reads the image pin beside the embedded preparation script.
+# keep
+exports_files(
+    ["seaweedfs.go"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
     ],

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -133,24 +132,24 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			// The default logger also carries records unrelated to this setting.
 			slog.Warn("dispatch: unrelated setting warning", "value", value)
 			records := logged.Records()[start:]
+			// Count every record that names the setting before checking its fields, so a second
+			// diagnostic with a wrong level or value fails rather than being skipped.
 			matches := 0
 			for _, record := range records {
 				if !strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID") {
 					continue
 				}
-				matchesValue := false
+				matches++
+				var got slog.Value
 				record.Attrs(func(attribute slog.Attr) bool {
-					if attribute.Key == "value" && attribute.Value.Equal(slog.StringValue(value)) {
-						matchesValue = true
+					if attribute.Key == "value" {
+						got = attribute.Value
+						return false
 					}
 					return true
 				})
-				if !matchesValue {
-					continue
-				}
-				matches++
-				if record.Level != slog.LevelWarn {
-					t.Errorf("invalid legacy value %q: log level = %v, want %v", value, record.Level, slog.LevelWarn)
+				if record.Level != slog.LevelWarn || !got.Equal(slog.StringValue(value)) {
+					t.Errorf("invalid legacy value %q: record level = %v, value = %v, want %v and %q", value, record.Level, got, slog.LevelWarn, value)
 				}
 			}
 			if matches != 1 {
@@ -161,7 +160,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		_, url := testnats.Start(t)
 		_, pemText := githubapptest.Key(t)
 		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
-			&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch(), refs.Renames{})
+			&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 		if err != nil || reconciler == nil {
 			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 		}
@@ -188,7 +187,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		_, url := testnats.Start(t)
 		_, pemText := githubapptest.Key(t)
 		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
-			&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch(), refs.Renames{})
+			&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 		if err != nil || reconciler == nil {
 			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 		}

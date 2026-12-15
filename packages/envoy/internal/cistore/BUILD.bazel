@@ -69,7 +69,10 @@ go_test(
         "summary_bench_test.go",
         "summary_helpers_test.go",
         "summary_loop_test.go",
+        "summary_request_context_test.go",
         "verdict_app_suite_test.go",
+        "verify_retire_test.go",
+        "verify_stop_label_test.go",
         "verify_suite_test.go",
         "verify_test.go",
         "verify_watch_listing_test.go",
@@ -90,6 +93,7 @@ go_test(
     embed = [":cistore"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",

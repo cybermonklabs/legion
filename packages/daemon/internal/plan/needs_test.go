@@ -109,7 +109,7 @@ func TestANeedIntoAnotherIssueIsRefused(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
 	into := func(word string) Refusal {
 		return Refusal{Task: "d", Reason: "task d needs " + word + ", which names another issue, ACME-2: a task can need only a task of this plan, " +
-			"and an issue waits for another issue by a blocked_by link between the two."}
+			"and an issue waits for another issue by a blocked_by link between the two, which dispatch issue blocker add makes."}
 	}
 	other := "dispatch://ACME-2/artifact/plan-md#b-a"
 	for _, tc := range []struct {

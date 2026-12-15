@@ -8,16 +8,27 @@ import { scriptFunctions } from "./script-functions";
 const scratch = temporaryDirectories("live-rig-driver");
 const host = hostGate({ programs: ["bash", "go", "cc"] });
 const prepare = scriptFunctions(join(import.meta.dir, "live-rig.sh"))("live_rig_prepare_driver");
-const subtestPattern = scriptFunctions(join(import.meta.dir, "live-rig.sh"))("live_rig_subtest_pattern");
+const subtestPattern = scriptFunctions(join(import.meta.dir, "live-rig.sh"))(
+  "live_rig_subtest_pattern"
+);
 
 // subtestPatternOf runs live_rig_subtest_pattern for a script whose test has the subtests one and
 // two, with args as the script's arguments.
 const subtestPatternOf = (...args: string[]) =>
-  Bun.spawnSync(["bash", "-c", `set -euo pipefail\n${subtestPattern}\nlive_rig_subtest_pattern proof.sh '^TestProof$' one two -- "$@"`, "bash", ...args], {
-    env: { PATH: process.env.PATH ?? "" },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      `set -euo pipefail\n${subtestPattern}\nlive_rig_subtest_pattern proof.sh '^TestProof$' one two -- "$@"`,
+      "bash",
+      ...args,
+    ],
+    {
+      env: { PATH: process.env.PATH ?? "" },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
 
 test("an entry script's pattern is its test, or the one subtest its argument names", () => {
   for (const [args, pattern] of [

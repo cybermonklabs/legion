@@ -587,7 +587,6 @@
       "update": "40m"
     },
     "dependsOn": [
-      "dispatch-census",
       "dispatch-database-ingress-task",
       "dispatch-service",
       "dispatch-shared-alb-egress-task",
@@ -1049,86 +1048,6 @@
     "replaceOnChanges": null,
     "customTimeouts": {},
     "dependsOn": []
-  },
-  "dispatch-census": {
-    "type": "command:local:Command",
-    "inputs": {
-      "create": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'cluster-example' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-census-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[subnet-a,subnet-b],securityGroups=[dispatch-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'cluster-example' --tasks \"$task_arn\" --region 'us-west-2'\nlog_stream=\"dispatch-census/dispatch-census/${task_arn##*/}\"\nlog_stderr=$(mktemp)\ntrap 'rm -f \"$log_stderr\"' EXIT\nevents=''\nprevious=''\nfor attempt in $(seq 1 12); do\n  if read_events=$(aws logs get-log-events --log-group-name '/ecs/dispatch-census' --log-stream-name \"$log_stream\" --start-from-head --region 'us-west-2' --query 'events[*].[message]' --output text 2\u003e\"$log_stderr\") \u0026\u0026 [ -n \"$read_events\" ]; then\n    events=$read_events\n    if [ \"$events\" = \"$previous\" ]; then\n      break\n    fi\n    previous=$events\n  fi\n  sleep 5\ndone\necho \"== dispatch-census output (aws logs get-log-events '/ecs/dispatch-census' $log_stream)\"\nif [ -n \"$events\" ]; then\n  printf '%s\\n' \"$events\"\nelse\n  echo \"\u003cno log events were delivered within 60 s; the last read said: $(cat \"$log_stderr\")\u003e\"\nfi\nexit_code=\"$(aws ecs describe-tasks --cluster 'cluster-example' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[0].exitCode' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"dispatch-census exited $exit_code; container output: aws logs tail '/ecs/dispatch-census' --log-stream-names 'dispatch-census/dispatch-census/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi",
-      "interpreter": [
-        "/bin/bash",
-        "-c"
-      ],
-      "triggers": [
-        "arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-census-task:7"
-      ],
-      "update": "set -euo pipefail\nrun_task_stderr=$(mktemp)\nfor attempt in $(seq 1 12); do\n  if task_arn=$(aws ecs run-task --cluster 'cluster-example' --task-definition 'arn:aws:ecs:us-west-2:000000000000:task-definition/dispatch-census-task:7' --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[subnet-a,subnet-b],securityGroups=[dispatch-task-sg_id],assignPublicIp=DISABLED}' --region 'us-west-2' --query 'tasks[0].taskArn' --output text 2\u003e\"$run_task_stderr\"); then\n    break\n  fi\n  if [ \"$attempt\" -eq 12 ] || ! grep -q 'unable to assume the role' \"$run_task_stderr\"; then\n    cat \"$run_task_stderr\" \u003e\u00262\n    exit 1\n  fi\n  echo \"ecs run-task attempt $attempt: ECS cannot assume the task role yet (IAM propagation); retrying in 10s\" \u003e\u00262\n  sleep 10\ndone\ntest -n \"$task_arn\" \u0026\u0026 test \"$task_arn\" != None\naws ecs wait tasks-stopped --cluster 'cluster-example' --tasks \"$task_arn\" --region 'us-west-2'\nlog_stream=\"dispatch-census/dispatch-census/${task_arn##*/}\"\nlog_stderr=$(mktemp)\ntrap 'rm -f \"$log_stderr\"' EXIT\nevents=''\nprevious=''\nfor attempt in $(seq 1 12); do\n  if read_events=$(aws logs get-log-events --log-group-name '/ecs/dispatch-census' --log-stream-name \"$log_stream\" --start-from-head --region 'us-west-2' --query 'events[*].[message]' --output text 2\u003e\"$log_stderr\") \u0026\u0026 [ -n \"$read_events\" ]; then\n    events=$read_events\n    if [ \"$events\" = \"$previous\" ]; then\n      break\n    fi\n    previous=$events\n  fi\n  sleep 5\ndone\necho \"== dispatch-census output (aws logs get-log-events '/ecs/dispatch-census' $log_stream)\"\nif [ -n \"$events\" ]; then\n  printf '%s\\n' \"$events\"\nelse\n  echo \"\u003cno log events were delivered within 60 s; the last read said: $(cat \"$log_stderr\")\u003e\"\nfi\nexit_code=\"$(aws ecs describe-tasks --cluster 'cluster-example' --tasks \"$task_arn\" --region 'us-west-2' --query 'tasks[0].containers[0].exitCode' --output text)\"\nif [ \"$exit_code\" != 0 ]; then\n  echo \"dispatch-census exited $exit_code; container output: aws logs tail '/ecs/dispatch-census' --log-stream-names 'dispatch-census/dispatch-census/${task_arn##*/}' --region 'us-west-2'\" \u003e\u00262\n  exit 1\nfi"
-    },
-    "protect": false,
-    "retainOnDelete": false,
-    "deleteBeforeReplace": false,
-    "ignoreChanges": null,
-    "replaceOnChanges": [
-      "triggers[*]"
-    ],
-    "customTimeouts": {
-      "create": "15m",
-      "update": "15m"
-    },
-    "dependsOn": [
-      "dispatch-database-bootstrap",
-      "dispatch-database-ingress-task",
-      "dispatch-execution-policy",
-      "dispatch-execution-secrets-read",
-      "dispatch-shared-alb-egress-task",
-      "dispatch-task-egress-database",
-      "dispatch-task-egress-https",
-      "dispatch-task-ingress-shared-alb"
-    ]
-  },
-  "dispatch-census-log-group": {
-    "type": "aws:cloudwatch/logGroup:LogGroup",
-    "inputs": {
-      "name": "/ecs/dispatch-census",
-      "retentionInDays": 14,
-      "tags": {
-        "service": "dispatch-census"
-      }
-    },
-    "protect": false,
-    "retainOnDelete": false,
-    "deleteBeforeReplace": false,
-    "ignoreChanges": null,
-    "replaceOnChanges": null,
-    "customTimeouts": {},
-    "dependsOn": []
-  },
-  "dispatch-census-task": {
-    "type": "aws:ecs/taskDefinition:TaskDefinition",
-    "inputs": {
-      "containerDefinitions": "[{\"name\": \"dispatch-census\", \"image\": \"example.registry/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000\", \"essential\": true, \"entryPoint\": [\"/usr/local/bin/envoy-dispatch\"], \"command\": [\"census\"], \"secrets\": [{\"name\": \"DATABASE_URL\", \"valueFrom\": \"arn:aws:test::dispatch-database-credentials:database_url::\"}], \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/dispatch-census\", \"awslogs-region\": \"us-west-2\", \"awslogs-stream-prefix\": \"dispatch-census\"}}}]",
-      "cpu": "256",
-      "executionRoleArn": "arn:aws:iam::000000000000:role/dispatch/dispatch-execution-role",
-      "family": "dispatch-census",
-      "memory": "512",
-      "networkMode": "awsvpc",
-      "requiresCompatibilities": [
-        "FARGATE"
-      ],
-      "tags": {
-        "service": "dispatch-census"
-      }
-    },
-    "protect": false,
-    "retainOnDelete": false,
-    "deleteBeforeReplace": false,
-    "ignoreChanges": null,
-    "replaceOnChanges": null,
-    "customTimeouts": {},
-    "dependsOn": [
-      "dispatch-database-bootstrap",
-      "dispatch-execution-policy",
-      "dispatch-execution-secrets-read"
-    ]
   },
   "dispatch-database-bootstrap": {
     "type": "command:local:Command",
@@ -1869,7 +1788,6 @@
     },
     "dependsOn": [
       "dispatch-asset-copy-first-run",
-      "dispatch-census",
       "dispatch-database-bootstrap",
       "dispatch-database-ingress-task",
       "dispatch-listener-rule",
