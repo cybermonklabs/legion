@@ -18,14 +18,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// recordSeed is the rows the record's plan rows read beside pgplan.ClaimsFixture: the slot of
-// LEGION-7 and a queued start of its merger, which no claim holds (the slot holders); and a name
-// LEGION-7's architect left behind, which claim_sessions holds (the left arm of SessionOfTree).
+// recordSeed adds slot and session fixtures and kept rows held by a claim of another tree. The
+// kept rows make both ClaimKeptDecisions plans execute their claims lookup.
 const recordSeed = `insert into slots (issue, index, admitted_at) values ('LEGION-7', 0, now());
 insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 	('supervise', 'LEGION-7', '{"op": "start", "role": "merger"}', 0, now(), '');
 insert into claim_sessions (project, kind, name, claim) values
 	('legion', 'session', 'left-30', 'legion-legion-legion-7-architect');
+insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
+	values ('legion-legion-legion-1-architect', 'plan-delivery', 'Continue.', now(), 0, '');
+insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
+	values ('LEGION-5', 'r-1', 'ask-answered', 'user:operator', '2026-01-02 03:04:05+00',
+		'legion-legion-legion-1-architect', 'plan-delivery');
+insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
+	values ('LEGION-5', 'spec', '', 1, 2, 'legion-legion-legion-1-architect', 'plan-delivery');
 analyze`
 
 // recordFixture is a store over a sealed database of pgplan.ClaimsFixture and recordSeed.
@@ -82,7 +88,14 @@ func recordInventory(t *testing.T) []string {
 	var keys []string
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
-		if fields := strings.Fields(scanner.Text()); len(fields) == 5 && fields[0] == "internal/record" {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
+			continue
+		}
+		if len(fields) != 4 {
+			t.Fatalf("invalid claims plan row %q", scanner.Text())
+		}
+		if fields[0] == "internal/record" {
 			keys = append(keys, strings.Join(fields[:3], " "))
 		}
 	}
@@ -98,16 +111,19 @@ const (
 	recordTreeClaims = 20
 )
 
-// Each statement of internal/record that reads claims (each internal/record line of
-// claims-statements.txt) reads it through its kind's index, with an equality on the index's key in
-// each scan, no sequential scan of claims but RecentClaimIssues' one statement over the table once
-// a boot, and no more rows of claims than its keys hold, in its generic and its custom plan, on the
-// fixture of 10,000 retired claims of other issues and trees. The rows' lines equal the
-// inventory's.
+// Each named record statement reads claims through its kind's index, with an equality on the
+// index key and bounded rows in both generic and custom plans, on a fixture with 10,000 retired
+// claims. RecentClaimIssues is the exception: it reads the table once at boot.
 func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
+	t.Parallel()
 	st := recordFixture(t)
 	s := NewStore()
 	since := time.Now().Add(-time.Hour)
+	keptAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	var outboxID int64
+	if err := st.Pool().QueryRow(context.Background(), `select id from outbox where issue = 'LEGION-7'`).Scan(&outboxID); err != nil {
+		t.Fatalf("read seeded outbox row: %v", err)
+	}
 	rows := []recordRow{
 		// A read that names the tree beside the session may read through claims_tree, which holds
 		// the tree's claims and no more, where PostgreSQL finds it as cheap as claims_session.
@@ -147,15 +163,12 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, _, err := s.ArchitectServed(ctx, tx, "legion", "LEGION-5")
 			return err
 		}),
-		// The claim of the decisions refuses when it claims none, before the claim of the approval,
-		// so each statement is sent by a call of its own: the decisions alone, the approval alone.
+		// Separate calls exercise each update against the same seeded, nameable held row.
 		recordOne("internal/record Postgres.ClaimKeptDecisions 1", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
-			_ = s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{Decisions: []DecisionMark{{Ref: "r-1", At: since}}}, 1)
-			return nil
+			return s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{Decisions: []DecisionMark{{Ref: "r-1", At: keptAt}}}, outboxID)
 		}),
 		recordOne("internal/record Postgres.ClaimKeptDecisions 2", scansOf(tokenScan), func(ctx context.Context, tx pgx.Tx) error {
-			_ = s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{KeptApproval: KeptApproval{Approved: 1, Latest: 2}}, 1)
-			return nil
+			return s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{KeptApproval: KeptApproval{Approved: 1, Latest: 2}}, outboxID)
 		}),
 		{
 			keys:   []string{"internal/record parkedDecisions 1", "internal/record Postgres.UnclaimedKept 1"},
@@ -206,11 +219,14 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 		t.Run(strings.Join(row.keys, ", "), func(t *testing.T) {
 			ctx := context.Background()
 			meter := pgplan.New(t, "claims")
-			inTx(t, st, func(tx pgx.Tx) {
-				if err := row.call(ctx, meter.Tx(tx)); err != nil {
-					t.Fatalf("the record call: %v", err)
-				}
-			})
+			tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+			if err != nil {
+				t.Fatalf("begin transaction: %v", err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if err := row.call(ctx, meter.Tx(tx)); err != nil {
+				t.Fatalf("the record call: %v", err)
+			}
 			statements := meter.Statements()
 			if len(statements) != len(row.bounds) {
 				var sent []string
@@ -221,6 +237,23 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			}
 			for i, statement := range statements {
 				pgplan.Require(t, row.keys[min(i, len(row.keys)-1)], statement, "claims", row.bounds[i])
+				if row.bounds[i].SeqRows == 0 {
+					for _, measured := range statement.Measured {
+						scans := pgplan.IndexScans(t, measured.Plan, "claims")
+						if len(scans) == 0 {
+							t.Errorf("%s: %s plan has no claims index scan", row.keys[i], measured.Form)
+						}
+						if strings.HasPrefix(row.keys[i], "internal/record Postgres.ClaimKeptDecisions ") {
+							executed := false
+							for _, scan := range scans {
+								executed = executed || scan.Loops > 0
+							}
+							if !executed {
+								t.Errorf("%s: %s plan did not execute a claims index scan", row.keys[i], measured.Form)
+							}
+						}
+					}
+				}
 			}
 		})
 	}
@@ -229,6 +262,113 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	if want := recordInventory(t); !slices.Equal(keys, want) {
 		t.Errorf("the plan rows hold the lines\n%v\nwant the inventory's internal/record lines\n%v", keys, want)
 	}
+}
+
+// ProjectClaims reads all and only the requested project's claims of the requested issues.
+func TestProjectClaimsSelectsRequestedIssuesAndProject(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	if _, err := st.Pool().Exec(ctx, pgplan.ClaimsFixture); err != nil {
+		t.Fatalf("seed claims: %v", err)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ('other-41', 'other', 'LEGION-41', 'LEGION-41', 'tester', 0, '', '', 'idle', 0, 0, 0, 0);
+			update claims set step_at = '2026-01-02 03:04:05+00', turn_started_at = '2026-01-02 03:00:00+00'
+			where token = 'legion-legion-legion-41-implementer'`)
+		must(t, err)
+		got, err := NewStore().ProjectClaims(ctx, tx, "legion", []string{"LEGION-41", "LEGION-42"})
+		must(t, err)
+		slices.SortFunc(got, func(a, b TreeClaim) int { return strings.Compare(string(a.Token), string(b.Token)) })
+		want := []TreeClaim{
+			{Token: "legion-legion-legion-41-implementer", Issue: "LEGION-41", State: supervise.StateWorking},
+			{Token: "legion-legion-legion-41-implementer-2", Issue: "LEGION-41", State: supervise.StateIdle},
+			{Token: "legion-legion-legion-42-architect", Issue: "LEGION-42", State: supervise.StateIdle},
+		}
+		step := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		turn := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
+		if len(got) != len(want) {
+			t.Fatalf("ProjectClaims = %+v, want three claims %+v", got, want)
+		}
+		if !got[0].StepAt.Equal(step) || !got[0].TurnStartedAt.Equal(turn) {
+			t.Fatalf("ProjectClaims step times = %s, %s; want %s, %s", got[0].StepAt, got[0].TurnStartedAt, step, turn)
+		}
+		got[0].StepAt, got[0].TurnStartedAt = time.Time{}, time.Time{}
+		if !slices.Equal(got, want) {
+			t.Fatalf("ProjectClaims = %+v, want %+v", got, want)
+		}
+		empty, err := NewStore().ProjectClaims(ctx, tx, "legion", nil)
+		must(t, err)
+		if len(empty) != 0 {
+			t.Fatalf("ProjectClaims with no issues = %+v, want none", empty)
+		}
+	})
+}
+
+// A pending delivery holds a decision and approval only while its claim serves their tree.
+func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	if _, err := st.Pool().Exec(ctx, pgplan.ClaimsFixture); err != nil {
+		t.Fatalf("seed claims: %v", err)
+	}
+	s := NewStore()
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, ref := range []string{"held", "moved", "free"} {
+			must(t, s.AddParkedDecision(ctx, tx, ParkedDecision{
+				Issue: "LEGION-5", Ref: ref, Decision: DecisionAskAnswered, Actor: "user:operator", At: at,
+			}))
+		}
+		approval := KeptApproval{Step: DesignStepSpec, Approved: 1, Latest: 2}
+		must(t, s.KeepReadmittedApproval(ctx, tx, "LEGION-5", approval))
+		_, err := tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase)
+			values ('legion-legion-legion-7-architect', 'delivery-here', 'Continue.', now(), 0, ''),
+			       ('legion-legion-legion-1-architect', 'delivery-away', 'Continue.', now(), 0, '');
+			update parked_decisions set held_by_claim = 'legion-legion-legion-7-architect', held_by_delivery = 'delivery-here'
+			where issue = 'LEGION-5' and ref = 'held';
+			update parked_decisions set held_by_claim = 'legion-legion-legion-1-architect', held_by_delivery = 'delivery-away'
+			where issue = 'LEGION-5' and ref = 'moved';
+			update readmitted_approvals set held_by_claim = 'legion-legion-legion-7-architect', held_by_delivery = 'delivery-here'
+			where issue = 'LEGION-5'`)
+		must(t, err)
+		var row int64
+		must(t, tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('supervise', 'LEGION-5', '{"op":"start","role":"architect"}', 0, now(), '') returning id`).Scan(&row))
+
+		decisions, gotApproval, err := s.UnclaimedKept(ctx, tx, "LEGION-5")
+		must(t, err)
+		if len(decisions) != 2 || decisions[0].Ref != "free" || decisions[1].Ref != "moved" || gotApproval != (KeptApproval{}) {
+			t.Fatalf("UnclaimedKept = %+v, %+v; want free and moved decisions, no held approval", decisions, gotApproval)
+		}
+		held := KeptDecisions{Decisions: []DecisionMark{{Ref: "held", At: at}}}
+		if err := s.ClaimKeptDecisions(ctx, tx, "LEGION-5", held, row); err == nil {
+			t.Fatal("ClaimKeptDecisions claimed a decision held by a pending delivery of the same tree")
+		}
+		if err := s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{KeptApproval: approval}, row); err == nil {
+			t.Fatal("ClaimKeptDecisions claimed an approval held by a pending delivery of the same tree")
+		}
+		moved := KeptDecisions{Decisions: []DecisionMark{{Ref: "moved", At: at}}}
+		must(t, s.ClaimKeptDecisions(ctx, tx, "LEGION-5", moved, row))
+		_, err = tx.Exec(ctx, `update readmitted_approvals
+			set held_by_claim = 'legion-legion-legion-1-architect', held_by_delivery = 'delivery-away'
+			where issue = 'LEGION-5'`)
+		must(t, err)
+		decisions, gotApproval, err = s.UnclaimedKept(ctx, tx, "LEGION-5")
+		must(t, err)
+		if len(decisions) != 1 || decisions[0].Ref != "free" || gotApproval != approval {
+			t.Fatalf("UnclaimedKept after claim = %+v, %+v; want free decision and moved approval %+v", decisions, gotApproval, approval)
+		}
+		must(t, s.ClaimKeptDecisions(ctx, tx, "LEGION-5", KeptDecisions{KeptApproval: approval}, row))
+		decisions, gotApproval, err = s.UnclaimedKept(ctx, tx, "LEGION-5")
+		must(t, err)
+		if len(decisions) != 1 || decisions[0].Ref != "free" || gotApproval != (KeptApproval{}) {
+			t.Fatalf("UnclaimedKept after approval claim = %+v, %+v; want free decision and no approval", decisions, gotApproval)
+		}
+	})
 }
 
 // RecentClaimIssues sends one statement over the table, once a boot, and answers main's issues

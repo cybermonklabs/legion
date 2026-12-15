@@ -51,7 +51,6 @@ _WEB_DATA = _LANE_DATA + glob([
 ]) + [
     "//.github/scripts:edited-migrations-base.sh",
     "//.github/scripts:fetch-depth-if-shallow.sh",
-    "//.github/scripts:reads_dispatch_harness",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
@@ -390,9 +389,7 @@ _RUN_IDENTITY_DATA = "//.github/scripts:dispatch-browser-run-identity.sh"
 # The shard job's legs: six a lane (its matrix, `shard: [1, 2, 3, 4, 5, 6]`), each running
 # .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <legs> with four
 # Playwright workers, whose own --shard=<shard>/<legs> splits the lane's rows, so a spec added
-# later lands in some leg with no edit here. The references lane's legs run in the pull-request
-# lane's shard job, after that lane's rows on the same machine
-# (.github/ci-notes/dispatch-browser.md#the-third-lane-references).
+# later lands in some leg with no edit here.
 _SHARDS = 6
 
 sh_binary(
@@ -450,7 +447,6 @@ sh_binary(
     for lane in [
         "full",
         "pull-request",
-        "references",
     ]
     for shard in range(
         1,
