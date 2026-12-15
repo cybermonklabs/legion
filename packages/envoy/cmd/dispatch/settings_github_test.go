@@ -19,7 +19,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -119,6 +121,31 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		if _, _, err := loadApp(t, map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_ID": "app"}); err == nil || !strings.Contains(err.Error(), "DISPATCH_APP_ID") {
 			t.Errorf("not an integer: err = %v, want a refusal naming DISPATCH_APP_ID", err)
+		}
+		// redeliver-webhooks runs apart from the server, often for another App than the server's
+		// own, so its App's limits are held and recorded under that App's own scope.
+		_, url := testnats.Start(t)
+		database := storetest.Open(t)
+		key, pemText := githubapptest.Key(t)
+		github := githubapptest.NewWebhook(t, &key.PublicKey, "Iv1.other", nil)
+		github.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
+		var stdout logtest.Buffer
+		var stderr bytes.Buffer
+		runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{
+			"NATS_URLS":                url,
+			"DATABASE_URL":             database.Pool.Config().ConnString(),
+			"XDG_CONFIG_HOME":          t.TempDir(),
+			"DISPATCH_APP_CLIENT_ID":   "Iv1.other",
+			"DISPATCH_APP_PEM_B64":     pemText,
+			"DISPATCH_APP_ID":          "4242",
+			"DISPATCH_GITHUB_API_BASE": github.URL(),
+		}), &stdout, &stderr)
+		limits := ratelimit.New(database.Pool)
+		own, _, ownErr := limits.Wait(t.Context(), githubapp.AppIDScope(4242))
+		primary, _, primaryErr := limits.Wait(t.Context(), githubapp.AppScope)
+		if ownErr != nil || primaryErr != nil || own == 0 || primary != 0 {
+			t.Errorf("redeliver-webhooks rate-limited as App 4242 recorded %s under its own scope and %s under the primary App's (%v, %v); want GitHub's wait under its own alone\nstdout %q\nstderr %q",
+				own, primary, ownErr, primaryErr, stdout.String(), stderr.String())
 		}
 	},
 	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
@@ -306,7 +333,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		database := storetest.Open(t)
 		key, pemText := githubapptest.Key(t)
 		app := &auth.AppConfig{ClientID: "Iv1.hooked", PEM: pemText}
-		sweeper, err := webhookSweeper(client, database, app, "", 1, resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": "other-app"}).RedeliveryHook)
+		sweeper, err := webhookSweeper(client, database, app, "", 1, resolveWith(t, map[string]string{"DISPATCH_REDELIVERY_HOOK": "other-app"}).RedeliveryHook, 0)
 		if err != nil || sweeper.Hook != "other-app" {
 			t.Fatalf("the server's sweep keeps the hook %q (%v), want other-app", sweeper.Hook, err)
 		}

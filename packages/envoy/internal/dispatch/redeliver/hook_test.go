@@ -20,12 +20,16 @@ import (
 )
 
 // otherHook is a second App's webhook beside the harness's own: its own delivery log at GitHub,
-// whose attempts take ids the harness's App's never do, and its own App client.
+// whose attempts take ids the harness's App's never do, and its own App client, whose JWT calls are
+// held and recorded under that App's own scope.
 type otherHook struct {
 	name    string
 	webhook *githubapptest.Webhook
 	client  *githubapp.Client
 }
+
+// otherAppID is the other App's numeric ID.
+const otherAppID = 9
 
 func (h *harness) otherHook(name string) *otherHook {
 	h.t.Helper()
@@ -38,7 +42,8 @@ func (h *harness) otherHook(name string) *otherHook {
 	webhook.SetClock(h.clock.Now)
 	webhook.StartIDsAt(9_000_000_000_000_000_000)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, webhook.URL(),
-		githubapp.WithLimits(h.limits), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+		githubapp.WithLimits(h.limits), githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)),
+		githubapp.WithAppIDScope(otherAppID))
 	if err != nil {
 		h.t.Fatalf("App client: %v", err)
 	}
@@ -49,7 +54,7 @@ func (h *harness) otherHook(name string) *otherHook {
 func (o *otherHook) sweep(h *harness, opts redeliver.Options) redeliver.Report {
 	h.t.Helper()
 	sweeper := h.sweeper()
-	sweeper.GitHub, sweeper.Hook = o.client, o.name
+	sweeper.GitHub, sweeper.Hook, sweeper.AppScope = o.client, o.name, githubapp.AppIDScope(otherAppID)
 	report, err := sweeper.Sweep(h.t.Context(), opts)
 	if err != nil {
 		h.t.Fatalf("sweep of hook %s: %v", o.name, err)
@@ -178,5 +183,40 @@ func TestAHookIsOneKeyToken(t *testing.T) {
 		if err := redeliver.ValidHook(name); err == nil {
 			t.Errorf("ValidHook(%q) took it", name)
 		}
+	}
+}
+
+// Each App's sweep keeps its own backoff and obeys its own App's limit, so a rate limit one App
+// meets holds that App's sweep alone: the other sweep keeps listing and asking, and neither its
+// backoff nor its App's limit records the first App's.
+func TestOneAppsRateLimitHoldsOnlyItsOwnSweep(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	other := h.otherHook("other-app")
+	h.fail("guid-own", http.StatusServiceUnavailable, time.Minute)
+	other.webhook.Record(githubapptest.Attempt{GUID: "guid-other", Event: "check_run", Payload: []byte(`{}`)},
+		"completed", 7, http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
+	other.webhook.Limit(http.MethodPost, http.StatusTooManyRequests, http.Header{"Retry-After": {"600"}})
+	if report := other.sweep(h, redeliver.Options{}); report.RateLimitedUntil.IsZero() {
+		t.Fatalf("the other App's sweep met no rate limit: %+v", report)
+	}
+	for _, scope := range []string{"redelivery", githubapp.AppScope} {
+		if wait, _, err := h.limits.Wait(t.Context(), scope); err != nil || wait != 0 {
+			t.Fatalf("the other App's limit holds %s, the App hook's own, for %s (%v)", scope, wait, err)
+		}
+	}
+	for _, scope := range []string{"redelivery.other-app", githubapp.AppIDScope(otherAppID)} {
+		if wait, _, err := h.limits.Wait(t.Context(), scope); err != nil || wait == 0 {
+			t.Fatalf("the other App's limit holds nothing under %s, its own (%v)", scope, err)
+		}
+	}
+
+	listed := h.webhook.Listings()
+	if got := outcome(h.sweep(redeliver.Options{}), "guid-own"); got != redeliver.Redelivered || h.webhook.Listings() == listed {
+		t.Fatalf("the App hook's sweep after the other App's limit: outcome %q, %d listing requests; want it redelivered, the limit holding only the other App", got, h.webhook.Listings()-listed)
+	}
+	otherListed := other.webhook.Listings()
+	if report := other.sweep(h, redeliver.Options{}); report.RateLimitedUntil.IsZero() || other.webhook.Listings() != otherListed {
+		t.Fatalf("the other App's sweep inside its own limit sent %d listing requests: %+v", other.webhook.Listings()-otherListed, report)
 	}
 }

@@ -24,7 +24,7 @@
 // GitHub rate-limits the App: redelivery requests are paced (Sweeper.Pace), and a rate-limited
 // answer to any request stops the sweep, which then sends GitHub nothing until the time GitHub
 // gave, at least a minute doubled for every limit since a sweep last finished clear. That backoff
-// is the sweep's own scope (redeliveryScope) in the GitHub rate limits every Dispatch process
+// is the sweep's own scope (backoffScope) in the GitHub rate limits every Dispatch process
 // shares (githubapp/ratelimit), judged by the database's clock.
 //
 // The running sweep lists GitHub's attempts back to its cursor, the start of the last sweep that
@@ -137,11 +137,11 @@ const (
 	cursorKey       = "cursor"
 	recordPrefix    = "guid."
 
-	// redeliveryScope is the sweep's own scope in the shared GitHub rate limits: its doubling
-	// backoff after a rate-limited answer. A sweep checks it together with githubapp.AppScope, the
-	// App's own budget, which holds GitHub's wait as given; the doubling stays under this scope, so
-	// a secondary limit met on redelivery requests never holds the App's token mints and
-	// installation lookups past the wait GitHub gave.
+	// redeliveryScope is the App hook's sweep's own scope in the shared GitHub rate limits: its
+	// doubling backoff after a rate-limited answer (backoffScope). A sweep checks it together with
+	// its App's own scope (appScope), which holds GitHub's wait as given; the doubling stays under
+	// this scope, so a secondary limit met on redelivery requests never holds the App's token mints
+	// and installation lookups past the wait GitHub gave.
 	redeliveryScope = "redelivery"
 )
 
@@ -327,11 +327,15 @@ type Sweeper struct {
 	// bucket on the first sweep that finds NATS connected.
 	Open func(ctx context.Context) (bus.KeyValue, error)
 	// Limits is the GitHub rate limits every process shares (github_rate_limits): a sweep reads
-	// its own backoff (redeliveryScope) and the App's limit before every request, and strikes its
+	// its own backoff (backoffScope) and its App's limit before every request, and strikes its
 	// backoff at a rate-limited answer. Nil shares none: the sweep stops at GitHub's answer and
 	// nothing holds the next sweep (tests that are not about limits).
 	Limits *ratelimit.Store
-	Logger *slog.Logger
+	// AppScope is the scope in Limits the App's own limit is held and recorded under, the scope of
+	// the GitHub client's App (githubapp.WithAppIDScope); empty is githubapp.AppScope, the
+	// process's primary App.
+	AppScope string
+	Logger   *slog.Logger
 	// Clock supplies the sweep's times, the pause between its requests (Pace) and the running
 	// loop's schedule. Nil uses clock.Real().
 	Clock clock.Clock
@@ -582,7 +586,7 @@ func (s *Sweeper) rateLimited(ctx context.Context, report *Report, limited *gith
 		if dryRun {
 			strike = s.Limits.PreviewStrike
 		}
-		struck, err := strike(ctx, redeliveryScope, limited.Wait)
+		struck, err := strike(ctx, s.backoffScope(), limited.Wait)
 		if err != nil {
 			s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes", "until", next.Until.Format(time.RFC3339), "error", err)
 		} else {
@@ -856,15 +860,33 @@ func (e *heldLimit) Error() string {
 	return "GitHub rate-limited the App until " + e.until.Format(time.RFC3339)
 }
 
+// backoffScope is this sweeper's own backoff in the shared limits: redeliveryScope for the App
+// hook, and that and the hook for any other, so one App's limit neither holds another App's sweep
+// nor is cleared by its clean sweep.
+func (s *Sweeper) backoffScope() string {
+	if s.Hook == "" {
+		return redeliveryScope
+	}
+	return redeliveryScope + "." + s.Hook
+}
+
+// appScope is the scope its App's own limit is held and recorded under (Sweeper.AppScope).
+func (s *Sweeper) appScope() string {
+	if s.AppScope == "" {
+		return githubapp.AppScope
+	}
+	return s.AppScope
+}
+
 // limitHeld reads the shared limits right before a request to GitHub, since another sweep or
 // process may have recorded one after this sweep started. It is a *heldLimit while the sweep's
-// backoff or the App's limit is in force by the database's clock. A request already sent when
+// backoff or its App's limit is in force by the database's clock. A request already sent when
 // another process records a limit is not recalled.
 func (s *Sweeper) limitHeld(ctx context.Context) error {
 	if s.Limits == nil {
 		return nil
 	}
-	limit, found, err := s.Limits.InForce(ctx, redeliveryScope, githubapp.AppScope)
+	limit, found, err := s.Limits.InForce(ctx, s.backoffScope(), s.appScope())
 	if err != nil {
 		return err
 	}
@@ -878,7 +900,7 @@ func (s *Sweeper) readBackoff(ctx context.Context) (backoff ratelimit.Limit, rec
 	if s.Limits == nil {
 		return ratelimit.Limit{}, false, nil
 	}
-	return s.Limits.Get(ctx, redeliveryScope)
+	return s.Limits.Get(ctx, s.backoffScope())
 }
 
 // clearBackoff forgets the backoff a sweep read once the sweep has finished clear of it, so the
