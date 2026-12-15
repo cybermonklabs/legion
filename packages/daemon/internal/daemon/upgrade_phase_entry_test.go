@@ -46,7 +46,7 @@ const olderReleasesNewestMigration = 20261112180548
 
 // appliedWithTheFixture are the migrations above olderReleasesNewestMigration that preEntryStore
 // applies with the fixture's own rather than withholding them for the upgrade under test: the tree
-// is recorded through this release's PutIssue, so each migration that adds a column PutIssue
+// is recorded through this release's PutStanding, so each migration that adds a column PutStanding
 // writes must stand before the tree is seeded. Each adds a column of issues, which no statement of
 // the phase entry reads or writes, so it changes nothing the upgrade under test reads.
 // 20261112215432_delivery_resume adds the four answered-document columns
@@ -60,7 +60,7 @@ var appliedWithTheFixture = []int{20261112215432, 20261124060500, 20261125181828
 
 // upgradeProject is the Dispatch project of the tree the upgrade is read on, and upgradeRoot its
 // root. Each shape is a member of that one tree, standing in testing, so the role every shape is
-// read on is the tester (phase.RoleFor).
+// read on is the tester (recordtest.LineRole).
 const (
 	upgradeProject = "UPGRADE"
 	upgradeRoot    = "UPGRADE-800"
@@ -357,7 +357,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	}
 
 	// The tree is written with that release's own columns as well: this release's issue writer
-	// (record.Store.PutIssue) names columns migrations above that release's newest add —
+	// (record.Store.PutStanding) names columns migrations above that release's newest add —
 	// issues.view_of (20261114064234), the held start of awaiting_children (20261114232555),
 	// issues.priority (20261124060500), and the close wait's columns and tree_generation
 	// (20261201223437_done_by_checks) — which the fixture withholds with the phase entry, so the
@@ -531,6 +531,9 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	w := &workflowRuntime{pool: pool, records: record.NewStore(), engine: engine, admission: admission,
 		handlers: []intake.Handler{engine, admission}, dispatchProject: upgradeProject, bootID: "test-boot",
 		log: log, entrySweep: 10 * time.Millisecond}
+	if err := w.openUncountedRuns(ctx); err != nil {
+		t.Fatalf("open the uncounted runs of the upgraded record at boot: %v", err)
+	}
 	swept := func() (n int) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, `select count(*) from processed_events
@@ -780,9 +783,9 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.Engine, issue record.Issue, c supervise.Claim) {
 	t.Helper()
 	ctx := context.Background()
-	if c.ServingEntry() != 0 {
+	if c.ServingEntry(c.Role) != 0 {
 		t.Fatalf("the claim of %s serves entry %d after the upgrade, want 0: the fill gives a claim that was never given its entry none",
-			issue.Key, c.ServingEntry())
+			issue.Key, c.ServingEntry(c.Role))
 	}
 	project, err := claim.ProjectToken(upgradeProject)
 	if err != nil {

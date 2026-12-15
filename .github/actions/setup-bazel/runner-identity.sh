@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # setup-bazel's runner and service input identities, in a job that uses the remote cache: exports
 # LEGION_RUNNER_TOOLS, which hashes the actual runner executables, their loader-resolved
-# libraries, Git helpers and templates, and named compiler support files; and
+# libraries, Git helpers and templates, named compiler support files, the files python3 loads
+# for PyYAML and libpq, and the host's PostgreSQL under /usr/lib/postgresql and
+# /usr/share/postgresql with the locale data under /usr/lib/locale that its initdb lists; and
 # LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS, which hold the identities of no services at
 # first. The service step of .github/scripts/ci-leg.sh records running services' identities in a
 # frozen runtime rc file for its ordinary and daily test invocations. Browser shards declare their
@@ -24,5 +26,13 @@ binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inp
 execution_root=$(bazel info --config=ci execution_root)
 mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
 cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+# Not waited for: the warm-up and runtime-inputs read through one page cache, so a file
+# both read comes from the disk once, and starting now is no slower than waiting.
+if [ -e "$RUNNER_TEMP/legion-runner-warm.done" ]; then
+  echo "setup-bazel: the warm-up had finished: $(cat "$RUNNER_TEMP/legion-runner-warm.log")"
+else
+  echo "setup-bazel: the warm-up was still reading"
+fi
+ran=$(date +%s%N)
 "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
-echo "setup-bazel: runtime-inputs built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
+echo "setup-bazel: runtime-inputs runner took $(( ($(date +%s%N) - ran) / 1000000 )) ms; built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"

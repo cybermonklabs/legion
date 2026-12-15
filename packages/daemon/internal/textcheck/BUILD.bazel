@@ -1,8 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _GO_LIST_TESTS = [
-    "TestEveryReaderAndWriterOfTheNewsLedgerNamesItsAgent",
-    "TestEveryReaderOfTheRunningStepsNamesItsTest",
     "TestNoTransactionOrStatementBypassesTheBoundary",
     "TestTheBoundaryGuardRefusesALoadOfNoPackage",
 ]
@@ -23,11 +21,8 @@ go_test(
     srcs = [
         "classify_imports_test.go",
         "credential_argument_test.go",
-        "news_ledger_test.go",
+        "joined_run_readers_test.go",
         "operator_guides_pairs_test.go",
-        "pull_request_readers_test.go",
-        "role_for_readers_test.go",
-        "running_steps_readers_test.go",
         "sweep_consumers_test.go",
         "test_executables_test.go",
         "transaction_boundary_test.go",
@@ -46,7 +41,11 @@ go_test(
     deadline = 900,  # keep
     embed = [":textcheck"],
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/pods",
+        "//packages/daemon/internal/record",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@org_golang_x_tools//go/packages",
