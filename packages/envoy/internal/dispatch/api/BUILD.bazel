@@ -2113,6 +2113,15 @@ go_test(
     ],
 )
 
+# api_test's tags without slow, for its parts at or under 600 s uncached in
+# .github/ci/test-times.json: slow is only for a test above 600 s. A part gives these in place of
+# the tags it would inherit; daily-compare is each target's own, so no part inherits it.
+_API_PART_TAGS = [
+    "no-sandbox",
+    "requires-network",
+    "resources:memory:7500",
+]
+
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
 # Each takes the database-skip count over its own run (check). Pairing and tools belong to each
 # target, so the two paired parts give daily-compare explicitly.
@@ -2157,7 +2166,6 @@ go_test_part(
         "no-sandbox",
         "requires-network",
         "resources:memory:7500",
-        "slow",
     ],
     tools = [
         "bun",
@@ -2202,6 +2210,7 @@ go_test_part(
     ],
     data = ["//:tree"],
     deadline = 900,
+    tags = _API_PART_TAGS,
 )
 
 # The rows the race build cannot judge, alone on a runner (envoy-go's alone unit): the issue-list
@@ -2220,7 +2229,6 @@ go_test_part(
         "exclusive",
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 
@@ -2246,6 +2254,7 @@ go_test_part(
     deadline = 480,
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
     env_inherit = ["DISPATCH_PG_STAT_DATABASE_URL"],
+    tags = _API_PART_TAGS,
 )
 
 # The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
@@ -2273,6 +2282,7 @@ go_test_part(
         ]),
     ],
     deadline = 480,
+    tags = _API_PART_TAGS,
 )
 
 # The mention sender's claim model and its SQL rules (envoy-go-claim-model), in //go:build !race
@@ -2294,7 +2304,6 @@ go_test_part(
         "exclusive",
         "no-sandbox",
         "requires-network",
-        "slow",
         "x86_64",
     ],
 )
@@ -2343,6 +2352,7 @@ go_test_part(
         "//packages/envoy:tree",
     ],
     deadline = 900,
+    tags = _API_PART_TAGS,
 )
 
 # The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the

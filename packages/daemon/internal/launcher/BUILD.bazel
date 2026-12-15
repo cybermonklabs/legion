@@ -153,7 +153,6 @@ go_test(
         "no-sandbox",
         "requires-network",
         "requires-userns",
-        "slow",
         "x86_64",
     ],  # keep
     deps = [

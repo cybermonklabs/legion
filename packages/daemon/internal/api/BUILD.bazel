@@ -395,7 +395,6 @@ go_test(
     # the test's action holds that server's state, so no pass of it is reused.
     tags = [
         "external",
-        "slow",
         "x86_64",
     ],  # keep
     deps = [
@@ -474,10 +473,7 @@ go_test_part(
     env_inherit = [],
     # Its two tests read the contract entries and fixture files and open no database, so it takes
     # no external tag, and a pass of it may be reused.
-    tags = [
-        "slow",
-        "x86_64",
-    ],
+    tags = ["x86_64"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
@@ -501,7 +497,6 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 

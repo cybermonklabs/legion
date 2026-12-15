@@ -136,8 +136,5 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    tags = [
-        "exclusive",
-        "slow",
-    ],
+    tags = ["exclusive"],
 )

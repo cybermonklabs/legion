@@ -1021,7 +1021,6 @@ step_test(
         "ci-shared-image",
         "no-sandbox",
         "requires-network",
-        "slow",
         "x86_64",
     ],
     visibility = [
@@ -1056,7 +1055,6 @@ step_test(
     env_inherit = ["ENVOY_SMOKE_IMAGE"],
     tags = [
         "no-sandbox",
-        "slow",
         "x86_64",
     ],
 )

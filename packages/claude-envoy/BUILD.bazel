@@ -238,7 +238,6 @@ bun_test(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 

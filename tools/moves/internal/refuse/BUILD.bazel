@@ -11,6 +11,5 @@ go_test(
     name = "refuse_test",
     srcs = ["refuse_test.go"],
     deadline = 900,  # keep
-    tags = ["slow"],  # keep
     deps = [":refuse"],
 )

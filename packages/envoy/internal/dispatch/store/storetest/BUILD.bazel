@@ -197,7 +197,6 @@ go_test_part(
         "exclusive",
         "external",
         "no-sandbox",
-        "slow",
     ],
 )
 

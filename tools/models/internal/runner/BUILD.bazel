@@ -87,7 +87,6 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":runner"],
-    tags = ["slow"],  # keep
     deps = [
         "//tools/internal/testcheckout",
         "//tools/models/internal/checker",
@@ -117,6 +116,5 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )

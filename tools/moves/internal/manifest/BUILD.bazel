@@ -15,7 +15,6 @@ go_test(
     name = "manifest_test",
     srcs = ["manifest_test.go"],
     deadline = 900,  # keep
-    tags = ["slow"],  # keep
     deps = [
         ":manifest",
         "//tools/moves/internal/gitx",

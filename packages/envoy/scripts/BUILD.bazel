@@ -369,7 +369,6 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 
@@ -442,7 +441,6 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 
@@ -640,7 +638,6 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
         "x86_64",
     ],
 )
@@ -673,7 +670,6 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
         "x86_64",
     ],
 )
@@ -712,7 +708,6 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 
@@ -747,7 +742,6 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 
@@ -783,7 +777,6 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 
@@ -882,7 +875,6 @@ bun_script_test(
     data = _COUNT_FILTERS_DATA,
     deadline = 900,
     directory = "",
-    tags = ["slow"],
 )
 
 # Job test-arm64: the count-filters HTTP driver against a real Dispatch
@@ -906,7 +898,6 @@ bun_script_test(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 

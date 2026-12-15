@@ -42,10 +42,7 @@ go_test(
     embed = [":sessionproxy"],
     env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],  # keep
     race = "on",  # keep
-    tags = [
-        "slow",
-        "x86_64",
-    ],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",

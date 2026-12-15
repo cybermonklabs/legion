@@ -42,7 +42,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":textcheck"],
-    tags = ["slow"],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/testcheckout",
@@ -73,7 +72,6 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 

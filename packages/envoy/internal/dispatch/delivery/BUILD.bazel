@@ -332,7 +332,6 @@ go_test_part(
     tags = [
         "exclusive",
         "external",
-        "slow",
     ],
 )
 

@@ -55,7 +55,6 @@ go_test(
     deadline = 900,  # keep
     embed = [":quality_lib"],
     env = {"QUALITY_TEST_BINARY_RUNFILE": "$(rlocationpath :quality)"},  # keep
-    tags = ["slow"],  # keep
     deps = [
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",

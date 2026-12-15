@@ -627,7 +627,6 @@ go_test_part(
     tags = [
         "exclusive",
         "external",
-        "slow",
     ],
 )
 
@@ -658,7 +657,6 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 

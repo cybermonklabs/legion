@@ -23,7 +23,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":process"],
-    tags = ["slow"],  # keep
     deps = select({
         "@rules_go//go/platform:android": [
             "//tools/quality/internal/gitx",

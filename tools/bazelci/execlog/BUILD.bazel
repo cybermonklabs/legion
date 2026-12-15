@@ -8,7 +8,6 @@ go_test(
         "//tools:bazelci_testdata",  # keep
     ],
     deadline = 900,  # keep
-    tags = ["slow"],  # keep
     deps = [
         ":execlog",
         "@com_github_klauspost_compress//zstd",

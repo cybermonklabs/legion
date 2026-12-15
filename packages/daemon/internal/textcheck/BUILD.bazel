@@ -83,7 +83,6 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 
@@ -100,5 +99,4 @@ go_test_part(
     ],
     data = ["//:tree"],
     deadline = 900,
-    tags = ["slow"],
 )

@@ -552,7 +552,6 @@ go_tagged_test(
         "exclusive",
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 
@@ -583,7 +582,6 @@ go_test_part(
         "exclusive",
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 

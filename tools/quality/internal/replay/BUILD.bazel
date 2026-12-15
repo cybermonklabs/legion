@@ -21,7 +21,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":replay"],
-    tags = ["slow"],  # keep
     deps = [
         "//tools/quality/internal/diag",
         "//tools/quality/internal/testgit",

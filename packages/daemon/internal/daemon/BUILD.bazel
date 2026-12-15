@@ -1183,7 +1183,7 @@ go_test(
     # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
     # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
     # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
-    # machine and its Postgres. daemon_group1_test and daemon_group2_test inherit the tag.
+    # machine and its Postgres. daemon_group1_test inherits the tag; daemon_group2_test names it.
     tags = [
         "exclusive",
         "no-sandbox",
@@ -1372,6 +1372,14 @@ go_test_part(
     deadline = 1800,
     env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
     race = "on",
+    # daemon_test's tags without slow: this part is at or under 600 s uncached in
+    # .github/ci/test-times.json, and slow is only for a test above 600 s.
+    tags = [
+        "exclusive",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
 )
 
 _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
@@ -1407,7 +1415,7 @@ go_test_part(
     data = _PLUGIN_PACK_DATA,
     deadline = 900,
     env_inherit = ["HOME"],
-    # daemon_test's tags but exclusive: no wall-clock bound of a race leg runs here.
+    # daemon_test's tags without exclusive or slow: no wall-clock bound of a race leg runs here.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -1473,7 +1481,6 @@ deadline_test(
     tags = test_tags([
         "no-sandbox",
         "requires-network",
-        "slow",
         "x86_64",
     ]),
 )

@@ -26,7 +26,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":verdict"],
-    tags = ["slow"],  # keep
     deps = [
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",

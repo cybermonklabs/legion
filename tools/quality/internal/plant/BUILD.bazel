@@ -29,6 +29,5 @@ go_test(
     data = glob(["testdata/**"]),
     deadline = 900,  # keep
     embed = [":plant"],
-    tags = ["slow"],  # keep
     deps = ["//tools/quality/internal/testgit"],
 )

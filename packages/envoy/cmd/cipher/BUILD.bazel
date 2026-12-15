@@ -562,7 +562,6 @@ go_test_part(
         "exclusive",
         "no-sandbox",
         "requires-network",
-        "slow",
     ],
 )
 

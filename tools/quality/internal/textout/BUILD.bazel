@@ -12,5 +12,4 @@ go_test(
     srcs = ["textout_test.go"],
     deadline = 900,  # keep
     embed = [":textout"],
-    tags = ["slow"],  # keep
 )

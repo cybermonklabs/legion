@@ -22,7 +22,6 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":report"],
-    tags = ["slow"],  # keep
     deps = [
         "//tools/models/internal/manifest",
         "//tools/models/internal/selection",
