@@ -6,9 +6,9 @@
   the head answers what the baseline answers with no delay, in full, brief, JSON, `--at` and the v2 checks route;
   with a control delay on each commit-pulls request the baseline times out and the head answers whole;
   three released clients read the head as they read the baseline;
-  a failed GitHub discovery of a result's pull requests reads not known for `read_failed` at the head, never `other_commit` and never a pass of a narrowed comparison, and names no linked repository whose discoveries all answered;
+  a GitHub discovery of a result's pull requests that keeps failing leaves the head's stored answer missing, and the head reads it not known for `read_failed`, never `other_commit` and never a pass of a narrowed comparison, and names no linked repository whose discoveries all answered;
   the head's packed client prints such a check's pass with the cause first and the heads Dispatch knows, where the released 21.104.0 prints its tally alone;
-  one read asks GitHub each dependency key once;
+  one read of the head asks GitHub for its check runs alone, each key once, and for no commit's pull requests;
   and every credential class a process reaches without a broker or an OIDC issuer is answered at the head as at the baseline
 
 ```sh
@@ -39,9 +39,19 @@ a failed discovery of a result's pull requests leaves the check not known, and a
 Cell 5h proves the words the head's client prints for that answer beside a released client's.
 The once-per-key gate proves that one read asks GitHub for each dependency key once, by the fake GitHub's own counts.
 
+The head answers a results read from stored answers alone and sends GitHub only the check-run read (`packages/envoy/internal/dispatch/api/results_no_github_test.go`):
+each answer it misses, it owes to its delivery reconcile, which reads GitHub in the background and stores the answer.
+A cold head on the baseline's seed has none of those answers, so a head cell first settles (`settleHead` in `results-many-heads.ts`):
+it reads the two issues straight from the server, waits for passes of the reconcile, and reads again, until a read owes nothing but what the cell's faults fail and answers as the read before it.
+The reconcile runs every 2 s on the head, its first pass at start (`DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL` and `DISPATCH_TEST_RECONCILE_AT_START`, the driver's `head-settings`); the baseline gets neither.
+A settle that leaves a read owed past 300 s fails the cell, naming the reads still owed.
+The cell's reads then judge what the stored answers say, held to what the baseline's read of GitHub said, and a GitHub fault acts through the reconcile.
+In the window of each head read, the requests on the routes the read sends (check runs, the installation and its token) are the read's own, and every other request is the reconcile's, counted apart (`background_requests`);
+a request for a commit's pull requests that the reconcile was not owed as the read began is the read's own, and fails the cell.
+
 The delay of cells 3, 4 and 6 is 130 ms on each commit-pulls request, which the fake GitHub holds.
 It is a stated control, not a measured GitHub latency:
-the baseline asks for 486 historical commits one at a time, so 130 ms each is past the client's 60 s on its own, while the head asks eight at a time.
+the baseline asks for 486 historical commits one at a time, so 130 ms each is past the client's 60 s on its own, while the head's read asks for none, since its settle has had them stored before the delay is set.
 Every line of the run that names the delay says so.
 
 ## Inputs
@@ -167,27 +177,32 @@ The driver's `cells` list is the order they run in.
 
 - 5a–5f, including 5b2, faults, base beside head, each read in `--json` (`c5*-base` and their paired `c5*-head` cells).
   Dispatch retries a timeout, a 502 and a 504 alone, so a 502 is three requests and one fetch, and a 500 or a 403 is one request.
+  The base meets each fault in its read.
+  The head meets a fault of a commit's pull requests, a comparison or a pull request's commits through its delivery reconcile, which reads the owed answer again at each pass until GitHub answers it, so on the head such a fault stands for the whole cell, as a GitHub that keeps failing that read does, and the settle waits until only the reads it fails are owed.
+  A fault of a head's check runs is the head read's own: it is set again right before each read, since the settle's reads spend it.
   Each base cell in 5a–5f is recorded, and each paired head cell keeps a file of its differences from the base (`base-difference-<n>.txt`).
   Where the head reads a failed discovery as not known (`failedDiscoveryProblems`): each result at the failed commit reads `unknown` for `read_failed`, every other result of a `before_merge` check holding one that the oracle places at no basis reads the same, a result of such a check the oracle places at a basis stays there, each `before_merge` check reads its pass `unknown` for `read_failed`, from `yes` and from `no` alike, and each subject the read still names keeps the oracle's answer.
 
   - An `after_merge` or `default_branch` check under (a), (b) and (c): every issue of the fixture holds a known merge, so a failed discovery of a repository can change only that repository's merges, and each result of the check that is of a repository whose discovery the cell fails reads `unknown` for `read_failed`, while every other result stands as the oracle's does.
     The check's pass follows the newest result that counts, in the order the answer lists them, as the server's `newestResultStands` does: the first of a failed repository makes it `unknown` for `not_placed`, the first the oracle reads at a basis or unknown makes it the oracle's pass, and with neither it is the oracle's pass.
     So `c-after` and `c-default`, each holding one pass at an own merge commit, read that result `unknown` for `read_failed` and the pass `unknown` for `not_placed`.
-    The case of no known merge, where a failed discovery in any repository leaves every result and the pass of a branch check unknown while it keeps its bases, is held by the Go rows of `TestAFailedDiscoveryLeavesTheCheckNotKnown` and not by this proof.
+    The case of no known merge, where a failed discovery in any repository leaves every result and the pass of a branch check unknown while it keeps its bases, is held by the Go rows of `TestABranchCheckReadsAFailedDiscoveryAsItsKnownMergesAllow` and not by this proof.
     In (b2) such a check may read its pass not known, or else answers as the oracle does.
 
   A result that reads `unknown` for `read_failed` names a repository (`commit_stands.repo`, which a client prints as the repository whose read did not answer) only where it is of a linked repository whose discovery the cell fails, and then names that one, so a result of a linked repository whose discoveries all answered, or of the own repository, names none.
   The fixture's discovery faults affect the own repository alone, so the live repository judge requires omission of `commit_stands.repo` on results of answered linked repositories and of the own repository.
-  The existing Go test `TestAFailedDiscoveryLeavesTheCheckNotKnown` covers the positive rows that require naming the linked repository whose discovery failed; this live fixture does not exercise them.
+  The Go tests `TestAFailedDiscoveryOfALinkedCommitNamesTheLinkedRepository`, `TestAnOwnAndALinkedResultAtOneCommitAreDiscoveredInEachRepository`, `TestABranchCheckReadsAFailedDiscoveryAsItsKnownMergesAllow` and `TestAScopedCheckReadsOnlyTheFailedDiscoveriesItsScopeReads` (`packages/envoy/internal/dispatch/api/results_stored_discovery_test.go`) cover the positive rows that require naming the linked repository whose discovery failed; this live fixture does not exercise them.
   The driver derives the repositories each cell fails from its fault and the manifest (`failedDiscoveryRuleOf`): (a), (b) and (c) fail commits of the own repository alone.
   (b2) fails the own repository's alone too: the fake answers each repository under the installation its seed names, mints each installation a token of its own and holds a request by the installation of the token it carries, and the manifest gives each of the three repositories an installation of its own, so the gate on the own repository's installation holds no request of a linked one
 
-  (a) the commit-pulls of the commit whose discovery names the unannounced #404 answers 502 until the retries are spent: the base reads `other_commit` and leaves the checks as they were, `h-selectors` among them reading a pass over nine heads; the head reads as above, after three requests.
-  (b) the same commit answers 500: the same, after one request.
+  (a) the commit-pulls of the commit whose discovery names the unannounced #404 answers 502 until the retries are spent: the base reads `other_commit` and leaves the checks as they were, `h-selectors` among them reading a pass over nine heads, after three requests; the head reads as above, its reconcile having sent at least three requests of that key in the settle, each answered 502.
+  (b) the same commit answers 500: the same, the base after one request and the head's reconcile after at least one, each answered 500.
   (b2) the first commit-pulls request under the own repository's installation answers 403 with GitHub's rate-limit body and headers, and the fake gate holds every later request under that installation until the server has recorded the installation's hold (`github_rate_limits`), or 45 s have passed, then releases them: no request under that installation may arrive after the release, every discovery the hold refused reads as above at the head, and the requests the gate held are kept apart, never read as duplicates.
+  On the head the gate is set once, before the settle, whose first pass of the reconcile fires it, and released during the settle; the hold's 600 s outlast the cell, so every own discovery stays owed.
   (c) the commit-pulls of five earlier heads of closed pull requests answer 500: the base reads `other_commit`, the head as above.
   (d) every comparison of the own repository answers 500 once, and (e) the check runs of #401's head answer 500: base and head give the same answer; in (d) a branch check's result the failed compare decides is `unknown` and none reads `other_commit`, while a result a stored fact places (the merge commit itself) keeps its basis, and in (e) `c-ci`'s pass does not stand.
   (f) #404's commits answer 500 every time: the base compares without that head and with no error, while the head reads every `before_merge` check's pass `unknown` for `read_failed`, and a second read on the same server and database, after the first stored the incomplete row, reads the same.
+  On the head, its reconcile's read of #404's head stores #404's row with its attribution incomplete, which leaves the discovery failed.
   The differences in (a) to (c) and (f) are the failed-discovery rule's, named in the cell's notes
 
 - 5g, the second issue — its revealing commit's commit-pulls answers 500, read in full, `--brief` and `--json`, base beside head
@@ -217,13 +232,16 @@ The driver's `cells` list is the order they run in.
   each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), `c5b-head`'s answer with `c-after`'s own result and pass put back to the oracle's, `at_basis` and `yes`, under the own repository's failed discovery (that result, by `failedDiscoveryProblems` under (b)'s rule), and `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule)
 
 The once-per-key gate holds every head cell that runs one read at a time (cells 2 to 5): a key fetched twice in that read, a page past the route's bound, or a page past three attempts fails the cell.
+On the head it counts the routes the read sends, apart from its delivery reconcile's requests in the same window.
 Cell 6's GitHub counts are recorded and not gated.
 
 ## What it keeps
 
 Each cell's directory, `cells/<id>/` under the evidence directory, holds:
 
-- `cell.json`: the server's label, commit and binary SHA-256, each read's client with its version and integrity, its command, exit status, wall time, its answers (status, bytes, whether each ended), the server's access-log lines for it (`elapsed_ms`, `db_calls`, `bytes`), its GitHub requests and fetches in total with the peak in flight and the keys fetched twice, the delay, faults and gate the cell set, the runner's CPU count, the credential table of cell 7, the notes and the verdict
+- `cell.json`: the server's label, commit and binary SHA-256, each read's client with its version and integrity, its command, exit status, wall time, its answers (status, bytes, whether each ended), the server's access-log lines for it (`elapsed_ms`, `db_calls`, `bytes`), its GitHub requests and fetches in total with the peak in flight and the keys fetched twice, on the head beside its reconcile's requests in the read's window, the delay, faults and gate the cell set, a head cell's settle (its warm reads, its time and the owed reads the faults keep), the runner's CPU count, the credential table of cell 7, the notes and the verdict
+
+- `settle.github-requests.json` for a head cell: the fake GitHub's counts of the settle, every request of its warm reads and its delivery reconcile
 
 - `<read>.stdout` and `<read>.stderr`, whole
 

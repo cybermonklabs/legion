@@ -1623,6 +1623,7 @@ go_test(
         "results_read_only_test.go",
         "results_retract_test.go",
         "results_serves_test.go",
+        "results_stored_discovery_test.go",
         "results_subject_test.go",
         "results_test.go",
         "results_token_test.go",

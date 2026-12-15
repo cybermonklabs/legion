@@ -11,6 +11,9 @@
 //   bun results-many-heads.ts released
 //       prints the label of each released client a cell runs (cell 4's, then cell 5h's), one per
 //       line
+//   bun results-many-heads.ts head-settings
+//       prints each setting the head's server gets beside the ones every server gets, NAME=value,
+//       one per line
 //   RESULTS_MANY_HEADS_AGENT_TOKEN=<token> RESULTS_MANY_HEADS_DATABASE_URL=<dsn> \
 //     RESULTS_MANY_HEADS_WORK=<dir> RESULTS_MANY_HEADS_EVIDENCE=<dir> \
 //     bun results-many-heads.ts seed <stack.json>
@@ -113,6 +116,41 @@ const releasedClients = ["latest", "21.93.0", "21.56.0"] as const;
  *  tally (21.103.0 prints none, and 21.93.0 prints `A pass stands: not known` alone), and it
  *  predates the head's words. */
 const wordsClient = "21.104.0";
+/** How often the head's delivery reconcile runs, and the settings results-many-heads.sh starts
+ *  the head's server with to make it so (`head-settings`). The head answers a results read from
+ *  stored answers alone and owes its reconcile each answer it misses
+ *  (packages/envoy/internal/dispatch/api/results_comparison.go), so a head cell waits for passes
+ *  of the reconcile (settleHead) rather than for the five minutes a deployment's pass takes to
+ *  come. The baseline reads GitHub on the request, and its server gets neither setting. */
+const reconcileIntervalMs = 2_000;
+const headSettings = [
+  `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=${reconcileIntervalMs / 1_000}s`,
+  "DISPATCH_TEST_RECONCILE_AT_START=1",
+] as const;
+/** The longest a head cell's settle waits: a cold read owes about six hundred reads, and the
+ *  reconcile reads a hundred a pass (owedReadsPerPass, delivery/comparison_reads_owed.go). */
+const settleBoundMs = 300_000;
+/** The fake's routes the head's results read sends: the check-run read and the installation and
+ *  token reads it needs (results_no_github_test.go). Every other request in the window of a head
+ *  read is its delivery reconcile's, which the cell keeps apart from the read's own. */
+const readRoutes: Readonly<Record<string, true>> = {
+  access_token: true,
+  check_runs: true,
+  installation: true,
+  installation_grant: true,
+  installation_repositories: true,
+  installations: true,
+};
+/** The fake's routes the head's delivery reconcile reads and its results read never does. The
+ *  reconcile reads an owed answer again at each pass until GitHub answers it, so a fault of one of
+ *  them stands on the head for the whole cell (faultsOf), as a GitHub that keeps failing that read
+ *  does. */
+const reconcileRoutes: Readonly<Record<string, true>> = {
+  commit_pulls: true,
+  compare: true,
+  pull_commits: true,
+};
+const standingFault = 1_000_000;
 
 const [mode, ...args] = process.argv.slice(2);
 const agentToken = process.env.RESULTS_MANY_HEADS_AGENT_TOKEN ?? "";
@@ -122,7 +160,7 @@ const evidenceDir = process.env.RESULTS_MANY_HEADS_EVIDENCE ?? "";
 
 function usage(): never {
   process.stderr.write(
-    "usage: bun results-many-heads.ts cells | released | seed <stack.json> | cell <id> <stack.json> | report\n" +
+    "usage: bun results-many-heads.ts cells | released | head-settings | seed <stack.json> | cell <id> <stack.json> | report\n" +
       "  seed, cell and report read RESULTS_MANY_HEADS_AGENT_TOKEN, RESULTS_MANY_HEADS_DATABASE_URL,\n" +
       "  RESULTS_MANY_HEADS_WORK and RESULTS_MANY_HEADS_EVIDENCE\n"
   );
@@ -681,6 +719,8 @@ interface ReadRecord {
   readonly access: readonly AccessLine[];
   readonly github: {
     readonly file: string;
+    /** The requests and fetches of the read's own routes: every route on the base, and on the
+     *  head the routes its results read sends (readRoutes). */
     readonly requests: number;
     readonly fetches: number;
     readonly peak_in_flight: number;
@@ -688,6 +728,11 @@ interface ReadRecord {
     readonly repeated_keys: readonly string[];
     readonly after_release: number;
     readonly gate_fired_key: string | null;
+    /** On the head, the requests of the read's window its delivery reconcile sent, kept apart. */
+    readonly background_requests: number;
+    /** On the head, each commit-pulls key the window asked GitHub for that the reconcile was not
+     *  owed when the read began: one the read itself asked for. */
+    readonly stray_commit_pulls: readonly string[];
   };
 }
 
@@ -772,14 +817,17 @@ async function runOne(
 
 /** Runs one read, or several at once, after the fake's counts are emptied, and keeps each one's
  *  output, the answers, the access-log lines and the GitHub requests under `name`. `during` runs
- *  beside the reads (5(b2)'s release of the gate). */
+ *  beside the reads (5(b2)'s release of the gate). On the head, `owedPulls` is each commit-pulls
+ *  key its reconcile was owed as the reads began, and a request of the window is the read's own
+ *  only on a route the results read sends (readRoutes). */
 async function runReads(
   stack: Stack,
   manifest: Manifest,
   provenance: Provenance,
   reads: readonly ReadSpec[],
   name: string,
-  during?: () => Promise<void>
+  during?: () => Promise<void>,
+  owedPulls?: ReadonlySet<string>
 ): Promise<ReadRecord[]> {
   await fixture(stack, "PUT", "/__fixture/requests", {});
   const firstExchange = (exchangesOf(stack.exchanges_dir).at(-1)?.n ?? 0) + 1;
@@ -797,15 +845,29 @@ async function runReads(
   const requests = await fixture(stack, "GET", "/__fixture/requests");
   const githubFile = `${name}.github-requests.json`;
   writeJson(join(stack.cell_dir, githubFile), requests);
-  const totals = objectOf(requests.totals);
   const peaks = objectOf(requests.peak_in_flight);
+  const routes = objectOf(requests.routes);
   const repeated: string[] = [];
-  for (const [route, keys] of Object.entries(objectOf(requests.routes))) {
-    for (const [key, counts] of Object.entries(objectOf(keys))) {
-      const fetches = numberOf(objectOf(counts).fetches) ?? 0;
+  let ownRequests = 0;
+  let ownFetches = 0;
+  let background = 0;
+  for (const [route, keys] of Object.entries(routes)) {
+    for (const [key, raw] of Object.entries(objectOf(keys))) {
+      const counts = objectOf(raw);
+      const fetches = numberOf(counts.fetches) ?? 0;
+      if (owedPulls !== undefined && readRoutes[route] !== true) {
+        background += numberOf(counts.requests) ?? 0;
+        continue;
+      }
+      ownRequests += numberOf(counts.requests) ?? 0;
+      ownFetches += fetches;
       if (fetches > 1) repeated.push(`${route} ${key} (${fetches} fetches)`);
     }
   }
+  const stray =
+    owedPulls === undefined
+      ? []
+      : Object.keys(objectOf(routes.commit_pulls)).filter((key) => !owedPulls.has(key));
   const answers: AnswerRecord[] = exchangesOf(stack.exchanges_dir)
     .filter((each) => each.n >= firstExchange)
     .filter((each) => /^\/api\/v[12]\/issues\/[^/]+\/(results|checks)(\?|$)/.test(each.path))
@@ -820,13 +882,15 @@ async function runReads(
   const access = accessLinesOf(stack.server_log, logFrom);
   const github = {
     after_release: objectsOf(requests.log).filter((entry) => entry.gate === "after_release").length,
-    fetches: numberOf(totals.fetches) ?? 0,
+    background_requests: background,
+    fetches: ownFetches,
     file: githubFile,
     gate_fired_key: textOf(objectOf(objectOf(requests.gate).fired).key) || null,
     peak_commit_pulls_in_flight: numberOf(peaks.commit_pulls) ?? 0,
     peak_in_flight: numberOf(peaks["*"]) ?? 0,
     repeated_keys: repeated,
-    requests: numberOf(totals.requests) ?? 0,
+    requests: ownRequests,
+    stray_commit_pulls: stray,
   };
   return runs.map((run, index) => {
     const read = reads[index] ?? mainRead("full");
@@ -861,8 +925,14 @@ async function runReads(
  *  the three tries of one fetch are spent; a 500 once, since Dispatch retries only a timeout, a
  *  502 and a 504; the unannounced head's commits always, so the second read of 5(f) meets the same
  *  failure. 5(d) fails every comparison of the own repository once, both branch checks' among
- *  them. */
-function faultsOf(fault: FaultName | undefined, manifest: Manifest): Record<string, unknown>[] {
+ *  them. On the head a fault of a route its delivery reconcile reads (reconcileRoutes) stands for
+ *  the whole cell; a check-run fault counts as on the base, and runCell sets it again before each
+ *  of the head's reads, which its settle's reads would otherwise have spent. */
+function faultsOf(
+  fault: FaultName | undefined,
+  manifest: Manifest,
+  server: ServerLabel
+): Record<string, unknown>[] {
   const t = manifest.targets;
   const pulls = (key: string, status: number, count: number) => ({
     count,
@@ -870,24 +940,34 @@ function faultsOf(fault: FaultName | undefined, manifest: Manifest): Record<stri
     route: "commit_pulls",
     status,
   });
-  switch (fault) {
-    case "5a":
-      return [pulls(t.unannounced_head, 502, 3)];
-    case "5b":
-      return [pulls(t.unannounced_head, 500, 1)];
-    case "5c":
-      return t.closed_history.map((key) => pulls(key, 500, 1));
-    case "5d":
-      return [{ count: 1, repo: manifest.own, route: "compare", status: 500 }];
-    case "5e":
-      return [{ count: 1, key: t.ci_head, route: "check_runs", status: 500 }];
-    case "5f":
-      return [{ count: 1_000_000, key: t.unannounced_commits, route: "pull_commits", status: 500 }];
-    case "5g":
-      return [pulls(t.merged_only_revealing, 500, 1)];
-    default:
-      return [];
-  }
+  const set = (): Record<string, unknown>[] => {
+    switch (fault) {
+      case "5a":
+        return [pulls(t.unannounced_head, 502, 3)];
+      case "5b":
+        return [pulls(t.unannounced_head, 500, 1)];
+      case "5c":
+        return t.closed_history.map((key) => pulls(key, 500, 1));
+      case "5d":
+        return [{ count: 1, repo: manifest.own, route: "compare", status: 500 }];
+      case "5e":
+        return [{ count: 1, key: t.ci_head, route: "check_runs", status: 500 }];
+      case "5f":
+        return [
+          { count: 1_000_000, key: t.unannounced_commits, route: "pull_commits", status: 500 },
+        ];
+      case "5g":
+        return [pulls(t.merged_only_revealing, 500, 1)];
+      default:
+        return [];
+    }
+  };
+  if (server === "base") return set();
+  return set().map((each) =>
+    typeof each.route === "string" && reconcileRoutes[each.route] === true
+      ? { ...each, count: standingFault }
+      : each
+  );
 }
 
 /** The installation 5(b2)'s gate holds: the own repository's. */
@@ -938,6 +1018,153 @@ async function releaseOnceHeld(stack: Stack, manifest: Manifest): Promise<string
   return seen === "1"
     ? `the server recorded the hold of ${scope}, and the gate was released after it`
     : `the server recorded no hold of ${scope} within 45 s (${seen}); the gate was released anyway`;
+}
+
+// --- the head's settle -------------------------------------------------------------------------
+
+/** One row of the head's comparison_reads_owed: a read its results read missed, which its delivery
+ *  reconcile owes. */
+interface OwedRow {
+  readonly kind: string;
+  readonly repo: string;
+  readonly ref: string;
+  readonly sha: string;
+  readonly number: string;
+}
+
+const owedText = (row: OwedRow) =>
+  [row.kind, row.repo, row.ref, row.sha, row.number === "0" ? "" : row.number]
+    .filter((part) => part !== "")
+    .join(" ");
+
+async function owedRows(): Promise<OwedRow[]> {
+  const rows = await psql(
+    databaseUrl,
+    "select kind, repo, ref, sha, number from comparison_reads_owed order by kind, repo, ref, sha, number"
+  );
+  return rows
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const [kind = "", repo = "", ref = "", sha = "", number = ""] = line.split("|");
+      return { kind, number, ref, repo, sha };
+    });
+}
+
+/** Each commit-pulls key, as the fake keys one, that the head's reconcile is owed now. */
+async function owedPulls(): Promise<Set<string>> {
+  return new Set(
+    (await owedRows())
+      .filter((row) => row.kind === "commit_pulls")
+      .map((row) => `${row.repo}@${row.sha}`)
+  );
+}
+
+/** Whether the cell's faults keep a read owed on the head, past every pass of its reconcile: the
+ *  commit-pulls read of each commit 5(a), 5(b), 5(c) and 5(g) fail, and of #404's head under 5(f),
+ *  whose read may land with #404's attribution left incomplete or stay owed; each comparison of
+ *  the own repository under 5(d); and every read of the own repository under 5(b2), whose
+ *  installation the rate limit holds. */
+function keptOwed(fault: FaultName | undefined, manifest: Manifest): (row: OwedRow) => boolean {
+  const t = manifest.targets;
+  const pulls = (keys: readonly string[]) => (row: OwedRow) =>
+    row.kind === "commit_pulls" && keys.includes(`${row.repo}@${row.sha}`);
+  switch (fault) {
+    case "5a":
+    case "5b":
+    case "5f":
+      return pulls([t.unannounced_head]);
+    case "5c":
+      return pulls(t.closed_history);
+    case "5g":
+      return pulls([t.merged_only_revealing]);
+    case "5d":
+      return (row) =>
+        row.repo === manifest.own &&
+        (row.kind === "commit_on_branch" || row.kind === "commit_holds");
+    case "5b2":
+      return (row) => row.repo === manifest.own;
+    default:
+      return () => false;
+  }
+}
+
+/** What a head cell's settle did (settleHead), as cell.json keeps it. */
+interface SettleRecord {
+  readonly warm_reads: number;
+  readonly wall_ms: number;
+  /** The owed reads the cell's faults keep owed as the cell's reads begin. */
+  readonly kept_owed: readonly string[];
+  /** The fake's counts of the settle's requests, every one of them the reconcile's or a warm
+   *  read's. */
+  readonly github_file: string;
+  readonly problems: readonly string[];
+}
+
+/** A default read of each issue straight from the head's server, past the proxy, normalized
+ *  (normalizeAnswer) and joined: what the settle compares one warm read with the next by. */
+async function warmRead(stack: Stack, manifest: Manifest): Promise<string> {
+  const answers: JsonValue[] = [];
+  for (const key of [manifest.issue, manifest.merged_only_issue]) {
+    const answer = await callJson(stack.dispatch_url, "GET", issuePath(key, "/results"), {
+      Authorization: `Bearer ${agentToken}`,
+    });
+    answers.push(normalizeAnswer(answer).value);
+  }
+  return JSON.stringify(answers);
+}
+
+/** Brings a head cell's stack to the state its reads judge: a cold head owes its reconcile every
+ *  answer the baseline's seed left unstored, so the settle reads the two issues, waits for a pass
+ *  of the reconcile, and reads again, until a read owes nothing the cell's faults do not keep owed
+ *  (keptOwed) and answers as the read before it. Each read of the cell is then a read of what the
+ *  stored answers say, as the oracle's is a read of what GitHub said. A settle that does not end
+ *  within settleBoundMs is the cell's problem, naming the reads still owed. `during` runs beside
+ *  it (5(b2)'s release of the gate its reconcile's first read fires). */
+async function settleHead(
+  stack: Stack,
+  manifest: Manifest,
+  cell: Cell,
+  during?: () => Promise<void>
+): Promise<SettleRecord> {
+  const kept = keptOwed(cell.fault, manifest);
+  await fixture(stack, "PUT", "/__fixture/requests", {});
+  const started = Date.now();
+  const problems: string[] = [];
+  let warm = 0;
+  let owed: OwedRow[] = [];
+  const settle = async () => {
+    let previous = "";
+    for (;;) {
+      const answer = await warmRead(stack, manifest);
+      warm++;
+      owed = await owedRows();
+      const missing = owed.filter((row) => !kept(row));
+      if (missing.length === 0 && answer === previous) return;
+      previous = answer;
+      if (Date.now() - started >= settleBoundMs) {
+        problems.push(
+          missing.length === 0
+            ? `the head's answer still moved after ${settleBoundMs / 1_000} s of its delivery reconcile, with nothing owed that the cell's faults do not keep owed`
+            : `the head's delivery reconcile still owed ${missing.length} reads the cell's faults do not fail after ${settleBoundMs / 1_000} s: ${missing.slice(0, 10).map(owedText).join("; ")}`
+        );
+        return;
+      }
+      // The reconcile ends a pass at most reconcileIntervalMs after the one before it.
+      await Bun.sleep(reconcileIntervalMs + 1_000);
+    }
+  };
+  await Promise.all([settle(), during === undefined ? Promise.resolve() : during()]);
+  const requests = await fixture(stack, "GET", "/__fixture/requests");
+  const githubFile = "settle.github-requests.json";
+  writeJson(join(stack.cell_dir, githubFile), requests);
+  return {
+    github_file: githubFile,
+    kept_owed: owed.filter(kept).map(owedText),
+    problems,
+    wall_ms: Date.now() - started,
+    warm_reads: warm,
+  };
 }
 
 // --- credentials -------------------------------------------------------------------------------
@@ -1078,6 +1305,8 @@ interface StoredCell {
   readonly judge: Judge;
   readonly reads: readonly ReadRecord[];
   readonly credentials: readonly CredentialRow[];
+  /** A head cell's settle (settleHead), and null on the base. */
+  readonly settle: SettleRecord | null;
   readonly notes: readonly string[];
   readonly problems: readonly string[];
   readonly ok: boolean;
@@ -1143,15 +1372,18 @@ function equalityProblems(
   return problems;
 }
 
-/** The GitHub counts of one read, by route and key, from its github-requests file. */
+/** The GitHub counts of one head read's own routes (readRoutes), by route and key, from its
+ *  github-requests file: the window's other requests are its delivery reconcile's. */
 function routesOf(cellDir: string, record: ReadRecord): JsonObject {
-  return objectOf(
+  const routes = objectOf(
     objectOf(parsedJson(readFileSync(join(cellDir, record.github.file), "utf8"))).routes
   );
+  return Object.fromEntries(Object.entries(routes).filter(([route]) => readRoutes[route] === true));
 }
 
 /** What every head read held to a bound shares: exit 0 inside the client's bound, a complete
- *  answer, and, where `once` holds, no key fetched twice. */
+ *  answer, no commit's pull requests asked of GitHub but by the reconcile it owed them to, and,
+ *  where `once` holds, no key fetched twice. */
 function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): string[] {
   const problems: string[] = [];
   const printed = read.stderr.trim() || read.stdout.trim();
@@ -1162,6 +1394,12 @@ function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): str
     problems.push(`it took ${read.record.wall_ms} ms, past the client's ${clientBoundMs}`);
   }
   if (answerOf(read) === undefined) problems.push("its client got no complete 200 answer");
+  const stray = read.record.github.stray_commit_pulls;
+  if (stray.length > 0) {
+    problems.push(
+      `the read asked GitHub for the pull requests of ${stray.length} commits its reconcile was not owed: ${stray.slice(0, 5).join(", ")}`
+    );
+  }
   if (once) problems.push(...oncePerKeyProblems(routes));
   return problems;
 }
@@ -1170,7 +1408,8 @@ const commitOf = (key: string) => key.slice(key.indexOf("@") + 1);
 
 /** The commits of 5(b2)'s answer whose discovery failed: the one the gate answered, and each of
  *  the own repository whose results the manifest places at no basis (or at the unannounced head)
- *  and whose commit-pulls the fake was never asked for, since the hold refused it unsent. */
+ *  and whose commit-pulls the fake was never asked for, since the hold refused it unsent. `routes`
+ *  are the counts of the head's settle, where its reconcile made every such read. */
 function heldCommits(routes: JsonObject, record: ReadRecord, manifest: Manifest): Set<string> {
   const asked = objectOf(routes.commit_pulls);
   const commits = new Set<string>();
@@ -1259,12 +1498,14 @@ function readFailedWordsRuleOf(
 }
 
 /** The problems of one head read of a fault cell, by the fault it set: the oracle is the
- *  undelayed baseline's healthy answer, `base` the baseline's answer under the same fault. */
+ *  undelayed baseline's healthy answer, `base` the baseline's answer under the same fault, and
+ *  `settleRoutes` the counts of the cell's settle, where the head's delivery reconcile made every
+ *  read of a commit's pull requests the cell's faults fail. */
 function faultProblems(
   fault: FaultName,
   read: LoadedRead,
   firstRead: LoadedRead,
-  routes: JsonObject,
+  settleRoutes: JsonObject,
   oracle: JsonValue | undefined,
   base: JsonValue | undefined,
   manifest: Manifest
@@ -1331,19 +1572,26 @@ function faultProblems(
         `${read.record.github.after_release} requests under the held installation were sent after its hold was recorded`
       );
     }
-    const held = heldCommits(routes, read.record, manifest);
+    const held = heldCommits(settleRoutes, read.record, manifest);
     return problems.concat(
       failedDiscoveryProblems(answer, oracle, failedDiscoveryRuleOf(fault, manifest, held))
     );
   }
   const keys = fault === "5c" ? t.closed_history : [t.unannounced_head];
   const problems = failedDiscoveryProblems(answer, oracle, failedDiscoveryRuleOf(fault, manifest));
+  // The reconcile reads a key again at each pass, so its requests count passes, not one read:
+  // at least one fetch's tries (three for a 502, one for a 500), each answered by the fault.
   const want = fault === "5a" ? 3 : 1;
-  const asked = objectOf(routes.commit_pulls);
+  const status = fault === "5a" ? "502" : "500";
+  const asked = objectOf(settleRoutes.commit_pulls);
   for (const key of keys) {
-    const requests = numberOf(objectOf(asked[key]).requests) ?? 0;
-    if (requests !== want) {
-      problems.push(`commit_pulls ${key}: ${requests} requests, want ${want}, one fetch`);
+    const counts = objectOf(asked[key]);
+    const requests = numberOf(counts.requests) ?? 0;
+    const statuses = Object.keys(objectOf(counts.statuses));
+    if (requests < want || statuses.some((each) => each !== status)) {
+      problems.push(
+        `commit_pulls ${key}: the head's reconcile sent ${requests} requests, answered ${statuses.join(", ") || "never"}; want at least ${want}, each answered ${status}`
+      );
     }
   }
   return problems;
@@ -1355,14 +1603,24 @@ function judge(
   dir: string,
   reads: readonly ReadRecord[],
   rows: readonly CredentialRow[],
+  settle: SettleRecord | null,
   manifest: Manifest
 ): { problems: string[]; notes: string[] } {
-  const problems: string[] = [];
+  const problems: string[] = [...(settle?.problems ?? [])];
   const notes: string[] = [];
   const loaded = reads.map((record) => loadRead(dir, record));
   const first = loaded[0];
   const spec = cell.reads[0] ?? mainRead("full");
   const j = cell.judge;
+  const settleRoutes =
+    settle === null
+      ? {}
+      : objectOf(objectOf(parsedJson(readFileSync(join(dir, settle.github_file), "utf8"))).routes);
+  if (settle !== null) {
+    notes.push(
+      `settle: ${settle.warm_reads} warm reads in ${settle.wall_ms} ms; owed reads the faults keep: ${settle.kept_owed.length === 0 ? "none" : settle.kept_owed.join("; ")}`
+    );
+  }
   for (const read of loaded) {
     const answers = read.record.answers
       .map(
@@ -1371,7 +1629,7 @@ function judge(
       )
       .join(", ");
     notes.push(
-      `${read.record.command}: exit ${read.record.code} in ${read.record.wall_ms} ms; answer ${answers || "none"}; GitHub ${read.record.github.requests} requests, ${read.record.github.fetches} fetches, peak ${read.record.github.peak_in_flight} in flight`
+      `${read.record.command}: exit ${read.record.code} in ${read.record.wall_ms} ms; answer ${answers || "none"}; GitHub ${read.record.github.requests} requests, ${read.record.github.fetches} fetches, peak ${read.record.github.peak_in_flight} in flight${settle === null ? "" : `, and ${read.record.github.background_requests} requests of the head's delivery reconcile kept apart`}`
     );
     for (const line of read.record.access) {
       notes.push(
@@ -1440,7 +1698,9 @@ function judge(
       const base =
         baseRecord === undefined ? undefined : answerOf(loadRead(cellDirOf(baseId), baseRecord));
       problems.push(...boundProblems(read, routes, true));
-      problems.push(...faultProblems(j.fault, read, first ?? read, routes, oracle, base, manifest));
+      problems.push(
+        ...faultProblems(j.fault, read, first ?? read, settleRoutes, oracle, base, manifest)
+      );
       const answer = answerOf(read);
       if (answer !== undefined && base !== undefined) {
         const diff = answerDiff(answer, base, 60);
@@ -1531,43 +1791,66 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   await awaitDeliveryIntake(nats, 60_000, 250);
   await nats.close();
   await Bun.sleep(1_000);
-  const faults = faultsOf(cell.fault, manifest);
-  await fixture(
-    stack,
-    "PUT",
-    "/__fixture/delays",
-    cell.delayMs > 0 ? { commit_pulls: cell.delayMs } : {}
-  );
+  const head = cell.server === "head";
+  const faults = faultsOf(cell.fault, manifest, cell.server);
   await fixture(stack, "PUT", "/__fixture/faults", faults);
   const gate = cell.fault === "5b2" ? rateLimitGate(manifest) : null;
   const server = provenance.servers[cell.server];
   console.log(
     `== ${id}: plan cell ${cell.plan}, the ${cell.server} server ${server.commit.slice(0, 12)}, ${cell.delayMs > 0 ? `a control delay of ${cell.delayMs} ms on each commit-pulls request` : "no delay"}${cell.fault === undefined ? "" : `, fault ${cell.fault}`}`
   );
-  const reads: ReadRecord[] = [];
   const notes: string[] = [];
+  let settled: SettleRecord | null = null;
+  if (head) {
+    // The head's gate fires on its reconcile's first commit-pulls read under the held
+    // installation, which the settle's first read owes, so it is set once, before the settle.
+    if (gate !== null) await fixture(stack, "PUT", "/__fixture/gate", gate);
+    settled = await settleHead(
+      stack,
+      manifest,
+      cell,
+      gate === null
+        ? undefined
+        : async () => {
+            notes.push(await releaseOnceHeld(stack, manifest));
+          }
+    );
+  }
+  // The delay is the reads' control, so the head's settle runs without it.
+  await fixture(
+    stack,
+    "PUT",
+    "/__fixture/delays",
+    cell.delayMs > 0 ? { commit_pulls: cell.delayMs } : {}
+  );
+  const reads: ReadRecord[] = [];
   let rows: CredentialRow[] = [];
   if (cell.credentials === true) {
     rows = await credentialRows(stack, manifest);
   } else if (cell.concurrent === true) {
-    reads.push(...(await runReads(stack, manifest, provenance, cell.reads, "read")));
+    const owed = head ? await owedPulls() : undefined;
+    reads.push(
+      ...(await runReads(stack, manifest, provenance, cell.reads, "read", undefined, owed))
+    );
   } else {
     for (const [index, read] of cell.reads.entries()) {
-      if (index > 0 && cell.faultsEachRead === true) {
+      // The head's settle reads check runs too, and spends a fault of them that each read must meet.
+      if (head || (index > 0 && cell.faultsEachRead === true)) {
         await fixture(stack, "PUT", "/__fixture/faults", faults);
       }
       let during: (() => Promise<void>) | undefined;
-      if (gate !== null) {
+      if (gate !== null && !head) {
         await fixture(stack, "PUT", "/__fixture/gate", gate);
         during = async () => {
           notes.push(await releaseOnceHeld(stack, manifest));
         };
       }
       const name = cell.reads.length === 1 ? "read" : `read-${index + 1}`;
-      reads.push(...(await runReads(stack, manifest, provenance, [read], name, during)));
+      const owed = head ? await owedPulls() : undefined;
+      reads.push(...(await runReads(stack, manifest, provenance, [read], name, during, owed)));
     }
   }
-  const verdict = judge(cell, stack.cell_dir, reads, rows, manifest);
+  const verdict = judge(cell, stack.cell_dir, reads, rows, settled, manifest);
   const stored: StoredCell = {
     cpus: provenance.cpus,
     credentials: rows,
@@ -1583,6 +1866,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     problems: verdict.problems,
     reads,
     server: { commit: server.commit, label: cell.server, sha256: server.sha256 },
+    settle: settled,
   };
   writeJson(join(stack.cell_dir, "cell.json"), stored);
   for (const line of stored.notes) note(line);
@@ -1898,6 +2182,10 @@ if (mode === "cells") {
 }
 if (mode === "released") {
   for (const label of [...releasedClients, wordsClient]) console.log(label);
+  process.exit(0);
+}
+if (mode === "head-settings") {
+  for (const setting of headSettings) console.log(setting);
   process.exit(0);
 }
 if (mode !== "seed" && mode !== "cell" && mode !== "report") usage();

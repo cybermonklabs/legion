@@ -75,7 +75,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		{name: "4 an answered commit read within its span", check: "k1", commits: []string{headCommit}, before: []string{other},
 			seed: func(t *testing.T, p *parityPair, _ string) {
 				p.each(func(s *parityStack) {
-					storeParityPullRead(t, s.rig.database, headCommit, p.clock.now().Add(delivery.CommitPullReadStaleAfter))
+					storeParityPullRead(t, s.rig.database, parityRepo, headCommit, p.clock.now().Add(delivery.CommitPullReadStaleAfter))
 				})
 			}},
 		{name: "5 an answered commit read past its span keeps its answer and owes", commits: []string{behindHeadCommit, headCommit},
@@ -83,7 +83,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			seed: func(t *testing.T, p *parityPair, issue string) {
 				p.each(func(s *parityStack) {
 					storeParityHead(t, s.rig.database, 61, headCommit, issue, p.clock.now().Add(-time.Hour))
-					storeParityPullRead(t, s.rig.database, behindHeadCommit, p.clock.now().Add(-time.Second))
+					storeParityPullRead(t, s.rig.database, parityRepo, behindHeadCommit, p.clock.now().Add(-time.Second))
 				})
 			}},
 		{name: "6 a stored branch yes and hold", verification: parityAfterMergeCheck, check: "m1", commits: []string{integrationCommit},
@@ -383,9 +383,9 @@ func (p *parityPair) defaultBranches(t *testing.T, repos ...string) {
 	})
 }
 
-func storeParityPullRead(t *testing.T, database *store.Store, sha string, until time.Time) {
+func storeParityPullRead(t *testing.T, database *store.Store, repo, sha string, until time.Time) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)`, parityRepo, sha, until); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `insert into commit_pull_reads (repo, sha, not_before, answered) values (lower($1), $2, $3, true)`, repo, sha, until); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1308,17 +1308,17 @@ func storeParityHead(t *testing.T, database *store.Store, number int, sha, issue
 	}
 }
 
-// storeUnattributedHead stores the open pull request number of parityRepo with its head at sha,
+// storeUnattributedHead stores the open pull request number of repo with its head at sha,
 // credited to nobody by a write that could not read every source of its attribution
 // (attribution_complete false), with no event time and no read time, as an incomplete write of a
 // pull request no event has told Dispatch of leaves it.
-func storeUnattributedHead(t *testing.T, database *store.Store, number int, sha string) {
+func storeUnattributedHead(t *testing.T, database *store.Store, repo string, number int, sha string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, attribution_complete)
 		values ($1, $2, $3, 'legion/x', 'main', 'open', false)
-	`, parityRepo, number, sha); err != nil {
-		t.Fatalf("store the head of %s#%d: %v", parityRepo, number, err)
+	`, repo, number, sha); err != nil {
+		t.Fatalf("store the head of %s#%d: %v", repo, number, err)
 	}
 }
 

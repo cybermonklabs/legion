@@ -6,6 +6,14 @@
 # packages/envoy/internal/dispatch/api/results_comparison.go). scripts/e2e/docs/results-many-heads.md
 # says what each cell proves and how it fails.
 #
+# The head answers a results read from stored answers alone and sends GitHub only the check-run
+# read; each answer it misses it owes to its delivery reconcile, which reads GitHub in the
+# background. So the head's server runs that reconcile every few seconds (the driver's
+# `head-settings`), and before a head cell's reads the driver reads the issues and waits for the
+# reconcile's passes until nothing but what the cell's faults fail is owed (settleHead): the
+# cell's reads then judge what the stored answers say, and a GitHub fault acts through the
+# reconcile.
+#
 # It builds the real envoy-dispatch twice: from this checkout (the head), and from the baseline
 # commit, which it fetches by name from the checkout's origin into a repository of the run's own and
 # builds from an archive of its packages/envoy. The baseline is
@@ -264,12 +272,19 @@ app_pem=$(openssl genrsa 2048 2>/dev/null) || fail "could not generate the throw
 dispatch_url=http://127.0.0.1:$dispatch_port
 proxy_url=http://127.0.0.1:$proxy_port
 github_url=http://127.0.0.1:$github_port
+# The head answers a results read from stored answers alone and owes its delivery reconcile each
+# answer it misses, so its server runs that reconcile every few seconds, its first pass at start,
+# and the driver waits for passes before a head cell's reads (settleHead). The baseline reads
+# GitHub on the request and gets none of these.
+mapfile -t head_settings < <(bun "$root/scripts/e2e/results-many-heads.ts" head-settings)
+[ "${#head_settings[@]}" -gt 0 ] || fail "the driver named no settings for the head's server"
 
 # start_stack DIR SERVER DATABASE starts one cold stack whose logs, exchanges and stack.json go
 # under DIR: natsd, the fake Envoy, the fake GitHub (seeded with the case once the seed wrote it),
 # the server SERVER on the database whose connection string DATABASE holds, and the proxy.
 start_stack() {
-  local dir=$1 server=$2 db=$3 port nats_address nats_url
+  local dir=$1 server=$2 db=$3 port nats_address nats_url settings=()
+  [ "$server" != "$head_bin" ] || settings=("${head_settings[@]}")
   stack_dir=$dir
   evidence=$dir
   mkdir -p "$dir/logs" "$dir/exchanges" "$dir/web-dist" "$dir/tmp"
@@ -323,6 +338,7 @@ start_stack() {
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
     ENVOY_URL="http://127.0.0.1:$envoy_port" \
     NATS_URLS="$nats_url" \
+    "${settings[@]}" \
     -- "$server"
   await_start dispatch "$dispatch_pid" 120 "envoy-dispatch to answer /healthz" \
     curl -fsS --max-time 2 "$dispatch_url/healthz"

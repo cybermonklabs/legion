@@ -507,7 +507,7 @@ function namingProblems(at: string, result: JsonObject, rule: FailedDiscoveryRul
  *  none where it is the own one (namingProblems), and every other result stands as the oracle's
  *  result of the same id does. The case of no known merge, where a failed discovery in any
  *  repository leaves every result and the pass unknown while the check keeps its bases, is held by
- *  the Go rows of `TestAFailedDiscoveryLeavesTheCheckNotKnown`, not by this proof.
+ *  the Go rows of `TestABranchCheckReadsAFailedDiscoveryAsItsKnownMergesAllow`, not by this proof.
  *
  *  The pass follows newestResultStands (packages/envoy/internal/dispatch/api/results_pass_stands.go),
  *  which reads the results that count newest first, in the order the answer lists them, and lets
@@ -687,7 +687,8 @@ const pageBounds: Readonly<Record<string, number>> = { check_runs: 100, pull_com
 const pageAttempts = 3;
 
 /** The keys one read asked GitHub for more than once, and the requests past the page and retry
- *  bounds, from the fake's `routes` counts of that read alone (`KeyCounts` of fake-github.ts). */
+ *  bounds, from the fake's `routes` counts of that read alone (`KeyCounts` of fake-github.ts): on
+ *  the head, of the routes its results read sends, apart from its delivery reconcile's. */
 export function oncePerKeyProblems(routes: JsonValue): string[] {
   const problems: string[] = [];
   for (const [route, keys] of Object.entries(objectOf(routes))) {
