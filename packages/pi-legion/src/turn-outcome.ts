@@ -23,13 +23,13 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * A run with no assistant reply of its own (`createRunEnds`) reports as clean, unless Oh My Pi
  * ended it before its first provider request with recorded input or an unanswered tool call. Its
  * router, cost cap or `--max-time` deadline can stop a run before that request
- * (`packages/agent/src/agent-loop.ts:1666-1670, 1790-1820, 2128-2187` at the pinned tag).
+ * (`packages/agent/src/agent-loop.ts:1682-1686, 1806-1836, 2146-2205` at the pinned tag).
  * Reporting such a stop clean ended the daemon's run of provider errors, so the daemon sent the
  * task again with no notice at six. This plugin reports it refused: a terminal end with work owed,
  * no reply of its own, no provider request since its `agent_start` (`before_provider_request`),
  * and no abort. The host gives an abort's end neither
  * a `session_stop` pass nor a wait on a background job (`AgentSession.#settleStoppedAgentEnd` and
- * `#emitSessionStopEvent`, `agent-session.ts:8843-8857, 8974-8982` there), so an end with either
+ * `#emitSessionStopEvent`, `agent-session.ts:8860-8874, 8974-8982` there), so an end with either
  * is no abort's. Its message is this plugin's own (`STOPPED_BEFORE_REQUEST`) and it
  * carries no code: the pinned host gives an extension no stop of its router (the stop stays on
  * the agent's own `agent_end`, and `#emitAgentEndNotification`, `:8834-8841`, sends no `stop`).

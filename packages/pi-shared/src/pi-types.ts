@@ -174,7 +174,7 @@ export interface SessionContext {
    * failed one resumes nothing (`CompactOptions`, `extensibility/extensions/types.ts:545-567`, and
    * `session/session-maintenance.ts:1477-1484, 1906-1915` at v18.18.6-sami.20261130-161159).
    * `origin: "outside"` ends the session's cyber-policy hold first, as a person's `/compact` does
-   * (`session/agent-session.ts:9695-9699` there). Its synchronous part aborts the agent, so a
+   * (`session/agent-session.ts:9712-9716` there). Its synchronous part aborts the agent, so a
    * caller inside a hook the agent loop awaits stops that loop's request before it is sent.
    * `mode` replaces the configured `compaction.methodOrder` for this one compaction: `soft` is a
    * text summary by the session's model (`session/compact-modes.ts:16, 40-57` there). Absent on a
@@ -269,7 +269,7 @@ export interface AsyncJobDelivery {
  * Read out of Oh My Pi 18.16.0-sami.20261105-032528 (the fork's build of 2026-11-05), which builds
  * the extension context with `getContextUsage: () => this.#d()` over a session method answering
  * `{tokens: usedTokens, contextWindow, percent: usedTokens / contextWindow * 100}`. The pinned
- * build (18.18.6-sami.20261214-190520, `.omp-pin`) returns undefined before the runner binds
+ * build (18.18.6-sami.20261215-002434, `.omp-pin`) returns undefined before the runner binds
  * the host's context actions. After binding, `SessionStats.getContextUsage` returns
  * `contextWindow: 0` if there is no model or its window is not positive and finite.
  * `percent` is nullable because the older build's status-line startup wiring answered
@@ -357,7 +357,7 @@ export interface AgentEndMessage {
   readonly errorMessage?: string;
   /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
    * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1595-1596` of
-   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261214-190520`). The host copies it
+   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261215-002434`). The host copies it
    * to `prompt_result.error.httpStatus` (`rpc-prompt-results.ts`'s `promptError` at that tag).
    * The outcome of a refused turn carries it if valid (`packages/pi-legion/src/turn-outcome.ts`). */
   readonly errorStatus?: number;
@@ -372,9 +372,9 @@ export interface AgentEndMessage {
  * included, before it reaches the agent's context, the transcript or `message_end`
  * (`AssistantMessageRewriteEvent`, `extensibility/extensions/types.ts:1343-1362` at the pinned
  * tag). The agent loop awaits every handler while the run that produced the reply still runs
- * (`packages/agent/src/agent-loop.ts:3352-3390`, `sdk.ts:5499-5513`,
+ * (`packages/agent/src/agent-loop.ts:3376-3414`, `sdk.ts:5499-5513`,
  * `extensibility/extensions/runner.ts:2368-2409` at that tag), and a run keeps one route from its
- * start to its end (`agent-loop.ts:1671-1675`), so `ctx.models.current()` in such a handler is the
+ * start to its end (`agent-loop.ts:1687-1691`), so `ctx.models.current()` in such a handler is the
  * route that produced the reply. `message` is a copy; a handler may return replacement text, which
  * no handler of this package does.
  */
@@ -398,7 +398,7 @@ export interface AgentEndEvent {
   /** Set with `willContinue` when the turn ends while a background job runs or its result waits to
    * be delivered: the pane is idle until the job's result starts the next run. The pinned host
    * publishes this end before the turn's `session_stop` pass, which it defers until the wait ends
-   * (`session/agent-session.ts:7262-7282` at v18.18.6-sami.20261130-161159). If the wait ends
+   * (`session/agent-session.ts:7279-7299` at v18.18.6-sami.20261130-161159). If the wait ends
    * with no wake, the host runs that pass and can publish the same end again (`:7330-7355`).
    * Each publication has a new array with the same message objects (`:7239,7296,7352`).
    * If a job's result starts a new run, its `agent_start` clears the deferred end (`:5772-5778`).
@@ -451,7 +451,7 @@ export interface MessageStartEvent {
 export interface SessionStopEvent {
   readonly last_assistant_message?: unknown;
   /** The host sets this true once a `session_stop` answer has already continued this run (Oh My
-   * Pi's `#sessionStopHookActive`, `session/agent-session.ts:7489,7517` at
+   * Pi's `#sessionStopHookActive`, `session/agent-session.ts:7506,7534` at
    * v18.18.6-sami.20261201-121057; Claude Code and Codex name the same field in their `Stop` hook
    * input), so a handler that continues a turn reads it to never continue its own continuation. */
   readonly stop_hook_active?: boolean;
@@ -507,7 +507,7 @@ export interface ToolCallEventResult {
  * (`src/stall-watchdog.ts`). The payload names the call and its tool, and carries the call's
  * arguments under `args`, where `tool_call` and `tool_result` carry them under `input`
  * (`extensibility/extensions/lifecycle-mirror.ts:154-162` of Oh My Pi at the pinned tag
- * `v18.18.6-sami.20261214-190520`). The host types them `unknown`. The watch reads a call's
+ * `v18.18.6-sami.20261215-002434`). The host types them `unknown`. The watch reads a call's
  * arguments from `tool_call` rather than from here, because that is the one event the host fires
  * before the call can run at all; a start whose `tool_call` it never saw opens the call from these.
  *
@@ -827,7 +827,7 @@ export interface PiApi {
       readonly triggerTurn: boolean;
       /** `"outside"` marks the message as input from outside the session, which ends the
        *  session's cyber-policy hold before the message is queued, whatever it is delivered as
-       *  (`sendCustomMessage`, `session/agent-session.ts:12961-12972` at
+       *  (`sendCustomMessage`, `session/agent-session.ts:12978-12989` at
        *  v18.18.6-sami.20261130-161159). Unset, it counts as made inside the session and the hold
        *  stays; a host without the option ignores it. */
       readonly origin?: "outside" | "inside";
@@ -849,7 +849,7 @@ export interface PiApi {
       readonly deliverAs?: "aside" | "followUp";
       /** `"outside"` when the text is a person's own turn the extension relays: the host's
        *  `sendUserMessage` then ends the session's cyber-policy hold, as a prompt typed at its
-       *  terminal does (`session/agent-session.ts:13335`, the option at
+       *  terminal does (`session/agent-session.ts:13352`, the option at
        *  `session/agent-session-types.ts:698-699`, at v18.18.6-sami.20261130-161159). Unset, the
        *  text counts as made inside the session and the hold stays; a host without the option
        *  ignores it. */

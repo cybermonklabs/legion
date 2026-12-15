@@ -59,7 +59,7 @@ import { shorterInterval } from "@legion/pi-shared/shorter-interval";
  * `finally` drains the queued cards after setting the interrupt state (17751-17771, 17875-17882).
  * A card sent while the host is busy but this module tracks no run is not a candidate for a fold
  * wake. If the prompt or a continuation starts a run, its loop can read the queued aside at
- * a work or stop boundary after a model response (`agent-loop.ts` 2711-2717, 2740-2747).
+ * a work or stop boundary after a model response (`agent-loop.ts` 2732-2738, 2761-2768).
  * The host can also drop a run with no
  * `agent_end` for extensions: a switch to a new or resumed session (`agent-session.ts` `newSession`,
  * 17911-17913; `switchSession`, 20045-20046) and a manual or extension compaction
@@ -105,7 +105,7 @@ import { shorterInterval } from "@legion/pi-shared/shorter-interval";
  * its agent subject in `session_start`, ran a whole turn inside the drain, and the host answered
  * no RPC command (`get_state`, `prompt`) until it ended. 18.16.0 passed `drainSends: false`, and
  * held every RPC frame but an extension dialog's answer and `set_ask_dialog` until its startup
- * was over. The pinned build (18.18.6-sami.20261214-190520, `rpc-mode.ts` `runRpcMode`) passes
+ * was over. The pinned build (18.18.6-sami.20261215-002434, `rpc-mode.ts` `runRpcMode`) passes
  * `drainSends: false` too and reads input while its startup runs: it answers `get_state` and every
  * other command that starts no turn at once, and holds one that starts a turn or changes the
  * session (`waitsForStartup`, `STARTUP_HELD_TYPES`: `prompt`, `steer`, `follow_up`,
@@ -380,7 +380,7 @@ const NO_CARDS: ReadonlySet<string> = new Set();
  * whose replies ran the start procedure rather than reading it: it was read only by a reply after
  * the start turn ended, which is the first assistant message after the card that ends a model turn
  * (`endsModelTurn`). That later reply is a run of its own, or the start turn's run going on for an
- * aside, a steer or a follow-up the host took at the model's stop (`agent-loop.ts` 2740-2747 at
+ * aside, a steer or a follow-up the host took at the model's stop (`agent-loop.ts` 2761-2768 at
  * the pinned tag). Only the branch's order decides, as for every other card, so the order the host
  * emits its events in changes nothing. Walked from the end, stopping once every card is placed.
  */
