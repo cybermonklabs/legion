@@ -64,7 +64,7 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 	var resume bool
 	batchSeconds, maxCalls := cijobs.DefaultBatchSeconds, 0
 	var excluded, rereadRepos exclusions
-	var dayText, inventoryPath, privatePath, rereadOut, actionsState string
+	var dayText, inventoryPath, privatePath, rereadOut, actionsState, actionsRecords string
 	if name == "population" {
 		f.StringVar(&project, "project", "", "GCP project for Cloud Logging fallback")
 		f.Var(&excluded, "exclude-repo", "repository listed but never read; repeat for each authorized exclusion")
@@ -75,6 +75,7 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	if name == "collect" {
 		f.StringVar(&actionsState, "actions-state", "", "directory in the Actions-history cache format (runs.tsv and jobs/DAY.tsv); it answers the record-free Actions reads it holds, and GitHub does not see them")
+		f.StringVar(&actionsRecords, "actions-records", "", "the records directory of the -actions-state directory's owner (REPO/DAY/runs, jobs and attempts); with it the two answer every Actions read they hold whole")
 	}
 	if name == "reread" {
 		f.StringVar(&dayText, "day", "", "UTC day of the inventory's window to read again, YYYY-MM-DD")
@@ -120,12 +121,22 @@ func collectionCommand(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
+	if actionsRecords != "" && actionsState == "" {
+		fmt.Fprintln(stderr, "-actions-records needs -actions-state: the records answer only the runs that directory lists")
+		return 2
+	}
 	var store *cijobs.ActionsState
 	if actionsState != "" {
 		var err error
 		if store, err = cijobs.OpenActionsState(actionsState); err != nil {
 			fmt.Fprintln(stderr, "-actions-state:", err)
 			return 2
+		}
+		if actionsRecords != "" {
+			if err = store.UseRecords(actionsRecords); err != nil {
+				fmt.Fprintln(stderr, "-actions-records:", err)
+				return 2
+			}
 		}
 	}
 	absolute, err := filepath.Abs(*dir)

@@ -1,8 +1,10 @@
 package cijobs
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -33,12 +35,16 @@ type recordedJob struct {
 
 // recordedWorld is the GitHub that an Actions-history directory records, for the runs created in
 // [from, to): it answers each collector read with the fields the collector reads. A run with no
-// job line has no job, as a skipped run has.
+// job line has no job, as a skipped run has. Where records holds a run's record, an attempt's
+// jobs or an earlier attempt's record, it sends those bytes; fromRecords counts the objects it
+// sent so.
 type recordedWorld struct {
-	owner string
-	repos []string
-	runs  map[string][]*recordedRun
-	byID  map[int64]*recordedRun
+	owner       string
+	repos       []string
+	runs        map[string][]*recordedRun
+	byID        map[int64]*recordedRun
+	records     string
+	fromRecords int
 }
 
 func loadRecordedWorld(t *testing.T, dir string, from, to time.Time) *recordedWorld {
@@ -97,20 +103,67 @@ func loadRecordedWorld(t *testing.T, dir string, from, to time.Time) *recordedWo
 	return w
 }
 
-func (r *recordedRun) record(attempt int) map[string]any {
-	return map[string]any{"id": r.id, "run_attempt": attempt, "created_at": r.created, "run_started_at": r.created, "updated_at": r.updated, "status": r.status, "head_sha": r.sha}
+func (w *recordedWorld) runRecord(r *recordedRun, attempt int) []byte {
+	b, _ := json.Marshal(map[string]any{"id": r.id, "run_attempt": attempt, "created_at": r.created, "run_started_at": r.created, "updated_at": r.updated, "status": r.status, "head_sha": r.sha,
+		"repository": map[string]any{"full_name": w.owner + "/" + r.repo}})
+	return b
 }
 
-func (j recordedJob) record(run int64) map[string]any {
-	return map[string]any{"id": j.id, "run_id": run, "run_attempt": j.attempt, "status": j.status, "created_at": synthTime(j.started), "started_at": synthTime(j.started), "completed_at": synthTime(j.completed), "conclusion": synthTime(j.conclusion), "labels": []string{j.label}}
+func (w *recordedWorld) jobRecord(r *recordedRun, j recordedJob) []byte {
+	b, _ := json.Marshal(map[string]any{"id": j.id, "run_id": r.id, "run_attempt": j.attempt, "status": j.status, "created_at": synthTime(j.started), "started_at": synthTime(j.started), "completed_at": synthTime(j.completed), "conclusion": synthTime(j.conclusion), "labels": []string{j.label},
+		"run_url": fmt.Sprintf("https://api.github.com/repos/%s/%s/actions/runs/%d", w.owner, r.repo, r.id)})
+	return b
 }
 
-// page is one page of rows, as GitHub pages a list by page and per_page.
-func page[T any](q url.Values, key string, rows []T) Answer {
-	n, _ := strconv.Atoi(q.Get("page"))
+// recorded is the object of run's records of kind (runs, jobs or attempts) named file, or the
+// newest run record when file is empty; ok is false when the records hold none.
+func (w *recordedWorld) recorded(r *recordedRun, kind, file string) (raw []byte, ok bool) {
+	if w.records == "" {
+		return nil, false
+	}
+	dir := filepath.Join(w.records, r.repo, r.created.Format(time.DateOnly), kind, strconv.FormatInt(r.id, 10))
+	if file == "" {
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".json") {
+				file = e.Name()
+			}
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, file))
+	if err != nil || file == "" {
+		return nil, false
+	}
+	w.fromRecords++
+	return bytes.TrimSpace(raw), true
+}
+
+func (w *recordedWorld) jobs(r *recordedRun, attempt int) [][]byte {
+	var rows [][]byte
+	if raw, ok := w.recorded(r, "jobs", strconv.Itoa(attempt)+".jsonl"); ok {
+		for line := range bytes.Lines(raw) {
+			rows = append(rows, bytes.TrimSpace(line))
+		}
+		return rows
+	}
+	for _, job := range r.jobs {
+		if job.attempt == attempt {
+			rows = append(rows, w.jobRecord(r, job))
+		}
+	}
+	return rows
+}
+
+// page is one page of a list of n records as GitHub pages it by page and per_page, row giving
+// each record's bytes, which it joins as they are: a JSON encoder would escape <, > and & in them.
+func page(q url.Values, key string, n int, row func(i int) []byte) Answer {
+	p, _ := strconv.Atoi(q.Get("page"))
 	per, _ := strconv.Atoi(q.Get("per_page"))
-	from, to := min((n-1)*per, len(rows)), min(n*per, len(rows))
-	return answerJSON(map[string]any{"total_count": len(rows), key: rows[from:to]})
+	var rows [][]byte
+	for i := min((p-1)*per, n); i < min(p*per, n); i++ {
+		rows = append(rows, row(i))
+	}
+	return Answer{Status: 200, Body: fmt.Appendf(nil, `{"total_count":%d,%q:[%s]}`, n, key, bytes.Join(rows, []byte{','}))}
 }
 
 func (w *recordedWorld) reply(call string) Answer {
@@ -132,37 +185,42 @@ func (w *recordedWorld) reply(call string) Answer {
 			return Answer{Status: 404, Body: []byte(`{"message":"Not Found"}`)}
 		}
 	}
-	jobs := func(attempt int) []map[string]any {
-		var out []map[string]any
-		for _, job := range run.jobs {
-			if attempt == 0 || job.attempt == attempt {
-				out = append(out, job.record(run.id))
-			}
+	latest := func(r *recordedRun) []byte {
+		if raw, ok := w.recorded(r, "runs", ""); ok {
+			return raw
 		}
-		return out
+		return w.runRecord(r, r.attempt)
 	}
 	switch {
 	case rest == "actions/runs":
 		bounds := strings.Split(q.Get("created"), "..")
 		from, _ := time.Parse(time.RFC3339, bounds[0])
 		to, _ := time.Parse(time.RFC3339, bounds[1])
-		var rows []map[string]any
+		var listed []*recordedRun
 		for _, r := range w.runs[parts[2]] {
 			if !r.created.Before(from) && !r.created.After(to) {
-				rows = append(rows, r.record(r.attempt))
+				listed = append(listed, r)
 			}
 		}
-		return page(q, "workflow_runs", rows)
+		return page(q, "workflow_runs", len(listed), func(i int) []byte { return latest(listed[i]) })
 	case len(parts) == 6 && run != nil:
-		return answerJSON(run.record(run.attempt))
+		return Answer{Status: 200, Body: latest(run)}
 	case len(parts) == 7 && parts[6] == "jobs":
-		return page(q, "jobs", jobs(0))
+		var rows [][]byte
+		for n := 1; n <= run.attempt; n++ {
+			rows = append(rows, w.jobs(run, n)...)
+		}
+		return page(q, "jobs", len(rows), func(i int) []byte { return rows[i] })
 	case len(parts) == 8 && parts[6] == "attempts":
 		n, _ := strconv.Atoi(parts[7])
-		return answerJSON(run.record(n))
+		if raw, ok := w.recorded(run, "attempts", parts[7]+".json"); ok {
+			return Answer{Status: 200, Body: raw}
+		}
+		return Answer{Status: 200, Body: w.runRecord(run, n)}
 	case len(parts) == 9 && parts[8] == "jobs":
 		n, _ := strconv.Atoi(parts[7])
-		return page(q, "jobs", jobs(n))
+		rows := w.jobs(run, n)
+		return page(q, "jobs", len(rows), func(i int) []byte { return rows[i] })
 	case rest == "environments":
 		return answerJSON(map[string]any{"total_count": 0, "environments": []any{}})
 	case rest == "commits" && q.Get("sha") != "":
@@ -211,37 +269,105 @@ func measureRequests(t *testing.T, w *recordedWorld, end time.Time, store *Actio
 	return latest.RequestCounts, latest.ActionsStateCounts, received
 }
 
+// historyRuns are the world's runs, whose records the Actions-history loader keeps.
+func (w *recordedWorld) historyRuns() []historyRun {
+	var runs []historyRun
+	for _, repo := range w.repos {
+		for _, run := range w.runs[repo] {
+			runs = append(runs, historyRun{w.owner + "/" + repo, run.id, run.created.Format(time.RFC3339), run.attempt, run.status == "completed"})
+		}
+	}
+	return runs
+}
+
+// recordsOf is a directory of the records of the runs created in [from, to) alone, the world the
+// test collects, so that no run list the records answer names a run the fake GitHub lacks.
+func recordsOf(t *testing.T, records string, from, to time.Time) string {
+	t.Helper()
+	view := t.TempDir()
+	repos, err := os.ReadDir(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range repos {
+		for day := from; day.Before(to); day = day.AddDate(0, 0, 1) {
+			held, err := filepath.Abs(filepath.Join(records, repo.Name(), day.Format(time.DateOnly)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(held); err != nil {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Join(view, repo.Name()), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(held, filepath.Join(view, repo.Name(), day.Format(time.DateOnly))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return view
+}
+
 // TestActionsStateRequestCountsOnARecordedDirectory prints the collection's GitHub requests by
-// purpose without and with the store, over the world a directory records. It reads the fixture,
-// or the directory CI_JOBS_ACTIONS_STATE names for the runs created on CI_JOBS_ACTIONS_STATE_DAY.
+// purpose over the world an Actions-history directory records: without the directory, with it,
+// and with it and its records. It reads the fixture, with records written from its world, or the
+// directory CI_JOBS_ACTIONS_STATE names for the runs created on CI_JOBS_ACTIONS_STATE_DAY, with
+// those runs' records from the directory CI_JOBS_ACTIONS_RECORDS names.
 func TestActionsStateRequestCountsOnARecordedDirectory(t *testing.T) {
 	t.Parallel()
 	dir, end := actionsStateFixture, time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
 	from := end.AddDate(0, 0, -72)
+	records := ""
 	if named := os.Getenv("CI_JOBS_ACTIONS_STATE"); named != "" {
 		day, err := time.Parse(time.DateOnly, os.Getenv("CI_JOBS_ACTIONS_STATE_DAY"))
 		if err != nil {
 			t.Fatalf("CI_JOBS_ACTIONS_STATE_DAY: %v", err)
 		}
+		if records = os.Getenv("CI_JOBS_ACTIONS_RECORDS"); records == "" {
+			t.Fatal("CI_JOBS_ACTIONS_RECORDS names no records directory")
+		}
 		dir, from, end = named, day, day.AddDate(0, 0, 1)
 	}
 	w := loadRecordedWorld(t, dir, from, end)
-	without, none, receivedWithout := measureRequests(t, w, end, nil)
-	with, answered, receivedWith := measureRequests(t, w, end, openActionsState(t, dir))
-	if len(none) != 0 || receivedWithout != sumCounts(without) || receivedWith != sumCounts(with) {
-		t.Fatalf("the collector's counts disagree with the reads the fake GitHub received: %d and %d received, %v and %v counted", receivedWithout, receivedWith, without, with)
+	if records == "" {
+		records = t.TempDir()
+		writeRecords(t, records, w.reply, w.historyRuns())
+	} else {
+		records = recordsOf(t, records, from, end)
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%d runs created %s..%s in %d repositories\n%-16s %10s %10s %10s\n", len(w.byID), from.Format(time.DateOnly), end.Format(time.DateOnly), len(w.repos), "purpose", "without", "with", "store")
-	for _, purpose := range slices.Sorted(maps.Keys(without)) {
-		if with[purpose]+answered[purpose] != without[purpose] {
-			t.Errorf("%s: %d GitHub requests and %d store answers with the store, %d requests without it", purpose, with[purpose], answered[purpose], without[purpose])
+	w.records = records
+	columns := []struct {
+		store          *ActionsState
+		github, stored map[string]int
+		received       int
+	}{{}, {store: openActionsState(t, dir)}, {store: openActionsHistory(t, dir, records)}}
+	for i := range columns {
+		c := &columns[i]
+		c.github, c.stored, c.received = measureRequests(t, w, end, c.store)
+		if c.received != sumCounts(c.github) || c.store == nil && len(c.stored) != 0 {
+			t.Fatalf("the collector's counts disagree with the reads the fake GitHub received: %d received, %v counted, %v answered without GitHub", c.received, c.github, c.stored)
 		}
-		fmt.Fprintf(&b, "%-16s %10d %10d %10d\n", purpose, without[purpose], with[purpose], answered[purpose])
 	}
-	fmt.Fprintf(&b, "%-16s %10d %10d %10d", "total", receivedWithout, receivedWith, sumCounts(answered))
-	t.Log("GitHub requests by purpose, without and with -actions-state:\n" + b.String())
-	if sumCounts(answered) == 0 {
-		t.Error("the store answered no read of the recorded world")
+	without := columns[0].github
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d runs created %s..%s in %d repositories\n%-16s %10s %10s %10s %10s %10s\n", len(w.byID), from.Format(time.DateOnly), end.Format(time.DateOnly), len(w.repos), "purpose", "without", "state", "answered", "records", "answered")
+	for _, purpose := range slices.Sorted(maps.Keys(without)) {
+		fmt.Fprintf(&b, "%-16s %10d", purpose, without[purpose])
+		for _, c := range columns[1:] {
+			if c.github[purpose]+c.stored[purpose] != without[purpose] {
+				t.Errorf("%s: %d GitHub requests and %d answers from the history, %d requests without it", purpose, c.github[purpose], c.stored[purpose], without[purpose])
+			}
+			fmt.Fprintf(&b, " %10d %10d", c.github[purpose], c.stored[purpose])
+		}
+		b.WriteByte('\n')
+	}
+	fmt.Fprintf(&b, "%-16s %10d", "total", columns[0].received)
+	for _, c := range columns[1:] {
+		fmt.Fprintf(&b, " %10d %10d", c.received, sumCounts(c.stored))
+	}
+	t.Log("GitHub requests by purpose, and the reads the history answered, without it, with -actions-state, and with -actions-state and -actions-records:\n" + b.String())
+	if state, all := sumCounts(columns[1].stored), sumCounts(columns[2].stored); state == 0 || all <= state || w.fromRecords == 0 {
+		t.Errorf("the history answered %d reads of the recorded world, and %d with its records; the fake GitHub sent %d objects of the records", state, all, w.fromRecords)
 	}
 }

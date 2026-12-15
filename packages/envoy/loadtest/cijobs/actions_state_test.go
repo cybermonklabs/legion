@@ -57,7 +57,8 @@ func actionsStateRunsByID(ids ...int64) []synthRun {
 }
 
 // actionsStateRig collects world for one owner's installation, through store when it is set, to
-// its end, and summarizes it. Its calls are the collection's GitHub reads alone.
+// its end, from a GitHub that orders and pages its lists as GitHub does, and summarizes it. Its
+// calls are the collection's GitHub reads alone.
 type actionsStateRig struct {
 	*engineRig
 	summary      *Summary
@@ -68,6 +69,7 @@ type actionsStateRig struct {
 func actionsStateCollection(t *testing.T, world []synthRepo, owner string, store *ActionsState) *actionsStateRig {
 	t.Helper()
 	r := &actionsStateRig{engineRig: newSynthRig(t, world)}
+	r.reply = pagedReply(world)
 	if _, err := r.engine.Population(t.Context(), r.dir, synthInstallation, synthSnapshot(synthInstallation, owner), "0000000001", nil); err != nil {
 		t.Fatal(err)
 	}

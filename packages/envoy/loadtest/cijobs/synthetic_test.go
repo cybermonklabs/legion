@@ -31,6 +31,8 @@ type synthRun struct {
 	jobs                      []synthJob
 	attempts                  map[int]synthAttempt
 	approvals                 []string
+	// conclusion, when set, is the run record's; the record has no conclusion field otherwise.
+	conclusion string
 }
 type synthAttempt struct{ started, updated, status string }
 type synthRepo struct {
@@ -119,8 +121,12 @@ func synthTime(s string) any {
 
 func (r synthRepo) runRecord(run synthRun) map[string]any {
 	owner, name, _ := strings.Cut(r.name, "/")
-	return map[string]any{"id": run.id, "run_attempt": run.attempt, "created_at": run.created, "run_started_at": run.started, "updated_at": run.updated, "status": run.status, "head_sha": run.sha, "name": "ci", "event": "push",
+	record := map[string]any{"id": run.id, "run_attempt": run.attempt, "created_at": run.created, "run_started_at": run.started, "updated_at": run.updated, "status": run.status, "head_sha": run.sha, "name": "ci", "event": "push",
 		"repository": map[string]any{"id": 7, "name": name, "full_name": r.name, "private": true, "owner": map[string]any{"login": owner, "type": "Organization"}}}
+	if run.conclusion != "" {
+		record["conclusion"] = run.conclusion
+	}
+	return record
 }
 
 // synthReply answers each collector read of the synthetic world as GitHub's REST API does.

@@ -72,3 +72,34 @@ func TestCollectRefusesAnActionsStateOutsideTheFormatBeforeTheGitHubGrant(t *tes
 		t.Fatalf("collect with a directory that names no owner: exit=%d stderr=%s", exit, &stderr)
 	}
 }
+
+func TestCollectRefusesActionsRecordsItCannotReadBeforeTheGitHubGrant(t *testing.T) {
+	t.Parallel()
+	state := t.TempDir()
+	for name, content := range map[string]string{"owner": "owner-a\n", "listed.tsv": "", "runs.tsv": ""} {
+		if err := os.WriteFile(filepath.Join(state, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(state, "jobs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "records")
+	for _, row := range []struct {
+		name  string
+		flags []string
+		want  string
+	}{
+		{"records without the Actions-history directory", []string{"-actions-records", t.TempDir()}, "-actions-records needs -actions-state"},
+		{"a records directory that is not there", []string{"-actions-state", state, "-actions-records", missing}, "-actions-records: stat " + missing},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			exit := collectionCommand(append([]string{"collect", "-dir", t.TempDir(), "-installation", "1", "-window-end", "2026-12-08T00:00:00Z"}, row.flags...), &stdout, &stderr)
+			if exit != 2 || !strings.Contains(stderr.String(), row.want) {
+				t.Fatalf("exit=%d stderr=%s, want exit 2 naming %q", exit, &stderr, row.want)
+			}
+		})
+	}
+}

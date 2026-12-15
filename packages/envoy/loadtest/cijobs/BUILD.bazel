@@ -77,6 +77,7 @@ go_library(
 go_test(
     name = "cijobs_test",
     srcs = [
+        "actions_records_test.go",
         "actions_state_measure_test.go",
         "actions_state_test.go",
         "charges_test.go",
