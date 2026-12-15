@@ -192,6 +192,7 @@ go_test(
         "gh_relay_counts_inventory_test.go",
         "gh_relay_fixture_test.go",
         "gh_relay_inventory_test.go",
+        "gh_relay_keys_lock_test.go",
         "gh_relay_keys_test.go",
         "gh_relay_lifecycle_test.go",
         "gh_relay_publication_test.go",
