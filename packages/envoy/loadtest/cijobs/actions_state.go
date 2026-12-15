@@ -54,6 +54,9 @@ type heldRun struct {
 	repo    string
 	day     string
 	attempt int
+	// awaitingApproval is a latest attempt GitHub holds for a maintainer's approval (conclusion
+	// action_required, no job); approval gives the run its next attempt.
+	awaitingApproval bool
 }
 
 type heldAttempt struct {
@@ -116,7 +119,7 @@ func OpenActionsState(dir string) (*ActionsState, error) {
 		}
 		repo := strings.ToLower(string(cols[0]))
 		created = created.UTC()
-		h.runs[id] = heldRun{repo: repo, day: created.Format(time.DateOnly), attempt: attempt}
+		h.runs[id] = heldRun{repo: repo, day: created.Format(time.DateOnly), attempt: attempt, awaitingApproval: string(cols[7]) == "action_required"}
 		h.created[repo] = append(h.created[repo], created.Unix())
 		return nil
 	}); err != nil {
@@ -183,7 +186,7 @@ func (h *ActionsState) answer(repo string, q Request, attempts int) (Answer, boo
 		}
 		first, last := q.Attempt, q.Attempt
 		if q.Purpose == "jobs" {
-			if run.attempt != attempts {
+			if run.attempt != attempts || run.awaitingApproval {
 				return Answer{}, false, nil
 			}
 			first, last = 1, attempts

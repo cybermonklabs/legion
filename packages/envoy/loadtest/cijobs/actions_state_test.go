@@ -420,6 +420,32 @@ func TestActionsStateSpanStartsWhereRunsTSVHoldsEveryRun(t *testing.T) {
 	})
 }
 
+// GitHub holds a fork's run for a maintainer's approval as a completed attempt with the conclusion
+// action_required and no job; approval gives the same run its next attempt. So the held attempt's
+// marker answers that attempt's jobs, and no read of the run's attempts up to its latest.
+func TestActionsStateLeavesTheJobsOfARunHeldForApprovalToGitHub(t *testing.T) {
+	t.Parallel()
+	h := openActionsState(t, writeActionsState(t, map[string]string{
+		"listed.tsv":          listedRow("repo", december(1, 0), december(15, 0)),
+		"runs.tsv":            runRow("repo", 501, "2026-12-08T10:00:00Z", "action_required", 1) + runRow("repo", 502, "2026-12-08T11:00:00Z", "cancelled", 1),
+		"jobs/2026-12-08.tsv": "501\t1\t-\tnone\n502\t1\t-\tnone\n",
+	}))
+	jobs := func(run int64) Request { return Request{Purpose: "jobs", RunID: run} }
+	attempt := func(run int64, n int) Request { return Request{Purpose: "attempt-jobs", RunID: run, Attempt: n} }
+	if answered(t, h, "owner-a/repo", jobs(501), 1) {
+		t.Error("the store answered the jobs of run 501, held for approval, whose approval adds an attempt with jobs")
+	}
+	if !answered(t, h, "owner-a/repo", attempt(501, 1), 1) {
+		t.Error("the store did not answer the jobs of run 501's held attempt, which never has a job")
+	}
+	if !answered(t, h, "owner-a/repo", jobs(502), 1) {
+		t.Error("the store did not answer the jobs of run 502, whose only attempt is final and ran no job")
+	}
+	if answered(t, h, "owner-a/repo", jobs(501), 2) || answered(t, h, "owner-a/repo", attempt(501, 2), 2) {
+		t.Error("the store answered a read of run 501's attempt after approval, which it holds no line of")
+	}
+}
+
 func copyTree(t *testing.T, from, to string) {
 	t.Helper()
 	if err := os.CopyFS(to, os.DirFS(from)); err != nil {

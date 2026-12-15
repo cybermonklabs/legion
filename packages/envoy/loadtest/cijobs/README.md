@@ -184,11 +184,13 @@ For the repositories of the directory's owner, the collector takes three kinds o
 
 - a run list (`actions/runs?created=<from>..<to>`) whose range lies inside the repository's span and holds no run of it;
 
-- a jobs read (`actions/runs/<run>/jobs?filter=all`) of a run whose `run_attempt` in runs.tsv equals the one the run list gave, when the directory holds every one of those attempts as having no job;
+- a jobs read (`actions/runs/<run>/jobs?filter=all`) of a run whose `run_attempt` in runs.tsv equals the one the run list gave and whose conclusion in runs.tsv is not `action_required`, when the directory holds every one of those attempts as having no job;
 
 - an attempt's jobs read (`actions/runs/<run>/attempts/<n>/jobs`) of an attempt the directory holds as having no job.
 
-Every other read goes to GitHub as before: another owner's repository, a range that reaches past the span, a run or attempt the directory does not hold, the current attempt of a run still going, a page after the first, and every other purpose.
+Every other read goes to GitHub as before: another owner's repository, a range that reaches past the span, a run or attempt the directory does not hold, the current attempt of a run still going, the jobs read of a run held for approval, a page after the first, and every other purpose.
+GitHub holds a fork's run for a maintainer's approval as a completed attempt with the conclusion `action_required` and no job, and approval gives the same run its next attempt.
+So the held attempt's marker still answers that attempt's jobs read, but the run's jobs read goes to GitHub.
 A read whose answer holds a run or job record goes to GitHub even when the directory holds that run or job.
 The counting rules read fields the directory lacks: a run's `run_started_at` and `repository` object, a job's `created_at` and `steps`, and the whole compact bytes of each record, from which the inventory takes its sizes and the projection its encoder input.
 So the inventory, its verification and the projection of a collection read through the directory are those of the same collection read from GitHub alone.
