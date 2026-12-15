@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -31,12 +30,8 @@ var (
 // job's created_at and steps, every record's whole bytes for its size), so a read that returns a
 // record is GitHub's.
 type ActionsState struct {
-	dir   string
-	owner string
-	// first is the day of the first job file, and floor, once a run list needed it, the day no
-	// repository's span starts before (spanFloor). A repository's span starts at the later of floor
-	// and its listing's start, and ends at its listing's end.
-	first   time.Time
+	dir     string
+	owner   string
 	floor   time.Time
 	days    map[string]bool
 	listed  map[string]listing
@@ -84,14 +79,10 @@ func OpenActionsState(dir string) (*ActionsState, error) {
 		if !ok {
 			continue
 		}
-		at, err := time.Parse(time.DateOnly, day)
-		if err != nil {
+		if _, err := time.Parse(time.DateOnly, day); err != nil {
 			return nil, fmt.Errorf("jobs/%s is not a DAY.tsv job file", e.Name())
 		}
 		h.days[day] = true
-		if h.first.IsZero() || at.Before(h.first) {
-			h.first = at
-		}
 	}
 	if err = readTSV(dir, "listed.tsv", func(line int, cols [][]byte) error {
 		if len(cols) < 3 {
@@ -114,7 +105,7 @@ func OpenActionsState(dir string) (*ActionsState, error) {
 		id, err1 := strconv.ParseInt(string(cols[1]), 10, 64)
 		created, err2 := time.Parse(time.RFC3339, string(cols[5]))
 		attempt, err3 := strconv.Atoi(string(cols[8]))
-		if err := errors.Join(err1, err2, err3); err != nil || attempt < 1 {
+		if err1 != nil || err2 != nil || err3 != nil || attempt < 1 {
 			return fmt.Errorf("runs.tsv line %d: id %q, created_at %q or run_attempt %q is malformed", line, cols[1], cols[5], cols[8])
 		}
 		repo := strings.ToLower(string(cols[0]))
@@ -142,10 +133,7 @@ func readTSV(dir, name string, row func(line int, cols [][]byte) error) error {
 	scanner.Buffer(make([]byte, 64<<10), 64<<20)
 	var cols [][]byte
 	for line := 1; scanner.Scan(); line++ {
-		cols = cols[:0]
-		for field := range bytes.SplitSeq(scanner.Bytes(), []byte{'\t'}) {
-			cols = append(cols, field)
-		}
+		cols = slices.AppendSeq(cols[:0], bytes.SplitSeq(scanner.Bytes(), []byte{'\t'}))
 		if err = row(line, cols); err != nil {
 			return err
 		}
@@ -215,7 +203,8 @@ func (h *ActionsState) spanFloor() (time.Time, error) {
 	if !h.floor.IsZero() {
 		return h.floor, nil
 	}
-	for _, day := range slices.Backward(slices.Sorted(maps.Keys(h.days))) {
+	days := slices.Sorted(maps.Keys(h.days))
+	for _, day := range slices.Backward(days) {
 		held, err := h.day(day)
 		if err != nil {
 			return time.Time{}, err
@@ -228,7 +217,9 @@ func (h *ActionsState) spanFloor() (time.Time, error) {
 			}
 		}
 	}
-	h.floor = h.first
+	if len(days) > 0 {
+		h.floor, _ = time.Parse(time.DateOnly, days[0])
+	}
 	return h.floor, nil
 }
 
