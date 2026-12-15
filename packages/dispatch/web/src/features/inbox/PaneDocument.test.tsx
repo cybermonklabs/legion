@@ -957,6 +957,8 @@ test("in a column that keeps a band clear at its top, the reader's turn once the
 });
 
 test("after the reader's key in the column, a drawing pass that moves the thread scrolls nothing", async () => {
+  // On the fake clock, so the hold's quiet cannot end it while the row runs: only the key can.
+  jest.useFakeTimers();
   getComment.mockResolvedValue(THREAD_READ);
   const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
   const layout = layOutThread(COLUMN_HEIGHT);
@@ -965,6 +967,7 @@ test("after the reader's key in the column, a drawing pass that moves the thread
     await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"]));
     await placeThread(runtime, view.container);
     const placedAt = scroller.scrollTop;
+    expect(scroller.style.getPropertyValue("overflow-anchor"), "the hold at the key").toBe("none");
     act(() => {
       scroller.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowDown" }));
     });
@@ -980,6 +983,7 @@ test("after the reader's key in the column, a drawing pass that moves the thread
   } finally {
     view.unmount();
     layout.restore();
+    realClock();
   }
 });
 

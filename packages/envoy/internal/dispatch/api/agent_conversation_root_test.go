@@ -98,8 +98,8 @@ func TestAgentConversationRootMatchesTheListForEachActingReader(t *testing.T) {
 func TestAgentConversationRootReadsADeliveredOnlyConversation(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _, _ := directConversationFrom(t, "alice")
-	var delivered, undelivered string
-	for _, root := range []*string{&delivered, &undelivered} {
+	var delivered, undelivered, elsewhere string
+	for _, root := range []*string{&delivered, &undelivered, &elsewhere} {
 		if err := database.Pool.QueryRow(context.Background(), `
 			insert into messages (author, body, target)
 			values ('{"kind":"user","id":"alice"}'::jsonb, 'A role question', 'role:planner')
@@ -110,8 +110,8 @@ func TestAgentConversationRootReadsADeliveredOnlyConversation(t *testing.T) {
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1::uuid, 1, 'aside', 's1', 'sent')
-	`, delivered); err != nil {
+		values ($1::uuid, 1, 'aside', 's1', 'sent'), ($2::uuid, 1, 'aside', 's2', 'sent')
+	`, delivered, elsewhere); err != nil {
 		t.Fatal(err)
 	}
 	window := decodeBody[[]agentConversationRead](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages", nil, "alice"))
@@ -128,8 +128,14 @@ func TestAgentConversationRootReadsADeliveredOnlyConversation(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("delivered-only focused read = %#v, want %#v", got, want)
 	}
-	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages?root="+undelivered, nil, "alice"); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "[]" {
-		t.Fatalf("role root never delivered to s1: %d %s, want 200 []", response.Code, response.Body.String())
+	for _, unseen := range []struct{ root, why string }{
+		{undelivered, "never delivered"},
+		{elsewhere, "delivered only to s2"},
+	} {
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/s1/messages?root="+unseen.root, nil, "alice")
+		if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "[]" {
+			t.Errorf("role root %s: %d %s, want 200 [] as for a conversation not in s1", unseen.why, response.Code, response.Body.String())
+		}
 	}
 }
 

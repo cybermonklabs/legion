@@ -9,6 +9,7 @@ import {
   anchoredOpenDifferences,
   browserRequestTiming,
   type CalibrationPair,
+  type Control,
   type ConversationReadSetup,
   type ConversationStage,
   compareFrozenParity,
@@ -1382,6 +1383,64 @@ describe("equal-delivery reply pairs", () => {
   });
 });
 
+const slower = (at: string) =>
+  `${at}: selected update is slower than the nonempty base control (3 vs 2 frames)`;
+const staleOverwrite = (kind: "stale-list" | "stale-selected") =>
+  `selected-proof:${kind}: stale overwrite: ${[
+    "selected-agent-current:late-response.drawn.turns.0.withdrawn: true -> false",
+    "selected-agent-current:late-response.drawn.turns.1.deleted: true -> false",
+    "selected-agent-current:late-response.drawn.turns.1.unread: false -> true",
+    'selected-agent-current:late-response.drawn.turns.1.body: "" -> "Reply current"',
+  ].join("; ")}`;
+const readOutsideTheScope = (path: string) =>
+  `selected-proof:reads.2: extra page, larger limit or unrelated conversation read ${path}`;
+
+/** The difference each executable control is rejected for: the evidence it changed. */
+const NAMED_DIFFERENCES = {
+  "proof-oracle": `selected-proof:retention.withdrawn.oracle.commit: "${FROZEN_THREAD_BASE}" -> "candidate"`,
+  "proof-extra-page": readOutsideTheScope("/api/v1/agents/session/messages?offset=50"),
+  "proof-larger-limit": readOutsideTheScope("/api/v1/agents/session/messages?limit=200"),
+  "proof-unrelated-read": readOutsideTheScope("/api/v1/messages/unrelated"),
+  "proof-stale-selected": staleOverwrite("stale-selected"),
+  "proof-stale-list": staleOverwrite("stale-list"),
+  "proof-slower-refresh": slower("selected-proof:retention.refresh"),
+  "proof-slower-withdrawal": slower("selected-proof:retention.withdrawal"),
+  "proof-slower-rename": slower("selected-proof:retention.registry-rename"),
+  "proof-slower-add": slower("reply-pair/issue-comment/add"),
+  "proof-slower-edit": slower("reply-pair/issue-comment/edit"),
+  "proof-slower-delete": slower("reply-pair/issue-comment/delete"),
+  "proof-missing-reply-pair": "reply-pair/issue-comment/add: missing equal-delivery reply pair",
+  "proof-retired-missing-content":
+    "reply-pair/retired-decision/add.retired.after.content-and-actions.replies.length: 2 -> 1",
+  "proof-retired-stale-content":
+    'reply-pair/retired-decision/edit.retired.after.content-and-actions.replies.1.body: "bob · edited Paired retired-decision reply edited." -> "bob · Paired retired-decision reply added."',
+  "proof-retired-slower-update": slower("reply-pair/retired-decision/add"),
+  "proof-retired-actions":
+    'reply-pair/retired-decision/delete.retired.after.menu.3: undefined -> {"action":"rewrite","disabled":false}',
+  "proof-retired-empty-control": "reply-pair/retired-decision/add: empty base control",
+  "selected-blank": "selected-agent-current:withdrawn.drawn.turns.length: 2 -> 0",
+  "selected-stale": 'selected-agent-current:withdrawn.drawn.turns.1.body: "" -> "Reply current"',
+  "selected-withdrawn": "selected-agent-current:withdrawn.drawn.turns.0.withdrawn: true -> false",
+  "selected-deleted":
+    'selected-agent-current:withdrawn.drawn.turns.1.body: "" -> "Words the deletion removed"',
+  "selected-access": "selected-agent-current:withdrawn.drawn.unavailable: true -> false",
+  "selected-not-found": "selected-agent-current:withdrawn.drawn.unavailable: true -> false",
+  "selected-unavailable": "selected-agent-current:withdrawn.drawn.unavailable: true -> false",
+  "selected-reader":
+    'selected-agent-current:withdrawn.authoritative.reader: "alice" -> "another-reader"',
+  "selected-other-conversation":
+    'selected-agent-current:withdrawn.drawn.conversation: "agent/root" -> "another-conversation"',
+  "selected-cross-reader": "selected-agent-current:other-reader.drawn.turns.length: 0 -> 2",
+} satisfies Partial<Record<Control, string>>;
+
+/** Holds a control's failures to the difference it names. A slower control moves the candidate's
+ *  witness frames with its paint, so the slower-than-base rule alone must reject it. */
+function expectNamedDifference(control: keyof typeof NAMED_DIFFERENCES, failures: string[]): void {
+  const named = NAMED_DIFFERENCES[control];
+  if (control.includes("slower")) expect(failures, control).toEqual([named]);
+  else expect(failures, control).toContain(named);
+}
+
 describe("the executable frozen proof bundle", () => {
   const bundle = () => {
     const snapshot = candidate();
@@ -1430,42 +1489,36 @@ describe("the executable frozen proof bundle", () => {
     ).toBe(true);
   });
 
-  for (const control of [
-    "proof-oracle",
-    "proof-extra-page",
-    "proof-larger-limit",
-    "proof-unrelated-read",
-    "proof-stale-selected",
-    "proof-stale-list",
-    "proof-slower-refresh",
-    "proof-slower-withdrawal",
-    "proof-slower-rename",
-    "proof-slower-add",
-    "proof-slower-edit",
-    "proof-slower-delete",
-    "proof-missing-reply-pair",
-    "proof-retired-missing-content",
-    "proof-retired-stale-content",
-    "proof-retired-slower-update",
-    "proof-retired-actions",
-    "proof-retired-empty-control",
-    "selected-blank",
-    "selected-stale",
-    "selected-withdrawn",
-    "selected-deleted",
-    "selected-access",
-    "selected-not-found",
-    "selected-unavailable",
-    "selected-reader",
-    "selected-other-conversation",
-    "selected-cross-reader",
-  ] as const) {
+  for (const control of Object.keys(NAMED_DIFFERENCES) as (keyof typeof NAMED_DIFFERENCES)[]) {
     test(`rejects the executable ${control} control`, () => {
-      expect(
-        compareFrozenParity(selectedBase(), negativeControl(bundle(), control)).length
-      ).toBeGreaterThan(0);
+      expectNamedDifference(
+        control,
+        compareFrozenParity(selectedBase(), negativeControl(bundle(), control))
+      );
     });
   }
+
+  test("a slower control on a recording that stops at both builds' first paint samples the later paint on both builds", () => {
+    // Every pair of the bundle paints at frame 2 on both builds, so its recording ends there, its
+    // baseline frame verified beside the two sampled.
+    const stopped = bundle();
+    for (const record of stopped.records)
+      for (const pair of record.replyPair === undefined
+        ? (record.selectedProof?.updates ?? [])
+        : [record.replyPair])
+        for (const side of [pair.nativePaint?.selected, pair.nativePaint?.control]) {
+          if (side === undefined) throw new Error("missing native paint");
+          side.frames = side.frames.slice(0, 2);
+          side.verifiedFrames = 3;
+        }
+    expect(compareFrozenParity(selectedBase(), stopped)).toEqual([]);
+    for (const control of Object.keys(NAMED_DIFFERENCES) as (keyof typeof NAMED_DIFFERENCES)[])
+      if (control.includes("slower"))
+        expectNamedDifference(
+          control,
+          compareFrozenParity(selectedBase(), negativeControl(stopped, control))
+        );
+  });
 });
 
 test("the CLI requires and judges frozen paired proof artifacts and their controls", async () => {
@@ -1532,13 +1585,20 @@ test("the CLI requires and judges frozen paired proof artifacts and their contro
       "proof-retired-slower-update",
       "proof-retired-actions",
       "proof-retired-empty-control",
-    ]) {
+    ] as const) {
       const failed = await run([
         ...args,
         `--control=${control}`,
         join(directory, `${control}.json`),
       ]);
       expect(failed.code, `${failed.stdout}\n${failed.stderr}`).toBe(1);
+      expectNamedDifference(
+        control,
+        failed.stderr
+          .split("\n")
+          .filter((line) => line.startsWith("FAIL: "))
+          .map((line) => line.slice("FAIL: ".length))
+      );
     }
   } finally {
     await rm(directory, { recursive: true, force: true });

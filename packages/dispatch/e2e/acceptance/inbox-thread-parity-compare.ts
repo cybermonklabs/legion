@@ -1578,6 +1578,39 @@ export function compareFrozenParity(base: ParitySnapshot, candidate: ParitySnaps
   ];
 }
 
+/** A slower control's candidate: its first paint one frame after the base's, with its native
+ *  witness frames as a recording of that paint would hold them, so the slower-than-base rule is
+ *  what rejects it. A recording samples frames only until both builds have painted, so the frames
+ *  the later paint needs are sampled on both builds, on their shared schedule. */
+function paintAFrameAfterTheBase(pair: PaintedPair, control: Control): void {
+  const evidence = pair.nativePaint;
+  if (evidence === undefined || pair.control.paintedFrame === null)
+    throw new Error(`control ${control} needs the base's native paint`);
+  const painted =
+    pair.selected.releaseFrame + pair.control.paintedFrame - pair.control.releaseFrame + 1;
+  const period = pair.selected.framePeriodMs;
+  for (const side of [evidence.selected, evidence.control]) {
+    let last = side.frames.at(-1);
+    while (last !== undefined && last.index < painted) {
+      last = {
+        ...last,
+        index: last.index + 1,
+        frameTimeTicks: last.frameTimeTicks + period,
+        commandedAt: last.commandedAt + period,
+        completedAt: last.completedAt + period,
+        chromiumPostCompletionTimestamp: last.chromiumPostCompletionTimestamp + period,
+      };
+      side.frames.push(last);
+      side.verifiedFrames += 1;
+    }
+  }
+  const witness = evidence.selected.frames.find((frame) => frame.index === painted);
+  if (witness === undefined) throw new Error(`control ${control} needs sampled native frames`);
+  for (const frame of evidence.selected.frames) frame.witness = frame.index >= painted;
+  pair.selected.paintedFrame = painted;
+  pair.selected.paintedAt = witness.completedAt;
+}
+
 export function negativeControl(snapshot: ParitySnapshot, control: Control): ParitySnapshot {
   const copy = structuredClone(snapshot);
   const legacy = copy.records.find((record) => record.legacy !== undefined);
@@ -1616,7 +1649,7 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
           disabled: false,
         });
       else if (control === "proof-retired-empty-control") pair.before.control = [];
-      else pair.selected.paintedFrame = (pair.selected.paintedFrame ?? 0) + 1;
+      else paintAFrameAfterTheBase(pair, control);
       return copy;
     }
     if (control === "proof-missing-reply-pair") {
@@ -1635,7 +1668,7 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
         copy.records.find((record) => record.replyPair?.update === update)?.replyPair,
         `a reply ${update} pair`
       );
-      pair.selected.paintedFrame = (pair.selected.paintedFrame ?? 0) + 1;
+      paintAFrameAfterTheBase(pair, control);
       return copy;
     }
     const proofs = copy.records.flatMap((record) =>
@@ -1703,7 +1736,7 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
         retention.updates?.find((entry) => entry.kind === kind),
         kind
       );
-      update.selected.paintedFrame = (update.selected.paintedFrame ?? 0) + 1;
+      paintAFrameAfterTheBase(update, control);
     }
     return copy;
   }
