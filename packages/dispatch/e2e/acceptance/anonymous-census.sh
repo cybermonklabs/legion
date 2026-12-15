@@ -13,12 +13,14 @@
 #                   `"auth": "public"`: the route index, its schemas, the OpenAPI document;
 #   a health probe  a 2xx from GET /healthz or GET /livez, which say whether the process serves.
 # Any other 2xx is a FAIL: the deployment answered a caller with no credential, outside every
-# class above. Another 5xx, or no answer, is UNKNOWN for that path: it showed nothing either way.
+# class above. Another 5xx, no answer, or a 2xx whose body did not arrive whole is UNKNOWN for that
+# path: it showed nothing either way.
 #
-# Its paths are the ones the census test reads: every routing.Mount row, as `envoy-dispatch
-# mounted-paths` prints them (a row with no method is asked with GET, and each `{wildcard}` is
-# filled with `x`), and every public row of both indexes. Both index reads are themselves requests
-# with no credential. Each "METHOD PATH" is asked once.
+# Its paths are every routing.Mount row, as `envoy-dispatch mounted-paths` prints them (a row with
+# no method is asked with GET, and each `{wildcard}` is filled with `x`), and every public row of
+# both indexes: the census test's paths, and the process's own /healthz, /livez and /metrics, which
+# that test's router does not serve. Both index reads are themselves requests with no credential.
+# Each "METHOD PATH" is asked once.
 #
 # Usage: anonymous-census.sh <origin>
 #   <origin>              https://<host>[:<port>]; http:// only to 127.0.0.1, localhost or [::1],
@@ -30,14 +32,14 @@
 #   CENSUS_CALL_SECONDS   how long one request may take, 1 to 300 (default 20).
 # It needs bash 3.2 or later, curl, jq, mktemp, sort, and sha256sum or shasum.
 #
-# It prints a line about each source, `healthz commit <commit>, signin <true|false>` where /healthz
-# answered JSON, then a line per path:
+# It prints a line about each source, then a line per path, and after /healthz's line
+# `healthz commit <commit>, signin <true|false>` where it answered JSON:
 #   ok       <METHOD> <path>: <status>, <class>
 #   FAIL     <METHOD> <path>: <status> <content type>, ...
 #   UNKNOWN  <METHOD> <path>: no answer (curl exit <n>), or a 5xx that is no refusal
-# A 2xx names its body by the first 12 digits of its SHA-256, and a redirect its target by origin
-# and path, never its query, so two runs of one release, at a private origin and a public one, print
-# alike. Then the verdict:
+# A 2xx names its body by the first 12 digits of its SHA-256, and a redirect its target by its path
+# (by origin and path where it leaves the deployment), never its query, so two runs of one release,
+# at a private origin and a public one, print alike. Then the verdict:
 #   PASS     exit 0: every path answered, and every answer is one of the classes above.
 #   FAIL     exit 1: a path answered a 2xx outside them, whatever else the run could not read.
 #   UNKNOWN  exit 2: no origin, a tool missing, the mounts or an index unreadable, or a path that
