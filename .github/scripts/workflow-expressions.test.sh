@@ -709,6 +709,19 @@ class StagingDispatch(unittest.TestCase):
                            inputs={"merge-bot-staging": "true", "merge-bot-intent": valid})
         self.assertEqual("merge-bot check " + valid, interpolate(CI_DOC["run-name"], Evaluator(ctx)))
 
+    def test_bot_intent_refuses_non_default_scope_inputs(self):
+        ref = "refs/heads/gh-readonly-queue/main/pr-3-parent"
+        inputs = {"merge-bot-staging": "true", "merge-bot-intent": "019404f0-0000-7000-8000-000000000001",
+                  "migration-base": NAMED_BASE}
+        accepted = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs)
+        self.assertFalse(accepted["refused"], accepted)
+        for changed in ({"round-trips": "delay-1ms"}, {"round-trips": "sample-alone"}, {"every-job": True},
+                        {"formal-models-models": "not-default"}):
+            with self.subTest(changed=changed):
+                result = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref, inputs={**inputs, **changed})
+                self.assertTrue(result["refused"], result)
+                self.assertEqual("scope", result["step"])
+
     def test_staging_base_requires_ancestry(self):
         step = next(s for s in CI_DOC["jobs"]["changes"]["steps"] if s.get("id") == "base")
         with tempfile.TemporaryDirectory() as tmp:
