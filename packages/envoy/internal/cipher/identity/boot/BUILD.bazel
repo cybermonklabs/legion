@@ -43,6 +43,7 @@ go_test(
     # Its boundary test runs the host go's go list in the checkout (testcheckout), with the
     # runner's module cache.
     tags = [
+        "native-envoy-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

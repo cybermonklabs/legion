@@ -15,6 +15,7 @@ go_library(
 go_test(
     name = "weborigin_test",
     srcs = ["weborigin_test.go"],
+    tags = ["native-envoy-go"],
     deps = [
         ":weborigin",
         "@com_github_stretchr_testify//require",

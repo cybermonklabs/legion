@@ -11,4 +11,5 @@ go_test(
     name = "ratelimit_test",
     srcs = ["ratelimit_test.go"],
     embed = [":ratelimit"],
+    tags = ["native-envoy-go"],
 )
