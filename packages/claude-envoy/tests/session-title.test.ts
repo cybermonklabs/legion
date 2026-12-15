@@ -892,7 +892,7 @@ test.each([
       join(pane.directory, "ps"),
       `#!/bin/sh
 if [ "$4" = "pgid=,tpgid=" ] && [ "${phase}" = leader ]; then
-  sleep 0.75
+  sleep 2.25
   printf '800 800\\n'
   exit 0
 fi
@@ -925,7 +925,16 @@ wait
     )
     try {
       if (ending === "abort") {
-        await waitFor(async () => existsSync(marker), "the uncooperative ps to start")
+        // After the trap and the fork, which the stand-in records last: an abort sent earlier
+        // would reach a ps that still dies on TERM and has no descendant holding its pipe. In the
+        // leader rows that comes after the fixture's start and the 2.25 s ids answer, so the wait
+        // has 15 s, not waitFor's 5.
+        await waitFor(
+          async () => existsSync(descendant),
+          "the uncooperative ps to start its descendant",
+          undefined,
+          15_000,
+        )
         child.stdin.write("abort")
       }
       child.stdin.end()
@@ -939,9 +948,10 @@ wait
       const result = JSON.parse(output) as { elapsed: number; ready: number; reason: string }
       expect(result.reason).toContain("foreground")
       expect(result.ready).toBe(0)
-      if (ending === "timeout") expect(result.elapsed).toBeGreaterThanOrEqual(900)
-      // Giving each ps its own second would take at least 1.75 s in the leader case.
-      expect(result.elapsed).toBeLessThan(1_600)
+      // The fixture's bound is 3 s (fixtures/foreground-timeout.ts).
+      if (ending === "timeout") expect(result.elapsed).toBeGreaterThanOrEqual(2_700)
+      // Giving each ps its own 3 s would take at least 5.25 s in the leader case.
+      expect(result.elapsed).toBeLessThan(4_800)
       expect(existsSync(marker)).toBe(true)
       expect(existsSync(pane.sent)).toBe(false)
     } finally {

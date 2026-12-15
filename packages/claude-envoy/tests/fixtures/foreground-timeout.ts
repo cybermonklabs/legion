@@ -2,7 +2,12 @@ import { tmuxPaneInput } from "../../src/session-title"
 
 const input = tmuxPaneInput(
   { TMUX: "/unused,4242,0", TMUX_PANE: "%3" },
-  { ownPane: () => true, foreground: { platform: "darwin", parentPid: () => 900 } },
+  {
+    ownPane: () => true,
+    // Three seconds, so the leader rows' 2.25 s ids answer still leaves the leader ps about 750 ms
+    // on a loaded runner, where the default second left it about 250 ms less Bun's overhead.
+    foreground: { platform: "darwin", parentPid: () => 900, timeoutMs: 3_000 },
+  },
 )
 if (input === undefined) throw new Error("expected a pane input")
 const abort = new AbortController()
