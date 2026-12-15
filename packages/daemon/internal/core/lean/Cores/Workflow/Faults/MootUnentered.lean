@@ -140,10 +140,9 @@ theorem take_mutant_appends :
       (Workflow.step auditStateTake auditEvent).2 ++ [auditMootTake, auditTake] := by
   decide
 
-theorem old_accepts_take :
-    MootOK auditStateTake auditEvent (stepWithTake auditStateTake auditEvent).2 auditMootTake := by
-  refine Or.inl ⟨auditOwed, Or.inl (by decide), rfl, Or.inr ⟨rfl, Or.inr (Or.inl ?_)⟩⟩
-  exact ⟨auditTake, by decide, by decide, by decide, by decide, by decide⟩
+/-- The take-merge cause the statement accepted alone before it asked the event to enter the task. -/
+theorem old_accepts_take : MergeTakeCause (stepWithTake auditStateTake auditEvent).2 auditOwed :=
+  ⟨auditTake, by decide, by decide, by decide, by decide, by decide⟩
 
 theorem unchanged_emits_no_moot :
     (Workflow.step auditState auditEvent).2.all (fun f => f.kind != EffectMoot) = true := by
@@ -153,10 +152,63 @@ theorem mutant_appends :
     (step auditState auditEvent).2 = (Workflow.step auditState auditEvent).2 ++ [auditMoot] := by
   decide
 
-theorem old_accepts_fabricated :
-    MootOK auditState auditEvent (step auditState auditEvent).2 auditMoot := by
-  refine Or.inl ⟨auditOwed, Or.inl (by decide), rfl, Or.inr ⟨rfl, Or.inr (Or.inr ?_)⟩⟩
-  exact ⟨by decide, by decide, auditTask, by decide, by decide, by decide, by decide⟩
+/-- The merged-into-base cause the statement accepted alone before it asked the event to enter the task. -/
+theorem old_accepts_fabricated : MergeBaseCause auditState auditEvent auditOwed :=
+  ⟨by decide, by decide, auditTask, by decide, by decide, by decide, by decide⟩
+
+/-- The auditor's report enters only its own task `b`: not task `a` at its merge place. -/
+theorem not_entered (s : State) (ha : s.attests = false) (hb : (Case.task s auditEvent.report).id ≠ "a") :
+    ¬ C5Frames.EnteredByEvent s auditEvent "a" 1 := by
+  rintro (⟨-, -, ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  · exact hb h.symm
+  · rw [ha] at h; contradiction
+  · rw [ha] at h; contradiction
+  · exact absurd hk (by decide)
+  · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
+
+/-- A step moot of `auditOwed`'s entry that the mutant appends is no `MootOK`: the event enters no task `a`. -/
+theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : st.owed = [auditOwed])
+    (ha : st.attests = false) (hb : (Case.task st auditEvent.report).id ≠ "a")
+    (hep : f.moot.episode = auditOwed.effect) (hby : f.moot.by_ = Core.EntrySuperseded)
+    (hkind : f.moot.kind = ObligationStep) (hd : C5Frames.DistinctTasks st)
+    (hown : ∀ g ∈ effs, (g.kind = EffectOweTask ∨ g.kind = EffectOweEntry) → g.id ≠ auditOwed.effect)
+    (hnone : ∀ g ∈ effs, ¬ (((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = "a" ∧
+      g.owe.place = 1 ∧ g.owe.role = Merger) ∨ g.kind = EffectJoin ∧ g.join.task = "a")) :
+    ¬ MootOK st auditEvent effs f := by
+  rintro (⟨o, ho, hm, hc⟩ | ⟨hk, -⟩)
+  · have hoe : o.effect = auditOwed.effect := (congrArg Core.Moot.episode hm).symm.trans hep
+    have ho' : o = auditOwed := by
+      rcases ho with ho | ⟨g, hg, hk, -, hid, -⟩
+      · rw [hs] at ho; exact List.mem_singleton.mp ho
+      · exact absurd (hid.trans hoe) (hown g hg hk)
+    subst ho'
+    rcases hc with ⟨h1, -⟩ | ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩⟩
+    · rw [hby] at h1; exact absurd h1 (by decide)
+    · exact hnone g hg hr
+    · exact not_entered st ha hb (hen hd)
+    · exact not_entered st ha hb (hen hd)
+  · rw [hkind] at hk; exact absurd hk (by decide)
+
+/-- The mutant that moots task `a`'s merger entry after the pull request merged into the issue base,
+which the auditor's report does not enter. -/
+theorem refutes : ¬ MootOnlyAtWithdrawal step := by
+  intro h
+  have hf : auditMoot ∈ (step auditState auditEvent).2 := by rw [mutant_appends]; simp
+  obtain ⟨-, hok⟩ := h auditState auditEvent auditMoot hf (by decide)
+  refine fabricated_not_ok auditState _ auditMoot rfl (by decide) (by decide) rfl rfl rfl ?_ (by decide)
+    (by decide) hok
+  unfold C5Frames.DistinctTasks
+  decide
+
+/-- The mutant that moots task `a`'s merger entry beside a take-merge effect it fabricates. -/
+theorem refutes_take : ¬ MootOnlyAtWithdrawal stepWithTake := by
+  intro h
+  have hf : auditMootTake ∈ (stepWithTake auditStateTake auditEvent).2 := by rw [take_mutant_appends]; simp
+  obtain ⟨-, hok⟩ := h auditStateTake auditEvent auditMootTake hf (by decide)
+  refine fabricated_not_ok auditStateTake _ auditMootTake rfl (by decide) (by decide) rfl rfl rfl ?_ (by decide)
+    (by decide) hok
+  unfold C5Frames.DistinctTasks
+  decide
 
 def settleSource : Task :=
   { (default : Task) with
@@ -207,5 +259,12 @@ theorem settlement_entry_coverage :
 theorem settlement_waiting_candidate :
     C5Frames.WaitingAttestationPlaceCandidate settleState "b" 2 := by
   refine ⟨by decide, by decide, settleWaiting, by decide, by decide, by decide, by decide, by decide⟩
+
+/-- info: 'Workflow.Faults.MootUnentered.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes
+/--
+info: 'Workflow.Faults.MootUnentered.refutes_take' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms refutes_take
 
 end Workflow.Faults.MootUnentered
