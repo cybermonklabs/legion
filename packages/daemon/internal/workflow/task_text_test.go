@@ -253,7 +253,7 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 		return "/work/" + repo.String() + "/" + key
 	}
 	_, rest, _ := strings.Cut(implementer, "\n")
-	if sent, want := sender.WorkingCopyAtSend(implementer, root.Key, ghrepo.MustParse("zeta/tools")),
+	if sent, want := sender.WorkingCopyAtSend(implementer, root.Key, ghrepo.MustParse("zeta/tools"), ""),
 		"Working copy: branch legion/LEGION-208.b, directory /work/zeta/tools/LEGION-208.b.\n"+rest; sent != want {
 		t.Fatalf("the implementer's task sent to a process of zeta/tools = %q,\nwant %q: the task's working copy on zeta/tools, every other byte as composed", sent, want)
 	}
@@ -317,7 +317,7 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			}
 			started := lastStart(t, pool, root.Key, tc.role)
 			hasPrefix(t, string(tc.role), started, "Working copy: branch "+claim.IssueBranch(root.Key)+", directory /work/"+root.Key+".\n"+tc.opening)
-			if sent := engine.WorkingCopyAtSend(started, root.Key, ghrepo.MustParse(root.Repo)); sent != started {
+			if sent := engine.WorkingCopyAtSend(started, root.Key, ghrepo.MustParse(root.Repo), ""); sent != started {
 				t.Fatalf("the %s's task sent = %q, want it as composed, %q", tc.role, sent, started)
 			}
 		})
@@ -332,7 +332,7 @@ func TestTheTaskOfTheIssuesBranchIsTodaysLine(t *testing.T) {
 			t.Fatalf("read the own working copy of %s: %v", root.Key, err)
 		}
 		kept := task(root, at, record.PhaseRow{}, "")
-		sent := engine.WorkingCopyAtSend(kept, root.Key, ghrepo.MustParse(root.Repo))
+		sent := engine.WorkingCopyAtSend(kept, root.Key, ghrepo.MustParse(root.Repo), "")
 		hasPrefix(t, "the kept planner task", sent, "Working copy: branch legion/LEGION-LINGER, directory /work/LEGION-LINGER.\nContinue root. Issue: LEGION-LINGER. Phase: planning.")
 		if sent != kept {
 			t.Fatalf("the kept task sent = %q, want it unchanged, %q", sent, kept)

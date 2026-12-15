@@ -1401,21 +1401,11 @@ type startMarks struct {
 //
 // It is also the one rule of where a start of a phase worker begins its working copy
 // (record.SuperviseRequest.StartAt, startAtOf), read here so every start names it alike whichever
-// door it came through. A start of an issue on a next change, on the issue's own working copy,
-// names the issue's branch, which the merge the change starts from moved (nextChangeStartAt),
-// until the issue's mark says the start at that branch has run in the issue's generation
-// (record.Issue.BranchStartedGeneration), and names none from then on; a change whose run before
-// merged nothing in the issue's own repository names none at all.
-// The mark is the one fact read, not the door, the claim or the other phases rows: the supervisor
-// writes it once a turn began of a task whose acknowledged prompt carried the start command
-// (record.Store.MarkBranchStarted), so a start written before it — the change's first start, a
-// retry or an owed send of an entry whose start no turn read, the return out of
-// awaiting_children of a parent whose start the pass ended or retired before its turn — names the branch, and a
-// start written after it — a later entry of any role, on a working copy that holds the change's
-// work — names none. A copy of the issue read before the mark names the branch once more, which
-// costs nothing: the supervisor reads the mark before it composes the start command and carries
-// none where it stands, and `legion working-copy` changes nothing where the working copy already
-// stands at the branch's commit (workspace.StartAtBranch).
+// door it came through. Every start of an issue on a next change, on the issue's own branch, names
+// the issue's branch, which the merge the change starts from moved (nextChangeStartAt): each agent
+// session starts its own working copy at it, and `legion working-copy` changes nothing where the
+// working copy already stands at the branch's commit (workspace.StartAtBranch). A change whose run
+// before merged nothing in the issue's own repository names none at all.
 // A task with a branch of its own starts from its needs' work instead, through the join of those
 // branches.
 //

@@ -64,7 +64,7 @@ func (f *savedFixture) pod(name string) savedPod {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	task, err := TaskDir(located.Dir, savedTask)
+	task, err := CopyDir(located.Dir, savedTask, testAgent)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestSaveWorkPushesEachWorkingCopysUnsavedWorkUnderTheIssuesSavedRefs(t *tes
 		t.Fatalf("SaveWork: %v", err)
 	}
 	own, task := strings.TrimSpace(p.read(p.ws, "@")), strings.TrimSpace(p.read(p.task, "@"))
-	want := []SavedCopy{{Ref: "refs/heads/legion-saved/WIDGETS-42/widgets-42", Commit: own}, {Ref: "refs/heads/legion-saved/WIDGETS-42/widgets-42.b", Commit: task}}
+	want := []SavedCopy{{Ref: "refs/heads/legion-saved/WIDGETS-42/widgets-42", Commit: own}, {Ref: "refs/heads/legion-saved/WIDGETS-42/widgets-42.b.agent.implementer", Commit: task}}
 	if len(saved) != len(want) || saved[0] != want[0] || saved[1] != want[1] {
 		t.Fatalf("SaveWork saved %+v, want %+v", saved, want)
 	}
@@ -174,7 +174,7 @@ func TestReadWorkAfterSaveDetectsLaterEdits(t *testing.T) {
 	if err != nil || len(saved) != 2 {
 		t.Fatalf("save = %+v, %v; want both copies saved", saved, err)
 	}
-	if saved[0].Ref != "refs/heads/legion-saved/WIDGETS-42/widgets-42" || saved[1].Ref != "refs/heads/legion-saved/WIDGETS-42/widgets-42.b" {
+	if saved[0].Ref != "refs/heads/legion-saved/WIDGETS-42/widgets-42" || saved[1].Ref != "refs/heads/legion-saved/WIDGETS-42/widgets-42.b.agent.implementer" {
 		t.Fatalf("save = %+v; want the issue and task copies", saved)
 	}
 	heads := []string{saved[0].Commit, saved[1].Commit}

@@ -494,16 +494,6 @@ type Issue struct {
 	// record, and the backfill of the migration that added its columns (20261206031656). PutStanding's
 	// update of a recorded issue leaves it, so a copy read before a write of it never writes it back.
 	NextChangeStart Merge
-	// BranchStartedGeneration is the newest generation of the issue in which a turn began of a task
-	// whose acknowledged prompt carried the start of the working copy at the issue's branch
-	// (StartAt, the `legion working-copy` line the send composes), 0 for none. Every
-	// start of a phase worker on a next change whose start merge names a merge (NextChangeStart)
-	// names that branch until it stands at the issue's generation (workflow's started). Only
-	// Store.MarkBranchStarted writes it, and only raises it,
-	// and PutStanding keeps the stored value, as it does for claim_left: the start runs on the
-	// claim's own lane, and every write site that records the issue holds a copy read before its
-	// own fact, which would otherwise write the mark away or write an older one back.
-	BranchStartedGeneration uint64
 	// NextChanges counts the next changes the issue has started, over its whole life.
 	NextChanges int
 	// MergerCompletionOwed says that the merger's completion of the generation that merged has not
@@ -4974,13 +4964,6 @@ type Store interface {
 	// it left the issue's claim, and its only writer. A key with no record writes nothing and is
 	// no error, since the release runs for an issue the daemon may not record.
 	RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, left *ClaimLeft) error
-	// MarkBranchStarted records generation as the newest generation of issue whose start of the
-	// working copy at the issue's branch a role read (Issue.BranchStartedGeneration), its only
-	// writer: the supervisor marks it once a turn began of a task whose acknowledged prompt carried
-	// the `legion working-copy` line. It only raises the mark — a generation at or below the recorded one
-	// writes nothing — so a late write of an earlier generation's start never lowers it, and a
-	// key with no record matches no row and writes nothing.
-	MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// OpenTreeLifecycle binds an admission fact's root start rows to one durable tree epoch before
 	// the fact commits. A reserved cleanup returns treelifecycle.ErrCleanupReserved without
 	// admitting work.

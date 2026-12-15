@@ -51,7 +51,7 @@ func TestARemedysWorkingCopyIsOneLiteralShellArgument(t *testing.T) {
 		{"unknown task branch", "legion/LEGION-209.b", engine, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			arg := tc.engine.WorkingCopyArg(issue, tc.branch)
+			arg := tc.engine.WorkingCopyArg(issue, tc.branch, "")
 			workspace := "/not-the-task-copy"
 			if tc.expands {
 				workspace = where

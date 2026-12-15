@@ -6,9 +6,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
+
+// testAgent is the agent session whose working copies the package's tests make.
+const testAgent claim.Agent = "implementer"
 
 // A backlog save pushes the unsaved work of every agent session's working copy, each a workspace of
 // the shared clone beside the issue's own: an implementer's copy of the issue's branch and a joined

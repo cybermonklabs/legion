@@ -832,9 +832,8 @@ func (j *joinedRun) oldOneTask() {
 // a run that also walks the joined issue's tasks, each on a branch of its own.
 func (j *joinedRun) onTheOldIssuesCopy() {
 	j.t.Helper()
-	want := j.left.issuesCopy()
 	for _, step := range j.walked {
-		if step.copy() != want {
+		if want := j.left.issuesCopy(step.agent); step.copy() != want {
 			j.t.Fatalf("the %s step %d of %s (%s) was told the working copy %s in %s, want the issue's %+v",
 				step.phase, step.place, j.old, step.token, step.branch, step.dir, want)
 		}

@@ -1619,19 +1619,6 @@ type Deps struct {
 	// rest, so without it a root whose wait was held by an untaken task would wait for the next
 	// tick. Nil tells no one. It is called inside the machine's decision, so it returns at once.
 	TaskConfirmed func(c Claim)
-	// MarkBranchStarted raises the issue's mark that a turn of a task of d's generation, whose
-	// prompt carried the command that starts the role's own working copy at its branch, ran
-	// (Delivery.StartAt, the daemon's issues.branch_started_generation) to d's generation, answering
-	// nil only once the mark is durable. Every send of such a task carries the command, since each
-	// agent session starts a copy of its own; the mark is for the readers of the record. It is
-	// raised once nothing can take back that a turn of a task whose acknowledged prompt carried the
-	// command ran (raiseBranchStart), never at the prompt: Oh My Pi can acknowledge a prompt and run
-	// no turn of it, or answer it busy after a turn of another input's started. The write only
-	// raises the mark: one made again of a mark that stands changes nothing. A write that fails is
-	// logged and fails nothing; it runs in the decision that completes the last of the mark's
-	// conditions, under the claim-write bound (Machine.bounded), and writes no claim row. Nil writes
-	// no mark.
-	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
 	// LaunchStarted reports the actual process start, before the write that records its locator.
 	// It receives that process's generation and profile, never a candidate that started nothing.
 	// The daemon records the immutable launch fact and splits step runs in its own transaction.
@@ -2208,11 +2195,6 @@ type Machine struct {
 	// outstanding keeps it (takeBackPending). It is memory only, and each build from the store
 	// reads it again off the row.
 	restoredDoubt restoredDoubt
-	// confirmingByQuestion is set while confirmByQuestion confirms the pending task: that
-	// confirmation rests on the restart's question, whose doubt it records only once confirmCarrying
-	// has cleared every earlier doubt, so raiseBranchStart, which runs inside confirmCarrying, reads
-	// it here rather than off restoredDoubt.
-	confirmingByQuestion bool
 	// carryPending is whether the next claim write must carry the pending delivery in the same
 	// transaction (carriesPending): set by carryTakeBack and cleared once a write of both lands
 	// (wroteCarried).
@@ -2729,7 +2711,6 @@ func (m *Machine) build(c Claim, event string) {
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
 	m.send, m.helloDuringSend, m.heldSend, m.unsaved, m.owedWrite = nil, false, "", false, nil
-	m.confirmingByQuestion = false
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.waitedOut, m.ranTask, m.carryPending = nil, "", waitedOut{}, "", false
 	m.markedThrough = 0
@@ -4209,7 +4190,6 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case PromptAcked:
-		m.keepCarried(ctx, ev)
 		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID, ev.send, false)
 	case PromptRefused:
 		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID, ev.send, errors.Is(ev.Err, errSendAnswered))
@@ -4343,26 +4323,6 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 		m.dropStale(event, "delivery", deliveryID, pendingID(p))
 	}
 	return false, nil
-}
-
-// keepCarried marks the pending task carried (StartAt.Carried) where an acknowledged prompt
-// carried the start command, whatever the fence then does with the acknowledgement and whatever
-// relaunch came between: the pending task is the one the prompt carried, under the id it keeps
-// across a take-back or a relaunch, and every later send of it carries the command again. A task
-// that replaced it while its send was in flight is marked too, and carries the command a second
-// time, which moves nothing in a working copy already at the branch (workspace.StartAtBranch).
-// The issue's mark waits for the task's turn to be settled (raiseBranchStart), and where that was
-// settled before this acknowledgement, which found the task not yet carried (its clean result, or a
-// turn's start that named its delivery with nothing outstanding), it is raised here. The flag
-// reaches the store with the delivery's next write (unsaved).
-func (m *Machine) keepCarried(ctx context.Context, ev PromptAcked) {
-	p := m.claim.Pending
-	if !ev.CarriedStart || p == nil || !p.StartAt.Set() || p.StartAt.Carried {
-		return
-	}
-	p.StartAt.Carried = true
-	m.unsaved = true
-	m.raiseBranchStart(ctx)
 }
 
 // fenceRequest is the fence on an agent's own request: it must come from the claim's current

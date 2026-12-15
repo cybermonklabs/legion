@@ -98,15 +98,16 @@ func (rig *copyRig) issueCopy(t *testing.T) workspace.Workspace {
 	return working
 }
 
-// taskCopy is the working copy of the task whose branch is branch, beside copyIssue's own on the
-// rig's host (workspace.TaskLocation).
+// taskCopy is the shared working copy an earlier release made of the task whose branch is branch,
+// beside copyIssue's own on the rig's host (workspace.TaskLocations): the rig supervises no claim
+// of the issue, so it is the one copy a removal names.
 func (rig *copyRig) taskCopy(t *testing.T, branch string) workspace.Workspace {
 	t.Helper()
-	working, err := workspace.TaskLocation(rig.issueCopy(t), branch)
+	copies, err := workspace.TaskLocations(rig.issueCopy(t), branch, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return working
+	return copies[0]
 }
 
 // enqueue writes payload as a row of issue and answers it with the id the outbox gave it.

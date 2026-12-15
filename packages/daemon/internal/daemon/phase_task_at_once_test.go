@@ -103,17 +103,9 @@ func TestATaskDeliverySendsTheAgentNothingButItsPrompt(t *testing.T) {
 		r.boot()
 		implementer := r.dialShim(pauseRigBootToken(r.token(issue, claim.RoleImplementer)))
 		prompt := promptWithin(t, implementer, 5*time.Second)
-		if !strings.HasSuffix(prompt.Message, task) {
-			t.Fatalf("the implementer was prompted %q, want the next change's task, ending %q", prompt.Message, task)
+		if !strings.HasSuffix(prompt.Message, task) || !strings.HasPrefix(prompt.Message, "Start your working copy at this change's branch before you change a file: `legion working-copy --branch "+claim.IssueBranch(issue)+" --base main ") {
+			t.Fatalf("the implementer was prompted %q, want the next change's task, opening with the start of its own working copy and ending %q", prompt.Message, task)
 		}
-		implementer.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-		implementer.send(shimwire.AgentStart{})
-		implementer.send(shimwire.AgentEnd{})
-		implementer.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
-		r.eventually("the turn of the next change's task to raise the issue's branch-start mark to generation 1", func() bool {
-			recorded := r.recordOf(issue)
-			return recorded != nil && recorded.BranchStartedGeneration == 1
-		})
 	})
 }
 

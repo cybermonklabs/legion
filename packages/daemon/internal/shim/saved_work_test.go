@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // shimWith runs a shim of the pod's issue with env added to its environment, and answers the
@@ -33,7 +34,7 @@ func (pod *taskPod) launch(t *testing.T, change func(*shim.Config), env ...strin
 	child := newOMP(t)
 	cfg := config(t, path, child)
 	cfg.Env = append(append(fixtureenv.Isolated(pod.home), fakeOMPEnv+"=1", "FAKE_OMP_MARKER="+child.marker,
-		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+pod.issue, "LEGION_ISSUE=INFRA-1"), env...)
+		"FAKE_OMP_LOG="+child.log, "LEGION_WORKSPACE="+pod.issue, "LEGION_ISSUE=INFRA-1", workspace.AgentEnv+"="+pod.user), env...)
 	if change != nil {
 		change(&cfg)
 	}
@@ -104,7 +105,7 @@ func TestARestoringLaunchRestoresOnceWhateverItsReconnects(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(task, "task.txt")); err == nil {
 		t.Fatal("a reconnect made the task's copy again and restored it")
 	}
-	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1.d ") {
+	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1.d.agent.tester ") {
 		t.Fatalf("the remote's saved refs after a reconnect are %q, want the task copy's kept for its `legion working-copy`", refs)
 	}
 }
@@ -126,7 +127,7 @@ func TestARestoringLaunchLeavesATaskCopyPastItsBudgetToItsWorkingCopyCommand(t *
 	if _, err := os.Stat(filepath.Join(task, "task.txt")); err == nil {
 		t.Fatal("the task's copy was made again past the launch's restore budget")
 	}
-	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1.d ") {
+	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1.d.agent.tester ") {
 		t.Fatalf("the remote's saved refs are %q, want the task copy's kept for its `legion working-copy`", refs)
 	}
 }
@@ -167,7 +168,8 @@ func (pod *taskPod) unsavedWork(t *testing.T) string {
 }
 
 // freshCopies puts the issue's own working copy on a new commit at its branch, which leaves its
-// work beside it, and removes the task's working copy, as a new pod's disk holds them.
+// work beside it, and removes the session's working copy of the task, as a new pod's disk holds
+// them.
 func (pod *taskPod) freshCopies(t *testing.T, task string) {
 	t.Helper()
 	pod.jj(t, pod.issue, "new", "-R", pod.issue, "legion/INFRA-1@origin")
@@ -191,7 +193,7 @@ func TestAWorkspaceSaveFramePushesEachWorkingCopysUnsavedWork(t *testing.T) {
 	}
 	own := pod.jj(t, pod.issue, "log", "-R", pod.issue, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
 	taskHead := pod.jj(t, task, "log", "-R", task, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
-	want := []shimwire.SavedRef{{Ref: "refs/heads/legion-saved/INFRA-1/infra-1", Commit: own}, {Ref: "refs/heads/legion-saved/INFRA-1/infra-1.d", Commit: taskHead}}
+	want := []shimwire.SavedRef{{Ref: "refs/heads/legion-saved/INFRA-1/infra-1", Commit: own}, {Ref: "refs/heads/legion-saved/INFRA-1/infra-1.d.agent.tester", Commit: taskHead}}
 	if len(got.Saved) != 2 || got.Saved[0] != want[0] || got.Saved[1] != want[1] {
 		t.Fatalf("the save named %+v, want %+v", got.Saved, want)
 	}
@@ -240,7 +242,7 @@ func TestALaunchThatAsksNoRestoreLeavesTheSavedWork(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(task, "task.txt")); err == nil {
 		t.Fatal("the task's copy holds its saved edit with no restore asked for")
 	}
-	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1.d ") {
+	if refs := pod.savedRefs(t); !strings.Contains(refs, "refs/heads/legion-saved/INFRA-1/infra-1.d.agent.tester ") {
 		t.Fatalf("the remote's saved refs are %q, want the task's kept", refs)
 	}
 }

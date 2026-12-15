@@ -157,14 +157,11 @@ type StreamLateRefusal struct {
 // pending id (promptCopy), read where the acknowledgement is decided (acked): the fence passes
 // only an acknowledgement of the pending id (fenceOutcome), and the shim answers every prompt of
 // that id after the first from its record.
-// CarriedStart is whether the prompt carried the command that starts the working copy at the
-// issue's branch (keepCarried).
 type PromptAcked struct {
-	Claim        claim.Token
-	Generation   uint64
-	DeliveryID   string
-	CarriedStart bool
-	send         *sending
+	Claim      claim.Token
+	Generation uint64
+	DeliveryID string
+	send       *sending
 }
 
 // PromptRefused is a send's prompt refused, or lost to the transport, posted by the send's own
@@ -3204,7 +3201,6 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	// ended in an error keeps the task owed, and a send of it still in flight is still the only
 	// word on that send.
 	m.ranTask = m.claim.Pending.ID
-	m.raiseBranchStart(ctx)
 	again := m.claim.EndedWork.SentAgain == m.ranTask
 	if again {
 		m.claim.EndedWork.SentAgain = ""

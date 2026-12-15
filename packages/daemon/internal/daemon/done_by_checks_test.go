@@ -708,18 +708,13 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	}
 
 	// Item 5: the change runs to its merge, and the production check of that merge opens. The
-	// change's next worker, the implementer, takes its task with no second start of the working
-	// copy at the branch: the planner's send carried it, and the planner's turn raised the issue's
-	// mark to generation 2 (supervise's Deps.MarkBranchStarted), so the implementer's start,
-	// written after the mark, names no place, and its task names no `legion working-copy`.
+	// change's next worker, the implementer, takes its task with the start of its own working copy
+	// at the branch, as the planner's task carried it: each session starts a copy of its own.
 	implementer := r.worker(claim.RoleImplementer)
-	if task := r.taskOf(implementer); strings.Contains(task.Message, "legion working-copy") {
-		t.Fatalf("the task of %s names a start of the working copy once %s's send carried it: %q", implementer.token, planner.token, task.Message)
+	if task := r.taskOf(implementer); !strings.Contains(task.Message, "`legion working-copy --branch legion/"+first+" --base ") {
+		t.Fatalf("the task of %s names no start of its own working copy at the branch: %q", implementer.token, task.Message)
 	}
-	if marked := r.issueRow(first).BranchStartedGeneration; marked != 2 {
-		t.Fatalf("%s's mark of its start at the branch stands at generation %d once %s has its task, want 2", first, marked, implementer.token)
-	}
-	t.Logf("%s took its task of generation 2 with no second start, and %s's mark stands at generation 2", implementer.token, first)
+	t.Logf("%s took its task of generation 2 with the start of its own working copy", implementer.token)
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksSecondHead}, phase.Testing)
 	r.walkTesting(doneByChecksSecondHead)
 	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)

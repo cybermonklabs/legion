@@ -794,7 +794,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
-		plan.markBranchStarted = workflow.markBranchStarted
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		// The run's boot event, and from it on the state event of every write the run makes. The
 		// boot row is queued in a transaction of its own, which commits before either switch below
@@ -1845,10 +1844,6 @@ type plan struct {
 	// workflow, where neither is reported to anyone.
 	sessionLost       func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault func(c supervise.Claim, detail string)
-	// markBranchStarted raises the issue's mark that a turn ran of a task of its generation whose
-	// acknowledged prompt carried the start of the role's own working copy at its branch, the line
-	// of the next change's task that names `legion working-copy`; nil without a workflow.
-	markBranchStarted func(ctx context.Context, c supervise.Claim, d supervise.Delivery) error
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
 	// roles its own doc comment names; nil without a workflow, where nobody is told.
 	providerErrorRunReached func(c supervise.Claim, reason string)
@@ -3196,7 +3191,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		LaunchStarted:           p.launchStarted,
 		SessionLost:             p.sessionLost,
 		SessionStoreFault:       p.sessionStoreFault,
-		MarkBranchStarted:       p.markBranchStarted,
 		ProviderErrorRunReached: p.providerErrorRunReached,
 		SessionGone:             cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
 		RoleHolder:              roleHolderLookup(cfg.EnvoyURL, p.listener),

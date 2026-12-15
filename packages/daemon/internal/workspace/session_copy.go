@@ -58,6 +58,12 @@ func copyLocation(issue Workspace, branch string, agent claim.Agent) (Workspace,
 	if !claim.IsRole(claim.Role(agent)) || strings.Contains(string(agent), ".") {
 		return Workspace{}, fmt.Errorf("%q names no agent session of an issue, so it has no working copy", agent)
 	}
+	if branch == "" {
+		located := issue
+		located.Dir = filepath.Join(filepath.Dir(issue.Dir), CopyName(filepath.Base(issue.Dir), agent))
+		located.TaskCopy = true
+		return located, nil
+	}
 	located, err := taskLocation(issue, branch)
 	if err != nil {
 		return Workspace{}, err

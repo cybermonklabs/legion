@@ -3933,26 +3933,6 @@ func (w *workflowRuntime) sessionStoreFault(c supervise.Claim, detail string) {
 		intake.SessionStoreFault{Issue: c.Issue, Role: c.Role, Detail: detail}, "apply a session store fault", false)
 }
 
-// markBranchStarted raises the issue's mark to d's generation once a turn of a task of a next
-// change, written before the generation's start at the branch was sent, began, an acknowledged
-// prompt of the task having carried that start to its role (supervise's Deps.MarkBranchStarted,
-// record.Store.MarkBranchStarted). It answers nil only
-// once the mark has committed, in its own transaction under ctx, the machine's claim-write bound.
-// The store's statement only raises the mark, so a second task of the generation that raced the
-// first to it, and a late one of an earlier generation, change nothing. A claim of the controller and
-// one of no issue write no mark.
-func (w *workflowRuntime) markBranchStarted(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
-	if c.Issue == "" || c.Role == claim.RoleController {
-		return nil
-	}
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.MarkBranchStarted(ctx, tx, c.Issue, d.Generation)
-	}); err != nil {
-		return fmt.Errorf("mark that %s's working copy started at its branch in generation %d: %w", c.Issue, d.Generation, err)
-	}
-	return nil
-}
-
 // claimWriteRefused applies the fact that the store refused a claim write for good (supervise's
 // Deps.ClaimWriteRefused): the workflow tells the architect that providerErrorRunReached's rule
 // names and the controller (workflow's claimWriteRefused). The machine tells it inside the refused

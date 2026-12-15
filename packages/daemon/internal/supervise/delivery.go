@@ -382,21 +382,16 @@ type Delivery struct {
 	// before it changes a file: a task of a next change written before the generation's start at
 	// the branch ran, whose start row names the issue's branch and the base the branch moved to
 	// (RequestDeliver.StartAt). Every send carries the command the role runs for it
-	// (workingCopyLine), and changes no working copy itself; the issue's mark of the generation's
-	// start is raised once nothing can take back that a turn of this task, whose acknowledged
-	// prompt carried it, ran (raiseBranchStart). The zero value is a task that starts nothing: every
-	// other task. It is the delivery's own column (pending_task_deliveries.start_at), so a restart
+	// (workingCopyLine), and changes no working copy itself. The zero value is a task that starts
+	// nothing: every other task. It is the delivery's own column (pending_task_deliveries.start_at), so a restart
 	// between the queue and the send still carries the command.
 	StartAt StartAt
 }
 
 // StartAt is where a task's role starts its own working copy at its issue's branch
 // (Delivery.StartAt): the branch and its base (runtime.StartAt). A Bookmark of "" is no start.
-// Carried is whether a prompt of this task that carried the start command was acknowledged
-// (keepCarried), which the issue's mark waits on.
 type StartAt struct {
 	runtime.StartAt
-	Carried bool `json:"carried,omitempty"`
 }
 
 // Set is whether s names a start at all.
@@ -2441,9 +2436,7 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // (Delivery.StartAt) carries the command that starts the role's own working copy of the issue's
 // branch at the branch, at every send: each agent session works in a copy of its own, so each
 // session's copy is started by its own task, and a copy already at the branch is not moved
-// (workspace.StartAtBranch). The issue's mark that a turn of a task that carried the command ran
-// is raised once nothing can take back that such a turn ran (raiseBranchStart), for the readers
-// of the record.
+// (workspace.StartAtBranch).
 //
 // An answer of an earlier send can make this send moot before its prompt is written
 // (sending.resulted). The send checks before writing its prompt (answeredBeforePrompt); its unsent
@@ -2480,8 +2473,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		// its outcome's decision share one fresh context, one after another.
 		working := m.worker()
 		var err error
-		starts := d.StartAt.Set()
-		if starts {
+		if d.StartAt.Set() {
 			prompt = workingCopyLine(d, issue, true) + prompt
 		}
 		if err == nil && m.answeredBeforePrompt(send) {
@@ -2492,7 +2484,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 			err = conn.Prompt(sending, d.ID, prompt)
 			cancel()
 		}
-		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, CarriedStart: starts, send: send}
+		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, send: send}
 		if err != nil {
 			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Err: err, send: send}
 		}
@@ -2564,37 +2556,6 @@ func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 	m.log.Info("supervise: the working copy this task names was written again for the process it goes to; the task is sent naming the workspace that process works",
 		"delivery", p.ID, "issue", m.claim.Issue)
 	return nil
-}
-
-// raiseBranchStart raises the issue's mark to the pending task's generation
-// (Deps.MarkBranchStarted) where an acknowledged prompt of the task carried the command that starts
-// the working copy at the branch and a turn of the task ran that nothing can take back: from then
-// on the role has read the command. A confirmation a turn's start made is in doubt while the send
-// is unanswered, a prompt of the task waits on its result, or a restart's question stands behind
-// it (confirmationInDoubt, confirmingByQuestion): the turn may be another input's, Oh My Pi can
-// still answer the prompt busy, and that answer takes the confirmation back, so a mark raised on
-// it would stand with no role having read the command. So in practice the prompt's own clean
-// result raises it (promptResulted), and so does that result's confirmation of a task no turn was
-// matched to, before its claim write (confirmCarrying), since the turn ran whether or not the row
-// says so, and a turn's start that names the pending delivery with nothing outstanding; the
-// acknowledgement raises it where such a result or start came first (keepCarried). It runs in the
-// decision, under the claim-write bound (bounded), as the claim's own writes do. A failure fails
-// nothing: it is logged with the store's words, and a later task of the generation, which reads
-// no mark, carries the command again, which moves nothing in a working copy already at the branch
-// (workspace.StartAtBranch). Nil writes no mark.
-func (m *Machine) raiseBranchStart(ctx context.Context) {
-	p := m.claim.Pending
-	if m.deps.MarkBranchStarted == nil || p == nil || !p.StartAt.Carried || p.ConfirmedAt.IsZero() ||
-		m.confirmationInDoubt() || m.confirmingByQuestion {
-		return
-	}
-	c, d := m.current(), *p
-	writing, cancel := m.bounded(ctx)
-	defer cancel()
-	if err := m.deps.MarkBranchStarted(writing, c, d); err != nil {
-		m.log.Warn("supervise: the daemon's store did not take the issue's mark of its start at the branch; a later task of the generation carries the start command again",
-			"delivery", d.ID, "issue", c.Issue, "generation", d.Generation, "branch", d.StartAt.Bookmark, "error", err)
-	}
 }
 
 // confirmCarrying records that the pending delivery's turn started: the claim and the delivery
@@ -2678,7 +2639,6 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 		m.log.Info("supervise: a turn took the prompt that told the agent what its relaunch ended",
 			"delivery", p.ID, "cause", e.Cause, "ended", e.Generation)
 	}
-	m.raiseBranchStart(ctx)
 	method := m.pendingWriteMethod()
 	if err := m.saved(m.claimWriteFailed(method, m.putClaimAndPending(ctx))); err != nil {
 		return err
@@ -2789,9 +2749,7 @@ func (m *Machine) turnAnswers() (news []byte, basis turnBasis) {
 // wherever the confirmation stands in memory, its write landed or owed; a write the rule refuses
 // builds the machine again over the row, which holds no confirmation.
 func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
-	m.confirmingByQuestion = true
 	err := m.confirmCarrying(ctx, news)
-	m.confirmingByQuestion = false
 	if m.refusal == nil {
 		m.doubtConfirmation(m.claim.Pending.ID, doubtEventQuestion)
 	}

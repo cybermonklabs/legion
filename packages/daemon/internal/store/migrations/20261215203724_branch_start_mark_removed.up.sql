@@ -1,0 +1,19 @@
+-- 20261215203724_branch_start_mark_removed.up.sql — no mark of a next change's start at the branch.
+--
+-- issues.branch_started_generation was the newest generation of the issue in which a turn ran of a
+-- task whose prompt carried the start of the working copy at the issue's branch, so later tasks of
+-- that generation went without the start and the one working copy every role shared moved once.
+-- Each agent session now works in a working copy of its own, so every task of a next change carries
+-- the start, and nothing reads or writes the mark: the column goes.
+--
+-- The release before reads the column on every read of an issue. The way back adds it again at its
+-- default, 0, which that release reads as no task of any generation having carried the start, so
+-- its next task of a next change carries the start again, which moves nothing in a working copy
+-- already at the branch; and it deletes this migration's version row.
+--
+-- begin;
+-- alter table issues add column branch_started_generation bigint not null default 0
+--   constraint issues_branch_started_generation_check check (branch_started_generation >= 0);
+-- delete from schema_version where version = 20261215203724;
+-- commit;
+alter table issues drop column branch_started_generation;

@@ -263,58 +263,6 @@ func wantRetiredOnce(h *harness, id string, prompts int) {
 	wantNoLine(h, ResentInDoubtLine)
 }
 
-// firstMarkGate holds the first read of the issue's mark of its start at the branch
-// (Deps.BranchStarted) until the test answers it, and lets every later one through: the send a
-// rebuild forgets waits at its read, before its prompt, and the send after the bound reads at
-// once. The answer is the held read's error, nil to let it through.
-type firstMarkGate struct {
-	entered chan string
-	answer  chan error
-	calls   atomic.Int32
-}
-
-func (g *firstMarkGate) read(ctx context.Context, c Claim, _ Delivery) (bool, error) {
-	if g.calls.Add(1) == 1 {
-		g.entered <- string(c.Token)
-		select {
-		case err := <-g.answer:
-			if err != nil {
-				return false, err
-			}
-		case <-ctx.Done():
-			return false, ctx.Err()
-		}
-	}
-	return false, nil
-}
-
-// readingInDoubt is a next change's task whose send waits at its read of the issue's mark
-// (firstMarkGate) when a turn starts: the turn is taken for the task's and confirms it with the
-// send in flight, and then a claim write of another decision is refused (refuseAReady), so the
-// machine is built again over the stored row, which holds the confirmation, with the send
-// forgotten (giveBackHeld). The read is still held. It answers the delivery in doubt.
-func readingInDoubt(t *testing.T) (*harness, *firstMarkGate, string) {
-	t.Helper()
-	gate := &firstMarkGate{entered: make(chan string, 1), answer: make(chan error, 1)}
-	h, s := refusingHarness(t, queuedClaim(), func(h *harness) {
-		h.deps.BranchStarted = gate.read
-	})
-	h.reach(StateReady)
-	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "implement the plan", Phase: phase.Implementing, Generation: 7,
-		StartAt: nextChangeAt}); err != nil {
-		t.Fatalf("queue the phase task: %v", err)
-	}
-	waitFor(t, "the task's read of the issue's mark", gate.entered)
-	doubt := h.pending().ID
-	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token}); err != nil {
-		t.Fatalf("the turn's start: %v", err)
-	}
-	wantStoredConfirmed(h, doubt)
-	refuseAReady(h, s)
-	wantStoredConfirmed(h, doubt)
-	return h, gate, doubt
-}
-
 // restartedInDoubt is workingInDoubt whose turn then ends with no result behind it: the daemon
 // restarted while the turn that confirmed deliver's task ran, and the task is not retired at that
 // turn's end, since it waits for its own result. It answers the delivery in doubt.
@@ -437,41 +385,6 @@ func TestARestoredDoubtGoesOutAgainWhenNoResultComes(t *testing.T) {
 		h.advance(pastARestartsBound)
 
 		wantResentInDoubt(h, doubt, before, doubtByRestart)
-	})
-
-	t.Run("refused write while the send reads the issue's mark", func(t *testing.T) {
-		h, gate, doubt := readingInDoubt(t)
-		before := len(h.prompts())
-
-		// The forgotten send still waits at its read, so no decision here waits for it.
-		wantWindowAnswer(t, "the turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
-		wantStillInDoubt(h, doubt, "the turn's end")
-		h.clock.Advance(pastTheWindowsBound)
-		gate.answer <- errBoom
-		h.settle(h.m)
-
-		wantResentInDoubt(h, doubt, before, doubtByRefusedWrite)
-	})
-
-	t.Run("the forgotten send lands inside the bound", func(t *testing.T) {
-		h, gate, doubt := readingInDoubt(t)
-
-		wantWindowAnswer(t, "the turn's end", h.m.Handle(h.ctx, StreamTurnEnd{Claim: h.token}))
-		wantStillInDoubt(h, doubt, "the turn's end")
-		gate.answer <- nil // the forgotten send's read goes through, and its prompt is acknowledged
-		h.settle(h.m)
-		if sent := h.wantPrompts(1)[0]; sent.DeliveryID != doubt {
-			t.Fatalf("fixture: the forgotten send went out as %+v, want under the delivery in doubt %s", sent, doubt)
-		}
-		wantStillInDoubt(h, doubt, "the forgotten send's acknowledgement")
-		wantWindowAnswer(t, "the task's result", h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: doubt, AgentInvoked: true}))
-		if p := h.claim().Pending; p != nil {
-			t.Fatalf("after the task's own result the claim holds %+v, want %s retired at it", p, doubt)
-		}
-		h.advance(pastTheWindowsBound)
-
-		wantRetiredOnce(h, doubt, 1)
-		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRefusedWrite)
 	})
 
 	t.Run("neither line where no confirmation is in doubt", func(t *testing.T) {

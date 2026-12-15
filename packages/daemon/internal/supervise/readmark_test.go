@@ -5,7 +5,6 @@ package supervise
 // These tests pin when the mark is set, kept and cleared, and the run a claim serves because of it.
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -480,17 +479,11 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// mark is the task's start at the branch, which another task of its generation carried, so
-		// each send of it reads the issue's mark; the re-send cannot read it.
-		mark bool
 		// confirmed is the re-send's turn starting while it is in flight, which the given-up
 		// prompt still outstanding keeps confirmed until that prompt's refusal.
 		confirmed bool
 		resend    func(h *harness)
 	}{
-		{name: "the re-send's read of the issue's mark fails", mark: true, resend: func(h *harness) {
-			h.observe(runtime.Alive)
-		}},
 		{name: "the transport loses the re-send", resend: func(h *harness) {
 			h.conn.FailPrompt(errBoom)
 			h.observe(runtime.Alive)
@@ -521,27 +514,13 @@ func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			failReads := false
-			if tc.mark {
-				h.deps.BranchStarted = func(context.Context, Claim, Delivery) (bool, error) {
-					if failReads {
-						return false, errBoom
-					}
-					return true, nil
-				}
-				h.restart()
-			}
 			h.reach(StateReady)
 			base := len(h.prompts())
 			deliver := RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7}
-			if tc.mark {
-				deliver.StartAt = nextChangeAt
-			}
 			h.must(deliver)
 			first := h.wantPrompts(base + 1)[base]
 			h.advance(2 * testRPC)
 
-			failReads = tc.mark
 			tc.resend(h)
 			if p := h.pending(); p.DeliveredAt.IsZero() || p.ConfirmedAt.IsZero() == tc.confirmed {
 				t.Fatalf("pending after the lost re-send = %+v, want it under the given-up prompt's mark, confirmed %v", p, tc.confirmed)
