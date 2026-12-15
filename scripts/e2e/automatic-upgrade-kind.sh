@@ -31,7 +31,8 @@
 # (control_step below, upgradeControls in the driver). Each run prints `== <step>`, what it read,
 # and `ok <step>` or `FAIL <step>: <why>`. AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR (default a fresh
 # /tmp directory, kept and printed) keeps the transcript and, for each run, the driver's output,
-# report.json, each boot's daemon log, every model request and, on a failure, what the cluster held.
+# report.json, each boot's daemon log, every model request, the logs of every pod the run starts
+# (keep_pod_logs) and, on a failure, what the cluster held.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -85,6 +86,7 @@ work=$(mktemp -d "/tmp/legion-e2e-automatic-upgrade.$$.XXXXXXXX")
 pg=$cluster-pg
 new_tag=legion-e2e-upgrade:$cluster
 driver=
+keeper=
 check=setup
 started=$SECONDS
 check_started=$SECONDS
@@ -99,6 +101,7 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 # teardown keeps the cluster's evidence for it as it does for a failure.
 cleanup() {
   local status=$?
+  [ -z "$keeper" ] || kill "$keeper" 2>/dev/null || true
   docker rm -f -v "$pg" ${driver:+"$driver"} >/dev/null 2>&1 || true
   kind_sandbox_teardown "$(run_status "$status")" "$evidence"
   docker rmi "$new_tag" >/dev/null 2>&1 || true
@@ -204,6 +207,32 @@ pg_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}
 note "Postgres $pg at $pg_ip on the kind network: the daemon's store by its name, the pods' session database by its address"
 pass
 
+# copy_pod_logs OUT copies into OUT/pods what the kind node holds of the legion namespace's pods:
+# each container's log, which the kubelet keeps under /var/log/pods and deletes with its pod, into
+# OUT/pods/containers; and each log file under the role state homes of each pod's issue volume
+# (scratch/state/<slot>, every role's XDG_STATE_HOME, where Oh My Pi writes its own log and with it
+# the lines of each plugin), which kind's local-path provisioner keeps under
+# /var/local-path-provisioner/<claim>_legion_<pod>-issue and deletes with its pod, into
+# OUT/pods/volumes. Each copy replaces the one before it, so a pod that went keeps the copy taken
+# last before it went.
+copy_pod_logs() {
+  local out=$1/pods
+  mkdir -p "$out/containers" "$out/volumes"
+  docker exec "$kind_node" sh -c 'cd /var/log/pods && find . -path "./legion_*" -type f -name "*.log" -print0 | xargs -0r tar -cf - --' 2>/dev/null |
+    tar -xf - -C "$out/containers" 2>/dev/null || true
+  docker exec "$kind_node" sh -c 'cd /var/local-path-provisioner && find . -path "./*_legion_*/scratch/state/*" -type f -name "*.log" -print0 | xargs -0r tar -cf - --' 2>/dev/null |
+    tar -xf - -C "$out/volumes" 2>/dev/null || true
+}
+
+# keep_pod_logs OUT runs copy_pod_logs OUT every 5 s until it is killed, so the evidence holds the
+# logs of every pod a run starts, the role pods a release or an update round deletes among them.
+keep_pod_logs() {
+  while :; do
+    copy_pod_logs "$1"
+    sleep 5
+  done
+}
+
 # run_driver runs the driver once, for the proof (positive) or one control, in a container of the
 # image the run starts from (which holds the git its git server runs) on the kind network beside the
 # node, after deleting what an earlier run left in the legion namespace. It reads the cluster
@@ -223,6 +252,8 @@ run_driver() {
   host=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$driver")
   [ -n "$host" ] || fail "docker names no address of $driver on the kind network"
   (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")
+  keep_pod_logs "$out" &
+  keeper=$!
   set +e
   docker exec -e LEGION_E2E_HOST="$host" -e LEGION_E2E_UPGRADE_CONTROL="$control" \
     -e LEGION_E2E_DAEMON_LOG="$out/daemon.log" \
@@ -235,6 +266,10 @@ run_driver() {
     tee "$out/proof.log"
   status=${PIPESTATUS[0]}
   set -e
+  kill "$keeper" 2>/dev/null || true
+  wait "$keeper" 2>/dev/null || true
+  keeper=
+  copy_pod_logs "$out"
   docker rm -f -v "$driver" >/dev/null 2>&1 || true
   driver=
   if [ -z "$control" ]; then
