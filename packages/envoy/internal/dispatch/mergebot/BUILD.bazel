@@ -9,7 +9,6 @@ go_library(
         "departure_evidence.go",
         "group.go",
         "intervals.go",
-        "intervals_fast.go",  # keep
         "modes.go",
         "order.go",
         "outcome_cause.go",

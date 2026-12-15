@@ -465,7 +465,7 @@ func (b *treePass) treeCIRuns(ctx context.Context, c TreeCheck) ([]StagingRun, e
 // A later-visible earlier id after that is still an extra.
 func (b *treePass) treeCIRun(ctx context.Context, c TreeCheck, now time.Time) (StagingRun, bool, error) {
 	unbound := c.CIRun == 0 && c.State != TreeDone
-	if unbound && now.Sub(c.SendingAt) < IntentRunSettle {
+	if unbound && now.Sub(c.SendingAt) < b.intervals().IntentRunSettle {
 		return StagingRun{}, false, nil
 	}
 	runs, err := b.treeCIRuns(ctx, c)
