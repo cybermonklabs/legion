@@ -4635,11 +4635,9 @@ type Store interface {
 	// DropStaleLateCounts drops each late count of project kept more than LateCountKept ago and
 	// answers them; several projects' daemons share one database, so it drops only project's rows.
 	DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
-	// LateCountsAwaiting is each late count that awaits the final totals of the launch key, locked
-	// for the rest of tx.
-	LateCountsAwaiting(ctx context.Context, tx pgx.Tx, key LaunchKey) ([]LateCount, error)
-	// PendingLateCounts is every late count of project, locked for the rest of tx: the boot counts
-	// those a stop between a final's write and its count left waiting (workflow's CountStoredFinals).
+	// PendingLateCounts is each late count of project with at least one awaited final already kept,
+	// locked for the rest of tx: the boot counts those a stop between a final's write and its count
+	// left waiting (workflow's CountStoredFinals).
 	PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
 	// DropLateCount drops the late count kept under the record id.
 	DropLateCount(ctx context.Context, tx pgx.Tx, id string) error

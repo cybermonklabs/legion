@@ -89,12 +89,11 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 	s := &supervision{
 		log:        quietLogger(),
 		supervisor: sup,
-		finalKept: func(context.Context, pgx.Tx, record.LaunchKey, record.LaunchRead) error {
+		finalKept: func(context.Context, pgx.Tx) error {
 			return nil
 		},
 	}
 
-	read := record.LaunchRead{Totals: shimwire.Totals{}, At: time.Now()}
 	var done sync.WaitGroup
 	for i := range counts {
 		token, err := claim.NewToken("legion", fmt.Sprintf("LEGION-%d", i+1), claim.RolePlanner)
@@ -105,7 +104,7 @@ func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *t
 		done.Add(1)
 		go func() {
 			defer done.Done()
-			s.countLateFinal(key, read)
+			s.countLateFinal(key)
 		}()
 	}
 
@@ -221,7 +220,7 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 	observer := databaseSession(t, dsn, "late-count ordering observer")
 	done := make(chan struct{})
 	go func() {
-		s.countLateFinal(key, final)
+		s.countLateFinal(key)
 		close(done)
 	}()
 	if !testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {

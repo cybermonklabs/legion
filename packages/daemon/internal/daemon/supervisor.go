@@ -578,7 +578,7 @@ func (s *supervision) keepFinal(final stream.FinalTotals) {
 	done := s.supervisor.finals.begin(key)
 	go func() {
 		if s.writeFinal(final, key, read, profile, done) {
-			s.countLateFinal(key, read)
+			s.countLateFinal(key)
 		}
 	}()
 }
@@ -603,9 +603,9 @@ func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey,
 	return true
 }
 
-// countLateFinal counts, once read is kept as the final totals of the launch key, each step whose
-// end kept a late count (supervision.finalKept), in a transaction under the fact lock, bounded by
-// keepFinalBound. If that transaction fails, a later count pass or boot retries from stored finals.
+// countLateFinal settles pending counts after the launch key's final totals are kept
+// (supervision.finalKept), in a transaction under the fact lock, bounded by keepFinalBound.
+// If that transaction fails, a later count pass or boot retries from stored finals.
 //
 // It takes the pool's fact turn before it begins the transaction, as every fact does
 // (store.Pool.FactTurn, intake.ApplyFact). The transaction holds the fact lock until it commits,
@@ -617,7 +617,7 @@ func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey,
 // already kept before this runs (writeFinal in keepFinal), so a ctx that ends while it waits for
 // the turn — the bound passed, or the daemon stopping — leaves the line holding nothing, and the
 // count is retried the next time a final is kept or counted.
-func (s *supervision) countLateFinal(key record.LaunchKey, read record.LaunchRead) {
+func (s *supervision) countLateFinal(key record.LaunchKey) {
 	if s.finalKept == nil {
 		return
 	}
@@ -637,7 +637,7 @@ func (s *supervision) countLateFinal(key record.LaunchKey, read record.LaunchRea
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
-		return s.finalKept(ctx, tx, key, read)
+		return s.finalKept(ctx, tx)
 	}); err != nil {
 		notCounted(err)
 	}

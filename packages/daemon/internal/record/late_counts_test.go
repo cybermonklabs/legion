@@ -1,6 +1,7 @@
 package record
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 
@@ -30,12 +31,16 @@ func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
 	}
 	awaiting := func(t *testing.T, tx pgx.Tx, key LaunchKey) []string {
 		t.Helper()
-		counts, err := store.LateCountsAwaiting(t.Context(), tx, key)
+		rows, err := tx.Query(t.Context(), `select id from step_late_counts where agent = $1 and $2 = any(awaits) order by id`, string(key.Claim), int64(key.Generation))
 		must(t, err)
+		defer rows.Close()
 		ids := []string{}
-		for _, count := range counts {
-			ids = append(ids, count.Record.ID)
+		for rows.Next() {
+			var id string
+			must(t, rows.Scan(&id))
+			ids = append(ids, id)
 		}
+		must(t, rows.Err())
 		return ids
 	}
 	const first, second = "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", "25f62afd-6a38-5b4e-b39c-d02c62e3eac4"
@@ -53,10 +58,12 @@ func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
 				t.Fatalf("the late counts awaiting %s at %d = %v, want %v", tc.key.Claim, tc.key.Generation, got, tc.want)
 			}
 		}
-		counts, err := store.LateCountsAwaiting(t.Context(), tx, LaunchKey{Claim: agent, Generation: 2})
-		must(t, err)
-		if want := count(first, 2); len(counts) != 1 || !reflect.DeepEqual(counts[0], want) {
-			t.Fatalf("the late count kept = %+v, want %+v", counts, want)
+		var stored LateCount
+		var raw []byte
+		must(t, tx.QueryRow(t.Context(), `select count from step_late_counts where id = $1`, first).Scan(&raw))
+		must(t, json.Unmarshal(raw, &stored))
+		if want := count(first, 2); !reflect.DeepEqual(stored, want) {
+			t.Fatalf("the late count kept = %+v, want %+v", stored, want)
 		}
 		must(t, store.KeepLateCount(t.Context(), tx, count(first, 3)))
 		if got := awaiting(t, tx, LaunchKey{Claim: agent, Generation: 2}); len(got) != 0 {

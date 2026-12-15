@@ -294,7 +294,7 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 			finals: []bool{true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, used, awaits := stepSpans(agent, tc.began, tc.now, tc.starting, tc.reads)
+			got, used, awaits := stepSpans(agent, tc.began, tc.now, tc.starting, tc.reads, nil)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("stepSpans = %+v, want %+v", got, tc.want)
 			}
@@ -390,20 +390,20 @@ func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 		return err
 	})
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx, record.LaunchKey{Claim: agent, Generation: 2}, record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 3))})
+		return engine.CountLateFinal(ctx, tx)
 	}); err != nil {
 		t.Fatalf("count the final totals: %v", err)
 	}
 	var lines []map[string]any
 	for line := range strings.SplitSeq(logged.String(), "\n") {
 		var entry map[string]any
-		if line == "" || json.Unmarshal([]byte(line), &entry) != nil || entry["msg"] != "workflow: a step's late count is dropped, the final totals it awaited are still missing, so its record does not know its calls" {
+		if line == "" || json.Unmarshal([]byte(line), &entry) != nil || entry["msg"] != LateCountDroppedLine {
 			continue
 		}
 		lines = append(lines, entry)
 	}
-	if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["issue"] != stale.Issue ||
-		lines[0]["step"] != stale.Record.ID || lines[0]["agent"] != agent ||
+	if !strings.Contains(LateCountDroppedLine, "missing") || len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["issue"] != stale.Issue ||
+		lines[0]["step"] != stale.Record.ID || lines[0]["agent"] != agent || lines[0]["reason"] != "final totals missing" ||
 		!reflect.DeepEqual(lines[0]["awaited"], []any{float64(2)}) || lines[0]["bound"] != float64(record.LateCountKept) {
 		t.Fatalf("the drop logged %v, want one Warn line naming issue %s, step %s, agent %s, awaited [2] and the bound %s", lines, stale.Issue, stale.Record.ID, agent, record.LateCountKept)
 	}
@@ -450,7 +450,7 @@ func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 	})
 	interrupted := errors.New("interrupt the count transaction")
 	err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := engine.CountLateFinal(ctx, tx, key, final); err != nil {
+		if err := engine.CountLateFinal(ctx, tx); err != nil {
 			return err
 		}
 		return interrupted
@@ -463,7 +463,7 @@ func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 		return err
 	})
 	err = store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx, record.LaunchKey{Claim: "another-claim", Generation: 1}, final)
+		return engine.CountLateFinal(ctx, tx)
 	})
 	if err != nil {
 		t.Fatalf("reconsider the stale count: %v", err)
@@ -550,7 +550,7 @@ func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 		final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, callsN))}
 		seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().KeepFinal(t.Context(), tx, key, final, "") })
 		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.CountLateFinal(ctx, tx, key, final)
+			return engine.CountLateFinal(ctx, tx)
 		}); err != nil {
 			t.Fatalf("count launch %d: %v", key.Generation, err)
 		}
@@ -560,11 +560,15 @@ func TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives(t *testing.T) {
 				t.Fatalf("the first final wrote %+v before the other arrived", writes)
 			}
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				remaining, err := record.NewStore().LateCountsAwaiting(t.Context(), tx, record.LaunchKey{Claim: key.Claim, Generation: 3})
-				if err != nil {
+				var raw []byte
+				if err := tx.QueryRow(t.Context(), `select count from step_late_counts where id = $1`, count.Record.ID).Scan(&raw); err != nil {
 					return err
 				}
-				if len(remaining) != 1 || len(remaining[0].Awaits) != 1 || remaining[0].Spans[0].End == nil {
+				var remaining record.LateCount
+				if err := json.Unmarshal(raw, &remaining); err != nil {
+					return err
+				}
+				if len(remaining.Awaits) != 1 || remaining.Awaits[0].Generation != 3 || remaining.Spans[0].End == nil {
 					return fmt.Errorf("the re-kept count = %+v, want the first final and the second launch still awaited", remaining)
 				}
 				return nil
@@ -613,7 +617,7 @@ func TestALateFinalWaitsForTheEndingFactsLock(t *testing.T) {
 			if err := intake.SerializeFacts(ctx, tx); err != nil {
 				return err
 			}
-			return engine.CountLateFinal(ctx, tx, key, final)
+			return engine.CountLateFinal(ctx, tx)
 		})
 	}()
 	id := testwait.Receive(t, "the late count's transaction", pid)
@@ -657,7 +661,7 @@ func TestAStaleCountReportsOnlyTheFinalTotalsStillMissing(t *testing.T) {
 		return err
 	})
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx, record.LaunchKey{Claim: "another-claim", Generation: 1}, final)
+		return engine.CountLateFinal(ctx, tx)
 	}); err != nil {
 		t.Fatalf("reconsider the stale count: %v", err)
 	}
@@ -668,7 +672,7 @@ func TestAStaleCountReportsOnlyTheFinalTotalsStillMissing(t *testing.T) {
 			lines = append(lines, entry)
 		}
 	}
-	if len(lines) != 1 || lines[0]["msg"] != "workflow: a step's late count is dropped, the final totals it awaited are still missing, so its record does not know its calls" || !reflect.DeepEqual(lines[0]["awaited"], []any{float64(3)}) {
+	if !strings.Contains(LateCountDroppedLine, "missing") || len(lines) != 1 || lines[0]["msg"] != LateCountDroppedLine || !reflect.DeepEqual(lines[0]["awaited"], []any{float64(3)}) {
 		t.Fatalf("the stale count logged %v, want one warning naming only generation 3, whose final was not kept", lines)
 	}
 	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
@@ -691,10 +695,13 @@ func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
 		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
 			return err
 		}
-		return record.NewStore().KeepFinal(t.Context(), tx, key, kept, "")
+		if err := record.NewStore().KeepFinal(t.Context(), tx, key, kept, ""); err != nil {
+			return err
+		}
+		return record.NewStore().KeepFinal(t.Context(), tx, key, repeated, "")
 	})
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx, key, repeated)
+		return engine.CountLateFinal(ctx, tx)
 	}); err != nil {
 		t.Fatalf("count the repeated frame: %v", err)
 	}
@@ -731,7 +738,7 @@ func TestALateCountUsesTheFinalsSetModel(t *testing.T) {
 		return record.NewStore().KeepFinal(t.Context(), tx, key, final, "")
 	})
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx, key, final)
+		return engine.CountLateFinal(ctx, tx)
 	}); err != nil {
 		t.Fatalf("count the final: %v", err)
 	}
@@ -759,11 +766,11 @@ func TestAnUncountableLateFinalIsNotDroppedSilently(t *testing.T) {
 		return record.NewStore().KeepFinal(t.Context(), tx, key, final, "")
 	})
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx, key, final)
+		return engine.CountLateFinal(ctx, tx)
 	}); err != nil {
 		t.Fatalf("count the final: %v", err)
 	}
-	if !strings.Contains(logged.String(), "its kept totals cannot be counted") ||
+	if !strings.Contains(LateCountUncountableLine, "cannot be counted") || !strings.Contains(logged.String(), LateCountUncountableLine) ||
 		!strings.Contains(logged.String(), `"reason":"outside-form calls changed"`) ||
 		!strings.Contains(logged.String(), count.Issue) || !strings.Contains(logged.String(), count.Record.ID) {
 		t.Fatalf("the uncountable final logged %s, want a warning naming the reason, issue and step", logged.String())
@@ -789,7 +796,7 @@ func TestACountPassRecoversAnUnrelatedStoredFinal(t *testing.T) {
 		return record.NewStore().KeepFinal(t.Context(), tx, key, final, "")
 	})
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx, record.LaunchKey{Claim: "another-claim", Generation: 1}, final)
+		return engine.CountLateFinal(ctx, tx)
 	}); err != nil {
 		t.Fatalf("run an unrelated count pass: %v", err)
 	}
@@ -863,11 +870,11 @@ func TestAStaleCountWithUncountableStoredFinalIsReported(t *testing.T) {
 		return err
 	})
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CountLateFinal(ctx, tx, record.LaunchKey{Claim: "another-claim", Generation: 1}, final)
+		return engine.CountLateFinal(ctx, tx)
 	}); err != nil {
 		t.Fatalf("reconsider the stale count: %v", err)
 	}
-	if !strings.Contains(logged.String(), "its kept totals cannot be counted") ||
+	if !strings.Contains(LateCountUncountableLine, "cannot be counted") || !strings.Contains(logged.String(), LateCountUncountableLine) ||
 		!strings.Contains(logged.String(), `"reason":"outside-form calls changed"`) ||
 		!strings.Contains(logged.String(), count.Issue) || !strings.Contains(logged.String(), count.Record.ID) {
 		t.Fatalf("the uncountable stale final logged %s, want a warning naming the reason, issue and step", logged.String())

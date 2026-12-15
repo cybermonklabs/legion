@@ -188,11 +188,10 @@ func keepingPointless(spans []launchSpan) bool {
 	return answers == nil
 }
 
-// CountLateFinal settles this project's pending counts from the final totals the store holds, after
-// a launch's final was kept. Each count pass also recovers any other count whose earlier count
-// transaction failed (CountStoredFinals), and first resolves stale counts (dropStaleLateCounts).
-// The frame's key and read identify the trigger, but the store holds the authoritative first final.
-func (e *Engine) CountLateFinal(ctx context.Context, tx pgx.Tx, _ record.LaunchKey, _ record.LaunchRead) error {
+// CountLateFinal settles this project's pending counts from final totals the store holds, after a
+// launch's final was kept. Each pass also recovers counts whose earlier transaction failed
+// (CountStoredFinals), and first resolves stale counts (dropStaleLateCounts).
+func (e *Engine) CountLateFinal(ctx context.Context, tx pgx.Tx) error {
 	if err := e.dropStaleLateCounts(ctx, tx); err != nil {
 		return err
 	}

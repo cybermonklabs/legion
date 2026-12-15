@@ -273,12 +273,8 @@ type spanRead struct {
 // kept yet, is awaited too when pending marks its final totals as on the way (FactPendingFinals):
 // its shim closed during the fact's read and its final totals' write can still be under way. A live
 // launch with no such mark is not awaited, since a later read of it would count calls the step did
-// not make. pending is optional; omitted, no live launch is awaited.
-func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool, reads FactReads, pending ...FactPendingFinals) (spans []launchSpan, used []spanRead, awaits []record.AwaitedEnd) {
-	var pend FactPendingFinals
-	if len(pending) > 0 {
-		pend = pending[0]
-	}
+// not make.
+func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool, reads FactReads, pending FactPendingFinals) (spans []launchSpan, used []spanRead, awaits []record.AwaitedEnd) {
 	var generations []uint64
 	if began.Live {
 		generations = append(generations, began.Generation)
@@ -317,7 +313,7 @@ func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaun
 		if end != nil {
 			span.end = &end.Totals
 			used = append(used, spanRead{key: key, read: *end, final: final})
-		} else if (!liveNow && !(starting && generation == now.Generation)) || (liveNow && pend[key]) {
+		} else if (!liveNow && !(starting && generation == now.Generation)) || (liveNow && pending[key]) {
 			awaits = append(awaits, record.AwaitedEnd{Span: len(spans), Generation: generation})
 		}
 		known := []*shimwire.Totals{span.end, span.start}

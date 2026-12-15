@@ -100,33 +100,6 @@ func (s *Postgres) DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project s
 	return dropped, rows.Err()
 }
 
-// LateCountsAwaiting is each late count that awaits the final totals of the launch key, locked
-// for the rest of tx.
-func (s *Postgres) LateCountsAwaiting(ctx context.Context, tx pgx.Tx, key LaunchKey) ([]LateCount, error) {
-	if key.Generation == 0 || key.Generation > math.MaxInt64 {
-		return nil, nil
-	}
-	rows, err := tx.Query(ctx, `select count from step_late_counts where agent = $1 and $2 = any(awaits) order by id for update`,
-		string(key.Claim), int64(key.Generation))
-	if err != nil {
-		return nil, fmt.Errorf("read the late counts awaiting %s at %d: %w", key.Claim, key.Generation, err)
-	}
-	defer rows.Close()
-	var counts []LateCount
-	for rows.Next() {
-		var encoded []byte
-		if err := rows.Scan(&encoded); err != nil {
-			return nil, fmt.Errorf("read a late count awaiting %s at %d: %w", key.Claim, key.Generation, err)
-		}
-		var count LateCount
-		if err := json.Unmarshal(encoded, &count); err != nil {
-			return nil, fmt.Errorf("decode a late count awaiting %s at %d: %w", key.Claim, key.Generation, err)
-		}
-		counts = append(counts, count)
-	}
-	return counts, rows.Err()
-}
-
 // PendingLateCounts is every late count of project with at least one awaited final already kept,
 // locked for the rest of tx. A boot or a later count pass can then finish a count whose earlier
 // count transaction did not commit, without scanning counts that have no new totals.
