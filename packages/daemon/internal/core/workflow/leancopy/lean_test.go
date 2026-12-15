@@ -102,6 +102,7 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.valid_report_advances_coverage_24", "Workflow.valid_report_advances_coverage_25",
 	"Workflow.valid_report_advances_coverage_26", "Workflow.valid_report_advances_coverage_27",
 	"Workflow.enters_from", "Workflow.busy_review_entry", "Workflow.merge_entry_clears_retro_hold",
+	"Workflow.enters", "Workflow.start_point", "Workflow.agent_available",
 )
 
 func TestLean_enters_from(t *testing.T)       { proofs.Check(t, "Workflow.enters_from") }
@@ -109,10 +110,21 @@ func TestLean_busy_review_entry(t *testing.T) { proofs.Check(t, "Workflow.busy_r
 func TestLean_merge_entry_clears_retro_hold(t *testing.T) {
 	proofs.Check(t, "Workflow.merge_entry_clears_retro_hold")
 }
+func TestLean_enters(t *testing.T)          { proofs.Check(t, "Workflow.enters") }
+func TestLean_start_point(t *testing.T)     { proofs.Check(t, "Workflow.start_point") }
+func TestLean_agent_available(t *testing.T) { proofs.Check(t, "Workflow.agent_available") }
 
 var restated = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.Restated",
 	"Workflow.Witnesses.live_hold_keeps_record_and_obligations", "Workflow.Witnesses.held_pass_ends_run",
-	"Workflow.Witnesses.late_review_reports_step", "Workflow.Witnesses.row_falls_back_to_latest_run")
+	"Workflow.Witnesses.late_review_reports_step", "Workflow.Witnesses.row_falls_back_to_latest_run",
+	"Workflow.Witnesses.busy_retro_start_empties_told_record", "Workflow.Witnesses.busy_retro_start_holds_for_open_child")
+
+func TestLean_Witnesses_busy_retro_start_empties_told_record(t *testing.T) {
+	restated.Check(t, "Workflow.Witnesses.busy_retro_start_empties_told_record")
+}
+func TestLean_Witnesses_busy_retro_start_holds_for_open_child(t *testing.T) {
+	restated.Check(t, "Workflow.Witnesses.busy_retro_start_holds_for_open_child")
+}
 
 func TestLean_Witnesses_live_hold_keeps_record_and_obligations(t *testing.T) {
 	restated.Check(t, "Workflow.Witnesses.live_hold_keeps_record_and_obligations")

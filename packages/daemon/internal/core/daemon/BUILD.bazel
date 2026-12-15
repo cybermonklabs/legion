@@ -28,6 +28,7 @@ go_test(
         "workflow_delivery_lean_test.go",
         "workflow_delivery_proof_raw_carry_test.go",
         "workflow_lean_test.go",
+        "workflow_start_workpoint_test.go",
         "workflow_test.go",
         "workflow_workpoint_test.go",
     ],

@@ -645,6 +645,17 @@
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_merge_entry_clears_retro_hold"
     },
+    { "name": "Workflow.enters", "module": "Cores.Workflow.Proofs", "test": "TestLean_enters" },
+    {
+      "name": "Workflow.start_point",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_start_point"
+    },
+    {
+      "name": "Workflow.agent_available",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_agent_available"
+    },
     {
       "name": "Workflow.Witnesses.live_hold_keeps_record_and_obligations",
       "module": "Cores.Workflow.Witnesses.Restated",
@@ -664,6 +675,16 @@
       "name": "Workflow.Witnesses.row_falls_back_to_latest_run",
       "module": "Cores.Workflow.Witnesses.Restated",
       "test": "TestLean_Witnesses_row_falls_back_to_latest_run"
+    },
+    {
+      "name": "Workflow.Witnesses.busy_retro_start_empties_told_record",
+      "module": "Cores.Workflow.Witnesses.Restated",
+      "test": "TestLean_Witnesses_busy_retro_start_empties_told_record"
+    },
+    {
+      "name": "Workflow.Witnesses.busy_retro_start_holds_for_open_child",
+      "module": "Cores.Workflow.Witnesses.Restated",
+      "test": "TestLean_Witnesses_busy_retro_start_holds_for_open_child"
     },
     {
       "name": "Workflow.oweFailedFrom_none",

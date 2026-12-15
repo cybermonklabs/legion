@@ -29,7 +29,10 @@ go_test(
     srcs = [
         "await_agent_opens_test.go",
         "await_agent_return_opens_test.go",
+        "busy_entry_told_record_test.go",
+        "busy_reentry_hold_test.go",
         "resting_root_test.go",
+        "return_while_waiting_test.go",
         "step_attest_test.go",
         "step_held_test.go",
         "step_merger_test.go",
