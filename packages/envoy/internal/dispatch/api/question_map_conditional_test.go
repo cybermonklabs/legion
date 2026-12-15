@@ -833,7 +833,12 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		// read this answer here before, and reported its empty ETag rather than its status, which
 		// it refuses first.
 		invalidated, _ := srv.poll(t, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag)
-		requireNoETag(invalidated, http.StatusOK, "bob's tag once he is out of the group STAY1 lists")
+		if invalidated.Code != http.StatusOK {
+			t.Fatalf("bob's tag once he is out of the group STAY1 lists: status=%d body=%s, want 200", invalidated.Code, invalidated.Body.String())
+		}
+		if got := invalidated.Header().Get("ETag"); got != "" {
+			t.Errorf("bob's tag once he is out of the group STAY1 lists: ETag=%q, want none", got)
+		}
 		if after := decodeBody[questionMapAnswer](t, invalidated); len(after.Questions) != 0 {
 			t.Fatalf("bob reads %+v once he is out of the group STAY1 lists, want no question of a document he no longer sees", after)
 		}
