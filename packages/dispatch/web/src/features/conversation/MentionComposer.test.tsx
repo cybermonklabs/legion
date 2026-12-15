@@ -40,6 +40,7 @@ import {
   ApiError,
   api,
   commentBodyRequest,
+  createApiClient,
   NetworkError,
   REQUEST_DEADLINE_MS,
   requestTimeoutMessage,
@@ -1849,6 +1850,62 @@ test("a failed capability read keeps an immediately sent mention as a draft and 
     await screen.findByText("Couldn't send — Listener unavailable.");
     expect(createComment).not.toHaveBeenCalled();
     expect(field.value).toBe(body);
+  } finally {
+    view.unmount();
+    states.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+// A page of this build left open on a Dispatch from before the states route - a release rolling
+// out from it, or one rolled back to it - is answered no route for its states read on every
+// attempt, as that build answers every path under /api/v1 it does not serve. The send of a draft
+// naming a role then reads the full list, which that build serves, and sends in the mode the
+// role's holder advertises there. The client that answers is one of the row's own, whose no-route
+// waits end at once, so the page's own client keeps asking the states route in every other row.
+test("against a Dispatch with no states route, a role mention sent at once reads the full list and delivers in the mode its holder advertises", async () => {
+  const user = userEvent.setup();
+  const asked: string[] = [];
+  const previousBuild = createApiClient(
+    async (input) => {
+      const path = input.toString();
+      asked.push(path);
+      if (path === "/api/v1/agents") {
+        return Response.json([{ ...planner, capabilities: ["aside"] }, worker]);
+      }
+      const route = new URL(path, "http://dispatch.invalid").pathname;
+      return Response.json(
+        {
+          code: "NOT_FOUND",
+          error: `no route for GET ${route}`,
+          hint: "GET /api/v1 lists every route",
+        },
+        { status: 404 }
+      );
+    },
+    undefined,
+    async () => {}
+  );
+  const states = spyOn(api, "listAgentStates").mockImplementation((sessions, roles) =>
+    previousBuild.listAgentStates(sessions, roles)
+  );
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer();
+  const body = "[@legion-planner](dispatch://role/legion-planner) please look.";
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste(body);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body, delivery: "aside" },
+        keyedAttempt
+      )
+    );
+    expect(asked.some((path) => path.startsWith("/api/v1/agents/states"))).toBe(true);
+    expect(asked).toContain("/api/v1/agents");
   } finally {
     view.unmount();
     states.mockRestore();

@@ -67,6 +67,8 @@ import { reachable, routeOf, unreachable } from "./reachability";
 
 import type {
   Actor,
+  Agent,
+  AgentStateRow,
   ArtifactVersionContent,
   ArtifactVersionText,
   AskRewriteAnswer,
@@ -1174,6 +1176,41 @@ function watchBody(response: Response, arrived: () => void, quiet?: () => void):
   });
 }
 
+/** The rows `GET /api/v1/agents/states` answers for `sessions` and `roles`, taken from `agents`,
+ *  the full list, as the route takes them from the same copy of the listener's list: each session
+ *  an id names and each session that holds a role a role names, once each, ordered by session id,
+ *  with none of the fields only the full list carries, and a `last_seen` only for an unresponsive
+ *  session. A Dispatch from before the states route serves the full list alone. */
+function statesOfList(
+  agents: readonly Agent[],
+  sessions: readonly string[],
+  roles: readonly string[]
+): AgentStateRow[] {
+  const ids = new Set(sessions);
+  const named = new Set(roles);
+  return agents
+    .filter(
+      (agent) => ids.has(agent.session_id) || (agent.roles ?? []).some((role) => named.has(role))
+    )
+    .sort((left, right) =>
+      left.session_id < right.session_id ? -1 : left.session_id > right.session_id ? 1 : 0
+    )
+    .map((agent) => {
+      const unresponsive = agent.state === "unresponsive";
+      return {
+        capabilities: agent.capabilities,
+        dir: agent.dir,
+        host: agent.host,
+        last_seen: unresponsive ? agent.last_seen : null,
+        machine_id: agent.machine_id,
+        roles: agent.roles,
+        session_id: agent.session_id,
+        state: unresponsive ? "unresponsive" : "live",
+        title: agent.title,
+      };
+    });
+}
+
 export class DispatchApiClient {
   /** `upload` is the transport of a multipart form; left out, it goes by `fetchImpl`, which
    *  reports no upload progress, so an upload's deadline then runs from its send. `wait` is how
@@ -1183,6 +1220,11 @@ export class DispatchApiClient {
     private readonly upload?: UploadImplementation,
     private readonly wait: Sleep = sleep
   ) {}
+
+  /** Whether one read of `GET /api/v1/agents/states` met no route on every attempt
+   *  (`isNotOfferedYet`): the Dispatch behind the page is a build from before that route. From
+   *  then on `listAgentStates` reads the full list alone, for as long as this client lives. */
+  #statesRouteAbsent = false;
 
   /** One request to Dispatch, answered with what `read` makes of its response. It is held to a
    *  deadline on Dispatch's silence - `deadlineMs`, or `REQUEST_DEADLINE_MS` for a GET that names
@@ -1866,14 +1908,29 @@ export class DispatchApiClient {
   /** `GET /api/v1/agents/states`: the state of each session `sessions` names and of the session
    *  holding each role `roles` names, one `id=` and one `role=` per value, 1 to 100 values in
    *  all, ordered by session id. A live session's `last_seen` is null, so a heartbeat changes no
-   *  answer. `features/refs/agent-registry.ts` asks it in chunks of the page's values. */
-  async listAgentStates(sessions: readonly string[], roles: readonly string[]) {
-    const page = await this.read(
-      "/api/v1/agents/states",
-      {},
-      { id: [...sessions], role: [...roles] }
-    );
-    return page.items ?? [];
+   *  answer. `features/refs/agent-registry.ts` asks it in chunks of the page's values. A Dispatch
+   *  from before the route - one a release rolls out from or rolls back to - answers it no route
+   *  on every attempt; the read then answers the same rows from the full list, which every build
+   *  serves (`statesOfList`), and this client asks the route no more. Any other refusal is the
+   *  read's own. */
+  async listAgentStates(
+    sessions: readonly string[],
+    roles: readonly string[]
+  ): Promise<AgentStateRow[]> {
+    if (!this.#statesRouteAbsent) {
+      try {
+        const page = await this.read(
+          "/api/v1/agents/states",
+          {},
+          { id: [...sessions], role: [...roles] }
+        );
+        return page.items ?? [];
+      } catch (error) {
+        if (!isNotOfferedYet(error)) throw error;
+        this.#statesRouteAbsent = true;
+      }
+    }
+    return statesOfList(await this.listAgents(), sessions, roles);
   }
 
   /** `GET /api/v1/agents/known`: which of `sessions` Dispatch holds any record of - listed in its
