@@ -322,8 +322,13 @@ export class BrowserDraws {
       if (!watching || frame !== 0) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
-        this.flush();
-        if (watching) sample();
+        // A watcher that fails while the queued entries are drained must not cost this frame's
+        // sample; its failure is thrown after it.
+        try {
+          this.flush();
+        } finally {
+          if (watching) sample();
+        }
       });
     };
     const observer = new MutationObserver(
@@ -610,7 +615,9 @@ export class BrowserDraws {
           (laterInView() || namesPending()));
       return false;
     };
-    const completeContent = (): boolean => {
+    /** `recover` is false for the pass that decides the estimate: a renewal it asked for could
+     *  not paint before the watch ends, and its record names only the renewals the wait had. */
+    const completeContent = (recover = true): boolean => {
       if (inboxOpen === undefined || paints === undefined || visibleTargets === undefined) {
         return false;
       }
@@ -672,12 +679,14 @@ export class BrowserDraws {
         if (!witnessed) unwitnessed.push(body);
       }
       if (unwitnessed.length > 0) {
-        for (const body of unwitnessed) observeCandidates(body);
-        inboxOpen.recover(
-          unwitnessed.map((body) => ({ body })),
-          this.#layoutChanges
-        );
-        if (journal !== undefined) journal.recover.bodies += unwitnessed.length;
+        if (recover) {
+          for (const body of unwitnessed) observeCandidates(body);
+          inboxOpen.recover(
+            unwitnessed.map((body) => ({ body })),
+            this.#layoutChanges
+          );
+          if (journal !== undefined) journal.recover.bodies += unwitnessed.length;
+        }
         return stopAt(INBOX_OPEN_INCOMPLETE.bodyWithoutTarget);
       }
       if (bodies === 0) return stopAt(INBOX_OPEN_INCOMPLETE.noBody);
@@ -703,10 +712,12 @@ export class BrowserDraws {
             rejected.push({ body, unreported: { paintTime: reported, target: element } });
           }
         }
-        if (rejected.length > 0) inboxOpen.recover(rejected, this.#layoutChanges);
-        if (journal !== undefined) {
-          for (const { clipped: paint } of rejected) {
-            journal.recover[paint === undefined ? "unreported" : "clipped"]++;
+        if (recover && rejected.length > 0) {
+          inboxOpen.recover(rejected, this.#layoutChanges);
+          if (journal !== undefined) {
+            for (const { clipped: paint } of rejected) {
+              journal.recover[paint === undefined ? "unreported" : "clipped"]++;
+            }
           }
         }
         return stopAt(INBOX_OPEN_INCOMPLETE.targetUnpainted);
@@ -853,18 +864,26 @@ export class BrowserDraws {
       const waitNative = (wait: number) => {
         clearTimeout(timeout);
         timeout = setTimeout(() => {
-          // Entries the browser made and has not delivered yet can still complete the open:
-          // nothing else drains them before the estimate ends the watch.
-          this.flush();
+          let failure: { readonly error: unknown } | undefined;
+          try {
+            // Entries the browser made and has not delivered yet can still complete the open:
+            // nothing else drains them before the estimate ends the watch.
+            this.flush();
+          } catch (error) {
+            // A watcher's failure must not leave this open without its answer.
+            failure = { error };
+          }
           if (!isCurrent()) {
             finish();
-            return;
+          } else if (!completeContent(false)) {
+            // A change no watch counted can have completed the result, or set it drawing again,
+            // since the last pass, so this pass decides. A result still drawing (a body pending
+            // again, replies still to draw in view) gets the whole wait again, up to the bound.
+            const left = untilBound(started);
+            if (drawing && left > 0) waitNative(Math.min(FIRST_SCREEN_ELEMENT_WAIT_MS, left));
+            else output(draw, missedPaint());
           }
-          // A result that went back to drawing after its bound (a body pending again, replies
-          // still to draw in view) gets the whole wait again once drawn, up to the open's bound.
-          const left = untilBound(started);
-          if (drawing && left > 0) waitNative(Math.min(FIRST_SCREEN_ELEMENT_WAIT_MS, left));
-          else output(draw, missedPaint());
+          if (failure !== undefined) throw failure.error;
         }, wait);
       };
       waitNative(FIRST_SCREEN_ELEMENT_WAIT_MS);

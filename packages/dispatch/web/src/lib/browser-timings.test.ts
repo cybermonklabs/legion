@@ -1511,7 +1511,7 @@ test.each([
             element_timing: "supported",
             missed_paint: {
               changes: [],
-              checked_ms: 182,
+              checked_ms: 1_182,
               checks: { [rejected.check]: 1 },
               commit_ms: 100,
               entries: [rejected],
@@ -1690,7 +1690,7 @@ test("an Inbox result estimated just before the press bound remains a missing ob
           element_timing: "supported",
           missed_paint: {
             changes: [],
-            checked_ms: 14_832,
+            checked_ms: 15_832,
             checks: { past_bound: 1 },
             commit_ms: 14_800,
             entries: [{ check: "past_bound", id: "root", render_ms: 15_100 }],
@@ -1847,7 +1847,7 @@ test.each(["pending", "untagged", "never eligible"] as const)(
               element_timing: "supported",
               missed_paint: {
                 changes: [],
-                checked_ms: 150,
+                checked_ms: 1_132,
                 checks: { accepted: 1 },
                 commit_ms: 100,
                 entries: [{ check: "accepted", id: "root", render_ms: 140 }],
@@ -1968,6 +1968,43 @@ test("an Inbox open whose result draws again after its frame bound waits for the
   });
 });
 
+// A change no watch counts (here a reply laid out of view with no mutation or scroll) can complete
+// the result after the last pass; the estimate timer's own pass then takes the native paint.
+test("an Inbox open completed by a change no watch counted ends at its native paint when the estimate timer checks", async () => {
+  await withNativeInboxOpen(({ timings, press, result, content, screen, frame, to }) => {
+    let replyTop = 50;
+    const reply = document.createElement("div");
+    reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+    reply.getBoundingClientRect = () => new DOMRect(0, replyTop, 200, 40);
+    const text = document.createElement("p");
+    text.textContent = "A reply the pane then lays out of view";
+    text.setAttribute("elementtiming", "inbox-open:row-1:reply");
+    text.getBoundingClientRect = () => new DOMRect(0, replyTop, 200, 40);
+    reply.append(text);
+    result.append(reply);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+    frame(216);
+    frame(232);
+    to(250);
+    screen.emit([elementPaint(content, 240)]);
+    expect(screen.mark).not.toHaveBeenCalled();
+    replyTop = 5_000;
+    to(1_232);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 140,
+          element_timing: "supported",
+          estimate_ms: 132,
+          press_to_mark_ms: 1_132,
+          render_source: "element",
+        },
+      ],
+    ]);
+  });
+});
+
 const OPEN_RESULT = '#inbox-pane [data-inbox-thread="row-1"]';
 
 // A readiness commit can leave the same element connected with the same identifier. Its earlier
@@ -1999,7 +2036,7 @@ test.each([
             element_timing: "supported",
             missed_paint: {
               changes: [],
-              checked_ms: 182,
+              checked_ms: 1_182,
               checks: { [check]: 1 },
               commit_ms: 150,
               entries: [{ before_watch: true, check, id: "root", render_ms }],
@@ -2239,7 +2276,7 @@ test("an Inbox open whose renewed target never paints names its renewal and its 
                 { at_ms: 110, change: "untagged", id: "body:paint:1:text:0" },
                 { at_ms: 110, change: "tagged", id: "body:paint:1:text:0" },
               ],
-              checked_ms: 132,
+              checked_ms: 1_132,
               checks: {},
               commit_ms: 100,
               entries: [],
