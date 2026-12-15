@@ -103,13 +103,13 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.valid_report_advances_coverage_26", "Workflow.valid_report_advances_coverage_27",
 	"Workflow.enters_from", "Workflow.busy_review_entry", "Workflow.merge_entry_clears_retro_hold",
 	"Workflow.enters", "Workflow.start_point", "Workflow.agent_available",
-	"Workflow.start_point_coverage", "Workflow.staleBy_duplicate_ids", "Workflow.inputReturn_step",
+	"Workflow.start_point_coverage", "Workflow.stale_reads_the_first_task", "Workflow.inputReturn_step",
 	"Workflow.inputReturns_trace",
 )
 
 func TestLean_start_point_coverage(t *testing.T) { proofs.Check(t, "Workflow.start_point_coverage") }
-func TestLean_staleBy_duplicate_ids(t *testing.T) {
-	proofs.Check(t, "Workflow.staleBy_duplicate_ids")
+func TestLean_stale_reads_the_first_task(t *testing.T) {
+	proofs.Check(t, "Workflow.stale_reads_the_first_task")
 }
 func TestLean_inputReturn_step(t *testing.T)   { proofs.Check(t, "Workflow.inputReturn_step") }
 func TestLean_inputReturns_trace(t *testing.T) { proofs.Check(t, "Workflow.inputReturns_trace") }

@@ -141,9 +141,9 @@
       "test": "TestLean_Ok_mootAgentWait"
     },
     {
-      "name": "Workflow.invalidAgentWait_stale",
+      "name": "Workflow.staleWait_iff",
       "module": "Cores.Workflow.C5",
-      "test": "TestLean_invalidAgentWait_stale"
+      "test": "TestLean_staleWait_iff"
     },
     {
       "name": "Workflow.Faults.StartMootUnwithdrawn.refutes",
@@ -677,9 +677,9 @@
       "test": "TestLean_start_point_coverage"
     },
     {
-      "name": "Workflow.staleBy_duplicate_ids",
+      "name": "Workflow.stale_reads_the_first_task",
       "module": "Cores.Workflow.Proofs",
-      "test": "TestLean_staleBy_duplicate_ids"
+      "test": "TestLean_stale_reads_the_first_task"
     },
     {
       "name": "Workflow.inputReturn_step",

@@ -17,7 +17,7 @@ var c5Helpers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
 	"Workflow.good_agentWaitsWithdrawn", "Workflow.start_open_coverage", "Workflow.start_close_coverage",
 	"Workflow.start_moot_coverage", "Workflow.start_point_refutes_old_work_point_contract",
 	"Workflow.holdsStart_task", "Workflow.invalidAgentWait_found", "Workflow.Pending.okIn", "Workflow.taskMoot_ok",
-	"Workflow.Ok.mootAgentWait", "Workflow.invalidAgentWait_stale")
+	"Workflow.Ok.mootAgentWait", "Workflow.staleWait_iff")
 
 var startMootUnwithdrawn = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StartMootUnwithdrawn",
 	"Workflow.Faults.StartMootUnwithdrawn.refutes", "Workflow.Faults.StartMootUnwithdrawn.refutes_episode",
@@ -26,9 +26,7 @@ var startMootUnwithdrawn = leanlink.NewTheorems("../../lean", "Cores.Workflow.Fa
 func TestLean_Pending_okIn(t *testing.T)     { c5Helpers.Check(t, "Workflow.Pending.okIn") }
 func TestLean_taskMoot_ok(t *testing.T)      { c5Helpers.Check(t, "Workflow.taskMoot_ok") }
 func TestLean_Ok_mootAgentWait(t *testing.T) { c5Helpers.Check(t, "Workflow.Ok.mootAgentWait") }
-func TestLean_invalidAgentWait_stale(t *testing.T) {
-	c5Helpers.Check(t, "Workflow.invalidAgentWait_stale")
-}
+func TestLean_staleWait_iff(t *testing.T)    { c5Helpers.Check(t, "Workflow.staleWait_iff") }
 func TestLean_Faults_StartMootUnwithdrawn_refutes(t *testing.T) {
 	startMootUnwithdrawn.Check(t, "Workflow.Faults.StartMootUnwithdrawn.refutes")
 }
