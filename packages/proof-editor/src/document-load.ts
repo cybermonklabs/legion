@@ -25,7 +25,6 @@ export interface DocumentLoadOptions {
  * own, as in a new one.
  */
 function emptyLocalHistory(ctx: Ctx, view: EditorView): void {
-  if (undoDepth(view.state) === 0 && redoDepth(view.state) === 0) return;
   const old = view.state.plugins.find((plugin) => plugin.spec.key === HISTORY_KEY);
   if (old === undefined) return;
   const fresh = history(ctx.get(historyProviderConfig.key));
