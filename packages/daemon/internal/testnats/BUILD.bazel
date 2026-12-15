@@ -9,6 +9,7 @@ go_library(
         "loopback.go",
         "nats.go",
         "serverlock.go",
+        "serverlock_flock.go",
         "serverlock_linux.go",
         "serverlock_other.go",
     ],
