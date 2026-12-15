@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestAQuestionMapTagStandsOnlyForTheSightItWasSealedFor drives what a question-map validator
@@ -30,6 +32,10 @@ import (
 //   - the member's 304 after its own standing changed: make questionMapSightAAD answer aad
 //     unchanged (its first statement `return aad`). The tag then opens for a sight it was not
 //     sealed for and the read answers 304, failing "once the member's kind is written full".
+//   - a full member's tag is today's: delete questionMapSightAAD's viewerSeesEveryRow arm. Alice's
+//     tag then binds her sight, and the AAD the route bound before any sight was bound
+//     (questionMapAAD alone, as the conditional test opens a tag) no longer opens it, failing "a
+//     full member's tag does not open under the AAD it was sealed under before sights were bound".
 func TestAQuestionMapTagStandsOnlyForTheSightItWasSealedFor(t *testing.T) {
 	t.Parallel()
 	const listed = "listed-member@example.com"
@@ -45,6 +51,10 @@ func TestAQuestionMapTagStandsOnlyForTheSightItWasSealedFor(t *testing.T) {
 
 	fullTag, _ := requireFreshTag(t, srv, "alice", "artifact", specID, "a full member's first read")
 	t.Run("a full member's tag binds no sight and its 304 reads one statement", func(t *testing.T) {
+		plain := srv.served.questionMapAAD(false, "artifact", specID, model.Actor{Kind: "user", ID: "alice"})
+		if _, err := srv.seal.open(plain, fullTag); err != nil {
+			t.Errorf("a full member's tag does not open under the AAD it was sealed under before sights were bound: %v", err)
+		}
 		response, statements := srv.poll(t, "alice", "artifact", specID, fullTag)
 		if response.Code != http.StatusNotModified {
 			t.Fatalf("a full member's tag: %d %s, want 304", response.Code, response.Body.String())
