@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -306,6 +308,186 @@ func TestAnAccessChangeHeardWhileTheLastSightReadRunsIsAnsweredAsMissing(t *test
 	if hiddenStatus != missingStatus || hiddenBody != missingBody {
 		t.Fatalf("the socket whose room turned hidden while its last read of sight ran was refused %d %q, want %d %q, as a room no document holds is",
 			hiddenStatus, hiddenBody, missingStatus, missingBody)
+	}
+}
+
+// An access change that takes a room from its person while ygo loads the room - after the
+// admission's last read of what the person sees, before ygo answers - is read again at ygo's first
+// answer, the upgrade (upgradeWriter): the socket is answered 404 with the body a room nobody holds
+// gets, byte for byte, and is never upgraded. The change is made at the start of the load's read of
+// the document's retired clients (readRetiredClients, storetest.StatementGate), armed in the
+// admission's hook just before the socket is held (afterSocketAdmitted); no room of the document
+// is resident (createDocuments), so this socket's request is what loads it.
+func TestASocketWhoseRoomTurnsHiddenAsItsRoomLoadsIsAnsweredAsMissing(t *testing.T) {
+	t.Parallel()
+	const outsider = "outsider@example.com"
+	database := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	hidden := createDocuments(t, database, 1)[0]
+	service, server := newTestServiceInstance(t, storetest.TracedStore(t, database, gate))
+	hid := hideAsRoomLoads(t, database, service, gate, hidden)
+
+	hiddenStatus, hiddenBody := refusalAs(t, server.URL, hidden, outsider, "the outsider's socket whose room turned hidden as it loaded")
+	if !hid.Load() {
+		t.Fatalf("the room's load never read the document's retired clients (refused %d %q before it), so nothing here is tested", hiddenStatus, hiddenBody)
+	}
+	missingStatus, missingBody := refusalAs(t, server.URL, uuid.NewString(), outsider, "the outsider's socket to a room no document holds")
+	if missingStatus != http.StatusNotFound {
+		t.Fatalf("a room no document holds was refused %d %q, want 404", missingStatus, missingBody)
+	}
+	if hiddenStatus != missingStatus || hiddenBody != missingBody {
+		t.Fatalf("the socket whose room turned hidden as it loaded was refused %d %q, want %d %q, as a room no document holds is",
+			hiddenStatus, hiddenBody, missingStatus, missingBody)
+	}
+}
+
+// A request that is no websocket handshake reaches ygo's upgrade too, whose refusal sets a header
+// of gorilla's own (Sec-Websocket-Version) before its answer: once an access change took the room
+// from the person while ygo loaded it, the answer is still the missing room's 404, its headers
+// included. The change is made as TestASocketWhoseRoomTurnsHiddenAsItsRoomLoadsIsAnsweredAsMissing
+// makes it.
+func TestAPlainRequestWhoseRoomTurnsHiddenAsItsRoomLoadsIsAnsweredAsMissing(t *testing.T) {
+	t.Parallel()
+	const outsider = "outsider@example.com"
+	database := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	hidden := createDocuments(t, database, 1)[0]
+	service, server := newTestServiceInstance(t, storetest.TracedStore(t, database, gate))
+	hid := hideAsRoomLoads(t, database, service, gate, hidden)
+
+	answer := func(room, what string) (int, http.Header, string) {
+		t.Helper()
+		request, err := http.NewRequest(http.MethodGet, server.URL+"/ws/doc/"+room, nil)
+		if err != nil {
+			t.Fatalf("%s: build the request: %v", what, err)
+		}
+		request.Header.Set("X-Dispatch-User", outsider)
+		response, err := server.Client().Do(request)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil {
+			t.Fatalf("%s: read the answer's body: %v", what, err)
+		}
+		response.Header.Del("Date")
+		return response.StatusCode, response.Header, string(body)
+	}
+	hiddenStatus, hiddenHeader, hiddenBody := answer(hidden, "the outsider's plain request whose room turned hidden as it loaded")
+	if !hid.Load() {
+		t.Fatalf("the room's load never read the document's retired clients (answered %d %q before it), so nothing here is tested", hiddenStatus, hiddenBody)
+	}
+	missingStatus, missingHeader, missingBody := answer(uuid.NewString(), "the outsider's plain request to a room no document holds")
+	if missingStatus != http.StatusNotFound {
+		t.Fatalf("a room no document holds was answered %d %q, want 404", missingStatus, missingBody)
+	}
+	if hiddenStatus != missingStatus || hiddenBody != missingBody || !maps.EqualFunc(hiddenHeader, missingHeader, slices.Equal[[]string]) {
+		t.Fatalf("the plain request whose room turned hidden as it loaded was answered %d %v %q, want %d %v %q, as a room no document holds is",
+			hiddenStatus, hiddenHeader, hiddenBody, missingStatus, missingHeader, missingBody)
+	}
+}
+
+// hideAsRoomLoads arms gate, in service's admission hook just before a socket of room is held
+// (afterSocketAdmitted), to make the document's project private and announce it at the start of
+// the room's load's read of the document's retired clients (readRetiredClients), and answers
+// whether it has. No room of the document may be resident, so the socket's request is what loads
+// it.
+func hideAsRoomLoads(t *testing.T, database *store.Store, service *Service, gate *storetest.StatementGate, room string) *atomic.Bool {
+	t.Helper()
+	hid := &atomic.Bool{}
+	service.afterSocketAdmitted = func(admitted string) {
+		if admitted != room {
+			return
+		}
+		gate.Arm(func(data pgx.TraceQueryStartData) bool {
+			return strings.Contains(data.SQL, "select client from doc_retired_clients where artifact_id = $1") &&
+				len(data.Args) == 1 && data.Args[0] == room
+		}, func(context.Context, *pgx.Conn) {
+			hid.Store(true)
+			if _, err := database.Pool.Exec(context.Background(), `update projects set visibility = 'private' where key = 'DOC'`); err != nil {
+				t.Errorf("make the document's project private as the room loads: %v", err)
+				return
+			}
+			service.AccessChanged()
+		})
+	}
+	return hid
+}
+
+// socketEvent is what a test's reader of a document socket meets: a frame the server let out (held
+// false), a frame held by the socket's end for an access judgment (held true, from the service's
+// hook), or the socket's end (err).
+type socketEvent struct {
+	held    bool
+	message []byte
+	err     error
+}
+
+// No frame of the document goes out to a socket while an access judgment asked of it is
+// unanswered: an answer to the page's request for the document, written while the recheck's read
+// of what the person sees is held at its start (storetest.StatementGate), waits (afterFrameHeld),
+// and once that judgment takes the room it is dropped and the socket's first frame is the close
+// with contracts.DocumentAdmissionRevokedCloseCode.
+func TestNoDocumentFrameOvertakesAnAccessJudgmentItsSocketAwaits(t *testing.T) {
+	t.Parallel()
+	const outsider = "outsider@example.com"
+	database := storetest.Open(t)
+	gate := storetest.NewStatementGate()
+	hidden := createDocuments(t, database, 1)[0]
+	service, server := newTestServiceInstance(t, storetest.TracedStore(t, database, gate))
+	events := make(chan socketEvent, 64)
+	service.afterFrameHeld = func(room string) {
+		if room == hidden {
+			events <- socketEvent{held: true}
+		}
+	}
+	connection := admitSocketAs(t, server.URL, hidden, outsider, "the outsider's socket while no project is private")
+	requireRoomServes(t, connection, hidden, "the outsider's socket before the access change")
+
+	if _, err := database.Pool.Exec(context.Background(), `update projects set visibility = 'private' where key = 'DOC'`); err != nil {
+		t.Fatalf("make the document's project private: %v", err)
+	}
+	stopped, release := make(chan struct{}), make(chan struct{})
+	var released sync.Once
+	testcleanup.Add(t, func() { released.Do(func() { close(release) }) })
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, access.Marker+"VisibleProjectsSQL */")
+	}, func(context.Context, *pgx.Conn) {
+		close(stopped)
+		<-release
+	})
+	service.AccessChanged()
+	testwait.Receive(t, "the recheck's read of what the outsider sees, held at its start", stopped)
+
+	_ = connection.SetReadDeadline(socketDeadline(t))
+	go func() {
+		for {
+			_, message, err := connection.ReadMessage()
+			events <- socketEvent{message: message, err: err}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	sendSyncStep1(t, connection, hidden)
+	if first := testwait.Receive(t, "the room's answer to the page's request, held or let out", events); !first.held {
+		t.Fatalf("while the access judgment was unanswered the socket met %q (%v) before any frame was held, want the room's answer held", first.message, first.err)
+	}
+	released.Do(func() { close(release) })
+	for {
+		event := testwait.Receive(t, "the socket's end once the judgment took the room", events)
+		if event.held {
+			continue
+		}
+		var closed *gws.CloseError
+		if event.err == nil {
+			t.Fatalf("the socket was sent %q once the judgment took the room, want no frame of the document before the close", event.message)
+		}
+		if !errors.As(event.err, &closed) || closed.Code != contracts.DocumentAdmissionRevokedCloseCode {
+			t.Fatalf("the socket ended with %v once the judgment took the room, want a close with %d", event.err, contracts.DocumentAdmissionRevokedCloseCode)
+		}
+		return
 	}
 }
 

@@ -555,6 +555,10 @@ type Service struct {
 	// whether its person still sees its room, before it closes a socket whose person does not. Nil
 	// outside tests; tests wait on it for a recheck that leaves its socket open.
 	afterAccessRecheck func(room string)
+	// afterFrameHeld runs, under the socket's end's lock, as a frame ygo writes to a document
+	// socket begins to wait for an access judgment asked of that socket (socketEnd.awaitJudgments).
+	// Nil outside tests; tests use it to know a frame is held before they let the judgment go on.
+	afterFrameHeld func(room string)
 	// afterSocketPreload runs in a cold document socket's admission (ServeHTTP) once it has offered
 	// the durable state it loaded to the room's load (offerPreload), and before it hands the socket
 	// to ygo. Nil outside tests; tests use it to hold two cold sockets of one room until both have

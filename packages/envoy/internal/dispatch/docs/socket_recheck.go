@@ -27,13 +27,16 @@ import (
 // closes it too, since it can no longer tell.
 
 // documentSocket is one document socket this process serves: the room it joined, the person it was
-// admitted as, and the cancel of the context ygo serves it on, which the schema switch
+// admitted as, the cancel of the context ygo serves it on, which the schema switch
 // (CloseDocumentSockets) and a recheck (recheckOnAccessChange) close it by, with a cause whose close
-// code ygo sends. recheck holds at most one ask that the socket read its room again (ask), and
-// seesEveryRow and open what the viewer it was last admitted or rechecked under is (judged).
+// code ygo sends, and the end its connection keeps (socketEnd), which holds the socket's frames
+// while an access judgment is asked of it. recheck holds at most one ask that the socket read its
+// room again (ask), and seesEveryRow and open what the viewer it was last admitted or rechecked
+// under is (judged).
 type documentSocket struct {
 	room, person string
 	close        context.CancelCauseFunc
+	end          *socketEnd
 	recheck      chan struct{}
 	seesEveryRow atomic.Bool
 	open         atomic.Bool
@@ -47,11 +50,16 @@ func (socket *documentSocket) judged(seesEveryRow, open bool) {
 }
 
 // ask leaves socket one ask to read its room again, unless one waits there already, which reads
-// the access as it stands when it is taken and so answers this ask too. It never waits.
+// the access as it stands when it is taken and so answers this ask too. It never waits. From the
+// ask until the recheck answers it, the socket's frames wait (socketEnd.hold), so no document data
+// goes out under an access the ask may take away; the hold is counted before the ask is left, so
+// the recheck's answer never comes before it.
 func (socket *documentSocket) ask() {
+	socket.end.hold()
 	select {
 	case socket.recheck <- struct{}{}:
 	default:
+		socket.end.release()
 	}
 }
 
@@ -88,13 +96,18 @@ func (s *Service) recheckSocketsHeldToRows() int {
 }
 
 // recheckOnAccessChange reads socket's room again on each ask it is left, from the socket's upgrade
-// (upgraded) until ctx, the socket's own, ends or a recheck closes the socket. An ask left before
-// the upgrade waits for it, since ygo answers an end of ctx before the upgrade with an HTTP refusal
+// (upgraded) until ctx, the socket's own, ends or a recheck closes the socket, and answers each
+// ask's hold of the socket's frames (socketEnd.release) once it has judged it: a judgment that took
+// the room closes the socket first, so the frames it held are dropped. An ask left before the
+// upgrade waits for it, since ygo answers an end of ctx before the upgrade with an HTTP refusal
 // that tells the room from one nobody holds. It reads on a pool mark of its own, since ygo works on
 // the socket beside it. A socket it closes leaves the registry at once, so no later round asks it
 // while ygo closes it.
 func (s *Service) recheckOnAccessChange(ctx context.Context, socket *documentSocket, upgraded <-chan struct{}) {
 	ctx = store.ForConcurrentWorker(ctx)
+	// A frame still held when the recheck stops reads the socket's contexts again, which have
+	// ended by then.
+	defer socket.end.wake()
 	select {
 	case <-ctx.Done():
 		return
@@ -111,6 +124,7 @@ func (s *Service) recheckOnAccessChange(ctx context.Context, socket *documentSoc
 			s.afterAccessRecheck(socket.room)
 		}
 		if err == nil {
+			socket.end.release()
 			continue
 		}
 		if ctx.Err() != nil {
@@ -123,6 +137,7 @@ func (s *Service) recheckOnAccessChange(ctx context.Context, socket *documentSoc
 		}
 		s.documentSockets.Delete(socket)
 		socket.close(err)
+		socket.end.release()
 		return
 	}
 }

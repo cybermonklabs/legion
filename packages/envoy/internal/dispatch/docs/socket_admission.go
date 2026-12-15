@@ -372,6 +372,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
 	connection := &connectionState{actor: actor, issue: issue, admission: &schemaAdmission{cancel: cancel, end: newSocketEnd(ctx, r.Context())}, fence: fence}
+	if s.afterFrameHeld != nil {
+		connection.admission.end.onHold = func() { s.afterFrameHeld(room) }
+	}
 	// Last of all, once the socket has ended: the close of a stale room the socket joined, whose
 	// own close frame the room's close must not overtake (closeSocketBehindRoom).
 	defer func() {
@@ -423,7 +426,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// (CloseDocumentSockets), and so does a recheck that finds its person no longer sees the room
 	// (recheckOnAccessChange). ygo closes the peer when this context ends, with the close code the
 	// cause names.
-	socket := &documentSocket{room: room, person: actor.ID, close: cancel, recheck: make(chan struct{}, 1)}
+	socket := &documentSocket{room: room, person: actor.ID, close: cancel, recheck: make(chan struct{}, 1), end: connection.admission.end}
 	socket.judged(sight.seesEveryRow, sight.open)
 	defer s.holdDocumentSocket(socket)()
 	if s.refuseLost(w, r, actor.ID, room, &sight) {
@@ -476,21 +479,89 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The awareness clients the socket's peer may announce are bounded before ygo reads its
 	// frames (awareness_limit.go), and the socket's end is kept on the same connection, in both
 	// directions (socket_end.go).
+	answers := &awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end}
 	s.srv.ServeHTTP(&upgradeWriter{
-		ResponseWriter: &awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end},
+		ResponseWriter: answers,
+		header:         answers.Header().Clone(),
+		service:        s,
+		request:        r,
+		socket:         socket,
+		sight:          &sight,
 		upgraded:       upgraded,
 	}, r.WithContext(ctx))
 }
 
-// upgradeWriter closes upgraded once the websocket upgrade made through it has taken the
-// connection (Hijack), from which point ygo answers the request with frames and no longer with an
-// HTTP status.
+// upgradeWriter is the writer ygo answers a document socket's request through. ygo loads the room
+// before it answers, and that load reads the store, so an access change can be heard after the
+// admission's last read of what the person sees and before ygo's first answer: that first answer -
+// the upgrade (Hijack), which gorilla makes once the room has loaded and before it writes its 101,
+// or any HTTP refusal of ygo's - reads what the person sees again (judge, refuseLost), and a person
+// who no longer sees the room is answered exactly as a room nobody holds: the 404 is written
+// underneath with the response's headers as they stood when ygo was handed the request (header),
+// since ygo or gorilla may set headers of their own before the answer the judgment replaces;
+// every later write is dropped, so the answer stays the missing room's byte for byte, and the
+// upgrade is refused. With no change heard it reads nothing. upgraded closes once the upgrade has
+// taken the connection, from which point ygo answers with frames and no longer with an HTTP status.
 type upgradeWriter struct {
 	http.ResponseWriter
+	header   http.Header
+	service  *Service
+	request  *http.Request
+	socket   *documentSocket
+	sight    *admissionSight
 	upgraded chan struct{}
+	// decided is set by the first answer's judgment, and lost when it answered the request as a
+	// room nobody holds. ygo answers from the request's own goroutine, so neither needs a lock.
+	decided, lost bool
+}
+
+// errAnsweredAsMissing is the upgrade's refusal once judge has answered the request 404.
+var errAnsweredAsMissing = errors.New("the document socket's person no longer sees its room, which was answered as a room nobody holds")
+
+// judge answers whether the request was answered as a room nobody holds at its first answer.
+func (w *upgradeWriter) judge() bool {
+	if !w.decided {
+		w.decided = true
+		if w.service.accessChanges.Load() != w.sight.changes {
+			answer := w.Header().Clone()
+			resetHeader(w.Header(), w.header)
+			w.lost = w.service.refuseLost(w.ResponseWriter, w.request, w.socket.person, w.socket.room, w.sight)
+			if !w.lost {
+				resetHeader(w.Header(), answer)
+			}
+		}
+		if !w.lost {
+			w.socket.judged(w.sight.seesEveryRow, w.sight.open)
+		}
+	}
+	return w.lost
+}
+
+// resetHeader makes header hold exactly the fields of to.
+func resetHeader(header, to http.Header) {
+	clear(header)
+	for key, values := range to {
+		header[key] = values
+	}
+}
+
+func (w *upgradeWriter) WriteHeader(code int) {
+	if !w.judge() {
+		w.ResponseWriter.WriteHeader(code)
+	}
+}
+
+func (w *upgradeWriter) Write(p []byte) (int, error) {
+	if w.judge() {
+		return len(p), nil
+	}
+	return w.ResponseWriter.Write(p)
 }
 
 func (w *upgradeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if w.judge() {
+		return nil, nil, errAnsweredAsMissing
+	}
 	conn, buffers, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err == nil {
 		close(w.upgraded)

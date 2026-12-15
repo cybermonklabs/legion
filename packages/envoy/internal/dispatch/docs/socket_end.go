@@ -52,6 +52,12 @@ import (
 // upgrader makes in one write before any frame (processHeaderConn reads the same), and goes out
 // as it is.
 //
+// While an access judgment asked of the socket is unanswered (documentSocket.ask,
+// recheckOnAccessChange), a frame other than a close waits before it is decided, and is then
+// decided as above: let out when the judgment kept the room, dropped when it took it, since such a
+// judgment ends the socket's own context before it answers. A frame whose header was admitted
+// before the judgment was asked lets out the rest of its payload.
+//
 // Reads: the awareness filter asks it twice for each message the page sends (refusesMessage).
 // It asks as each data frame arrives that could begin a message of gorilla's, whatever message the
 // filter holds open, and a message begun after the end reaches ygo as nothing at all
@@ -85,11 +91,65 @@ type socketEnd struct {
 	// parts is decide's answer, reused from one write to the next: a connection takes one write
 	// at a time (socketEndConn), which clears it once it is done with it.
 	parts [][]byte
+	// judging counts the access judgments asked of the socket and not answered yet (hold,
+	// release). While one is, a frame other than a close waits (awaitJudgments), so no document
+	// data overtakes a judgment that may close the socket; judged wakes it, and so does closed,
+	// set once ygo has closed the connection, where a frame waiting would hold up ygo's teardown.
+	judging int
+	judged  sync.Cond
+	closed  bool
+	// onHold, set by a test, runs as a frame begins to wait for a judgment.
+	onHold func()
 }
 
 // newSocketEnd is the end of the socket served on own, a child of request.
 func newSocketEnd(own, request context.Context) *socketEnd {
-	return &socketEnd{own: own, request: request}
+	e := &socketEnd{own: own, request: request}
+	e.judged.L = &e.mu
+	return e
+}
+
+// hold counts one access judgment asked of the socket (documentSocket.ask).
+func (e *socketEnd) hold() {
+	e.mu.Lock()
+	e.judging++
+	e.mu.Unlock()
+}
+
+// release answers one judgment hold counted and wakes a frame waiting on it. A judgment that took
+// the room from the socket's person cancels the socket's context before it releases, so the frame
+// it wakes is dropped.
+func (e *socketEnd) release() {
+	e.mu.Lock()
+	e.judging--
+	e.mu.Unlock()
+	e.judged.Broadcast()
+}
+
+// wake wakes a frame waiting on a judgment to read the socket's contexts again: the recheck that
+// answers judgments has stopped, which it does once the socket's context has ended. It takes the
+// lock so that a frame that read the contexts as live is already waiting when it wakes it.
+func (e *socketEnd) wake() {
+	e.mu.Lock()
+	e.mu.Unlock()
+	e.judged.Broadcast()
+}
+
+// awaitJudgments waits while a judgment is unanswered and the socket has neither ended nor been
+// closed; e.mu is held.
+func (e *socketEnd) awaitJudgments() {
+	for held := false; e.judging > 0 && !e.closed; {
+		e.noteEnd()
+		if e.ended {
+			return
+		}
+		if !held && e.onHold != nil {
+			held = true
+			e.onHold()
+		}
+		e.judged.Wait()
+	}
+	e.noteEnd()
 }
 
 // noteEnd marks the socket ended once either context has, keeping the count of the frames let
@@ -157,6 +217,9 @@ func (e *socketEnd) decide(p []byte) ([][]byte, bool) {
 		if len(e.header) < frameHeaderLength(e.header) {
 			continue
 		}
+		if e.header[0]&0x0f != gws.CloseMessage {
+			e.awaitJudgments()
+		}
 		e.passing = e.admits(e.header[0])
 		if !e.passing {
 			whole = false
@@ -206,4 +269,14 @@ func (c *socketEndConn) Write(p []byte) (int, error) {
 		}
 	}
 	return len(p), nil
+}
+
+// Close wakes a frame waiting on a judgment (awaitJudgments) before it closes the connection, so
+// ygo's teardown waits on no judgment.
+func (c *socketEndConn) Close() error {
+	c.end.mu.Lock()
+	c.end.closed = true
+	c.end.mu.Unlock()
+	c.end.judged.Broadcast()
+	return c.Conn.Close()
 }
