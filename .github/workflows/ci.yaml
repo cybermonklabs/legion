@@ -58,9 +58,6 @@ on:
         type: choice
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
-  # why: .github/ci-notes/ci-job-targets.md#routes-and-events
-  schedule:
-    - cron: "37 16 * * *"
 
 # A newer push to a pull request, and a newer dispatch of the same ref, job and release, cancel the
 # run before them; a merge group, the daily run and a dispatch of main are never cancelled.
@@ -156,6 +153,7 @@ jobs:
         id: select
         env:
           CI_JOB: ${{ inputs.job }}
+          CI_FRESH: ${{ inputs.fresh }}
         run: |
           route=$(cat "$RUNNER_TEMP/route")
           impacted=()
@@ -166,6 +164,7 @@ jobs:
           fi
           bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
           .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
+          printf '%s\n' "${CI_FRESH:-false}" > "$RUNNER_TEMP/ci-targets/fresh-mode"
       # A re-run of targets uploads the selection again in the same run, where an artifact of
       # that name stays from the attempt before; overwrite deletes it first, as upload-artifact
       # refuses a name the run already holds. The legs and ci-ok then read the one left, this

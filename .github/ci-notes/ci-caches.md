@@ -778,8 +778,7 @@ moving between those legs keeps the same service set.
 It records pinned and actual platform-image digests, effective command/environment/resource
 settings and supplied manual-service extras as `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
 Postgres read-back remains a separate check of the requested settings.
-The values are explicit `test:ci --test_env` entries in the frozen runtime rc file, which both
-ordinary and daily invocations verify and read; a target must not override them with `env_inherit`.
+The values are explicit `test:ci --test_env` entries in the frozen runtime rc file each invocation verifies and reads; a target must not override them with `env_inherit`.
 Source/data/tool edges and the public target's arguments, environment, constraints, race/stamp and
 deadline options are Bazel inputs. A caller comment or unrelated job edit changes none of these
 unless the target declares that file as data. Browser run identity is not a test action input.
@@ -797,8 +796,8 @@ That `external` may come from the target's own declaration, from the target a pa
 A part (`bazel/go/defs.bzl#go_test_part`) takes its target's tags unless it gives its own, which replace them, and either set passes through `test_tags`.
 So a part whose tests use the service and that gives its own tags still carries `external`, named among them or added by `test_tags` for a `no-sandbox` or `requires-network` tag among them.
 A part of such a target whose own tests use no service gives an empty list, `tags = []`, so that its result may still be reused.
-A test of a server the job starts becomes eligible for reuse only if both of these hold: its target owns that server's lifecycle, starting the server from inputs its action holds and stopping it, as the linked NATS rig does; and that target's own results from a daily execution that reads no cached test result match the results `main` reused.
-Until both hold, the test stays `external`.
+A test that starts its own server from declared inputs and stops it can be cached.
+The nightly fresh CI run compares cacheable test results with the latest cached group run of the same tree and names each difference.
 
 The additional service-input contract uses three variables, each `v1:sha256:<64 lowercase hex>`.
 The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact separators and ASCII escaping, including a `schema: 1` field.
@@ -821,7 +820,7 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   Container IDs are lookup handles only; IDs, hostnames, networks, published ports and connection addresses are absent from the identities.
   With `--bazelrc <absolute path>` it prints nothing and writes the two identities to that file as `test:ci --test_env=NAME=value` lines, replacing the file only when both are computed.
   The service step of `.github/scripts/ci-leg.sh` calls the program's `services` mode over `toJSON(job.services)`, the `pg-stat-statements` container on every nonempty arm64 leg, and the supplied manual-service extras.
-  Its ordinary and daily test commands read the resulting frozen runtime rc file with `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
+  Its test commands read the resulting frozen runtime rc file with `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
   The lines are `test:ci`, not `test`: `--config=ci` on the command line expands the `test:ci --test_env=NAME` line in `.bazelrc`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
   Browser shard jobs build the program in their own step and call `browser <lane>` to record
   browser service identities in `GITHUB_ENV` before their configured run.
@@ -838,7 +837,7 @@ Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surr
 
 These keys invalidate inputs but confer no cache eligibility.
 The `cacheable` argument of the Go macros and shell `harness_test` and `step_test` macros is a per-target opt-out of automatic `external`, and no current target uses it.
-Job-service tests keep their current tags until their lifecycle belongs to the target and their scheduled pair matches.
+Job-service tests keep their current tags until their lifecycle belongs to the target.
 
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
 Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.

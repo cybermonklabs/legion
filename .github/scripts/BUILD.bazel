@@ -31,6 +31,17 @@ _WORKFLOW_CHECK_MODULES = [
     "//:github_workflows",
     "//bazel:cache-fill.sh",
 ]
+harness_test(
+    name = "ci_cache_nightly_test",
+    src = "ci-cache-nightly.test.sh",
+    data = [
+        "ci-cache-compare.py",
+        "ci-cache-compare.test.py",
+        "ci-cache-find.py",
+        "ci-cache-find.test.py",
+    ],
+)
+
 
 # Job test-arm64: the wait for a spent API budget and the retry ladder (a stand-in GitHub). It
 # judges real-clock waits against 5 to 10 s windows, which a busy machine breaks: exclusive, so

@@ -18,13 +18,28 @@ def read_tags(path):
             event = json.loads(line)
             target = event.get("id", {}).get("targetConfigured", {})
             configured = event.get("configured")
-            if target.get("label") and isinstance(configured, dict):
+            if target.get("label") and not target.get("aspect") and isinstance(configured, dict):
                 label = target["label"]
                 value = configured.get("tag", [])
+                if not isinstance(value, list) or any(not isinstance(tag, str) for tag in value):
+                    raise ValueError(f"{label}: invalid configured tags in {path}")
                 if label in tags and tags[label] != value:
                     raise ValueError(f"{label}: inconsistent configured tags in {path}")
                 tags[label] = value
     return tags
+
+
+def read_sources(path):
+    sources = defaultdict(set)
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            event = json.loads(line)
+            label = event.get("id", {}).get("testResult", {}).get("label")
+            result = event.get("testResult")
+            if label and isinstance(result, dict):
+                cached = result.get("cachedLocally", False) or (result.get("executionInfo") or {}).get("cachedRemotely", False)
+                sources[label].add("cached" if cached else "executed")
+    return sources
 
 
 def index(legs):
@@ -83,16 +98,23 @@ def compare(reader, fresh_dir, cached_dir, fresh_selection, cached_selection, ou
     pairs, missing = pair(fresh_legs, cached_legs, tags)
     problems.extend(missing)
     fresh_index = index(fresh_legs)
+    sources = {}
     for job, parts in cached_legs.items():
         for leg, entry in parts.items():
             if not entry["labels"]:
                 continue
             try:
                 cached_tags = read_tags(bep(cached_dir, job, leg))
+                sources.update(read_sources(bep(cached_dir, job, leg)))
             except (OSError, ValueError, json.JSONDecodeError) as error:
                 problems.append(f"{job} leg {leg}: cached evidence cannot be read: {error}")
                 continue
             for label in entry["labels"]:
+                if label in tags and not UNCACHEABLE.intersection(tags[label]):
+                    if label not in cached_tags:
+                        problems.append(f"{label}: cached run has no configured tags")
+                    elif UNCACHEABLE.intersection(cached_tags[label]):
+                        problems.append(f"{label}: cached run marked this target uncacheable")
                 if label not in fresh_index:
                     if label not in cached_tags:
                         problems.append(f"{label}: cached run has no configured tags")
@@ -115,14 +137,17 @@ def compare(reader, fresh_dir, cached_dir, fresh_selection, cached_selection, ou
             problems.append(f"{suite}: comparator exited {result.returncode}: {result.stdout}")
             continue
         for label in wanted:
-            count += 1
             record = directory / suite / target_path(label) / "comparison.json"
             try:
                 row = json.loads(record.read_text())
-                if row["target"] != label or not isinstance(row["match"], bool):
+                if (row["target"] != label or not isinstance(row["match"], bool)
+                        or not isinstance(row["problems"], list)
+                        or row["match"] != (len(row["problems"]) == 0)):
                     raise ValueError("invalid comparison record")
+                count += 1
                 if row["match"]:
-                    print(f"same {label}")
+                    source = "/".join(sorted(sources.get(label, {"unknown"})))
+                    print(f"same {label} (group result: {source})")
                 else:
                     problems.append(f"{label}: {'; '.join(row['problems'])}")
             except (OSError, ValueError, KeyError, TypeError) as error:
@@ -130,7 +155,8 @@ def compare(reader, fresh_dir, cached_dir, fresh_selection, cached_selection, ou
     if count == 0:
         problems.append("no cacheable targets were compared")
     for problem in problems:
-        print(f"::error::{problem}", file=sys.stderr)
+        message = problem.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error::{message}", file=sys.stderr)
     print(f"{count} cacheable target(s) compared; {len(problems)} problem(s)")
     return 1 if problems else 0
 

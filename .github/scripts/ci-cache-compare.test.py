@@ -42,6 +42,17 @@ class PairingTest(unittest.TestCase):
             path.write_text("".join(json.dumps(event) + "\n" for event in events))
             self.assertEqual(compare.read_tags(path), {"//p:a": ["external"], "//p:b": []})
 
+    def test_records_cached_and_executed_attempts(self):
+        events = [
+            {"id": {"testResult": {"label": "//p:a"}}, "testResult": {"cachedLocally": True}},
+            {"id": {"testResult": {"label": "//p:a"}}, "testResult": {}},
+            {"id": {"testResult": {"label": "//p:b"}}, "testResult": {"executionInfo": {"cachedRemotely": True}}},
+        ]
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "bep.json"
+            path.write_text("".join(json.dumps(event) + "\n" for event in events))
+            self.assertEqual(compare.read_sources(path), {"//p:a": {"cached", "executed"}, "//p:b": {"cached"}})
+
 
 if __name__ == "__main__":
     unittest.main()

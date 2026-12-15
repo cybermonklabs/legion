@@ -1,0 +1,135 @@
+name: Bazel cache nightly
+
+on:
+  schedule:
+    - cron: '37 16 * * *'
+  workflow_dispatch:
+    inputs:
+      fresh-run:
+        description: Existing fresh CI run to compare; empty starts one on main.
+        type: string
+        required: false
+  workflow_call:
+    inputs:
+      fresh-run:
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bazel-cache-nightly
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      run: ${{ steps.dispatch.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 2
+      - id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRESH_RUN: ${{ inputs.fresh-run }}
+        run: |
+          set -euo pipefail
+          if [ -n "$FRESH_RUN" ]; then
+            [[ "$FRESH_RUN" =~ ^[0-9]+$ ]]
+            run=$FRESH_RUN
+          else
+            base=$(git rev-parse 'HEAD^')
+            run=$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/dispatches" \
+              -f ref=main -F return_run_details=true -f 'inputs[fresh]=true' -f "inputs[migration-base]=$base" --jq .workflow_run_id)
+            [[ "$run" =~ ^[0-9]+$ ]]
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "Fresh CI run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$run"
+  compare:
+    needs: dispatch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - id: fresh
+        name: Wait for the fresh CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.dispatch.outputs.run }}
+        run: |
+          set -euo pipefail
+          status=0
+          gh run watch "$RUN" --repo "$GITHUB_REPOSITORY" --exit-status --interval 30 || status=$?
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" |
+            jq -er --arg repo "$GITHUB_REPOSITORY" 'select(.status == "completed" and .event == "workflow_dispatch" and .path == ".github/workflows/ci.yaml" and .head_repository.full_name == $repo) | .head_sha')
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.fresh.outputs.sha }}
+          persist-credentials: false
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      - name: Compare each cacheable test with the cached group
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRESH_RUN: ${{ needs.dispatch.outputs.run }}
+          FRESH_SHA: ${{ steps.fresh.outputs.sha }}
+          FRESH_STATUS: ${{ steps.fresh.outputs.status }}
+        run: |
+          set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          out="$RUNNER_TEMP/cache-comparison"
+          mkdir -p "$out/fresh" "$out/fresh-selection" "$out/cached" "$out/cached-selection"
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$FRESH_SHA" --jq .tree.sha)
+          [[ "$tree" =~ ^[0-9a-f]{40}$ ]]
+          gh run download "$FRESH_RUN" --repo "$GITHUB_REPOSITORY" --name ci-targets --dir "$out/fresh-selection"
+          [ "$(cat "$out/fresh-selection/fresh-mode")" = true ]
+          jq -e --arg run "$FRESH_RUN" --arg sha "$FRESH_SHA" \
+            '.complete == true and .run_id == $run and .head_sha == $sha and .route == "full"' \
+            "$out/fresh-selection/selection.json" > /dev/null
+          cached=$(python3 .github/scripts/ci-cache-find.py --repository "$GITHUB_REPOSITORY" \
+            --tree "$tree" --exclude "$FRESH_RUN" --output "$out/cached-selection")
+          echo "Cached group run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$cached"
+          gh run download "$FRESH_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'bazel-bep-*' --dir "$out/fresh"
+          gh run download "$cached" --repo "$GITHUB_REPOSITORY" --pattern 'bazel-bep-*' --dir "$out/cached"
+          bazel build --config=ci //tools/bazelci/cmd/bazel-cache
+          reader="$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+          result=0
+          python3 .github/scripts/ci-cache-compare.py --reader "$reader" --fresh-dir "$out/fresh" \
+            --cached-dir "$out/cached" --fresh-selection "$out/fresh-selection/selection.json" \
+            --cached-selection "$out/cached-selection/selection.json" --output "$out/pairs" || result=$?
+          if [ "$result" -ne 0 ] || [ "$FRESH_STATUS" -ne 0 ]; then
+            echo "::error::Comparison exited $result; the fresh CI run exited $FRESH_STATUS."
+            exit 1
+          fi
+      - name: Keep comparison evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bazel-cache-nightly
+          path: ${{ runner.temp }}/cache-comparison
+          include-hidden-files: true
+          if-no-files-found: warn

@@ -50,28 +50,26 @@ def find(repository, tree, exclude, output):
             batch = [row for page in pages for row in page["workflow_runs"]]
             truncated = truncated or pages[0]["total_count"] > len(batch)
             rows.extend(batch)
+        if truncated:
+            raise ValueError(f"run listing for {span} was truncated; cannot identify the latest cached group")
         for row in candidates(rows, tree):
             run = str(row["id"])
             if run == exclude:
                 continue
             directory = output / run
             directory.mkdir(parents=True, exist_ok=True)
-            try:
-                gh("run", "download", run, "--repo", repository, "--name", "ci-targets", "--dir", str(directory))
-                selection = json.loads((directory / "selection.json").read_text())
-                mode = (directory / "fresh-mode").read_text().strip()
-                if (selection.get("complete") is not True or selection.get("route") != "group"
-                        or selection.get("run_id") != run or selection.get("head_sha") != row.get("head_sha")
-                        or mode != "false"):
-                    raise ValueError("not a complete cached group selection")
-            except (OSError, ValueError, KeyError, RuntimeError, json.JSONDecodeError) as error:
-                refused.append(f"{run}: {error}")
+            gh("run", "download", run, "--repo", repository, "--name", "ci-targets", "--dir", str(directory))
+            selection = json.loads((directory / "selection.json").read_text())
+            mode = (directory / "fresh-mode").read_text().strip()
+            if (selection.get("complete") is not True or selection.get("run_id") != run
+                    or selection.get("head_sha") != row.get("head_sha") or mode not in ("true", "false")):
+                raise ValueError(f"{run}: unreadable or incomplete group selection")
+            if selection.get("route") != "group" or mode == "true":
+                refused.append(f"{run}: not a cached group")
                 continue
             shutil.copyfile(directory / "selection.json", output / "selection.json")
             shutil.copyfile(directory / "fresh-mode", output / "fresh-mode")
             return run
-        if truncated:
-            raise ValueError(f"run listing for {span} was truncated; cannot identify the latest cached group")
         end = start
     detail = "; ".join(refused)
     raise ValueError(f"no complete cached group of tree {tree} in the last seven days" + (f": {detail}" if detail else ""))
