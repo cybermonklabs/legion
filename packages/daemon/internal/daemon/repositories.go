@@ -69,11 +69,12 @@ type repositories struct {
 	// that repository is still admitted — until the process starts again and builds the entries
 	// from the preparations that follow it — and GitHub then refuses its roles' requests on that
 	// repository, though a public repository may still be read. A stale entry decides admission
-	// alone and never what a token reaches. Every build of a role's gh bundle reads again the
-	// owners its App is installed on and fails closed on a read that fails
+	// alone and never what a token reaches. Each walk that builds roles' gh bundles reads again,
+	// once for each App, the owners that App is installed on, and fails closed on a read that fails
 	// (internal/appauth/credential.go, "The owners the App is installed on are read at every
-	// bundle (source's InstalledOwners, through installedLayout) … failing closed is this rule's
-	// whole point"); the bundle's directories are built from that answer and from the rename rule
+	// bundle of this form, and once per App by a walk's memo (source's InstalledOwners, through
+	// installedLayout; GitHubBundles) … failing closed is this rule's whole point"); the bundle's
+	// directories are built from that answer and from the rename rule
 	// (servesRepository). So the cost is that admission, and what the roles meet next depends on
 	// what was uninstalled. The entry's read is per repository (appauth's GET
 	// /repos/{owner}/{repo}/installation) and a role's mint is per owner (Manager.Token), so an

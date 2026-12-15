@@ -525,7 +525,7 @@ func (r mintRequest) scope() scope { return leaseScope(r.read, r.role, r.owner) 
 // that owner cached and good-looking until its expiry nears (refreshWindow), so a bundle built
 // in that hour may hold a directory whose token GitHub would no longer mint; what the bundle
 // does not do is guess, since the owners it holds a directory for at all are read at every walk
-// (InstalledOwners, credential.go's GitHubBundles): from GitHub each time under the App's JWT, and in token mode
+// (InstalledOwners, bundles.go's GitHubBundles): from GitHub each time under the App's JWT, and in token mode
 // from the command's release of every installation, which may be that of a run that finished,
 // with no caller waiting for it, up to finishedRunKeep before the build (runTokenCommand).
 //
@@ -794,7 +794,7 @@ type Source interface {
 // It answers from no installations the Manager has found before, because its caller builds
 // bundles from the answer: an owner the account removed the App from must stop minting at the
 // next walk's bundles, and one that installed it must mint at those same bundles, with no cached
-// set between the account's change and the role's reach (credential.go's GitHubBundles reads it
+// set between the account's change and the role's reach (bundles.go's GitHubBundles reads it
 // once a walk). Under the App's JWT it asks GitHub every time. In token mode the one answer that
 // outlives a call is a finished run of the command no
 // caller took, which runTokenCommand keeps for finishedRunKeep for a caller that comes back, so a
