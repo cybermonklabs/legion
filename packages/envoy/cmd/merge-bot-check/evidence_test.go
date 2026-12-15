@@ -93,7 +93,7 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 }
 
 func TestGoalPassesOverEachVerdictJob(t *testing.T) {
-	for _, verdict := range []string{"ci-ok", "ci-ok (staging)", "ci-ok (dispatch)"} {
+	for _, verdict := range []string{"ci-ok", "ci-ok (dispatch)"} {
 		t.Run(verdict, func(t *testing.T) {
 			var downloaded []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

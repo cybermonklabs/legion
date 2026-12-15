@@ -104,34 +104,6 @@ func TestMergeBotGateAbsentRendersAndRefusesInvalidValues(t *testing.T) {
 	}
 }
 
-func TestMergeBotCIRendersAndRefusesInvalidValues(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		value, want string
-		refuse      bool
-	}{{"", "", false}, {"staging", "staging", false}, {"dispatch", "dispatch", false}, {"other", "", true}} {
-		t.Run(row.value, func(t *testing.T) {
-			inputs := dispatchConstructBaseInputs()
-			if row.value != "" {
-				inputs["mergeBotCI"] = property.New(row.value)
-			}
-			m, _, err := constructDispatch(t, inputs, false)
-			if row.refuse {
-				require.ErrorContains(t, err, "mergeBotCI")
-				require.Empty(t, m.Types())
-				return
-			}
-			require.NoError(t, err)
-			env := appEnv(t, m)
-			if row.want == "" {
-				require.NotContains(t, env, "DISPATCH_MERGE_BOT_CI")
-			} else {
-				require.Equal(t, row.want, env["DISPATCH_MERGE_BOT_CI"])
-			}
-		})
-	}
-}
-
 // Group sizes are ints in DispatchArgs. The raw Construct boundary must also refuse a seed
 // supplied as a string value, without including it in the refusal.
 func TestMergeBotGroupSizesRefuseSeededConstructInputs(t *testing.T) {

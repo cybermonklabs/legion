@@ -24,12 +24,6 @@ func ListMergeGroupRuns(ctx context.Context, waits pageClock, client *githubapp.
 	return readRunPages(ctx, waits, client, owner, repo, what, path, workflowRunsPageSize, true, decodeWorkflowRunsPage)
 }
 
-// ListStagingRuns lists ci.yaml push runs at the exact staging commit.
-func ListStagingRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
-	path := fmt.Sprintf("/repos/%s/%s/actions/workflows/ci.yaml/runs?event=push&head_sha=%s&", url.PathEscape(owner), url.PathEscape(repo), url.QueryEscape(headSHA))
-	return readRunPages(ctx, waits, client, owner, repo, "staging runs", path, workflowRunsPageSize, true, decodeWorkflowRunsPage)
-}
-
 // MainRecordArtifact adds the publication time needed to bound a record's cutoff.
 type MainRecordArtifact struct {
 	FetchedArtifact

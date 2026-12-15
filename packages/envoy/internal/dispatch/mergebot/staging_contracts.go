@@ -14,11 +14,11 @@ type CauseReads interface {
 	Changes(context.Context, string, int, string) (MemberChange, error)
 }
 
-// StagingReads reads the members, attempt-one work and retry evidence of a staging.
+// StagingReads reads the members, attempt-one work and retry evidence of a staging; its run
+// comes from StagingDispatch, which started it.
 type StagingReads interface {
 	CauseReads
 	PullRequest(context.Context, string, int) (PullRequestState, error)
-	StagingRuns(context.Context, string, string) ([]StagingRun, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
 	ExecutedTargets(context.Context, string, int64) ([]ExecutedTarget, error)
 	AttemptStarted(context.Context, string, int64, int) (time.Time, error)

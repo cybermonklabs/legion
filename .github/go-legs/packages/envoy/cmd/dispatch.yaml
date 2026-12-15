@@ -166,7 +166,6 @@
   - TestMaxConnAgeHandlerPassesARequestWithNoAcceptTime
   - TestMaxConnAgeKeepsAYoungConnection
   - TestMergeBotBootBarrierIsScopedToEnabledModes
-  - TestMergeBotCISetting  # 0.0 s
   - TestMergeBotGateAbsentSettingRejectsUnknownValues  # 0.0 s
   - TestMergeBotGroupSizesSetting  # 0.0 s
   - TestMergeBotLoopStartsOnlyForConfiguredEnabledRepos  # 0.0 s
@@ -259,7 +258,7 @@
   - TestRuntimeGitHubReportsBothStackLayers  # 0.0 s
   - TestRuntimeGithubRefusesUndeclaredWorkflowDispatchInputs  # 0.0 s
   - TestRuntimeRepositoryHasPrivateNamesPolicy  # 0.0 s
-  - TestRuntimeStagingJobsMatchGraphCI  # 0.0 s
+  - TestRuntimeStagingJobsCarryEachRunsVerdictNames  # 0.0 s
   - TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaimLapses  # 0.1 s
   - TestSIGTERMSettlesTheMentionSendInFlightAndLeavesTheQueuedOnePending  # 0.3 s
   - TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument

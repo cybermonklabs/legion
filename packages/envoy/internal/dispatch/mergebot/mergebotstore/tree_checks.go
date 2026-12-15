@@ -220,7 +220,7 @@ func (s *Store) AdvanceTreeCheck(ctx context.Context, repo string, id uuid.UUID,
  where repo=$1 and id=$2 and state=$3 and
  ($3<>'post_sending' or ($7<>'post_sending' and claimant=$11) or
  ($7='post_sending' and coalesce(sending_at,'-infinity'::timestamptz)<=clock_timestamp()-$13::bigint*interval '1 microsecond'))
- and ($7<>'ci_intended' or $3 not in ('ci_sending','ci_dispatched') or ci_sends=$14)
+ and ($7<>'ci_intended' or $3<>'ci_sending' or ci_sends=$14)
  and (revoked_at is null or $10='' or $10='failure')`,
 		repo, id, from, queueEntryRowsOf(to.Members), to.Verdict, optionalUUID(to.Staging), to.State, to.CheckRun, to.CIRun, to.Conclusion, optionalUUID(to.Claimant), to.CheckRuns, mergebot.PostClaimGrace.Microseconds(), to.CISends)
 	if err != nil || result.RowsAffected() != 1 {

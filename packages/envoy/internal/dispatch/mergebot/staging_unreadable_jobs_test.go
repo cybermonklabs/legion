@@ -8,22 +8,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
-type unreadableCompletedJobs struct {
-	mergebot.StagingReads
-	listingOnce bool
-	listed      bool
-}
+type unreadableCompletedJobs struct{ mergebot.StagingReads }
 
 func (g *unreadableCompletedJobs) RunJobs(context.Context, string, int64) ([]mergebot.RunJob, error) {
 	return nil, errors.New("permanent attempt-jobs refusal")
 }
-func (g *unreadableCompletedJobs) StagingRuns(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
-	if g.listingOnce && g.listed {
+
+// onceRunListing lists the dispatched runs once, then answers an error.
+type onceRunListing struct {
+	*stagingDispatchFake
+	listed bool
+}
+
+func (d *onceRunListing) Runs(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
+	if d.listed {
 		return nil, errors.New("run listing is temporarily unavailable")
 	}
-	g.listed = true
-	return g.StagingReads.StagingRuns(ctx, repo, sha)
+	d.listed = true
+	return d.stagingDispatchFake.Runs(ctx, repo, sha)
 }
+
 func TestStagingCompletedRunStartsItsBoundBeforeUnreadableJobs(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{true, false} {
@@ -60,30 +64,21 @@ func TestStagingBindingPersistsTheFirstCompletedObservation(t *testing.T) {
 	r.g.noRuns = true
 	r.step(t)
 	r.g.noRuns = false
-	r.b.StagingGitHub = &unreadableCompletedJobs{StagingReads: r.g, listingOnce: true}
+	r.b.StagingGitHub = &unreadableCompletedJobs{StagingReads: r.g}
+	r.b.StagingDispatch = &onceRunListing{stagingDispatchFake: r.d}
 	r.step(t)
 	if s := stagingForTimeout(t, r); s.Pushes[0].Run != 100 || s.Pushes[0].CompletedAt.IsZero() {
 		t.Fatalf("binding discarded its completed observation: %+v", s)
 	}
 }
 
-type missingStagingRunListing struct{ *stagingReads }
-
-func (missingStagingRunListing) StagingRuns(context.Context, string, string) ([]mergebot.StagingRun, error) {
-	return nil, errors.New("run listing unavailable")
-}
 func TestStagingCancelRecoverySurvivesAnUnreadableCompletionListing(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
-	r.g.noRuns = true
-	r.step(t)
-	s := r.first(t)
-	r.g.noRuns = false
-	r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1}, Branch: s.Pushes[0].Ref}}
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 	r.step(t)
 	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
-	r.b.StagingGitHub = missingStagingRunListing{r.g}
+	r.b.StagingDispatch = &unreadableRunListing{stagingDispatchFake: r.d, listingErr: errors.New("run listing unavailable")}
 	r.step(t)
 	if got := stagingForTimeout(t, r); len(got.Pushes) != 2 || got.Pushes[1].Reason != mergebot.PushOutsideCancel {
 		t.Fatalf("completion-listing error stopped cancellation recovery: %+v", got)

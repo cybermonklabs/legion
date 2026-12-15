@@ -15,14 +15,16 @@ const (
 	RunRed        RunState = "red"
 )
 
+// The gates a staging run must pass, as ci.yaml names them on a merge-bot staging dispatch
+// (.github/scripts/workflow-expressions.test.sh, StagingVerdictNames).
 const (
-	StagingCIOKCheck         = "ci-ok (staging)"
-	StagingPrivateNamesCheck = "private-names (staging)"
+	StagingCIOKCheck         = "ci-ok (dispatch)"
+	StagingPrivateNamesCheck = "private-names (dispatch)"
 )
 
-// judgeRun permits a pass only with the complete jobs listing and both mandatory
-// gates. Missing gates and unknown conclusions are never a green result.
-func judgeRun(jobs []RunJob) RunState {
+// judgeRun permits a pass only with the complete jobs listing and both mandatory gates, the
+// ci-ok gate at the staging head. Missing gates and unknown conclusions are never a green result.
+func judgeRun(jobs []RunJob, head string) RunState {
 	ci, private := false, false
 	red := false
 	for _, job := range jobs {
@@ -40,6 +42,10 @@ func judgeRun(jobs []RunJob) RunState {
 				return RunIncomplete
 			}
 			if job.Name == StagingCIOKCheck {
+				// ci-ok judges the run it ran in, so it must have run at the tree staged.
+				if ci || head == "" || job.HeadSHA != head {
+					return RunIncomplete
+				}
 				ci = true
 			} else {
 				private = true
@@ -51,30 +57,6 @@ func judgeRun(jobs []RunJob) RunState {
 	}
 	if red {
 		return RunRed
-	}
-	return RunGreen
-}
-
-func judgeDispatchRun(jobs []RunJob, head string) RunState {
-	found := false
-	for _, job := range jobs {
-		if job.Name != "ci-ok (dispatch)" {
-			continue
-		}
-		if found || job.Status != "completed" || head == "" || job.HeadSHA != head {
-			return RunIncomplete
-		}
-		found = true
-		switch cievidence.Conclusion(job.Conclusion).Class() {
-		case cievidence.ClassPass:
-		case cievidence.ClassFail:
-			return RunRed
-		default:
-			return RunIncomplete
-		}
-	}
-	if !found {
-		return RunIncomplete
 	}
 	return RunGreen
 }

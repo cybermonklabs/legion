@@ -53,7 +53,7 @@ var runtimeControls = map[string]runtimeControl{
 	"earlier-ci":                  {"tree", "earlier", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "c.Verdict, c.Staging = TreeEarlierPart, prefix.ID", "c.Verdict, c.Staging = TreeRunsCI, prefix.ID"}}},
 	"skip-queue":                  {"land", "land", "server", []runtimeMutation{{runtimeBot + "landing.go", `if len(queue) > len(s.Members) {`, `if len(queue) >= 0 { return nil }; if len(queue) > len(s.Members) {`}}},
 	"gate-admits-closed":          {"land", "gate-block", "server", []runtimeMutation{{runtimeBot + "staging_readiness.go", "return open != nil && *open", "return open != nil && *open || true"}}},
-	"repeat-dispatch":             {"tree", "restart", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if found {\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning", "if found {\n\t\t\t\t_ = b.Writes.StartCI(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String())\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning"}}},
+	"repeat-dispatch":             {"tree", "restart", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if found {\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning", "if found {\n\t\t\t\t_, _ = b.StagingDispatch.Start(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String())\n\t\t\t\tto.CIRun, to.State = run.ID, TreeCIRunning"}}},
 	"suffix-is-head":              {"tree", "same", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "staged[j] = Member{Number: m.Number, Head: m.Head}", "staged[j] = Member{Number: m.Number, Head: c.HeadRef[len(c.HeadRef)-40:]}"}}},
 	"missing-comment":             {"tell", "", "server", []runtimeMutation{{runtimeBot + "staging.go", "if b.Teller != nil {", "if false && b.Teller != nil {"}}},
 	"missing-run":                 {"tell", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/merge_bot_tell.go", "Run: https://github.com/%s/actions/runs/%d\\nFailed test:\\n", "Evidence: %s %d\\nFailed test:\\n"}}},
@@ -61,7 +61,7 @@ var runtimeControls = map[string]runtimeControl{
 	"fourth-retry":                {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "CancelLimit               = 3", "CancelLimit               = 4"}}},
 	"missing-cause":               {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, \", \"))", "stagingLefts(s, numbers, LeftCancelledThrice, push.Run, \"\")"}}},
 	"reset-attempt":               {"recovery", "fail-fast", "server", []runtimeMutation{{runtimeBot + "staging.go", "if count < CancelLimit {", "if count >= 0 {"}}},
-	"admit-scratch":               {"recovery", "scratch", "server", []runtimeMutation{{runtimeBot + "staging.go", "if n, ok := stagingRefOf(s.ID, run.Branch); ok && n == push.N && run.ID > 0 {", "if run.ID > 0 {"}}},
+	"admit-scratch":               {"recovery", "scratch", "server", []runtimeMutation{{runtimeBot + "staging.go", "if run.ID == push.Run && run.Branch == push.Ref {", "if run.ID == push.Run {"}}},
 	"drop-member":                 {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "req.Push = true\n\t\treq.Ref = push.Ref", "if push.N > 1 { req.Members = req.Members[:len(req.Members)-1] }\n\t\treq.Push = true\n\t\treq.Ref = push.Ref"}}},
 	"late-recovery":               {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "return b.intendStagingPush(ctx, s, push.N, push.Run, reason, push.Retry)", "if push.N == 1 {\n\t\tselect {\n\t\tcase <-time.After(2 * StagingRunGrace):\n\t\tcase <-ctx.Done():\n\t\t\treturn false, ctx.Err()\n\t\t}\n\t}\n\treturn b.intendStagingPush(ctx, s, push.N, push.Run, reason, push.Retry)"}}},
 	"cancel-is-pass":              {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)", "return b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingPassed, nil, nil, b.Modes[s.Repo])"}}},
@@ -100,13 +100,13 @@ var runtimeControls = map[string]runtimeControl{
 	// The workflow at the head stops declaring an input the bot sends: GitHub refuses that
 	// dispatch (review finding N2's class), so the stand-in must too.
 	"workflow-drops-staging-input": {"dispatch-ci", "success", "workflow", []runtimeMutation{{".github/workflows/ci.yaml", "      merge-bot-staging:\n        description: Test the merge bot's staged group from migration-base.", "      merge-bot-staging-renamed:\n        description: Test the merge bot's staged group from migration-base."}}},
-	// A dispatch-mode bot that stages in print mode sends the seeded push's CI dispatch.
+	// A bot that stages in print mode sends the seeded push's CI dispatch.
 	"inactive-dispatch-ci-writer": {"inactive", "", "server", []runtimeMutation{
-		{runtimeBot + "bot.go", "if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || mode == ModeLand || b.CIMode == \"dispatch\") && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
-		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand {", "if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand && b.CIMode != \"dispatch\" {"},
+		{runtimeBot + "bot.go", "if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || mode == ModeLand || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
+		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand {", "if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand && mode != ModePrint {"},
 	}},
 	"attempt-start-moved": {"red", "attempt-one", "server", []runtimeMutation{{runtimeBot + "mergebotgithub/staging_reads.go", "owner, name, run, attempt)", "owner, name, run, 2)"}}},
-	"recovery-stops-ci":   {"recovery", "merge-group-ci", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if err := b.Writes.StartCI(ctx, c.Repo, c.HeadRef, dispatchBase, c.ID.String()); err != nil {", "if err := error(nil); err != nil {"}}},
+	"recovery-stops-ci":   {"recovery", "merge-group-ci", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "run, err := b.StagingDispatch.Start(ctx, c.Repo, c.HeadRef, dispatchBase, c.ID.String())", "run, err := int64(0), error(nil)"}}},
 }
 
 func runtimeInactiveFault(action string, journalled bool) runtimeControl {
@@ -586,10 +586,12 @@ func runtimeRecovery(t *testing.T) {
 			}
 			h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: name, Cancel: name == "cancel", FailFast: name == "fail-fast", Scratch: name == "scratch", ReRun: name == "fail-fast"}, true)
 			if name == "scratch" {
+				// The dispatched run lists on another branch than the push's ref, so it is not the
+				// push's run: the start grace ends, and the same commit is pushed again.
 				s := h.awaitStaging("scratch run to be rejected through the start grace", func(s mergebot.Staging) bool {
-					return len(s.Pushes) >= 2 || len(s.Pushes) > 0 && s.Pushes[0].Run > 0 || !s.EndedAt.IsZero()
+					return len(s.Pushes) >= 2 || !s.EndedAt.IsZero()
 				})
-				h.assert("outside-ref-is-not-admitted", "c-recovery", []string{"admit-scratch"}, s.Pushes[0].Run == 0 && s.EndedAt.IsZero(), s)
+				h.assert("outside-ref-is-not-admitted", "c-recovery", []string{"admit-scratch"}, len(s.Pushes) >= 2 && s.Pushes[1].Reason == mergebot.PushOutsideCancel && s.Cancels["start"] >= 1 && s.Verdict == "", s)
 				return
 			}
 			s := h.awaitStaging("third cancellation or a fourth push", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() || len(s.Pushes) > 3 })
@@ -634,13 +636,12 @@ func runtimeRefs(t *testing.T) {
 }
 
 func runtimeInactive(t *testing.T) {
-	for _, tc := range []struct {
-		name, mode string
-		dispatch   bool
-	}{{"off", "off", false}, {"print", "print", false}, {"off-dispatch-ci", "off", true}, {"print-dispatch-ci", "print", true}} {
-		mode := tc.mode
-		t.Run(tc.name, func(t *testing.T) {
-			h := startMergeBotRuntime(t, mode, runtimeScenario{Name: "inactive-" + tc.name, Failure: "one", DispatchCI: tc.dispatch}, false)
+	for _, mode := range []string{"off", "print"} {
+		t.Run(mode, func(t *testing.T) {
+			// The fast build: its staging claim, aged one second at start, comes due within a
+			// two-second staging interval, so a bot that would stage gets its chance before the
+			// writes are counted below (control inactive-dispatch-ci-writer).
+			h := startMergeBotRuntime(t, mode, runtimeScenario{Name: "inactive-" + mode, Failure: "one"}, true)
 			request, err := http.NewRequest(http.MethodPost, h.githubURL+runtimeRepoPath+"/check-runs", strings.NewReader(`{"name":"visibility-control","head_sha":"control","status":"completed","conclusion":"success"}`))
 			if err != nil {
 				t.Fatal(err)
@@ -683,6 +684,18 @@ func runtimeInactive(t *testing.T) {
 					done := inactiveStepDone(h.process.Output.String(), recorded)
 					return readWith(done, h.process.Output), done
 				})
+				// A stage or land bot advances staging only in a step whose staging claim is due, and
+				// the claim is due again one staging interval after it was taken. Two whole intervals
+				// of later steps, the last begun after they elapsed, give such a step every chance to
+				// write before the writes are counted.
+				recordedAt, counted := time.Now(), inactiveStepsAfter(h.process.Output.String(), recorded)
+				testwait.Until(t, "two staging intervals of later bot steps", func() (withOutput[int], bool) {
+					steps := inactiveStepsAfter(h.process.Output.String(), recorded)
+					if time.Since(recordedAt) < 2*runtimeFastStagingInterval {
+						counted = steps
+					}
+					return readWith(steps, h.process.Output), time.Since(recordedAt) >= 2*runtimeFastStagingInterval && steps > counted
+				})
 			}
 			if *mergeBotRuntimeControl == "inactive-journalled-enqueue" {
 				var entries int
@@ -719,10 +732,9 @@ func runtimeInactive(t *testing.T) {
 }
 
 func runtimeTree(t *testing.T) {
-	// dispatch-different is "different" in dispatch CI mode, the shipping route: the final merge
-	// group's CI starts through the staging route's dispatch, which the stand-in admits only with
-	// the inputs main's ci.yaml declares (review findings B1 and N2).
-	for _, name := range []string{"same", "different", "dispatch-different", "earlier", "restart", "duplicates", "two-candidates"} {
+	// different: the final merge group's CI starts through the staging route's dispatch, which the
+	// stand-in admits only with the inputs main's ci.yaml declares (review findings B1 and N2).
+	for _, name := range []string{"same", "different", "earlier", "restart", "duplicates", "two-candidates"} {
 		if !runtimeSelect(t, "tree", name) {
 			continue
 		}
@@ -733,7 +745,7 @@ func runtimeTree(t *testing.T) {
 				// passed stage-mode staging; the process then restarts in land mode.
 				initial, mode = 2, "stage"
 			}
-			different := name == "different" || name == "dispatch-different"
+			different := name == "different"
 			h := startMergeBotRuntime(t, mode, runtimeScenario{Name: name, HoldCI: different || name == "duplicates", Members: initial}, true)
 			var s mergebot.Staging
 			if name == "two-candidates" {
@@ -829,13 +841,15 @@ func runtimeTree(t *testing.T) {
 					h.nextCheck++
 					duplicate.ID = h.nextCheck
 					h.checks = append(h.checks, duplicate)
-					extra := h.runs[801]
-					extra.ID = 802
-					h.runs[802] = extra
+					// A later-listed copy of the check's own run, with its intent, on its branch.
+					extra := h.runs[h.treeRun]
+					extra.ID = h.treeRun + 1000
+					h.runs[extra.ID] = extra
+					extraCancel := fmt.Sprintf("/actions/runs/%d/cancel", extra.ID)
 					h.mu.Unlock()
 					testwait.Until(t, "the extra intent run to be cancelled", func() (bool, bool) {
 						for _, r := range h.recorder.all() {
-							if strings.Contains(r.URL, "/actions/runs/802/cancel") {
+							if strings.Contains(r.URL, extraCancel) {
 								return true, true
 							}
 						}
@@ -876,7 +890,7 @@ func runtimeTree(t *testing.T) {
 				wantSends = 1
 			}
 			h.assert("exact-ci-dispatch-count", "c-tree", runtimeCaseControls("tree", name), sends == wantSends, sends)
-			if name == "dispatch-different" {
+			if different {
 				var dispatchIntent string
 				if err := h.database.Pool.QueryRow(t.Context(), `select id::text from merge_bot_tree_checks where repo=$1 and kind='merge_group' and head_sha=$2`, runtimeRepo, target).Scan(&dispatchIntent); err != nil {
 					t.Fatal(err)
@@ -935,7 +949,7 @@ func runtimeTree(t *testing.T) {
 				h.nextCheck++
 				late.ID, late.Status, late.Conclusion = h.nextCheck, "in_progress", ""
 				h.checks = append(h.checks, late)
-				earlier := h.runs[801]
+				earlier := h.runs[h.treeRun]
 				earlier.ID, earlier.Status, earlier.Conclusion = 799, "in_progress", ""
 				h.runs[799] = earlier
 				h.mu.Unlock()
@@ -954,7 +968,10 @@ func runtimeTree(t *testing.T) {
 				if err := h.database.Pool.QueryRow(t.Context(), `select ci_run from merge_bot_tree_checks where repo=$1 and kind='merge_group' and head_sha=$2`, runtimeRepo, target).Scan(&canonical); err != nil {
 					t.Fatal(err)
 				}
-				h.assert("canonical-run-never-changes", "c-tree", nil, canonical == 801, canonical)
+				h.mu.Lock()
+				treeRun := h.treeRun
+				h.mu.Unlock()
+				h.assert("canonical-run-never-changes", "c-tree", nil, canonical == treeRun, map[string]int64{"canonical": canonical, "tree_run": treeRun})
 				h.mu.Lock()
 				same := true
 				for _, c := range h.checks {

@@ -2,10 +2,8 @@ package mergebot
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/cievidence"
 )
 
@@ -155,24 +153,4 @@ func StagingSetupStep(name string) bool {
 		name, _, _ = strings.Cut(name, "@")
 	}
 	return slices.Contains(stagingSetupSteps[:], name)
-}
-
-// stagingRefOf admits only this staging's canonical two-level ref and a positive
-// push number that fits an int. The caller also checks that this push was sent.
-func stagingRefOf(id uuid.UUID, branch string) (int, bool) {
-	tail, ok := strings.CutPrefix(branch, "automation/merge-bot/")
-	if !ok {
-		return 0, false
-	}
-	staging, number, ok := strings.Cut(tail, "/")
-	if !ok || staging != id.String() || number == "" || number[0] < '1' || number[0] > '9' {
-		return 0, false
-	}
-	for _, digit := range number {
-		if digit < '0' || digit > '9' {
-			return 0, false
-		}
-	}
-	n, err := strconv.Atoi(number)
-	return n, err == nil
 }

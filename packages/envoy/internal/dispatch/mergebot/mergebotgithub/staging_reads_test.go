@@ -59,23 +59,6 @@ func stagingZip(t *testing.T, name string, data []byte) []byte {
 	}
 	return out.Bytes()
 }
-func TestStagingRunsListsPushRunsAtTheSHA(t *testing.T) {
-	t.Parallel()
-	seen := false
-	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/"+repo+"/actions/workflows/ci.yaml/runs" || r.URL.Query().Get("event") != "push" || r.URL.Query().Get("head_sha") != head {
-			t.Errorf("wrong run read %s", r.URL.String())
-			http.Error(w, "wrong request", 400)
-			return
-		}
-		seen = true
-		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflow_runs": []any{map[string]any{"id": 100, "run_attempt": 1, "head_sha": head, "head_branch": "automation/merge-bot/id/1", "status": "completed", "conclusion": "success", "updated_at": "2026-12-09T01:00:00Z"}}})
-	})
-	runs, err := reads.StagingRuns(t.Context(), repo, head)
-	if err != nil || !seen || len(runs) != 1 || runs[0].Branch != "automation/merge-bot/id/1" || runs[0].Attempt != 1 {
-		t.Fatalf("runs = %+v %v", runs, err)
-	}
-}
 func TestRunJobsCountsFailedSteps(t *testing.T) {
 	t.Parallel()
 	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {

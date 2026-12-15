@@ -66,7 +66,7 @@ func TestMergeBotGroupCheckAStalledClaimantConvergesAfterTakeover(t *testing.T) 
 	h := newTreeHarness(t)
 	h.group(treeQueue())
 	barrier := &checkLookupBarrier{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
-	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w}
+	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w, StagingDispatch: h.w}
 	h.bot.TreeGitHub = barrier
 	done := make(chan struct{})
 	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
@@ -123,7 +123,7 @@ func TestMergeBotGroupCheckAnAcceptedPostHiddenPastTheGraceConverges(t *testing.
 	h.bot.Log = slog.New(slog.NewTextHandler(&logs, nil))
 	h.group(treeQueue())
 	delayed := &delayedCheckAcceptance{LandWrites: h.w, gh: h.gh, accepted: make(chan struct{}), release: make(chan struct{})}
-	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: h.gh, Writes: delayed, Log: h.bot.Log}
+	first := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: h.gh, Writes: delayed, StagingDispatch: h.w, Log: h.bot.Log}
 	done := make(chan struct{})
 	go func() { defer close(done); first.TreeStepForTest(t.Context(), treeRepo) }()
 	awaitTreeBarrier(t, delayed.accepted, delayed.release, "accepted check post")
@@ -376,7 +376,7 @@ func TestMergeBotGroupCheckStalePodCannotCancelStoredCanonicalRun(t *testing.T) 
 		h.gh.jobsByRun[200] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "cancelled"}}
 		h.settle()
 		barrier := &staleIntentReads{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
-		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w}
+		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w, StagingDispatch: h.w}
 		done := make(chan struct{})
 		go func() { defer close(done); stale.TreeStepForTest(t.Context(), treeRepo) }()
 		awaitTreeBarrier(t, barrier.started, barrier.release, "stale intent lookup")
@@ -652,44 +652,34 @@ func (s *pausedCISendClaim) AdvanceTreeCheck(ctx context.Context, repo string, i
 
 func TestMergeBotGroupCheckOverlappingPassesResendOnlyOnce(t *testing.T) {
 	t.Run("control_sequential_resends_are_bounded", TestMergeBotGroupCheckSendsAgainOnlyAfterTheGraceAndAtMostThrice)
-	for _, state := range []mergebot.TreeCheckState{mergebot.TreeCISending, mergebot.TreeCIDispatched} {
-		t.Run(string(state), func(t *testing.T) {
-			h := newTreeHarness(t)
-			h.w.visible = false
-			h.group(treeQueue())
-			h.step()
-			h.exec(`update merge_bot_tree_checks set state=$1,sending_at=clock_timestamp()-interval '6 minutes' where kind='merge_group'`, state)
-			barrier := &missingIntentReads{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
-			stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w}
-			staleDone := make(chan struct{})
-			go func() { defer close(staleDone); stale.TreeStepForTest(t.Context(), treeRepo) }()
-			awaitTreeBarrier(t, barrier.started, barrier.release, "overlapping intent lookup")
-			var freshDone chan struct{}
-			var claim *pausedCISendClaim
-			if state == mergebot.TreeCISending {
-				claim = &pausedCISendClaim{TreeCheckStore: h.st, claimed: make(chan struct{}), release: make(chan struct{})}
-				h.bot.TreeChecks = claim
-				freshDone = make(chan struct{})
-				go func() { defer close(freshDone); h.step() }()
-				awaitTreeBarrier(t, claim.claimed, claim.release, "CI send claim")
-			} else {
-				h.step()
-			}
-			before := h.row()
-			close(barrier.release)
-			awaitTreeDone(t, staleDone, "stale intent sender")
-			if claim != nil {
-				close(claim.release)
-				awaitTreeDone(t, freshDone, "fresh CI sender")
-			}
-			if before.CISends != 2 {
-				t.Fatalf("control did not claim generation 2: %+v", before)
-			}
-			if after := h.row(); after.CISends != 2 || len(h.w.dispatches) != 2 {
-				t.Fatalf("overlapping resend advanced one observed generation twice: sends=%d dispatches=%d row=%+v", after.CISends, len(h.w.dispatches), after)
-			}
-		})
-	}
+	t.Run(string(mergebot.TreeCISending), func(t *testing.T) {
+		h := newTreeHarness(t)
+		h.w.visible = false
+		h.group(treeQueue())
+		h.step()
+		h.exec(`update merge_bot_tree_checks set state=$1,sending_at=clock_timestamp()-interval '6 minutes' where kind='merge_group'`, mergebot.TreeCISending)
+		barrier := &missingIntentReads{TreeCheckReads: h.gh, started: make(chan struct{}), release: make(chan struct{})}
+		stale := &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, TreeChecks: h.st, TreeGitHub: barrier, Writes: h.w, StagingDispatch: h.w}
+		staleDone := make(chan struct{})
+		go func() { defer close(staleDone); stale.TreeStepForTest(t.Context(), treeRepo) }()
+		awaitTreeBarrier(t, barrier.started, barrier.release, "overlapping intent lookup")
+		claim := &pausedCISendClaim{TreeCheckStore: h.st, claimed: make(chan struct{}), release: make(chan struct{})}
+		h.bot.TreeChecks = claim
+		freshDone := make(chan struct{})
+		go func() { defer close(freshDone); h.step() }()
+		awaitTreeBarrier(t, claim.claimed, claim.release, "CI send claim")
+		before := h.row()
+		close(barrier.release)
+		awaitTreeDone(t, staleDone, "stale intent sender")
+		close(claim.release)
+		awaitTreeDone(t, freshDone, "fresh CI sender")
+		if before.CISends != 2 {
+			t.Fatalf("control did not claim generation 2: %+v", before)
+		}
+		if after := h.row(); after.CISends != 2 || len(h.w.dispatches) != 2 {
+			t.Fatalf("overlapping resend advanced one observed generation twice: sends=%d dispatches=%d row=%+v", after.CISends, len(h.w.dispatches), after)
+		}
+	})
 }
 
 type slowCheckPost struct {

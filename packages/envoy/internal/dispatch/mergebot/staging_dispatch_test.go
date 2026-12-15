@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,15 +18,19 @@ type stagingDispatchCall struct {
 	repo, ref, base string
 }
 
+// stagingDispatchFake is GitHub's workflow dispatch of ci.yaml for a staging rig. A run it
+// started ends as its jobs in reads do, unless the test sets the run's end: ended for one run, or
+// completed and conclusion for every run.
 type stagingDispatchFake struct {
 	builder    *stagingBuilder
+	reads      *stagingReads
 	calls      []stagingDispatchCall
 	intents    []string
 	runs       []mergebot.StagingRun
 	conclusion string
 	completed  bool
+	ended      map[int64]string // a run's own conclusion, which ends it whatever completed says
 	ambiguous  bool
-	hide       bool
 	foreign    bool
 	refuse     error // answered to every Start, which starts no run
 }
@@ -53,15 +58,35 @@ func (d *stagingDispatchFake) Start(_ context.Context, repo, ref, base, intent s
 }
 
 func (d *stagingDispatchFake) Runs(_ context.Context, _, _ string) ([]mergebot.StagingRun, error) {
-	if d.hide {
+	d.reads.mu.Lock()
+	hidden, scripted := d.reads.noRuns, slices.Clone(d.reads.runs)
+	d.reads.mu.Unlock()
+	if hidden {
 		return nil, nil
+	}
+	if scripted != nil {
+		// A test that scripts the listing sets which runs exist and whether each ended; a run it
+		// marks completed without a conclusion ends as GitHub ends it from its jobs.
+		for i, run := range scripted {
+			if run.Completed && run.Conclusion == "" {
+				_, scripted[i].Conclusion = d.reads.runState(run.ID)
+			}
+		}
+		return scripted, nil
 	}
 	var runs []mergebot.StagingRun
 	for _, run := range d.runs {
 		if d.foreign {
 			runs = append(runs, mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: 999, Attempt: 1, Completed: true, Conclusion: "success"}, Branch: run.Branch})
 		}
-		run.Completed, run.Conclusion = d.completed, d.conclusion
+		switch conclusion, ok := d.ended[run.ID]; {
+		case ok:
+			run.Completed, run.Conclusion = true, conclusion
+		case d.completed || d.conclusion != "":
+			run.Completed, run.Conclusion = d.completed, d.conclusion
+		default:
+			run.Completed, run.Conclusion = d.reads.runState(run.ID)
+		}
 		runs = append(runs, run)
 	}
 	return runs, nil
@@ -70,19 +95,69 @@ func (d *stagingDispatchFake) Runs(_ context.Context, _, _ string) ([]mergebot.S
 func dispatchStagingRig(t *testing.T) (*stagingRig, *stagingDispatchFake) {
 	t.Helper()
 	r := newStagingRig(t)
-	d := &stagingDispatchFake{builder: r.builder}
-	r.b.CIMode = "dispatch"
-	r.b.StagingDispatch = d
-	return r, d
+	return r, r.d
 }
 
 func restartDispatchBot(r *stagingRig, d *stagingDispatchFake) {
-	r.b = &mergebot.Bot{CIMode: "dispatch", StagingDispatch: d, Modes: r.b.Modes, Store: r.s, Stagings: r.s,
+	r.b = &mergebot.Bot{StagingDispatch: d, Modes: r.b.Modes, Store: r.s, Stagings: r.s,
 		StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
 }
 
+// dispatchJobs is a staging dispatch's two gates at the staging head, ci-ok with conclusion.
 func dispatchJobs(conclusion string) []mergebot.RunJob {
-	return []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: conclusion}}
+	return []mergebot.RunJob{
+		{Name: "ci-ok (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: conclusion},
+		{Name: "private-names (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+	}
+}
+
+// dispatchRedJobs is a failed staging dispatch of ci.yaml at the staging head: its ci-ok and a
+// test shard failed, the shard in the step that runs the selected groups.
+func dispatchRedJobs() []mergebot.RunJob {
+	return []mergebot.RunJob{
+		{Name: "ci-ok (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+		{Name: "private-names (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: "success"},
+		{Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true},
+	}
+}
+
+// A failed staging dispatch is judged by its failed targets: the one member whose change reaches
+// the failed test leaves with that test named, and the rest go on without it. A bot that splits
+// every failed dispatch in halves fails here.
+func TestDispatchStagingAMemberWhoseOwnTestFailedLeaves(t *testing.T) {
+	t.Parallel()
+	r, d := dispatchStagingRig(t)
+	d.ended = map[int64]string{100: "failure"}
+	r.g.jobs[100] = dispatchRedJobs()
+	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
+	r.step(t)
+	s := r.first(t)
+	left := recoveryLeft(t, r)
+	if s.Verdict != mergebot.StagingLeaves || len(s.Pushes) != 1 || len(d.calls) != 1 || len(left) != 1 ||
+		left[0].Number != 2 || left[0].Reason != mergebot.LeftOwnFailure || left[0].Test != "//pkg:x_test" || left[0].Run != 100 {
+		t.Fatalf("a failed dispatch did not leave the member its test named: staging=%+v left=%+v; %s", s, left, r.logs.String())
+	}
+}
+
+// A failed staging dispatch whose failure is outside every member but beside a cancelled job runs
+// the same group again, as a staging run did; it neither lands on nor splits a run that a
+// cancellation left incomplete.
+func TestDispatchStagingACancelledJobRunsTheGroupAgain(t *testing.T) {
+	t.Parallel()
+	r, d := dispatchStagingRig(t)
+	d.ended = map[int64]string{100: "failure"}
+	r.g.jobs[100] = append(dispatchRedJobs(), mergebot.RunJob{Name: "stopped sibling", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"})
+	file := []byte(`{"version":1,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
+	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
+	r.g.jobs[200] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "in_progress"}}
+	// One step ends at its transition limit with the second push sent; the next dispatches it.
+	r.step(t)
+	r.step(t)
+	s := r.first(t)
+	if len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushRunsAgain || s.Verdict != "" || s.SHA != "sha" ||
+		len(d.calls) != 2 || d.calls[1].ref != s.Pushes[1].Ref || len(recoveryLeft(t, r)) != 0 {
+		t.Fatalf("a failure beside a cancelled job did not run the group again: calls=%+v staging=%+v; %s", d.calls, s, r.logs.String())
+	}
 }
 
 func TestDispatchStagingPersistsFreshIntentBeforeDispatch(t *testing.T) {
@@ -156,7 +231,7 @@ func TestDispatchStagingRequiresItsOwnDispatchCIOK(t *testing.T) {
 		jobs []mergebot.RunJob
 	}{
 		{"missing", nil},
-		{"staging_check", greenStagingJobs()},
+		{"push_run_gates", []mergebot.RunJob{{Name: "ci-ok (staging)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "private-names (staging)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}},
 		{"in_progress", []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "in_progress"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -184,27 +259,15 @@ func TestDispatchStagingRequiresCIOKAtItsStagingHead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, d := dispatchStagingRig(t)
+			r.g.keepHeads = true
 			d.completed, d.conclusion = true, "success"
-			r.g.jobs[100] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: tc.head, Status: "completed", Conclusion: "success"}}
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", HeadSHA: tc.head, Status: "completed", Conclusion: "success"}, {Name: "private-names (dispatch)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
 			r.step(t)
 			s := r.first(t)
 			if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || (s.Verdict == mergebot.StagingPassed) != tc.pass {
 				t.Fatalf("check head %q: staging=%+v; want pass=%t; %s", tc.head, s, tc.pass, r.logs.String())
 			}
 		})
-	}
-}
-
-func TestDispatchStagingFailureSplitsWithoutAttributionOrRetry(t *testing.T) {
-	t.Parallel()
-	r, _ := retryRig(t)
-	d := &stagingDispatchFake{builder: r.builder, completed: true, conclusion: "failure"}
-	r.b.CIMode, r.b.StagingDispatch = "dispatch", d
-	r.g.jobs[100] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true}}
-	r.step(t)
-	s := r.first(t)
-	if s.Verdict != mergebot.StagingSplits || len(s.Pushes) != 1 || len(s.Pushes[0].Retry) != 0 || len(s.Retried) != 0 || !reflect.DeepEqual(s.Halves, [][]int{{1, 2}, {3, 4}}) || len(recoveryLeft(t, r)) != 0 {
-		t.Fatalf("failed dispatch attributed or retried instead of splitting: %+v; %s", s, r.logs.String())
 	}
 }
 
@@ -225,8 +288,8 @@ func TestDispatchStagingCancellationRecoversSameMembers(t *testing.T) {
 
 func TestDispatchStagingMissingRunUsesStartTimeoutRecovery(t *testing.T) {
 	t.Parallel()
-	r, d := dispatchStagingRig(t)
-	d.hide = true
+	r, _ := dispatchStagingRig(t)
+	r.g.noRuns = true
 	r.step(t)
 	before := r.first(t)
 	if len(before.Pushes) != 1 || before.Pushes[0].SentAt.IsZero() {
@@ -274,24 +337,42 @@ func requireDispatchUnknownSplit(t *testing.T, r *stagingRig) {
 	}
 }
 
-func TestDispatchStagingSetupFailureSplitsWithUnknownCause(t *testing.T) {
+// A setup-only failure of a staging dispatch runs the same commit again, under the cancel bound,
+// as a staging run's did: it says nothing about the members. A bot that splits a failed dispatch
+// in halves fails here.
+func TestDispatchStagingSetupFailureRunsAgain(t *testing.T) {
 	t.Parallel()
 	r, d := dispatchStagingRig(t)
-	d.completed, d.conclusion = true, "failure"
+	d.ended = map[int64]string{100: "failure"}
 	r.g.jobs[100] = []mergebot.RunJob{{CheckRunID: 501, Name: "setup shard", Status: "completed", Conclusion: "failure", Steps: 2, FailedSteps: 1, FailedInSetupStep: true}}
 	r.g.failures[100] = mergebot.RunFailures{Jobs: []mergebot.FailedJob{{CheckRunID: 501, Name: "setup shard", SetupOnly: true}}}
+	r.g.jobs[200] = []mergebot.RunJob{{Name: "ci-ok (dispatch)", Status: "in_progress"}}
 	r.step(t)
-	requireDispatchUnknownSplit(t, r)
+	r.step(t)
+	s := r.first(t)
+	if len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || s.Cancels["setup shard"] != 1 || s.Verdict != "" ||
+		s.SHA != "sha" || len(d.calls) != 2 || len(recoveryLeft(t, r)) != 0 {
+		t.Fatalf("a setup failure did not run the group again: calls=%+v staging=%+v; %s", d.calls, s, r.logs.String())
+	}
 }
 
-func TestDispatchStagingFailureDoesNotRequireFailedTargets(t *testing.T) {
+// A failed staging dispatch whose failed-target evidence cannot be read waits for it: it neither
+// splits nor passes on a run it has not judged.
+func TestDispatchStagingWaitsForUnreadableFailedTargets(t *testing.T) {
 	t.Parallel()
 	r, d := dispatchStagingRig(t)
-	d.completed, d.conclusion = true, "failure"
+	d.ended = map[int64]string{100: "failure"}
 	r.g.jobs[100] = []mergebot.RunJob{{CheckRunID: 501, Name: "setup shard", Status: "completed", Conclusion: "failure", Steps: 2, FailedSteps: 1, FailedInSetupStep: true}}
 	r.b.StagingGitHub = unreadableDispatchFailures{r.g}
 	r.step(t)
-	requireDispatchUnknownSplit(t, r)
+	s := r.first(t)
+	var causes int
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_run_causes where repo=$1`, stagingRepo).Scan(&causes); err != nil {
+		t.Fatal(err)
+	}
+	if s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 || causes != 0 || len(d.calls) != 1 {
+		t.Fatalf("unread failure evidence was judged: causes=%d staging=%+v; %s", causes, s, r.logs.String())
+	}
 }
 
 func TestDispatchStagingCancelledRunWithTimedOutJobSplits(t *testing.T) {
@@ -307,8 +388,8 @@ func TestDispatchStagingCancelledRunWithTimedOutJobSplits(t *testing.T) {
 	requireDispatchUnknownSplit(t, r)
 }
 
-// In dispatch CI mode a staging needs Actions: write to start its CI, so the bot mints that token
-// before it records a staging, as it mints Contents: write; staging CI mode needs no such token.
+// A staging needs Actions: write to start its CI, so the bot mints that token before it records a
+// staging, as it mints Contents: write.
 func TestDispatchStagingMintsActionsWriteBeforeItStarts(t *testing.T) {
 	t.Parallel()
 	r, d := dispatchStagingRig(t)
@@ -324,13 +405,6 @@ func TestDispatchStagingMintsActionsWriteBeforeItStarts(t *testing.T) {
 	r.step(t)
 	if s := r.first(t); len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || len(d.calls) != 1 {
 		t.Fatalf("staging did not start once the token was granted: calls=%+v staging=%+v", d.calls, s)
-	}
-
-	staging := newStagingRig(t)
-	staging.tokens.actionsErr = githubapp.ErrNoActionsWrite
-	staging.step(t)
-	if all := staging.all(t); len(all) != 1 || staging.tokens.actionsMints != 0 {
-		t.Fatalf("staging CI mode read Actions: write: stagings=%d mints=%d", len(all), staging.tokens.actionsMints)
 	}
 }
 

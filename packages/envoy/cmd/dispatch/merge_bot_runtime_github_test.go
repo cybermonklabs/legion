@@ -23,49 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// refreshRuns observes only refs actually pushed to the bare origin, never the bot's journal.
-func (h *mergeBotRuntime) refreshRuns() {
-	command := exec.Command("git", "--git-dir="+h.bare, "for-each-ref", "--format=%(objectname) %(refname:strip=2)", "refs/heads/automation/merge-bot/")
-	command.Env = h.origin.Environment()
-	out, err := command.Output()
-	if err != nil {
-		return
-	}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		f := strings.Fields(line)
-		if len(f) != 2 {
-			continue
-		}
-		parts := strings.Split(f[1], "/")
-		if len(parts) != 4 {
-			continue
-		}
-		n, _ := strconv.Atoi(parts[3])
-		if _, ok := h.runByRef[f[1]]; ok {
-			continue
-		}
-		id := int64(101 + len(h.runByRef))
-		h.runByRef[f[1]] = id
-		branch := f[1]
-		if h.scenario.Scratch {
-			branch = "scratch/x"
-		}
-		run := runtimeRun{ID: id, SHA: f[0], Branch: branch, Event: "push", Status: "completed", Conclusion: "success", Attempt: 1, Push: n}
-		if h.scenario.HoldStaging && !h.ciComplete {
-			run.Status, run.Conclusion = "in_progress", ""
-		}
-		if h.scenario.Failure != "" && n == 1 {
-			run.Conclusion = "failure"
-		}
-		if h.scenario.Cancel || h.scenario.FailFast {
-			run.Conclusion = "failure"
-		}
-		if h.scenario.ReRun {
-			run.Attempt = 2
-		}
-		h.runs[id] = run
-	}
-}
 func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]any {
 	attempt := run.Attempt
 	if attemptOne {
@@ -95,25 +52,19 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 		}
 		// jobs.json holds the verdict jobs as ci.yaml names them on a merge-bot staging dispatch
 		// (workflow-expressions.test.sh holds the two equal). Its private-names job runs only on such
-		// a dispatch; a push run of the staging CI mode carries the (staging) names instead.
-		switch {
-		case run.Event == "workflow_dispatch" && name == "private-names (dispatch)" && !run.Staging:
+		// a dispatch.
+		if run.Event == "workflow_dispatch" && name == "private-names (dispatch)" && !run.Staging {
 			continue
-		case run.Event == "push" && strings.HasSuffix(name, " (dispatch)"):
-			name = strings.TrimSuffix(name, " (dispatch)") + " (staging)"
-		}
-		if run.Event == "workflow_dispatch" && h.dispatchCI() && h.scenario.Failure != "" && name == "ci-ok (dispatch)" {
-			conclusion = "failure"
 		}
 		if run.Event == "workflow_dispatch" && !h.ciComplete && strings.Contains(run.Branch, "gh-readonly-queue/") {
 			status, conclusion = "in_progress", ""
 		}
-		if run.Event == "push" {
+		if run.Push > 0 {
 			if h.scenario.HoldStaging && !h.ciComplete {
 				status, conclusion = "in_progress", ""
 			}
 			if (h.scenario.Failure != "" && run.Push == 1) || (h.scenario.Cancel || h.scenario.FailFast) {
-				if name == "ci-ok (staging)" || name == "test-x86_64 (2)" {
+				if name == "ci-ok (dispatch)" || name == "test-x86_64 (2)" {
 					conclusion = "failure"
 				}
 			}
@@ -188,7 +139,6 @@ func (h *mergeBotRuntime) serveGitHub(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.mu.Lock()
-	h.refreshRuns()
 	status, answer := h.githubAnswer(w, r, body)
 	accepted, release := h.accepted, h.release
 	h.mu.Unlock()
@@ -337,15 +287,32 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			sha = strings.TrimSpace(string(b))
 		}
 		id := int64(800 + h.dispatches)
-		status, conclusion := "completed", "success"
-		if dispatch.Inputs["merge-bot-staging"] == "true" && h.scenario.Failure != "" {
-			conclusion = "failure"
-		}
-		// HoldCI holds a merge group's CI, not a dispatch-mode staging's.
+		run := runtimeRun{ID: id, SHA: sha, Branch: strings.TrimPrefix(dispatch.Ref, "refs/heads/"), Event: "workflow_dispatch", Title: "merge-bot check " + dispatch.Inputs["merge-bot-intent"], Status: "completed", Conclusion: "success", Attempt: 1, Staging: dispatch.Inputs["merge-bot-staging"] == "true"}
+		// HoldCI holds a merge group's CI.
 		if !h.ciComplete && mergeGroup {
-			status, conclusion = "in_progress", ""
+			run.Status, run.Conclusion = "in_progress", ""
 		}
-		h.runs[id] = runtimeRun{ID: id, SHA: sha, Branch: strings.TrimPrefix(dispatch.Ref, "refs/heads/"), Event: "workflow_dispatch", Title: "merge-bot check " + dispatch.Inputs["merge-bot-intent"], Status: status, Conclusion: conclusion, Attempt: 1, Staging: dispatch.Inputs["merge-bot-staging"] == "true"}
+		// A staging dispatch carries the scenario's scripted CI of its push: held, failed on the
+		// staging's first push, cancelled or failed fast, re-run, or listed on another branch.
+		if run.Staging && !mergeGroup {
+			parts := strings.Split(run.Branch, "/")
+			run.Push, _ = strconv.Atoi(parts[len(parts)-1])
+			if h.scenario.HoldStaging && !h.ciComplete {
+				run.Status, run.Conclusion = "in_progress", ""
+			} else if (h.scenario.Failure != "" && run.Push == 1) || h.scenario.Cancel || h.scenario.FailFast {
+				run.Conclusion = "failure"
+			}
+			if h.scenario.ReRun {
+				run.Attempt = 2
+			}
+			if h.scenario.Scratch {
+				run.Branch = "scratch/x"
+			}
+		}
+		h.runs[id] = run
+		if mergeGroup && h.treeRun == 0 {
+			h.treeRun = id
+		}
 		if dispatch.Inputs["merge-bot-staging"] == "true" {
 			return encode(map[string]any{"workflow_run_id": id})
 		}

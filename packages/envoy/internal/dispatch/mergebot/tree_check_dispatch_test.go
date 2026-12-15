@@ -29,7 +29,7 @@ type treeDispatch struct {
 
 func newTreeDispatch(h *treeHarness, ciOK string) *treeDispatch {
 	d := &treeDispatch{gh: h.gh, completed: true, conclusion: ciOK, ciOK: ciOK, ciOKHead: groupCommit}
-	h.bot.CIMode, h.bot.StagingDispatch = "dispatch", d
+	h.bot.StagingDispatch = d
 	return d
 }
 func (d *treeDispatch) Start(_ context.Context, repo, ref, base, intent string) (int64, error) {
@@ -250,7 +250,7 @@ func TestMergeBotGroupCheckDispatchRunsCIOnAnUntestedTree(t *testing.T) {
 	}
 }
 
-// A persisted CI intent resumes in dispatch CI mode through the staging route and follows its run.
+// A persisted CI intent resumes through the staging route and follows its run.
 // A claim whose run GitHub accepted binds it by the durable intent, exact commit and merge-group
 // branch and starts no second one; a claim whose dispatch was never sent starts one after grace.
 func TestMergeBotGroupCheckDispatchResumesAPersistedCIIntent(t *testing.T) {
@@ -261,7 +261,6 @@ func TestMergeBotGroupCheckDispatchResumesAPersistedCIIntent(t *testing.T) {
 	for _, r := range []resume{
 		{mergebot.TreePostIntended, false}, {mergebot.TreePostSending, false}, {mergebot.TreeCIIntended, false},
 		{mergebot.TreeCISending, true}, {mergebot.TreeCISending, false},
-		{mergebot.TreeCIDispatched, true}, {mergebot.TreeCIDispatched, false},
 		{mergebot.TreeCIRunning, true},
 	} {
 		for _, want := range []string{"success", "failure"} {
@@ -276,7 +275,7 @@ func TestMergeBotGroupCheckDispatchResumesAPersistedCIIntent(t *testing.T) {
 					h.gh.checks[treeExternalID(id)] = []int64{501}
 					h.gh.checkRuns[501] = githubapp.CheckRun{ID: 501, Name: "merge-bot", HeadSHA: groupCommit, ExternalID: treeExternalID(id), Status: "in_progress"}
 				}
-				claimed := r.state == mergebot.TreeCISending || r.state == mergebot.TreeCIDispatched || r.state == mergebot.TreeCIRunning
+				claimed := r.state == mergebot.TreeCISending || r.state == mergebot.TreeCIRunning
 				if claimed {
 					c.CISends = 1
 				}
@@ -292,7 +291,7 @@ func TestMergeBotGroupCheckDispatchResumesAPersistedCIIntent(t *testing.T) {
 				if ok, err := h.st.StartTreeCheck(t.Context(), c); err != nil || !ok {
 					t.Fatalf("insert %t %v", ok, err)
 				}
-				if r.state == mergebot.TreePostSending || r.state == mergebot.TreeCISending || r.state == mergebot.TreeCIDispatched {
+				if r.state == mergebot.TreePostSending || r.state == mergebot.TreeCISending {
 					h.exec(`update merge_bot_tree_checks set sending_at=clock_timestamp()-interval '6 minutes' where id=$1`, id)
 				}
 				h.step()
@@ -396,6 +395,6 @@ func (stopBeforeStart) Runs(context.Context, string, string) ([]mergebot.Staging
 }
 
 func restartTreeBot(h *treeHarness) {
-	h.bot = &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, CIMode: h.bot.CIMode, StagingDispatch: h.bot.StagingDispatch,
+	h.bot = &mergebot.Bot{Modes: mergebot.Modes{treeRepo: mergebot.ModeLand}, StagingDispatch: h.bot.StagingDispatch,
 		TreeChecks: h.st, TreeGitHub: h.gh, Writes: h.w, Now: func() time.Time { panic("tree check read the pod clock") }}
 }

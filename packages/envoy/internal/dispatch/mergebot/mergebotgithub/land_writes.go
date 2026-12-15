@@ -36,13 +36,6 @@ func (w LandWrites) CompleteCheck(ctx context.Context, repo string, id int64, co
 	}
 	return w.client.CompleteCheckRun(ctx, token, owner, name, id, conclusion, title, summary)
 }
-func (w LandWrites) StartCI(ctx context.Context, repo, ref, migrationBase, intent string) error {
-	ctx, owner, name, token, err := w.actionsWrite(ctx, repo)
-	if err != nil {
-		return err
-	}
-	return w.client.DispatchWorkflow(ctx, token, owner, name, ref, migrationBase, intent)
-}
 func (w LandWrites) Start(ctx context.Context, repo, ref, migrationBase, intent string) (int64, error) {
 	ctx, owner, name, token, err := w.actionsWrite(ctx, repo)
 	if err != nil {

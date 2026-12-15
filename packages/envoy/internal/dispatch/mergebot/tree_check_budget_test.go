@@ -14,7 +14,7 @@ import (
 func TestMergeBotTreeStepUsesTheSharedDatabaseClaim(t *testing.T) {
 	s := &modeStepStore{}
 	for range 2 {
-		bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeLand}, Store: s, Stagings: s, TreeChecks: s, GitHub: newFakeReads(t), TreeGitHub: &treeGitHub{}, Writes: &modeWritePaths{}, Now: func() time.Time { return botPassAt }}
+		bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeLand}, Store: s, Stagings: s, TreeChecks: s, GitHub: newFakeReads(t), TreeGitHub: &treeGitHub{}, Writes: &modeWritePaths{}, StagingDispatch: &modeWritePaths{}, Now: func() time.Time { return botPassAt }}
 		bot.OnPass(t.Context(), botRepo)
 		bot.Step(t.Context())
 	}

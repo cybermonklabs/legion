@@ -161,45 +161,38 @@ func controlModeRecorder(t *testing.T, g *recordingGitHub) {
 	}
 }
 
-// Off and print send nothing in either CI mode. In dispatch CI mode the seeded staging's push is
-// already sent and waits for its CI dispatch, and the seeded runs_ci tree check would dispatch
-// through the staging route: both stay dormant.
+// Off and print send nothing. The seeded staging's push is already sent and waits for its CI
+// dispatch, and the seeded runs_ci tree check would dispatch through the staging route: both stay
+// dormant.
 func TestMergeBotOffAndPrintSendNoWrite(t *testing.T) {
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint} {
-		for _, ci := range []string{"staging", "dispatch"} {
-			t.Run(mode+"/"+ci, func(t *testing.T) {
-				database := storetest.Open(t)
-				seedModeStagings(t, database.Pool)
-				if ci == "dispatch" {
-					if _, err := database.Pool.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now() where staging='019404f0-0000-7000-8000-000000000001'`); err != nil {
-						t.Fatal(err)
-					}
-				}
-				g, client := newRecordingGitHub(t)
-				controlModeRecorder(t, g)
-				paths := &modeWritePaths{}
-				records := mergebotstore.New(database.Pool)
-				reads := mergebotgithub.New(client)
-				bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, CIMode: ci, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records, TreeChecks: records,
-					GitHub: reads, StagingGitHub: reads, TreeGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
-				if ci == "dispatch" {
-					bot.StagingDispatch = paths
-				}
-				bot.OnPass(t.Context(), botRepo)
-				bot.Step(t.Context())
-				_, writes := g.requests()
-				writes = slices.DeleteFunc(writes, func(write string) bool { return write == "POST /control-tagged-write" })
-				worker, tokens := paths.snapshot()
-				if len(writes) != 0 || len(worker) != 0 || tokens != 0 {
-					t.Fatalf("inactive bot requests: GitHub=%v worker/land/dispatch=%v token mints=%d", writes, worker, tokens)
-				}
-			})
-		}
+		t.Run(mode, func(t *testing.T) {
+			database := storetest.Open(t)
+			seedModeStagings(t, database.Pool)
+			if _, err := database.Pool.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now() where staging='019404f0-0000-7000-8000-000000000001'`); err != nil {
+				t.Fatal(err)
+			}
+			g, client := newRecordingGitHub(t)
+			controlModeRecorder(t, g)
+			paths := &modeWritePaths{}
+			records := mergebotstore.New(database.Pool)
+			reads := mergebotgithub.New(client)
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mode}, StagingDispatch: paths, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records, TreeChecks: records,
+				GitHub: reads, StagingGitHub: reads, TreeGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
+			bot.OnPass(t.Context(), botRepo)
+			bot.Step(t.Context())
+			_, writes := g.requests()
+			writes = slices.DeleteFunc(writes, func(write string) bool { return write == "POST /control-tagged-write" })
+			worker, tokens := paths.snapshot()
+			if len(writes) != 0 || len(worker) != 0 || tokens != 0 {
+				t.Fatalf("inactive bot requests: GitHub=%v worker/land/dispatch=%v token mints=%d", writes, worker, tokens)
+			}
+		})
 	}
 }
 
-// The dispatch-mode seed is live: in stage mode the same bot dispatches CI for the sent push, so
-// the inactive test above cannot pass by seeding nothing a dispatch-mode bot would act on.
+// The seed is live: in stage mode the same bot dispatches CI for the sent push, so the inactive
+// test above cannot pass by seeding nothing a live bot would act on.
 func TestMergeBotStageDispatchesTheSeededSentPush(t *testing.T) {
 	database := storetest.Open(t)
 	seedModeStagings(t, database.Pool)
@@ -210,7 +203,7 @@ func TestMergeBotStageDispatchesTheSeededSentPush(t *testing.T) {
 	paths := &modeWritePaths{}
 	records := mergebotstore.New(database.Pool)
 	reads := mergebotgithub.New(client)
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, CIMode: "dispatch", StagingDispatch: paths, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records, TreeChecks: records,
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, StagingDispatch: paths, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records, TreeChecks: records,
 		GitHub: reads, StagingGitHub: reads, TreeGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
 	bot.OnPass(t.Context(), botRepo)
 	bot.Step(t.Context())
@@ -228,12 +221,12 @@ func TestMergeBotStageWritesOnlyStagingRefs(t *testing.T) {
 	paths := &modeWritePaths{}
 	records := mergebotstore.New(database.Pool)
 	reads := mergebotgithub.New(client)
-	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records, TreeChecks: records,
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, StagingDispatch: paths, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: records, Stagings: records, TreeChecks: records,
 		GitHub: reads, StagingGitHub: reads, TreeGitHub: reads, Builder: paths, Tokens: paths, Writes: paths, Now: func() time.Time { return botPassAt }}
 	bot.OnPass(t.Context(), botRepo)
 	bot.Step(t.Context())
 	requests, _ := paths.snapshot()
-	want := []string{"push automation/merge-bot/019404f0-0000-7000-8000-000000000001/1", "delete automation/merge-bot/019404f0-0000-7000-8000-000000000002/1"}
+	want := []string{"push automation/merge-bot/019404f0-0000-7000-8000-000000000001/1", "staging dispatch automation/merge-bot/019404f0-0000-7000-8000-000000000001/1", "delete automation/merge-bot/019404f0-0000-7000-8000-000000000002/1"}
 	slices.Sort(requests)
 	slices.Sort(want)
 	_, writes := g.requests()

@@ -102,7 +102,7 @@ func TestMergeBotRecoveryPushesTheNextRefWithinFifteenMinutes(t *testing.T) {
 	}
 }
 
-// An outside cancel of one job while the gates conclude leaves ci-ok (staging) failed, so the run
+// An outside cancel of one job while the gates conclude leaves ci-ok (dispatch) failed, so the run
 // is red rather than incomplete. Its restart must not wait for the window to judge the current
 // input: readiness is read again when the restarted run ends, and the 15-minute bound holds even
 // when the window does not judge (a held token mint, for example).
@@ -112,8 +112,9 @@ func TestMergeBotRecoveryRestartsBeforeTheWindowJudgesTheInput(t *testing.T) {
 	holdRecoveryPushes(r)
 	r.step(t)
 	before := r.first(t)
-	if len(before.Pushes) != 1 || before.Pushes[0].Run != 100 || before.Pushes[0].CompletedAt.IsZero() {
-		t.Fatalf("the first run was not bound and completed: %+v", before)
+	// The run is bound and still running: GitHub ends it with its jobs, in the step below.
+	if len(before.Pushes) != 1 || before.Pushes[0].Run != 100 {
+		t.Fatalf("the first run was not bound: %+v", before)
 	}
 	r.g.jobs[100] = []mergebot.RunJob{
 		{Name: mergebot.StagingCIOKCheck, Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
@@ -155,7 +156,7 @@ func cancelRecoveryThreeTimes(t *testing.T, r *stagingRig, jobs []mergebot.RunJo
 	for _, run := range []int64{100, 200, 300} {
 		r.g.jobs[run] = jobs
 		// A fresh process must use persisted counts, not a process-local counter.
-		r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder,
+		r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, StagingDispatch: r.d, Builder: r.builder,
 			Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
 		r.step(t)
 	}
@@ -201,58 +202,26 @@ func TestMergeBotRecoveryTheThirdCancelNamesItsCause(t *testing.T) {
 	}
 }
 
+// The run a staging's dispatch answered is the push's only while GitHub lists it on the push's
+// ref: listed on any other branch, it neither completes the push nor is judged.
 func TestMergeBotRecoveryAdmitsNoRunOutsideItsRef(t *testing.T) {
 	t.Parallel()
 	for _, branch := range []string{"scratch/x", "main", "gh-readonly-queue/main/pr-1-parent", "automation/merge-bot/" + uuid.Must(uuid.NewV7()).String() + "/1"} {
 		t.Run(branch, func(t *testing.T) {
 			r := newStagingRig(t)
-			r.g.noRuns = true
+			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "success"}, Branch: branch}}
 			r.step(t)
 			s := r.first(t)
-			r.g.noRuns = false
-			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 900, Attempt: 1, Completed: true}, Branch: branch}}
-			r.g.jobs[900] = cancelledStagingJobs()
-			r.step(t)
-			if got := r.first(t); len(got.Pushes) != 1 || got.Pushes[0].Run != 0 || len(got.Cancels) != 0 || got.Verdict != "" {
-				t.Fatalf("foreign run was admitted: %+v", got)
+			if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || !s.Pushes[0].CompletedAt.IsZero() || len(s.Cancels) != 0 || s.Verdict != "" {
+				t.Fatalf("a run listed outside its ref completed the push: %+v", s)
 			}
-			// The same listing surface must be able to bind this staging's own run.
+			// The same listing surface completes the push once it lists the run on the push's ref.
 			r.g.runs[0].Branch = s.Pushes[0].Ref
-			r.g.jobs[900] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
 			r.step(t)
-			if got := r.first(t); got.Pushes[0].Run != 900 {
-				t.Fatalf("own-ref control was not admitted: %+v", got)
+			if got := r.first(t); got.Verdict != mergebot.StagingPassed {
+				t.Fatalf("own-ref control did not pass: %+v", got)
 			}
 		})
-	}
-}
-
-func TestMergeBotRecoveryAdmitsTheTwoLevelRefOfEachPush(t *testing.T) {
-	t.Parallel()
-	r := newStagingRig(t)
-	holdRecoveryPushes(r)
-	r.g.noRuns = true
-	r.step(t)
-	s := r.first(t)
-	r.g.noRuns = false
-	for _, suffix := range []string{"", "/0", "/01", "/-1", "/1/extra", "/1\n", "/99999999999999999999999999999999999", "/2", "/3"} {
-		r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 900, Attempt: 1}, Branch: "automation/merge-bot/" + s.ID.String() + suffix}}
-		r.step(t)
-		if got := r.first(t); got.Pushes[0].Run != 0 || len(got.Pushes) != 1 {
-			t.Fatalf("malformed or unsent ref %q was admitted: %+v", suffix, got)
-		}
-	}
-	r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1}, Branch: s.Pushes[0].Ref}}
-	r.step(t)
-	if got := r.first(t); got.Pushes[0].Run != 100 {
-		t.Fatalf("push 1 was not admitted: %+v", got)
-	}
-	r.g.jobs[100] = cancelledStagingJobs()
-	r.g.runs = nil
-	r.step(t)
-	s = r.first(t)
-	if len(s.Pushes) != 2 || s.Pushes[1].Run != 200 {
-		t.Fatalf("push 2's two-level ref was not admitted: %+v", s)
 	}
 }
 
@@ -269,7 +238,7 @@ func TestMergeBotRecoveryAFailFastCancelOfUnrelatedFailureCountsThrice(t *testin
 	for n, run := range []int64{100, 200, 300} {
 		r.g.jobs[run] = jobs
 		r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: run, Attempt: 2, Completed: true, Conclusion: "failure"}, Branch: fmt.Sprintf("automation/merge-bot/%s/%d", r.first(t).ID, n+1)}}
-		r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder,
+		r.b = &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, StagingDispatch: r.d, Builder: r.builder,
 			Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
 		r.step(t)
 	}
@@ -328,8 +297,9 @@ func TestMergeBotRecoveryNoRunWithinTheGraceIsAStartCancel(t *testing.T) {
 	if len(leftRows) != 4 {
 		t.Fatalf("third missing run has %d departures; want four", len(leftRows))
 	}
+	// The third push's dispatch answered run 300, which GitHub never listed on its ref.
 	for _, left := range leftRows {
-		if left.Run != 0 || left.Test != "start" || left.Reason != mergebot.LeftCancelledThrice {
+		if left.Run != 300 || left.Test != "start" || left.Reason != mergebot.LeftCancelledThrice {
 			t.Fatalf("missing run has no start cause: %+v", left)
 		}
 	}
@@ -384,7 +354,7 @@ func TestMergeBotStagingTwoOverlappingPodsCountEachCancelOnce(t *testing.T) {
 		}
 	}
 	pod := func() *mergebot.Bot {
-		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g,
+		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, StagingDispatch: r.d,
 			Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller}
 	}
 	finished := make(chan struct{})

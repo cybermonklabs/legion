@@ -102,7 +102,7 @@ var failedRuns = map[int64][]fixtureJob{
 	52: {{7001, "test-arm64 (2)", "failure", []step{ran("Set up job", "success"), ran("Download this run's selection", "success"), ran("Run this leg's ordinary bazel test", "success"), ran("Keep the ordinary run's evidence", "success"), ran("Judge this leg", "failure")}, true}},
 	53: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure"), ran("Check the Playwright consumers left the shared store as they found it", "failure")}, true}},
 	54: {{7001, "test-arm64 (2)", "failure", []step{ran("Run this leg's ordinary bazel test", "failure")}, true}},
-	55: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok (staging)", "failure", []step{ran("Check every job", "failure")}, false}},
+	55: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok (dispatch)", "failure", []step{ran("Check every job", "failure")}, false}},
 	56: {{7001, "test-arm64 (2)", "failure", []step{ran("Judge this leg", "failure")}, true}, {7204, "ci-ok", "failure", []step{ran("Check every job", "failure")}, false}},
 }
 

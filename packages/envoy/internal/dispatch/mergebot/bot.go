@@ -131,7 +131,6 @@ const GitHubCaller = "merge_bot"
 // clean-base-merge-only proof. A failed read is not ready. Now is the bot's time, time.Now when nil.
 type Bot struct {
 	Modes           Modes
-	CIMode          string
 	GroupSizes      GroupSizes
 	GateAbsentAllow bool
 	Store           BotStore
@@ -184,7 +183,7 @@ type StagingBuilder interface {
 }
 
 // StagingTokens mints the repository-scoped tokens a staging needs: Contents: write to push its
-// refs, and in dispatch CI mode Actions: write to start its CI.
+// refs, and Actions: write to start its CI.
 type StagingTokens interface {
 	ContentsWriteToken(ctx context.Context, repo string) (string, error)
 	ActionsWriteToken(ctx context.Context, repo string) (string, error)
@@ -213,11 +212,11 @@ type FlakyRecord interface {
 	Confirmed(ctx context.Context, repo, target, key string, failureRun int64, failedAt time.Time) (bool, error)
 }
 
-// LandWrites posts the tested-tree check and starts its CI; only land mode calls it.
+// LandWrites posts the tested-tree check and stops an extra run of its CI; only land mode calls
+// it. The check's CI starts through StagingDispatch.
 type LandWrites interface {
 	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
 	CompleteCheck(ctx context.Context, repo string, id int64, conclusion, title, summary string) error
-	StartCI(ctx context.Context, repo, ref, migrationBase, intent string) error
 	CancelCI(ctx context.Context, repo string, run int64) error
 }
 

@@ -1456,10 +1456,11 @@ def covered(key, owners):
 
 
 class StagingVerdictNames(unittest.TestCase):
-    """merge-bot-check's staging verdicts and the merge bot runtime stand-in's verdict jobs are the
-    names ci.yaml gives its ci-ok, pr-title and private-names jobs on a merge-bot staging dispatch,
-    so neither can require or serve a job ci.yaml does not make."""
+    """The merge bot's staging gates, merge-bot-check's staging verdicts and the merge bot runtime
+    stand-in's verdict jobs are the names ci.yaml gives its ci-ok, pr-title and private-names jobs on
+    a merge-bot staging dispatch, so none can require or serve a job ci.yaml does not make."""
 
+    BOT = REPO / "packages/envoy/internal/dispatch/mergebot/staging_judge.go"
     CHECKER = REPO / "packages/envoy/cmd/merge-bot-check/staging.go"
     STAND_IN = REPO / "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"
 
@@ -1481,14 +1482,25 @@ class StagingVerdictNames(unittest.TestCase):
         self.assertIsNotNone(found, f"{self.CHECKER} declares no stagingVerdicts")
         return set(re.findall(r'"([^"]+)"', found.group(1)))
 
+    def bot(self):
+        """The bot's gate constants: StagingCIOKCheck and StagingPrivateNamesCheck."""
+        text = self.BOT.read_text()
+        gates = {}
+        for name in ("StagingCIOKCheck", "StagingPrivateNamesCheck"):
+            found = re.search(rf'^\s*{name}\s*=\s*"([^"]+)"', text, re.M)
+            self.assertIsNotNone(found, f"{self.BOT} declares no {name}")
+            gates[name] = found.group(1)
+        return gates
+
     def stand_in(self):
         return {name for name in json.loads(self.STAND_IN.read_text()) if name.endswith(" (dispatch)")}
 
-    def test_the_checker_and_the_stand_in_name_ci_yamls_verdict_jobs(self):
-        named = set(self.named(CI_DOC).values())
-        self.assertEqual(len(named), 3, named)
-        self.assertEqual(self.checker(), named)
-        self.assertEqual(self.stand_in(), named)
+    def test_the_bot_the_checker_and_the_stand_in_name_ci_yamls_verdict_jobs(self):
+        named = self.named(CI_DOC)
+        self.assertEqual(len(set(named.values())), 3, named)
+        self.assertEqual(self.bot(), {"StagingCIOKCheck": named["ci-ok"], "StagingPrivateNamesCheck": named["private-names"]})
+        self.assertEqual(self.checker(), set(named.values()))
+        self.assertEqual(self.stand_in(), set(named.values()))
 
     def test_a_verdict_job_renamed_in_ci_yaml_is_caught(self):
         broken = copy.deepcopy(CI_DOC)

@@ -40,7 +40,6 @@ func TestMergeBotGroupDispatchUsesMergeBaseNotParentGroup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newTreeHarness(t)
 			h.group(treeQueue())
-			h.bot.CIMode = "dispatch"
 			h.bot.TreeGitHub = &mergeBaseReads{TreeCheckReads: h.gh, base: "main-base", err: tc.err}
 			d := &captureBaseDispatch{}
 			h.bot.StagingDispatch = d
@@ -69,7 +68,6 @@ func TestMergeBotGroupDispatchUsesMergeBaseNotParentGroup(t *testing.T) {
 func TestMergeBotGroupCheckUnreadableMergeBaseEndsAtTheSendLimit(t *testing.T) {
 	h := newTreeHarness(t)
 	h.group(treeQueue())
-	h.bot.CIMode = "dispatch"
 	h.bot.TreeGitHub = &mergeBaseReads{TreeCheckReads: h.gh, err: errors.New("comparison unavailable")}
 	d := &captureBaseDispatch{}
 	h.bot.StagingDispatch = d

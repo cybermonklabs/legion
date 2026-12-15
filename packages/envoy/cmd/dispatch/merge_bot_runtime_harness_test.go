@@ -117,8 +117,7 @@ type runtimeScenario struct {
 	BeforePublish             func(*mergeBotRuntime)
 	// Gates is the open verdict published for each member's issue, by pull-request number. A
 	// scenario that publishes gates runs under DISPATCH_MERGE_BOT_GATE_ABSENT=block, the default.
-	Gates      map[int]bool
-	DispatchCI bool // dispatch CI mode for a scenario whose name does not say it
+	Gates map[int]bool
 }
 type mergeBotRuntime struct {
 	t                                                                      *testing.T
@@ -138,12 +137,12 @@ type mergeBotRuntime struct {
 	recorder, workerRecorder                                               runtimeRecorder
 	mu                                                                     sync.Mutex
 	runs                                                                   map[int64]runtimeRun
-	runByRef                                                               map[string]int64
 	checks                                                                 []runtimeCheck
 	queue                                                                  []runtimeQueueEntry
 	nextCheck                                                              int64
 	dispatches                                                             int
-	treeDispatches                                                         int // accepted dispatches on a merge group's ref
+	treeDispatches                                                         int   // accepted dispatches on a merge group's ref
+	treeRun                                                                int64 // the run the first of them started
 	declared                                                               map[string]bool
 	accepted                                                               chan struct{}
 	release                                                                chan struct{}
@@ -213,7 +212,7 @@ func runtimeZip(name string, data []byte) []byte {
 
 func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, fast bool) *mergeBotRuntime {
 	t.Helper()
-	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, runs: map[int64]runtimeRun{}, runByRef: map[string]int64{}, nextCheck: 5000, ciComplete: !scenario.HoldCI, ready: make(chan struct{})}
+	h := &mergeBotRuntime{t: t, root: runtimeSource(t), mode: mode, scenario: scenario, runs: map[int64]runtimeRun{}, nextCheck: 5000, ciComplete: !scenario.HoldCI, ready: make(chan struct{})}
 	h.visible = scenario.Members
 	if h.visible == 0 {
 		h.visible = 3
@@ -432,11 +431,9 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	if intended, err := st.IntendPush(t.Context(), runtimeRepo, id, 0, 0, mergebot.StagingPush{N: 1, Ref: "automation/merge-bot/" + id.String() + "/1", Reason: mergebot.PushFirst}); err != nil || !intended {
 		t.Fatalf("seed inactive push: %t %v", intended, err)
 	}
-	// In dispatch CI mode the next write a live bot owes is the sent push's CI dispatch.
-	if h.dispatchCI() {
-		if sent, err := st.MarkPushSent(t.Context(), runtimeRepo, id, 1); err != nil || !sent {
-			t.Fatalf("seed inactive sent push: %t %v", sent, err)
-		}
+	// The next write a live bot owes is the sent push's CI dispatch.
+	if sent, err := st.MarkPushSent(t.Context(), runtimeRepo, id, 1); err != nil || !sent {
+		t.Fatalf("seed inactive sent push: %t %v", sent, err)
 	}
 	for i, state := range []string{"post_intended", "ci_intended"} {
 		_, err := h.database.Pool.Exec(t.Context(), `insert into merge_bot_tree_checks
@@ -457,9 +454,6 @@ func (h *mergeBotRuntime) startServer() {
 		env["DISPATCH_MERGE_BOT_GATE_ABSENT"] = "block"
 	}
 	env["GOMAXPROCS"] = "4"
-	if h.dispatchCI() {
-		env["DISPATCH_MERGE_BOT_CI"] = "dispatch"
-	}
 	if !h.scenario.NoRetrySetting {
 		env["DISPATCH_MERGE_BOT_RETRY_RECORD"] = "on"
 	}
@@ -468,39 +462,12 @@ func (h *mergeBotRuntime) startServer() {
 	h.process.waitHealthy(h.t)
 }
 
-// dispatchCI is whether the scenario runs the bot in dispatch CI mode, the shipping route.
-func (h *mergeBotRuntime) dispatchCI() bool {
-	return h.scenario.DispatchCI || strings.HasPrefix(h.scenario.Name, "dispatch-")
-}
-
 // declaredDispatchInputs is the set of workflow_dispatch inputs the stand-in admits, the inputs
-// .github/workflows/ci.yaml declares, since GitHub refuses a dispatch with any other. In dispatch
-// CI mode that is main's own ci.yaml at the head, with a "workflow" control's mutation applied.
-// Staging CI mode is not used before the graph-CI move, so its cases read the inputs of the CI
-// it will run with: testdata/merge-bot-runtime/ci-9174-staging-ci-131e84c0-dispatch-inputs.json.
+// .github/workflows/ci.yaml declares, since GitHub refuses a dispatch with any other: main's own
+// ci.yaml at the head, with a "workflow" control's mutation applied.
 func (h *mergeBotRuntime) declaredDispatchInputs() map[string]bool {
 	t := h.t
 	declared := map[string]bool{}
-	if !h.dispatchCI() {
-		b, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/ci-9174-staging-ci-131e84c0-dispatch-inputs.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fixture struct {
-			GraphCI   struct{ Inputs []string } `json:"graph_ci"`
-			Task7Adds struct{ Inputs []string } `json:"task_7_adds"`
-		}
-		if err := json.Unmarshal(b, &fixture); err != nil {
-			t.Fatal(err)
-		}
-		for _, name := range append(fixture.GraphCI.Inputs, fixture.Task7Adds.Inputs...) {
-			declared[name] = true
-		}
-		if len(fixture.GraphCI.Inputs) == 0 {
-			t.Fatal("the #9174 dispatch-inputs fixture declares no graph CI input")
-		}
-		return declared
-	}
 	path := ".github/workflows/ci.yaml"
 	b, err := os.ReadFile(filepath.Join(h.root, path))
 	if err != nil {

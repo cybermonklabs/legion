@@ -82,25 +82,6 @@ func landClientForApp(t *testing.T, slug string, handle http.HandlerFunc, option
 	return c
 }
 
-func TestLandWritesDispatchesWithTheScopedTokenAndIntent(t *testing.T) {
-	var got map[string]any
-	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/dispatches" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer actions-write-token" {
-			t.Errorf("dispatch %s %s auth=%s", r.Method, r.URL, r.Header.Get("Authorization"))
-		}
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
-			t.Error(err)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	})
-	if err := mergebotgithub.NewLandWrites(client, nil).StartCI(t.Context(), repo, "refs/heads/gh-readonly-queue/main/pr-7-parent", "base", "intent"); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]any{"ref": "refs/heads/gh-readonly-queue/main/pr-7-parent", "inputs": map[string]any{"migration-base": "base", "merge-bot-intent": "intent"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("body=%v want=%v", got, want)
-	}
-}
 func TestStagingDispatchUsesScopedTokenAndListsExactHead(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -245,7 +226,7 @@ func TestActionsWriteFixtureRefusesChecksOnlyTokens(t *testing.T) {
 				t.Fatal(err)
 			}
 			if action == "dispatch" {
-				err = client.DispatchWorkflow(t.Context(), token, "acme", "widgets", "main", "base", "intent")
+				_, err = client.DispatchStagingWorkflow(t.Context(), token, "acme", "widgets", "main", "base", "019404f0-0000-7000-8000-000000000001")
 			} else {
 				err = client.CancelWorkflowRun(t.Context(), token, "acme", "widgets", 800)
 			}

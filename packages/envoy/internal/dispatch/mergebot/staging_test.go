@@ -8,13 +8,12 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -27,7 +26,17 @@ import (
 const stagingRepo = "acme/widgets"
 
 func greenStagingJobs() []mergebot.RunJob {
-	return []mergebot.RunJob{{Name: mergebot.StagingCIOKCheck, Status: "completed", Conclusion: "success"}, {Name: mergebot.StagingPrivateNamesCheck, Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "success"}}
+	return []mergebot.RunJob{{Name: mergebot.StagingCIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: mergebot.StagingPrivateNamesCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", HeadSHA: "sha", Status: "completed", Conclusion: "success"}}
+}
+
+// everyRun scripts jobs for every run the rig's dispatch can answer (100, 200, … 3000), for a test
+// that stages the same unit again and means the next staging's run, whatever its number.
+func (g *stagingReads) everyRun(jobs []mergebot.RunJob) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for run := int64(100); run <= 3000; run += 100 {
+		g.jobs[run] = jobs
+	}
 }
 func redStagingJobs() []mergebot.RunJob {
 	jobs := greenStagingJobs()
@@ -38,51 +47,67 @@ func redStagingJobs() []mergebot.RunJob {
 	return jobs
 }
 
+// stagingReads stands in for GitHub's reads of a staging's dispatched run. Each job carries the
+// run's head, as GitHub answers it, unless keepHeads leaves a job's scripted head as written.
 type stagingReads struct {
-	mu       sync.Mutex
-	builder  *stagingBuilder
-	jobs     map[int64][]mergebot.RunJob
-	failures map[int64]mergebot.RunFailures
-	executed map[int64][]mergebot.ExecutedTarget
-	started  map[int64]time.Time
-	runs     []mergebot.StagingRun
-	noRuns   bool
-	onJobs   func(int64)
-	pull     map[int]mergebot.PullRequestState
-	pullErr  error
+	mu        sync.Mutex
+	builder   *stagingBuilder
+	jobs      map[int64][]mergebot.RunJob
+	failures  map[int64]mergebot.RunFailures
+	executed  map[int64][]mergebot.ExecutedTarget
+	started   map[int64]time.Time
+	runs      []mergebot.StagingRun // a scripted run listing, answered whole instead of the dispatched runs
+	noRuns    bool                  // the run listing shows no run
+	keepHeads bool
+	onJobs    func(int64)
+	pull      map[int]mergebot.PullRequestState
+	pullErr   error
 }
 
-func (g *stagingReads) StagingRuns(_ context.Context, _, _ string) ([]mergebot.StagingRun, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.noRuns {
-		return nil, nil
-	}
-	if g.runs != nil {
-		return g.runs, nil
-	}
-	g.builder.mu.Lock()
-	defer g.builder.mu.Unlock()
-	var out []mergebot.StagingRun
-	for _, req := range g.builder.sent {
-		n, err := strconv.Atoi(req.Ref[strings.LastIndex(req.Ref, "/")+1:])
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: int64(n * 100), Attempt: 1, Completed: true, Conclusion: "failure"}, Branch: req.Ref})
-	}
-	return out, nil
-}
 func (g *stagingReads) RunJobs(_ context.Context, _ string, run int64) ([]mergebot.RunJob, error) {
 	if g.onJobs != nil {
 		g.onJobs(run)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if jobs, ok := g.jobs[run]; ok {
-		return jobs, nil
+	return g.jobsOf(run), nil
+}
+
+// jobsOf is run's jobs as GitHub would list them, green by default; g.mu is held.
+func (g *stagingReads) jobsOf(run int64) []mergebot.RunJob {
+	jobs, ok := g.jobs[run]
+	if !ok {
+		return greenStagingJobs()
 	}
-	return greenStagingJobs(), nil
+	jobs = slices.Clone(jobs)
+	for i := range jobs {
+		if jobs[i].HeadSHA == "" && !g.keepHeads {
+			jobs[i].HeadSHA = "sha"
+		}
+	}
+	return jobs
+}
+
+// runState is how GitHub ends run from its jobs: in progress while any job is, failed when any
+// failed, cancelled when any was cancelled and none failed, else successful.
+func (g *stagingReads) runState(run int64) (bool, string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	conclusion := "success"
+	for _, job := range g.jobsOf(run) {
+		if job.Status != "completed" {
+			return false, ""
+		}
+		switch cievidence.Conclusion(job.Conclusion).Class() {
+		case cievidence.ClassFail:
+			conclusion = "failure"
+		case cievidence.ClassCancelled:
+			if conclusion != "failure" {
+				conclusion = "cancelled"
+			}
+		}
+	}
+	return true, conclusion
 }
 func (g *stagingReads) FailedTargets(_ context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	if run.Attempt != 1 {
@@ -185,6 +210,7 @@ type stagingRig struct {
 	s         *mergebotstore.Store
 	p         *store.Pool
 	g         *stagingReads
+	d         *stagingDispatchFake
 	builder   *stagingBuilder
 	tokens    *stagingTokens
 	group     mergebot.Group
@@ -199,8 +225,9 @@ func newStagingRig(t *testing.T) *stagingRig {
 	builder := &stagingBuilder{}
 	g := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{}, failures: map[int64]mergebot.RunFailures{}, executed: map[int64][]mergebot.ExecutedTarget{}, started: map[int64]time.Time{}, pull: map[int]mergebot.PullRequestState{}}
 	tokens := &stagingTokens{}
-	r := &stagingRig{s: s, p: p, g: g, builder: builder, tokens: tokens}
-	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, GateAbsentAllow: true, Store: s, Stagings: s, StagingGitHub: g, Builder: builder, Tokens: tokens, Teller: stagingTeller{p}}
+	d := &stagingDispatchFake{builder: builder, reads: g}
+	r := &stagingRig{s: s, p: p, g: g, d: d, builder: builder, tokens: tokens}
+	r.b = &mergebot.Bot{Modes: mergebot.Modes{stagingRepo: mergebot.ModeStage}, GateAbsentAllow: true, Store: s, Stagings: s, StagingGitHub: g, StagingDispatch: d, Builder: builder, Tokens: tokens, Teller: stagingTeller{p}}
 	r.b.Log = slog.New(slog.NewTextHandler(&r.logs, nil))
 	r.group = mergebot.Group{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), BaseSHA: "base", Size: 4, Mode: mergebot.ModeStage, Members: []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}, {Number: 3, Head: "head-3"}, {Number: 4, Head: "head-4"}}}
 	r.readiness.Snapshot = mergewindow.Snapshot{Repo: stagingRepo, DefaultBranch: botBranch, BaseSHA: r.group.BaseSHA, RequiredChecks: botRequired}

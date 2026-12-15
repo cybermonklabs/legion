@@ -71,6 +71,7 @@ func TestReplicaCatchesUpItsStagingAfterAnotherReplicaJudgesChangedInput(t *test
 	builder := &stagingBuilder{}
 	reads := &stagingReads{builder: builder, jobs: map[int64][]mergebot.RunJob{100: {{Name: "shard", Status: "in_progress"}}}}
 	w.bot.Stagings, w.bot.StagingGitHub = w.store, reads
+	w.bot.StagingDispatch = &stagingDispatchFake{builder: builder, reads: reads}
 	w.bot.Builder, w.bot.Tokens = builder, &stagingTokens{}
 	owner := w.h.Evaluator
 	load := owner.Load

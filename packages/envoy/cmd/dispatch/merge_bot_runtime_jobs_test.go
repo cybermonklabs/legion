@@ -57,10 +57,6 @@ func TestRuntimeStagingJobsCarryEachRunsVerdictNames(t *testing.T) {
 	if !other["ci-ok (dispatch)"] || !other["pr-title (dispatch)"] || other["private-names (dispatch)"] {
 		t.Errorf("another dispatch's job names = %v, want the dispatch verdict and title without private-names", other)
 	}
-	push := named(runtimeRun{ID: 103, Event: "push"})
-	if !push["ci-ok (staging)"] || !push["pr-title (staging)"] || !push["private-names (staging)"] || push["ci-ok (dispatch)"] {
-		t.Errorf("a push run's job names = %v, want the (staging) names", push)
-	}
 }
 
 func TestRuntimeFailureArtifactCarriesEmptyGlobalDirs(t *testing.T) {

@@ -124,11 +124,11 @@ func TestMergeBotStagingRetryRecordErrorsLogOncePerStaging(t *testing.T) {
 func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *testing.T) {
 	t.Parallel()
 	for _, jobs := range [][]RunJob{
-		{{Name: StagingCIOKCheck, Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
+		{{Name: StagingCIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
 		{{Name: StagingPrivateNamesCheck, Status: "completed", Conclusion: "success"}, {Name: "test-arm64 (1)", Status: "completed", Conclusion: "failure"}},
-		{{Name: StagingCIOKCheck, Status: "completed", Conclusion: "failure"}, {Name: StagingPrivateNamesCheck, Status: "completed", Conclusion: "skipped"}},
+		{{Name: StagingCIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure"}, {Name: StagingPrivateNamesCheck, Status: "completed", Conclusion: "skipped"}},
 	} {
-		if got := judgeRun(jobs); got != RunIncomplete {
+		if got := judgeRun(jobs, "sha"); got != RunIncomplete {
 			t.Fatalf("missing mandatory work can reach cause-based landing: %s", got)
 		}
 	}
@@ -175,23 +175,33 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 	}
 }
 
+// judgeRun reads ci.yaml's gates on a merge-bot staging dispatch, its ci-ok at the staging head.
 func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 	job := func(name, conclusion string) RunJob {
-		return RunJob{Name: name, Status: "completed", Conclusion: conclusion}
+		return RunJob{Name: name, HeadSHA: "sha", Status: "completed", Conclusion: conclusion}
+	}
+	at := func(head string) RunJob {
+		j := job("ci-ok (dispatch)", "success")
+		j.HeadSHA = head
+		return j
 	}
 	for _, tc := range []struct {
 		name string
 		jobs []RunJob
 		want RunState
 	}{
-		{"staging gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success"), job("test-arm64 (1)", "success")}, RunGreen},
+		{"dispatch gates", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success"), job("test-arm64 (1)", "success")}, RunGreen},
 		{"plain gates", []RunJob{job("ci-ok", "success"), job("private-names", "success")}, RunIncomplete},
-		{"plain ci gate", []RunJob{job("ci-ok", "success"), job("private-names (staging)", "success")}, RunIncomplete},
-		{"missing private names", []RunJob{job("ci-ok (staging)", "success")}, RunIncomplete},
-		{"failed private names", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "failure")}, RunRed},
+		{"plain ci gate", []RunJob{job("ci-ok", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
+		{"push-run gates", []RunJob{job("ci-ok (staging)", "success"), job("private-names (staging)", "success")}, RunIncomplete},
+		{"missing private names", []RunJob{job("ci-ok (dispatch)", "success")}, RunIncomplete},
+		{"failed private names", []RunJob{job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "failure")}, RunRed},
+		{"ci-ok at another head", []RunJob{at("other"), job("private-names (dispatch)", "success")}, RunIncomplete},
+		{"ci-ok with no head", []RunJob{at(""), job("private-names (dispatch)", "success")}, RunIncomplete},
+		{"two ci-ok jobs", []RunJob{job("ci-ok (dispatch)", "success"), job("ci-ok (dispatch)", "success"), job("private-names (dispatch)", "success")}, RunIncomplete},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := judgeRun(tc.jobs); got != tc.want {
+			if got := judgeRun(tc.jobs, "sha"); got != tc.want {
 				t.Fatalf("judgeRun = %s, want %s", got, tc.want)
 			}
 		})

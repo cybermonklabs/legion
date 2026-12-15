@@ -145,6 +145,11 @@ func setupEvidence(t *testing.T, r *stagingRig, setupStep, testFailure string, s
 	}
 	g := &setupEvidenceReads{StagingReads: r.g, evidence: mergebotgithub.New(client).ForStaging(r.b.Log), active: 100, jobReads: &jobReads}
 	r.b.StagingGitHub = g
+	// Every scenario's ci-ok failed, so GitHub ends the run that holds these jobs failed.
+	if r.d.ended == nil {
+		r.d.ended = map[int64]string{}
+	}
+	r.d.ended[100] = "failure"
 	return g
 }
 

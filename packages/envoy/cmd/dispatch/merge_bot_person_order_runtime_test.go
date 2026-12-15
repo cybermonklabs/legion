@@ -253,7 +253,7 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 		h.mu.Lock()
 		h.ciComplete = true
 		for id, run := range h.runs {
-			if run.Event == "push" {
+			if run.Push > 0 {
 				run.Status, run.Conclusion = "completed", "success"
 				h.runs[id] = run
 			}
