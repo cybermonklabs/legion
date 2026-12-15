@@ -765,7 +765,7 @@ func identifierJudgedViolations(table string, before, after identifierEffectSnap
 		if errBefore != nil || errAfter != nil {
 			return nil, false
 		}
-		return identifierCursorViolations(table, old, next, horizonBefore, horizonAfter, identifierFillHolder(before.At, holds(after), holds(before)), window), true
+		return identifierCursorViolations(table, old, next, horizonBefore, horizonAfter, identifierFillHolders(before.At, nil, holds(after), holds(before)), window), true
 	default:
 		presented := identifierPresentedBetween(old, next)
 		owed := identifierAccessLinesOwed(table, presented, old.Rows, next.Rows)
@@ -1603,13 +1603,13 @@ func identifierJudgeR4Window(databaseURL string, before, after identifierEffectS
 		violations = append(violations, "event_horizon image before the window was not read")
 	} else {
 		judged("event_horizon", identifierEventHorizonViolations(beforeImages["event_horizon"], afterImages["event_horizon"], window))
-		fillHolder := identifierFillHolder(before.At, keyed(after, "duty_holds"), keyed(before, "duty_holds"))
+		fillHolders := identifierFillHolders(before.At, own.Launched, keyed(after, "duty_holds"), keyed(before, "duty_holds"))
 		for _, table := range slices.Sorted(maps.Keys(identifierCursorTables)) {
 			if beforeImages[table] == nil {
 				violations = append(violations, table+" image before the window was not read")
 				continue
 			}
-			judged(table, identifierCursorViolations(table, beforeImages[table], afterImages[table], beforeImages["event_horizon"], afterImages["event_horizon"], fillHolder, window))
+			judged(table, identifierCursorViolations(table, beforeImages[table], afterImages[table], beforeImages["event_horizon"], afterImages["event_horizon"], fillHolders, window))
 		}
 	}
 	read := func() []identifierAccessLine { return identifierAccessLinesFor(identifierDatabaseKey(databaseURL)) }
@@ -1680,6 +1680,26 @@ func identifierFillHolder(start time.Time, holds ...map[string]map[string]any) s
 	return ""
 }
 
+// identifierFillHolders are the holders a fill cursor row written in a window may name: the
+// holder of the fill's hold live at start (identifierFillHolder), where one is, and the fill holder
+// each process the stack launched inside the window logged as it took the hold
+// (identifierStackProcess.Holders). Only that process's batches write under its holder
+// (holdCheckQuery, textversions/fill.go:337-345), and it releases its hold as it stops
+// (textversions/run.go:251-253), so a process stopped inside the window leaves no hold live at
+// the end to name it. The lines are the same at W 6cece6d2, B d6f876b1 and H.
+func identifierFillHolders(start time.Time, launched []identifierStackProcess, holds ...map[string]map[string]any) map[string]bool {
+	holders := map[string]bool{}
+	if holder := identifierFillHolder(start, holds...); holder != "" {
+		holders[holder] = true
+	}
+	for _, process := range launched {
+		if holder := process.Holders["search-text-versions-fill"]; holder != "" {
+			holders[holder] = true
+		}
+	}
+	return holders
+}
+
 // identifierCursorBound is the highest event a side's cursor may stand at in a snapshot: that
 // snapshot's largest event id (LogMax of its event_horizon image), 0 for a log with no event. Each
 // cursor reads events only up to its process's safe horizon, which never passes the log.
@@ -1693,18 +1713,18 @@ func identifierCursorBound(horizon *identifierTableImage) int64 {
 
 // identifierCursorViolations is the rule of a worker cursor, one of identifierCursorTables, on one
 // side alone, over its images before and after a window, with that side's event_horizon images
-// beside them (the log's largest event id in each, identifierCursorBound) and the holder of its
-// live fill hold (identifierFillHolder). The table holds its rows exactly, the fill's row id 1 or
+// beside them (the log's largest event id in each, identifierCursorBound) and the holders its fill
+// row may name (identifierFillHolders). The table holds its rows exactly, the fill's row id 1 or
 // the five facts rows (identifierFactsCursorRows), or none while its database has never held them
 // (Held): created once, together, and never deleted. Only the cursor's own columns move
 // (identifierCursorColumns). The event cursor, the fill's event_id and the facts' events row,
 // stands at or past every event the window wrote and at most at the snapshot's bound, and no
 // cursor's position moves backwards. The fill's reach never decreases, its rules stays or becomes
-// the build's own (identifierFillRulesVersion), and a row the fill wrote names the live fill hold's
-// holder and moved updated_at, which each of its writes stamps with now(). An updated_at that moved
+// the build's own (identifierFillRulesVersion), and a row the fill wrote names one of the fill
+// holders and moved updated_at, which each of its writes stamps with now(). An updated_at that moved
 // passes identifierCursorStamp; a facts row other than the observations and change cursors
 // (identifierFactsStampedOnRead) that moved also moved updated_at.
-func identifierCursorViolations(table string, before, after, horizonBefore, horizonAfter *identifierTableImage, fillHolder string, window identifierTimeWindow) []string {
+func identifierCursorViolations(table string, before, after, horizonBefore, horizonAfter *identifierTableImage, fillHolders map[string]bool, window identifierTimeWindow) []string {
 	var violations []string
 	refuse := func(format string, args ...any) {
 		violations = append(violations, table+" "+fmt.Sprintf(format, args...))
@@ -1788,8 +1808,9 @@ func identifierCursorViolations(table string, before, after, horizonBefore, hori
 		if !fill {
 			continue
 		}
-		if fillHolder == "" || fmt.Sprint(next["holder"]) != fillHolder {
-			refuse("row %s holder=%v is not the holder %q of the stack's live fill hold", name, next["holder"], fillHolder)
+		if !fillHolders[fmt.Sprint(next["holder"])] {
+			refuse("row %s holder=%v is neither the holder of the fill hold live at the window's start or end nor a fill holder a process the window launched logged (%v)",
+				name, next["holder"], slices.Sorted(maps.Keys(fillHolders)))
 		}
 		if rules := fmt.Sprint(next["rules"]); rules != strconv.Itoa(identifierFillRulesVersion) && (!had || rules != fmt.Sprint(old["rules"])) {
 			refuse("row %s rules=%v is neither the build's own %d nor the stored %v", name, next["rules"], identifierFillRulesVersion, old["rules"])
@@ -3719,7 +3740,12 @@ func TestIdentifierR4WindowJudgesEachSideAlone(t *testing.T) {
 // that is neither the build's nor the stored one, a reach that decreased, a sixth facts row, a
 // missing one, a deleted fill row, a second creation, a fill row or a facts events row moving
 // without its updated_at, an updated_at after the window's end, one not after the stamp before the
-// window, and an early stamp carrying progress made inside the window fail.
+// window, and an early stamp carrying progress made inside the window fail. In a window whose
+// stack stopped one process and launched another, which wrote the fill row and released its hold
+// before the window closed, the launched process's logged fill holder passes; a holder no live hold
+// or launched process names, one only a process the window stopped but did not launch logged, and
+// the launched holder on a row whose event_id moved past its side's largest event id or whose token
+// changed fail.
 func TestIdentifierCursorRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
@@ -3800,7 +3826,7 @@ func TestIdentifierCursorRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 		{"an early facts stamp with no progress past the pre-window events", factsTable, facts(nil), facts(map[string]map[string]any{"events": {"position": json.Number("5"), "updated_at": at(-time.Second)}, "stamped_builds_roll": {"updated_at": at(-time.Second)}}), 5, 5, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := identifierCursorViolations(c.table, c.before, c.after, horizon(c.horizonBefore), horizon(c.horizon), "holder-own", window)
+			got := identifierCursorViolations(c.table, c.before, c.after, horizon(c.horizonBefore), horizon(c.horizon), map[string]bool{"holder-own": true}, window)
 			if c.fails != (len(got) > 0) {
 				t.Errorf("violations=%q, want fails=%t", got, c.fails)
 			}
@@ -3812,6 +3838,48 @@ func TestIdentifierCursorRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 		}
 		if got := identifierCursorBound(&identifierTableImage{}); got != 0 {
 			t.Errorf("bound of an empty log=%d, want 0", got)
+		}
+	})
+	// The process the stack stopped took the fill's hold an hour before and let it lapse before the
+	// window opened; the one it launched took the hold, wrote the row and released the hold before
+	// the window closed. No hold is live at either end, so the launched process's logged holder is
+	// the only fill holder.
+	t.Run("a fill row of the process a restart launched", func(t *testing.T) {
+		line := func(d time.Duration, msg, attrs string) string {
+			return fmt.Sprintf("time=%s level=INFO msg=%q %s\n", start.Add(d).Format("2006-01-02T15:04:05.000Z07:00"), msg, attrs)
+		}
+		const took = "dispatch: the keyword fill took its hold; this process fills the keyword table"
+		processes := []identifierStackProcess{
+			identifierStackProcessOf(line(-time.Hour, "dispatch: registered this server process", "instance=inst-stopped") +
+				line(-time.Hour, took, "holder=holder-stopped") + line(500*time.Millisecond, "dispatch: deregistered this server process", "instance=inst-stopped")),
+			identifierStackProcessOf(line(time.Second, "dispatch: registered this server process", "instance=inst-launched") +
+				line(time.Second, took, "holder=holder-launched") + line(1500*time.Millisecond, "dispatch: deregistered this server process", "instance=inst-launched")),
+		}
+		_, launched := identifierWindowProcesses(processes, window)
+		lapsed := map[string]map[string]any{"search-text-versions-fill": {"name": "search-text-versions-fill", "holder": "holder-stopped", "token": "", "expires_at": at(-time.Second)}}
+		holders := identifierFillHolders(start, launched, map[string]map[string]any{}, lapsed)
+		written := func(change map[string]any) *identifierTableImage {
+			row := maps.Clone(rewritten)
+			maps.Copy(row, change)
+			return fill(row)
+		}
+		for _, c := range []struct {
+			name  string
+			after *identifierTableImage
+			fails bool
+		}{
+			{"the launched process's logged holder, with no hold live at the window's end", written(map[string]any{"holder": "holder-launched"}), false},
+			{"a holder no live hold or launched process names", written(map[string]any{"holder": "holder-other"}), true},
+			{"the holder of a process the window stopped but did not launch", written(map[string]any{"holder": "holder-stopped"}), true},
+			{"the launched holder with event_id moved past its side's largest event id", written(map[string]any{"holder": "holder-launched", "event_id": json.Number("6")}), true},
+			{"the launched holder with the token changed", written(map[string]any{"holder": "holder-launched", "token": "token-2"}), true},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				got := identifierCursorViolations(fillTable, fill(nil), c.after, horizon(5), horizon(5), holders, window)
+				if c.fails != (len(got) > 0) {
+					t.Errorf("violations=%q, want fails=%t", got, c.fails)
+				}
+			})
 		}
 	})
 }
