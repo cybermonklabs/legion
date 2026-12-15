@@ -52,6 +52,7 @@ step_test(
     deadline = 1500,
     tags = [
         "exclusive",
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],
@@ -88,6 +89,7 @@ step_test(
         "//tools/models/cmd/models",
     ],
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],

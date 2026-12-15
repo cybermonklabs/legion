@@ -61,9 +61,14 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      readers all go to one more leg, test-x86_64's last, the image leg, whose preparation builds
      the image once for them (ci-leg.sh prepare), and the class's other tests to the legs before
      it, so only that leg builds the image and no other waits for it; a selection with no reader
-     has no image leg. A class that selects no test still takes one leg, with an empty part:
-     GitHub fails a job whose matrix has no row, and no job's `if:` reads a selection, so the
-     job's one leg validates its empty part and skips its setup (ci-leg.sh restores' empty=true).
+     has no image leg. In test-arm64 and test-x86_64 the tests tagged host-go, which start the
+     host go command, pack into legs of their own before the class's other tests, each group on its
+     own leg count, and where the two counts exceed the class's room the group whose legs would
+     carry the least work each gives one up: only a host-go leg restores the host Go caches, and in
+     every other leg the host go refuses to run (ci-leg.sh hostgo). A class that selects no test
+     still takes one leg, with an empty part: GitHub fails a job whose matrix has no row, and no
+     job's `if:` reads a selection, so the job's one leg validates its empty part and skips its
+     setup (ci-leg.sh restores' empty=true).
   5. For each leg: its labels; bun_checkout, true where a test of it reaches @bun_checkout's
      install through its data; playwright, true where one reaches //packages/dispatch:e2e_data,
      the data of every Dispatch Playwright target, whose contracts bundle the leg then builds;
@@ -71,7 +76,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      Playwright target that runs on the host: the leg installs packages/dispatch's Chromium and
      pulls the pinned Postgres image); docs_chromium, true where one has the tag
      leg-prepare:docs-chromium (the leg installs docs/site's Chromium); machine_watch, true where
-     a test has the requires-userns tag; dispatch_build_cache, true where a public test declares
+     a test has the requires-userns tag; host_go, true where an arm64 or x86_64 test has the
+     host-go tag; dispatch_build_cache, true where a public test declares
      DISPATCH_BUILD_CACHE in env_inherit; daily, its tests tagged daily-compare. The leg's
      preparation (.github/scripts/ci-leg.sh, dispatch-e2e-prepare.sh) reads these facts, never
      the labels, so a target gets a preparation by declaring it.
@@ -147,6 +153,14 @@ SHARED_IMAGE_TAG = "ci-shared-image"
 TIMES = Path(".github/ci/test-times.json")
 # The leg allows unprivileged user namespaces before running tests with this tag.
 USERNS_TAG = "requires-userns"
+# The tests that start the host go command (go build, go list, go vet, go run and the rest) carry
+# this tag. Only an arm64 or x86_64 leg whose part holds one restores the host Go caches
+# (go-daemon, go-envoy-test, go-envoy-race, go-envoy-infra); in every other leg of those classes
+# the host go refuses to run (ci-leg.sh hostgo), naming the tag. So each class packs its tagged
+# tests into legs of their own, its first legs, and its other tests into the rest. A browser leg
+# restores no Go cache, so the tag places no browser test.
+HOST_GO_TAG = "host-go"
+HOST_GO_JOBS = ("test-arm64", "test-x86_64")
 # The browser preparations a test target declares by tag, which dispatch-e2e-prepare.sh makes for
 # its leg: a Dispatch Playwright target on the host needs packages/dispatch's Chromium and the
 # pinned Postgres image, and a target that runs docs/site's screenshots docs/site's Chromium. Only
@@ -422,6 +436,21 @@ def pack(times, legs):
     return [sorted(part) for part in parts], loads
 
 
+def group_counts(groups, room):
+    """The legs each group of a class's tests takes, the groups packed apart: each group's own
+    leg_count, then, while they sum to more than room, one leg fewer for the group whose legs would
+    carry the least work each after it (the earlier group on a tie), never below one for a group
+    with tests. None where room holds fewer legs than the groups that have tests."""
+    counts = [leg_count(times, room) for times in groups]
+    while sum(counts) > room:
+        shrinkable = [index for index, count in enumerate(counts) if count > 1]
+        if not shrinkable:
+            return None
+        index = min(shrinkable, key=lambda index: (sum(groups[index].values()) / (counts[index] - 1), index))
+        counts[index] -= 1
+    return counts
+
+
 def data_reach(labels, rules):
     """For each label, every data label it reaches through the data of this repository's rules,
     up to DATA_DEPTH wrappers deep. It loads only labels of this repository, so no external
@@ -557,7 +586,23 @@ def select(args):
         times = estimates(chosen[job], table, job)
         image = sorted(label for label in readers if label in times)
         others = {label: seconds for label, seconds in times.items() if label not in image}
-        parts, predicted = pack(others, leg_count(others, most - 1 if image else most))
+        # The host-go tests pack into legs of their own, before the class's other tests, so only
+        # their legs restore the host Go caches, and test-arm64's leg 1, which runs the graph
+        # checks' `go list`, has them whenever the class has such a test. Where the room holds one
+        # leg alone, it takes both.
+        host = {label: seconds for label, seconds in others.items()
+                if job in HOST_GO_JOBS and HOST_GO_TAG in tests[label]["tags"]}
+        plain = {label: seconds for label, seconds in others.items() if label not in host}
+        room = most - 1 if image else most
+        counts = group_counts([host, plain], room)
+        if counts is None:
+            host, plain = others, {}
+            counts = [leg_count(others, room), 0]
+        parts, predicted = [], []
+        for group, count in zip((host, plain), counts):
+            packed, loads = pack(group, count)
+            parts += packed
+            predicted += loads
         if image:
             # The readers fill one more leg, the job's last, the image leg, alone.
             parts.append(image)
@@ -577,6 +622,7 @@ def select(args):
                 "dispatch_host": any(DISPATCH_HOST_TAG in tests[label]["tags"] for label in part),
                 "docs_chromium": any(DOCS_CHROMIUM_TAG in tests[label]["tags"] for label in part),
                 "machine_watch": any(USERNS_TAG in tests[label]["tags"] for label in part),
+                "host_go": job in HOST_GO_JOBS and any(HOST_GO_TAG in tests[label]["tags"] for label in part),
                 "dispatch_build_cache": any("DISPATCH_BUILD_CACHE" in tests[label]["env_inherit"] for label in part),
                 "daily": [label for label in part if "daily-compare" in tests[label]["tags"]],
             }

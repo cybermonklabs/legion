@@ -116,6 +116,7 @@ go_test(
     embed = [":graphcensus"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
+        "host-go",
         "native-envoy-go",
         "no-sandbox",
         "requires-network",

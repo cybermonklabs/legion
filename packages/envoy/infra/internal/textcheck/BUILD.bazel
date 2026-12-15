@@ -23,6 +23,7 @@ go_test(
     embed = [":textcheck"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

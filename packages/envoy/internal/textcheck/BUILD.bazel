@@ -70,6 +70,7 @@ go_test_part(
     data = ["//:tree"],
     deadline = 900,
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],

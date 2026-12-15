@@ -12,6 +12,7 @@ harness_test(
         "remote-cache.sh",
         "testdata/remote-cache_test.go",
     ],
+    tags = ["host-go"],
 )
 
 # Job test-arm64 (after the leg's setup-bazel step): the downloader config home-rc.sh
@@ -34,6 +35,7 @@ harness_test(
         "BAZELISK_VERIFY_SHA256",
     ],
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],

@@ -262,6 +262,7 @@ bun_script_test(
     directory = "",
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],

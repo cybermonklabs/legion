@@ -167,6 +167,7 @@ bun_test(
     script = "test:main",
     tags = [
         "cpu:4",
+        "host-go",
         "no-sandbox",
         "requires-network",
         "slow",

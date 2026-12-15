@@ -180,6 +180,7 @@ go_test(
     embed = [":cipherd_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],  # keep
@@ -336,6 +337,7 @@ go_tagged_test(
     deadline = 1200,
     tag = "multiprocess",
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],

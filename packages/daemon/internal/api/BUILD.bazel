@@ -518,6 +518,7 @@ go_test_part(
     env_inherit = [],
     # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],

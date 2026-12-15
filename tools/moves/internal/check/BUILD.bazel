@@ -30,6 +30,7 @@ go_test(
     # TestMoveRegeneratesATypeScriptMove starts a bridge in Bun, which installs the bridge's
     # TypeScript with `bun install --frozen-lockfile` from npm's registry.
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

@@ -169,7 +169,7 @@ bun_test(
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
-    tags = _STALL_TAGS,
+    tags = _STALL_TAGS + ["host-go"],
 )
 
 # Job test-arm64: the broker credential test on a hub behind the auth service (one test, by name),
@@ -191,7 +191,7 @@ bun_test(
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
-    tags = _STALL_TAGS,
+    tags = _STALL_TAGS + ["host-go"],
 )
 
 # Job test-arm64: the fixture CI job's results through ci-report, the two files below, which build
@@ -219,7 +219,7 @@ bun_test(
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
-    tags = _STALL_TAGS,
+    tags = _STALL_TAGS + ["host-go"],
 )
 
 # Job test-arm64: the delivery of a topic only a newer build's stream subject captures, through the
@@ -256,7 +256,7 @@ bun_test(
         env = _STALL_ENV,
         env_inherit = ["LEGION_ENVOY_STACK_BIN"],
         script = None,
-        tags = _STALL_TAGS,
+        tags = _STALL_TAGS + ["host-go"],
     )
     for lane, test, stack in [
         ("comment_mention", "src/__tests__/comment-mention.live.test.ts", "//packages/envoy:dispatch_stack_go_srcs"),

@@ -444,6 +444,7 @@ go_test(
     embed = [":dispatch_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
+        "host-go",
         "native-envoy-go",
         "no-sandbox",
         "requires-network",
@@ -602,6 +603,7 @@ go_tagged_test(
     deadline = 1200,
     tag = "multiprocess",
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],
@@ -619,6 +621,7 @@ go_test_part(
     deadline = 600,
     tags = [
         "exclusive",
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],
@@ -673,6 +676,7 @@ dispatch_build_test(
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [
+        "host-go",
         "merge-group-placement",
         "no-sandbox",
         "release-comparison",
@@ -691,6 +695,7 @@ dispatch_build_test(
     deadline = 1800,
     inner = ":dispatch_twobuild_inner",
     tags = [
+        "host-go",
         "merge-group-placement",
         "no-sandbox",
         "release-comparison",
@@ -710,6 +715,7 @@ dispatch_build_test(
     deadline = 1800,
     inner = ":dispatch_basebuild_inner",
     tags = [
+        "host-go",
         "merge-group-placement",
         "no-sandbox",
         "release-comparison",
@@ -732,6 +738,7 @@ dispatch_build_test(
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [
+        "host-go",
         "merge-group-placement",
         "no-sandbox",
         "requires-network",

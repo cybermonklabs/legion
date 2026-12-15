@@ -122,6 +122,7 @@ step_test(
     deadline = 1500,
     tags = [
         "exclusive",
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],

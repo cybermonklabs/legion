@@ -1978,12 +1978,13 @@ go_test(
     # would override that file's value. Only the runner identity is inherited.
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    # daily-compare: the scheduled run on main compares cached and fresh results. Its race
-    # binary's resident memory reached 7.1 GB in a test-arm64 leg, so Bazel reserves that much
-    # of the runner's memory while it runs.
+    # Its tests run Bazel's go (tools) in the checkout (testcheckout), with the runner's module
+    # cache and build cache, which only a host-go leg restores. daily-compare: the scheduled run on
+    # main compares cached and fresh results. Its race binary's resident memory reached 7.1 GB in a
+    # test-arm64 leg, so Bazel reserves that much of the runner's memory while it runs.
     tags = [
         "daily-compare",
+        "host-go",
         "no-sandbox",
         "requires-network",
         "resources:memory:7500",
@@ -2181,6 +2182,7 @@ go_test_part(
     race = "on",
     tags = [
         "daily-compare",
+        "host-go",
         "no-sandbox",
         "requires-network",
         "resources:memory:7500",
@@ -2206,6 +2208,7 @@ go_test_part(
     race = "on",
     tags = [
         "daily-compare",
+        "host-go",
         "no-sandbox",
         "requires-network",
         "resources:memory:7500",
@@ -2325,7 +2328,7 @@ go_test_part(
         ]),
     ],
     deadline = 480,
-    tags = _API_PART_TAGS,
+    tags = _API_PART_TAGS + ["host-go"],
 )
 
 # The mention sender's claim model and its SQL rules (envoy-go-claim-model), in //go:build !race
@@ -2395,7 +2398,7 @@ go_test_part(
         "//packages/envoy:tree",
     ],
     deadline = 900,
-    tags = _API_PART_TAGS,
+    tags = _API_PART_TAGS + ["host-go"],
 )
 
 # The file gen-go.ts --check compares with its render (the test copy of HISTORICAL_TREE_SHAPES, the

@@ -22,7 +22,9 @@
 # ENVOY_SMOKE_HELD_PORT_IMAGE runs in test-x86_64's image leg, its last, which holds nothing else and
 # exists on every selection that holds a reader, while the other x86_64 tests pack into the legs
 # before it; with no such test there is no image leg; every selected label is in exactly one leg; and
-# a reader outside the x86_64 class refuses.
+# a reader outside the x86_64 class refuses. The arm64 and x86_64 tests tagged host-go pack into legs
+# of their own before the class's other tests, sharing its maximum, and a leg's host_go fact is
+# whether its part holds one; a browser test's tag places nothing.
 # slow: every test tagged slow measures above 600 s uncached in the table, a test tagged slow with no
 # row or a row at or below it refuses by name, and no test carries both slow and
 # merge-group-placement; select places by the tags alone.
@@ -800,6 +802,8 @@ class Legs(unittest.TestCase):
                     "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"}), entry)
                 self.assertFalse(entry["docs_chromium"], entry)
                 self.assertEqual(entry["machine_watch"], "//.github/scripts:disk_watch_test" in labels, entry)
+                # No fixture test carries host-go, so no leg restores the host Go caches.
+                self.assertFalse(entry["host_go"], entry)
                 self.assertEqual(entry["daily"], ["//a:api_test"] if "//a:api_test" in labels else [], entry)
         # The walk loads this repository's labels alone, a wrapper at a time.
         walks = [query for query in graph.queries() if query.startswith("set(")]
@@ -1256,6 +1260,86 @@ class Slow(unittest.TestCase):
         status, stderr = self.slow(self.table(**{"//a:slow_test": 900, "//x:x86_slow_test": 900, "//a:arm_test": 1500}),
                                    graph=placed)
         self.assertEqual(status, 0, stderr)
+
+
+class HostGo(unittest.TestCase):
+    """The tests tagged host-go, which start the host go command, pack into legs of their own in
+    test-arm64 and test-x86_64, before the class's other tests. A leg's host_go fact says whether its
+    part holds one, which decides whether the leg restores the host Go caches and whether its host
+    go refuses to run (ci-leg.sh restores and hostgo). Every label still runs in exactly one leg,
+    and the two groups share the class's maximum. A browser test's tag places nothing."""
+
+    def fixture(self, plain, host, tags=(), seconds=600):
+        graph, rows = {}, {}
+        name = "_".join(tags) or "arm"
+        for n in range(plain):
+            graph[f"//plain:{name}_{n:02d}_test"] = {"kind": "sh_test", "tags": list(tags)}
+        for n in range(host):
+            graph[f"//hostgo:{name}_{n:02d}_test"] = {"kind": "go_test", "tags": [*tags, "host-go"]}
+        return graph, {label: {"uncached_seconds": seconds} for label in graph}
+
+    def legs(self, graph, job, fixture, tags=()):
+        """job's legs, each checked: its host_go fact is whether its part holds a tagged test; no
+        part holds both kinds; the class's host-go legs come before its other legs; and the legs
+        hold each of the class's fixture tests once, within the job's maximum."""
+        legs = graph.selection()["legs"][job]
+        tagged = {label for label, rule in fixture.items() if "host-go" in rule["tags"]}
+        order, placed = [], []
+        for number in sorted(legs, key=int):
+            labels = set(legs[number]["labels"])
+            self.assertEqual(legs[number]["host_go"], bool(labels & tagged), (job, number))
+            self.assertTrue(labels <= tagged or not labels & tagged, f"{job} leg {number} mixes the two: {sorted(labels)}")
+            order.append(legs[number]["host_go"])
+            placed += legs[number]["labels"]
+        self.assertEqual(order, sorted(order, reverse=True), f"{job}: another leg comes before a host-go leg: {order}")
+        self.assertEqual(sorted(placed), sorted(label for label, rule in fixture.items()
+                                                if set(tags) <= set(rule["tags"])))
+        self.assertLessEqual(len(legs), MOST[job])
+        return [legs[number]["host_go"] for number in sorted(legs, key=int)]
+
+    def test_each_class_packs_its_host_go_tests_into_legs_of_their_own(self):
+        # Five other tests and three tagged ones of 600 s in each class: 3,000 s takes five legs,
+        # 1,800 s three, and the eight fit the room of either class.
+        fixture, rows = {}, {}
+        for tags in ((), ("x86_64",)):
+            graph, times = self.fixture(5, 3, tags)
+            fixture.update(graph)
+            rows.update(times)
+        graph = Graph(graph=fixture, table={"targets": rows})
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        arm = {label: rule for label, rule in fixture.items() if "x86_64" not in rule["tags"]}
+        self.assertEqual(self.legs(graph, "test-arm64", arm), [True] * 3 + [False] * 5)
+        self.assertEqual(self.legs(graph, "test-x86_64", fixture, ("x86_64",)), [True] * 3 + [False] * 5)
+
+    def test_the_two_groups_share_the_class_maximum(self):
+        # Forty other tests and ten tagged ones of 600 s in arm64 want twelve legs (the class's
+        # room) and ten; the class takes twelve. Each step takes a leg from the group whose legs
+        # would then carry the least work: the tagged group gives up seven (to three legs of
+        # 2,000 s), then the other group three (to nine legs of 2,667 s).
+        fixture, rows = self.fixture(40, 10)
+        graph = Graph(graph=fixture, table={"targets": rows})
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        self.assertEqual(self.legs(graph, "test-arm64", fixture), [True] * 3 + [False] * 9)
+        self.assertEqual(graph.leg_numbers()["test-arm64"], list(range(1, MOST["test-arm64"] + 1)))
+
+    def test_a_class_with_no_tagged_test_has_no_host_go_leg_and_the_tag_alone_places(self):
+        # The control: the same tests untagged take legs that restore nothing; one tagged test takes
+        # a leg of its own; tagged in the browser class it places nothing and its leg restores nothing.
+        plain, rows = self.fixture(6, 0)
+        graph = Graph(graph=plain, table={"targets": rows})
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        self.assertEqual(self.legs(graph, "test-arm64", plain), [False] * 6)
+        one = {**plain, "//hostgo:one_test": {"kind": "go_test", "tags": ["host-go"]}}
+        graph = Graph(graph=one, table={"targets": {**rows, "//hostgo:one_test": {"uncached_seconds": 600}}})
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        self.assertEqual(self.legs(graph, "test-arm64", one), [True] + [False] * 6)
+        self.assertEqual(graph.selection()["legs"]["test-arm64"]["1"]["labels"], ["//hostgo:one_test"])
+        browser = {"//b:shard_test": {"kind": "sh_test", "tags": ["browser", "e2e-project:p", "host-go"]},
+                   "//b:other_test": {"kind": "sh_test", "tags": ["browser", "e2e-project:q"]}}
+        graph = Graph(graph=browser)
+        self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
+        for entry in graph.selection()["legs"]["test-browser"].values():
+            self.assertFalse(entry["host_go"], entry)
 
 
 class Impacted(unittest.TestCase):

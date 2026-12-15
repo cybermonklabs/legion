@@ -81,6 +81,7 @@ go_test_part(
     ],
     deadline = 900,
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],

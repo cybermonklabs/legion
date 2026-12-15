@@ -171,6 +171,7 @@ step_test(
     deadline = 1800,
     directory = "packages/daemon",
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],
@@ -185,7 +186,10 @@ go_vet_darwin(
     name = "go_vet_darwin",
     data = ["//packages/envoy:tree"],
     deadline = 1800,
-    tags = ["exclusive"],
+    tags = [
+        "exclusive",
+        "host-go",
+    ],
 )
 
 # Job test-arm64: "Check the Go daemon's formatting", for this module: gofmt -l packages/daemon,

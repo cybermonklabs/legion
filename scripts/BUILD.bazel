@@ -24,6 +24,7 @@ harness_test(
     deadline = 900,
     env_inherit = ["LEGION_E2E_PG_DSN"],
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -90,7 +91,10 @@ harness_test(
         "//packages/daemon:go.mod",
         "//scripts/red-at-base:srcs",
     ],
-    tags = ["no-sandbox"],
+    tags = [
+        "host-go",
+        "no-sandbox",
+    ],
 )
 
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
@@ -141,6 +145,7 @@ bun_test(
     ],
     directory = "",
     script = None,
+    tags = ["host-go"],
 )
 
 # Job test-arm64: the check "Check no comment line the change adds cites a Dispatch issue or a pull
@@ -180,6 +185,7 @@ bun_script_test(
     # runs a test, so the target takes no install of its own.
     install = False,
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],

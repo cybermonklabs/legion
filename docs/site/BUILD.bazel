@@ -84,6 +84,7 @@ step_test(
         "LEGION_TEST_PG_DSN",
     ],
     tags = [
+        "host-go",
         "leg-prepare:docs-chromium",
         "no-sandbox",
         "requires-network",

@@ -98,6 +98,7 @@ step_test(
     directory = "packages/envoy/internal/dispatch/pmdoc",
     env_inherit = ["LEGION_BASE_SHA"],
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
         "x86_64",

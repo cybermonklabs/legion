@@ -391,6 +391,7 @@ go_test(
     embed = [":cipher_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
+        "host-go",
         "native-envoy-go",
         "no-sandbox",
         "requires-network",
@@ -560,6 +561,7 @@ go_test_part(
     deadline = 600,
     tags = [
         "exclusive",
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],
@@ -580,6 +582,7 @@ go_test_part(
     # Its own tags, so it does not take native-envoy-go from cipher_test: the native envoy-go legs
     # skip its tests.
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],

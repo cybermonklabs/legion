@@ -261,9 +261,10 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:backend_count_check",  # keep
     deadline = 900,
-    # Its own tags, none: its tests read no server, so it may be reused, and it does not take
+    # Its own tags, host-go alone: its check runs the host go (`go tool test2json`,
+    # backend-count-check.sh); its tests read no server, so it may be reused; and it does not take
     # native-envoy-go from api_test, since the native envoy-go legs skip its tests.
-    tags = [],
+    tags = ["host-go"],
 )
 
 # Files the tests of other packages read, each named in the data of that test, or of the

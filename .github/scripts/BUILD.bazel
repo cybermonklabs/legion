@@ -183,6 +183,7 @@ harness_test(
         "test-lib.sh",
         "//tools:bazelci_testdata_leg",
     ],
+    tags = ["host-go"],
 )
 
 # The Go CPU and kept-proof reader over captured artifacts served by a stand-in gh.
@@ -646,6 +647,7 @@ harness_test(
         "test-lib.sh",
         "//bazel/go:defs.bzl",
     ],
+    tags = ["host-go"],
 )
 
 # Job test-arm64: go_name_lists.py over wrapped Go targets, with a stand-in Bazel that answers its
@@ -662,6 +664,7 @@ harness_test(
         "test-lib.sh",
         "//bazel:bazel_patterns.py",
     ],
+    tags = ["host-go"],
 )
 
 # Job test-arm64: ci-ok's browser row accounting step (a stand-in gh and a stand-in reader): what
@@ -1004,6 +1007,7 @@ harness_test(
         "//packages/daemon:go.mod",
         "//packages/envoy:go.mod",
     ],
+    tags = ["host-go"],
 )
 
 # Job test-arm64: the testcontainers link check. The check runs go list over fixture modules with
@@ -1017,7 +1021,10 @@ harness_test(
         "test-lib.sh",
         "testcontainers_links.py",
     ],
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "host-go",
+    ],
 )
 
 # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The host go, which
@@ -1030,6 +1037,7 @@ harness_test(
         "test-lib.sh",
         "//packages/daemon:go.mod",
     ],
+    tags = ["host-go"],
 )
 
 # Job test-arm64: the Go CPU record's wrapper and runner. Its W12 case runs the host go's go test,
@@ -1044,6 +1052,7 @@ harness_test(
         "go-cpu-runner.py",
         "test-lib.sh",
     ],
+    tags = ["host-go"],
 )
 
 # Job test-arm64: cache-superseded.sh's commit mode over shared per-platform repository caches,
@@ -1081,6 +1090,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "host-go",
     ],
 )
 
@@ -1098,7 +1108,10 @@ harness_test(
         "release-push.sh",
         "test-lib.sh",
     ],
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "host-go",
+    ],
 )
 
 # Job test-arm64: the legion release path check and the legion build it asks, its second harness.
@@ -1113,7 +1126,10 @@ harness_test(
         "release-push.sh",
         "test-lib.sh",
     ],
-    tags = ["no-sandbox"],
+    tags = [
+        "no-sandbox",
+        "host-go",
+    ],
 )
 
 # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
@@ -1240,6 +1256,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "host-go",
     ],
 )
 
@@ -1575,6 +1592,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "host-go",
     ],
 )
 
@@ -1595,6 +1613,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "host-go",
     ],
 )
 
@@ -1635,6 +1654,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "host-go",
     ],
 )
 

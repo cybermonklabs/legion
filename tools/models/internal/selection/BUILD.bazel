@@ -27,6 +27,7 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":selection"],
+    tags = ["host-go"],
     deps = [
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",

@@ -8,8 +8,8 @@
 #                          partition: run_id, run_attempt, head_sha, route, complete: true, and
 #                          legs.<job>.<leg> for every leg of every test job, each {labels: [...],
 #                          bun_checkout, playwright, dispatch_host, docs_chromium, machine_watch,
-#                          dispatch_build_cache, daily: [...]}; daily is the leg's labels tagged
-#                          daily-compare, attr(tags, '\bdaily-compare\b', part);
+#                          host_go, dispatch_build_cache, daily: [...]}; daily is the leg's labels
+#                          tagged daily-compare, attr(tags, '\bdaily-compare\b', part);
 #   parts/<job>-<leg>.txt  the leg's labels, one a line, in the manifest's order; empty for a leg
 #                          that takes none;
 #   base.txt               the change base targets computed, one commit id, which the script
@@ -34,11 +34,25 @@
 #             restore, and appends to $GITHUB_OUTPUT: empty=true where the part holds no label, a
 #             class that selected nothing (targets.py gives such a class one leg, since GitHub
 #             fails a job whose matrix has no row), else empty=false, so an empty leg skips every
-#             restore, install and setup step and runs only this script's steps; go-envoy-infra=true
-#             where it holds a test of the infra module (a label under //packages/envoy/infra), else
-#             go-envoy-infra=false, so the leg restores that 1.2 GB entry only where a test reads
-#             it; and dispatch-build-cache, the entry's fact. A leg number the manifest does not
-#             hold fails here, first, as validate says. It runs no Bazel command.
+#             restore, install and setup step and runs only this script's steps; host-go, the
+#             entry's host_go fact, true where the part holds a test tagged host-go (one that
+#             starts the host go command), so only such a leg restores the host Go caches (go-daemon,
+#             go-envoy-test, go-envoy-race); go-envoy-infra=true where it also holds a test of the
+#             infra module (a label under //packages/envoy/infra), else go-envoy-infra=false, so the
+#             leg restores that 1.2 GB entry only where a test reads it; and dispatch-build-cache,
+#             the entry's fact. A leg number the manifest does not hold fails here, first, as
+#             validate says. It runs no Bazel command.
+#   hostgo    After setup-bazel, in a leg whose entry says host_go false: replaces the go that
+#             setup-go put first on PATH, which is also $(go env GOROOT)/bin/go, with a program that
+#             fails, naming the test that started it ($TEST_TARGET, which Bazel sets) and the
+#             host-go tag; the real one stays beside it as go.host. Such a leg restored no Go
+#             cache, so an untagged test that starts the host go fails at once, by name, rather
+#             than build from nothing. PATH, GOROOT, GOCACHE and GOMODCACHE keep their values, and
+#             LEGION_RUNNER_TOOLS holds gofmt's bytes, not go's, so no test's key changes with the
+#             leg. A host-go leg keeps its go, and an empty part, which set up no go, is left alone.
+#   hostgo-return
+#             Before test-arm64 leg 1's graph checks, whose name lists run `go list`: puts go.host
+#             back as the go on PATH where hostgo refused it, and leaves any other go as it is.
 #   validate  Reads selection.json, the part file and base.txt and fails, naming the reason, on: no
 #             manifest; a manifest that is not one JSON object; complete other than true; a manifest
 #             of another run or another head (run_id and head_sha against GITHUB_RUN_ID and
@@ -71,9 +85,9 @@
 #             and Bun tests read, published from @bun_checkout where the entry says bun_checkout
 #             (`bazel run //bazel/tools:publish_bun_checkout`), since its with_tools_test refuses
 #             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`;
-#             where the part holds a label under //tools, `go mod download` in tools, which fills
-#             the exported GOMODCACHE with every module of the workspace's graph, since
-#             legion-carry_test builds with the host go and GOPROXY=off;
+#             where the part holds a label under //tools and the entry says host_go, `go mod
+#             download` in tools, which fills the exported GOMODCACHE with every module of the
+#             workspace's graph, since legion-carry_test builds with the host go and GOPROXY=off;
 #             where a test of the part inherits DISPATCH_PG_STAT_DATABASE_URL (a bazel query of the
 #             part's env_inherit), a second Postgres on port 5433 that preloads pg_stat_statements,
 #             the container pg-stat-statements, failing the leg unless it answers and holds its two
@@ -200,10 +214,10 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-usage='usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
+usage='usage: ci-leg.sh restores|hostgo|hostgo-return|validate|prepare|service|ordinary|daily|verdict <job> <leg>, or ci-leg.sh evidence <job> <leg> <ordinary|fresh>'
 command=${1:-}
 case "$command:$#" in
-  restores:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | evidence:4) ;;
+  restores:3 | hostgo:3 | hostgo-return:3 | validate:3 | prepare:3 | service:3 | ordinary:3 | daily:3 | verdict:3 | evidence:4) ;;
   *)
     echo "::error::$usage" >&2
     exit 2
@@ -297,8 +311,8 @@ validate_selection() {
   [ "$entry" != null ] || fail "no entry for $job leg $leg in the selection manifest $manifest"
   jq -e '(.labels | type == "array" and all(.[]; type == "string"))
     and (.daily | type == "array" and all(.[]; type == "string"))
-    and ([.bun_checkout, .playwright, .machine_watch, .dispatch_build_cache] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
-    fail "malformed entry for $job leg $leg in the selection manifest: want the label lists labels and daily and the booleans bun_checkout, playwright, machine_watch and dispatch_build_cache, got $entry"
+    and ([.bun_checkout, .playwright, .machine_watch, .host_go, .dispatch_build_cache] | all(type == "boolean"))' <<<"$entry" > /dev/null 2>&1 ||
+    fail "malformed entry for $job leg $leg in the selection manifest: want the label lists labels and daily and the booleans bun_checkout, playwright, machine_watch, host_go and dispatch_build_cache, got $entry"
   [ -f "$part" ] || fail "no part file: $part is missing (the targets job's artifact ci-targets)"
   local listed parted
   listed=$(jq -r '.labels[]' <<<"$entry")
@@ -317,6 +331,7 @@ validate_selection() {
   bun_checkout=$(jq -r '.bun_checkout' <<<"$entry")
   playwright=$(jq -r '.playwright' <<<"$entry")
   machine_watch=$(jq -r '.machine_watch' <<<"$entry")
+  host_go=$(jq -r '.host_go' <<<"$entry")
   dispatch_build_cache=$(jq -r '.dispatch_build_cache' <<<"$entry")
   manifest_sha=$(sha256sum < "$manifest")
   manifest_sha=${manifest_sha%% *}
@@ -425,7 +440,7 @@ cmd_prepare() {
       //tools:* | //tools/*) tools=true ;;
     esac
   done
-  if [ "$tools" = true ]; then
+  if [ "$tools" = true ] && [ "$host_go" = true ]; then
     (cd tools && go mod download) || fail "go mod download in tools failed, so legion-carry_test's offline build would miss modules"
   fi
   # The tests that inherit DISPATCH_PG_STAT_DATABASE_URL read a second Postgres that preloads
@@ -994,12 +1009,53 @@ cmd_restores() {
     esac
   done
   echo "empty=$empty" >> "${GITHUB_OUTPUT:?ci-leg: restores writes its outputs to GITHUB_OUTPUT, which is unset}"
+  # The infra module's entry serves the host go of its tests alone.
+  [ "$host_go" = true ] || infra=false
+  echo "host-go=$host_go" >> "$GITHUB_OUTPUT"
   echo "go-envoy-infra=$infra" >> "$GITHUB_OUTPUT"
   echo "dispatch-build-cache=$dispatch_build_cache" >> "$GITHUB_OUTPUT"
   if [ "$empty" = true ]; then
     echo "ci-leg: $job leg $leg: an empty part, so the leg skips its restores, installs and setup (empty=true)"
   fi
-  echo "ci-leg: $job leg $leg: empty=$empty go-envoy-infra=$infra"
+  echo "ci-leg: $job leg $leg: empty=$empty host-go=$host_go go-envoy-infra=$infra"
+}
+
+cmd_hostgo() {
+  if [ "${#labels[@]}" -eq 0 ]; then
+    echo "ci-leg: $job leg $leg: a validated empty part, which set up no go, so hostgo changes nothing"
+    return
+  fi
+  if [ "$host_go" = true ]; then
+    echo "ci-leg: $job leg $leg: the part holds a test tagged host-go, so the leg restored the host Go caches and keeps its go"
+    return
+  fi
+  local go root
+  go=$(command -v go) || fail "no go on PATH: the leg's setup-go puts one there before this step"
+  root=$(go env GOROOT) || fail "go env GOROOT failed, so the go to refuse is unknown"
+  [ "$(readlink -f "$go")" = "$(readlink -f "$root/bin/go")" ] ||
+    fail "the go on PATH ($go) is not \$(go env GOROOT)/bin/go ($root/bin/go), so a test that starts \$GOROOT/bin/go would pass unrefused"
+  mv -f "$go" "$go.host" || fail "could not keep the real go beside its refusal as $go.host"
+  cat > "$go" <<'REFUSE'
+#!/bin/sh
+echo "host go refused: ${TEST_TARGET:-a step of this leg} started \`go $*\`, and this leg restored no Go cache, since no test of its part carries the host-go tag. Tag ${TEST_TARGET:-the test} host-go, so .github/scripts/ci-targets/targets.py deals it into a leg that restores the host Go caches (HOST_GO_TAG)." >&2
+exit 1
+REFUSE
+  chmod 0755 "$go" || fail "could not make the refusal at $go executable"
+  echo "ci-leg: $job leg $leg: no test of the part carries host-go, so the leg restored no Go cache, and the go at $go refuses to run (the real one is $go.host)"
+}
+
+cmd_hostgo_return() {
+  local go
+  if ! go=$(command -v go); then
+    echo "ci-leg: $job leg $leg: no go on PATH, so none to give back"
+    return
+  fi
+  if [ -x "$go.host" ]; then
+    mv -f "$go.host" "$go" || fail "could not put the real go back from $go.host"
+    echo "ci-leg: $job leg $leg: gave back the real go at $go"
+  else
+    echo "ci-leg: $job leg $leg: the go at $go was never refused, so it stays"
+  fi
 }
 
 # evidence validates no manifest: it keeps what a run left, whatever happened before it.
@@ -1010,6 +1066,8 @@ validate_selection
 export_prepared
 case "$command" in
   restores) cmd_restores ;;
+  hostgo) cmd_hostgo ;;
+  hostgo-return) cmd_hostgo_return ;;
   validate) cmd_validate ;;
   verdict) cmd_verdict ;;
   *)

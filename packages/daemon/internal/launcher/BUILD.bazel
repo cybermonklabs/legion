@@ -215,4 +215,11 @@ go_test_part(
         "HOME",
         "LEGION_E2E_PG_DSN",
     ],
+    tags = [
+        "host-go",
+        "no-sandbox",
+        "requires-network",
+        "requires-userns",
+        "x86_64",
+    ],
 )

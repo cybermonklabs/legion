@@ -103,6 +103,7 @@ step_test(
     directory = "packages/envoy/infra",
     tags = [
         "exclusive",
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],
@@ -115,7 +116,10 @@ go_vet_darwin(
     name = "go_vet_darwin",
     data = ["//packages/envoy:tree"],
     deadline = 1800,
-    tags = ["exclusive"],
+    tags = [
+        "exclusive",
+        "host-go",
+    ],
 )
 
 # The smoke job's stamped provider schema, read through the real Pulumi CLI after the host Go
@@ -136,6 +140,7 @@ step_test(
     ],
     directory = "packages/envoy/infra",
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
         "x86_64",

@@ -505,6 +505,7 @@ go_test(
     # Its tests run the host Go in the checkout, with the runner's module cache. slow: it measures
     # above 600 s uncached in .github/ci/test-times.json, so pull requests leave it out.
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
         "slow",

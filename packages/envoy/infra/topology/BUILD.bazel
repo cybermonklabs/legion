@@ -23,6 +23,7 @@ go_test(
     race = "on",  # keep
     # Its tests build envoy-infra and calloutd with the host go in the checkout (cmdtest), with the runner's module cache.
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

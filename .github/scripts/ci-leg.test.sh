@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # Tests for .github/scripts/ci-leg.sh, the steps of one leg of a test job of ci.yaml:
 #   - restores, the leg's first step: empty=true for an empty part, which ci.yaml's restore,
-#     install and setup steps skip on, and empty=false otherwise; the leg numbers the manifest
-#     gives accepted and one it does not hold refused by name;
+#     install and setup steps skip on, and empty=false otherwise; host-go, the entry's host_go
+#     fact, on which the host Go caches restore, and go-envoy-infra only with it; a malformed or
+#     missing host_go refused; the leg numbers the manifest gives accepted and one it does not
+#     hold refused by name;
+#   - hostgo: in a leg whose part holds no host-go test, the go on PATH replaced by a refusal that
+#     a planted untagged reader meets, exiting 1 and naming its test and the tag, with the real go
+#     kept as go.host; a host-go leg's go left as it is, which a planted tagged reader runs; a go
+#     on PATH other than GOROOT's refused by name; an empty part left alone;
 #   - the registry range: a merge group's, a dispatch of main's and the merge bot's group route on
 #     its two refs is the merged range, and every other run's the head;
 #   - a valid empty part passes and runs no Bazel command, and an empty part whose validation left
@@ -40,8 +46,8 @@
 #   - validate's change base in the checkout: origin/main pointed at base.txt's commit, which
 #     edited-migrations-base.sh fetched, and a checkout whose base differs, or a fetch that fails,
 #     refused by name;
-#   - prepare's publication of @bun_checkout; its `go mod download` in tools for a part under
-#     //tools and for no other; its list of the part's Go tests, a go_test and a wrapper whose data
+#   - prepare's publication of @bun_checkout; its `go mod download` in tools for a host-go part
+#     under //tools and for no other; its list of the part's Go tests, a go_test and a wrapper whose data
 #     holds a ci-inner go_test, never a shell harness or the inner; its second Postgres, started
 #     where a test uses it and also by every arm64 service step so the identity is stable;
 #     a wrong service setting is refused;
@@ -368,6 +374,7 @@ new_case() {
   ref=refs/pull/7/merge
   first_parent=$base_sha
   actions=true
+  path_first=
 }
 
 # select_leg <job> <leg> <labels JSON> [<daily JSON>] [<jq edit of the manifest>]: the targets
@@ -379,9 +386,9 @@ select_leg() {
     {run_id: "4711", run_attempt: "2", head_sha: $head, route: "pull_request", complete: true,
      legs: {($job): {
        ($leg): {labels: $labels, bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
-                machine_watch: false, dispatch_build_cache: false, daily: $daily},
+                machine_watch: false, host_go: false, dispatch_build_cache: false, daily: $daily},
        "9": {labels: [], bun_checkout: false, playwright: false, dispatch_host: false, docs_chromium: false,
-             machine_watch: false, dispatch_build_cache: false, daily: []}}}}' |
+             machine_watch: false, host_go: false, dispatch_build_cache: false, daily: []}}}}' |
     jq "$edit" > "$temp/ci-targets/selection.json"
   jq -r '.[]' <<<"$labels" > "$temp/ci-targets/parts/$job-$leg.txt"
   printf '%s\n' "$base_sha" > "$temp/ci-targets/base.txt"
@@ -390,12 +397,13 @@ select_leg() {
 # leg <argument>...: runs ci-leg.sh as run 4711 attempt 2 of $head_sha, with the stand-ins and no
 # image or stack variable but what the script exports; stdout in $out, stderr in $err, exit status
 # in $status, and the calls so far of Bazel in $calls, of Docker in $docker_calls, of Git in
-# $git_calls, of Go in $go_calls and of the two stand-in scripts in $script_calls.
+# $git_calls, of Go in $go_calls and of the two stand-in scripts in $script_calls. A directory in
+# $path_first comes before the stand-ins on PATH.
 leg() {
   status=0
   out=$(env -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE -u LEGION_ENVOY_STACK_BIN RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 \
     GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" \
-    GITHUB_ACTIONS="$actions" PATH="$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
+    GITHUB_ACTIONS="$actions" PATH="${path_first:+$path_first:}$work/bin:$PATH" STUB_LOG="$temp/bazel.log" STUB_DOCKER_LOG="$temp/docker.log" \
     STUB_GIT_LOG="$temp/git.log" STUB_GO_LOG="$temp/go.log" STUB_SCRIPT_LOG="$temp/scripts.log" \
     STUB_FIRST_PARENT="$first_parent" STUB_VERDICTS="$work/verdicts" STUB_READER="$reader" STUB_EXECROOT="$work/execroot" \
     bash "$root/.github/scripts/ci-leg.sh" "$@" 2> "$work/err") || status=$?
@@ -1185,19 +1193,23 @@ leg evidence test-arm64 1 daily
 check "exits 2" "$(is "$status" 2)"
 check "names it" "$(contains "$err" "evidence keeps an ordinary or a fresh run, not daily")"
 
-new_case "prepare downloads the workspace's Go modules in tools for a part with a label under //tools"
-select_leg test-arm64 1 '["//:pass_test", "//tools/moves/registry:registry_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+new_case "prepare downloads the workspace's Go modules in tools for a host-go part with a label under //tools"
+select_leg test-arm64 1 '["//:pass_test", "//tools/moves/registry:registry_test"]' '[]' '.legs["test-arm64"]["1"] += {bun_checkout: true, host_go: true}'
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "runs go mod download once, in tools" "$(is "$go_calls" "tools mod download")"
-select_leg test-arm64 1 '["//tools:bazelci_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+select_leg test-arm64 1 '["//tools:bazelci_test"]' '[]' '.legs["test-arm64"]["1"] += {bun_checkout: true, host_go: true}'
 rm -f "$temp/go.log"
 leg prepare test-arm64 1
 check "a label of the tools package itself counts" "$(is "$go_calls" "tools mod download")"
-select_leg test-arm64 1 '["//toolsx:x_test", "//packages/tools:y_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+select_leg test-arm64 1 '["//toolsx:x_test", "//packages/tools:y_test"]' '[]' '.legs["test-arm64"]["1"] += {bun_checkout: true, host_go: true}'
 rm -f "$temp/go.log"
 leg prepare test-arm64 1
 check "a package whose name only starts with tools, or holds tools deeper, does not" "$(is "$go_calls" "")"
+select_leg test-arm64 1 '["//tools:bazelci_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+rm -f "$temp/go.log"
+leg prepare test-arm64 1
+check "a part under //tools with no host-go test downloads nothing: its go would refuse" "$(is "$go_calls" "")"
 
 new_case "prepare starts the second Postgres where a test of the part inherits DISPATCH_PG_STAT_DATABASE_URL, and the service step identifies it"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$pg_stat_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
@@ -1467,22 +1479,108 @@ check "a failed case exits 1" "$(is "$status" 1)"
 check "names it" "$(contains "$err" "gh-read.test.sh --runner-worker failed: gh-read.sh did not read this job's start off its Runner.Worker")"
 check "runs no Bazel command after it, as it runs first" "$(is "$calls" "")"
 
-new_case "restores names go-envoy-infra for a part that holds a test of the infra module"
-select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra:plugin_schema"]'
+new_case "restores names go-envoy-infra for a host-go part that holds a test of the infra module"
+select_leg test-x86_64 1 '["//:pass_test", "//packages/envoy/infra:plugin_schema"]' '[]' '.legs["test-x86_64"]["1"].host_go = true'
 GITHUB_OUTPUT="$temp/output" leg restores test-x86_64 1
 check "exits 0" "$(is "$status" 0)"
+check "writes host-go=true, so the leg restores the host Go caches" "$(has "$(cat "$temp/output")" "host-go=true")"
 check "writes go-envoy-infra=true" "$(has "$(cat "$temp/output")" "go-envoy-infra=true")"
 check "writes empty=false, so the leg sets up" "$(has "$(cat "$temp/output")" "empty=false")"
 check "runs no Bazel command" "$(is "$calls" "")"
-select_leg test-arm64 2 '["//packages/envoy/infra/gcp:gcp_test"]'
+select_leg test-arm64 2 '["//packages/envoy/infra/gcp:gcp_test"]' '[]' '.legs["test-arm64"]["2"].host_go = true'
 GITHUB_OUTPUT="$temp/output-arm" leg restores test-arm64 2
 check "  and for a test in a package under it" "$(has "$(cat "$temp/output-arm")" "go-envoy-infra=true")"
+select_leg test-arm64 2 '["//packages/envoy/infra/gcp:gcp_test"]'
+GITHUB_OUTPUT="$temp/output-plain" leg restores test-arm64 2
+check "a part with no host-go test restores neither the host Go caches" "$(has "$(cat "$temp/output-plain")" "host-go=false")"
+check "  nor the infra module's entry" "$(has "$(cat "$temp/output-plain")" "go-envoy-infra=false")"
 
 new_case "restores writes go-envoy-infra=false for a part with no test of the infra module"
-select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test"]'
+select_leg test-arm64 1 '["//:pass_test", "//packages/envoy/infrastructure:fake_test", "//packages/envoy:infra_test"]' '[]' '.legs["test-arm64"]["1"].host_go = true'
 GITHUB_OUTPUT="$temp/output" leg restores test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "writes go-envoy-infra=false" "$(has "$(cat "$temp/output")" "go-envoy-infra=false")"
+
+new_case "a malformed host-go fact is refused"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].host_go = "yes"'
+refused "a string for host_go" "malformed entry for test-arm64 leg 1 in the selection manifest"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' 'del(.legs["test-arm64"]["1"].host_go)'
+refused "an entry with no host_go" "malformed entry for test-arm64 leg 1 in the selection manifest"
+
+new_case "hostgo makes the host go of a leg with no host-go test refuse, naming the test and the tag"
+gohome="$temp/goroot"
+mkdir -p "$gohome/bin"
+cat > "$gohome/bin/go" <<STUB
+#!/usr/bin/env bash
+if [ "\$*" = "env GOROOT" ]; then echo "$gohome"; exit 0; fi
+echo "real go \$*"
+STUB
+chmod +x "$gohome/bin/go"
+select_leg test-arm64 1 '["//:pass_test"]'
+path_first=$gohome/bin
+leg hostgo test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "says the go refuses" "$(contains "$out" "the go at $gohome/bin/go refuses to run")"
+refusal_status=0
+refusal=$(env TEST_TARGET=//planted:untagged_test "$gohome/bin/go" list ./... 2>&1) || refusal_status=$?
+check "the planted untagged reader's go exits 1" "$(is "$refusal_status" 1)"
+check "  naming the test that started it" "$(contains "$refusal" "//planted:untagged_test started \`go list ./...\`")"
+check "  and the tag it lacks" "$(contains "$refusal" "Tag //planted:untagged_test host-go")"
+check "the real go stays beside it as go.host" "$(is "$("$gohome/bin/go.host" version)" "real go version")"
+check "runs no Bazel command" "$(is "$calls" "")"
+
+new_case "hostgo leaves the go of a host-go leg as it is"
+gohome="$temp/goroot"
+mkdir -p "$gohome/bin"
+printf '#!/usr/bin/env bash\necho "real go $*"\n' > "$gohome/bin/go"
+chmod +x "$gohome/bin/go"
+select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].host_go = true'
+path_first=$gohome/bin
+leg hostgo test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "the planted tagged reader's go runs" "$(is "$(env TEST_TARGET=//planted:tagged_test "$gohome/bin/go" list ./...)" "real go list ./...")"
+check "keeps no go.host" "$(is "$(test -e "$gohome/bin/go.host" && echo yes || echo no)" no)"
+
+new_case "hostgo refuses a go on PATH that is not GOROOT's"
+gohome="$temp/goroot"
+mkdir -p "$gohome/bin"
+printf '#!/usr/bin/env bash\necho "%s"\n' "$temp/elsewhere" > "$gohome/bin/go"
+chmod +x "$gohome/bin/go"
+select_leg test-arm64 1 '["//:pass_test"]'
+path_first=$gohome/bin
+leg hostgo test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names both paths" "$(contains "$err" "is not \$(go env GOROOT)/bin/go ($temp/elsewhere/bin/go)")"
+
+new_case "hostgo changes nothing in a validated empty part"
+select_leg test-arm64 1 '[]'
+leg hostgo test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "says so" "$(contains "$out" "a validated empty part, which set up no go, so hostgo changes nothing")"
+check "starts no go" "$(is "$go_calls" "")"
+
+new_case "hostgo-return gives a refused go back, and leaves a go that was never refused"
+gohome="$temp/goroot"
+mkdir -p "$gohome/bin"
+cat > "$gohome/bin/go" <<STUB
+#!/usr/bin/env bash
+if [ "\$*" = "env GOROOT" ]; then echo "$gohome"; exit 0; fi
+echo "real go \$*"
+STUB
+chmod +x "$gohome/bin/go"
+select_leg test-arm64 1 '["//:pass_test"]'
+path_first=$gohome/bin
+leg hostgo test-arm64 1
+check "the refusal is in place first" "$(is "$(test -x "$gohome/bin/go.host" && echo yes || echo no)" yes)"
+leg hostgo-return test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "says it gave the go back" "$(contains "$out" "gave back the real go at $gohome/bin/go")"
+check "the graph checks' go list runs the real go" "$(is "$("$gohome/bin/go" list ./...)" "real go list ./...")"
+check "keeps no go.host" "$(is "$(test -e "$gohome/bin/go.host" && echo yes || echo no)" no)"
+leg hostgo-return test-arm64 1
+check "a second call exits 0" "$(is "$status" 0)"
+check "  and says the go stays" "$(contains "$out" "was never refused, so it stays")"
+check "  and the go still runs" "$(is "$("$gohome/bin/go" version)" "real go version")"
 
 new_case "restores writes empty=true and go-envoy-infra=false for a validated empty part"
 select_leg test-arm64 1 '[]'
@@ -1536,6 +1634,6 @@ leg evidence test-arm64 1
 check "evidence without its run exits 2" "$(is "$status" 2)"
 leg sweep test-arm64 1
 check "an unknown subcommand exits 2" "$(is "$status" 2)"
-check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|validate|prepare|service|ordinary|daily|verdict <job> <leg>")"
+check "names the usage" "$(contains "$err" "usage: ci-leg.sh restores|hostgo|hostgo-return|validate|prepare|service|ordinary|daily|verdict <job> <leg>")"
 
 summary "ci-leg.sh validates the selection, freezes runtime.bazelrc, runs the leg and reads its verdict"

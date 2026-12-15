@@ -416,9 +416,11 @@ jobs:
   # selection needs (at most 12, at least one). Step conditions read the part, through
   # `ci-leg.sh restores`, this job's own step: a leg whose part is empty (empty=true, a class
   # that selected nothing) skips every restore, install and setup and runs only the leg's
-  # validate and verdict; the go-envoy-infra restore (about 1.2 GB) runs only in a leg whose part
-  # holds a test of the infra module. Where a leg's part needs nothing else a step provides, the
-  # script decides.
+  # validate and verdict; the host Go caches (go-daemon, go-envoy-test, go-envoy-race) restore
+  # only in a leg whose part holds a test tagged host-go (host-go=true), whose go every other leg
+  # makes refuse (ci-leg.sh hostgo), and the go-envoy-infra restore (about 1.2 GB) only in such a
+  # leg whose part also holds a test of the infra module. Where a leg's part needs nothing else a
+  # step provides, the script decides.
   # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
     needs: targets
@@ -491,13 +493,14 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-daemon, then go-envoy-test, for the tests that run the host go (api_census_test,
-      # supervise_table_pins_test, legion-carry_test, the textcheck targets, the API's counted
-      # coverage build in api_norace_test, and cmd/cipher's agent-secrets builds): restored before
-      # setup-bazel and any module download, and passed at one fixed path (GOCACHE in the leg's
-      # runtime.bazelrc).
+      # go-daemon, then go-envoy-test, for the tests that run the host go, each tagged host-go
+      # (api_census_test, supervise_table_pins_test, legion-carry_test, the textcheck targets, the
+      # API's counted coverage build in api_norace_test, cmd/cipher's agent-secrets builds and the
+      # rest): restored, only in a leg whose part holds one, before setup-bazel and any module
+      # download, and passed at one fixed path (GOCACHE in the leg's runtime.bazelrc). setup-go
+      # runs in every leg with tests, so the go the other legs refuse is the one it installed.
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
-      - if: steps.restores.outputs.empty != 'true'
+      - if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -510,11 +513,11 @@ jobs:
       # log "Cannot open: File exists" for each module both entries hold, and read as a miss.
       - &writable-go-modules
         name: Make the module cache writable for the go-envoy-test restore
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.host-go == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary
       - &restore-go-envoy-test
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -529,9 +532,9 @@ jobs:
       # comes first, for the modules the earlier entries left read-only.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
       - name: Make the module cache writable for the go-envoy-race restore
-        if: steps.restores.outputs.empty != 'true'
+        if: steps.restores.outputs.host-go == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      - if: steps.restores.outputs.empty != 'true'
+      - if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -617,6 +620,13 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
+      # After export-go-env, which reads `go env`: in a leg whose part holds no test tagged
+      # host-go, the go setup-go installed refuses to run, naming the test that started it and the
+      # tag, since that leg restored no Go cache. A host-go leg keeps it, and an empty part, which
+      # set up no go, is left alone.
+      - &hostgo
+        name: Refuse the host go where no test of the part is tagged host-go
+        run: bash .github/scripts/ci-leg.sh hostgo "$GITHUB_JOB" "${{ matrix.leg }}"
       - &postgres-settings
         name: Read the service's settings back
         if: steps.restores.outputs.empty != 'true'
@@ -628,7 +638,7 @@ jobs:
       - &postgres-ceiling
         name: Check the service allows the tests' Dispatch processes
         if: steps.restores.outputs.empty != 'true'
-        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
+        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}" --bazel
       - &validate
         name: Validate this leg's selection
         run: bash .github/scripts/ci-leg.sh validate "$GITHUB_JOB" "${{ matrix.leg }}"
@@ -701,6 +711,11 @@ jobs:
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
+      # A leg whose part held no host-go test refused its go (ci-leg.sh hostgo) and kept the real
+      # one as go.host; leg 1's graph checks run the name lists' `go list`, so the leg gives it back.
+      - name: Give this leg's host go back
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/ci-leg.sh hostgo-return "$GITHUB_JOB" "${{ matrix.leg }}"
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && matrix.leg == 1 }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
@@ -750,13 +765,14 @@ jobs:
       - *selection
       - *restores
       - *setup-go
-      # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go: the
-      # pi-legion suite's Dispatch server, listener, connections program and loopback host, its
-      # skill scenarios' parser build under -trimpath, and the two-build wrappers' Dispatch builds.
-      # Restored before setup-bazel and any module download; setup-bazel's export-go-env hands
-      # their GOCACHE and GOMODCACHE to the tests (.bazelrc's test:ci --test_env=GOCACHE).
+      # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go, each
+      # tagged host-go: the pi-legion suite's Dispatch server, listener, connections program and
+      # loopback host, its skill scenarios' parser build under -trimpath, the two-build wrappers'
+      # Dispatch builds and the rest. Restored, only in a leg whose part holds one, before
+      # setup-bazel and any module download; setup-bazel's export-go-env hands their GOCACHE and
+      # GOMODCACHE to the tests (.bazelrc's test:ci --test_env=GOCACHE).
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-parsers-closure-under--trimpath
-      - if: steps.restores.outputs.empty != 'true'
+      - if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -884,6 +900,7 @@ jobs:
         timeout-minutes: 5
         uses: ./.github/actions/install-strace
       - *setup-bazel
+      - *hostgo
       - *postgres-settings
       - *postgres-ceiling
       - *validate

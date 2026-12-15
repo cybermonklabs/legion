@@ -24,7 +24,10 @@ step_test(
         "validate",
     ],
     data = _MANIFEST_READS,
-    tags = ["no-sandbox"],
+    tags = [
+        "host-go",
+        "no-sandbox",
+    ],
 )
 
 # Job test-arm64: each model `models select --depth ci` gives is a target of its own (matrix-leg.sh
@@ -43,7 +46,10 @@ step_test(
         "fixture",
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
-    tags = ["no-sandbox"],
+    tags = [
+        "host-go",
+        "no-sandbox",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

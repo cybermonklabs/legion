@@ -777,6 +777,7 @@ go_tagged_test(
     services = [],
     tag = "natslive",
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],
@@ -824,6 +825,7 @@ go_test(
     embed = [":listener_lib"],
     race = "on",
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],

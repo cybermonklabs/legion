@@ -15,6 +15,7 @@ go_test(
     race = "on",  # keep
     # Its counting test runs the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],  # keep

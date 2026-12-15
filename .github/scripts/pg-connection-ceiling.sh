@@ -9,8 +9,13 @@
 # slots are reserved for roles with the SUPERUSER attribute`) inside a room, a lease or a socket,
 # and nothing in the failure would name the cause.
 #
-# Usage: pg-connection-ceiling.sh <container>
+# Usage: pg-connection-ceiling.sh <container> [--bazel]
 #   container  the service container id (${{ job.services.postgres.id }})
+#   --bazel    build and run the connections command with Bazel (`bazel run --config=ci`), in a
+#              job whose Bazel is set up and whose host go may refuse to run: a leg of ci.yaml's
+#              test jobs whose part holds no test tagged host-go (ci-leg.sh hostgo) restored no Go
+#              cache, so `go run` there would refuse, and would have built from nothing. Without
+#              it, `go run` with the job's host go.
 #
 # It holds no number of its own: internal/dispatch/store/cmd/connections prints
 # testlimits.FullSizeServerConnections, and this script adds only the server's own
@@ -22,9 +27,26 @@
 set -euo pipefail
 
 container=${1:?the service container id}
+case ${2:-} in
+  '' | --bazel) ;;
+  *)
+    echo "::error::pg-connection-ceiling: usage: pg-connection-ceiling.sh <container> [--bazel], not '$2'"
+    exit 2
+    ;;
+esac
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-server=$(cd -- "$repo_root/packages/envoy" && go run ./internal/dispatch/store/cmd/connections)
+if [ "${2:-}" = --bazel ]; then
+  server=$(cd -- "$repo_root" && bazel run --config=ci --noshow_progress //packages/envoy/internal/dispatch/store/cmd/connections)
+else
+  server=$(cd -- "$repo_root/packages/envoy" && go run ./internal/dispatch/store/cmd/connections)
+fi
+case $server in
+  '' | *[!0-9]*)
+    echo "::error::pg-connection-ceiling: the connections command printed '${server}', which is no number"
+    exit 1
+    ;;
+esac
 reserved=$(docker exec "$container" psql -U postgres -Atc "select current_setting('superuser_reserved_connections')")
 want=$((server + reserved))
 allowed=$(docker exec "$container" psql -U postgres -Atc "show max_connections")

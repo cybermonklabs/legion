@@ -1224,6 +1224,7 @@ go_test(
     # machine and its Postgres. daemon_group1_test inherits the tag; daemon_group2_test names it.
     tags = [
         "exclusive",
+        "host-go",
         "no-sandbox",
         "requires-network",
         "slow",
@@ -1564,7 +1565,7 @@ deadline_test(
         "no-sandbox",
         "requires-network",
         "x86_64",
-    ]),
+    ]) + ["host-go"],
 )
 
 # step-models-chain-run.sh over a stand-in inner test: a nonempty passed.txt passes, a missing or

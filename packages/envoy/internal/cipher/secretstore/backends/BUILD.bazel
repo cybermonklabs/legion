@@ -78,4 +78,10 @@ go_test_part(
         "//:go_work",
         "//packages/envoy:tree",
     ],
+    tags = [
+        "host-go",
+        "native-envoy-go",
+        "no-sandbox",
+        "requires-network",
+    ],
 )

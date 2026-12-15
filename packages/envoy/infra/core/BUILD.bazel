@@ -109,6 +109,7 @@ go_tagged_test(
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
     tag = "natslive",
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],

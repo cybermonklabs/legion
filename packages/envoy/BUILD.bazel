@@ -1095,6 +1095,7 @@ step_test(
     deadline = 900,
     directory = "packages/envoy",
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],
@@ -1117,6 +1118,7 @@ step_test(
     deadline = 900,
     directory = "packages/envoy",
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],
@@ -1146,6 +1148,7 @@ step_test(
     deadline = 900,
     directory = "packages/envoy",
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],
@@ -1172,6 +1175,7 @@ step_test(
     deadline = 900,
     directory = "packages/envoy",
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],
@@ -1198,6 +1202,7 @@ step_test(
     deadline = 900,
     directory = "packages/envoy",
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
     ],
@@ -1214,6 +1219,7 @@ go_vet_darwin(
     deadline = 1800,
     tags = [
         "exclusive",
+        "host-go",
         "x86_64",
     ],
 )
@@ -1263,6 +1269,7 @@ step_test(
     ],
     directory = "packages/envoy",
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
         "x86_64",
@@ -1286,6 +1293,7 @@ step_test(
         "//:go_work",
     ],
     tags = [
+        "host-go",
         "no-sandbox",
         "requires-network",
         "x86_64",

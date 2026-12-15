@@ -83,8 +83,9 @@ filegroup(
     ],
 )
 
-# .github/scripts/pg-connection-ceiling.sh (runs `go run ./internal/dispatch/store/cmd/connections`
-# in packages/envoy, so it reads the command's Go sources and the workspace/module files).
+# .github/scripts/pg-connection-ceiling.sh (runs the connections command, with `go run
+# ./internal/dispatch/store/cmd/connections` in packages/envoy or, given --bazel, with `bazel run`,
+# so it reads the command's Go sources and the workspace/module files).
 filegroup(
     name = "pg_connection_ceiling",
     srcs = [

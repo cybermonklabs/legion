@@ -48,6 +48,7 @@ bun_test(
     script = "test:e2e-lib",
     tags = [
         "cpu:8",
+        "host-go",
         "no-sandbox",
         "requires-network",
         "requires-userns",
