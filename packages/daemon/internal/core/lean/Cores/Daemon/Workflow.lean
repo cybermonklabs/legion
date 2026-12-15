@@ -60,8 +60,7 @@ def give (l : Limits) (st : WorkflowRouting) (e : TableEvent) : WorkflowRouting 
 /-- `coreEffect`. -/
 def coreEffect (l : Limits) (issue : String) (at_ : Time) (st : WorkflowRouting) (f : Workflow.Effect) :
     WorkflowRouting :=
-  if f.kind = Workflow.EffectOpen then
-    if f.open.kind = Workflow.ObligationNotice then st else give l st (openEvent at_ f.open)
+  if f.kind = Workflow.EffectOpen then give l st (openEvent at_ f.open)
   else if f.kind = Workflow.EffectClose then give l st (closeEvent at_ f.close)
   else if f.kind = Workflow.EffectMoot then give l st (mootEvent at_ f.moot)
   else { st with effects := st.effects ++ [{ part := partWorkflow, issue, workflow := f, table := default }] }
