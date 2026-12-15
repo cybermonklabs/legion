@@ -451,20 +451,26 @@ func TestAViewerWhoSeesARowWritesIt(t *testing.T) {
 	}
 }
 
-// TestTheConversationFileIsReadByWhoSeesItsSession: the file of HIDDEN's session's conversation
-// answers sightControl, who sees HIDDEN, with itself, and sightOutsider with the 404 of a document
-// nobody holds, while HIDDEN is private.
+// TestTheConversationFileIsReadByWhoSeesItsSession: while HIDDEN is private, the file of HIDDEN's
+// session's conversation answers sightOutsider with the 404 of a document nobody holds; once no
+// project is private, it answers both sightOutsider and sightControl with itself, so the 404 is the
+// file's sight and not a route that serves no conversation file. (While a project is private an
+// open viewer reads a session's content only where the access package's content rule admits it,
+// SessionContentClause, which this fixture's session, tied to no person, does not meet.)
 func TestTheConversationFileIsReadByWhoSeesItsSession(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
 	path := "/api/v2/artifacts/" + f.hiddenFile
-	if read := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightControl); read.Code != http.StatusOK || !strings.Contains(read.Body.String(), f.hiddenFile) {
-		t.Fatalf("GET %s as %s, who sees HIDDEN: %d %s, want the file", path, sightControl, read.Code, read.Body.String())
-	}
 	hidden := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightOutsider)
 	missing := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/artifacts/"+uuid.NewString(), nil, sightOutsider)
 	if hidden.Code != http.StatusNotFound || hidden.Body.String() != missing.Body.String() {
 		t.Fatalf("GET %s as %s: %d %s, and a document nobody holds %d %s; want one 404", path, sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+	}
+	f.hiddenNoLonger(t)
+	for _, login := range []string{sightOutsider, sightControl} {
+		if read := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, login); read.Code != http.StatusOK || !strings.Contains(read.Body.String(), f.hiddenFile) {
+			t.Fatalf("GET %s as %s once no project is private: %d %s, want the file", path, login, read.Code, read.Body.String())
+		}
 	}
 }
 
