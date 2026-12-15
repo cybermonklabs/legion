@@ -1178,6 +1178,34 @@ func settleAsTheBuildBefore(t *testing.T, s *Store, key string) State {
 	return published
 }
 
+// A completion the build before took over a run this build holds queued carries no start: a pull
+// request's record keeps none. Bridged, it takes none from the queued state either, whose start
+// GitHub moves when the run starts, so the redelivery of that same completion to this build is the
+// same observation, not a second one that leaves the run unresolved. This build's write then only
+// restores what main's write dropped, so the record stays at main's generation (ce-v-mixed).
+func TestABridgedCompletionTakesNoStartFromTheQueuedRunItCompletes(t *testing.T) {
+	r := newBridgeRig(t)
+	completed := capturedEvidenceRun(t)
+	queued := completed
+	queued.Status, queued.Conclusion, queued.CompletedAt, queued.StartedAt = "queued", "", "", "2019-05-15T15:20:12Z"
+	if queued.StartedAt == completed.StartedAt || completed.StartedAt == "" {
+		t.Fatalf("the queued start %q must differ from the completion's %q", queued.StartedAt, completed.StartedAt)
+	}
+	observeEvidence(t, r.store, queued)
+	if err := r.mainFold(t).Record(t.Context(), completed); err != nil {
+		t.Fatal(err)
+	}
+	published := settleAsTheBuildBefore(t, r.store, keyOf(completed))
+	observeEvidence(t, r.store, completed)
+	if run := runIn(t, evidenceOf(t, r.store, completed), completed); run.Unresolved {
+		t.Fatalf("the redelivered completion left the run unresolved: %+v", run)
+	}
+	st := getState(t, r.store, completed.Owner, completed.Repo, completed.Number, completed.SHA)
+	if check := st.Checks[completed.CheckName]; check.Status != "completed" || check.Conclusion != completed.Conclusion || st.Generation != published.Generation {
+		t.Fatalf("the record holds %+v at generation %d, want the completion at main's %d", check, st.Generation, published.Generation)
+	}
+}
+
 // checkRunIDs is each check name of st's checks with its check-run id.
 func checkRunIDs(st State) map[string]uint64 {
 	ids := map[string]uint64{}

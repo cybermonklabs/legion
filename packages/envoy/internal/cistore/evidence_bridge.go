@@ -495,10 +495,12 @@ func bridgedRun(name string, check Check) cievidence.CheckRun {
 // bridgeRun folds incoming, a source fact a pull request's record holds (bridgedRun), into value by
 // its check-run id: a run value lacks is taken, held; one value holds at the same status and
 // conclusion is no change, since the entry keeps one of the run's times, but for the App id of a run
-// held with none; otherwise CompareRun orders it, as takeRun orders an observation. A newer state is taken held,
-// with what value knew of the run that a state does not change (its App, URL, slug, suite, workflow
-// event and start), ends any lower bound of it, and keeps the whole state it replaced as the run's
-// last full row (keepLastFull); a differing completion leaves the run unresolved.
+// held with none; otherwise CompareRun orders it, as takeRun orders an observation. A newer state is
+// taken held, with what value knew of the run that a state does not change (its App, URL, slug,
+// suite and workflow event), ends any lower bound of it, and keeps the whole state it replaced as the
+// run's last full row (keepLastFull). It takes no start: GitHub moves a run's start when the run
+// starts, so a queued state's start is not the completion's, and a held time left unknown matches
+// the completion's own when it arrives. A differing completion leaves the run unresolved (unresolve).
 func (value *evidenceValue) bridgeRun(incoming cievidence.CheckRun, seq uint64) bool {
 	i := sort.Search(len(value.Record.CheckRuns), func(i int) bool { return value.Record.CheckRuns[i].ID >= incoming.ID })
 	if i == len(value.Record.CheckRuns) || value.Record.CheckRuns[i].ID != incoming.ID {
@@ -526,9 +528,6 @@ func (value *evidenceValue) bridgeRun(incoming cievidence.CheckRun, seq uint64) 
 		}
 		if incoming.URL == "" {
 			incoming.URL = current.URL
-		}
-		if incoming.StartedAt.IsZero() {
-			incoming.StartedAt = current.StartedAt
 		}
 		incoming.AppSlug, incoming.CheckSuiteID, incoming.WorkflowEvent = current.AppSlug, current.CheckSuiteID, current.WorkflowEvent
 		delete(value.EqualReads, incoming.ID)

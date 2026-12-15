@@ -85,9 +85,11 @@ func TestACarriedRevisionRunStaysInSubsequentRevisionsUntilAFullRead(t *testing.
 		if !heldSnapshot.activatedBy(heldSnapshot.sent) || len(heldSnapshot.owed()) != 0 {
 			t.Fatal("the metadata schedule needs an activated head with prior revisions drained")
 		}
+		// The held run takes no start from the state it replaced (bridgeRun): a time it lacks matches
+		// any, so only the times it knows must agree.
 		full := evidenceRun(completed)
 		if full.ID != working.ID || full.Status != working.Status || full.Conclusion != working.Conclusion ||
-			!full.StartedAt.Equal(working.StartedAt) || !full.CompletedAt.Equal(working.CompletedAt) {
+			!working.StartedAt.IsZero() && !full.StartedAt.Equal(working.StartedAt) || !full.CompletedAt.Equal(working.CompletedAt) {
 			t.Fatalf("the full webhook differs in ordering fields: held %+v, incoming %+v", working, full)
 		}
 		if order := cievidence.CompareRun(working, full); order != cievidence.Equal {
