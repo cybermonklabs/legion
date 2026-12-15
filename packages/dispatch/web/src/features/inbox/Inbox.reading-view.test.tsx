@@ -36,7 +36,7 @@ import { FIRST_SCREEN_TARGETS } from "../../lib/browser-timings";
 import type { rumMark } from "../../lib/rum";
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
 import { focusVisibleRing } from "../../theme/shell-classes";
-import { moveTheBox } from "../doc/readers-place";
+import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { appKeymap } from "../shell/keymap";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
@@ -701,6 +701,22 @@ test("at 390 px x on a control of the reading strip moves the focus to the same 
   }
 });
 
+/** The open row's strip, at 390 px. */
+function readingStrip(): HTMLElement {
+  const drawn = screen
+    .getByTestId("inbox-reading-view")
+    .querySelector<HTMLElement>("[data-inbox-reading-bar]");
+  if (drawn === null) throw new Error("the reading view draws no strip");
+  return drawn;
+}
+
+/** Reports a scroll of `scroller` as a browser would: happy-dom scrolls nothing and reports none. */
+function reportScroll(scroller: HTMLElement): void {
+  act(() => {
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+}
+
 // At 390 px the strip slides away from a scroll of the item the reader asked for, Skip to the
 // answer's among them, which lets the column's placement go first. The scroll the placement
 // itself writes while it holds the column (`thePlacementLeftItThere`) opens the row, which opens
@@ -715,17 +731,6 @@ test("at 390 px the strip stays for the scroll the column's placement writes, re
   const getAsk = mockAskReads(SNOOZED_ROWS);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
-  const strip = () => {
-    const drawn = screen
-      .getByTestId("inbox-reading-view")
-      .querySelector<HTMLElement>("[data-inbox-reading-bar]");
-    if (drawn === null) throw new Error("the reading view draws no strip");
-    return drawn;
-  };
-  const reported = (scroller: HTMLElement) =>
-    act(() => {
-      scroller.dispatchEvent(new Event("scroll"));
-    });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
     await user.click(shortRow("ask-b"));
@@ -734,26 +739,61 @@ test("at 390 px the strip stays for the scroll the column's placement writes, re
 
     const placement = holdSection(scroller);
     moveTheBox(scroller, 600);
-    reported(scroller);
-    expect(strip()).not.toHaveAttribute("data-inbox-strip-hidden");
+    reportScroll(scroller);
+    expect(readingStrip()).not.toHaveAttribute("data-inbox-strip-hidden");
 
     moveTheBox(scroller, 600);
     placement.release();
-    reported(scroller);
-    expect(strip()).not.toHaveAttribute("data-inbox-strip-hidden");
+    reportScroll(scroller);
+    expect(readingStrip()).not.toHaveAttribute("data-inbox-strip-hidden");
 
     moveTheBox(scroller, 600);
-    reported(scroller);
-    expect(strip()).toHaveAttribute("data-inbox-strip-hidden", "");
+    reportScroll(scroller);
+    expect(readingStrip()).toHaveAttribute("data-inbox-strip-hidden", "");
 
     scroller.scrollTop = 0;
-    reported(scroller);
-    expect(strip()).not.toHaveAttribute("data-inbox-strip-hidden");
+    reportScroll(scroller);
+    expect(readingStrip()).not.toHaveAttribute("data-inbox-strip-hidden");
     const next = holdSection(scroller);
     scroller.scrollTop = 600;
-    reported(scroller);
-    expect(strip()).toHaveAttribute("data-inbox-strip-hidden", "");
+    reportScroll(scroller);
+    expect(readingStrip()).toHaveAttribute("data-inbox-strip-hidden", "");
     next.release();
+  } finally {
+    unmount();
+    disarm();
+    restoreViewport();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+// A step to another row puts the column at its top before that row's placement holds it
+// (`PhoneReadingView`'s `step`), and the browser can report the scroll of that write once the
+// hold is on. A column at its top shows the strip, as any scroll up to there does: the
+// placement's own write only ever keeps the strip from sliding away.
+test("at 390 px a strip the reader slid away comes back with the page's write of the column to its top, though a placement holds the column when that scroll is reported", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = phoneViewport();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  const getAsk = mockAskReads(SNOOZED_ROWS);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-b"));
+    await screen.findByTestId("inbox-reading-view");
+    const scroller = viewMark();
+    scroller.scrollTop = 600;
+    reportScroll(scroller);
+    expect(readingStrip()).toHaveAttribute("data-inbox-strip-hidden", "");
+
+    putTheBoxAt(scroller, 0);
+    const placement = holdSection(scroller);
+    reportScroll(scroller);
+    expect(readingStrip()).not.toHaveAttribute("data-inbox-strip-hidden");
+    placement.release();
   } finally {
     unmount();
     disarm();

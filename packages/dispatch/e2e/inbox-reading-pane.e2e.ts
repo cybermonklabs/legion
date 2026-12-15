@@ -33,6 +33,7 @@ import {
   selectedRow,
   selectRow,
 } from "./inbox-pane";
+import { waitOutPlacement } from "./inbox-pane-scroll";
 import {
   ADDED_WORD,
   ANCHORED_QUESTION,
@@ -114,29 +115,29 @@ test("the Inbox shows a decision block in the reading pane and answers it in two
       await expect(block).toContainText(DECISION_QUESTION);
       await expect(pane.getByTestId("pane-section-bar")).toBeVisible();
       // The question and its options, which the early form showed in the column, stand in it once
-      // the document places them, as they fit in it. The editor draws its blocks after the socket
-      // syncs, so the placement is polled for.
-      await expect
-        .poll(() =>
-          block.evaluate((placed) => {
-            const column = placed.closest("[data-inbox-pane-scroller]");
-            const question = placed.querySelector("[data-proof-block-content]");
-            const options = [...placed.querySelectorAll('input[type="radio"]')];
-            if (column === null || question === null || options.length === 0) {
-              return "the question or its options are not drawn in the block";
-            }
-            const box = column.getBoundingClientRect();
-            const top = question.getBoundingClientRect().top;
-            const bottom = Math.max(
-              ...options.map((option) => option.getBoundingClientRect().bottom)
-            );
-            if (bottom - top > box.height) return "the question and its options do not fit";
-            return top >= box.top - 1 && bottom <= box.bottom + 1
-              ? "in the column"
-              : `from ${top} to ${bottom}, outside the column from ${box.top} to ${box.bottom}`;
-          })
-        )
-        .toBe("in the column");
+      // the document places them, as they fit in it, and still once the placement has settled. The
+      // editor draws its blocks after the socket syncs, so the placement is polled for.
+      const questionInColumn = () =>
+        block.evaluate((placed) => {
+          const column = placed.closest("[data-inbox-pane-scroller]");
+          const question = placed.querySelector("[data-proof-block-content]");
+          const options = [...placed.querySelectorAll('input[type="radio"]')];
+          if (column === null || question === null || options.length === 0) {
+            return "the question or its options are not drawn in the block";
+          }
+          const box = column.getBoundingClientRect();
+          const top = question.getBoundingClientRect().top;
+          const bottom = Math.max(
+            ...options.map((option) => option.getBoundingClientRect().bottom)
+          );
+          if (bottom - top > box.height) return "the question and its options do not fit";
+          return top >= box.top - 1 && bottom <= box.bottom + 1
+            ? "in the column"
+            : `from ${top} to ${bottom}, outside the column from ${box.top} to ${box.bottom}`;
+        });
+      await expect.poll(questionInColumn).toBe("in the column");
+      await waitOutPlacement(page);
+      expect(await questionInColumn()).toBe("in the column");
     }
 
     // "Skip to the answer" brings the decision block into the column it heads.

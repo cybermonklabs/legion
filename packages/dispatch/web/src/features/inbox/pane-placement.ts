@@ -207,10 +207,12 @@ function keepWherePlaced(column: HTMLElement): void {
   else placedAt.delete(column);
 }
 
-/** Whether `column` stands where a placement's own write left it: one the page made while a
- *  placement held it, or the page's last write before a placement let it go, so long as the column
- *  has stood nowhere else since this was last asked. Such a scroll opens the column's item and is
- *  no move of the reader's: the phone view's strip stays for it (`PhoneReadingView.tsx`). */
+/** Whether `column` stands where the page's own last write left it while a placement holds the
+ *  column, or where it stood as a placement let it go, so long as it has stood nowhere else since
+ *  this was last asked. The write it answers for may be one the page made before the hold was
+ *  armed, such as a step's write to the column's top, since it reads only where the page left the
+ *  column and whether a hold is on now. The phone view's strip reads it only to stay where it is
+ *  rather than slide away (`PhoneReadingView.tsx`). */
 export function thePlacementLeftItThere(column: HTMLElement): boolean {
   if (!thePageLeftItThere(column)) {
     placedAt.delete(column);

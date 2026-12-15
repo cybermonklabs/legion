@@ -51,6 +51,26 @@ test("a block id a CSS selector would read as syntax is found by its own name", 
   expect(container.scrollTop).toBe(120);
 });
 
+// A box that keeps a band at its top for something drawn over it - the phone reading view's strip
+// - says so with `scroll-padding-top`, and a block scrolled to its top lands under that band, as
+// the browser's own `scrollIntoView` lands it. The container is in the page, where its style is
+// computed.
+test("a block scrolled to the top of a container with a top scroll padding stands under it", () => {
+  const container = containerHolding("b-1", 240);
+  container.style.scrollPaddingTop = "44px";
+  document.body.append(container);
+  try {
+    container.scrollTop = 60;
+    expect(getComputedStyle(container).scrollPaddingTop).toBe("44px");
+
+    expect(scrollBlockToTop("b-1", container)).toBe(true);
+    expect(container.scrollTop).toBe(256);
+  } finally {
+    cancelBlockScroll();
+    container.remove();
+  }
+});
+
 // happy-dom lays nothing out, so each box is the one stated: the block's own lies far below its
 // fold, where the browser would lay out the hidden content it holds.
 test("a block a fold hides is scrolled to its fold's top, and its own box is never read", () => {

@@ -107,9 +107,11 @@ const SCROLL_SLACK = 4;
  *   press outside it, a scroll down, a step to another row, and the head's own moves in the item
  *   (Skip to the answer, Next change) close it. A control's refusal or dialog stays in it while it
  *   is open. The Inbox shows it through `more` for a key that reaches one of its controls.
- * - **Body**: the pane, whose scroller starts its content under the strip, and whose question
- *   card draws a short top (`AskCard`), so the item's words start right under the strip. An
- *   approval's state draws in the item, under its question, where it wraps (`ApprovalBody`).
+ * - **Body**: the pane, whose scroller starts its content under the strip and keeps the strip's
+ *   height clear at its top for a scroll that places a block there (`scroll-padding-top`), and
+ *   whose question card draws a short top (`AskCard`), so the item's words start right under the
+ *   strip. An approval's state draws in the item, under its question, where it wraps
+ *   (`ApprovalBody`).
  */
 export function PhoneReadingView({
   children,
@@ -210,13 +212,16 @@ export function PhoneReadingView({
       const top = scroller.scrollTop;
       const moved = top - last;
       last = top;
-      // The answer keeper's correction holds the answer under the reader's pointer, and the
-      // placement's own write opens the row, which opens with the strip in place: neither is a
+      // The answer keeper's correction holds the answer under the reader's pointer, so it is no
       // move of theirs to slide the strip for.
-      if (theAnswerKeeperMovedIt(scroller) || thePlacementLeftItThere(scroller)) return;
+      if (theAnswerKeeperMovedIt(scroller)) return;
+      // Nor is the placement's own write, which opens the row with the strip in place. It only
+      // keeps the strip from sliding away: a step's write to the column's top, which the next
+      // row's placement can hold by the time it is reported, still brings the strip back.
+      const placed = thePlacementLeftItThere(scroller);
       if (top <= STRIP_HEIGHT || moved < -SCROLL_SLACK) {
         setStripHiddenFor(undefined);
-      } else if (moved > SCROLL_SLACK) {
+      } else if (moved > SCROLL_SLACK && !placed) {
         setStripHiddenFor(id);
         setMenuFor(undefined);
       }
@@ -310,7 +315,7 @@ export function PhoneReadingView({
         tabIndex={-1}
       />
       <div
-        className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11"}`}
+        className={`min-h-0 min-w-0 ${selectionShown ? "" : "[&_[data-testid=inbox-pane-scroller]]:pt-11 [&_[data-testid=inbox-pane-scroller]]:scroll-pt-11"}`}
         ref={body}
       >
         <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>
