@@ -51,9 +51,14 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
-	owner, err := walk.Architect(*issue, false)
-	if err != nil {
-		return workflow.State{}, err
+	// The owner is the architect claim of the issue the owner walk ends at (record.OwningArchitect),
+	// and none where that issue's key makes no claim token: such an issue has no architect
+	// (record.TreeByKey), and the outbox routes no notice of its tree (the daemon's readNoticeRoute).
+	var owner claim.Token
+	if key := walk.Owner(*issue, false); claim.IsIssueKey(key) {
+		if owner, err = claim.NewToken(project, key, claim.RoleArchitect); err != nil {
+			return workflow.State{}, err
+		}
 	}
 	own, err := record.OwnerClaim(*issue)
 	if err != nil {

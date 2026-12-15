@@ -203,14 +203,15 @@ func gateEventsOf(t *testing.T, h *harness, issue string) int {
 	return count
 }
 
-// putBasisRecord records P as the daemon would record a tree root in phase at (recordtest.SeedAt),
-// and deletes, when the test ends, its issue row, its plan versions with their tasks and steps (on
-// delete cascade) and its runs (step_starts). A branch name its seed assigned (plan_branches) stays.
+// putBasisRecord records P as the daemon would record a tree root in phase at, at treeGeneration
+// (recordtest.SeedAt), and deletes, when the test ends, its issue row, its plan versions with their
+// tasks and steps (on delete cascade) and its runs (step_starts). A branch name its seed assigned
+// (plan_branches) stays.
 func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 	t.Helper()
 	recordtest.Seed(t, h.store.Pool(), record.Issue{
 		Key: basisP, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: basisP, Project: testProject,
-		Title: basisP, Status: "in_progress",
+		Title: basisP, Generation: treeGeneration, Status: "in_progress",
 	}, at)
 	t.Cleanup(func() {
 		for _, statement := range []string{
@@ -608,23 +609,23 @@ func TestBasisGateOpenings(t *testing.T) {
 				t.Fatalf("registration facts = %#v, want %#v", got, want)
 			}
 			if tc.id != "" {
-				assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:0:spec:%s:4:%d%s", basisR, rSpec, seq, tc.id))
+				assertProcessedEvent(t, h, fmt.Sprintf("gate:%s:%d:spec:%s:4:%d%s", basisR, treeGeneration, rSpec, seq, tc.id))
 			}
 		})
 	}
 }
 
 // basisFact is the registration the world every basis case starts from records, read at R's event
-// sequence seq by `by`, the architect's live claim: R's document at version 4 on P's approved
-// version 3, whose approval Dispatch recorded at sequence 21 of P's log, given by alice; R's one
-// check serves P2; the view fact names P; and the fact carries the claim that made the call
-// (api's gateRegister).
+// sequence seq by `by`, the architect's live claim, of R at treeGeneration: R's document at version
+// 4 on P's approved version 3, whose approval Dispatch recorded at sequence 21 of P's log, given by
+// alice; R's one check serves P2; the view fact names P; and the fact carries the claim that made
+// the call (api's gateRegister).
 func basisFact(seq int64, by liveClaim) intake.GateRegistered {
 	return intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
 		Since: record.EventMark{Seq: seq}, By: by.token,
 		Basis: &record.GateBasis{Issue: basisP, ArtifactID: pSpec, Version: 3, Approval: record.EventMark{Seq: 21, At: basisApprovedAt},
 			Approver: "user:alice", Serves: []string{"dispatch://LEGION-150/spec#b-p2@v3"}, Reason: basisReason(reasonRunes), Session: by.session},
-		ViewOf: basisP}
+		ViewOf: basisP, Generation: treeGeneration}
 }
 
 // A deployment that gates the criteria step takes, as its basis, P's Verification document a
@@ -642,7 +643,8 @@ func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.
 	want := intake.GateRegistered{Issue: basisR, Step: record.DesignStepCriteria, ArtifactID: rVerification, Version: 2, DispatchVersion: 2,
 		Since: record.EventMark{Seq: 300}, By: architect.token,
 		Basis: &record.GateBasis{Issue: basisP, ArtifactID: pVerification, Version: 2, Approval: record.EventMark{Seq: 22, At: basisApprovedAt},
-			Approver: "user:alice", Serves: []string{"dispatch://LEGION-150/spec#b-p2@v3"}, Reason: basisReason(reasonRunes), Session: architect.session}}
+			Approver: "user:alice", Serves: []string{"dispatch://LEGION-150/spec#b-p2@v3"}, Reason: basisReason(reasonRunes), Session: architect.session},
+		Generation: treeGeneration}
 	if got := facts.recorded(); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Fatalf("criteria registration facts = %#v, want %#v", got, want)
 	}
@@ -705,11 +707,11 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 			}
 			got := facts.recorded()[before:]
 			want := intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
-				Since: record.EventMark{Seq: seq}, ViewOf: tc.viewOf, By: architect.token}
+				Since: record.EventMark{Seq: seq}, ViewOf: tc.viewOf, By: architect.token, Generation: treeGeneration}
 			if len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 				t.Fatalf("registration facts = %#v, want %#v", got, want)
 			}
-			id := fmt.Sprintf("gate:%s:0:spec:%s:4:%d", basisR, rSpec, seq)
+			id := fmt.Sprintf("gate:%s:%d:spec:%s:4:%d", basisR, treeGeneration, rSpec, seq)
 			if tc.viewOf != "" {
 				id += ":view-of:" + tc.viewOf
 			}
