@@ -67,8 +67,8 @@ func factCounted(q pgx.Tx) bool {
 }
 
 // takeSQL is the statement that takes key in a transaction: one constant for each transaction key
-// of the registry, picked by key, so that the static walk of the daemon's SQL (claimwalk) reads
-// each text.
+// of the registry. TakeLock and a typed transaction's Lock statement both take their text from it,
+// so the two send the same statement for a key.
 func takeSQL(key Key) (string, error) {
 	switch key {
 	case KeyApplyFact:

@@ -151,23 +151,21 @@ func (t *typedTx) Exec(ctx context.Context, s Statement) (CommandTag, error) {
 	if err := t.admit(s); err != nil {
 		return CommandTag{}, err
 	}
-	result := s.send(ctx, opExec, t.raw, nil)
-	return result.tag, result.err
+	return t.raw.Exec(ctx, s.sql, s.args...)
 }
 
 func (t *typedTx) Query(ctx context.Context, s Statement) (Rows, error) {
 	if err := t.admit(s); err != nil {
 		return errRows{err}, err
 	}
-	result := s.send(ctx, opQuery, t.raw, nil)
-	return result.rows, result.err
+	return t.raw.Query(ctx, s.sql, s.args...)
 }
 
 func (t *typedTx) QueryRow(ctx context.Context, s Statement) Row {
 	if err := t.admit(s); err != nil {
 		return errRow{err: err}
 	}
-	return s.send(ctx, opQueryRow, t.raw, nil).row
+	return t.raw.QueryRow(ctx, s.sql, s.args...)
 }
 
 func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {

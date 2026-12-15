@@ -6,8 +6,7 @@ body: >-
   replace the SQL the layer reads; Read, Write and Observe allow named-argument binding. A Lock of
   the fact lock is sent only on a connection counted in facts, as TakeLock requires. FromRaw gives
   the typed API over a transaction an old opener began; it refuses a transaction this layer did not
-  open. A constructor closes its sender over the text, so the daemon's SQL inventory reads each text
-  where the caller gives it.
+  open.
 time: 2026-12-12T09:27:30Z
 custom:
     Issue: INFRA-8984
