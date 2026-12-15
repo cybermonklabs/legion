@@ -26,7 +26,6 @@ func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {
 	}
 	// A project whose setting was removed can still have observations, but it is not listed.
 	seedExec(t, rig.database, "remove the obsolete Legion setting", `delete from legion_settings where project = 'UNSET'`)
-	rig.makePrivate(t)
 
 	const path = "/api/v2/legion/admission-blocks"
 	response := rig.asPerson(t, http.MethodGet, path, nil)
@@ -68,4 +67,10 @@ func TestLegionAdmissionBlocksRouteReadsConfiguredProjects(t *testing.T) {
 	}
 	assertRankRouteRefusal(t, rig.send(t, scopedToken, http.MethodGet, path, nil), http.StatusForbidden, "PROJECT_SCOPE")
 	assertRankRouteRefusal(t, rig.serve(brokerRequest(t, http.MethodGet, path, nil, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
+
+	// The read is held until a project is private (sightUntilPrivate): nothing holds its rows to
+	// the projects its caller sees yet, so once one is private it answers every caller that does not
+	// see every row 403 RESTRICTED_MEMBER, the private project's own member among them.
+	rig.makePrivate(t)
+	assertRankRouteRefusal(t, rig.asPerson(t, http.MethodGet, path, nil), http.StatusForbidden, "RESTRICTED_MEMBER")
 }

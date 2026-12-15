@@ -129,12 +129,8 @@ func requireOnlyRevisionTablesSQL(t *testing.T, stmts []storetest.SentStatement,
 	for _, st := range stmts {
 		sqls = append(sqls, st.SQL)
 	}
-	resolves := slices.DeleteFunc(slices.Clone(stmts), func(st storetest.SentStatement) bool {
-		return !strings.HasPrefix(st.SQL, access.Marker+"VisibleProjectsSQL */")
-	})
-	stmts = slices.DeleteFunc(slices.Clone(stmts), func(st storetest.SentStatement) bool {
-		return strings.HasPrefix(st.SQL, access.Marker+"VisibleProjectsSQL */")
-	})
+	resolves := slices.DeleteFunc(slices.Clone(stmts), func(st storetest.SentStatement) bool { return !isViewerResolve(st.SQL) })
+	stmts = slices.DeleteFunc(slices.Clone(stmts), func(st storetest.SentStatement) bool { return isViewerResolve(st.SQL) })
 	if len(resolves) != 1 || len(stmts) != 1 {
 		t.Fatalf("%s: 304 sent %d resolves of the caller's viewer and %d other statements, want the gate's 1 and 1 over the revision tables: %q",
 			what, len(resolves), len(stmts), sqls)

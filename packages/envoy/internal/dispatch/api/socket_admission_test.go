@@ -93,8 +93,9 @@ const (
 
 // A browser opens a document's socket on every page load and every reconnect, and an eviction or a
 // deploy reconnects every browser of a room at once. Admitting one reads what it needs once: the
-// document's issue once and the caller once, whether the room is warm or cold and with the
-// Hocuspocus authentication frame the provider sends once the socket is open.
+// document's issue once, whether the room is warm or cold and with the Hocuspocus authentication
+// frame the provider sends once the socket is open, and the caller once for the document service
+// and once for the sight gate in front of it, which holds the socket until a project is private.
 func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -146,8 +147,11 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 		if reads := counter.count(since, issueReadText, room); reads != 1 {
 			t.Errorf("%s read the document's issue %d times, want once", open, reads)
 		}
-		if reads := counter.count(since, actorReadText, signedInLogin); reads != 1 {
-			t.Errorf("%s resolved the caller %d times, want once", open, reads)
+		// The document service resolves the cookie's person once to admit the socket, and the sight
+		// gate before it once more (browserViewer, holdUntilPrivate), to judge whether that person
+		// sees every row while what the socket relays is held to no viewer yet.
+		if reads := counter.count(since, actorReadText, signedInLogin); reads != 2 {
+			t.Errorf("%s resolved the caller %d times, want twice: the sight gate's and the document service's", open, reads)
 		}
 	}
 }

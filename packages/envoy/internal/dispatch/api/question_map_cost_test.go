@@ -49,9 +49,10 @@ func questionBlockText(id, question string) string {
 // Postgres: whether the reader may see the document, its latest version and the asks of its
 // blocks the reader may see. It sends a second statement only for a block copied from another
 // document, whose ask it reads there, and the read of a comment's map adds the one statement that
-// finds the comment's document. Each read answers the questions of its document the reader may
-// see: alice may see every ask, and q2's ask is reserved for its author, so bob's map holds no q2,
-// nor the copy of it.
+// finds the comment's document. None counts the sight gate's resolve of the reader's viewer, which
+// every request of the route sends before the handler (withoutViewerResolve). Each read answers the
+// questions of its document the reader may see: alice may see every ask, and q2's ask is reserved
+// for its author, so bob's map holds no q2, nor the copy of it.
 func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -135,7 +136,7 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 				want  []questionMapEntry
 			}{{"alice", read.alice}, {"bob", read.bob}} {
 				response := countedQuestionMapRead(handler, reader.login, read.kind, read.id)
-				rawStatements := counter.take()
+				rawStatements := withoutViewerResolve(t, counter.take())
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s reads the question map of %s %s: status=%d body=%s", reader.login, read.kind, read.id, response.Code, response.Body.String())
 				}
@@ -227,13 +228,15 @@ func newSentQuestionMapServer(t *testing.T) sentQuestionMapServer {
 // answered. The server's own workers send statements on the same store while the read runs, so
 // the read's are the ones the trace of its request names, each matched by its SQL to one statement
 // the recorder saw meanwhile. A transaction's begin and its commit read no row of the map and are
-// left out, so a read inside a transaction counts the statements a read outside one counts.
+// left out, so a read inside a transaction counts the statements a read outside one counts, and so
+// is the sight gate's resolve of the caller's viewer, which every request of the route sends before
+// the handler (withoutViewerResolve).
 func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string) (*httptest.ResponseRecorder, []storetest.SentStatement) {
 	t.Helper()
 	before := len(s.sent.Statements())
 	s.counter.take()
 	response := countedQuestionMapRead(s.handler, login, kind, id)
-	traced := s.counter.take()
+	traced := withoutViewerResolve(t, s.counter.take())
 	if blind := s.sent.Blind(); len(blind) != 0 {
 		t.Fatalf("the recorder could not read %q, so a statement of the read may be missing", blind)
 	}
