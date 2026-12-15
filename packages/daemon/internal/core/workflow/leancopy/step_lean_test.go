@@ -1780,7 +1780,7 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			case workflow.EffectOpen:
 				seen["open "+f.Open.Kind] = true
 			case workflow.EffectClose:
-				seen["close "+f.Close.Outcome] = true
+				seen["close "+string(f.Close.Outcome)] = true
 			case workflow.EffectMoot:
 				seen["moot "+string(f.Moot.By)] = true
 			case workflow.EffectOweEntry:
@@ -2307,7 +2307,7 @@ func stepCases() []stepCase {
 					workflow.EffectNotice, workflow.EffectEndStep)
 				s, closed, owed, finished := states[0], effects[0][0].Close, effects[0][1].Owe, effects[0][3].Notice
 				if s.Tasks[0].At != 4 || s.MovedAt != 200 || owed.Role != workflow.Reviewer || closed.Episode != 7 ||
-					closed.Outcome != workflow.OutcomeAdvanced || finished.Kind != workflow.NoticePhaseFinished ||
+					closed.Outcome != core.Advanced || finished.Kind != workflow.NoticePhaseFinished ||
 					finished.Role != workflow.Tester || finished.Place != 3 {
 					t.Fatalf("the report behind its entry left task a at %d, moved at %d, owed %q, closed %+v and told %+v; want 4, 200, the reviewer, episode 7 advanced and the tester's place 3 finished",
 						s.Tasks[0].At, s.MovedAt, owed.Role, closed, finished)
