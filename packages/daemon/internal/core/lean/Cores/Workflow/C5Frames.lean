@@ -2,6 +2,8 @@ import Cores.Workflow.ProofsBase
 
 namespace Workflow.C5Frames
 
+def DistinctTasks (s : State) : Prop := (s.tasks.map (·.id)).Nodup
+
 /-- A task's identity and line come from the input, unless its line is empty. -/
 def Linked (s : State) (t : Task) : Prop :=
   t.line = [] ∨ ∃ original ∈ s.tasks, original.id = t.id ∧ original.line = t.line
@@ -63,5 +65,39 @@ theorem countRound_fields (s : State) (t : Task) (pr : PullRequest) (place : Int
 theorem linked_countRound {s : State} {t : Task} (h : Linked s t)
     (state : State) (pr : PullRequest) (place : Int64) : Linked s (countRound state t pr place).1 := by
   exact linked_of_fields h (countRound_fields state t pr place).1 (countRound_fields state t pr place).2
+
+def DirectReportPlaceCandidate (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
+  let source := Case.task s r
+  task = source.id ∧
+    (place = source.«at» + 1 ∨ place = if r.returnTo == 0 then returnTarget source else r.returnTo)
+
+def reportEvidence (s : State) (r : Report) : List Attestation :=
+  if Case.current s r && s.attests then
+    ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r
+      (Case.current s r) (Case.late s r)).1).foldl putAttestation s.evidence
+  else s.evidence
+
+def ExistingFailedAttestedPlaceCandidate (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
+  let source := Case.task s r
+  let entry := (entryRun s.runs source.id source.«at» (stepAt source source.«at»).1.role).1.entry
+  task ∈ failedInputs { s with evidence := reportEvidence s r } source source.«at» entry ∧
+    ∃ input ∈ s.tasks, input.id = task ∧ input.state = TaskPassed ∧ place = lastImplementation input
+
+def RejectedAttestationPlaceCandidate (s : State) (r : Report) (task : String) (place : Int64) : Prop :=
+  let source := Case.task s r
+  let inputs := attestedInputs s source source.«at»
+  s.attests = true ∧ implements source = false ∧ inputs.length = 1 ∧ task = inputs.headD "" ∧
+    decisionHeld (Case.row s r).decision = true ∧
+    ∃ input ∈ s.tasks, input.id = task ∧ input.state = TaskPassed ∧ place = lastImplementation input
+
+def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String) (place : Int64) : Prop :=
+  let selected := taskIndex s.tasks p.task
+  let source := s.tasks.getD selected.1 default
+  p.own = true ∧ selected.2 = true ∧ task = source.id ∧ place = source.«at» + 1
+
+def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
+  s.attests = true ∧ s.lingers = false ∧
+    ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
+      target.wait = WaitAttestation ∧ place = target.«at» + 1
 
 end Workflow.C5Frames
