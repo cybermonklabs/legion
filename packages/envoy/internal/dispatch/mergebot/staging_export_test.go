@@ -119,6 +119,9 @@ type stagingRequestTestTokens struct{}
 func (stagingRequestTestTokens) ContentsWriteToken(context.Context, string) (string, error) {
 	return "contents-write", nil
 }
+func (stagingRequestTestTokens) FetchToken(context.Context, string) (string, error) {
+	return "contents-read", nil
+}
 
 func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 	t.Parallel()

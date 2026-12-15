@@ -22,7 +22,7 @@ func personOrderHeadCovered(ctx context.Context, repo, base, from, to string, wo
 	if worker == nil || tokens == nil {
 		return false, errors.New("order coverage worker or token is unavailable")
 	}
-	token, err := tokens.ContentsWriteToken(ctx, repo)
+	token, err := tokens.FetchToken(ctx, repo)
 	if err != nil {
 		return false, err
 	}

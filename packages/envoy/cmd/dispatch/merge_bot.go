@@ -65,7 +65,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub, writer *githubapp.Cl
 		TreeGitHub:      &reads,
 		Results:         gate.ResultsAt,
 		Log:             slog.Default(),
-		Tokens:          mergeBotTokens{client: writer},
+		Tokens:          mergeBotTokens{writer: writer, reader: gitHub},
 		Teller:          api.NewMergeBotTeller(deps),
 		Flaky:           mergebotgithub.FlakyRecordFor(boot.MergeBotRetryRecord, gitHub),
 		Writes:          mergebotgithub.NewLandWrites(gitHub, writer, pool),
@@ -93,18 +93,29 @@ func (boot *bootConfig) mergeBotWriter(gitHub *githubapp.Client, limits githubap
 	return githubapp.NewRepositoryWriter(boot.MergeBotApp, boot.GitHubAPIBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
 }
 
-// mergeBotTokens mints the staging worker's contents-write token through client, the merge bot's
-// writer: the worker pushes and deletes the staging refs, and fetches, with it.
+// mergeBotTokens mints the staging's tokens: through writer, the merge bot's writer, the
+// contents-write token the conflict worker pushes and deletes the staging refs with, and fetches
+// with beside the push; through reader, Dispatch's own App client, the contents-read token of a
+// fetch that writes nothing (the person-order coverage check).
 type mergeBotTokens struct {
-	client *githubapp.Client
+	writer, reader *githubapp.Client
 }
 
 func (t mergeBotTokens) ContentsWriteToken(ctx context.Context, repo string) (string, error) {
+	return repositoryToken(ctx, repo, t.writer.RepositoryContentsWriteToken)
+}
+
+func (t mergeBotTokens) FetchToken(ctx context.Context, repo string) (string, error) {
+	return repositoryToken(ctx, repo, t.reader.RepositoryContentsToken)
+}
+
+// repositoryToken is the token mint gives repo, an "owner/name", under the merge bot's caller kind.
+func repositoryToken(ctx context.Context, repo string, mint func(context.Context, string, string) (string, time.Time, error)) (string, error) {
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
 		return "", err
 	}
-	token, _, err := t.client.RepositoryContentsWriteToken(githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name)
+	token, _, err := mint(githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name)
 	return token, err
 }
 

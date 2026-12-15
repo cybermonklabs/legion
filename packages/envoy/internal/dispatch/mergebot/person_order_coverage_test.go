@@ -8,12 +8,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
+// orderProof answers each order pair with answer, or err, and keeps the token each request
+// fetched with.
 type orderProof struct {
-	answer conflicts.ForwardMergeAnswer
-	err    error
+	answer  conflicts.ForwardMergeAnswer
+	err     error
+	fetched *[]string
 }
 
 func (p orderProof) ForwardMerges(_ context.Context, req conflicts.ForwardMergeRequest) (conflicts.ForwardMergeResponse, error) {
+	if p.fetched != nil {
+		*p.fetched = append(*p.fetched, req.FetchToken)
+	}
 	answer := p.answer
 	answer.Pair = req.Pairs[0]
 	return conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{answer}}, p.err
@@ -21,8 +27,11 @@ func (p orderProof) ForwardMerges(_ context.Context, req conflicts.ForwardMergeR
 
 type orderTokens struct{}
 
-func (orderTokens) ContentsWriteToken(context.Context, string) (string, error) { return "token", nil }
+func (orderTokens) ContentsWriteToken(context.Context, string) (string, error) { return "write", nil }
+func (orderTokens) FetchToken(context.Context, string) (string, error)         { return "read", nil }
 
+// The coverage check only fetches, so the worker fetches with the read token (FetchToken), never a
+// write token of the App the bot writes as.
 func TestPersonOrderHeadCoverage(t *testing.T) {
 	for _, tc := range []struct {
 		name, from, to string
@@ -35,9 +44,16 @@ func TestPersonOrderHeadCoverage(t *testing.T) {
 		{name: "worker unavailable", from: "a", to: "b", proof: orderProof{err: errors.New("unavailable")}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var fetched []string
+			tc.proof.fetched = &fetched
 			got, err := personOrderHeadCovered(t.Context(), "cybermonklabs/legion", "base", tc.from, tc.to, tc.proof, orderTokens{})
 			if got != tc.want || (err != nil) != tc.wantErr {
 				t.Fatalf("covered = %t, %v; want %t, error=%t", got, err, tc.want, tc.wantErr)
+			}
+			for _, token := range fetched {
+				if token != "read" {
+					t.Errorf("the worker fetched with %q, want the read token", token)
+				}
 			}
 		})
 	}

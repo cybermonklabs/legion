@@ -241,6 +241,9 @@ type stagingTokens struct {
 func (g *stagingTokens) ContentsWriteToken(context.Context, string) (string, error) {
 	return "test-token", g.err
 }
+func (g *stagingTokens) FetchToken(context.Context, string) (string, error) {
+	return "test-read-token", g.err
+}
 
 type stagingTeller struct{ pool *store.Pool }
 

@@ -285,12 +285,14 @@ var botWrites = []botWrite{
 	{"the staging push", "", "", map[string]string{"contents": "write"}},
 }
 
-// botDrive is what driving the bot answered: the staging worker's token, the check runs the
-// tree-check read takes for the bot's own, and the queue timeline's state.
+// botDrive is what driving the bot answered: the staging worker's push token and the token of a
+// fetch that writes nothing, the check runs the tree-check read takes for the bot's own, and the
+// queue timeline's state.
 type botDrive struct {
-	pushToken string
-	ownChecks []int64
-	queued    string
+	pushToken  string
+	fetchToken string
+	ownChecks  []int64
+	queued     string
 }
 
 // driveMergeBot makes every GitHub write of bot through the fields it makes them through, and the
@@ -319,6 +321,8 @@ func driveMergeBot(t *testing.T, bot *mergebot.Bot) botDrive {
 	var drive botDrive
 	drive.pushToken, err = bot.Tokens.ContentsWriteToken(ctx, botAppRepo)
 	must("mint the staging push token", err)
+	drive.fetchToken, err = bot.Tokens.FetchToken(ctx, botAppRepo)
+	must("mint the person-order fetch token", err)
 	_, err = bot.StagingGitHub.EventRuns(ctx, botAppRepo, botAppHead, mergebot.StagingRunEvent)
 	must("read the staging's push runs", err)
 	drive.ownChecks, err = bot.TreeGitHub.CheckRunsByExternalID(ctx, botAppRepo, botAppHead, "intent")
@@ -401,30 +405,41 @@ func strayed(requests []botAppRequest, tokens map[string]botAppToken, app string
 // take the bot's own check runs and queue entries to be the merge bot App's. With no setting, every
 // write goes through Dispatch's own App as before, and the merge bot App is sent nothing.
 //
+// The person-order coverage check's fetch writes nothing, so its token is Dispatch's own App's,
+// with Contents read alone, whatever the setting.
+//
 // The planted faults each leave one of the bot's writers on Dispatch's own App, as a wiring that
-// forgot it would, and the check names that write and only it: so the check sees each writer.
+// forgot it would, and the check names that write and only it: so the check sees each writer. One
+// more moves the fetch token onto the merge bot's App.
 func TestEveryMergeBotWriteGoesThroughItsOwnApp(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	type plant func(bot *mergebot.Bot, dispatch *githubapp.Client)
+	type plant func(bot *mergebot.Bot, dispatch, writer *githubapp.Client)
 	for _, row := range []struct {
 		name  string
 		unset bool
 		plant plant
 		// faults is what misrouted names: nothing, or the writes the planted fault left behind.
 		faults []string
+		// fetchedAsBot is whether the fetch token is planted on the merge bot's App.
+		fetchedAsBot bool
 	}{
 		{name: "the merge bot's App"},
 		{name: "planted: the land writes left on Dispatch's App",
-			plant: func(bot *mergebot.Bot, dispatch *githubapp.Client) {
+			plant: func(bot *mergebot.Bot, dispatch, _ *githubapp.Client) {
 				bot.Writes = mergebotgithub.NewLandWrites(dispatch, dispatch, database.Pool)
 			},
 			faults: []string{"the merge-bot check run's completion", "the merge-bot check run's post", "the queue entry and removal"}},
 		{name: "planted: the staging push token left on Dispatch's App",
-			plant: func(bot *mergebot.Bot, dispatch *githubapp.Client) {
-				bot.Tokens = mergeBotTokens{client: dispatch}
+			plant: func(bot *mergebot.Bot, dispatch, _ *githubapp.Client) {
+				bot.Tokens = mergeBotTokens{writer: dispatch, reader: dispatch}
 			},
 			faults: []string{"the staging push"}},
+		{name: "planted: the fetch token on the merge bot's App",
+			plant: func(bot *mergebot.Bot, _, writer *githubapp.Client) {
+				bot.Tokens = mergeBotTokens{writer: writer, reader: writer}
+			},
+			fetchedAsBot: true},
 		{name: "no setting: Dispatch's own App", unset: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -445,13 +460,18 @@ func TestEveryMergeBotWriteGoesThroughItsOwnApp(t *testing.T) {
 				t.Errorf("the merge window's evaluator posts through %p, want Dispatch's own client %p", evaluator.GitHub, dispatch)
 			}
 			if row.plant != nil {
-				row.plant(bot, dispatch)
+				row.plant(bot, dispatch, writer)
 			}
 			drive := driveMergeBot(t, bot)
 			fake.mu.Lock()
 			tokens := maps.Clone(fake.tokens)
 			fake.mu.Unlock()
 			requests := fake.sent()
+			fetch := tokens[drive.fetchToken]
+			fetchedAsDispatch := fetch.app == fake.dispatch.name && maps.Equal(fetch.permissions, map[string]string{"contents": "read"}) && fetch.scoped()
+			if fetchedAsDispatch == row.fetchedAsBot {
+				t.Errorf("the fetch token is %+v; Dispatch's own App's with Contents read alone is %t, want %t", fetch, fetchedAsDispatch, !row.fetchedAsBot)
+			}
 
 			if row.unset {
 				if faults := misrouted(requests, tokens, drive.pushToken, fake.dispatch.name, false); len(faults) != 0 {

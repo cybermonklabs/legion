@@ -47,6 +47,12 @@ func (w *modeWritePaths) ContentsWriteToken(context.Context, string) (string, er
 	w.tokens++
 	return "test-scoped-token", nil
 }
+func (w *modeWritePaths) FetchToken(context.Context, string) (string, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.tokens++
+	return "test-read-token", nil
+}
 func (w *modeWritePaths) PostCheck(context.Context, string, githubapp.CheckRunPost) (int64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

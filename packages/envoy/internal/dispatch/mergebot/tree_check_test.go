@@ -159,6 +159,9 @@ func (w *treeWrites) DeleteStagingRefs(_ context.Context, req conflicts.DeleteRe
 func (w *treeWrites) ContentsWriteToken(context.Context, string) (string, error) {
 	return "contents-write", nil
 }
+func (w *treeWrites) FetchToken(context.Context, string) (string, error) {
+	return "contents-read", nil
+}
 
 type treeHarness struct {
 	t    *testing.T

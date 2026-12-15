@@ -179,10 +179,13 @@ type StagingBuilder interface {
 	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
 }
 
-// StagingTokens mints the repository-scoped token a staging needs: Contents: write to push its
-// refs. The push starts the staging's CI, as ci.yaml runs on a push of the bot's branches.
+// StagingTokens mints the tokens a staging needs for one repository: ContentsWriteToken for what
+// the conflict worker pushes, a token of the App the bot writes as, whose push starts the
+// staging's CI, as ci.yaml runs on a push of the bot's branches; and FetchToken for a fetch that
+// writes nothing, a contents-read token of Dispatch's own App.
 type StagingTokens interface {
 	ContentsWriteToken(ctx context.Context, repo string) (string, error)
+	FetchToken(ctx context.Context, repo string) (string, error)
 }
 
 // Teller tells the issue why a member left a staging, once per staging and head.
