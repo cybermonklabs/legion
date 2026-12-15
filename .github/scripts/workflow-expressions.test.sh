@@ -949,6 +949,19 @@ class BrowserProducerAdmission(unittest.TestCase):
         broken = {"shard": [1, 2, 3, 4, 5, 6]}
         broken_rows, _ = resolved_matrix(broken, Evaluator(selected))
         self.assertNotEqual(broken_rows, [{"shard": 1}])
+        # ci-ok renders a held-back leg's matrix with ci-ok-changes "{}": every leg, not a refusal.
+        held = self.context("full", "shard")
+        held["inputs"]["ci-ok-changes"] = "{}"
+        rows, unresolved = resolved_matrix(matrix, Evaluator(held))
+        self.assertFalse(unresolved)
+        self.assertEqual(rows, [{"shard": n} for n in range(1, 7)])
+        # A plan that names no shard unit for the job, or a changes job that failed, runs every leg.
+        for changes in ({"result": "success", "outputs": {"bazel_units": "{}"}}, {"result": "failure", "outputs": {}}):
+            absent = self.context("pull-request", "shard")
+            absent["inputs"]["ci-ok-changes"] = json.dumps(changes)
+            rows, unresolved = resolved_matrix(matrix, Evaluator(absent))
+            self.assertFalse(unresolved)
+            self.assertEqual(rows, [{"shard": n} for n in range(1, 7)], changes)
 
     def test_shard_runtime_projection_builds_its_own_program(self):
         # A job with no remote cache, a fork's or the nightly's, gets no runtime-inputs from
