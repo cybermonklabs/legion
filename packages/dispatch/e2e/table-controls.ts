@@ -1624,7 +1624,6 @@ async function narrowBar(
   scene: SurfaceScene,
   surface: Surface,
   count: number,
-  phone: boolean,
   where: string,
   spot: CoverageSpot | undefined
 ): Promise<string> {
@@ -1635,22 +1634,18 @@ async function narrowBar(
   }
   if (name === "Inbox drawer" || name === "search bar") {
     // Every caller puts these picks on through this function alone, in their list's order, so a
-    // bar that stands for N narrowings stands for the first N: the rest go on the bar the caller
-    // holds, and a bar that stands for more than `count` is opened afresh. Every caller read the
-    // bar settled before this, so its trigger's count is read once, from its name: its words in
-    // the wide layout, its label in the narrow one.
+    // bar that stands for N narrowings stands for the first N, and the rest go on the bar the
+    // caller holds; one that stands for more than `count` fails at `settledBar` below. Every
+    // caller read the bar settled before this, so its trigger's count is read once, from its name:
+    // its words in the wide layout, its label in the narrow one.
     const said = await control(surface.row, CONTROL.panelTrigger).evaluate(
       (trigger) => trigger.getAttribute("aria-label") ?? trigger.textContent ?? ""
     );
-    let already = Number(/·\s*(\d+)/.exec(said)?.[1] ?? 0);
+    const already = Number(/·\s*(\d+)/.exec(said)?.[1] ?? 0);
     const picked = Math.min(
       count,
       name === "Inbox drawer" ? INBOX_PICKS.length : SEARCH_BAR_PICKS.length
     );
-    if (already > picked) {
-      await openSurface(page, name, scene, { phone, searchTerm: SURFACE_SEARCH_TERM });
-      already = 0;
-    }
     if (name === "Inbox drawer") {
       await pickInboxFields(page, INBOX_PICKS.slice(already, picked), surface.root);
     } else if (already < picked) {
@@ -1750,79 +1745,77 @@ interface BarReading extends PlaceholderRoom {
 export async function readBar(bar: Locator, readTouch = false): Promise<BarReading> {
   // Some pages have enough content above the bar to put it below the phone's viewport.
   if (readTouch) await bar.scrollIntoViewIfNeeded();
-  const [line, room] = await Promise.all([
-    bar.evaluate((node, touch) => {
-      const trigger = node.querySelector('[data-control="panel-trigger"]');
-      const controls = [...node.querySelectorAll<HTMLElement>("input, button, a[href]")]
-        .filter((element) =>
-          element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-        )
-        .map((element) => {
-          const drawn = element.matches(".bar-search-input")
-            ? (element.parentElement ?? element)
-            : element;
-          const style = getComputedStyle(drawn);
-          const box = drawn.getBoundingClientRect();
-          // Probe a centred 44×44 px target just inside its edges, including the corners.
-          // A glyph or label inside a button is also a hit on that button.
-          const missedTouchPoints: string[] = [];
-          if (touch) {
-            const x = box.left + box.width / 2;
-            const y = box.top + box.height / 2;
-            for (const dx of [-21.75, 0, 21.75]) {
-              for (const dy of [-21.75, 0, 21.75]) {
-                const hit = document.elementFromPoint(x + dx, y + dy);
-                if (!element.contains(hit)) {
-                  missedTouchPoints.push(
-                    `(${x + dx}, ${y + dy}): ${hit?.getAttribute("aria-label") ?? hit?.tagName ?? "outside viewport"}`
-                  );
-                }
+  const reading = bar.evaluate((node, touch) => {
+    const trigger = node.querySelector('[data-control="panel-trigger"]');
+    const controls = [...node.querySelectorAll<HTMLElement>("input, button, a[href]")]
+      .filter((element) =>
+        element.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      )
+      .map((element) => {
+        const drawn = element.matches(".bar-search-input")
+          ? (element.parentElement ?? element)
+          : element;
+        const style = getComputedStyle(drawn);
+        const box = drawn.getBoundingClientRect();
+        // Probe a centred 44×44 px target just inside its edges, including the corners.
+        // A glyph or label inside a button is also a hit on that button.
+        const missedTouchPoints: string[] = [];
+        if (touch) {
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          for (const dx of [-21.75, 0, 21.75]) {
+            for (const dy of [-21.75, 0, 21.75]) {
+              const hit = document.elementFromPoint(x + dx, y + dy);
+              if (!element.contains(hit)) {
+                missedTouchPoints.push(
+                  `(${x + dx}, ${y + dy}): ${hit?.getAttribute("aria-label") ?? hit?.tagName ?? "outside viewport"}`
+                );
               }
             }
           }
-          // The name a screen reader hears: its label, else its words without what it hides.
-          const spoken = element.cloneNode(true) as HTMLElement;
-          for (const hidden of spoken.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
-          const name = (
-            element.getAttribute("aria-label") ??
-            element.getAttribute("title") ??
-            spoken.textContent ??
-            ""
-          ).trim();
-          return {
-            background: style.backgroundColor,
-            border:
-              Number.parseFloat(style.borderTopWidth) +
-              Number.parseFloat(style.borderRightWidth) +
-              Number.parseFloat(style.borderBottomWidth) +
-              Number.parseFloat(style.borderLeftWidth),
-            besideTrigger:
-              trigger !== null &&
-              trigger !== element &&
-              trigger.parentElement === element.parentElement,
-            button: element.tagName === "BUTTON",
-            // A part of the switch is read as the switch: its parts carry no name of their own.
-            control:
-              element.getAttribute("data-control") ??
-              element.closest('[data-control="segmented-control"]')?.getAttribute("data-control") ??
-              (name === "Clear filters" ? "clear" : element.tagName.toLowerCase()),
-            height: box.height,
-            left: box.left,
-            missedTouchPoints,
-            name,
-            pressed: element.getAttribute("aria-pressed") === "true",
-            right: box.right,
-            shown: (spoken.textContent ?? "").trim(),
-            weight: style.fontWeight,
-            width: box.width,
-            words: (element.textContent ?? "").trim(),
-          };
-        });
-      const box = node.getBoundingClientRect();
-      return { controls, height: box.height, width: box.width };
-    }, readTouch),
-    placeholderRoom(bar),
-  ]);
+        }
+        // The name a screen reader hears: its label, else its words without what it hides.
+        const spoken = element.cloneNode(true) as HTMLElement;
+        for (const hidden of spoken.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
+        const name = (
+          element.getAttribute("aria-label") ??
+          element.getAttribute("title") ??
+          spoken.textContent ??
+          ""
+        ).trim();
+        return {
+          background: style.backgroundColor,
+          border:
+            Number.parseFloat(style.borderTopWidth) +
+            Number.parseFloat(style.borderRightWidth) +
+            Number.parseFloat(style.borderBottomWidth) +
+            Number.parseFloat(style.borderLeftWidth),
+          besideTrigger:
+            trigger !== null &&
+            trigger !== element &&
+            trigger.parentElement === element.parentElement,
+          button: element.tagName === "BUTTON",
+          // A part of the switch is read as the switch: its parts carry no name of their own.
+          control:
+            element.getAttribute("data-control") ??
+            element.closest('[data-control="segmented-control"]')?.getAttribute("data-control") ??
+            (name === "Clear filters" ? "clear" : element.tagName.toLowerCase()),
+          height: box.height,
+          left: box.left,
+          missedTouchPoints,
+          name,
+          pressed: element.getAttribute("aria-pressed") === "true",
+          right: box.right,
+          shown: (spoken.textContent ?? "").trim(),
+          weight: style.fontWeight,
+          width: box.width,
+          words: (element.textContent ?? "").trim(),
+        };
+      });
+    const box = node.getBoundingClientRect();
+    return { controls, height: box.height, width: box.width };
+  }, readTouch);
+  const [line, room] = await Promise.all([reading, placeholderRoom(bar)]);
   return { ...line, ...room };
 }
 
@@ -2046,7 +2039,7 @@ export async function expectOneBarOn(
   // before the bar is measured under them: the trigger's count, or - on the priorities table,
   // which has no trigger and filters four columns - its chips, with the N of its `+N more`.
   const wanted = name === "priorities page" ? 4 : 6;
-  const on = await narrowBar(page, name, scene, surface, wanted, phone, where, spot);
+  const on = await narrowBar(page, name, scene, surface, wanted, where, spot);
   await expectOneBar(page, name, surface.row, `${where}, ${on}`, spot?.under(on));
   if (phone && name === "priorities page") {
     // A bar with chips and no trigger keeps one `+N more` in its narrow line, which holds them.
@@ -2657,7 +2650,7 @@ export async function expectBarDesign(
   }
   if (name === "priorities page") {
     // The priorities table's own chips, which have no Filter trigger to stand for them.
-    const fourOn = await narrowBar(page, name, scene, surface, 4, phone, where, spot);
+    const fourOn = await narrowBar(page, name, scene, surface, 4, where, spot);
     const four = spot?.under(fourOn);
     const at = `${where}, four narrowings on`;
     expectControlSizes((await readBar(bar, phone)).controls, at, phone, four);
@@ -2666,6 +2659,10 @@ export async function expectBarDesign(
     four?.ran("each chip stands once");
     for (const fault of PRIORITY_FAULTS) {
       const tabSpot = spot?.under(fault.label);
+      // The pointer rests before the tab is chosen: the tab's bar is drawn where the last one
+      // stood, and a trigger drawn under the pointer the last one's panel left on it takes its
+      // hover, then fades it out over its own read at rest once the pointer leaves.
+      await toRest();
       const tab = await openPriorityFault(page, fault, tabSpot);
       const at = `${where}, ${fault.label}`;
       await toRest();
@@ -2723,7 +2720,7 @@ export async function expectBarDesign(
 
   // One narrowing: the trigger on a tint, its count in its name, and - on the List's bar in the
   // wide layout - Clear filters beside it in its group, a button of its own.
-  const onceOn = await narrowBar(page, name, scene, surface, 1, phone, where, spot);
+  const onceOn = await narrowBar(page, name, scene, surface, 1, where, spot);
   const once = spot?.under(onceOn);
   // The Board opens Filters from a narrowed URL. Close the overlay before hit-testing the line.
   if (phone) await closeControlPanel(surface.root);
@@ -2767,7 +2764,7 @@ export async function expectBarDesign(
   // panel lists them all.
   const wanted = phone ? 3 : 6;
   const count = name === "search bar" ? Math.min(wanted, SEARCH_BAR_PICKS.length) : wanted;
-  const on = await narrowBar(page, name, scene, surface, count, phone, where, spot);
+  const on = await narrowBar(page, name, scene, surface, count, where, spot);
   const at = `${where}, ${on}`;
   if (phone) await closeControlPanel(surface.root);
   expectControlSizes((await readBar(bar, phone)).controls, at, phone, spot?.under(on));
