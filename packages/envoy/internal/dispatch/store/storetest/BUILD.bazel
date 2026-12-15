@@ -37,6 +37,7 @@ go_library(
         "document_storage.go",
         "held_vxid.go",
         "holds.go",
+        "invocation_witness.go",
         "judgements.go",
         "large_arguments.go",
         "leases.go",

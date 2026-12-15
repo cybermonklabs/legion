@@ -1102,8 +1102,8 @@ func (s *server) searchItemsReady(ctx context.Context) error {
 // a row reinserted with done false makes the next boot's fill write every item's row again.
 const searchItemsFillGoneLine = "dispatch: search refused: the search items fill has no record, so search cannot tell whether search_items holds every item"
 
-// drainSearchItemsBeforeSearch drains search_items_queue, a batch at a time until a batch comes
-// back short, where the server's process runs no search items worker
+// drainSearchItemsBeforeSearch drains search_items_queue, a batch at a time until a batch leaves
+// no rows for another at once, where the server's process runs no search items worker
 // (Deps.SearchItemsWorkerRuns false, every server a test builds), so that search reads every
 // write committed before it.
 func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
@@ -1111,12 +1111,9 @@ func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 		return nil
 	}
 	for {
-		taken, err := s.deps.Store.DrainSearchItemsQueue(ctx)
-		if err != nil {
+		_, more, err := s.deps.Store.DrainSearchItemsQueue(ctx)
+		if err != nil || !more {
 			return err
-		}
-		if taken < store.SearchItemsQueueBatch {
-			return nil
 		}
 	}
 }

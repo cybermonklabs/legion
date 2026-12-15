@@ -1446,6 +1446,7 @@ go_test(
         "merge_bot_stage_acceptance_test.go",
         "merge_bot_staging_test.go",
         "merge_bot_stalled_tell_test.go",
+        "merge_bot_tell_hold_test.go",
         "merge_bot_tell_test.go",
         "merge_bot_unknown_tell_test.go",
         "message_accept_test.go",
