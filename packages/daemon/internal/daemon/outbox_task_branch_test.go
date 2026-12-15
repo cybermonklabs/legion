@@ -363,9 +363,6 @@ func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 	}
 	v := record.PlanVersion{Issue: next.Key, Generation: next.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := recordtest.WriteIssue(ctx, tx, rig.records, next); err != nil {
-			return err
-		}
 		if err := rig.records.PutPlan(ctx, tx, v, rows, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			return err
 		}
@@ -377,6 +374,9 @@ func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 			if err := rig.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 				return err
 			}
+		}
+		if err := recordtest.WriteIssue(ctx, tx, rig.records, next); err != nil {
+			return err
 		}
 		_, err := rig.records.WaitForJoin(ctx, tx, next.Key, next.Generation, "b", time.Now())
 		return err

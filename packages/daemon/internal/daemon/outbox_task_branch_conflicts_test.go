@@ -19,6 +19,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
+	"github.com/sjawhar/legion/daemon/internal/daemon/daemontest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -87,15 +89,15 @@ func laterVersionDropsC(ctx context.Context, rig *taskBranchRig, tx pgx.Tx) erro
 }
 
 // readmitted is the store writes of admission's re-admission of the issue as an orphan root of
-// its own (admit's readmit): the record at the next generation, then the plan carried there, with
-// its run (carried) or from its start.
+// its own (admit's readmit): the plan carried to the next generation, with its run (carried) or
+// from its start, and the record at that generation where the carried rows put it.
 func readmitted(ctx context.Context, rig *taskBranchRig, tx pgx.Tx, carried bool) error {
 	next := taskBranchIssue
 	next.Generation++
-	if err := recordtest.WriteIssue(ctx, tx, rig.records, next); err != nil {
+	if err := rig.records.CarryPlan(ctx, tx, next.Key, taskBranchIssue.Generation, next.Generation, carried); err != nil {
 		return err
 	}
-	return rig.records.CarryPlan(ctx, tx, next.Key, taskBranchIssue.Generation, next.Generation, carried)
+	return daemontest.WriteIssue(ctx, tx, rig.records, next)
 }
 
 // conflictingNeeds gives tasks a and c work that conflicts, so the join of c into d's branch, which

@@ -139,6 +139,13 @@ func WriteAsSeeded(ctx context.Context, tx pgx.Tx, records record.Store, seeded 
 	return nil
 }
 
+// WriteIssue writes issue in tx, through records, where its rows and its own states put it, by the
+// workflow's one writer (workflow.Engine.WriteIssue), whatever the copy of its phase names: the
+// write of a test that moved the issue's tasks, or carried its plan, with the store's own moves.
+func WriteIssue(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) error {
+	return engineOf(records, issue).WriteIssue(ctx, tx, issue)
+}
+
 // engineOf is the workflow of issue's project over records, logging nowhere: the one writer of an
 // issue a seed writes through.
 func engineOf(records record.Store, issue record.Issue) *workflow.Engine {
