@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A stale-plugin relaunch of a running claim now stops the old process before it starts the
+    new one. Before, nothing asked the old process to stop, so under tmux the resume waited the
+    whole stop grace (`worker_stop_timeout_seconds`, 10 seconds by default), failed with "is still
+    running in pane", charged the claim one launch failure, killed the pane and tried again. The
+    relaunch now comes up on its first try and charges nothing. A registration refused because its
+    plugin is stale now gets its refusal before the relaunch stops the process that registered.
+time: 2026-12-15T12:13:48.000000000Z
+custom:
+    Issue: LINUX-2471
