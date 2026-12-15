@@ -259,6 +259,16 @@ export class BrowserDraws {
 
   #accept(entries: PerformanceEntry[]): void {
     if (entries.length === 0) return;
+    // Every watcher gets every entry and its pass: one that throws must not leave the others, or
+    // the later entries of the batch, unjudged. Every failure is thrown once the batch has run.
+    const failures: unknown[] = [];
+    const attempt = (step: () => void) => {
+      try {
+        step();
+      } catch (error) {
+        failures.push(error);
+      }
+    };
     for (const entry of entries as ElementPaint[]) {
       for (const hold of this.#inboxHolds) {
         // Once the result watch is armed it makes this same check, and saves its rejections in
@@ -272,9 +282,13 @@ export class BrowserDraws {
         }
         hold.entries.push(entry);
       }
-      for (const draw of this.#drawings.keys()) draw(entry);
+      for (const draw of this.#drawings.keys()) attempt(() => draw(entry));
     }
-    for (const settled of this.#drawings.values()) settled?.();
+    for (const settled of this.#drawings.values()) {
+      if (settled !== undefined) attempt(settled);
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, "Element Timing watchers failed");
   }
 
   flush(): void {
@@ -561,12 +575,23 @@ export class BrowserDraws {
     // frame bound is taken then, so the one-second wait for a native paint starts only once the
     // result is drawn.
     let drawing = false;
+    const laterInView = (): boolean => {
+      for (const later of root.querySelectorAll(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)) {
+        if (later.closest(selector) !== null && visible(later, true)) return true;
+      }
+      return false;
+    };
     const stopAt = (check: InboxOpenIncomplete): false => {
       if (journal !== undefined) journal.last = { at: performance.now(), check };
+      // A pass that stops at a body before it reaches the stand-ins still finds the result
+      // drawing while one of them is in view.
       drawing =
         check === INBOX_OPEN_INCOMPLETE.pendingMarkdown ||
         check === INBOX_OPEN_INCOMPLETE.pictureLoading ||
-        check === INBOX_OPEN_INCOMPLETE.laterShown;
+        check === INBOX_OPEN_INCOMPLETE.laterShown ||
+        ((check === INBOX_OPEN_INCOMPLETE.bodyWithoutTarget ||
+          check === INBOX_OPEN_INCOMPLETE.noBody) &&
+          laterInView());
       return false;
     };
     const completeContent = (): boolean => {
@@ -640,11 +665,7 @@ export class BrowserDraws {
         return stopAt(INBOX_OPEN_INCOMPLETE.bodyWithoutTarget);
       }
       if (bodies === 0) return stopAt(INBOX_OPEN_INCOMPLETE.noBody);
-      for (const later of root.querySelectorAll(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)) {
-        if (later.closest(selector) !== null && visible(later, true)) {
-          return stopAt(INBOX_OPEN_INCOMPLETE.laterShown);
-        }
-      }
+      if (laterInView()) return stopAt(INBOX_OPEN_INCOMPLETE.laterShown);
       const at = latestInboxPaint(visibleTargets, paints);
       if (at === undefined) {
         const rejected: InboxOpenRecovery[] = [];

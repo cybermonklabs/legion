@@ -26,7 +26,11 @@ import {
 import { renewInboxOpenBodies, renewInboxOpenContent } from "./inbox-open-paint";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
-import { displayTiming, INBOX_OPEN_BODY_ATTRIBUTE } from "./timing-contract";
+import {
+  displayTiming,
+  INBOX_OPEN_BODY_ATTRIBUTE,
+  INBOX_OPEN_LATER_ATTRIBUTE,
+} from "./timing-contract";
 
 const stamp = {
   publishedAt: 1_800_000_000_000,
@@ -2053,6 +2057,80 @@ test("a delayed registration replays a current element's post-commit paint by th
       draws.releaseInboxPaints(held);
     }
   });
+});
+
+test("a watcher that throws on a batch of entries leaves the other watchers' passes run, then throws", async () => {
+  await withNativeInboxOpen(({ result, content, screen, to }) => {
+    const draws = new BrowserDraws();
+    screen.observe("/", () => draws.observe());
+    const completed: Draw[] = [];
+    const watch = (done: (draw: Draw) => void) =>
+      draws.waitForDraw(() => true, 220, result.parentNode as HTMLElement, OPEN_RESULT, done, {
+        inboxOpen: {
+          candidates: "p",
+          estimated: () => {},
+          identifierPrefix: "inbox-open:row-1:",
+          recover: () => {},
+          renewals: [],
+          support: "supported",
+        },
+        started: 100,
+        stopped: () => {},
+      });
+    const stops = [
+      watch(() => {
+        throw new Error("the first watcher's mark failed");
+      }),
+      watch((draw) => completed.push(draw)),
+    ];
+    try {
+      to(250);
+      expect(() => screen.emit([elementPaint(content, 240)])).toThrow(
+        "the first watcher's mark failed"
+      );
+      expect(completed).toEqual([{ at: 240, context: { render_source: "element" } }]);
+    } finally {
+      for (const stop of stops) stop();
+    }
+  });
+});
+
+// A pass that stops at a missing body still finds the result drawing while a stand-in for replies
+// still to draw is in view, so no frame bound is taken until those replies are drawn.
+test("an Inbox open with a stand-in in view and no body shown yet takes no frame bound", async () => {
+  await withNativeInboxOpen(
+    async ({ timings, press, result, content, pane, screen, frame, to }) => {
+      pane.append(content);
+      const later = document.createElement("div");
+      later.setAttribute(INBOX_OPEN_LATER_ATTRIBUTE, "");
+      later.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
+      result.append(later);
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+      frame(216);
+      frame(232);
+      to(1_300);
+      expect(screen.mark).not.toHaveBeenCalled();
+      later.remove();
+      result.append(content);
+      await batchesRun();
+      frame(1_316);
+      frame(1_332);
+      to(1_340);
+      screen.emit([elementPaint(content, 1_320)]);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 1_220,
+            element_timing: "supported",
+            estimate_ms: 1_232,
+            press_to_mark_ms: 1_240,
+            render_source: "element",
+          },
+        ],
+      ]);
+    }
+  );
 });
 
 /** A page laid out by each element's `data-top`, 40 px tall there; an element with none keeps its
