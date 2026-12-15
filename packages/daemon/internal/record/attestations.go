@@ -25,6 +25,14 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 	if p == nil {
 		return nil
 	}
+	needs, err := p.EffectiveNeeds(task)
+	if err != nil {
+		return nil
+	}
+	return p.implementationInputs(needs)
+}
+
+func (p *StoredPlan) implementationInputs(needs []string) []string {
 	seen := map[string]bool{}
 	inputs := map[string]bool{}
 	var visit func(string)
@@ -33,20 +41,19 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 			return
 		}
 		seen[id] = true
-		if p.Implements(id) {
+		row, exists := p.TaskOf(id)
+		if p.Implements(id) || exists && row.Owner != "" {
 			inputs[id] = true
 			return
 		}
-		if row, ok := p.TaskOf(id); ok {
-			for _, need := range row.Needs {
+		if needs, err := p.EffectiveNeeds(id); err == nil {
+			for _, need := range needs {
 				visit(need)
 			}
 		}
 	}
-	if row, ok := p.TaskOf(task); ok {
-		for _, need := range row.Needs {
-			visit(need)
-		}
+	for _, need := range needs {
+		visit(need)
 	}
 	var result []string
 	for _, row := range p.Tasks {
@@ -77,24 +84,27 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 		}
 		return []string{task}
 	}
+	if row, ok := p.TaskOf(task); ok && row.Attests != nil {
+		return p.implementationInputs(row.Attests)
+	}
 	return p.ImplementationInputs(task)
 }
 
 // JoinInputs snapshots both the direct needs and the implementation inputs carried through
 // non-implementing needs. Empty heads are not usable join inputs.
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
-	row, ok := p.TaskOf(task)
-	if !ok {
+	needs, err := p.EffectiveNeeds(task)
+	if err != nil {
 		return nil, false
 	}
-	inputs := make(map[string]string, len(row.Needs))
-	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
+	inputs := make(map[string]string, len(needs))
+	for _, id := range slices.Concat(needs, p.implementationInputs(needs)) {
 		need, ok := p.TaskOf(id)
 		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
 			return nil, false
 		}
 		inputs[id] = need.PassedHead
-		if slices.Contains(row.Needs, id) && need.JoinedHead != "" && need.JoinedHead != need.PassedHead {
+		if slices.Contains(needs, id) && need.JoinedHead != "" && need.JoinedHead != need.PassedHead {
 			inputs["work:"+id] = need.JoinedHead
 		}
 	}
@@ -161,8 +171,15 @@ type Attestation struct {
 func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
 	heads := map[string]string{}
 	inputs := p.ImplementationInputs(task)
+	if owner, ok := p.TaskOf(task); ok && owner.Owner != "" {
+		for _, candidate := range p.Tasks {
+			if p.partOf(candidate.Task, task) && (p.Implements(candidate.Task) || candidate.Owner != "") {
+				inputs = append(inputs, candidate.Task)
+			}
+		}
+	}
 	for _, a := range evidence {
-		if !slices.Contains(inputs, a.Task) || a.Verdict != "pass" || p.reads(a.Attester, task) {
+		if !slices.Contains(inputs, a.Task) || a.Verdict != "pass" || p.reads(a.Attester, task) || p.partOf(a.Attester, task) {
 			continue
 		}
 		input, ok := p.TaskOf(a.Task)
@@ -172,6 +189,22 @@ func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation)
 		heads[fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)] = a.ReadHead
 	}
 	return heads
+}
+
+func (p *StoredPlan) partOf(id, owner string) bool {
+	seen := map[string]bool{}
+	for id != "" && !seen[id] {
+		seen[id] = true
+		row, ok := p.TaskOf(id)
+		if !ok {
+			return false
+		}
+		if row.PartOf == owner {
+			return true
+		}
+		id = row.PartOf
+	}
+	return false
 }
 
 // reads is whether task from reads the head of task to: from is to, or from needs to directly or
@@ -187,8 +220,8 @@ func (p *StoredPlan) reads(from, to string) bool {
 			return false
 		}
 		seen[id] = true
-		row, ok := p.TaskOf(id)
-		return ok && slices.ContainsFunc(row.Needs, visit)
+		needs, err := p.EffectiveNeeds(id)
+		return err == nil && slices.ContainsFunc(needs, visit)
 	}
 	return visit(from)
 }

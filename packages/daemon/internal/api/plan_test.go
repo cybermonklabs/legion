@@ -111,9 +111,7 @@ var implementerReviewer = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 // is the one taken (intake.ApplyFact applies every PlanGiven), so each registration reaches this
 // handler, which stores nothing, under the one id the route names it by, and is answered the same.
 //
-// The fault it catches is a plan of several tasks refused for the count of its tasks that merge
-// (its control: the Supported of the release before, under which version 1 is refused as two
-// tasks that no task needs and two merges, and version 3 gets those reasons beside its own).
+// The fault it catches is a validator that refuses several tasks that merge by themselves.
 // The refusals and the taken versions run as two subtests, each on a harness of its own, so under
 // that control each reaches its own assertion: version 3's refusal holds two reasons too many, and
 // version 1 is not taken.
@@ -1283,5 +1281,98 @@ func TestRegisterPlanWithholdsTokenShapedConfiguredModels(t *testing.T) {
 	statuses.givePlan(planDoc, 5, role, taskBlock("a", "implementer prober"))
 	if accepted := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 5); accepted.Code != http.StatusOK {
 		t.Fatalf("the raw configured model lost membership: %d %s", accepted.Code, accepted.Body)
+	}
+}
+
+func TestRegisterPlanTakesSubOwnerAndExecutableParts(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 1, Slug: "plan-md"}
+	owner := taskBlock("f", "")
+	owner.Attributes["owner"] = "architect"
+	part := taskBlock("f1", "implementer reviewer")
+	part.Attributes["parent"] = "dispatch://LEGION-208/artifact/plan-md#b-f"
+	consumer := needing(taskBlock("h", "implementer reviewer"), "dispatch://LEGION-208/artifact/plan-md#b-f")
+	statuses.givePlan(planDoc, 1, owner, part, consumer)
+
+	answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("register sub-owner and part = %d %s, want 200", answer.Code, answer.Body)
+	}
+	got := facts.recorded()
+	if len(got) != 1 {
+		t.Fatalf("registered facts = %#v, want one plan", got)
+	}
+	given, ok := got[0].(intake.PlanGiven)
+	if !ok {
+		t.Fatalf("registered fact = %#v, want PlanGiven", got[0])
+	}
+	if len(given.Plan.Tasks) != 3 || given.Plan.Tasks[0].Owner != "architect" ||
+		given.Plan.Tasks[1].ID != "f1" || given.Plan.Tasks[1].PartOf != "f" ||
+		!slices.Equal(given.Plan.Tasks[2].Needs, []string{"f"}) {
+		t.Fatalf("recorded plan = %+v, want sub-owner f, its executable part f1, and h needing f", given.Plan)
+	}
+}
+
+func TestRegisterPlanRefusesOwnerWithSteps(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	owner := taskBlock("f", "implementer reviewer")
+	owner.Attributes["owner"] = "architect"
+	statuses.givePlan(planDoc, 1, owner)
+	answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1)
+	if answer.Code != http.StatusConflict {
+		t.Fatalf("register owner with steps = %d %s, want 409", answer.Code, answer.Body)
+	}
+	var refusal PlanRefusal
+	decodeInto(t, answer, &refusal)
+	if refusal.Code != "PLAN_REFUSED" || !strings.Contains(strings.ToLower(refusal.Error), "owner") ||
+		!strings.Contains(strings.ToLower(refusal.Error), "steps") {
+		t.Fatalf("refusal = %+v, want PLAN_REFUSED naming both owner and steps", refusal)
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("refused registration recorded %#v", got)
+	}
+}
+
+func TestRegisterPlanRefusesCycleOfNestedMergeWaits(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 1, Slug: "plan-md"}
+	ref := "dispatch://LEGION-208/artifact/plan-md#b-"
+	owner := taskBlock("f", "")
+	owner.Attributes["owner"] = "architect"
+	part := func(id, steps string) dispatch.DocumentBlock {
+		block := taskBlock(id, steps)
+		block.Attributes["parent"] = ref + "f"
+		return block
+	}
+	f4 := part("f4", "implementer")
+	f4.Attributes["merges"] = "true"
+	f5 := part("f5", "implementer")
+	f5.Attributes["merges"] = "true"
+	ft4 := needing(part("ft4", "tester"), ref+"f4 "+ref+"f5")
+	ft4.Attributes["attests"] = ref + "f4"
+	ft5 := needing(part("ft5", "tester"), ref+"f4 "+ref+"f5")
+	ft5.Attributes["attests"] = ref + "f5"
+	statuses.givePlan(planDoc, 1, owner, f4, f5, ft4, ft5)
+
+	answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1)
+	if answer.Code != http.StatusConflict {
+		t.Fatalf("register nested cycle = %d %s, want 409", answer.Code, answer.Body)
+	}
+	var refusal PlanRefusal
+	decodeInto(t, answer, &refusal)
+	text := strings.ToLower(refusal.Error)
+	if refusal.Code != "PLAN_REFUSED" || (!strings.Contains(text, "cycle") && !strings.Contains(text, "wait")) {
+		t.Fatalf("refusal = %+v, want a cycle of waits", refusal)
+	}
+	for _, id := range []string{"f4", "f5", "ft4", "ft5"} {
+		if !strings.Contains(text, id) {
+			t.Fatalf("cycle refusal = %+v, want it to name %s", refusal, id)
+		}
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("refused cycle recorded %#v", got)
 	}
 }

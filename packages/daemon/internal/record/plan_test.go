@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -1041,4 +1042,679 @@ func TestAHoldKeepsEachNewReason(t *testing.T) {
 	if HoldTaskStopped != "task-stopped" || HoldForChildren != "children" {
 		t.Fatalf("the reasons are %q and %q, want task-stopped and children, the values the state serves", HoldTaskStopped, HoldForChildren)
 	}
+}
+
+type nestedFields struct {
+	PartOf, Owner string
+	Attests       []string
+}
+
+func nestedValues(task PlanTask) nestedFields {
+	return nestedFields{PartOf: task.PartOf, Owner: task.Owner, Attests: task.Attests}
+}
+
+func TestNestedTaskDefinitionsSurvivePlanVersionsAndCarry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	const document = "dispatch://LEGION-208/artifact/plan"
+	blocks := []plan.Block{
+		{ID: "f", Type: plan.TaskBlockType, Attributes: map[string]string{"owner": "architect"}},
+		{ID: "f1", Type: plan.TaskBlockType, Attributes: map[string]string{"parent": document + "#b-f", "steps": "implementer"}},
+		{ID: "f2", Type: plan.TaskBlockType, Attributes: map[string]string{"parent": document + "#b-f", "steps": "implementer"}},
+		{ID: "review", Type: plan.TaskBlockType, Attributes: map[string]string{"needs": "f1 f2", "attests": document + "#b-f1", "steps": "reviewer"}},
+		{ID: "empty", Type: plan.TaskBlockType, Attributes: map[string]string{"attests": "", "steps": "tester"}},
+		{ID: "top", Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "tester"}},
+	}
+	parsed, err := plan.FromBlocks(planAuthor, document, 1, blocks)
+	must(t, err)
+	want := map[string]nestedFields{
+		"f":      {Owner: "architect"},
+		"f1":     {PartOf: "f"},
+		"f2":     {PartOf: "f"},
+		"review": {Attests: []string{"f1"}},
+		"empty":  {Attests: []string{}},
+		"top":    {},
+	}
+	var tasks []PlanTask
+	for _, p := range parsed.Tasks {
+		attests := p.Attests
+		if p.AttestsSpecified && attests == nil {
+			attests = []string{}
+		}
+		tasks = append(tasks, PlanTask{Issue: planIssue, Generation: 1, Task: p.ID, PlanVersion: 1,
+			BlockText: p.Text, Needs: p.Needs, PartOf: p.PartOf, Owner: p.Owner, Attests: attests, State: TaskWaiting})
+	}
+	if len(tasks) != len(want) {
+		t.Fatalf("parsed %d executable tasks, want %d", len(tasks), len(want))
+	}
+	v, _, _ := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
+	inTx(t, st, func(tx pgx.Tx) { putPlan(t, tx, v, tasks, nil) })
+
+	ids := map[string]TaskID{}
+	assertPlan := func(tx pgx.Tx, generation uint64, version int) {
+		t.Helper()
+		// A fresh store object and transaction read only the durable rows.
+		got, err := NewStore().Plan(ctx, tx, planIssue, generation)
+		must(t, err)
+		if got == nil || got.Version.Generation != generation || got.Version.Version != version || len(got.Tasks) != len(want) {
+			t.Fatalf("generation %d plan = %+v, want version %d with %d tasks", generation, got, version, len(want))
+		}
+		for id, expected := range want {
+			task, ok := got.TaskOf(id)
+			if !ok {
+				t.Fatalf("generation %d lacks task %s", generation, id)
+			}
+			if task.ID.Issue() != planIssue || task.ID.Generation() != generation || task.ID.String() != id || task.PlanVersion != version {
+				t.Errorf("task %s identity/version = %+v/%d, want %s/%d/%s version %d", id, task.ID, task.PlanVersion, planIssue, generation, id, version)
+			}
+			if generation == 1 {
+				if earlier, seen := ids[id]; seen && earlier != task.ID {
+					t.Errorf("task %s identity changed across versions", id)
+				}
+				ids[id] = task.ID
+			}
+			if fields := nestedValues(task); !reflect.DeepEqual(fields, expected) {
+				t.Errorf("generation %d task %s fields = %#v, want %#v", generation, id, fields, expected)
+			}
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) { assertPlan(tx, 1, 1) })
+	v.Version = 2
+	for i := range tasks {
+		tasks[i].PlanVersion = 2
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		putPlan(t, tx, v, tasks, nil)
+		assertPlan(tx, 1, 2)
+		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
+		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 3, false))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		assertPlan(tx, 1, 2)
+		assertPlan(tx, 2, 2)
+		assertPlan(tx, 3, 2)
+	})
+}
+
+func TestAttestsBlockReferencesRetainPresenceAndResolve(t *testing.T) {
+	const document = "dispatch://LEGION-208/artifact/plan"
+	blocks := []plan.Block{
+		{ID: "a", Type: plan.TaskBlockType},
+		{ID: "b", Type: plan.TaskBlockType},
+		{ID: "all", Type: plan.TaskBlockType, Attributes: map[string]string{"needs": "a b"}},
+		{ID: "some", Type: plan.TaskBlockType, Attributes: map[string]string{"needs": "a b", "attests": document + "#b-a"}},
+		{ID: "empty", Type: plan.TaskBlockType, Attributes: map[string]string{"needs": "a b", "attests": ""}},
+	}
+	p, err := plan.FromBlocks(planAuthor, document, 1, blocks)
+	must(t, err)
+	type attests struct {
+		Attests          []string
+		AttestsSpecified bool
+	}
+	want := map[string]attests{
+		"all":   {},
+		"some":  {Attests: []string{"a"}, AttestsSpecified: true},
+		"empty": {AttestsSpecified: true},
+	}
+	for _, task := range p.Tasks {
+		expected, ok := want[task.ID]
+		if !ok {
+			continue
+		}
+		got := attests{Attests: task.Attests, AttestsSpecified: task.AttestsSpecified}
+		// The presence flag, not nil versus empty in the parsed slice, states explicit empty.
+		if len(got.Attests) == 0 {
+			got.Attests = nil
+		}
+		if !reflect.DeepEqual(got, expected) {
+			t.Errorf("task %s attests = %#v, want %#v", task.ID, got, expected)
+		}
+		delete(want, task.ID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("parsed plan lacks tasks %v", want)
+	}
+}
+
+func TestInvalidAttestsReferencesAreNotAcceptedAsLocalTasks(t *testing.T) {
+	const document = "dispatch://LEGION-208/artifact/plan"
+	for _, tc := range []struct {
+		name, reference string
+		outside bool
+	}{
+		{"missing", "missing", false},
+		{"other issue", "dispatch://LEGION-209/artifact/plan#b-a", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := plan.FromBlocks(planAuthor, document, 1, []plan.Block{
+				{ID: "a", Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "implementer reviewer"}},
+				{ID: "review", Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "tester", "needs": "a", "attests": tc.reference}},
+			})
+			must(t, err)
+			refs := p.Tasks[1].AttestsUnresolved
+			if tc.outside {
+				refs = p.Tasks[1].AttestsOutsideIssue
+			}
+			if !reflect.DeepEqual(refs, []string{tc.reference}) {
+				t.Fatalf("invalid attests references = %v, want %q", refs, tc.reference)
+			}
+			found := false
+			for _, refusal := range plan.Validate(p, plan.Deployment{Roles: plan.BuiltinRoles()}) {
+				if refusal.Task == "review" && strings.Contains(refusal.Reason, tc.reference) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("no refusal of review named the invalid attestation reference %q", tc.reference)
+			}
+		})
+	}
+}
+
+func TestOwnerRunsFenceAttemptsAndKeepConcurrentOwnersSeparate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	inTx(t, st, func(tx pgx.Tx) {
+		var exists bool
+		must(t, tx.QueryRow(ctx, `select to_regclass('plan_owner_runs') is not null`).Scan(&exists))
+		if !exists {
+			t.Fatal("the store has no durable plan_owner_runs table for sub-owner attempts")
+		}
+	})
+	records := NewStore()
+	type ownerRunFields struct {
+		TaskID     TaskID
+		Attempt    int64
+		Claim      claim.Token
+		Role       claim.Role
+		StartedAt  time.Time
+		EndedAt    *time.Time
+		JoinedHead string
+	}
+	runFields := func(v OwnerRun) ownerRunFields {
+		return ownerRunFields{TaskID: v.ID.Task(), Attempt: v.ID.Attempt(), Claim: v.Claim, Role: v.Role,
+			StartedAt: v.StartedAt, EndedAt: v.EndedAt, JoinedHead: v.JoinedHead}
+	}
+	v, _, _ := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
+	tasks := []PlanTask{
+		{Issue: planIssue, Generation: 1, Task: "f", PlanVersion: 1, State: TaskWaiting},
+		{Issue: planIssue, Generation: 1, Task: "g", PlanVersion: 1, State: TaskWaiting},
+		{Issue: planIssue, Generation: 1, Task: "h", PlanVersion: 1, State: TaskWaiting},
+	}
+	for i := range tasks {
+		tasks[i].Owner = "architect"
+	}
+	tasks = append(tasks,
+		PlanTask{Issue: planIssue, Generation: 1, Task: "f1", PlanVersion: 1, PartOf: "f", State: TaskDone},
+		PlanTask{Issue: planIssue, Generation: 1, Task: "g1", PlanVersion: 1, PartOf: "g", State: TaskDone})
+	var f, g, h TaskID
+	inTx(t, st, func(tx pgx.Tx) {
+		putPlan(t, tx, v, tasks, nil)
+		must(t, records.SetPassedHead(ctx, tx, planIssue, 1, "f1", "head-f1"))
+		must(t, records.SetPassedHead(ctx, tx, planIssue, 1, "g1", "head-g1"))
+		f, g = taskOf(t, tx, planIssue, 1, "f").ID, taskOf(t, tx, planIssue, 1, "g").ID
+		h = taskOf(t, tx, planIssue, 1, "h").ID
+	})
+	const first claim.Token = "legion-legion-legion-208-sub-owner-f"
+	const second claim.Token = "legion-legion-legion-208-sub-owner-g"
+	start := func(tx pgx.Tx, task TaskID, token claim.Token) (OwnerRun, error) {
+		return records.StartOwnerRun(ctx, tx, task, token, "architect", planGivenAt)
+	}
+	find := func(tx pgx.Tx, generation uint64, token claim.Token) (OwnerRun, bool) {
+		r, ok, err := records.OwnerRunOfClaim(ctx, tx, planIssue, generation, token)
+		must(t, err)
+		return r, ok
+	}
+	findTask := func(tx pgx.Tx, task TaskID, latest bool) (OwnerRun, bool) {
+		var r OwnerRun
+		var ok bool
+		var err error
+		if latest {
+			r, ok, err = records.LatestOwnerRunOfTask(ctx, tx, task)
+		} else {
+			r, ok, err = records.OwnerRunOfTask(ctx, tx, task)
+		}
+		must(t, err)
+		return r, ok
+	}
+	stop := func(tx pgx.Tx, run OwnerRun) bool {
+		stopped, err := records.StopOwnerRun(ctx, tx, run.ID)
+		must(t, err)
+		return stopped
+	}
+	finishAs := func(tx pgx.Tx, run OwnerRun, caller claim.Token, head string) bool {
+		join, _, err := records.OwnerJoinOfRun(ctx, tx, run.ID)
+		must(t, err)
+		result, err := records.FinishOwnerRun(ctx, tx, run.ID, caller, OwnerReport{Head: head, JoinAttempt: join.Attempt, Verdict: "pass"}, OwnerJoinConfig{})
+		must(t, err)
+		return result == OwnerReportApplied
+	}
+	finish := func(tx pgx.Tx, run OwnerRun, head string) bool {
+		return finishAs(tx, run, run.Claim, head)
+	}
+	join := func(tx pgx.Tx, run OwnerRun, head string) {
+		t.Helper()
+		snapshot, created, err := records.BeginOwnerJoin(ctx, tx, run.ID, run.Claim, "branch", OwnerJoinConfig{})
+		must(t, err)
+		if !created {
+			t.Fatal("the owner's completed part did not start a join")
+		}
+		snapshot.Head = head
+		applied, err := records.ApplyOwnerJoin(ctx, tx, snapshot, OwnerJoinConfig{})
+		must(t, err)
+		if !applied {
+			t.Fatal("the current clean join was not accepted")
+		}
+	}
+	var fRun, gRun OwnerRun
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		fRun, err = start(tx, f, first)
+		must(t, err)
+		gRun, err = start(tx, g, second)
+		must(t, err)
+	})
+	parsedID, err := ParseOwnerRunID(fRun.ID.String())
+	must(t, err)
+	if parsedID != fRun.ID || parsedID.Task() != f || parsedID.Attempt() != 1 {
+		t.Fatal("the owner-run ID did not survive its wire round trip")
+	}
+	for _, invalid := range []string{"", "not an id", fRun.ID.String() + "="} {
+		if _, err := ParseOwnerRunID(invalid); err == nil {
+			t.Fatalf("invalid owner-run ID %q was accepted", invalid)
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		v.Version = 2
+		for i := range tasks {
+			tasks[i].PlanVersion = 2
+		}
+		a := PlanTask{Issue: planIssue, Generation: 1, Task: "a", PlanVersion: 2, Owner: "architect", State: TaskWaiting}
+		putPlan(t, tx, v, append([]PlanTask{a}, tasks...), nil)
+		current, found := findTask(tx, f, false)
+		if !found || runFields(current).Claim != first || runFields(current).Attempt != runFields(fRun).Attempt {
+			t.Fatal("adding an earlier-sorting owner task reassigned the existing owner")
+		}
+	})
+	for _, tc := range []struct {
+		task  TaskID
+		token claim.Token
+	}{
+		{f, "legion-legion-legion-208-sub-owner-other"}, // The task already has an open run.
+		{h, first}, // A claim cannot be open on two tasks.
+	} {
+		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+		must(t, err)
+		_, err = start(tx, tc.task, tc.token)
+		_ = tx.Rollback(ctx)
+		if err == nil {
+			t.Fatal("a second open owner run was accepted for an occupied task or claim")
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, tc := range []struct {
+			token claim.Token
+			task  string
+		}{{first, "f"}, {second, "g"}} {
+			r, ok := find(tx, 1, tc.token)
+			got := runFields(r)
+			if !ok || got.TaskID.Issue() != planIssue || got.TaskID.Generation() != 1 || got.TaskID.String() != tc.task ||
+				got.Attempt != 1 || got.Claim != tc.token || got.Role != "architect" ||
+				!got.StartedAt.Equal(planGivenAt) || got.EndedAt != nil || got.JoinedHead != "" {
+				t.Fatalf("owner run for %s = %+v, found %v", tc.task, got, ok)
+			}
+		}
+		if _, ok := find(tx, 2, first); ok {
+			t.Fatal("a claim from generation 1 appeared in generation 2")
+		}
+		if r, ok := findTask(tx, f, false); !ok || runFields(r).Attempt != runFields(fRun).Attempt || runFields(r).Claim != first {
+			t.Fatal("replaying the task did not find its existing owner run")
+		}
+		if finish(tx, fRun, "joined-f") {
+			t.Fatal("owner report passed without a completed join")
+		}
+		join(tx, fRun, "joined-f")
+		if finishAs(tx, fRun, second, "wrong-claim") {
+			t.Fatal("a sibling claim completed the other owner's run")
+		}
+		if _, ok := find(tx, 1, first); !ok {
+			t.Fatal("the wrong-claim completion changed the owner's open run")
+		}
+		if !finish(tx, fRun, "joined-f") {
+			t.Fatal("the current owner run did not accept its joined report")
+		}
+		var joined string
+		var ended *time.Time
+		must(t, tx.QueryRow(ctx, `select joined_head, ended_at from plan_owner_runs
+			where issue = $1 and generation = 1 and task = 'f' and attempt = 1`, planIssue).Scan(&joined, &ended))
+		if joined != "joined-f" || ended == nil {
+			t.Fatalf("finished owner run has joined head %q and end %v", joined, ended)
+		}
+		if _, ok := find(tx, 1, second); !ok {
+			t.Fatal("finishing f closed the concurrent owner of g")
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		next, err := start(tx, f, first)
+		must(t, err)
+		if got := runFields(next); got.Attempt != 2 {
+			t.Fatalf("the replacement attempt = %+v, want attempt 2", got)
+		}
+		if next.ID == fRun.ID {
+			t.Fatal("two owner attempts received the same opaque identity")
+		}
+		if finish(tx, fRun, "stale") {
+			t.Fatal("an old attempt ended its replacement")
+		}
+		if r, ok := find(tx, 1, first); !ok || runFields(r).Attempt != 2 {
+			t.Fatalf("the replacement owner run is not open: %+v, %v", runFields(r), ok)
+		}
+		join(tx, next, "joined-again")
+		join(tx, gRun, "joined-g")
+		if !finish(tx, next, "joined-again") || !finish(tx, gRun, "joined-g") {
+			t.Fatal("current owner reports did not end their own runs")
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		open, err := start(tx, f, first)
+		must(t, err)
+		before := runFields(open)
+		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 3, false))
+		if _, found := find(tx, 3, first); found {
+			t.Fatal("a fresh rerun inherited an open owner run")
+		}
+		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
+		if _, found := find(tx, 1, first); found {
+			t.Fatal("the carried owner run is still open in its old generation")
+		}
+		carried, found := find(tx, 2, first)
+		if !found {
+			t.Fatal("the carried generation lost its open owner run")
+		}
+		got := runFields(carried)
+		if got.TaskID.Issue() != planIssue || got.TaskID.Generation() != 2 || got.TaskID.String() != "f" ||
+			got.Attempt != before.Attempt || got.Claim != first || got.Role != before.Role ||
+			!got.StartedAt.Equal(before.StartedAt) || got.JoinedHead != before.JoinedHead {
+			t.Fatalf("carried owner run = %+v, want generation 2 with the original attempt and binding %+v", got, before)
+		}
+		if finish(tx, open, "stale-generation") {
+			t.Fatal("the old generation finished the carried owner run")
+		}
+		join(tx, carried, "joined-carried")
+		if !finish(tx, carried, "joined-carried") {
+			t.Fatal("the carried owner run could not finish")
+		}
+		carriedTask := taskOf(t, tx, planIssue, 2, "f").ID
+		resumed, err := start(tx, carriedTask, first)
+		must(t, err)
+		if !stop(tx, resumed) || stop(tx, resumed) {
+			t.Fatal("system stop did not stop the current attempt exactly once")
+		}
+		var stoppedHead string
+		var stoppedAt *time.Time
+		must(t, tx.QueryRow(ctx, `select coalesce(joined_head, ''), ended_at from plan_owner_runs
+			where issue = $1 and generation = 2 and task = 'f' and attempt = $2`,
+			planIssue, runFields(resumed).Attempt).Scan(&stoppedHead, &stoppedAt))
+		if stoppedHead != "" || stoppedAt == nil {
+			t.Fatalf("a system stop recorded head %q and end %v", stoppedHead, stoppedAt)
+		}
+		if _, found := findTask(tx, carriedTask, false); found {
+			t.Fatal("the stopped owner attempt is still open")
+		}
+		if latest, found := findTask(tx, carriedTask, true); !found || runFields(latest).Claim != first ||
+			runFields(latest).Attempt != runFields(resumed).Attempt {
+			t.Fatal("latest owner run did not retain the stopped attempt's claim")
+		}
+		replacement, err := start(tx, carriedTask, first)
+		must(t, err)
+		if replacement.ID == resumed.ID {
+			t.Fatal("resuming the same claim reused the stopped attempt's identity")
+		}
+		if stop(tx, resumed) || finish(tx, resumed, "late-report") {
+			t.Fatal("the stopped attempt stopped or reported for its replacement")
+		}
+		if latest, found := findTask(tx, carriedTask, false); !found ||
+			runFields(latest).Attempt != runFields(replacement).Attempt {
+			t.Fatal("the replacement owner did not stay open")
+		}
+	})
+}
+
+func TestOwnerPlaceHasRunningStandingWithoutADeclaredStep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	v, _, _ := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
+	task := PlanTask{Issue: planIssue, Generation: 1, Task: "f", PlanVersion: 1, Owner: "architect", State: TaskWaiting}
+	owner := TaskPlace{Kind: PlaceOwner}
+	inTx(t, st, func(tx pgx.Tx) {
+		putPlan(t, tx, v, []PlanTask{task}, nil)
+		id := taskOf(t, tx, planIssue, 1, "f").ID
+		must(t, records.MoveTask(ctx, tx, id, owner, TaskRunning))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		stored := readPlan(t, tx, planIssue, 1)
+		got, ok := stored.TaskOf("f")
+		if !ok || got.State != TaskRunning || got.Place != owner || !got.Place.Started() {
+			t.Fatalf("owner task = %+v, found %v, want a started owner at position zero", got, ok)
+		}
+		if at := PhaseAt(Line(stored.Steps["f"], false), got.Place, got.State); at != phase.Step {
+			t.Fatalf("running owner phase = %q, want %q", at, phase.Step)
+		}
+		if _, ok := StepAt(stored.Steps["f"], got.Place); ok || len(stored.Steps["f"]) != 0 {
+			t.Fatal("the owner act appeared as a declared plan step")
+		}
+		running, err := stored.Running()
+		must(t, err)
+		if len(running) != 0 {
+			t.Fatalf("the public step projection exposed an owner act: %+v", running)
+		}
+		var starts int
+		must(t, tx.QueryRow(ctx, `select count(*) from step_starts where issue = $1 and generation = 1 and task = 'f'`, planIssue).Scan(&starts))
+		if starts != 0 {
+			t.Fatalf("the owner act fabricated %d step starts", starts)
+		}
+	})
+}
+
+func TestOwnerJoinFencesTheCompletePartSnapshot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, records := migratedStore(t), NewStore()
+	v, _, _ := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
+	tasks := []PlanTask{
+		{Issue: planIssue, Generation: 1, Task: "f", PlanVersion: 1, Owner: "architect", State: TaskWaiting},
+		{Issue: planIssue, Generation: 1, Task: "a", PlanVersion: 1, PartOf: "f", State: TaskDone},
+		{Issue: planIssue, Generation: 1, Task: "b", PlanVersion: 1, PartOf: "f", State: TaskDone},
+		{Issue: planIssue, Generation: 1, Task: "c", PlanVersion: 1, PartOf: "f", Needs: []string{"a", "b"}, State: TaskDone},
+	}
+	const owner claim.Token = "legion-legion-legion-208-sub-owner-f"
+	var run OwnerRun
+	inTx(t, st, func(tx pgx.Tx) {
+		putPlan(t, tx, v, tasks, nil)
+		for _, id := range []string{"a", "b", "c"} {
+			must(t, records.SetPassedHead(ctx, tx, planIssue, 1, id, "head-"+id))
+		}
+		must(t, records.SetJoinedHeads(ctx, tx, planIssue, 1, "c", "joined-c", nil))
+		var err error
+		run, err = records.StartOwnerRun(ctx, tx, taskOf(t, tx, planIssue, 1, "f").ID, owner, "architect", planGivenAt)
+		must(t, err)
+	})
+	begin := func(tx pgx.Tx) OwnerJoin {
+		t.Helper()
+		snapshot, created, err := records.BeginOwnerJoin(ctx, tx, run.ID, owner, "branch", OwnerJoinConfig{})
+		must(t, err)
+		if !created {
+			t.Fatal("current part snapshot did not create a join")
+		}
+		return snapshot
+	}
+	stale := func(tx pgx.Tx, snapshot OwnerJoin) {
+		t.Helper()
+		current, err := records.OwnerJoinCurrent(ctx, tx, snapshot, OwnerJoinConfig{})
+		must(t, err)
+		if current {
+			t.Fatal("an obsolete join remained executable")
+		}
+		snapshot.Head = "obsolete"
+		applied, err := records.ApplyOwnerJoin(ctx, tx, snapshot, OwnerJoinConfig{})
+		must(t, err)
+		if applied {
+			t.Fatal("an obsolete join result was accepted")
+		}
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		snapshot := begin(tx)
+		if !reflect.DeepEqual(snapshot.SourceHeads, map[string]string{"c": "head-c", "work:c": "joined-c"}) ||
+			!reflect.DeepEqual(snapshot.PartHeads, map[string]string{"a": "head-a", "b": "head-b", "c": "head-c", "work:c": "joined-c"}) {
+			t.Fatalf("sink sources %v, all part heads %v", snapshot.SourceHeads, snapshot.PartHeads)
+		}
+		replay, created, err := records.BeginOwnerJoin(ctx, tx, run.ID, owner, "branch", OwnerJoinConfig{})
+		must(t, err)
+		if created || replay.Attempt != snapshot.Attempt || replay.Branch != snapshot.Branch {
+			t.Fatal("reconciliation changed the pending join")
+		}
+		v.Version = 2
+		for i := range tasks {
+			tasks[i].PlanVersion = 2
+		}
+		putPlan(t, tx, v, tasks, nil)
+		stale(tx, snapshot)
+		snapshot = begin(tx)
+		must(t, records.SetPassedHead(ctx, tx, planIssue, 1, "a", "new-head-a"))
+		stale(tx, snapshot)
+		snapshot = begin(tx)
+		snapshot.Head = "joined-result"
+		applied, err := records.ApplyOwnerJoin(ctx, tx, snapshot, OwnerJoinConfig{})
+		must(t, err)
+		if !applied {
+			t.Fatal("the current joined result was refused")
+		}
+		if finished, err := records.FinishOwnerRun(ctx, tx, run.ID, owner, OwnerReport{Head: "other-head", JoinAttempt: snapshot.Attempt, Verdict: "pass"}, OwnerJoinConfig{}); err != nil || finished != OwnerReportRefused {
+			t.Fatalf("a different joined head finished the run: %v, %v", finished, err)
+		}
+		must(t, records.SetPassedHead(ctx, tx, planIssue, 1, "a", "newer-head-a"))
+		if finished, err := records.FinishOwnerRun(ctx, tx, run.ID, owner, OwnerReport{Head: "joined-result", JoinAttempt: snapshot.Attempt, Verdict: "pass"}, OwnerJoinConfig{}); err != nil || finished != OwnerReportRefused {
+			t.Fatalf("a changed nonsink head finished an old join: %v, %v", finished, err)
+		}
+		oldEpoch := snapshot.Attempt
+		snapshot = begin(tx)
+		snapshot.Head = "joined-result"
+		applied, err = records.ApplyOwnerJoin(ctx, tx, snapshot, OwnerJoinConfig{})
+		must(t, err)
+		if !applied {
+			t.Fatal("the refreshed join was refused")
+		}
+		oldReport := OwnerReport{Head: snapshot.Head, JoinAttempt: oldEpoch, Verdict: "pass", Summary: "parts passed"}
+		if result, err := records.FinishOwnerRun(ctx, tx, run.ID, owner, oldReport, OwnerJoinConfig{}); err != nil || result != OwnerReportRefused {
+			t.Fatalf("an old epoch at the same head = %s, %v", result, err)
+		}
+		report := OwnerReport{Head: snapshot.Head, JoinAttempt: snapshot.Attempt, Verdict: "pass", Summary: "parts passed"}
+		finished, err := records.FinishOwnerRun(ctx, tx, run.ID, owner, report, OwnerJoinConfig{})
+		must(t, err)
+		if finished != OwnerReportApplied {
+			t.Fatal("the current joined report was refused")
+		}
+		if result, err := records.FinishOwnerRun(ctx, tx, run.ID, owner, report, OwnerJoinConfig{}); err != nil || result != OwnerReportReplayed {
+			t.Fatalf("exact retry = %s, %v, want replayed", result, err)
+		}
+		changed := report
+		changed.Summary = "different report"
+		if result, err := records.FinishOwnerRun(ctx, tx, run.ID, owner, changed, OwnerJoinConfig{}); err != nil || result != OwnerReportRefused {
+			t.Fatalf("changed retry = %s, %v, want refused", result, err)
+		}
+		if result, err := records.FinishOwnerRun(ctx, tx, run.ID, "different-claim", report, OwnerJoinConfig{}); err != nil || result != OwnerReportRefused {
+			t.Fatalf("wrong-claim retry = %s, %v, want refused", result, err)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		task := taskOf(t, tx, planIssue, 1, "f").ID
+		run, err = records.StartOwnerRun(ctx, tx, task, owner, "architect", planGivenAt)
+		must(t, err)
+		old := begin(tx)
+		stopped, err := records.StopOwnerRun(ctx, tx, run.ID)
+		must(t, err)
+		if !stopped {
+			t.Fatal("could not stop owner attempt")
+		}
+		run, err = records.StartOwnerRun(ctx, tx, task, owner, "architect", planGivenAt)
+		must(t, err)
+		stale(tx, old)
+		pending := begin(tx)
+		if pending.Branch == old.Branch {
+			t.Fatal("a replacement owner attempt reused the old join branch")
+		}
+		must(t, records.CarryPlan(ctx, tx, planIssue, 1, 2, true))
+		stale(tx, pending)
+		carried, found, err := records.OwnerRunOfClaim(ctx, tx, planIssue, 2, owner)
+		must(t, err)
+		if !found {
+			t.Fatal("the carried owner run is missing")
+		}
+		reissued, created, err := records.BeginOwnerJoin(ctx, tx, carried.ID, owner, "branch", OwnerJoinConfig{})
+		must(t, err)
+		if !created || reissued.Attempt <= pending.Attempt || reissued.Branch == pending.Branch {
+			t.Fatalf("carried pending join was not reissued: %+v", reissued)
+		}
+	})
+}
+
+// An owner join must snapshot the heads at which its non-descendant attesters read the owner's
+// parts, so later evidence that changes those read heads invalidates an earlier clean result even
+// though the part heads do not move.
+func TestOwnerJoinFencesRequiredAttestationHeads(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, records := migratedStore(t), NewStore()
+	v, _, _ := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
+	tasks := []PlanTask{
+		{Issue: planIssue, Generation: 1, Task: "f", PlanVersion: 1, Owner: "architect", State: TaskWaiting},
+		{Issue: planIssue, Generation: 1, Task: "a", PlanVersion: 1, PartOf: "f", State: TaskDone},
+		// t reviews a from outside the owner; h reads the owner itself and must be excluded.
+		{Issue: planIssue, Generation: 1, Task: "t", PlanVersion: 1, Needs: []string{"a"}, State: TaskDone},
+		{Issue: planIssue, Generation: 1, Task: "h", PlanVersion: 1, Needs: []string{"f"}, State: TaskWaiting},
+	}
+	const owner claim.Token = "legion-legion-legion-208-sub-owner-f"
+	attest := func(tx pgx.Tx, attester, read string, entry int64) {
+		must(t, records.PutAttestation(ctx, tx, Attestation{Issue: planIssue, Generation: 1, Task: "a",
+			Attester: attester, Position: 1, Entry: entry, Attempt: 1, SourceHead: "head-a", ReadHead: read, Verdict: "pass"}))
+	}
+	var run OwnerRun
+	inTx(t, st, func(tx pgx.Tx) {
+		for i := range tasks {
+			tasks[i].StepsByDefault = true
+		}
+		putPlan(t, tx, v, tasks, map[string][]PlanStep{
+			"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
+			"t": {{Position: 1, Role: "reviewer", Type: "testing"}},
+		})
+		must(t, records.SetPassedHead(ctx, tx, planIssue, 1, "a", "head-a"))
+		attest(tx, "t", "t-read", 1)
+		attest(tx, "h", "h-read", 1) // h reads f, so its evidence is excluded.
+		var err error
+		run, err = records.StartOwnerRun(ctx, tx, taskOf(t, tx, planIssue, 1, "f").ID, owner, "architect", planGivenAt)
+		must(t, err)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		snapshot, created, err := records.BeginOwnerJoin(ctx, tx, run.ID, owner, "branch", OwnerJoinConfig{})
+		must(t, err)
+		if !created {
+			t.Fatal("the owner join did not start")
+		}
+		if !reflect.DeepEqual(snapshot.AttestationHeads, map[string]string{"attestation:a:t:1": "t-read"}) {
+			t.Fatalf("attestation heads = %v, want only the external attester's read head", snapshot.AttestationHeads)
+		}
+		if ok, err := records.OwnerJoinCurrent(ctx, tx, snapshot, OwnerJoinConfig{}); err != nil || !ok {
+			t.Fatalf("a fresh join was not current: %v, %v", ok, err)
+		}
+		// The attester re-reads the owner at a new head; the part head is unchanged.
+		attest(tx, "t", "t-reread", 2)
+		if ok, err := records.OwnerJoinCurrent(ctx, tx, snapshot, OwnerJoinConfig{}); err != nil || ok {
+			t.Fatalf("a changed attestation read head left an old join current: %v, %v", ok, err)
+		}
+	})
 }
