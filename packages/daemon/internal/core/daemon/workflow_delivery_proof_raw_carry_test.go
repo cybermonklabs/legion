@@ -19,10 +19,10 @@ func TestWorkflowDeliveryRawTableCarryCannotDischargeStop(t *testing.T) {
 	}
 	state := workflow.State{Issue: issue, Tree: "LEG-1", Generation: 3, Owner: owner,
 		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"},
-		Tasks: []workflow.Task{{ID: "a", Line: line, At: 1, State: workflow.TaskRunning}},
-		Runs: []workflow.Run{{Task: "a", Place: 1, Role: "auditor", Claim: claim, Entry: 1, Given: true}},
-		Owed: []workflow.Owed{{Effect: 2, Claim: claim, Task: "a", Place: 1, Role: "auditor", Entry: 1}},
-		LastEffect: 2}
+		Tasks:       []workflow.Task{{ID: "a", Line: line, At: 1, State: workflow.TaskRunning}},
+		Runs:        []workflow.Run{{Task: "a", Place: 1, Role: "auditor", Claim: claim, Entry: 1, Given: true}},
+		Owed:        []workflow.Owed{{Effect: 2, Claim: claim, Task: "a", Place: 1, Role: "auditor", Entry: 1}},
+		LastEffect:  2}
 	table, _ := daemon.StepTable(l, daemon.Table{}, daemon.OpenEvent(900, core.Open{
 		Kind: workflow.ObligationStep, Subject: "LEG-7/a/1/auditor/1", Episode: 2,
 		Owner: owner, WorkLimit: core.DeliverBound,

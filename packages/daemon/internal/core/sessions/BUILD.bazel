@@ -24,6 +24,7 @@ go_library(
 go_test(
     name = "sessions_test",
     srcs = [
+        "cases_lean_test.go",
         "controller_want_lean_test.go",
         "defaults_test.go",
         "episodes_test.go",
@@ -33,7 +34,9 @@ go_test(
         "older_manifest_lean_test.go",
         "ops_test.go",
         "other_volume_lean_test.go",
+        "roundtrip_lean_test.go",
         "status_test.go",
+        "step_lean_test.go",
         "step_test.go",
         "wait_subject_lean_test.go",
         "waits_test.go",
@@ -43,6 +46,9 @@ go_test(
     embed = [":sessions"],
     deps = [
         "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/leancodec",
+        "//packages/daemon/internal/core/leanlink",
+        "//packages/daemon/internal/core/sessions/leancopy",
         "//packages/daemon/internal/runtime",
     ],
 )
