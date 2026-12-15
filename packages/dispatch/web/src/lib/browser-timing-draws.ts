@@ -594,9 +594,9 @@ export class BrowserDraws {
       if (finish()) done(draw, frameBound?.at, missed);
     };
     // Whether the last completion pass found the result still drawing: a visible body's Markdown
-    // pending, a visible picture still loading, a stand-in for replies still to draw in view, or
-    // names the agent registry has not settled. No frame bound is taken then, so the one-second
-    // wait for a native paint starts only once the result is drawn.
+    // pending, a visible picture still loading, a stand-in for replies still to draw in view, or a
+    // byline in view whose session the agent registry has not settled. No frame bound is taken
+    // then, so the one-second wait for a native paint starts only once the result is drawn.
     let drawing = false;
     const laterInView = (): boolean => {
       for (const later of root.querySelectorAll(`[${INBOX_OPEN_LATER_ATTRIBUTE}]`)) {
@@ -605,10 +605,8 @@ export class BrowserDraws {
       return false;
     };
     const namesPending = (): boolean => {
-      for (const naming of root.querySelectorAll(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`)) {
-        if (naming.closest(selector) !== null || naming.querySelector(selector) !== null) {
-          return true;
-        }
+      for (const byline of root.querySelectorAll(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`)) {
+        if (byline.closest(selector) !== null && visible(byline)) return true;
       }
       return false;
     };
@@ -619,8 +617,8 @@ export class BrowserDraws {
       const at = performance.now();
       if (journal !== undefined) journal.last = { at, check };
       const wasDrawing = drawing;
-      // A pass that stops at a body before it reaches the stand-ins or the naming hold still finds
-      // the result drawing while a stand-in is in view or names are unsettled.
+      // A pass that stops at a body before it reaches the stand-ins or the bylines still finds the
+      // result drawing while a stand-in, or a byline the registry has not settled, is in view.
       drawing =
         check === INBOX_OPEN_INCOMPLETE.pendingMarkdown ||
         check === INBOX_OPEN_INCOMPLETE.pictureLoading ||
@@ -709,8 +707,8 @@ export class BrowserDraws {
       }
       if (bodies === 0) return stopAt(INBOX_OPEN_INCOMPLETE.noBody);
       if (laterInView()) return stopAt(INBOX_OPEN_INCOMPLETE.laterShown);
-      // The bodies may all have painted, and a name drawn beside them still change once the
-      // registry settles; their paints are kept meanwhile.
+      // The bodies may all have painted, and a byline in view beside them still change its name or
+      // its state mark once the registry settles; their paints are kept meanwhile.
       if (namesPending()) return stopAt(INBOX_OPEN_INCOMPLETE.namesPending);
       const at = latestInboxPaint(visibleTargets, paints);
       if (at === undefined) {

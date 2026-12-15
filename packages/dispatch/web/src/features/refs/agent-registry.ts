@@ -70,9 +70,10 @@ export { readAgentStates, startAgentStatesRead } from "./agent-registry-store";
  * changes none. Each chunk is asked with its values sorted, so one set of names is one request
  * whatever order the page named them in. Its answer holds a live session's state with no
  * `last_seen`, so a heartbeat changes no answer. An Inbox open, whose completion waits for the
- * registry to settle for the names its result draws (`useRegistrySettled`), names them and sends
- * their read before its readers mount, at the press or at the answer that says what the result
- * will draw (`startAgentStatesRead`).
+ * registry to settle for the sessions its bylines in view name (`useRegistrySettled`), names the
+ * sessions its result will draw and sends their read before the bylines mount, at the press or at
+ * the answer that says what the result will draw (`startAgentStatesRead`), unless a full-list
+ * reader is open, whose read then answers for them.
  *
  * The full list (`GET /api/v1/agents`, `useAgentRows`) is read only by a reader of every session -
  * the Agents page, the machines' pages, the pickers and the compose dialogs - and only while it is
@@ -253,8 +254,9 @@ export function useAgentRegistry(
  * The registry for `names` (`useAgentRegistry`), and whether it has settled for them: they name
  * nothing, every read naming them has answered, or one of those reads has failed - its first
  * failed attempt is enough, since a retry waits out the server's `Retry-After` and what it would
- * bring is not waited for. With `follow` false the reader stops following failed attempts, which
- * a caller that has its answer no longer needs.
+ * bring is not waited for. Only the reads of the chunks holding `names` count, so a reader of one
+ * session, as a byline is, is not settled by a failed chunk that does not hold it. With `follow`
+ * false, or once a read has answered, the reader does not follow failed attempts.
  */
 export function useRegistrySettled(
   names: RegistryNames,
@@ -264,7 +266,10 @@ export function useRegistrySettled(
   const { page } = registryOf(client);
   const registry = useAgentRegistry(names);
   const values = useNamedValues(names);
+  const answered = values.length === 0 || registry.known || registry.isError;
+  const following = follow && !answered;
   const attemptFailed = () => {
+    if (!following) return false;
     if (page.full.any()) {
       return (client.getQueryState(agentsQuery().queryKey)?.fetchFailureCount ?? 0) > 0;
     }
@@ -276,14 +281,11 @@ export function useRegistrySettled(
       );
   };
   const failed = useSyncExternalStore(
-    follow ? client.getQueryCache().subscribe : followNothing,
+    following ? client.getQueryCache().subscribe : followNothing,
     attemptFailed,
     attemptFailed
   );
-  return {
-    registry,
-    settled: values.length === 0 || registry.known || registry.isError || failed,
-  };
+  return { registry, settled: answered || failed };
 }
 
 /** One of the registry's lists as a view takes it: the rows of the last successful read through a

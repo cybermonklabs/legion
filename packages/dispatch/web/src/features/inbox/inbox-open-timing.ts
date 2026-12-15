@@ -8,7 +8,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { createContext, type RefObject, use, useLayoutEffect, useRef, useState } from "react";
+import { createContext, type RefObject, use, useLayoutEffect, useRef } from "react";
 
 import { api } from "../../api/client";
 import {
@@ -27,9 +27,8 @@ import {
   type InboxPressRoute,
   type NamedInboxPress,
 } from "../../lib/browser-timings";
-import { renewInboxOpenBodies } from "../../lib/inbox-open-paint";
-import { INBOX_OPEN_BODY_ATTRIBUTE, TIMING_MARK } from "../../lib/timing-contract";
-import { startAgentStatesRead, useRegistrySettled } from "../refs/agent-registry";
+import { TIMING_MARK } from "../../lib/timing-contract";
+import { startAgentStatesRead } from "../refs/agent-registry";
 import { commentQuery, messageQuery } from "../refs/reference-target";
 import { isSessionActor } from "../refs/SessionName";
 import { isDecisionAsk } from "./ask-decision";
@@ -245,90 +244,39 @@ function postSessions(
   return [...sessions];
 }
 
-/** The sessions a comment thread's bylines name, which its draw waits on the registry for. */
-export const commentSessions = (read: CommentRead) =>
+/** The sessions a comment thread's bylines name. */
+const commentSessions = (read: CommentRead) =>
   postSessions([read.comment, ...(read.replies ?? [])]);
 
-/** The sessions a message conversation's bylines name: an issue message thread's, and an Agent
- *  conversation's, whose own session its body adds. */
-export const messageSessions = (read: MessageRead) =>
+/** The sessions an issue message thread's bylines name. */
+const messageSessions = (read: MessageRead) =>
   postSessions([read.message, ...(read.replies ?? [])]);
 
 /** The sessions an ask's card names as it opens: its asker, its resolver and its replies'
  *  bylines, where its thread is at hand. */
-export const askSessions = ({
+const askSessions = ({
   ask,
   replies,
 }: Pick<AskRead, "ask"> & { readonly replies?: AskRead["replies"] }) =>
   postSessions(replies ?? [], [ask.author, ask.resolution?.actor]);
 
 /** `answer`, once the registry's read of `sessions`, the ones it names, is out: the open's
- *  completion waits for the registry to settle for them (`useInboxOpenNaming`), so the read goes
- *  out at the answer rather than once the result's readers mount. */
+ *  completion waits for the registry to settle for the sessions its bylines in view draw
+ *  (`useInboxOpenByline`), so the read goes out at the answer rather than once the bylines mount. */
 function namingSessions<T>(client: QueryClient, answer: T, sessions: readonly string[]): T {
   startAgentStatesRead(client, { sessions });
   return answer;
 }
 
-/** The sessions of a result whose own read has not answered: none yet. */
-const NO_SESSIONS: readonly string[] = [];
-
-/**
- * Whether the open waits for the registry to settle the names its result draws: the caller puts
- * `INBOX_OPEN_NAMING_ATTRIBUTE` on the result while this answers true, and the result watch does
- * not complete while it stands (`names_pending`). The result draws at once, with whatever names
- * the registry holds; `sessions` are the ones it names - bylines, an ask's asker and resolver -
- * and undefined while its own read has not answered. The registry has settled for them once it
- * has answered for each, listed or not, once an attempt of its read has failed, or at once where
- * they are none (`useRegistrySettled`). Settled for `id`, it stays so while `id` is shown.
- * Where settling renamed what was drawn - a session the registry titles now that it did not title
- * when the result first drew - the result's bodies take a fresh paint, so the open's mark is the
- * paint of the names now drawn. Where it renamed nothing, the paints the watch has already kept
- * stand and complete the open.
- */
-export function useInboxOpenNaming(
-  id: string,
-  sessions: readonly string[] | undefined,
+/** The selector each byline of `threadId`'s result takes part in `open` by
+ *  (`InboxOpenBylineContext`), while that open is timed: none otherwise, so a byline drawn with no
+ *  open, in the drawer's card say, holds and renews nothing. */
+export function inboxOpenBylines(
+  open: InboxOpenTiming | undefined,
+  threadId: string,
   target: "thread" | "ask" = "thread"
-): boolean {
-  const [settledFor, setSettledFor] = useState<string | undefined>(undefined);
-  const kept = settledFor === id;
-  const { registry, settled } = useRegistrySettled({ sessions: sessions ?? NO_SESSIONS }, !kept);
-  // The sessions the registry titled when the result first drew: a title it gives one of the
-  // others later renames what was drawn.
-  const [drawn, setDrawn] = useState<{
-    readonly id: string;
-    readonly titled: ReadonlySet<string>;
-  }>();
-  if (sessions !== undefined && drawn?.id !== id) {
-    const titled = sessions.filter((session) => registry.title(session) !== undefined);
-    setDrawn({ id, titled: new Set(titled) });
-  }
-  if (sessions !== undefined && settled && !kept) setSettledFor(id);
-  const naming = sessions !== undefined && !settled && !kept;
-  const titled = drawn?.id === id ? drawn.titled : undefined;
-  const renamed =
-    titled !== undefined &&
-    (sessions ?? NO_SESSIONS).some(
-      (session) => !titled.has(session) && registry.title(session) !== undefined
-    );
-  const waited = useRef<string | undefined>(undefined);
-  useLayoutEffect(() => {
-    if (naming) {
-      waited.current = id;
-      return;
-    }
-    if (waited.current !== id) return;
-    waited.current = undefined;
-    if (!renamed) return;
-    const result = inboxOpenResultSelector(id, target);
-    renewInboxOpenBodies(
-      [...document.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)].filter(
-        (body) => body.closest(result) !== null
-      )
-    );
-  }, [id, naming, renamed, target]);
-  return naming;
+): string | undefined {
+  return open === undefined ? undefined : inboxOpenResultSelector(threadId, target);
 }
 
 export const inboxCommentQuery = (threadId: string, read: InboxOpenReader = untimedRead) =>

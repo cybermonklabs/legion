@@ -15,6 +15,7 @@ import { type HeldNotifications, holdNotifications } from "../../__tests__/commi
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { spyOnRum } from "../../__tests__/first-screen-timing";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
@@ -43,6 +44,7 @@ import type {
   MyReplyThreadRow,
   Version,
 } from "../../api/types";
+import { beginNamedPress, identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
 import { claimInboxOpenRenewal } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_NAMING_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
@@ -58,7 +60,11 @@ import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { decisionReadinessQuery } from "./decision-readiness";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
-import { inboxOpenResultSelector } from "./inbox-open-timing";
+import {
+  type InboxOpenTiming,
+  inboxOpenResultSelector,
+  startInboxRowRead,
+} from "./inbox-open-timing";
 import { mockMissingCommentReads } from "./inbox-page-fixture";
 import type { InboxListRow } from "./list-row";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
@@ -370,11 +376,14 @@ function PhoneSlots({
 function renderPane({
   ask,
   createEditor,
+  openTiming,
   seed = () => {},
   slots = false,
 }: {
   ask: InboxRow;
   createEditor?: (inner: CreateEditor) => CreateEditor;
+  /** The open of the question the column draws, where a press timed one. */
+  openTiming?: InboxOpenTiming;
   seed?: (client: QueryClient) => void;
   slots?: boolean;
 }) {
@@ -417,6 +426,7 @@ function renderPane({
       <Profiler id="reading-pane" onRender={() => commits.count++}>
         <ReadingPane
           onAnswered={(id) => answered.push(id)}
+          openTiming={openTiming}
           row={{ ask: row, kind: "ask" }}
           viewer="alice"
         />
@@ -3003,9 +3013,12 @@ function renderThread(
   thread: MyReplyRow,
   {
     createEditor,
+    openTiming,
     seed = () => {},
   }: {
     createEditor?: (inner: CreateEditor) => CreateEditor;
+    /** The open of the thread the column draws, where a press timed one. */
+    openTiming?: InboxOpenTiming;
     seed?: (client: QueryClient) => void;
   } = {}
 ) {
@@ -3024,6 +3037,7 @@ function renderThread(
             <Profiler id="reading-pane" onRender={() => commits.count++}>
               <ReadingPane
                 onAnswered={() => {}}
+                openTiming={openTiming}
                 row={{ kind: "thread", thread: row }}
                 viewer="alice"
               />
@@ -5104,6 +5118,8 @@ test("a decision whose readiness stays out past the open's target is built on th
     seed: (client) => {
       seedDocument(client, document());
       client.setQueryData(["asks", "CORE-1"], [ask]);
+      // The press sends the registry's read of the asker (`startInboxRowRead`).
+      startInboxRowRead(client, { ask, kind: "ask" }, undefined);
     },
   });
   const inBlock = () =>
@@ -5882,6 +5898,27 @@ const ASKER: Agent = {
   title: "Release bot",
 };
 
+/** A timed Inbox open, as a press on the Inbox page makes one: the bylines of the result it opens
+ *  take part in it. No first screen is watched, so the open's result arms no paint watch. */
+function timedOpen(): { readonly open: InboxOpenTiming; readonly restore: () => void } {
+  const rum = spyOnRum("changed");
+  startBrowserVisit("/", "/", "inbox", undefined);
+  const press = beginNamedPress("dispatch.inbox.open", {
+    isTrusted: true,
+    target: globalThis.document.body,
+    timeStamp: performance.now(),
+    type: "click",
+  });
+  if (press?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
+  return {
+    open: { canTimeRead: () => false, isCurrent: () => true, press, ready: 0 },
+    restore() {
+      identifyBrowserUser(undefined);
+      rum.mockRestore();
+    },
+  };
+}
+
 /** Each kind of question whose result names its asker, and where the column draws it. An
  *  approval's result is its request's own words, which name nobody. */
 const askedResults = [
@@ -5917,7 +5954,10 @@ for (const { ask, kind, thread } of askedResults) {
         )
       );
     };
-    const { view } = thread ? renderThread(askThread(ask)) : renderPane({ ask });
+    const timed = timedOpen();
+    const { view } = thread
+      ? renderThread(askThread(ask), { openTiming: timed.open })
+      : renderPane({ ask, openTiming: timed.open });
     try {
       await waitFor(() => expect(result()).not.toBeNull());
       expect(waiting()).toBe(true);
@@ -5927,6 +5967,7 @@ for (const { ask, kind, thread } of askedResults) {
       await waitFor(() => expect(view.container.textContent).toContain("Release bot"));
     } finally {
       view.unmount();
+      timed.restore();
       statesRead.mockRestore();
       readiness.mockRestore();
       asks.mockRestore();
@@ -5938,8 +5979,10 @@ for (const { ask, kind, thread } of askedResults) {
 // press, so the open waits for nothing - no mark of waiting even in the commit the card mounts in.
 test("a question whose asker the registry has already answered for puts no mark of waiting on its card", () => {
   const ask = issueAsk();
+  const timed = timedOpen();
   const { view } = renderPane({
     ask,
+    openTiming: timed.open,
     seed: (client) => client.setQueryData(agentStatesQuery(["session:session-1"]).queryKey, []),
   });
   try {
@@ -5947,5 +5990,6 @@ test("a question whose asker the registry has already answered for puts no mark 
     expect(view.container.querySelector(`[${INBOX_OPEN_NAMING_ATTRIBUTE}]`)).toBeNull();
   } finally {
     view.unmount();
+    timed.restore();
   }
 });

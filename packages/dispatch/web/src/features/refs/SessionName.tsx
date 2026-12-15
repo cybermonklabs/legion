@@ -4,10 +4,12 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
-import type { MouseEventHandler, ReactNode } from "react";
+import { type MouseEventHandler, type ReactNode, useContext } from "react";
 
 import type { Actor } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
+import { InboxOpenBylineContext, useInboxOpenByline } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   focusVisibleRing,
   linkHoverText,
@@ -19,7 +21,7 @@ import {
   stalledDotBorder,
   unknownDotBorder,
 } from "../../theme/shell-classes";
-import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
+import { type AgentRegistry, type AgentState, useRegistrySettled } from "./agent-registry";
 import { buildAgentLivePath } from "./page-routes";
 import { relativeTimeLabel } from "./relative-time";
 import { WorkspaceLink } from "./WorkspaceLink";
@@ -244,9 +246,11 @@ export function SessionAgentName({
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  const registry = useAgentRegistry({
-    sessions: ["actor" in subject ? subject.actor.id : subject.sessionId],
-  });
+  const result = useContext(InboxOpenBylineContext);
+  const { registry, settled } = useRegistrySettled(
+    { sessions: ["actor" in subject ? subject.actor.id : subject.sessionId] },
+    result !== undefined
+  );
   const { attribution, sessionId } = resolveAgent(subject, registry);
   // Every form names a session by the one rule for a drawn session name, whether the host gave
   // the session's actor or its bare id: inside `NoTooltips` by a title, else the page's word, and
@@ -257,6 +261,7 @@ export function SessionAgentName({
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
   const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
   const state = registry.state(sessionId);
+  const { naming, ref } = useInboxOpenByline(result, `${state} ${name}${attribution}`, settled);
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });
 
@@ -306,6 +311,8 @@ export function SessionAgentName({
       className={className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}
       data-agent-name={sessionId}
       data-agent-state={state}
+      ref={ref}
+      {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: naming ? "" : undefined }}
       title={tooltips && name === shortSessionId(sessionId) ? sessionId : undefined}
       {...(fallbackMark === undefined ? page?.authorText : undefined)}
     >

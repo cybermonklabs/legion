@@ -1,9 +1,11 @@
 import {
   createContext,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -50,6 +52,48 @@ export function useInboxOpenElementTiming(): string | undefined {
   const threadId = useContext(InboxOpenPaintContext);
   const bodyId = useId();
   return threadId === undefined ? undefined : inboxOpenElementTiming(threadId, bodyId);
+}
+
+/** The selector of the Inbox open's result the bylines under it are drawn in, set while that open
+ *  is timed: each byline takes part in the open as `useInboxOpenByline` says. */
+export const InboxOpenBylineContext = createContext<string | undefined>(undefined);
+
+/**
+ * A session byline's part in the Inbox open whose result it is drawn in. `result` is that result's
+ * selector (`InboxOpenBylineContext`), `drawn` what the byline shows - its name and its state mark -
+ * and `settled` whether the agent registry has settled for its session. While it has not, the
+ * byline is `naming`: it carries `INBOX_OPEN_NAMING_ATTRIBUTE`, and the result watch does not
+ * complete while such a byline of the result is in view (`names_pending`). A folded reply, or one
+ * still behind a stand-in, draws no byline, so it holds nothing. Once settled, where the byline is
+ * in view and draws other than it drew while naming, the result's bodies take a fresh paint, so the
+ * open's mark is the paint of what the byline shows now. An answer always changes the state mark,
+ * from the dashed unknown to a known state, so a session the registry answers for repaints a byline
+ * in view even where its name stays; a failed read leaves the name and the mark as drawn.
+ */
+export function useInboxOpenByline(
+  result: string | undefined,
+  drawn: string,
+  settled: boolean
+): { readonly naming: boolean; readonly ref: RefObject<HTMLSpanElement | null> } {
+  const naming = result !== undefined && !settled;
+  const ref = useRef<HTMLSpanElement>(null);
+  const drawnWhileNaming = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (naming) {
+      drawnWhileNaming.current ??= drawn;
+      return;
+    }
+    const before = drawnWhileNaming.current;
+    drawnWhileNaming.current = undefined;
+    const byline = ref.current;
+    if (before === undefined || before === drawn || result === undefined || byline === null) {
+      return;
+    }
+    const around = byline.closest(result);
+    if (around === null || !visible(byline)) return;
+    renewInboxOpenBodies([...around.querySelectorAll(`[${INBOX_OPEN_BODY_ATTRIBUTE}]`)]);
+  }, [drawn, naming, result]);
+  return { naming, ref };
 }
 
 /** What a React-owned holder of a body's words or picture draws its element with. `ref` registers

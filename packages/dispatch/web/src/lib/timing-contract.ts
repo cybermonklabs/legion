@@ -48,9 +48,9 @@ export const INBOX_OPEN_BODY_ATTRIBUTE = "data-inbox-open-body";
 /** Stands in the result for the part of it the page draws after its first frames, so an open is
  *  not complete while it is in view. */
 export const INBOX_OPEN_LATER_ATTRIBUTE = "data-inbox-open-later";
-/** Stands on the result, or on an element around it, while the agent registry has not settled
- *  for the sessions the result names (`useInboxOpenNaming`), so an open is not complete while the
- *  names it draws can still change. */
+/** Stands on a session's byline in an Inbox open's result while the agent registry has not
+ *  settled for that session (`useInboxOpenByline`), so an open is not complete while a byline in
+ *  view can still change what it draws: its name, or its state mark. */
 export const INBOX_OPEN_NAMING_ATTRIBUTE = "data-inbox-open-naming";
 
 const INBOX_OPEN_TIMING = "inbox-open:";

@@ -17,8 +17,12 @@ import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
-import { InboxOpenPaintScope, renewInboxOpenBodies } from "../../lib/inbox-open-paint";
-import { INBOX_OPEN_BODY_ATTRIBUTE, INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
+import {
+  InboxOpenBylineContext,
+  InboxOpenPaintScope,
+  renewInboxOpenBodies,
+} from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
@@ -43,11 +47,10 @@ import { AskCard } from "./AskCard";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import {
-  askSessions,
   InboxOpenContext,
   type InboxOpenTiming,
+  inboxOpenBylines,
   inboxOpenResultSelector,
-  useInboxOpenNaming,
   useInboxOpenResult,
 } from "./inbox-open-timing";
 import { type InboxListRow, rowId } from "./list-row";
@@ -104,23 +107,18 @@ interface PaneFlowProps {
  *  whose document it could not open. One card per question: the card holds the answer the
  *  reader gave in it, so the next question selected is a card of its own rather than this one
  *  showing that answer. Its hand-on, and the answer or decline it sent, are the Inbox's writes,
- *  by ask, so the card drawn for the question again shows any of them still out or refused. The
- *  card names its asker, its resolver and its replies' authors, so the open waits for the
- *  registry to settle them (`useInboxOpenNaming`) on the box around it, which lays out nothing. */
+ *  by ask, so the card drawn for the question again shows any of them still out or refused. */
 function QuestionCard({ ask, onAnswered }: Pick<PaneFlowProps, "ask" | "onAnswered">): ReactNode {
-  const naming = useInboxOpenNaming(ask.id, askSessions({ ask, ...ask.thread }), "ask");
   return (
-    <div className="contents" {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: naming ? "" : undefined }}>
-      <InboxOpenPaintScope threadId={ask.id}>
-        <AskCard
-          ask={ask}
-          initialThread={{ ask, ...ask.thread }}
-          key={ask.id}
-          onAnswered={onAnswered}
-          variant="full"
-        />
-      </InboxOpenPaintScope>
-    </div>
+    <InboxOpenPaintScope threadId={ask.id}>
+      <AskCard
+        ask={ask}
+        initialThread={{ ask, ...ask.thread }}
+        key={ask.id}
+        onAnswered={onAnswered}
+        variant="full"
+      />
+    </InboxOpenPaintScope>
   );
 }
 
@@ -688,12 +686,17 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
   // One tree for every row, so the document's owner stays where it is as the reader moves from
   // a thread to a question of the same document. Only a thread's flow reads the open from this
   // context: a card's open is timed above, and an approval's and a decision's by their flows,
-  // from the `open` each is passed.
+  // from the `open` each is passed. A question's bylines take part in its open here; a thread's
+  // body gives its own (`ThreadBody`).
   return (
     <InboxOpenContext value={row.kind === "thread" ? openTiming : undefined}>
-      <DocumentOwner>
-        <ReadingFlow onAnswered={onAnswered} openTiming={openTiming} row={row} viewer={viewer} />
-      </DocumentOwner>
+      <InboxOpenBylineContext
+        value={row.kind === "ask" ? inboxOpenBylines(openTiming, rowId(row), "ask") : undefined}
+      >
+        <DocumentOwner>
+          <ReadingFlow onAnswered={onAnswered} openTiming={openTiming} row={row} viewer={viewer} />
+        </DocumentOwner>
+      </InboxOpenBylineContext>
     </InboxOpenContext>
   );
 }

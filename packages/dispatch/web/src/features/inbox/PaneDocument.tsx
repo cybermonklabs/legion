@@ -34,12 +34,8 @@ import { askThreadQuery, issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, Ask, AskRead, AskWithTrees, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
-import {
-  INBOX_OPEN_BODY_ATTRIBUTE,
-  INBOX_OPEN_NAMING_ATTRIBUTE,
-  PRESS_LIMIT_MS,
-} from "../../lib/timing-contract";
+import { InboxOpenBylineContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
 import { quoteAccentBorder } from "../../theme/classes";
 import {
   borderDefault,
@@ -84,10 +80,9 @@ import {
   DocumentThreadPlacementContext,
 } from "./document-thread-placement";
 import {
-  askSessions,
   InboxOpenContext,
   type InboxOpenTiming,
-  useInboxOpenNaming,
+  inboxOpenBylines,
   useInboxOpenResult,
 } from "./inbox-open-timing";
 import { holdSection, type SectionHold } from "./pane-placement";
@@ -1178,15 +1173,6 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     initialData: decision?.initialThread,
   });
   const decisionAsk = decision === undefined ? undefined : (askThread.data?.ask ?? decision.ask);
-  // The decision's card names its asker and its exchange's authors, so the open waits for the
-  // registry to settle them (`useInboxOpenNaming`), marked on whatever holds the decision: its early
-  // form, its document, its retired text. The decision draws as it would without the mark.
-  const naming = useInboxOpenNaming(
-    item,
-    decisionAsk === undefined ? [] : askSessions(askThread.data ?? { ask: decisionAsk }),
-    "ask"
-  );
-  const namingMark = { [INBOX_OPEN_NAMING_ATTRIBUTE]: naming ? "" : undefined };
   // Where the readiness read fails, the document's present read says whether it is retired: the
   // server's own fact, with no room. A refusal of that read says nothing of retirement.
   const retirementRead = useQuery({
@@ -1564,7 +1550,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     }
     if (footerInBlock) return null;
     return (
-      <div data-inbox-pane-body={paneBody} data-inbox-pane-early="" {...namingMark}>
+      <div data-inbox-pane-body={paneBody} data-inbox-pane-early="">
         <InboxOpenPaintScope threadId={item}>
           <section
             aria-label="Decision"
@@ -1627,11 +1613,10 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
           holdQuestion={holdQuestion}
           hold={holdUnderBlock}
           item={item}
-          naming={naming}
         />
       ) : null}
       {drawsDocument ? (
-        <div data-inbox-pane-body={paneBody} {...namingMark}>
+        <div data-inbox-pane-body={paneBody}>
           {builds ? (
             <PaneDocument
               anchoredThread={
@@ -1717,7 +1702,13 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       scroller={document.scroller}
       sectionBar={fallsBack ? undefined : document.sectionBar}
     >
-      {body}
+      {/* The decision's bylines - its asker's and its exchange's - take part in its open
+          wherever it is drawn: its early form, its placed block, its retired text. */}
+      <InboxOpenBylineContext
+        value={decision === undefined ? undefined : inboxOpenBylines(decision.open, item, "ask")}
+      >
+        {body}
+      </InboxOpenBylineContext>
     </PaneFrame>
   );
 });
@@ -1736,7 +1727,6 @@ function RetiredContext({
   holdQuestion,
   hold,
   item,
-  naming,
 }: {
   artifactId: string;
   blockId: string;
@@ -1744,8 +1734,6 @@ function RetiredContext({
   holdQuestion: (target: HTMLElement) => (() => void) | undefined;
   hold: (target: HTMLElement) => (() => void) | undefined;
   item: string;
-  /** Whether the open waits for the registry to settle the decision's names. */
-  naming: boolean;
 }): ReactNode {
   const text = useQuery({
     queryFn: () => api.getArtifactTextWithBlocks(artifactId),
@@ -1785,10 +1773,7 @@ function RetiredContext({
     setSlots({ footer: footerSlot, header: headerSlot });
   }, [blockId, item, text.data]);
   return (
-    <div
-      data-inbox-retired-context=""
-      {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: naming ? "" : undefined }}
-    >
+    <div data-inbox-retired-context="">
       {text.isError ? (
         <p className={`mt-2 text-sm ${dangerText}`}>
           The document's current text could not be read.
