@@ -474,8 +474,6 @@ let proxyRequests: readonly Requested[] = [];
 let canaryConnections = -1;
 let withoutArchive: Run;
 
-// Creating the database, writing the fixture and spawning the script take longer than the five
-// seconds a hook is given by default, whenever the server answers slowly.
 beforeAll(async () => {
   await admin.unsafe(`create database ${DATABASE} strategy file_copy`);
   await createTables(store);
