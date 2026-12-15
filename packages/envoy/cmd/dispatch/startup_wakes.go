@@ -99,6 +99,11 @@ func (startup *startupState) configureWakes() {
 	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
+	// The answer hold's memory of its names (configureRuntime), registered here because a hub
+	// takes no registration once it runs: each write that moves what a caller sees of one session
+	// or person drops what this process decided of that name, and each connection starts it again,
+	// since Postgres replays no notification sent while nothing listened (api.AnswerNames).
+	startup.answerNames.Listen(listenerHub)
 	startup.listenerHub = listenerHub
 	startup.wakes = startupWakes{
 		embeddings:           embeddingsWake,
