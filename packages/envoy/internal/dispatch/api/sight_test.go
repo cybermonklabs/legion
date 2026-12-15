@@ -1,0 +1,386 @@
+package api
+
+// sight_test.go holds the sight gate (sight.go) to its classes: register refuses a table whose
+// classes the gate cannot hold, every row of the table answers a caller that does not see the row
+// its path names as one nobody holds, the rows held until a project is private refuse every caller
+// once one is, a prefix of a hidden row matches nothing, and a kept list answer is keyed by what its
+// caller sees.
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// The fixture's projects and people. SEEN is public and its list names sightRestricted, a
+// restricted member; HIDDEN is private, owned by alice, and its list names sightControl. Neither
+// list names sightOutsider, a full member.
+const (
+	sightSeen       = "SEEN"
+	sightHidden     = "HIDDEN"
+	sightControl    = "sight-control"
+	sightOutsider   = "sight-outsider"
+	sightRestricted = "sight-restricted"
+)
+
+// sightFixture is a server holding SEEN and HIDDEN, each with an issue, a project document, an ask,
+// a comment and a message on its issue, and HIDDEN's issue with a check result.
+type sightFixture struct {
+	rig            *brokerTokenRig
+	seen, hidden   projectFixture
+	hiddenNoLonger func(t *testing.T)
+}
+
+// newSightFixture builds the fixture on a server with its test hooks in, so its table is the
+// largest any server mounts.
+func newSightFixture(t *testing.T) *sightFixture {
+	t.Helper()
+	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+	fixture := &sightFixture{rig: rig}
+	fixture.seen = seedProject(t, rig, sightSeen, "Seen")
+	fixture.hidden = seedCheckResult(t, rig, seedProject(t, rig, sightHidden, "Hidden"))
+	ctx := context.Background()
+	by := model.Actor{Kind: "user", ID: "alice"}
+	accessWrite(t, rig.database, "make HIDDEN private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, sightHidden, "alice", by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, sightHidden, model.ProjectPrivate, by)
+		return err
+	})
+	seedMember(t, rig.database, rig.deps, sightControl, "full", sightHidden)
+	seedMember(t, rig.database, rig.deps, sightOutsider, "full", "")
+	seedMember(t, rig.database, rig.deps, sightRestricted, "restricted", sightSeen)
+	fixture.hiddenNoLonger = func(t *testing.T) {
+		t.Helper()
+		accessWrite(t, rig.database, "make HIDDEN public", func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, sightHidden, model.ProjectPublic, by)
+			return err
+		})
+	}
+	return fixture
+}
+
+// value is the value of HIDDEN's fixture that a route's wildcard names: the project's key where
+// the path names a project, the issue's key for every other {key}, and for an {id} the row of the
+// kind the path names or the route's ID resolves.
+func (f *sightFixture) value(route apiRoute, wildcard string, of projectFixture) string {
+	switch wildcard {
+	case "key":
+		if route.ProjectOf == projectPathProject {
+			return of.key
+		}
+		return of.issue
+	case "id":
+		kind := ""
+		if route.IDs != nil {
+			kind = route.IDs.Kind
+		}
+		switch {
+		case route.ProjectOf == projectPathArtifact || kind == "artifact":
+			return of.document
+		case route.ProjectOf == projectPathAsk || kind == "ask":
+			return of.ask
+		case route.ProjectOf == projectPathComment || kind == "comment":
+			return of.comment
+		case route.ProjectOf == projectPathMessage || kind == "message":
+			return of.message
+		case route.ProjectOf == projectPathResult:
+			return of.result
+		}
+	}
+	return "x"
+}
+
+// path is route's pattern with each wildcard filled from of (value), and the {id} the path's row
+// is written as its first eight characters where short is set.
+func (f *sightFixture) path(route apiRoute, of projectFixture, short bool) string {
+	path := route.Pattern
+	for _, name := range patternWildcards(route.Pattern) {
+		value := f.value(route, name, of)
+		if short && name == "id" {
+			value = value[:8]
+		}
+		path = strings.ReplaceAll(path, "{"+name+"}", value)
+		path = strings.ReplaceAll(path, "{"+name+"...}", value)
+	}
+	return path
+}
+
+// request is route's probe at path as login at a browser, with its probe body and a key of its own.
+func sightRequest(route apiRoute, path, login string) *http.Request {
+	request := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", login)
+	request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+	return request
+}
+
+// gateRefusal is the refusal the sight gate answers route: the 404 of a row nobody holds on a
+// sightPath route, and 403 RESTRICTED_MEMBER on every other route that refuses.
+func gateRefusal(route apiRoute) (int, string, string) {
+	if route.Sight == sightPath {
+		code, noun := sightNotFound(route)
+		name, status, _ := codePair(route.Version, code)
+		return status, name, noun + " not found"
+	}
+	name, status, _ := codePair(route.Version, apicode.RestrictedMember)
+	return status, name, ""
+}
+
+// refusedByTheGate reports whether response is the gate's refusal of route.
+func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool {
+	status, code, message := gateRefusal(route)
+	refusal := gateRefusalOf(response)
+	return response.Code == status && refusal.Code == code && (message == "" || refusal.Error == message)
+}
+
+// sightWalkWant is what one viewer is to meet on one row: the gate's refusal, or the gate passing
+// it on to what lies behind.
+func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bool) {
+	switch route.Sight {
+	case sightPath:
+		return login != sightControl && (hiddenPrivate || login == sightRestricted)
+	case sightUntilPrivate:
+		return hiddenPrivate || login == sightRestricted
+	case sightOpenOnly:
+		return login == sightRestricted
+	}
+	return false
+}
+
+// TestEveryRowHoldsAHiddenViewerByItsClass builds every row's own chain as register does
+// (routeHandler), test hooks in, with the row's handler replaced by a counter, and sends each, at
+// HIDDEN's values, as sightRestricted, sightOutsider and sightControl, once while HIDDEN is private
+// and once after it turned public, and again with the {id} the path's row is written as eight
+// characters. A viewer the row's class refuses (sightWalkWant) meets the gate's refusal and the
+// handler runs no time; every other meets no refusal of the gate, and a read's handler runs once.
+// A write behind the gate may be refused by its own decoder or keyed layer for the probe body, so
+// a write is held to meeting no refusal of the gate. Each pass's count is held to the rows the
+// server mounts.
+func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
+	t.Parallel()
+	fixture := newSightFixture(t)
+	table := fixture.rig.served.routes()
+	mounted := len(fixture.rig.served.routeIndex) + len(fixture.rig.served.routeIndexV2)
+	walk := func(t *testing.T, hiddenPrivate bool) {
+		t.Helper()
+		walked, ran := 0, 0
+		for _, route := range table {
+			name := route.Method + " " + route.Pattern
+			spellings := []bool{false}
+			if row, held := sightStatements[route.ProjectOf]; held && row.kind != "" && route.IDs != nil && route.IDs.Kind == row.kind {
+				spellings = append(spellings, true)
+			}
+			for _, short := range spellings {
+				path := fixture.path(route, fixture.hidden, short)
+				for _, login := range []string{sightRestricted, sightOutsider, sightControl} {
+					runs := 0
+					probed := route
+					probed.Handler = func(w http.ResponseWriter, _ *http.Request) {
+						runs++
+						w.WriteHeader(http.StatusNoContent)
+					}
+					response := httptest.NewRecorder()
+					fixture.rig.served.routeHandler(probed).ServeHTTP(response, sightRequest(route, path, login))
+					refused := sightWalkWant(route, login, hiddenPrivate)
+					switch {
+					case refused && short && route.Sight == sightPath:
+						// A prefix of a row the caller does not see matches nothing in the prefix
+						// layer, which answers the route's own 404 for an id nobody holds.
+						if runs != 0 || response.Code != http.StatusNotFound {
+							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want the 404 of an id nobody holds",
+								name, path, login, runs, response.Code, response.Body.String())
+						}
+					case refused:
+						if runs != 0 || !refusedByTheGate(route, response) {
+							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want the gate's refusal",
+								name, route.Sight, path, login, runs, response.Code, response.Body.String())
+						}
+					case refusedByTheGate(route, response):
+						t.Errorf("%s (%s) at %s as %s: the gate refused it (%d %s); want it passed on",
+							name, route.Sight, path, login, response.Code, response.Body.String())
+					case route.Method == http.MethodGet && runs != 1:
+						t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want once",
+							name, route.Sight, path, login, runs, response.Code, response.Body.String())
+					}
+					ran += runs
+				}
+			}
+			walked++
+		}
+		if walked == 0 || walked != mounted {
+			t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
+		}
+		if ran == 0 {
+			t.Fatal("no handler ran: a walk that every gate refused proves nothing of what it passes")
+		}
+		t.Logf("walked %d rows; %d handler runs", walked, ran)
+	}
+	t.Run("HIDDEN private", func(t *testing.T) { walk(t, true) })
+	fixture.hiddenNoLonger(t)
+	t.Run("no project private", func(t *testing.T) { walk(t, false) })
+}
+
+// TestAWriteToAHiddenRowAnswersAsMissing: sightOutsider's cookie and personal token, comment on
+// HIDDEN's issue and reply to its message, and each gets the status and code the same write gets
+// at a row nobody holds; sightControl's comment is taken.
+func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
+	t.Parallel()
+	fixture := newSightFixture(t)
+	handler := fixture.rig.handler
+	token := mintPersonalToken(t, handler, sightOutsider, "a writer", []string{model.ScopePerson}).Token
+	writes := []struct{ hidden, missing string }{
+		{"/api/v2/issues/" + fixture.hidden.issue + "/comments", "/api/v2/issues/" + sightHidden + "-404/comments"},
+		{"/api/v2/messages/" + fixture.hidden.message + "/replies", "/api/v2/messages/" + uuid.NewString() + "/replies"},
+	}
+	body := map[string]any{"body": "A write that reaches nothing."}
+	for _, write := range writes {
+		for name, send := range map[string]func(path string) *httptest.ResponseRecorder{
+			"cookie": func(path string) *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodPost, path, body, sightOutsider)
+			},
+			"personal token": func(path string) *httptest.ResponseRecorder {
+				return tokenRequest(t, handler, http.MethodPost, path, body, token, "")
+			},
+		} {
+			hidden, missing := send(write.hidden), send(write.missing)
+			if hidden.Code != missing.Code || gateRefusalOf(hidden).Code != gateRefusalOf(missing).Code || hidden.Code < http.StatusBadRequest {
+				t.Errorf("%s by %s's %s: %d %s, and at a row nobody holds %d %s; want one refusal",
+					write.hidden, sightOutsider, name, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+			}
+		}
+	}
+	if taken := dispatchRequest(t, handler, http.MethodPost, writes[0].hidden, body, sightControl); taken.Code != http.StatusCreated {
+		t.Fatalf("%s by %s, who sees HIDDEN: %d %s, want 201", writes[0].hidden, sightControl, taken.Code, taken.Body.String())
+	}
+}
+
+// TestAPrefixOfAHiddenRowMatchesNothing: eight characters of HIDDEN's comment's id answer
+// sightOutsider exactly as eight characters no comment's id starts with, and sightControl reads the
+// comment through them.
+func TestAPrefixOfAHiddenRowMatchesNothing(t *testing.T) {
+	t.Parallel()
+	fixture := newSightFixture(t)
+	handler := fixture.rig.handler
+	nobody := "ffffffff"
+	if strings.HasPrefix(fixture.hidden.comment, nobody) {
+		nobody = "00000000"
+	}
+	hidden := dispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+fixture.hidden.comment[:8], nil, sightOutsider)
+	missing := dispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+nobody, nil, sightOutsider)
+	if hidden.Code != http.StatusNotFound || hidden.Code != missing.Code || gateRefusalOf(hidden).Code != gateRefusalOf(missing).Code ||
+		strings.Contains(hidden.Body.String(), fixture.hidden.comment) {
+		t.Errorf("a prefix of HIDDEN's comment as %s: %d %s; a prefix nobody's id starts with: %d %s; want one 404",
+			sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+	}
+	if seen := dispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+fixture.hidden.comment[:8], nil, sightControl); seen.Code != http.StatusOK ||
+		!strings.Contains(seen.Body.String(), fixture.hidden.comment) {
+		t.Fatalf("a prefix of HIDDEN's comment as %s: %d %s, want the comment", sightControl, seen.Code, seen.Body.String())
+	}
+}
+
+// TestRegisterRefusesARouteWithNoSightClass: register refuses the table with one route's class
+// taken away, naming that route, and mounts the table as it stands.
+//
+// Not parallel: it replaces the package's route declarations (withRouteRegistry).
+func TestRegisterRefusesARouteWithNoSightClass(t *testing.T) {
+	if refusal := registerRefusal(t); refusal != "" {
+		t.Fatalf("register refused the table as it stands: %s", refusal)
+	}
+	refusal := plantedRefusal(t, routeChange{route: "GET /api/v1/whoami", change: func(route *routeDecl) { route.Sight = sightUnset }})
+	if !strings.Contains(refusal, "GET /api/v1/whoami: no sight class") {
+		t.Fatalf("register with GET /api/v1/whoami unclassed refused %q, want the route named", refusal)
+	}
+}
+
+// TestEachSightRuleRefusesTheRowThatBreaksIt holds each rule of sightClassRefusals to the made-up
+// row that breaks it, and to a row of the same shape that keeps it.
+func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
+	t.Parallel()
+	row := func(method, pattern string, auth routeAuth, scope writeScope, sight sightClass) apiRoute {
+		return mountRow(routeRow{Method: method, Pattern: pattern, Auth: auth, Scope: scope, Sight: sight, Versions: onlyV2})[0]
+	}
+	for _, rule := range []struct {
+		name          string
+		breaks, keeps apiRoute
+		says          string
+	}{
+		{"a row states a class", row(http.MethodGet, "/widgets", authAny, "", sightUnset),
+			row(http.MethodGet, "/widgets", authAny, "", sightUntilPrivate), "no sight class"},
+		{"a path row's path names a row", row(http.MethodGet, "/widgets/{id}", authAny, "", sightPath),
+			row(http.MethodGet, "/issues/{key}/widgets", authAny, "", sightPath), "names no row"},
+		{"a public row reads no project's row", row(http.MethodGet, "/widgets", authPublic, "", sightOwn),
+			row(http.MethodGet, "/widgets", authPublic, "", sightDeployment), "a public route"},
+		{"a project's write holds its row", row(http.MethodPost, "/issues/{key}/widgets", authAny, scopeProject, sightFiltered),
+			row(http.MethodPost, "/issues/{key}/widgets", authAny, scopeProject, sightPath), "a project's write"},
+		{"an own row reads no project's row", row(http.MethodGet, "/comments/{id}/widgets", authAny, "", sightOwn),
+			row(http.MethodGet, "/me/widgets", authAny, "", sightOwn), "its path names a project's row"},
+	} {
+		if refused := sightClassRefusals([]apiRoute{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
+			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)
+		}
+		if refused := sightClassRefusals([]apiRoute{rule.keeps}); len(refused) != 0 {
+			t.Errorf("%s: the row that keeps it was refused %q", rule.name, refused)
+		}
+	}
+}
+
+// TestAHiddenRowAnswersTheCodeOfAMissingOne holds the code the gate answers for a row a sightPath
+// route's path names and the caller does not see (sightNotFound) to the code the route tour records
+// the route answering for one nobody holds, wherever the tour names that row's value missing.
+func TestAHiddenRowAnswersTheCodeOfAMissingOne(t *testing.T) {
+	t.Parallel()
+	mounted := map[string]apiRoute{}
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		mounted[route.Method+" "+route.Pattern] = route
+	}
+	compared := 0
+	for _, step := range tourSteps() {
+		route, held := mounted[step.route()]
+		if !held || route.Sight != sightPath {
+			continue
+		}
+		for _, missing := range step.Missing {
+			if missing.Param != sightStatements[route.ProjectOf].value {
+				continue
+			}
+			compared++
+			if code, _ := sightNotFound(route); code != missing.Code {
+				t.Errorf("%s: the gate answers a hidden {%s} %s, and the route a missing one %s", step.route(), missing.Param, code, missing.Code)
+			}
+		}
+	}
+	if compared == 0 {
+		t.Fatal("no tour step names a path's row missing, so nothing was compared")
+	}
+	t.Logf("compared %d missing rows", compared)
+}
+
+// TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer
+// that sees every row, one hash for two viewers that see the same projects, and another for a
+// viewer that sees others, and keys a request that carries no viewer apart from all of them.
+func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
+	t.Parallel()
+	with := func(viewer model.Viewer) context.Context {
+		return context.WithValue(context.Background(), viewerKey{}, viewer)
+	}
+	open := listAnswerSight(with(model.Viewer{Open: true, Sees: []string{"A"}}))
+	one := listAnswerSight(with(model.Viewer{Restricted: true, Sees: []string{"A", "B"}}))
+	same := listAnswerSight(with(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A", "B"}}))
+	other := listAnswerSight(with(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A"}}))
+	none := listAnswerSight(context.Background())
+	if open != "" || one == "" || one != same || one == other || none == "" || none == one || none == other {
+		t.Fatalf("sights: open %q, restricted A,B %q, open A,B %q, open A %q, no viewer %q", open, one, same, other, none)
+	}
+}

@@ -158,7 +158,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		// always did.
 		who := actor.Recorded()
 		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins}
-		if resolved && !seesEveryRow(seen) {
+		if resolved && !viewerSeesEveryRow(seen) {
 			viewer.Sees = &seen
 		}
 		if id != "" {

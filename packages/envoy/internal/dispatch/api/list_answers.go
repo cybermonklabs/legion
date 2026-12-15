@@ -262,16 +262,16 @@ func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey 
 }
 
 // listAnswerSight is the part of a kept list answer's key that names whose answer it is: empty for
-// a viewer that sees every row (seesEveryRow), whose answer is every such viewer's, and otherwise
-// a hash of the projects the viewer sees, sorted as access.Resolve answers them, so two viewers
-// share an answer only when they see the same projects. A request that carries no viewer
+// a viewer that sees every row (viewerSeesEveryRow), whose answer is every such viewer's, and
+// otherwise a hash of the projects the viewer sees, sorted as access.Resolve answers them, so two
+// viewers share an answer only when they see the same projects. A request that carries no viewer
 // (viewerFrom) keys its answer apart from every viewer's.
 func listAnswerSight(ctx context.Context) string {
 	viewer, held := viewerFrom(ctx)
 	switch {
 	case !held:
 		return "unresolved"
-	case seesEveryRow(viewer):
+	case viewerSeesEveryRow(viewer):
 		return ""
 	}
 	digest := sha256.New()

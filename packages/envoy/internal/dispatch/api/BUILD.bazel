@@ -1759,6 +1759,7 @@ go_test(
         "session_answers_test.go",
         "settings_delivery_test.go",
         "settings_legion_test.go",
+        "sight_test.go",
         "socket_admission_test.go",
         "source_maps_test.go",
         "spec_form_bound_plain_test.go",

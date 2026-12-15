@@ -90,9 +90,9 @@ func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 	return viewer, held
 }
 
-// seesEveryRow reports whether viewer sees every row without a statement reading one: the server's
-// own viewer, and an open viewer of a deployment that holds no private project (R9).
-func seesEveryRow(viewer model.Viewer) bool {
+// viewerSeesEveryRow reports whether viewer sees every row without a statement reading one: the
+// server's own viewer, and an open viewer of a deployment that holds no private project (R9).
+func viewerSeesEveryRow(viewer model.Viewer) bool {
 	return viewer.All || viewer.Open && !viewer.AnyPrivate
 }
 
@@ -180,7 +180,7 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if !resolved || seesEveryRow(viewer) {
+			if !resolved || viewerSeesEveryRow(viewer) {
 				next(w, r)
 				return
 			}
@@ -213,7 +213,7 @@ func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if resolved && !seesEveryRow(viewer) {
+		if resolved && !viewerSeesEveryRow(viewer) {
 			writeError(w, r, apicode.RestrictedMember, what+" does not yet hold what it answers to the projects its caller sees, "+
 				"so it answers only a member who is not restricted while no project is private")
 			return
