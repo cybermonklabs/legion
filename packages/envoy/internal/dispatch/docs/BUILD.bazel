@@ -629,8 +629,8 @@ go_test_part(
     ],
 )
 
-# The xid window rows the race build cannot judge, alone on a runner (envoy-go's alone unit), by
-# their prefix, so a row added later lands here.
+# The xid window rows the race build cannot judge, by their prefix, so a row added later lands
+# here: alone on its test leg's runner (exclusive).
 # keep
 go_test_part(
     name = "docs_alone_test",
@@ -655,7 +655,8 @@ go_test_part(
     ],
 )
 
-# The tests of _NORACE_TESTS, for envoy-go's race-impossible unit and every plain run of the package.
+# The tests of _NORACE_TESTS, which the race build cannot run: docs_test skips them, so this target
+# is their one run.
 # keep
 go_test_part(
     name = "docs_norace_test",
