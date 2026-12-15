@@ -530,8 +530,18 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine & { readonly 
   const typed = typedWords(compared);
   const beforeItems = read(beforeKey);
   const beforeBlocks = readBlocks(beforeKey);
-  const before = [...beforeItems.map(([own]) => own), ...beforeBlocks.map(([, own]) => own)].join("\n");
-  if (!inBothBoxes(compared, typed) || !inBothBoxes(compared, letterWords(before), typed)) return false;
+  const afterKey = compared.afterTyping
+    ? compared.beforeTyping?.text ?? compared.atKey?.textareaText
+    : textareaText;
+  const wordsOf = (items: readonly GfmItem[], blocks: readonly Block[]) => [...items.map(([own]) => own), ...blocks.map(([, own]) => own)].join("\n");
+  const letters = (text: string) => (text.match(/\p{L}/gu) ?? []).join("");
+  // G2: every word of the text the key met stays in both boxes, as the newline key left it: a
+  // split inside a word leaves its two pieces (`Cha`, `rlie`), where the box's text right after
+  // the key holds every letter of the text the key met, in order.
+  const keyWords = compared.key === "Enter" && afterKey !== undefined && letters(afterKey) === letters(beforeKey)
+    ? wordsOf(read(afterKey), readBlocks(afterKey))
+    : wordsOf(beforeItems, beforeBlocks);
+  if (!inBothBoxes(compared, typed) || !inBothBoxes(compared, letterWords(keyWords), typed)) return false;
   // The marker line's markers as the editor holds them. The first that CommonMark reads as a word
   // is the line's own marker, or, where CommonMark already starts items on the line, the first
   // marker after them, a word of the item it finds there (plan v250: `- -` and `1. -`).
@@ -539,11 +549,6 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine & { readonly 
   const markerWords = (markerRun.exec(lineSource.slice(quotePrefix(lineSource).length))?.[1] ?? line.marker)
     .split(/[ \t]+/).map((marker) => (marker === "*" ? "\\*" : marker));
   const asWord = markerWords[line.started] ?? markerWords[0];
-  const headed = line.marker === "-" && editorBlocks.some(([kind]) => kind.startsWith("heading-"));
-  if (!headed && !editorItems.some(([words]) => words.includes(asWord))) return false;
-  const afterKey = compared.afterTyping
-    ? compared.beforeTyping?.text ?? compared.atKey?.textareaText
-    : textareaText;
   // G6: R7's Enter on this empty marker line may remove its marker and add blank separators,
   // but may change no other nonblank line. No other loss of a marker line is excused.
   const nonblank = (text: string) => text.split("\n").filter((each) => each.slice(quotePrefix(each).length).trim() !== "").join("\n");
@@ -551,10 +556,24 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine & { readonly 
     nonblank(afterKey) === nonblank(`${beforeKey.slice(0, line.from)}${beforeKey.slice(line.to)}`);
   if (markerLineCount(textareaText, line.marker) < markerLineCount(beforeKey, line.marker) - Number(removed)) return false;
   const starts = itemStartsOf(parse(beforeKey));
-  // Where CommonMark finds an item on the line, the words it reads there, those of any line that
-  // continues them included (`2. C` under `- -`), are run words too.
   const lineItem = line.started === 0 ? -1 : starts.findLastIndex((at) => at >= line.from && at <= line.to);
-  const holderWords = [...letterWords(line.words), ...(lineItem === -1 ? [] : letterWords(beforeItems[lineItem][0]))];
+  const holderBefore = starts.findLastIndex((at) => at < line.from);
+  // The holder's words are its paragraph's as GFM reads the text the key met, the later lines
+  // that Markdown reads as more of them included (`2. C` under `- A` / `  1. `, an item with a
+  // number other than 1 that Markdown reads as words of the item above). Where CommonMark finds an
+  // item on the line, the words it reads there, those of any line that continues them included
+  // (`2. C` under `- -`), are run words too.
+  const holderParagraph = beforeItems[holderBefore]?.[0] ?? "";
+  const lineParagraph = lineItem === -1 ? "" : beforeItems[lineItem][0];
+  const holderWords = [...letterWords(line.words), ...letterWords(holderParagraph), ...letterWords(lineParagraph)];
+  // The list markers that the editor may hold as words where the box holds them as markers: the
+  // marker line's own, and those GFM read as words in those words of the text the key met (`2.`),
+  // each as often as either holds it.
+  const markerWordsOf = (words: string) => proseWords(words).split(" ").filter((each) => markerWord.test(each));
+  const paragraphMarkers = [...markerWordsOf(holderParagraph), ...markerWordsOf(lineParagraph)];
+  const timesIn = (words: readonly string[], word: string) => words.filter((each) => each === word).length;
+  const readAsWords = [...new Set([...markerWords, ...paragraphMarkers])].flatMap((word) =>
+    Array<string>(Math.max(timesIn(markerWords, word), timesIn(paragraphMarkers, word))).fill(word));
   const runWords = [...typed, ...holderWords];
   const onlyWords = (words: string, allowed: readonly string[]) => !/\p{L}/u.test(withoutWords(words, allowed));
   // G3: typing alone adds an item to the run only when it holds no other words; `ZedCharlie`
@@ -563,18 +582,20 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine & { readonly 
     (typed.some((word) => words.includes(word)) && onlyWords(words, runWords));
   const holderAt = (items: readonly GfmItem[], depth: number, before: number) =>
     items.findLastIndex(([, , itemDepth], index) => index < before && itemDepth === depth);
-  const holderBefore = starts.findLastIndex((at) => at < line.from);
   // G7': a lifted empty item may adopt its holder's later paragraph as its first words.
   // Count that adjacent item as the very same paragraph, not as unrelated new item words.
   const adopted = compared.key !== "Shift-Tab" ? [] : beforeBlocks.filter(([kind, , , depth, , count]) =>
     kind === "paragraph" && holderAt(beforeItems, depth, count) === holderBefore);
   // Each typed word with its shape's own syntax right around it (the shape's characters that are
   // no blank, between it and the next word or the shape's end), each written as is, escaped, or
-  // read as syntax and so absent; blanks between them may go too.
+  // read as syntax and so absent; blanks between them may go too. A line break between two typed
+  // words is syntax the person typed or pasted (plan v143 decision A): a blank in the box, and in
+  // the editor maybe a hard break.
   const shape = compared.typing?.words ?? "Zed";
   const syntaxClass = (between: string) => {
     const characters = [...new Set(between.replace(/\s/g, ""))].map((each) => each.replace(/[\\\]^-]/g, "\\$&")).join("");
-    return characters === "" ? "" : `(?:\\\\?[${characters}]| )*`;
+    const pieces = [...(characters === "" ? [] : [`\\\\?[${characters}]`]), ...(between.includes("\n") ? [escapeRegExp(HARD_BREAK)] : [])];
+    return pieces.length === 0 ? "" : `(?:${pieces.join("|")}| )*`;
   };
   const typedSpans = typed.map((word, index) => {
     const at = shape.indexOf(word);
@@ -582,15 +603,17 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine & { readonly 
     const next = index + 1 < typed.length ? shape.indexOf(typed[index + 1], at + word.length) : shape.length;
     return new RegExp(`${syntaxClass(shape.slice(previous, at))}${escapeRegExp(word)}${syntaxClass(shape.slice(at + word.length, next))}`, "g");
   });
-  const withoutTyped = (text: string) => typedSpans.reduce((rest, span) => rest.replace(span, ""), text);
-  // The line's markers held as words: taken out once, where they last start a word.
-  const withoutMarker = (text: string) => {
-    for (const spelled of [markerWords.join(" "), asWord]) {
-      const at = [...text.matchAll(new RegExp(`(?<=^| )${escapeRegExp(spelled)}`, "g"))].at(-1)?.index;
-      if (at !== undefined) return text.slice(0, at) + text.slice(at + spelled.length);
-    }
-    return text;
-  };
+  // A span that took a blank at its edge leaves one, so the words on its two sides stay apart
+  // (`**Zed**-` is the run's words and then the marker `-`).
+  const withoutTyped = (text: string) =>
+    typedSpans.reduce((rest, span) => rest.replace(span, (taken) => (/^\s|\s$/.test(taken) ? " " : "")), text);
+  // The editor holds that marker as a word, not only as the typed words' own syntax (`- Zed`), in
+  // an item's first paragraph or in a later one that a pasted blank line made (`Zed` / blank /
+  // `More-`); or a `-` line underlines the words above as a heading.
+  const headed = line.marker === "-" && editorBlocks.some(([kind]) => kind.startsWith("heading-"));
+  const heldAsWord = editorItems.some(([words]) => withoutTyped(words).includes(asWord)) ||
+    editorBlocks.some(([kind, words]) => kind === "paragraph" && withoutTyped(words).includes(asWord));
+  if (!headed && !heldAsWord) return false;
   const withRun = (sourceItems: readonly GfmItem[], sourceBlocks: readonly Block[], editor: boolean) => {
     const items = sourceItems.map((item) => item);
     const blocks = sourceBlocks.map((block) => block);
@@ -613,49 +636,90 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine & { readonly 
       const holder = holderAt(items, depth, count);
       if (kind.startsWith("heading-") && parent !== null && holder !== -1) {
         headings.set(index, holder);
-        words[holder] = proseWords(`${words[holder]} ${own}`);
-        raw[holder] = proseWords(`${raw[holder]} ${own}`);
+        // A task's box at the start of the words the editor holds as a heading is a word of that
+        // heading there (`## \[ ] Alpha`), and the box the box reads on the holder: the heading's
+        // item, whatever words the editor's Enter or typing put before the heading in it.
+        const [holderOwn, holderParent, holderDepth, holderChecked] = items[holder];
+        const box = editor && holderChecked === null ? /^\[([ xX])\][ \t]+/.exec(own) : null;
+        const heading = box === null ? own : own.slice(box[0].length);
+        if (box !== null) items[holder] = [holderOwn, holderParent, holderDepth, box[1] !== " "];
+        words[holder] = proseWords(`${words[holder]} ${heading}`);
+        raw[holder] = proseWords(`${raw[holder]} ${heading}`);
       }
     }
     let from = words.findIndex(inRun);
-    let to = words.findLastIndex(inRun);
     if (from === -1) return undefined;
     const holderIndex = from;
+    // G3: the run is the holder and the items right around it that are run items or empty; an
+    // item past another item's words, such as the new item that the key made after `Charlie`
+    // and typing filled, stays outside it.
+    let to = from;
+    while (to + 1 < words.length && (words[to + 1] === "" || inRun(words[to + 1]))) to++;
     while (from > 0 && words[from - 1] === "") from--;
-    while (to + 1 < words.length && words[to + 1] === "") to++;
     if (!onlyWords(words.slice(from, to + 1).join(""), runWords)) return undefined;
+    // G7: a run item's later paragraph that holds a typed word and no word but the run's is part
+    // of the run, its words at their place among the run's: typed words after a typed or pasted
+    // blank line, and a word of the marker line's item that the editor holds after them
+    // (`Zed` / blank / `More- 2. C`).
+    const joined = new Set<number>();
+    for (const [index, [kind, own, , blockDepth, , count]] of blocks.entries()) {
+      const holder = holderAt(items, blockDepth, count);
+      if (kind !== "paragraph" || holder < from || holder > to || !typed.some((word) => own.includes(word)) || !onlyWords(own, runWords))
+        continue;
+      joined.add(index);
+      const at = Math.min(count - 1, to);
+      raw[at] = proseWords(`${raw[at]} ${own}`);
+    }
     // The run's own words in order, marks and punctuation kept, with only the typed words and
-    // their shape's syntax taken out, and in the editor the marker line's markers, or, where
-    // CommonMark finds an item on that line, every marker it holds as a word, a later line's
-    // number included (`2.`); and the holder's box.
+    // their shape's syntax taken out and every list marker held as a word apart (`markers`), and
+    // the holder's box.
     const own = withoutTyped(raw.slice(from, to + 1).filter((each) => each !== "").join(" "));
-    const text = editor && lineItem !== -1
-      ? withoutMarkerWords(proseWords(own))
-      : proseWords(editor && !headed ? withoutMarker(own) : own);
+    const text = withoutMarkerWords(proseWords(own));
+    const markers = markerWordsOf(own);
     // G4: identify a parent by its place, including an empty parent or one holding just a marker
     // word. Its words are checked on the parent itself, not used as its identity.
     const parentOf = (index: number) => index === -1 ? null :
       from <= index && index <= to ? "<run>" : `<item:${index > to ? index - (to - from) : index}>`;
     const depth = Math.min(...items.slice(from, to + 1).map(([, , itemDepth]) => itemDepth));
-    const runItems = items.flatMap(([own, , itemDepth, checked], index): GfmItem[] => {
-      if (index === from) return [["<run>", null, depth, null]];
-      return index > from && index <= to ? [] : [[own, parentOf(holderAt(items, itemDepth - 1, index)), itemDepth, checked]];
-    });
-    const runBlocks = blocks.flatMap(([kind, own, , blockDepth, quotes, count], index): Block[] => {
-      const holder = holderAt(items, blockDepth, count);
-      const inside = from <= holder && holder <= to;
-      if (headings.has(index) && inside) return [];
-      // G7: a run item's later paragraph holding only typed words is part of the run.
-      if (kind === "paragraph" && inside && typed.some((word) => own.includes(word)) && onlyWords(own, typed)) return [];
-      const before = count <= from ? count : count <= to + 1 ? from + 1 : count - (to - from);
-      return [[kind, own, parentOf(holder), blockDepth, quotes, before]];
-    });
-    return { blocks: runBlocks, checked: items[holderIndex][3], items: runItems, from, depth, text };
+    // The run's items stand at other depths in the two readings, and what a key moves with one of
+    // them moves with it (R2): read `nested`, an item or a block that a run item holds, directly
+    // or through other items, stands as deep below the run as below that run item (`C` and the
+    // code under the box's lifted empty item and under the editor's lifted `-` item).
+    const runHolder = (index: number) => {
+      let at = index;
+      while (at !== -1 && (at < from || at > to)) at = holderAt(items, items[at][2] - 1, at);
+      return at;
+    };
+    const placed = (nested: boolean) => {
+      const depthOf = (ownDepth: number, holder: number) => {
+        const at = nested ? runHolder(holder) : -1;
+        return at === -1 ? ownDepth : depth + ownDepth - items[at][2];
+      };
+      const runItems = items.flatMap(([own, , itemDepth, checked], index): GfmItem[] => {
+        if (index === from) return [["<run>", null, depth, null]];
+        const holder = holderAt(items, itemDepth - 1, index);
+        return index > from && index <= to ? [] : [[own, parentOf(holder), depthOf(itemDepth, holder), checked]];
+      });
+      const runBlocks = blocks.flatMap(([kind, own, , blockDepth, quotes, count], index): Block[] => {
+        const holder = holderAt(items, blockDepth, count);
+        if ((headings.has(index) && from <= holder && holder <= to) || joined.has(index)) return [];
+        const before = count <= from ? count : count <= to + 1 ? from + 1 : count - (to - from);
+        return [[kind, own, parentOf(holder), depthOf(blockDepth, holder), quotes, before]];
+      });
+      return { blocks: runBlocks, items: runItems };
+    };
+    return { ...placed(false), checked: items[holderIndex][3], from, depth, markers, nested: placed(true), text };
   };
-  const boxText = blankBeforeMarkerOnlyLines(textareaText, parse);
-  const box = withRun(read(boxText), readBlocks(boxText), false);
   const editor = withRun(editorItems, editorBlocks, true);
-  if (box === undefined || editor === undefined || box.text !== editor.text || box.checked !== editor.checked) return false;
+  if (editor === undefined) return false;
+  // List markers held as words: the box's are among the editor's, and each other one the editor
+  // holds is a marker that GFM read as a word in the text the key met: the marker line's own, or
+  // a later line's number (`2.`), which typed words can also join to the box's item.
+  const take = (words: string[], word: string) => {
+    const at = words.indexOf(word);
+    if (at !== -1) words.splice(at, 1);
+    return at !== -1;
+  };
   // G8, spec v72: only a caret key on the marker line may move the editor's holder by one
   // level while the box moves its empty item. Outside that source line the key's text is fixed.
   const keyLines = afterKey?.split("\n");
@@ -665,9 +729,25 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine & { readonly 
     keyLines.length === beforeLines.length && keyLines[markerLine] !== beforeLines[markerLine] &&
     beforeLines.every((each, index) => index === markerLine || each === keyLines[index]);
   const step = compared.key === "Shift-Tab" ? -1 : compared.key === "Tab" ? 1 : 0;
-  if (onMarkerLine && step !== 0 && box.depth === beforeItems[holderBefore]?.[2] && editor.depth === box.depth + step)
-    box.items[box.from] = ["<run>", null, editor.depth, null];
-  return sameItems(box.items, editor.items) && sameBlocks(box.blocks, editor.blocks);
+  // Where the key changed the marker line, it moved the run's own items, and what each holds
+  // moved with it (`nested`); where it left that line as it was, a later item keeps its depth.
+  const lineMoved = keyLines !== undefined && keyLines[markerLine] !== beforeLines[markerLine];
+  const readsAsEditor = (text: string) => {
+    const boxText = blankBeforeMarkerOnlyLines(text, parse);
+    const box = withRun(read(boxText), readBlocks(boxText), false);
+    if (box === undefined || box.text !== editor.text || box.checked !== editor.checked) return false;
+    const spare = [...editor.markers];
+    const allowed = [...readAsWords];
+    if (!box.markers.every((word) => take(spare, word)) || !spare.every((word) => take(allowed, word))) return false;
+    if (onMarkerLine && step !== 0 && box.depth === beforeItems[holderBefore]?.[2] && editor.depth === box.depth + step)
+      box.items[box.from] = ["<run>", null, editor.depth, null];
+    return (sameItems(box.items, editor.items) && sameBlocks(box.blocks, editor.blocks)) ||
+      (lineMoved && sameItems(box.nested.items, editor.nested.items) && sameBlocks(box.nested.blocks, editor.nested.blocks));
+  };
+  // Typed words that also join later content of their item, which difference (3) lets the box's
+  // paragraph take in, read with its one edit as well (`typedJoinedEdit`).
+  const joined = typedJoinedEdit(compared);
+  return readsAsEditor(textareaText) || (joined !== undefined && readsAsEditor(joined));
 }
 
 /** `text` with one blank line, holding the typed line's quotes, right after the line that holds
@@ -677,6 +757,32 @@ function blankAfterLine(text: string, at: number): string | undefined {
   if (end === -1) return undefined;
   const start = text.lastIndexOf("\n", at - 1) + 1;
   return `${text.slice(0, end)}\n${quotePrefix(text.slice(start, end)).trimEnd()}${text.slice(end)}`;
+}
+
+/** Difference (3)'s one edit for words typed in an item whose first paragraph was empty, right
+ *  before a line of the item's later content that their paragraph takes in: the blank line that
+ *  splits them from that content. That line is a paragraph's, or one that a paragraph can
+ *  continue on (spec v94), indented code or a list that starts at a number other than 1; a bullet
+ *  or a list that starts at 1 interrupts a paragraph, so typing joins it to none. Undefined
+ *  otherwise. */
+function typedJoinedEdit({ textareaText, typedAt, typing }: Pick<Compared, "textareaText" | "typedAt" | "typing">): string | undefined {
+  if (typedAt === undefined) return undefined;
+  // Only words typed as a plain item's first words. Task items must keep the paragraph boundary,
+  // under (3)'s task exception.
+  const lineStart = textareaText.lastIndexOf("\n", typedAt - 1) + 1;
+  if (!markerRightBeforeWords.test(textareaText.slice(lineStart, typedAt))) return undefined;
+  // The item's first paragraph was empty: from the typed words on, its line holds only the
+  // typed words' first line.
+  const nextStart = textareaText.indexOf("\n", typedAt) + 1;
+  if (nextStart === 0) return undefined;
+  const shape = typing?.words ?? "Zed";
+  if (textareaText.slice(typedAt, nextStart - 1).trimEnd() !== shape.slice(shape.indexOf("Zed")).split("\n")[0].trimEnd()) return undefined;
+  const nextEnd = textareaText.indexOf("\n", nextStart);
+  const next = textareaText.slice(nextStart, nextEnd === -1 ? undefined : nextEnd);
+  const nextWords = next.slice(quotePrefix(next).length);
+  const number = /^[ \t]*(\d{1,9})[.)](?:[ \t]|$)/.exec(nextWords)?.[1];
+  if (nextWords.trim() === "" || (listMarkerLine.test(nextWords) && (number === undefined || Number(number) === 1))) return undefined;
+  return blankAfterLine(textareaText, typedAt);
 }
 
 /** The start of each list item GFM reads in `tree`, with the start of each paragraph that is its
@@ -775,9 +881,10 @@ export const NAMED: readonly NamedDifference[] = [
     number: 3,
     id: "typed-after-blank-paragraph",
     reason:
-      "Markdown cannot write an empty first paragraph before a second paragraph, so typed words join the later paragraph; and a task item whose first paragraph is empty before a later paragraph of it keeps the box the person wrote, which Markdown reads as words until words follow it, where the editor's stored Markdown drops the box and the blank line and writes that paragraph as the item's first",
+      "Markdown cannot write an empty first paragraph before a second paragraph, so typed words join the later paragraph, or the lines of a later list that starts at a number other than 1 or of indented code, which cannot interrupt a paragraph; and a task item whose first paragraph is empty before a later paragraph of it keeps the box the person wrote, which Markdown reads as words until words follow it, where the editor's stored Markdown drops the box and the blank line and writes that paragraph as the item's first",
     comparesBlocks: true,
-    test: ({ key, textareaText, textareaItems, typedAt, typing, editorItems, editorBlocks, docItems, parse, read, readBlocks }) => {
+    test: (compared) => {
+      const { textareaText, textareaItems, editorItems, editorBlocks, docItems, parse, read, readBlocks } = compared;
       // A task item whose first paragraph is empty before a later paragraph of it: the box the
       // person wrote and the blank line it keeps, which the editor's writer drops (`keptBoxesEdit`).
       const stored = keptBoxesEdit(textareaText, parse(textareaText));
@@ -790,26 +897,9 @@ export const NAMED: readonly NamedDifference[] = [
         // other block must still read alike.
         if (sameItems(textareaItems, docItems) && onlyEmptyBoxes(storedItems, editorItems, docItems)) return true;
       }
-      // The newline key, or Shift+Tab, which lifts an empty item over its parent's later blocks
-      // and puts them on the lines under its marker.
-      if ((key !== "Enter" && key !== "Shift-Tab") || typedAt === undefined) return false;
-      // Only words typed as a plain item's first words, right before a line of its later
-      // content. Task items must keep the paragraph boundary, under (3)'s task exception.
-      const lineStart = textareaText.lastIndexOf("\n", typedAt - 1) + 1;
-      const prefix = textareaText.slice(lineStart, typedAt);
-      if (!markerRightBeforeWords.test(prefix)) return false;
-      // The item's first paragraph was empty: from the typed words on, its line holds only the
-      // typed words' first line.
-      const nextStart = textareaText.indexOf("\n", typedAt) + 1;
-      if (nextStart === 0) return false;
-      const shape = typing?.words ?? "Zed";
-      if (textareaText.slice(typedAt, nextStart - 1).trimEnd() !== shape.slice(shape.indexOf("Zed")).split("\n")[0].trimEnd()) return false;
-      const nextEnd = textareaText.indexOf("\n", nextStart);
-      const next = textareaText.slice(nextStart, nextEnd === -1 ? undefined : nextEnd);
-      const nextWords = next.slice(quotePrefix(next).length);
-      if (nextWords.trim() === "" || listMarkerLine.test(nextWords)) return false;
-      // The one edit: the blank line that splits the typed words from that content.
-      const spaced = blankAfterLine(textareaText, typedAt);
+      // The newline key, Tab or Shift-Tab, each of which can leave an empty item over its later
+      // blocks, on the lines under its marker: the one edit.
+      const spaced = typedJoinedEdit(compared);
       return spaced !== undefined && sameItems(read(spaced), editorItems) && sameBlocks(readBlocks(spaced), editorBlocks);
     },
   },
@@ -1136,7 +1226,8 @@ function typedSpan(compared: Compared, text = compared.textareaText): TypedSpan 
  *  inside the typed words (`typedSpan`: after the first typed character and before the last) does
  *  the editor's hard break read as a soft break; every break that stood before the key or that the
  *  key wrote keeps plan v138's hard-break token. Items retain their ordinary prose equality,
- *  while words, marks and items changed by the typing and every block remain constrained. */
+ *  while words, marks and items changed by the typing and every block remain constrained; the
+ *  typed item's words, so read, also name it as the parent of the items and blocks under it. */
 function typedBreaksAlike(compared: Compared): boolean {
   if (compared.typing === undefined || !compared.typing.words.includes("\n")) return false;
   const span = typedSpan(compared) ?? emptyItemSpan(compared);
@@ -1149,27 +1240,31 @@ function typedBreaksAlike(compared: Compared): boolean {
       return leaf;
     });
   };
-  const located = (items: readonly GfmItem[], leaves: readonly (readonly Leaf[])[]): GfmItem[] | undefined => {
+  const located = (items: readonly GfmItem[], blocks: readonly Block[], leaves: readonly (readonly Leaf[])[]) => {
     const own = items[span.item];
     const pieces = leaves[span.item];
     if (own === undefined || pieces === undefined) return undefined;
     const words = serializeLeaves(soft(pieces));
-    return items.map(([each, parent, depth, checked], index) => [index === span.item ? words : each, parent === own[0] ? words : parent, depth, checked]);
+    return {
+      blocks: blocks.map(([kind, each, parent, depth, quotes, count]): Block => [kind, each, parent === own[0] ? words : parent, depth, quotes, count]),
+      items: items.map(([each, parent, depth, checked], index): GfmItem => [index === span.item ? words : each, parent === own[0] ? words : parent, depth, checked]),
+    };
   };
-  const box = located(compared.read(compared.textareaText), compared.leaves(compared.textareaText));
-  const editor = located(compared.editorItems, compared.leaves(compared.editorMarkdown));
-  return box !== undefined && editor !== undefined && sameItems(box, editor) &&
-    sameBlocks(compared.textareaBlocks, compared.editorBlocks);
+  const box = located(compared.read(compared.textareaText), compared.textareaBlocks, compared.leaves(compared.textareaText));
+  const editor = located(compared.editorItems, compared.editorBlocks, compared.leaves(compared.editorMarkdown));
+  return box !== undefined && editor !== undefined && sameItems(box.items, editor.items) && sameBlocks(box.blocks, editor.blocks);
 }
 
 /** Words typed into an item that held no words right before typing, as its whole first paragraph.
  *  An item holds no words where GFM reads no paragraph in it, or where the caret's line is markers
  *  the box reads as empty items (`markerLinesUnderWords`, difference (2)), whose last marker GFM
  *  reads as words. Where typing put the words in at the caret alone, the box item whose first
- *  paragraph holds the caret; where the typing rule rewrote the caret's line (words typed into the
- *  outer item of a line of two markers), the item, among those whose marker stood on the caret's
- *  line, that held no words and now holds exactly the typed characters. Never found by the words'
- *  spelling elsewhere in the text. */
+ *  paragraph holds the caret, which holds exactly the characters typing put in but the quotes and
+ *  indent that lead each later line (the typing rule writes them at a line of two markers, so
+ *  `More` stays in the item: `> - Zed` / `>   More`); where the typing rule rewrote the caret's
+ *  line otherwise, the item, among those whose marker stood on the caret's line, that held no
+ *  words and now holds exactly the typed characters. Never found by the words' spelling
+ *  elsewhere in the text. */
 function emptyItemSpan(compared: Compared): Pick<TypedSpan, "from" | "item" | "to"> | undefined {
   const typed = typedInAtCaret(compared);
   const charactersOf = (value: string) => [...value].filter((each) => each.trim() !== "").join("");
@@ -1179,7 +1274,8 @@ function emptyItemSpan(compared: Compared): Pick<TypedSpan, "from" | "item" | "t
     const box = itemLeavesAt(compared.textareaText, compared.parse, typed.caret);
     if (box === undefined) return undefined;
     const own = characters(box.pieces).map(({ each }) => each).join("");
-    return own === charactersOf(compared.textareaText.slice(typed.caret, typed.caret + typed.added)) ? { from: 0, item: box.item, to: [...own].length } : undefined;
+    const put = compared.textareaText.slice(typed.caret, typed.caret + typed.added).replace(/\n[ \t>]*/g, "\n");
+    return own === charactersOf(put) ? { from: 0, item: box.item, to: [...own].length } : undefined;
   }
   const { beforeTyping, typing } = compared;
   if (beforeTyping === undefined || typing === undefined) return undefined;

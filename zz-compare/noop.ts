@@ -1019,10 +1019,13 @@ export interface EditorItemsAtKey {
 }
 
 /** The three no-change kinds, decided without the box's result. The editor identifies keys
- *  with no item to move, except where a touched item's list contains a difference (2) empty item
- *  only the box reads. R2's first item/first level then use the box's input reading (spec v72,
- *  plan item 14, triage P4a); the editor's no-op never excuses the box's result on a later item.
- *  Other keys are held only where the plain move fails its read-back. */
+ *  with no item to move, except where a touched item's list contains one of difference (2)'s
+ *  items: an empty item only the box reads, or any item the box starts on a line of markers that
+ *  it reads as such empty items, as the outer item of `- -`, which CommonMark reads with the inner
+ *  marker as its word, so that the editor's selection can miss it where the box's touches it. R2's
+ *  first item/first level then use the box's input reading (spec v72, plan item 14, triage P4a);
+ *  the editor's no-op never excuses the box's result on a later item. Other keys are held only
+ *  where the plain move fails its read-back. */
 export function noOpOf(
   text: string,
   parse: (text: string) => MdNode,
@@ -1032,17 +1035,16 @@ export function noOpOf(
 ): NoOpKind | undefined {
   const model = keyModel(text, parse, places, spec);
   if (spec.key !== "Enter") {
-    const boxList = model.touched.some((index) => {
-      for (const own of model.reading.ownItems)
-        if (model.reading.items[own].list === model.reading.items[index].list) return true;
-      return false;
-    });
+    const { items, lineIn, ownItems, ownLines } = model.reading;
+    const boxLines = new Set([...ownLines.keys()].map((line) => lineIn[line]));
+    const boxList = model.touched.some((index) => items.some((item, at) =>
+      item.list === items[index].list && (ownItems.has(at) || boxLines.has(item.startLine))));
     const noItem = !boxList
       ? editor.taken && sameItems(editor.before, editor.after)
       : model.touched.length > 0 &&
         (spec.key === "Tab"
-          ? model.touched.every((index) => model.reading.items[index].index === 0)
-          : model.touched.every((index) => model.reading.items[index].depth === 1));
+          ? model.touched.every((index) => items[index].index === 0)
+          : model.touched.every((index) => items[index].depth === 1));
     if (noItem) return spec.key === "Tab" ? "first-item" : "first-level";
   }
   return readBackRefusalFor(text, parse, places, spec, model) === undefined ? undefined : "read-back-refusal";
@@ -1133,7 +1135,9 @@ export function newItemLineAt(
  *  it, with words after it (`wordsAfter`), and `caret` the caret after the key on the new item's
  *  marker line in `after`. True where the caret's line is the split item's own marker line with
  *  its bytes kept, as at the start of its words, where the key writes a new empty item above it
- *  (table v35, plan v140), so no padding was written there, a tab after its marker included.
+ *  (table v35, plan v140), so no padding was written there, a tab after its marker included; a
+ *  numbered split item's line is kept where only its number differs, counted on by one as O3's
+ *  split item counts on (`1.<TAB>b` to `2.<TAB>b`, `9.<TAB>b` to `10.<TAB>b`).
  *  Undefined where that line holds no words after the caret (an empty new item, item 34's one
  *  space), at the end of the item's words, where the new item holds no words of the split item,
  *  or where no item holds either place. */
@@ -1158,7 +1162,11 @@ export function splitColumnKept(
   ).at(-1);
   if (made === undefined || split === undefined || caret < made.markerAt + made.token.length) return undefined;
   const lineOf = (text: string, at: number) => text.slice(text.lastIndexOf("\n", at - 1) + 1, (text.indexOf("\n", at) + 1 || text.length + 1) - 1);
-  if (lineOf(after, made.markerAt) === lineOf(before, split.markerAt)) return true;
+  const kept = lineOf(before, split.markerAt);
+  const number = /^\d+/.exec(split.token)?.[0];
+  const countedOn = number === undefined ? kept : `${kept.slice(0, split.markerIndex)}${Number(number) + 1}${kept.slice(split.markerIndex + number.length)}`;
+  const line = lineOf(after, made.markerAt);
+  if (line === kept || line === countedOn) return true;
   // The padding is the blank run that opens the line after the marker, up to the caret: the box
   // may leave its caret past it, inside the words (after a link's `[`), whose bytes are no padding.
   const padding = /^[ \t]*/.exec(after.slice(made.markerAt + made.token.length, caret))?.[0] ?? "";

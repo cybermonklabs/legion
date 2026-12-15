@@ -403,7 +403,24 @@ want("1 typed-after-blank-paragraph: the one merge", classOf({ afterTyping: true
 want("1 typed-after-blank-paragraph: Para lost", classOf({ afterTyping: true, box: joined, editor: "- Alpha\n- Zed\n- Bravo\n" }), "differs");
 want("1 typed-after-blank-paragraph: Para changed", classOf({ afterTyping: true, box: joined, editor: split.replace("Para", "Pare") }), "differs");
 want("1 typed-after-blank-paragraph: after Shift+Tab too", classOf({ afterTyping: true, box: joined, editor: split, key: "Shift-Tab" }), "typed-after-blank-paragraph");
-want("1 typed-after-blank-paragraph: not after Tab", classOf({ afterTyping: true, box: joined, editor: split, key: "Tab" }), "differs");
+want("1 typed-after-blank-paragraph: after Tab too (spec v94)", classOf({ afterTyping: true, box: joined, editor: split, key: "Tab" }), "typed-after-blank-paragraph");
+// Spec v94: where that later content is a list that starts at a number other than 1, or indented
+// code, neither of which can interrupt a paragraph, the typed words' paragraph takes in its lines
+// (`empty-first-block`: Tab 277655, 277280, Shift-Tab 279397). A `1.` line taken in, which only
+// its indent kept from interrupting, the list at a column the key did not give it, and a lost or
+// changed word still differ.
+const fromTwo = { afterTyping: true, beforeKey: "- z\n-\n  2. kid", key: "Tab" } as const;
+const fromTwoStored = "* z\n  * Zed\n\n    2. kid\n";
+want("1 typed-after-blank-paragraph: a later list from 2 or indented code that the typed words took in, after Tab or Shift+Tab", [
+  classOf({ ...fromTwo, box: "- z\n  - Zed\n    2. kid", editor: fromTwoStored }),
+  classOf({ afterTyping: true, beforeKey: "- z\n-\n      code", box: "- z\n  - Zed\n        code", editor: "* z\n  * Zed\n    ```\n    code\n    ```\n", key: "Tab" }),
+  classOf({ afterTyping: true, beforeKey: "1. z\n2.\n       code", box: "1. z\n   1. Zed\n          code", editor: "1. z\n   1. Zed\n      ```\n      code\n      ```\n", key: "Tab" }),
+  classOf({ afterTyping: true, beforeKey: "- y\n  - z\n  -\n    2. kid", box: "- y\n  - z\n- Zed\n  2. kid", editor: "* y\n  * z\n* Zed\n\n  2. kid\n", key: "Shift-Tab" }),
+  classOf({ ...fromTwo, box: "- z\n  - Zed\n        1. kid", editor: "* z\n  * Zed\n\n    1. kid\n" }),
+  classOf({ ...fromTwo, box: "- z\n  - Zed\n   2. kid", editor: fromTwoStored }),
+  classOf({ ...fromTwo, box: "- z\n  - Zed\n    2. kid", editor: fromTwoStored.replace("kid", "kit") }),
+  classOf({ ...fromTwo, box: "- z\n  - Zed\n    2. kid", editor: "* z\n  * Zed\n" }),
+], ["typed-after-blank-paragraph", "typed-after-blank-paragraph", "typed-after-blank-paragraph", "typed-after-blank-paragraph", "differs", "differs", "differs", "differs"]);
 // A task keeps the paragraph boundary under (3)'s task exception. The plain-item merge above
 // cannot excuse a task that turns the later paragraph into the typed words' continuation.
 want(
@@ -791,6 +808,86 @@ want(
   ],
   ["tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "differs", "differs", "differs", "differs", "differs", "differs"]
 );
+// Typed syntax and pasted line breaks in the item Shift+Tab lifted from `f4-quoted`'s line (338745):
+// each typed word with its shape's syntax comes out of the run's words in both readings, a blank
+// it took kept, so the editor's marker `-` after `**Zed**` stays a word of its own; a pasted break
+// is a blank in the box and a hard break in the editor; after a pasted blank line the editor holds
+// the marker in the item's later paragraph. Another word beside them, a changed pasted word, that
+// paragraph outside the item, and a typed `-` that is the editor's only marker word (the seeded
+// f3 text, 338279) still differ.
+const f4Lifted = (box: string, editor: string, words: string, path: TypingPath = "keys") =>
+  classOf({ afterTyping: true, beforeKey: f4Quoted, beforeTyping: { caret: 11, text: "> - b\n> 1. - " }, box, editor, key: "Shift-Tab", typing: { path, pathDiffers: false, words } });
+want("2 typed syntax and pasted breaks in the lifted outer item of `> 1. -`", [
+  f4Lifted("> - b\n> 1. **Zed**\n>\n>    - ", "> * b\n> * **Zed**-\n", "**Zed**"),
+  f4Lifted("> - b\n> 1. - Zed\n>\n>    - ", "> * b\n> * \\- Zed-\n", "- Zed"),
+  f4Lifted("> - b\n> 1. 1. Zed\n>\n>    - ", "> * b\n> * Zed-\n", "1. Zed", "paste"),
+  f4Lifted("> - b\n> 1. Zed\n>    More\n>\n>    - ", "> * b\n> * Zed\\\n>   More-\n", "Zed\nMore", "paste"),
+  f4Lifted("> - b\n> 1. Zed\n>\n>    More\n>\n>    - ", "> * b\n> * Zed\n>\n>   More-\n", "Zed\n\nMore", "paste"),
+  f4Lifted("> - b\n> 1. **Zed**\n>\n>    - ", "> * b\n> * **Zed** x-\n", "**Zed**"),
+  f4Lifted("> - b\n> 1. Zed\n>    More\n>\n>    - ", "> * b\n> * Zed\\\n>   Mare-\n", "Zed\nMore", "paste"),
+  f4Lifted("> - b\n> 1. Zed\n>\n>    More\n>\n>    - ", "> * b\n> * Zed\n>\n> More-\n", "Zed\n\nMore", "paste"),
+  classOf({ afterTyping: true, beforeKey: f3Dashes, beforeTyping: { caret: 10, text: "- Alpha\n- - \n    - Bravo" }, box: "- Alpha\n- - Zed\n\n  - \n    - Bravo", editor: "* Alpha\n\n  *\n  * \\- Zed\n    * * Bravo\n", scope: "mid-line", typing: { ...typedKeys, words: "- Zed" } }),
+], ["tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "differs", "differs", "differs", "differs"]);
+// `dash-chain` and `f6-code` after Shift+Tab: typed words join `2. C` to the box's lifted item as
+// they join `- 2. C` in the editor, `2.` a word in both (336817); the editor's paragraph after a
+// pasted blank line holds the line item's words (336814); what the box's lifted empty item holds
+// stands below it as the editor's lifted `-` item's stands below that one (338865), also once
+// typed words take in the code, as difference (3) lets them. A marker word the text did not hold
+// (`3.`), a word that is neither typed nor the run's, an item that moves off the run, and changed
+// code still differ.
+const f6Code = "- A\n  - -\n\n        code\n    - C";
+const f6Lifted = "* A\n* \\-\n\n  ```\n  code\n  ```\n\n  * C\n";
+const dashLineEnd = { afterTyping: true, beforeKey: dashChain, beforeTyping: { caret: 12, text: "- A\n  -\n  - \n    2. C" }, key: "Shift-Tab", typing: typedKeys } as const;
+const dashPasted = { afterTyping: true, beforeKey: dashChain, beforeTyping: { caret: 6, text: "- A\n- - \n  2. C" }, key: "Shift-Tab", typing: { path: "paste", pathDiffers: false, words: "Zed\n\nMore" } } as const;
+const f6Typed = { afterTyping: true, beforeKey: f6Code, beforeTyping: { caret: 12, text: "- A\n  -\n  - \n        code\n    - C" }, key: "Shift-Tab", typing: typedKeys } as const;
+want("2 Shift+Tab on `- -` at its end and at its start: words joined in both readings, and what each lifted item holds", [
+  classOf({ ...dashLineEnd, box: "- A\n  -\n  - Zed\n    2. C", editor: "* A\n* -Zed 2. C\n" }),
+  classOf({ ...dashPasted, box: "- A\n- Zed\n\n  More\n\n  - \n  2. C", editor: "* A\n* Zed\n\n  More- 2. C\n" }),
+  classOf({ beforeKey: f6Code, box: "- A\n  -\n  - \n        code\n    - C", editor: f6Lifted, key: "Shift-Tab" }),
+  classOf({ ...f6Typed, box: "- A\n  -\n  - Zed\n        code\n    - C", editor: "* A\n* -Zed\n\n  ```\n  code\n  ```\n\n  * C\n" }),
+  classOf({ ...dashLineEnd, box: "- A\n  -\n  - Zed\n    2. C", editor: "* A\n* -Zed 3. C\n" }),
+  classOf({ ...dashPasted, box: "- A\n- Zed\n\n  More\n\n  - \n  2. C", editor: "* A\n* Zed\n\n  More x- 2. C\n" }),
+  classOf({ beforeKey: f6Code, box: "- A\n  -\n  - \n        code\n    - C", editor: "* A\n* \\-\n\n  ```\n  code\n  ```\n* C\n", key: "Shift-Tab" }),
+  classOf({ ...f6Typed, box: "- A\n  -\n  - Zed\n        code\n    - C", editor: "* A\n* -Zed\n\n  ```\n  cade\n  ```\n\n  * C\n" }),
+], ["tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "differs", "differs", "differs", "differs"]);
+// A `1.` line under `- A` and `2. C` after it, which Markdown reads as words of A (`bul-num`,
+// Shift+Tab 337123 at `cont-1-start`): A's paragraph as GFM read the text the key met gives the run its
+// words, `C` included, and its markers held as words. A marker word the text did not hold and a
+// changed word still differ.
+const bulNum = { beforeKey: "- A\n  1. \n  2. C", box: "- A\n1. \n   1. C", key: "Shift-Tab" } as const;
+want("2 a later item that Markdown reads as words of the item above", [
+  classOf({ ...bulNum, editor: "* A 1. 2. C\n" }),
+  classOf({ ...bulNum, editor: "* A 1. 2. 3. C\n" }),
+  classOf({ ...bulNum, editor: "* A 1. 2. D\n" }),
+], ["tab-empty-under-words", "differs", "differs"]);
+// A `-` line that the editor reads as a heading underline (B2-heading). The task's box at the
+// heading's start is the box the box reads on Alpha (`task/own-marker-dash`, Shift+Tab 94015, Enter
+// 75470 and Zed); the item that the key made after Charlie and typing filled stays outside the run
+// (`readback-v78-padded-empty-sibling`, 96058, 96522); the key's own split of Charlie leaves
+// `Cha` and `rlie` in both (96064). Another box state, Zed's item moved, a split that lost a letter
+// in the box and a piece the editor lost still differ.
+const ownTask = "- [ ] Alpha\n  -\n- [x] Charlie";
+const paddedSibling = "- Alpha\n  -    \n  - Charlie";
+const afterCharlie = { afterTyping: true, beforeKey: paddedSibling, beforeTyping: { caret: 33, text: "- Alpha\n\n  -    \n  - Charlie\n  - " }, typing: typedKeys } as const;
+const charlieSplit = { beforeKey: paddedSibling, scope: "mid-line" } as const;
+want("2 a heading underline under a task's words, and a new item or a split after the run", [
+  classOf({ beforeKey: ownTask, box: "- [ ] Alpha\n- \n- [x] Charlie", editor: "* ## \\[ ] Alpha\n* [x] Charlie\n", key: "Shift-Tab" }),
+  classOf({ afterTyping: true, beforeKey: ownTask, beforeTyping: { caret: 18, text: "- [ ] Alpha\n- [ ] \n  -\n- [x] Charlie" }, box: "- [ ] Alpha\n- [ ] Zed\n  -\n- [x] Charlie", editor: "*\n* Zed\n  ## \\[ ] Alpha\n* [x] Charlie\n", typing: typedKeys }),
+  classOf({ ...afterCharlie, box: "- Alpha\n\n  -    \n  - Charlie\n  - Zed", editor: "* ## Alpha\n  * Charlie\n  * Zed\n" }),
+  classOf({
+    afterTyping: true,
+    beforeKey: "1. Alpha\n   1.   \n   1. Charlie",
+    beforeTyping: { caret: 39, text: "1. Alpha\n\n   1.   \n   1. Charlie\n   2. " },
+    box: "1. Alpha\n\n   1.   \n   1. Charlie\n   2. Zed",
+    editor: "1. Alpha 1.\n   1. Charlie\n   2. Zed\n",
+    typing: typedKeys,
+  }),
+  classOf({ ...charlieSplit, box: "- Alpha\n\n  -    \n  - Cha\n  - rlie", editor: "* ## Alpha\n  * Cha\n  * rlie\n" }),
+  classOf({ beforeKey: ownTask, box: "- [ ] Alpha\n- \n- [x] Charlie", editor: "* ## \\[x] Alpha\n* [x] Charlie\n", key: "Shift-Tab" }),
+  classOf({ ...afterCharlie, box: "- Alpha\n\n  -    \n  - Charlie\n  - Zed", editor: "* ## Alpha\n  * Charlie\n* Zed\n" }),
+  classOf({ ...charlieSplit, box: "- Alpha\n\n  -    \n  - Cha\n  - lie", editor: "* ## Alpha\n  * Cha\n  * rlie\n" }),
+  classOf({ ...charlieSplit, box: "- Alpha\n\n  -    \n  - Cha\n  - rlie", editor: "* ## Alpha\n  * Cha\n" }),
+], ["tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "tab-empty-under-words", "differs", "differs", "differs", "differs"]);
 want(
   "2 spec v72 later-item boundary: Tab on Charlie must not also move Delta",
   classOf({
@@ -2646,6 +2743,33 @@ want(
   noOpOf(lazyPlus, parse, adHoc(lazyPlus).items, { from: { item: 1, name: "line-start" }, key: "Tab", scope: "caret" }, { before: read(lazyPlus), after: read(lazyPlus), taken: true }),
   "first-item"
 );
+// The outer item of `- -` or `1. -` under an item's words is one of difference (2)'s empty items,
+// which CommonMark reads with the inner marker as its word. A Shift+Tab selection from the
+// first-level item to that line's start touches it in the box's reading, where its words are empty
+// at its marker, and not in the editor's, where the selection ends before its word: R2's first level
+// is then read from the box's reading, which lifts it, so the key is no held no-op, and the box's
+// lift is compared under (2). An ordinary sub-item the selection takes no character of stays
+// first-level, and Tab over the same selection stays first-item.
+const dashChainLift = { from: { item: 0, name: "line-start" }, key: "Shift-Tab", scope: "selection", to: { item: 1, name: "line-start" } } as const;
+want(
+  "11 Shift+Tab from a first-level item into a line of two markers is no held no-op; an ordinary sub-item and Tab stay held",
+  [
+    await noOpAt("mixed/dimensions/raw-intent/dash-chain", dashChainLift),
+    await noOpAt("mixed/dimensions/newline-intent/f4-tab", dashChainLift),
+    await noOpAt("mixed/dimensions/newline-intent/f4-quoted", { ...dashChainLift, to: { item: 1, name: "in-marker" } }),
+    await noOpIn(adHoc("- A\n  - x\n    2. C"), { ...dashChainLift, to: { item: 1, name: "in-marker" } }),
+    await noOpAt("mixed/dimensions/raw-intent/dash-chain", { ...dashChainLift, key: "Tab" }),
+  ],
+  [undefined, undefined, undefined, "first-level", "first-item"]
+);
+want(
+  "11 that Shift+Tab compared: the box's lift of the outer item is (2) against the editor's unchanged item; a lost word still differs",
+  [
+    classOf({ beforeKey: "- A\n  - -\n    2. C", box: "- A\n- - \n  2. C", editor: "* A\n  * \\- 2. C\n", key: "Shift-Tab", scope: "selection" }),
+    classOf({ beforeKey: "- A\n  - -\n    2. C", box: "- A\n- - \n  2. ", editor: "* A\n  * \\- 2. C\n", key: "Shift-Tab", scope: "selection" }),
+  ],
+  ["tab-empty-under-words", "differs"]
+);
 const judged = async (plan: KeyPlan, spec: KeySpec) => [
   await noOpIn(plan, spec),
   readBackRefusalAt(plan.spec.text, parse, plan.items, spec)?.reason,
@@ -3676,6 +3800,23 @@ for (const [text, caret, after] of [
     splitColumnKept(text, caret, after, edit?.caret ?? -1, parse),
     typeof splitColumnKept(text, caret, rewritten, (edit?.caret ?? -1) + 1, parse),
   ], [after, true, "boolean"]);
+}
+// O3's numbered split item counts on (`1.<TAB>b` to `2.<TAB>b`, `9.<TAB>b` to `10.<TAB>b`) and
+// keeps every other byte of its line, its tab included: only its number differs, so the line holds
+// its column as kept. A number that does not count on by one is held to the padding rule, where
+// the kept tab fails.
+for (const [text, caret, after, skipped] of [
+  ["9. a\n   1.\tb\n\n        kid", 8, "9. a\n\n   1. \n   2.\tb\n\n        kid", "9. a\n\n   1. \n   3.\tb\n\n        kid"],
+  ["1.\tb\n\n\t    code", 0, "1. \n2.\tb\n\n\t    code", "1. \n3.\tb\n\n\t    code"],
+  ["9.\tb\n\n\t    code", 3, "9. \n10.\tb\n\n\t    code", "9. \n11.\tb\n\n\t    code"],
+] as const) {
+  const edit = helper.listNewlineEdit(text, caret);
+  const actual = edit === undefined ? undefined : text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+  want(`P v140 the numbered split item's line counted on is kept, its tab included: ${JSON.stringify(text)}`, [
+    actual,
+    splitColumnKept(text, caret, after, edit?.caret ?? -1, parse),
+    splitColumnKept(text, caret, skipped, edit?.caret ?? -1, parse),
+  ], [after, true, false]);
 }
 for (const [name, text, caret] of [
   ["I-code-blank", "- a ```x\n   y``` z", 11],
@@ -5928,6 +6069,21 @@ want("v143 A: a paste into the outer item of a line of two markers is (9); the i
   outerPaste("* z\n  * Zed\\\n    More\n"),
   outerPaste("* z\n  * Zed\\\n    Moore\n\n    *\n"),
 ], ["typed-syntax", "differs", "differs"]);
+// The same rule in a quote writes `>` and the indent at the start of `More`'s line, which are no
+// typed characters (`tester-two-markers-quoted`, 60519); the typed item's words, so read, also
+// name its later paragraph's holder (`blank-child-para`, 62147). Bravo lost, More changed, and Para
+// under another item still differ.
+const quotedPaste = (editor: string) =>
+  classOf({ afterTyping: true, beforeKey: "> - Alpha\n> - - Bravo\n> - Charlie", beforeTyping: { caret: 19, text: "> - Alpha\n> - \n> - - Bravo\n> - Charlie" }, box: "> - Alpha\n> - \n> - Zed\n>   More\n>   - Bravo\n> - Charlie", editor, scope: "mid-line", typing: pasteTyping });
+const paraPaste = (editor: string) =>
+  classOf({ afterTyping: true, beforeKey: "- Alpha\n- Echo\n\n    - \n\n  Para\n- Charlie", beforeTyping: { caret: 18, text: "- Alpha\n- Echo\n\n- - \n\n  Para\n- Charlie" }, box: "- Alpha\n- Echo\n\n- Zed\n  More\n\n  - \n\n  Para\n- Charlie", editor, typing: pasteTyping });
+want("v143 A: a paste the rule writes in a quote, and one whose item holds a later paragraph", [
+  quotedPaste("> * Alpha\n> *\n> * Zed\\\n>   More\n>   * Bravo\n> * Charlie\n"),
+  paraPaste("* Alpha\n* Echo\n* Zed\\\n  More\n\n  *\n\n  Para\n* Charlie\n"),
+  quotedPaste("> * Alpha\n> *\n> * Zed\\\n>   More\n> * Charlie\n"),
+  quotedPaste("> * Alpha\n> *\n> * Zed\\\n>   Mare\n>   * Bravo\n> * Charlie\n"),
+  paraPaste("* Alpha\n* Echo\n* Zed\\\n  More\n\n  *\n* Charlie\n\n  Para\n"),
+], ["typed-syntax", "typed-syntax", "differs", "differs", "differs"]);
 // Spec v90, reviewer v22: the only block a typed word may change is a paragraph already in the
 // caret's item that the word begins. A top-level paragraph the typed words would swallow after the
 // lift refuses; a later paragraph of the split item that stays its own moves; an indented one the
