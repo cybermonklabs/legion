@@ -837,7 +837,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMet
 	if !meta.Released() {
 		t.Fatalf("control: the meta leader's API worker took %d reads of %s and its meta layer is still held: the removal was applied before the order this row forces", reads(), start.Name)
 	}
-	t.Logf("the meta leader's API worker took %d reads of %s before its meta layer was let go; the registration created %s", reads(), start.Name, again.Name)
+	t.Logf("the meta leader's meta layer was let go at its API worker's second read of %s, of %d in all with the registration's; the registration created %s", start.Name, reads(), again.Name)
 }
 
 // A→B→C: the first predecessor's write is held across two replacements, and released only once
