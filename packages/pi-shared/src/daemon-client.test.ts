@@ -563,7 +563,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
     readonly childRerun: (body: object) => Promise<unknown>;
-    readonly reviewAssign: (body: object) => Promise<unknown>;
     readonly planRegister: (body: object) => Promise<unknown>;
     readonly taskStop: (body: object) => Promise<unknown>;
   };
@@ -764,20 +763,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/children/rerun",
       { grantId: "grant-208", issue: "LEGION-209" },
       "child-rerun.json",
-    ],
-    // The architect's assign_review (entry 20261213110235, review-assignment): the pull request
-    // and head the reviewer of an issue of its tree reviews. The daemon answers the empty object.
-    [
-      "reviewAssign",
-      "/legion/v1/reviews/assign",
-      {
-        grantId: "grant-208",
-        issue: "LEGION-209",
-        repo: "acme/widgets",
-        pullRequest: 42,
-        head: "51de000000000000000000000000000000000042",
-      },
-      "review-assign.json",
     ],
     // The owner's plan (contract 219): register_plan answers the plan it took, stop_task nothing.
     [

@@ -400,8 +400,8 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
   pod_uid: ["confirm_pod_release", "workspace-no-reader"],
   confirmed_by: ["confirm_pod_release", "Dispatch"],
   source: ["confirm_pod_release", "dispatch://<KEY>/ask/<id>"],
-  repo: ["assign_review", "owner/name"],
-  pull_request: ["assign_review", "repo", "head"],
+  repo: [],
+  pull_request: [],
 };
 
 test("the legion tool's parameter schema serializes to the exact schema Oh My Pi agents are given, for every session", () => {
