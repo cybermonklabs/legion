@@ -20,9 +20,10 @@
 # (k) an --out reached through a link and its .. (link/../out), which is disjoint from a bundle in
 # the out beside the link: the run passes, takes its lock where mkdir -p made the directory, and
 # leaves the bundle alone; and (l) lib/nats-host.sh's claim_nats_host, given its loopbackhost by a
-# bare relative name, runs that file and keeps its absolute path. Before any case, the snapshot
-# that "as they were" compares is shown to see a changed byte, mode and link target under the
-# same names.
+# bare relative name, runs that file and keeps its absolute path, and (m), given it through a link
+# and its .. (link/../claimer), runs the file beside the link's target. Before any case, the
+# snapshot that "as they were" compares is shown to see a changed byte, mode and link target under
+# the same names.
 set -euo pipefail
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/e2e-refill.sh"
@@ -186,8 +187,22 @@ else
   fail "l-bare-loopbackhost-name: got '${claimed}'"
 fi
 
+# (m) given its loopbackhost through a link and its .. (link/../claimer), claim_nats_host runs the
+# file the -x check found, beside the link's target, not a file beside the link.
+mkdir -p "${work}/m/else/deep"
+printf '#!/usr/bin/env bash\necho 127.0.0.2\n' >"${work}/m/else/claimer"
+printf '#!/usr/bin/env bash\necho 127.0.0.9\n' >"${work}/m/claimer"
+chmod +x "${work}/m/else/claimer" "${work}/m/claimer"
+ln -s else/deep "${work}/m/link"
+claimed="$(PATH=/usr/bin:/bin bash -c '. "$1" && claim_nats_host unused "$2" && printf "%s %s\n" "$nats_host" "$nats_host_bin"' _ "$(dirname "$script")/lib/nats-host.sh" "${work}/m/link/../claimer" 2>&1)" || true
+if [[ "$claimed" == "127.0.0.2 $(cd -P "${work}/m/else" && pwd -P)/claimer" ]]; then
+  printf 'PASS: m-loopbackhost-through-link-and-dotdot\n'
+else
+  fail "m-loopbackhost-through-link-and-dotdot: got '${claimed}'"
+fi
+
 if ((failures)); then
   printf '%d check(s) failed\n' "$failures"
   exit 1
 fi
-printf 'all 12 cases passed, and the snapshot control\n'
+printf 'all 13 cases passed, and the snapshot control\n'

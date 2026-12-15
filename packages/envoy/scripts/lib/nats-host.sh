@@ -52,8 +52,9 @@ claim_nats_host() {
       return 1
     }
     # Absolute, so a bare name runs that file, not a program of PATH, and release_nats_host runs
-    # the same file from any directory.
-    nats_host_bin="$(cd -- "$(dirname -- "$_nats_host_given")" && pwd)/$(basename -- "$_nats_host_given")" || return 1
+    # the same file from any directory; physical (cd -P), as the -x check resolved it, so a link and
+    # its .. lead to the file that check found.
+    nats_host_bin="$(cd -P -- "$(dirname -- "$_nats_host_given")" && pwd -P)/$(basename -- "$_nats_host_given")" || return 1
   else
     _nats_host_envoy="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
     mkdir -p -- "$_nats_host_dir" || return 1
