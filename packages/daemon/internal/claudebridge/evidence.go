@@ -171,7 +171,7 @@ func (b *bridge) echoTakes(uuid string) bool {
 		return true
 	}
 	writes, _ := writesLifecycle(b.claudeVersion)
-	return !writes && !b.lifecycleSeen
+	return !writes
 }
 
 // resultEvidence reads what a result says of each frame the bridge holds undecided.
