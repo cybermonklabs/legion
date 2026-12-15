@@ -225,9 +225,7 @@
         "2": {
           "bun_checkout": false,
           "daily": [],
-          "labels": [
-            "//example:x86_test"
-          ],
+          "labels": ["//example:x86_test"],
           "machine_watch": false,
           "playwright": false
         }
