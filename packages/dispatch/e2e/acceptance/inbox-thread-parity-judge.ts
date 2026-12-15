@@ -4,8 +4,9 @@
  *  candidate/base count against the base/base count of the same launch by a one-sided Fisher
  *  exact test, with Holm's correction across the list at the fixed family level. Candidate/
  *  candidate is counted and decides nothing. The same test, against the same base/base counts,
- *  must fail the full-frame delay control's kind and the positive control's kind, or the run
- *  is no pass. */
+ *  must fail the full-frame delay control's kind and the positive control's kind, the positive
+ *  control's hook must have delayed exactly the pairs its seed chose, and every Job must have
+ *  built the same bundles with no hook in the candidate's, or the run is no pass. */
 import { createHash } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -29,13 +30,15 @@ export const PAIRING_KEYS = [
 ] as const;
 export type PairingKey = (typeof PAIRING_KEYS)[number];
 
-/** The positive control: the candidate with the refresh fix reverted (`unrepaired-head`, the
- *  revert named at the launch), or the candidate's web app built to delay the refresh update's
- *  event by one frame in the one pair of each `1 / rate` that `seed` picks
- *  (`seeded-refresh-delay`, `web/src/lib/seeded-delay.ts`). */
-export type PositiveControl =
-  | { form: "unrepaired-head"; kind: string }
-  | { form: "seeded-refresh-delay"; kind: string; event: string; rate: number; seed: number };
+/** The positive control: the candidate's web app built to draw the refresh update one frame late
+ *  in the one pair of each `1 / rate` that `seed` picks (`web/src/lib/seeded-delay.ts`). */
+export interface PositiveControl {
+  form: "seeded-refresh-delay";
+  kind: string;
+  event: string;
+  rate: number;
+  seed: number;
+}
 
 /** The inputs fixed before a launch, as `inbox-thread-parity-launch.json` holds them. */
 export interface ParityLaunchConfig {
@@ -103,12 +106,14 @@ export interface BlockRecord extends PlannedBlock {
 }
 
 /** One measured pair: its pairing's index where the run recorded one, its first paint frames
- *  from the release, or the reasons it cannot be counted. */
+ *  from the release, how many draws the delay controls' hook held on the selected page where
+ *  the run recorded it, or the reasons it cannot be counted. */
 export interface PairSummary {
   kind: string;
   run: string;
   index: number | null;
   frames: { selected: number; control: number } | null;
+  hookDelays: number | null;
   unavailable: string[];
 }
 
@@ -122,16 +127,51 @@ export interface LaunchRecord {
   schema: 1;
   id: string;
   ref: string;
-  positiveControl: string;
   jobs: number;
   rounds: number;
   pairs: Record<PairingKey, number>;
   configText: string;
 }
 
+/** The strings the delay controls' hook (`web/src/lib/e2e-delay.ts`) puts in a bundle, and the
+ *  ones each build must hold: none in the candidate's, and each control's own, which shows the
+ *  check can see them. */
+export const HOOK_MARKERS = ["__dispatchE2EDelays", "__dispatchE2EPairIndex"] as const;
+const REQUIRED_MARKERS: Record<Arm, readonly string[]> = {
+  candidate: [],
+  "delay-control": ["__dispatchE2EDelays"],
+  "positive-control": HOOK_MARKERS,
+};
+
+/** What one Job built, as its `builds.json` records it. */
+export interface JobBuilds {
+  job: number;
+  ref: string;
+  /** Each web bundle's digest: the sha256 of its files' sorted `sha256sum` lines. */
+  web: Record<Arm | "base", string>;
+  /** The frozen base's server binary's sha256. */
+  baseServer: string;
+  /** Each control's hook: the commit whose source holds it, those sources' blob ids, and the
+   *  build settings that turn it on in that control's bundle alone. */
+  hooks: Record<
+    "delay-control" | "positive-control",
+    { commit: string; sources: Record<string, string>; env: Record<string, string> }
+  >;
+  /** The `HOOK_MARKERS` each build's bundle holds. */
+  markers: Record<Arm, string[]>;
+}
+
 /** The seeded positive control's `1 / rate`: one delayed pair in each run of that many. */
 export function seededOneIn(control: PositiveControl): number {
-  return control.form === "seeded-refresh-delay" ? Math.round(1 / control.rate) : 1;
+  return Math.round(1 / control.rate);
+}
+
+/** The indices, of `pairs` positive-control pairs, whose refresh the seed chooses to delay. */
+export function chosenPairs(control: PositiveControl, pairs: number): number[] {
+  const oneIn = seededOneIn(control);
+  return Array.from({ length: pairs }, (_, index) => index).filter((index) =>
+    seededDelay(control.seed, index, oneIn)
+  );
 }
 
 export function validateConfig(config: ParityLaunchConfig): void {
@@ -157,20 +197,19 @@ export function validateConfig(config: ParityLaunchConfig): void {
       );
   if (config.delayControl.event === "") throw new Error("the delay control names no event");
   const positive = config.positiveControl;
-  if (positive.form === "seeded-refresh-delay") {
-    const oneIn = seededOneIn(positive);
-    if (
-      positive.event === "" ||
-      !Number.isInteger(positive.seed) ||
-      !(positive.rate > 0 && positive.rate < 1) ||
-      Math.abs(oneIn * positive.rate - 1) > 1e-9 ||
-      config.pairs["positive-control"] % oneIn !== 0
-    )
-      throw new Error(
-        "the seeded positive control needs an event, a whole seed, and a rate of one in a whole number that divides its pair count"
-      );
-  } else if (positive.form !== "unrepaired-head")
-    throw new Error("the positive control's form is unrepaired-head or seeded-refresh-delay");
+  if (positive.form !== "seeded-refresh-delay")
+    throw new Error("the positive control's form is seeded-refresh-delay");
+  const oneIn = seededOneIn(positive);
+  if (
+    positive.event === "" ||
+    !Number.isInteger(positive.seed) ||
+    !(positive.rate > 0 && positive.rate < 1) ||
+    Math.abs(oneIn * positive.rate - 1) > 1e-9 ||
+    config.pairs["positive-control"] % oneIn !== 0
+  )
+    throw new Error(
+      "the seeded positive control needs an event, a whole seed, and a rate of one in a whole number that divides its pair count"
+    );
 }
 
 /** The kinds a block of `rows` measures, in the fixed list's order. */
@@ -271,6 +310,7 @@ export function summarizeBlock(
           run: `${path}#${at}`,
           index: pair.pairIndex ?? null,
           frames,
+          hookDelays: pair.hookDelays?.[0] ?? null,
           unavailable:
             frames === null && failures.length === 0 ? [`${at}: no whole paint frame`] : failures,
         });
@@ -286,6 +326,7 @@ export function summarizeBlock(
         run: `run ${missing + 1} of ${block.runs}`,
         index: null,
         frames: null,
+        hookDelays: null,
         unavailable: ["the run recorded no pair"],
       });
   }
@@ -424,15 +465,20 @@ export interface JudgeReport {
   launch: Omit<LaunchRecord, "configText">;
   arms: { arm: Arm; kinds: KindJudgement[] }[];
   position: PositionJudgement[];
-  /** The seeded positive control's delayed pairs: how many its seed picks of its pairs, how many
-   *  of them the launch measured, and how many of those painted later than the base. */
+  /** The seeded positive control: each pair its seed chose, with the hook's own count of the
+   *  draws it held there and the pair's first paint frames, and the unchosen pairs the hook
+   *  delayed. */
   seeded: {
-    oneIn: number;
     seed: number;
-    delayed: number;
-    delayedMeasured: number;
-    delayedLater: number;
-  } | null;
+    oneIn: number;
+    chosen: {
+      index: number;
+      hookDelays: number | null;
+      frames: { selected: number; control: number } | null;
+    }[];
+    delayedUnchosen: number[];
+  };
+  builds: JobBuilds[];
   outsideKinds: string[];
   unavailable: UnavailablePair[];
 }
@@ -441,8 +487,12 @@ function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-/** Judges a launch from its record and every block's pairs. */
-export function judgeLaunch(launch: LaunchRecord, blocks: readonly BlockPairs[]): JudgeReport {
+/** Judges a launch from its record, every block's pairs and every Job's builds. */
+export function judgeLaunch(
+  launch: LaunchRecord,
+  blocks: readonly BlockPairs[],
+  builds: readonly JobBuilds[]
+): JudgeReport {
   const config = JSON.parse(launch.configText) as ParityLaunchConfig;
   validateConfig(config);
   const configSha256 = sha256(launch.configText);
@@ -601,14 +651,76 @@ export function judgeLaunch(launch: LaunchRecord, blocks: readonly BlockPairs[])
     reasons.push(
       `the launch ran ${launch.pairs[pairing]} ${pairing} pairs, not the fixed ${config.pairs[pairing]}`
     );
+  const positive = config.positiveControl;
+  const oneIn = seededOneIn(positive);
   const controls: string[] = [];
   if (verdictOf("delay-control", config.delayControl.kind)?.later !== true)
     controls.push(`the full-frame delay control did not fail ${config.delayControl.kind}`);
-  if (verdictOf("positive-control", config.positiveControl.kind)?.later !== true)
+  if (verdictOf("positive-control", positive.kind)?.later !== true)
     controls.push(
-      `the positive control (${launch.positiveControl}) did not fail ${config.positiveControl.kind}: the instrument is not strong enough at this pair count`
+      `the positive control (seed ${positive.seed}, one pair in ${oneIn}) did not fail ${positive.kind}: the instrument is not strong enough at this pair count`
     );
+  // The hook's own count, not the frames, says which pairs it delayed: a chosen pair whose base
+  // paints late by chance still shows the hook's delay.
+  const seededPairs = new Map<number, PairSummary>();
+  for (const { block, pairs } of blocks)
+    if (block.arm === "positive-control")
+      for (const pair of pairs)
+        if (pair.kind === positive.kind && pair.index !== null) {
+          if (seededPairs.has(pair.index))
+            throw new Error(
+              `the positive control holds two ${positive.kind} pairs of index ${pair.index}`
+            );
+          seededPairs.set(pair.index, pair);
+        }
+  const chosen = chosenPairs(positive, launch.pairs["positive-control"]);
+  const chosenSet = new Set(chosen);
+  const unmeasured = chosen.filter(
+    (index) => (seededPairs.get(index)?.hookDelays ?? null) === null
+  );
+  const undelayed = chosen.filter((index) => seededPairs.get(index)?.hookDelays === 0);
+  const delayedUnchosen = [...seededPairs.values()]
+    .filter((pair) => !chosenSet.has(pair.index ?? -1) && (pair.hookDelays ?? 0) > 0)
+    .map((pair) => pair.index ?? -1)
+    .sort((left, right) => left - right);
+  for (const [indices, what] of [
+    [unmeasured, "chosen pairs with no record of the hook"],
+    [undelayed, "chosen pairs the hook did not delay"],
+    [delayedUnchosen, "unchosen pairs the hook delayed"],
+  ] as const)
+    if (indices.length > 0)
+      controls.push(
+        `the positive control's hook did not delay exactly the pairs its seed chose: ${what}: ${indices.join(", ")}`
+      );
   reasons.push(...controls);
+  const built: string[] = [];
+  for (let job = 1; job <= launch.jobs; job += 1)
+    if (!builds.some((entry) => entry.job === job)) built.push(`Job ${job} recorded no builds`);
+  for (const entry of builds) {
+    if (entry.ref !== launch.ref)
+      built.push(`Job ${entry.job} built ${entry.ref}, not the launch's ref`);
+    for (const arm of ARMS) {
+      const found = entry.markers[arm] ?? [];
+      if (arm === "candidate" && found.length > 0)
+        built.push(
+          `Job ${entry.job}'s candidate bundle holds the hook's markers ${found.join(", ")}`
+        );
+      const lacking = REQUIRED_MARKERS[arm].filter((marker) => !found.includes(marker));
+      if (lacking.length > 0)
+        built.push(
+          `Job ${entry.job}'s ${arm} bundle lacks the hook's markers ${lacking.join(", ")}, so the marker check sees nothing`
+        );
+    }
+  }
+  for (const name of [...ARMS, "base"] as const) {
+    const digests = [...new Set(builds.map((entry) => entry.web[name]))];
+    if (digests.length > 1)
+      built.push(`the Jobs built different ${name} bundles: ${digests.join(", ")}`);
+  }
+  const servers = [...new Set(builds.map((entry) => entry.baseServer))];
+  if (servers.length > 1)
+    built.push(`the Jobs built different base servers: ${servers.join(", ")}`);
+  reasons.push(...built);
   // The caps make a run no pass before its verdict: unavailable pairs count as later, so past
   // them a broken instrument, not the builds, would decide.
   const capped: string[] = [];
@@ -644,39 +756,13 @@ export function judgeLaunch(launch: LaunchRecord, blocks: readonly BlockPairs[])
       `${entry.kind}: the pairs are not balanced by seat, and base/base's position effect is beyond chance (p ${figure(entry.p)})`
     );
   const verdict =
-    notDecisive || controls.length > 0 || capped.length > 0
+    notDecisive || controls.length > 0 || built.length > 0 || capped.length > 0
       ? "no pass"
       : failing.length > 0
         ? "fail"
         : placed.length > 0
           ? "no pass"
           : "pass";
-  const positive = config.positiveControl;
-  let seeded: JudgeReport["seeded"] = null;
-  if (positive.form === "seeded-refresh-delay") {
-    const oneIn = seededOneIn(positive);
-    const delayedPairs = blocks
-      .filter(({ block }) => block.arm === "positive-control")
-      .flatMap(({ pairs }) =>
-        pairs.filter(
-          (pair) =>
-            pair.kind === positive.kind &&
-            pair.index !== null &&
-            seededDelay(positive.seed, pair.index, oneIn)
-        )
-      );
-    seeded = {
-      oneIn,
-      seed: positive.seed,
-      delayed: Array.from({ length: launch.pairs["positive-control"] }, (_, index) => index).filter(
-        (index) => seededDelay(positive.seed, index, oneIn)
-      ).length,
-      delayedMeasured: delayedPairs.filter((pair) => pair.frames !== null).length,
-      delayedLater: delayedPairs.filter(
-        (pair) => pair.frames !== null && pair.frames.selected > pair.frames.control
-      ).length,
-    };
-  }
   const { configText: _configText, ...launchFields } = launch;
   return {
     schema: 1,
@@ -687,7 +773,17 @@ export function judgeLaunch(launch: LaunchRecord, blocks: readonly BlockPairs[])
     launch: launchFields,
     arms,
     position,
-    seeded,
+    seeded: {
+      seed: positive.seed,
+      oneIn,
+      chosen: chosen.map((index) => ({
+        index,
+        hookDelays: seededPairs.get(index)?.hookDelays ?? null,
+        frames: seededPairs.get(index)?.frames ?? null,
+      })),
+      delayedUnchosen,
+    },
+    builds: [...builds].sort((left, right) => left.job - right.job),
     outsideKinds: [...outsideKinds].sort(),
     unavailable,
   };
@@ -721,13 +817,8 @@ export function judgeMarkdown(report: JudgeReport): string {
     ...report.reasons.map((reason) => `- ${reason}`),
     "",
     `Fixed before the launch (sha256 ${report.configSha256}): ${PAIRING_KEYS.map((pairing) => `${fixed.pairs[pairing]} ${pairing}`).join(", ")} pairs, family level ${fixed.familyLevel}, Holm's correction over the ${fixed.kinds.length} kinds below; each unavailable pair counts as later, and more than ${fixed.unavailableCaps.pairing * 100}% of a deciding pairing's pairs, or ${fixed.unavailableCaps.kind * 100}% of one kind's, makes the run no pass.`,
-    `The full-frame delay control delays \`${fixed.delayControl.event}\` by one frame and must fail ${fixed.delayControl.kind}; the positive control, ${launch.positiveControl}, must fail ${fixed.positiveControl.kind}.`,
+    `The full-frame delay control delays \`${fixed.delayControl.event}\` by one frame and must fail ${fixed.delayControl.kind}; the positive control draws ${fixed.positiveControl.kind} one frame late in the one pair of each ${report.seeded.oneIn} that seed ${report.seeded.seed} chooses, and must fail it.`,
     `Launch ${launch.id} at ${launch.ref}: ${launch.jobs} Jobs of ${launch.rounds} rounds, ${PAIRING_KEYS.map((pairing) => `${launch.pairs[pairing]} ${pairing}`).join(", ")} pairs.`,
-    ...(report.seeded === null
-      ? []
-      : [
-          `The seeded positive control (seed ${report.seeded.seed}) delays the one pair of each ${report.seeded.oneIn} its seed picks, ${report.seeded.delayed} of its pairs; the launch measured ${report.seeded.delayedMeasured} of them, ${report.seeded.delayedLater} later than the base.`,
-        ]),
     "Each count is later / earlier / equal: the pairs in which the selected page painted in a later, earlier or the same commanded frame as its partner.",
   ];
   for (const { arm, kinds } of report.arms) {
@@ -756,6 +847,48 @@ export function judgeMarkdown(report: JudgeReport): string {
       (entry) =>
         `| ${entry.kind} | ${entry.firstLater} | ${entry.secondLater} | ${figure(entry.p)} | ${figure(entry.threshold)} | ${entry.balanced ? "yes" : "no"} | ${entry.beyondChance ? "beyond chance" : "within chance"} |`
     )
+  );
+  const { seeded } = report;
+  lines.push(
+    "",
+    "## The positive control's chosen pairs",
+    "",
+    `Seed ${seeded.seed} chose ${seeded.chosen.length} pairs, one of each ${seeded.oneIn}. Each row is the hook's own count of the refresh draws it held on the selected page, and the first paint frames from the release.`,
+    "",
+    "| Pair | Hook delays | Selected frame | Base frame | Difference |",
+    "| --- | --- | --- | --- | --- |",
+    ...seeded.chosen.map(
+      ({ index, hookDelays, frames }) =>
+        `| ${index} | ${hookDelays ?? "not recorded"} | ${frames?.selected ?? "none"} | ${frames?.control ?? "none"} | ${frames === null ? "none" : frames.selected - frames.control} |`
+    ),
+    "",
+    `Unchosen pairs the hook delayed: ${seeded.delayedUnchosen.length === 0 ? "none" : seeded.delayedUnchosen.join(", ")}.`,
+    "",
+    "## Builds",
+    "",
+    "Each web bundle's digest is the sha256 of its files' sorted `sha256sum` lines.",
+    "",
+    "| Job | Candidate | Delay control | Positive control | Base | Base server | Hook markers in the candidate |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+    ...report.builds.map(
+      (entry) =>
+        `| ${entry.job} | ${entry.web.candidate} | ${entry.web["delay-control"]} | ${entry.web["positive-control"]} | ${entry.web.base} | ${entry.baseServer} | ${entry.markers.candidate.length === 0 ? "none" : entry.markers.candidate.join(", ")} |`
+    ),
+    "",
+    ...(["delay-control", "positive-control"] as const).flatMap((control) => {
+      const hook = report.builds[0]?.hooks[control];
+      return hook === undefined
+        ? []
+        : [
+            `The ${ARM_TITLES[control].toLowerCase().replace(/^the /, "")}'s hook is in ${hook.commit} (${Object.entries(
+              hook.sources
+            )
+              .map(([path, blob]) => `${path} ${blob}`)
+              .join(", ")}), turned on by ${Object.entries(hook.env)
+              .map(([name, value]) => `${name}=${value}`)
+              .join(" ")}.`,
+          ];
+    })
   );
   if (report.outsideKinds.length > 0)
     lines.push(
@@ -799,7 +932,31 @@ function option(args: readonly string[], name: string): string | undefined {
 if (import.meta.main) {
   try {
     const args = process.argv.slice(2);
-    if (args[0] === "--plan") {
+    if (args[0] === "--chosen") {
+      const configText = await readFile(option(args, "--config") ?? CONFIG_PATH, "utf8");
+      const config = JSON.parse(configText) as ParityLaunchConfig;
+      validateConfig(config);
+      const positive = config.positiveControl;
+      const pairs = smokePairs(config, option(args, "--pairs"))["positive-control"];
+      console.log(
+        JSON.stringify(
+          {
+            configSha256: sha256(configText),
+            kind: positive.kind,
+            event: positive.event,
+            seed: positive.seed,
+            rate: positive.rate,
+            oneIn: seededOneIn(positive),
+            pairs,
+            chosen: chosenPairs(positive, pairs),
+          },
+          null,
+          2
+        )
+      );
+    } else if (args[0] === "--markers") {
+      console.log(HOOK_MARKERS.join("\n"));
+    } else if (args[0] === "--plan") {
       const config = await readJson<ParityLaunchConfig>(CONFIG_PATH);
       validateConfig(config);
       const blocks = planJob(Number(option(args, "--job")), {
@@ -868,14 +1025,17 @@ if (import.meta.main) {
       const directory = args[0];
       if (directory === undefined || directory.startsWith("--"))
         throw new Error(
-          "usage: bun e2e/acceptance/inbox-thread-parity-judge.ts <launch-dir> [--out <dir>] | --plan --job <j> --jobs <n> --rounds <r> [--pairs <p>] | --pairs-of <block-dir> --job <j> --block '<plan line>' --exit <status>"
+          "usage: bun e2e/acceptance/inbox-thread-parity-judge.ts <launch-dir> [--out <dir>] | --plan --job <j> --jobs <n> --rounds <r> [--pairs <p>] | --pairs-of <block-dir> --job <j> --block '<plan line>' --exit <status> | --chosen [--config <file>] [--pairs <p>] | --markers"
         );
       const out = option(args, "--out") ?? directory;
       const launch = await readJson<LaunchRecord>(join(directory, "launch.json"));
       const blocks = await Promise.all(
         (await filesNamed(directory, "pairs.json")).map((path) => readJson<BlockPairs>(path))
       );
-      const report = judgeLaunch(launch, blocks);
+      const builds = await Promise.all(
+        (await filesNamed(directory, "builds.json")).map((path) => readJson<JobBuilds>(path))
+      );
+      const report = judgeLaunch(launch, blocks, builds);
       await writeFile(join(out, "judge.json"), `${JSON.stringify(report, null, 2)}\n`);
       await writeFile(join(out, "judge.md"), judgeMarkdown(report));
       for (const reason of report.reasons) console.log(`REASON: ${reason}`);

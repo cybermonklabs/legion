@@ -1101,6 +1101,11 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       let title: string | undefined;
       expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
       expect(await control.page.evaluate(() => document.visibilityState)).toBe("visible");
+      await Promise.all(
+        [page, control.page].map((tab) =>
+          tab.evaluate(() => Reflect.set(window, "__dispatchE2EDelays", 0))
+        )
+      );
       if (kind === "registry-rename") {
         const renamedTitle = "Release bot after independent registry update";
         title = renamedTitle;
@@ -1217,6 +1222,11 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
         update.registryDelivery = rename.sides();
       }
       update.pairIndex = pairIndex;
+      update.hookDelays = (await Promise.all(
+        [page, control.page].map((tab) =>
+          tab.evaluate(() => Number(Reflect.get(window, "__dispatchE2EDelays") ?? 0))
+        )
+      )) as [number, number];
       updates.push(update);
       if (kind === "refresh")
         await paint.stages.run("retention/trace-stop", () => paint.stopTrace(), 45_000, true);

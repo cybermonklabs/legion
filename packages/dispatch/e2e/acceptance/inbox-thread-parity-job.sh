@@ -3,36 +3,36 @@
 # inbox-thread-parity-launch.sh at the repository root of a build Job's checkout:
 #
 #   packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job <j> --jobs <n> \
-#     --rounds <r> [--pairs <p>] [--positive-revert <40-hex commit>] [--out <dir>]
+#     --rounds <r> [--pairs <p>] [--out <dir>]
 #
-# It builds the frozen base; the positive control in the fixed input file's form: this checkout
-# with --positive-revert (the refresh fix, an ancestor of it) reverted as one commit on top
-# (`unrepaired-head`), or this checkout's web app delaying the refresh's event by one frame in the
-# pairs its seed picks (`seeded-refresh-delay`); and this checkout's web app as it is and with the
-# fixed input file's delayed event handled one animation frame late (the full-frame delay
-# control, web/vite.config.ts). <p> overrides every pairing's pair count for a smoke launch. It
-# then runs the blocks `inbox-thread-parity-judge.ts --plan` gives Job <j>, each with A's web dist
-# and server set to its arm's build, and after each block writes the block's pairs.json and
-# stores it under job-<j>/<block>/ in the launch's store (`rt-store`, legion-remote-test.sh
-# --store-key).
-# It exits 3 when a build fails and 1 when a block's rows or its store failed, after every block.
+# It builds the frozen base, and this checkout's web app three times, each stamped with the
+# checkout's commit as a production build is: as it is (the candidate), with the full-frame delay
+# control's hook turned on, and with the seeded positive control's hook turned on
+# (web/vite.config.ts, web/src/lib/e2e-delay.ts). It records each bundle's digest, each hook's
+# commit, sources and settings, and the hook's marker strings each bundle holds in builds.json,
+# stores it as job-<j>/builds.json in the launch's store (`rt-store`, legion-remote-test.sh
+# --store-key), and stops if the candidate's bundle holds a marker. <p> overrides every
+# pairing's pair count for a smoke launch. It then runs the blocks
+# `inbox-thread-parity-judge.ts --plan` gives Job <j>, each with A's web dist set to its arm's
+# build, and after each block writes the block's pairs.json and stores it under
+# job-<j>/<block>/.
+# It exits 3 when a build or its record fails and 1 when a block's rows or its store failed,
+# after every block.
 set -uo pipefail
 
-job="" jobs="" rounds="" pairs="" revert="" out=/work/out
+job="" jobs="" rounds="" pairs="" out=/work/out
 while (($# > 1)); do
   case $1 in
     --job) job=$2 ;;
     --jobs) jobs=$2 ;;
     --rounds) rounds=$2 ;;
     --pairs) pairs=$2 ;;
-    --positive-revert) revert=$2 ;;
     --out) out=$2 ;;
     *) break ;;
   esac
   shift 2
 done
-if (($# > 0)) || [[ -z $job || -z $jobs || -z $rounds ]] ||
-  [[ -n $revert && ! $revert =~ ^[0-9a-f]{40}$ ]]; then
+if (($# > 0)) || [[ -z $job || -z $jobs || -z $rounds ]]; then
   sed -n '5,6p' "$0" >&2
   exit 64
 fi
@@ -41,6 +41,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 3
 base=aa8dc2d493a6bf87db13eeed418ff02ef512e217
 judge=e2e/acceptance/inbox-thread-parity-judge.ts
 config=packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json
+ref=$(git rev-parse HEAD) || exit 3
 
 started=$SECONDS
 bun install --frozen-lockfile --ignore-scripts || exit 3
@@ -49,38 +50,69 @@ if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
 fi
 git fetch --filter=blob:none --no-tags origin tag legion-envoy-v30.11.0 || exit 3
 packages/envoy/scripts/build-dispatch-build.sh --commit "$base" --out /work/base-dispatch || exit 3
-read -r delayed form positive_event one_in seed < <(bun -e '
+read -r delayed positive_event one_in seed < <(bun -e '
   const config = await Bun.file(process.argv[1]).json();
   const positive = config.positiveControl;
-  console.log(config.delayControl.event, positive.form, positive.event ?? "-",
-    positive.rate === undefined ? 1 : Math.round(1 / positive.rate), positive.seed ?? 0);' "$config") ||
+  console.log(config.delayControl.event, positive.event, Math.round(1 / positive.rate), positive.seed);' "$config") ||
   exit 3
-positive_server=()
-if [[ $form == unrepaired-head ]]; then
-  [[ -n $revert ]] || {
-    echo "the unrepaired-head positive control needs --positive-revert" >&2
-    exit 64
-  }
-  # build-dispatch-build.sh builds an ancestor of HEAD, so it runs in a worktree whose HEAD is
-  # the revert commit.
-  git worktree add --detach /work/positive-src HEAD || exit 3
-  git -C /work/positive-src -c user.name=thread-parity -c user.email=thread-parity@invalid \
-    revert --no-edit "$revert" || exit 3
-  (cd /work/positive-src && packages/envoy/scripts/build-dispatch-build.sh --commit HEAD \
-    --out /work/positive-dispatch) || exit 3
-  echo "POSITIVE CONTROL $(git -C /work/positive-src rev-parse HEAD): HEAD with $revert reverted"
-  cp -a /work/positive-dispatch/web /work/dist-positive || exit 3
-  positive_server=("DISPATCH_E2E_SERVER_BIN=/work/positive-dispatch/envoy-dispatch")
-fi
 cd packages/dispatch || exit 3
 bun run build:contracts || exit 3
-bun run build:web && cp -a web/dist /work/dist-candidate || exit 3
-DISPATCH_E2E_DELAYED_EVENT=$delayed bun run build:web && cp -a web/dist /work/dist-delay || exit 3
-if [[ $form == seeded-refresh-delay ]]; then
-  DISPATCH_E2E_DELAYED_EVENT=$positive_event DISPATCH_E2E_DELAY_ONE_IN=$one_in \
-    DISPATCH_E2E_DELAY_SEED=$seed bun run build:web && cp -a web/dist /work/dist-positive || exit 3
-  echo "POSITIVE CONTROL: $positive_event one frame late in one pair of each $one_in, seed $seed"
+delay_env=(DISPATCH_E2E_DELAYED_EVENT="$delayed")
+positive_env=(DISPATCH_E2E_DELAYED_EVENT="$positive_event" DISPATCH_E2E_DELAY_ONE_IN="$one_in"
+  DISPATCH_E2E_DELAY_SEED="$seed")
+for build in candidate delay positive; do
+  case $build in
+    candidate) settings=() ;;
+    delay) settings=("${delay_env[@]}") ;;
+    positive) settings=("${positive_env[@]}") ;;
+  esac
+  env DISPATCH_BUILD="$ref" "${settings[@]}" bun run build:web && cp -a web/dist "/work/dist-$build" ||
+    exit 3
+done
+
+# A bundle's digest: the sha256 of its files' `sha256sum` lines, sorted by path.
+digest() {
+  (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -d' ' -f1
+}
+markers=$(bun "$judge" --markers) || exit 3
+# The hook's marker strings a bundle holds, as a JSON list.
+found() {
+  local marker
+  for marker in $markers; do
+    grep -rqF -- "$marker" "$1" && printf '%s\n' "$marker"
+  done | jq -R . | jq -cs .
+}
+sources=$(for path in web/src/lib/e2e-delay.ts web/src/lib/seeded-delay.ts web/vite.config.ts; do
+  jq -n --arg path "packages/dispatch/$path" --arg blob "$(git rev-parse "HEAD:packages/dispatch/$path")" \
+    '{($path): $blob}'
+done | jq -cs add) || exit 3
+env_json() { printf '%s\n' "$@" | jq -R 'split("=") | {(.[0]): (.[1:] | join("="))}' | jq -cs add; }
+jq -n --argjson job "$job" --arg ref "$ref" \
+  --arg candidate "$(digest /work/dist-candidate)" --arg delay "$(digest /work/dist-delay)" \
+  --arg positive "$(digest /work/dist-positive)" --arg base "$(digest /work/base-dispatch/web)" \
+  --arg server "$(sha256sum /work/base-dispatch/envoy-dispatch | cut -d' ' -f1)" \
+  --argjson sources "$sources" --argjson delay_env "$(env_json "${delay_env[@]}")" \
+  --argjson positive_env "$(env_json "${positive_env[@]}")" \
+  --argjson found_candidate "$(found /work/dist-candidate)" \
+  --argjson found_delay "$(found /work/dist-delay)" \
+  --argjson found_positive "$(found /work/dist-positive)" \
+  '{job: $job, ref: $ref,
+    web: {candidate: $candidate, "delay-control": $delay, "positive-control": $positive, base: $base},
+    baseServer: $server,
+    hooks: {
+      "delay-control": {commit: $ref, sources: $sources, env: $delay_env},
+      "positive-control": {commit: $ref, sources: $sources, env: $positive_env}
+    },
+    markers: {candidate: $found_candidate, "delay-control": $found_delay,
+      "positive-control": $found_positive}}' >/work/builds.json || exit 3
+cat /work/builds.json
+if [[ -n ${RT_STORE:-} ]]; then
+  "$RT_STORE" put /work/builds.json "job-$job/builds.json" || exit 3
 fi
+[[ $(jq -r '.markers.candidate | length' /work/builds.json) == 0 ]] || {
+  echo "the candidate's bundle holds the hook's markers $(jq -c .markers.candidate /work/builds.json)" >&2
+  exit 3
+}
 
 plan=$(bun "$judge" --plan --job "$job" --jobs "$jobs" --rounds "$rounds" ${pairs:+--pairs "$pairs"}) ||
   exit 3
@@ -92,14 +124,10 @@ rc=0
 while read -r arm pairing first round runs rows offset; do
   name="$arm-$pairing-$first-r$round"
   dir="$out/job-$job/$name"
-  server=()
   case $arm in
     candidate) dist=/work/dist-candidate ;;
     delay-control) dist=/work/dist-delay ;;
-    positive-control)
-      dist=/work/dist-positive
-      server=("${positive_server[@]}")
-      ;;
+    positive-control) dist=/work/dist-positive ;;
   esac
   # The rows' titles hold no space or `|`, which `bun run` would hand on to its shell unquoted:
   # `equal-delivery` names the selected-conversation row and every reply-pair row of the file.
@@ -109,7 +137,7 @@ while read -r arm pairing first round runs rows offset; do
   echo "BLOCK $name: $runs runs"
   block_started=$SECONDS
   env DISPATCH_E2E_THREAD_PAIRING="$pairing" DISPATCH_E2E_THREAD_FIRST="$first" \
-    DISPATCH_E2E_PAIR_OFFSET="$offset" "${server[@]}" \
+    DISPATCH_E2E_PAIR_OFFSET="$offset" \
     bun run e2e:multiprocess:run -- inbox-thread-old-client.multiprocess --project=chromium \
     --workers=1 --retries=0 --grep "$grep" --repeat-each "$runs" --output "$dir"
   status=$?

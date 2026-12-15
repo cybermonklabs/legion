@@ -26,7 +26,10 @@ export function armE2EDelay(type: string): void {
 }
 
 /** `value` as the delay control's thread draws it: the first change after an armed event is
- *  drawn one animation frame after it lands, and every other change at once. */
+ *  drawn one animation frame after it lands, and every other change at once. Each delay counts
+ *  in the page's `__dispatchE2EDelays`, the hook's own record of the pairs it delayed, which the
+ *  harness reads; it is also the marker string by which a candidate bundle is shown to hold no
+ *  hook. */
 export function useE2EDelayedValue<T>(value: T): T {
   const [shown, setShown] = useState(value);
   const latest = useRef(value);
@@ -39,6 +42,11 @@ export function useE2EDelayedValue<T>(value: T): T {
       return;
     }
     armed = false;
+    Reflect.set(
+      window,
+      "__dispatchE2EDelays",
+      Number(Reflect.get(window, "__dispatchE2EDelays") ?? 0) + 1
+    );
     pending.current = true;
     requestAnimationFrame(() => {
       pending.current = false;

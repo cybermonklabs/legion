@@ -2,37 +2,43 @@
 # Launches the thread comparison's run (inbox-open-press.md, "The two-build rule") from a dev box
 # or an issue pod, and judges it:
 #
+#   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --chosen --ref <40-hex commit> \
+#     --expect-sha256 <64-hex> --out <new file>
 #   LEGION_REMOTE_TEST=<legion-remote-test.sh> \
 #     packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --ref <40-hex commit> \
-#     [--positive-revert <40-hex commit>] --jobs <n> --rounds <r> --out <new dir> \
-#     [--pairs <p>] [--deadline <seconds>]
+#     --expect-sha256 <64-hex> --jobs <n> --rounds <r> --out <new dir> [--pairs <p>] \
+#     [--deadline <seconds>]
 #   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --gather <dir>
 #
-# The first form writes <dir>/launch.json, with the fixed input file as --ref holds it, then
+# Each of the first two forms refuses to run unless the fixed input file as --ref holds it has
+# the sha256 --expect-sha256 names, so a launch runs the file that was posted before it, and
+# unless this checkout's judge and seeded-delay rule are --ref's.
+# The first form writes, and prints, the positive control's seed and the indices of the pairs it
+# chooses to delay, of the fixed input file's positive-control pair count.
+# The second writes <dir>/launch.json, with the fixed input file, and <dir>/chosen.json, then
 # starts <n> Jobs together in namespace builds-linux, each running inbox-thread-parity-job.sh at
 # --ref: every Job runs every arm, pairing and first page in each of its <r> rounds, so the
 # launch's pairs are interleaved across Jobs and time. Each pairing's pair count is the fixed
-# input file's; --pairs <p> gives every pairing <p> for a smoke run, which the judge reports as no
-# pass. Every pairing's count, halved, must split into <n> Jobs of <r> rounds. The positive
-# control takes the fixed input file's form: `unrepaired-head` is --ref with --positive-revert,
-# the refresh fix and an ancestor of --ref, reverted as one commit on top, and
-# `seeded-refresh-delay` is --ref's web app built to draw the refresh late in its seeded pairs.
+# input file's, and each count, halved, must split into <n> Jobs of <r> rounds; --pairs <p> gives
+# every pairing <p> for a smoke run, which the judge reports as no pass.
 # legion-remote-test.sh has no option for where a Job's pod may run, so each Job is the one its
 # --dry-run writes, with the launch's label and a pod anti-affinity on that label added, created
 # on the manager as legion-remote-test.md's two-PostgreSQL probe recipe creates its Job: no two
 # Jobs of one launch share a node, so one node's load cannot shift one Job's pairs. The launcher
 # then follows each Job on the manager until it ends, copies its pod's log to <dir>/job-<j>.log
 # and deletes it.
-# The second form gathers each block's pairs.json from the launch's store into <dir>/blocks and
-# runs the judge, which writes <dir>/judge.json and <dir>/judge.md and exits 0 on pass, 1 on fail,
-# 3 on no pass and 2 on malformed input; the first form does so once every Job has ended.
+# The third form gathers each Job's builds.json and each block's pairs.json from the launch's
+# store into <dir>/blocks and runs the judge, which writes <dir>/judge.json and <dir>/judge.md and
+# exits 0 on pass, 1 on fail, 3 on no pass and 2 on malformed input; the second form does so once
+# every Job has ended.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 dispatch=$(cd "$here/../.." && pwd)
+judge=e2e/acceptance/inbox-thread-parity-judge.ts
 namespace=builds-linux
 usage() {
-  sed -n '5,9p' "$0" >&2
+  sed -n '5,11p' "$0" >&2
   exit 64
 }
 
@@ -41,7 +47,7 @@ gather() {
   id=$(jq -er .id "$dir/launch.json") || exit 2
   mkdir -p "$dir/blocks"
   gcloud storage cp -r "gs://theorem-build-io/out/legion/scored/$id/*" "$dir/blocks/" || exit 2
-  (cd "$dispatch" && bun e2e/acceptance/inbox-thread-parity-judge.ts "$dir")
+  (cd "$dispatch" && bun "$judge" "$dir")
 }
 
 if [[ ${1:-} == --gather ]]; then
@@ -50,11 +56,16 @@ if [[ ${1:-} == --gather ]]; then
   exit
 fi
 
-ref="" revert="" jobs="" rounds="" out="" pairs="" deadline=14400
+chosen_only=false
+if [[ ${1:-} == --chosen ]]; then
+  chosen_only=true
+  shift
+fi
+ref="" expect="" jobs="" rounds="" out="" pairs="" deadline=14400
 while (($# > 1)); do
   case $1 in
     --ref) ref=$2 ;;
-    --positive-revert) revert=$2 ;;
+    --expect-sha256) expect=$2 ;;
     --jobs) jobs=$2 ;;
     --rounds) rounds=$2 ;;
     --out) out=$2 ;;
@@ -64,50 +75,56 @@ while (($# > 1)); do
   esac
   shift 2
 done
-(($# == 0)) && [[ $ref =~ ^[0-9a-f]{40}$ && (-z $revert || $revert =~ ^[0-9a-f]{40}$) ]] &&
-  [[ -n $jobs && -n $rounds && -n $out && -n ${LEGION_REMOTE_TEST:-} ]] || usage
+(($# == 0)) && [[ $ref =~ ^[0-9a-f]{40}$ && $expect =~ ^[0-9a-f]{64}$ && -n $out ]] || usage
+$chosen_only || [[ -n $jobs && -n $rounds && -n ${LEGION_REMOTE_TEST:-} ]] || usage
 [[ ! -e $out ]] || {
-  echo "inbox-thread-parity-launch: $out exists; a launch writes a new directory" >&2
+  echo "inbox-thread-parity-launch: $out exists; it writes a new one" >&2
   exit 64
 }
 
-config_text=$(git -C "$dispatch" show "$ref:packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json") || {
+fixed=$(mktemp) || exit 2
+trap 'rm -f "$fixed"' EXIT
+git -C "$dispatch" show "$ref:packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json" \
+  >"$fixed" || {
   echo "inbox-thread-parity-launch: $ref holds no fixed input file" >&2
   exit 64
 }
-form=$(jq -er .positiveControl.form <<<"$config_text") || exit 64
-case $form in
-  unrepaired-head)
-    [[ -n $revert ]] || {
-      echo "inbox-thread-parity-launch: the unrepaired-head positive control needs --positive-revert" >&2
-      exit 64
-    }
-    positive="$ref with $revert reverted"
-    ;;
-  seeded-refresh-delay)
-    [[ -z $revert ]] || {
-      echo "inbox-thread-parity-launch: the seeded positive control reverts nothing" >&2
-      exit 64
-    }
-    positive=$(jq -r '.positiveControl | "\(.event) one frame late in the pairs seed \(.seed) picks at rate \(.rate)"' <<<"$config_text")
-    ;;
-  *) exit 64 ;;
-esac
+sha=$(sha256sum "$fixed" | cut -d' ' -f1)
+[[ $sha == "$expect" ]] || {
+  echo "inbox-thread-parity-launch: $ref's fixed input file has sha256 $sha, not the expected $expect" >&2
+  exit 64
+}
+git -C "$dispatch" diff --quiet "$ref" -- "packages/dispatch/$judge" \
+  packages/dispatch/web/src/lib/seeded-delay.ts || {
+  echo "inbox-thread-parity-launch: this checkout's judge or seeded-delay rule is not $ref's" >&2
+  exit 64
+}
+
+if $chosen_only; then
+  (cd "$dispatch" && bun "$judge" --chosen --config "$fixed") >"$out" || exit 2
+  cat "$out"
+  exit
+fi
+
+# The plan of Job 1 refuses counts that do not split into the Jobs and rounds.
+(cd "$dispatch" && bun "$judge" --plan --job 1 --jobs "$jobs" --rounds "$rounds" \
+  ${pairs:+--pairs "$pairs"} >/dev/null) || exit 64
 # The fixed counts of each pairing, or <p> for every pairing of a smoke launch.
 counts=$(jq -c --arg pairs "$pairs" \
-  'if $pairs == "" then .pairs else .pairs | map_values($pairs | tonumber) end' <<<"$config_text") ||
+  'if $pairs == "" then .pairs else .pairs | map_values($pairs | tonumber) end' "$fixed") ||
   exit 64
-# The plan of Job 1 refuses counts that do not split into the Jobs and rounds.
-(cd "$dispatch" && bun e2e/acceptance/inbox-thread-parity-judge.ts --plan --job 1 --jobs "$jobs" \
-  --rounds "$rounds" ${pairs:+--pairs "$pairs"} >/dev/null) || exit 64
 
 id="thread-parity-$(date -u +%Y%m%dT%H%M%SZ)-${ref:0:12}"
 mkdir -p "$out" || exit 64
 out=$(cd "$out" && pwd)
-jq -n --arg id "$id" --arg ref "$ref" --arg positive "$positive" --argjson jobs "$jobs" \
-  --argjson rounds "$rounds" --argjson pairs "$counts" --arg config "$config_text" \
-  '{schema: 1, id: $id, ref: $ref, positiveControl: $positive, jobs: $jobs, rounds: $rounds,
-    pairs: $pairs, configText: ($config + "\n")}' >"$out/launch.json" || exit 2
+jq -n --arg id "$id" --arg ref "$ref" --argjson jobs "$jobs" --argjson rounds "$rounds" \
+  --argjson pairs "$counts" --rawfile config "$fixed" \
+  '{schema: 1, id: $id, ref: $ref, jobs: $jobs, rounds: $rounds, pairs: $pairs,
+    configText: $config}' >"$out/launch.json" || exit 2
+(cd "$dispatch" && bun "$judge" --chosen --config "$fixed" ${pairs:+--pairs "$pairs"}) \
+  >"$out/chosen.json" || exit 2
+echo "inbox-thread-parity-launch: the positive control's seed and chosen pairs, $out/chosen.json:"
+cat "$out/chosen.json"
 
 kubeconfig="$out/multikueue-kubeconfig"
 KUBECONFIG=$kubeconfig gcloud container clusters get-credentials theorem-multikueue \
@@ -120,7 +137,7 @@ for ((j = 1; j <= jobs; j++)); do
     --class build-nosandbox-spot --cpus 6 --mem 12Gi --deadline "$deadline" \
     --store-key "$id" --artifacts /work/out --title "thread parity $id job $j of $jobs" \
     --dry-run --out "$out/job-$j.log" \
-    --sh "packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job $j --jobs $jobs --rounds $rounds${pairs:+ --pairs $pairs}${revert:+ --positive-revert $revert}" \
+    --sh "packages/dispatch/e2e/acceptance/inbox-thread-parity-job.sh --job $j --jobs $jobs --rounds $rounds${pairs:+ --pairs $pairs}" \
     >"$out/job-$j.runner" 2>&1 || {
     echo "inbox-thread-parity-launch: Job $j's dry run failed; $out/job-$j.runner says why" >&2
     exit 70

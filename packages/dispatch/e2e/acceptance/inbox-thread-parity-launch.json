@@ -39,11 +39,11 @@
     "retired-decision/delete"
   ],
   "pairs": {
-    "candidate/base": 270,
-    "base/base": 270,
-    "candidate/candidate": 270,
-    "delay-control": 270,
-    "positive-control": 270
+    "candidate/base": 450,
+    "base/base": 450,
+    "candidate/candidate": 90,
+    "delay-control": 90,
+    "positive-control": 450
   },
   "familyLevel": 0.05,
   "unavailableCaps": {
@@ -55,7 +55,10 @@
     "event": "message.withdrawn"
   },
   "positiveControl": {
-    "form": "unrepaired-head",
-    "kind": "selected-conversation/refresh"
+    "form": "seeded-refresh-delay",
+    "kind": "selected-conversation/refresh",
+    "event": "message.created",
+    "rate": 0.1,
+    "seed": 3826
   }
 }

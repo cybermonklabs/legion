@@ -267,16 +267,23 @@ Candidate/candidate pairs are counted and decide nothing.
 Each unavailable pair counts as later, in every pairing, and the report keeps it with its reason.
 More than 2% unavailable pairs in a deciding pairing over the run, or more than 5% in one kind of it, makes the run no pass.
 The deciding pairings are candidate/base, base/base and the two controls' pairings.
-The kind list, each pairing's pair count, the family level, both caps and the positive control's form are fixed before the launch in `e2e/acceptance/inbox-thread-parity-launch.json`.
+The kind list, each pairing's pair count, the family level, both caps and the positive control's rate and seed are fixed before the launch in `e2e/acceptance/inbox-thread-parity-launch.json`.
+The file holds 450 candidate/base, base/base and positive-control pairs, and 90 full-frame delay control and candidate/candidate pairs.
 A kind added after the counts are seen does not enter the correction.
+The launcher runs only the file whose sha256 its `--expect-sha256` names, so the file posted before a launch cannot change after it.
 Two controls run in the same launch, against the same base/base counts and under the same correction.
-The full-frame delay control is the candidate's web app built with `DISPATCH_E2E_DELAYED_EVENT=message.withdrawn` (`web/vite.config.ts`), and it must fail the withdrawal update.
+The candidate is the head under test built as production builds it, stamped with its commit, with no hook in its bundle.
+Each control is that head with only its hook turned on at build time.
+The full-frame delay control is built with `DISPATCH_E2E_DELAYED_EVENT=message.withdrawn` (`web/vite.config.ts`), and it must fail the withdrawal update.
 It draws the Agent thread with the update that live event brings one animation frame after the update lands (`web/src/lib/e2e-delay.ts`), so the delay falls on the drawing step and no read or round trip can absorb it.
-The positive control takes the fixed file's form, and it must fail the refresh update.
-`unrepaired-head` is the candidate with the refresh fix reverted as one commit on top, so it differs from the candidate only by that fix.
-`seeded-refresh-delay` is the candidate's web app built to draw the refresh update one frame late in one pair of each `1 / rate`, the one its seed picks from the pair's index in the launch (`web/src/lib/seeded-delay.ts`).
-The judge names the same pairs from the seed and reports how many of them the launch measured and how many painted later.
+The positive control is built to draw the refresh update one frame late in one pair of each `1 / rate`, the one its seed picks from the pair's index in the launch (`web/src/lib/seeded-delay.ts`), and it must fail the refresh update.
+The launcher writes and prints the seed and the chosen pair indices before the Jobs start, so they can be posted.
+The hook counts each draw it holds in the page's `__dispatchE2EDelays`, and the harness records that count for every update.
+If the hook's own count shows a chosen pair it did not delay, a chosen pair with no record, or an unchosen pair it delayed, the run is no pass.
+The report lists each chosen pair with the hook's count and its frame difference from the base.
 If either control does not fail its kind, the run is no pass, and the pair count is not raised to get one.
+Each Job records each bundle's digest, the frozen base server's sha256, each hook's commit, sources and build settings, and which of the hook's marker strings each bundle holds.
+A candidate bundle holding a marker, a control bundle lacking its own, or Jobs that built different bundles make the run no pass.
 Each pairing puts each page in the first browser in half its pairs.
 The first browser is the one launched first, and its page also gets each frame command, the paired press and the held update's release first.
 The judge records base/base's position effect, and a pairing that is not balanced by seat passes only where that effect is within chance.
@@ -496,24 +503,28 @@ Every recorded pair holds its `seats`.
 The retention proof's own checks run where the selected page is the candidate's; every pairing's updates are checked as pairs.
 
 A launch is a set of build Jobs, each running `e2e/acceptance/inbox-thread-parity-job.sh` at the commit under test.
-Each Job builds the frozen base, the positive control in the fixed file's form, and the candidate's web app with and without the delay.
+Each Job builds the frozen base, and the commit's web app three times, each stamped with the commit: the candidate, the full-frame delay control and the positive control.
+It writes `builds.json`, with each bundle's digest, each hook's commit, sources and settings, and the hook's marker strings each bundle holds, and stores it in the launch's store.
+It stops before any block if the candidate's bundle holds a marker.
 It then runs its blocks: in each round, every pairing and both controls, each with each page first, in an order that turns by one each round and each Job.
-A control's blocks run only the retention row, with A's web dist and server set to the control's build.
+A control's blocks run only the retention row, with A's web dist set to the control's build.
 After each block the Job writes the block's `pairs.json` and stores it in the launch's store.
 `e2e/acceptance/inbox-thread-parity-launch.sh` starts the Jobs together in namespace `builds-linux`, with a pod anti-affinity on the launch's label, so no two Jobs of one launch share a node.
-It follows each Job to its end, gathers every `pairs.json` and runs the judge.
-From the repository root:
+It follows each Job to its end, gathers every `builds.json` and `pairs.json` and runs the judge.
+From the repository root of a checkout of the commit, first the seed and the chosen pairs to post, then the launch:
 
 ```bash
+packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --chosen --ref <commit> \
+  --expect-sha256 <the fixed file's sha256> --out <new file>
 LEGION_REMOTE_TEST=<legion-remote-test.sh> \
   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --ref <commit> \
-    [--positive-revert <the refresh fix's commit>] --jobs <n> --rounds <r> --out <new dir>
+    --expect-sha256 <the fixed file's sha256> --jobs <n> --rounds <r> --out <new dir>
 ```
 
-`--positive-revert` names the refresh fix that the `unrepaired-head` positive control reverts; the `seeded-refresh-delay` form takes none.
+Both refuse a fixed file at `<commit>` whose sha256 is not the expected one, and a checkout whose judge or seeded-delay rule is not `<commit>`'s.
+The launch also writes the chosen pairs to `<dir>/chosen.json` and prints them before the Jobs start.
 Each pairing's pair count is the fixed file's, and half of each count must split into the Jobs times the rounds.
-The 270-pair plan runs as `--jobs 27 --rounds 5`.
-A plan of 450 candidate/base, base/base and positive-control pairs and 90 of the others runs as `--jobs 45 --rounds 1` where the class places 45 anti-affine pods without long waits, and as `--jobs 15 --rounds 3` otherwise.
+The fixed plan runs as `--jobs 45 --rounds 1` where the class places 45 anti-affine pods without long waits, and as `--jobs 15 --rounds 3` otherwise.
 Every Job runs every pairing and both controls in each of its rounds.
 Each block's plan line gives the index of its first pair in its pairing (`DISPATCH_E2E_PAIR_OFFSET`), so each pair of a pairing has its own index in the launch.
 `--pairs <p>` gives every pairing `<p>` pairs for a smoke launch, which the judge reports as no pass.
@@ -524,7 +535,7 @@ The judge alone is:
 bun e2e/acceptance/inbox-thread-parity-judge.ts <launch-dir> [--out <dir>]
 ```
 
-It writes `judge.json` and `judge.md`: the verdict and its reasons, the fixed inputs and their sha256, and per kind every pairing's counts, p, the Holm threshold and the verdict.
+It writes `judge.json` and `judge.md`: the verdict and its reasons, the fixed inputs and their sha256, per kind every pairing's counts, p, the Holm threshold and the verdict, each chosen pair of the positive control, and each Job's builds.
 It exits 0 on pass, 1 when the candidate paints a kind later beyond chance, 3 on no pass and 2 on missing or malformed input.
-No pass is a run that does not count: another pair count than the fixed one, a control that does not fail its kind, an unavailable-pair cap exceeded, or a pairing not balanced by seat with base/base's position effect beyond chance.
+No pass is a run that does not count: another pair count than the fixed one, a control that does not fail its kind, a positive-control hook that did not delay exactly its chosen pairs, a build record that is missing or shows a hook in the candidate, an unavailable-pair cap exceeded, or a pairing not balanced by seat with base/base's position effect beyond chance.
 `bun test e2e/__tests__/inbox-thread-parity-judge.test.ts` holds the judge's arithmetic and rules.

@@ -260,6 +260,10 @@ export interface PaintedPair {
   /** The pair's index in its pairing's launch (`DISPATCH_E2E_PAIR_OFFSET` plus the run's repeat
    *  index), by which the seeded positive control's build picks the pairs it delays. */
   pairIndex?: number;
+  /** How many draws the delay controls' hook (`web/src/lib/e2e-delay.ts`) held one frame on the
+   *  selected page, then the control page, while this update landed: its own marker of the pairs
+   *  it delayed, 0 on a build without it. */
+  hookDelays?: [number, number];
 }
 export interface RelativeConversationUpdate extends PaintedPair {
   kind: "refresh" | "withdrawal" | "registry-rename";
