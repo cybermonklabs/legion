@@ -3461,7 +3461,7 @@ func TestPassStandsNamesTheRolesWhosePassesStand(t *testing.T) {
 	recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, map[string]any{"role": "reviewer"}))
 	recordResult(t, handler, issue.Key, resultBody("k3", "fail", headCommit, map[string]any{"failed": 1}))
 
-	read := readResults(t, handler, issue.Key)
+	read := readResultsAfterDrain(t, handler, issue.Key)
 	stood := checkOf(t, read, "k1").PassStands
 	roles := slices.Sorted(slices.Values(stood.Roles))
 	if stood.Answer != model.PassStandsYes || !slices.Equal(roles, []string{"implementer", "reviewer"}) {

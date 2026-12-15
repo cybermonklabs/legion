@@ -54,7 +54,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 				ciCheckBlock("source", `ci_repo="acme/legion" run="Read the source head."`)+"\n"+
 					ciCheckBlock("unscoped", `run="Read all required heads."`)).Artifact.ID
 		})
-		read := func() issueResults { return readResults(t, handler, issue.Key) }
+		read := func() issueResults { return readResultsAfterDrain(t, handler, issue.Key) }
 		requireScope := func(stage string) {
 			t.Helper()
 			check := checkOf(t, read(), "source")
@@ -145,7 +145,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		})
 		for _, id := range []string{"after", "default"} {
 			recordStored(t, handler, issue.Key, id, baseMergeCommit)
-			if check := checkOf(t, readResults(t, handler, issue.Key), id); check.PassStands.Answer == model.PassStandsYes {
+			if check := checkOf(t, readResultsAfterDrain(t, handler, issue.Key), id); check.PassStands.Answer == model.PassStandsYes {
 				t.Fatalf("primary branch satisfied source-scoped %s: %+v", id, check)
 			}
 		}
