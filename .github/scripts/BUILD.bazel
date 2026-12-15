@@ -1731,6 +1731,7 @@ exports_files(
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
         "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 
