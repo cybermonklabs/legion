@@ -4,6 +4,7 @@ import (
 	"debug/buildinfo"
 	"fmt"
 	"os"
+	"runtime/debug"
 	"testing"
 )
 
@@ -65,6 +66,10 @@ func CheckPinned(path string) error {
 	if err != nil {
 		return fmt.Errorf("%s carries no Go build information, so nothing says it was built from %s: %w", path, PinnedRevision, err)
 	}
+	return checkPinnedBuildInfo(path, info)
+}
+
+func checkPinnedBuildInfo(path string, info *debug.BuildInfo) error {
 	if info.Path != listenerPackage {
 		return fmt.Errorf("%s is %s, not the listener (%s) built from %s", path, info.Path, listenerPackage, PinnedRevision)
 	}

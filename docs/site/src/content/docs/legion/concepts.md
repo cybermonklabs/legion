@@ -429,6 +429,9 @@ An unfinished start prerequisite can inherit a higher band from the rank of an i
 Under board rank alone, the line has one band.
 Within each band, the issues whose work came back stand first, oldest first.
 Dispatch orders the new starts in that band by delivery rank, not by the board rank of their tree roots.
+Dispatch's decision carries revisions of its rank inputs.
+An unrelated issue update leaves the decision current; a changed rank input makes the daemon read again.
+When a decision or event carries no revision, the daemon compares the issue or project event sequence instead.
 If the decision is not current, the daemon lists the waiting issues but starts none of them from the line.
 The one exception is a Dispatch that serves no delivery-rank route, a release before the reader release: the daemon then starts the line in the order it used before that release.
 That order puts priority first: the priority Dispatch resolves, else the issue's own, else its tree root's, then no priority.
@@ -592,9 +595,9 @@ task names the version the daemon accepted, which it reads with
 comes back after a restart, or a memory disagrees with a record, the record wins. The issue's
 Conversation in Dispatch lists every version, and opens each to its fields. The merger writes
 none, and nor does the architect. A step of a role of the deployment writes none either: it
-reports the verdict `pass` or `fail` and the commit its workspace stands on, and the task of the
-step after it, or of the step its fail sends the work back to, names
-`Step <i> (<role>) reported: <verdict>.` with its summary.
+reports the verdict `pass` or `fail` and the commit its workspace stands on. The task of each
+later step of its task names `Step <i> (<role>) reported: <verdict>.` with its summary, at that
+step's start and at a resume, and so does the task of the step its fail sends the work back to.
 
 A handoff's body is `head`, the commit the phase ended at, and, where the role has one, a `note`
 of at most 1,000 characters that tells the next role how to run the issue's checks in the worker

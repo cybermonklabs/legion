@@ -44,16 +44,17 @@ func publishTo(t *testing.T, client *bus.Client, subject string, item contracts.
 
 // publishDeps is the harness's stores as main hands them to the /v1 routes, with the delivery
 // handlers' own config and a confirmation record of the route's own, as main wires the publish
-// route.
+// route. Its routes' bounds are held (holdRouteBounds): the rows that take it assert what a route
+// answers, not how soon, and a row that asserts a bound sets a clock of its own in its clock field.
 func (h listenerDeliveryHarness) publishDeps(t *testing.T) *listenerDeps {
 	t.Helper()
-	return &listenerDeps{
+	return holdRouteBounds(&listenerDeps{
 		client:    h.client,
 		registry:  h.registry,
 		sessions:  h.sessions,
 		delivery:  &h.config,
 		confirmed: newConfirmedRecord(t),
-	}
+	})
 }
 
 // newConfirmedRecord is the publish route's own confirmation record as main makes it, stopped
@@ -593,7 +594,7 @@ func TestDurableAcknowledgesAStoredForwardCopyAndDeliversNothing(t *testing.T) {
 	const topic = "notifications.team.stored-copy"
 	harness.registerFanoutTarget(t, "ses_subscriber", topic, nil)
 	consumer := "listener-forward-copy-" + id.New()
-	subscription, err := startListenerSubscription(harness.client, consumer, harness.handler)
+	subscription, err := startListenerSubscription(t.Context(), harness.client, consumer, harness.handler)
 	if err != nil {
 		t.Fatalf("start the durable: %v", err)
 	}

@@ -6,8 +6,8 @@
 # manifest is the one place a row's version, its pinned digest and both of its addresses are
 # written.
 #
-# IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so ci.yaml's lint job runs it beside
-# `.github/scripts/check-ci-images.sh tree`, and lint runs on every non-draft run.
+# IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so ci.yaml's lint-fast job runs it beside
+# `.github/scripts/check-ci-images.sh tree` on pull requests and merge groups.
 # It has no mode that reads the package.
 # .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job,
 # and it is the only judge of a copy's state.

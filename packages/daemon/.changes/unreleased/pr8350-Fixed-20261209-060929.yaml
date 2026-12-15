@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  `TestRunCommandStopsItsCommandTheSameWay` and
+  `TestARealGitStoppedAtItsBudgetLeavesNoLock` now drive their 1 s stop
+  budgets and the stop's 1 s grace on a `clocktest.Fake` clock, moved past
+  the budget only once the command runs and never past the grace while the
+  command handles its SIGTERM, so a loaded machine slow to start the command
+  or to run its SIGTERM handler no longer fails them.
+time: 2026-12-09T06:09:29Z
+custom:
+  Issue: pr8350

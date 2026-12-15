@@ -845,7 +845,7 @@ func TestEventStreamRelayCatchesUpWhenItsListenerReconnects(t *testing.T) {
 }
 
 // TestEventStreamRelayRecoversWhenTheEventLogIsReset: the browser suite empties the event log
-// between its scenarios (e2e/seed.ts deletes its rows and restarts its ids; this test truncates it
+// between its scenarios (e2e/reset.ts deletes its rows and restarts its ids; this test truncates it
 // with `restart identity`, which does the same), so the new rows' ids restart at 1, below the
 // cursor the relay has published through, and `id > cursor` matches nothing. A relay that only
 // ever published forward would fall silent there for good: every live
@@ -913,7 +913,7 @@ func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake 
 }
 
 // TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog: a read's reset check and its page of
-// the log are two statements, so a reset of the log can land between them. e2e/seed.ts resets it
+// the log are two statements, so a reset of the log can land between them. e2e/reset.ts resets it
 // by deleting its rows and restarting its ids, and the next scenario's writes refill it; once they
 // pass the old cursor, a page read after the reset holds them. The test makes that window in one
 // step: its read is held at its page, after whatever check it made (a gap re-read makes none),
@@ -992,7 +992,7 @@ func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 
 // TestEventLogResetClearsTheRelaysHorizon: a reset log hands out ids from 1 again, far below the
 // horizon the relay read the old log through (this test truncates the log with `restart identity`;
-// e2e/seed.ts deletes its rows and restarts its ids between browser scenarios). The relay forgets
+// e2e/reset.ts deletes its rows and restarts its ids between browser scenarios). The relay forgets
 // that horizon (Horizon.Reset) and takes its new
 // cursor under one proven afresh, ends every subscription open across the reset as it always has,
 // and serves the new log to the subscriptions made after it.

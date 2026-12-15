@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -297,7 +298,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	database, cut := built.database, built.cut
 	// The search of the corpus's project, the one with the most issues, as alice, whose model ($11)
 	// is the stand-in embedder's identity, under which the corpus's windows are embedded.
-	args := searchMeaningQueryArguments(searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
+	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), searchParameters{text: searchAtCutQuery, project: built.project, limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}, queryVector(), (&fakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
 	if err != nil {
@@ -360,6 +361,11 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 // (cutReadsVersionHolds), as it holds the issue and document arms in the status search: row filters
 // must run before the version read, even under a plan of main that reads a version for every window
 // and so lets the old order pass rule 6.
+// In original the search of the project searched is a case of its own too, naming_the_project, and
+// the four searches of a case run beside each other: each only reads the case's database, which
+// cutReadsEachCase changes between cases alone, and each routes its pages through a server of its
+// own (cutSearch.routes), so that the statements a route sends, and the rows its meaning search
+// scanned, are its own.
 // With nothing changed and every reader, it plants the controls of rules 1, 2 and 5 in original
 // (cutControlTies, cutControlPage) and those of rules 3 and 4 in one_message_crosses_cap
 // (cutControlCrossing), and requires there that main's message arm holds the run of one owner
@@ -398,11 +404,19 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 			database, project := built.database, built.project
 			embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 			// The server's pool records each statement it sends, so every routed page's own SQL and
-			// arguments are read back (searchStatementSent) rather than assumed.
-			statements := &statementCounter{}
-			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-				store: database, tracer: statements, embedder: embedder, cutStatementBound: cutRoutedStatementBound,
-			})
+			// arguments are read back (searchStatementSent) rather than assumed, and its meaning
+			// search hands over the rows that statement answered (cutScans).
+			newRoutes := func() cutServer {
+				statements := &statementCounter{}
+				handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
+					store: database, tracer: statements, embedder: embedder, cutStatementBound: cutRoutedStatementBound,
+				})
+				scans := &cutScans{}
+				served.searchScanned = scans.record
+				return cutServer{handler: handler, served: served, statements: statements, scans: scans}
+			}
+			routes := newRoutes()
+			handler, served := routes.handler, routes.served
 			// The model ($11) each statement binds: the route binds its embedder's identity, and the
 			// corpus's windows are embedded under the stand-in embedder's (newCutReadsCorpus).
 			identity := embedder.Identity()
@@ -426,6 +440,7 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 			}
 			scoped := cutSearchAt(t, database, cut, identity, "",
 				searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)
+			scoped.routes = routes
 			var others, filtered []cutSearch
 			var beforeFill cutSearch
 			if !crossing {
@@ -441,48 +456,65 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 				}
 				others = append([]cutSearch{cutSearchAt(t, database, cut, identity, "naming_no_project",
 					searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, true)}, filtered...)
+				// The searches of a case run beside each other, so each further search routes its pages
+				// through a server of its own, whose pool records its statements alone and whose
+				// meaning search hands over its rows alone.
+				for at := range others {
+					others[at].routes = newRoutes()
+				}
 				beforeFill = cutSearchAt(t, database, cut, identity, "before_fill",
 					searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, who: alice, viewer: aliceSees}, false)
 			}
 			cutReadsEachCase(t, database, cut, func(t *testing.T, every int, reader string) {
 				label := fmt.Sprintf("%s changed=1/%d reader=%s", scenario, every, reader)
 				controls := every == 0 && reader == "all"
-				arms, pages := cutSearchHolds(t, database, served, statements, handler, cut, scoped, label)
-				switch {
-				case controls && crossing:
-					message := arms["message"]
-					if _, _, found := cutWalkCrossing(message.main, message.limit); !found {
-						t.Errorf("%s: main's message arm holds no run of one owner that crosses the limit of %d: the scenario no longer tests rule 3",
-							label, message.limit)
+				holdScoped := func(t *testing.T) {
+					arms, pages := cutSearchHolds(t, database, cut, scoped, label)
+					switch {
+					case controls && crossing:
+						message := arms["message"]
+						if _, _, found := cutWalkCrossing(message.main, message.limit); !found {
+							t.Errorf("%s: main's message arm holds no run of one owner that crosses the limit of %d: the scenario no longer tests rule 3",
+								label, message.limit)
+						}
+						cutControlCrossing(t, message)
+						cutControlDegradedPage(t, database, embedder, cut, scoped, label)
+					case controls:
+						for _, kind := range searchIndexedKinds {
+							cutControlTies(t, arms[kind])
+						}
+						cutControlPage(t, pages[0])
+						cutKeepsEventlessIssuePosts(t, arms, eventless, label)
+						cutControlEventlessIssue(t, database, scoped, cut, label)
+						cutBeforeFillKeepsOtherProjectAsk(t, database, beforeFill, eventless, label)
+						cutControlBeforeFill(t, database, beforeFill, eventless, label)
+						for _, search := range filtered {
+							cutControlPostFilters(t, database, search, cut, label+" "+search.name)
+						}
 					}
-					cutControlCrossing(t, message)
-					cutControlDegradedPage(t, database, embedder, cut, scoped, label)
-				case controls:
-					for _, kind := range searchIndexedKinds {
-						cutControlTies(t, arms[kind])
+					_, mainReads := cutReadsHold(t, database, scoped.live, scoped.main, label)
+					if controls {
+						cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
+						cutControlReadsMainAsHead(t, database, scoped.main, mainReads, label)
+						cutControlReadsExtraScan(t, database, scoped.live, mainReads, label)
 					}
-					cutControlPage(t, pages[0])
-					cutKeepsEventlessIssuePosts(t, arms, eventless, label)
-					cutControlEventlessIssue(t, database, scoped, cut, label)
-					cutBeforeFillKeepsOtherProjectAsk(t, database, beforeFill, eventless, label)
-					cutControlBeforeFill(t, database, beforeFill, eventless, label)
-					for _, search := range filtered {
-						cutControlPostFilters(t, database, search, cut, label+" "+search.name)
+					if reader == "all" {
+						cutControlReadsDoubledCheck(t, database, scoped.live, mainReads, label)
 					}
 				}
-				_, mainReads := cutReadsHold(t, database, scoped.live, scoped.main, label)
-				if controls {
-					cutKeepsDocumentAsk(t, arms["ask"], documentAsk, label)
-					cutControlReadsMainAsHead(t, database, scoped.main, mainReads, label)
-					cutControlReadsExtraScan(t, database, scoped.live, mainReads, label)
+				if crossing {
+					holdScoped(t)
+					return
 				}
-				if reader == "all" {
-					cutControlReadsDoubledCheck(t, database, scoped.live, mainReads, label)
-				}
+				t.Run("naming_the_project", func(t *testing.T) {
+					t.Parallel()
+					holdScoped(t)
+				})
 				for _, other := range others {
 					t.Run(other.name, func(t *testing.T) {
+						t.Parallel()
 						caseLabel := label + " " + other.name
-						arms, _ := cutSearchHolds(t, database, served, statements, handler, cut, other, caseLabel)
+						arms, _ := cutSearchHolds(t, database, cut, other, caseLabel)
 						if controls && other.edited != "" {
 							cutKeepsEditedComment(t, arms["comment"], other.edited, caseLabel)
 							cutControlEditedComment(t, database, other, arms["comment"], other.edited, caseLabel)
@@ -510,20 +542,80 @@ func TestASearchAtACutKeepsMainsWindowsAndAnswers(t *testing.T) {
 
 // cutSearch is one search of TestASearchAtACutKeepsMainsWindowsAndAnswers at its cut: name, which
 // names its case where it is one of a case's further searches; query, the parameters its routed
-// request sends (cutRoutedPages); live, the head's statement the route sends for it, bound to the
-// cut, with the arguments the route binds; main, the frozen oracle's statement of the same scope
-// with those arguments (cutMainMeaningQuery), which rules 1 to 6 hold live to; raw, the counts of
-// its walks' windows before any test (cutWalkRawCounts); and edited, for the search narrowed by an
-// updated_since, the id of the comment cutReadsEditedComment edited, empty for any other. edited
-// selects that search's comment checks alone: cutKeepsEditedComment, cutControlEditedComment and
-// the comment arm's version reads (cutReadsVersionHolds, cutControlReadsVersion). The status
-// search's issue and document version reads are selected by its status parameter, not by edited.
+// request sends (cutRoutedPages); routes, the server whose route serves those requests; live, the
+// head's statement the route sends for it, bound to the cut, with the arguments the route binds;
+// main, the frozen oracle's statement of the same scope with those arguments (cutMainMeaningQuery),
+// which rules 1 to 6 hold live to; raw, the counts of its walks' windows before any test
+// (cutWalkRawCounts); and edited, for the search narrowed by an updated_since, the id of the
+// comment cutReadsEditedComment edited, empty for any other. edited selects that search's comment
+// checks alone: cutKeepsEditedComment, cutControlEditedComment and the comment arm's version reads
+// (cutReadsVersionHolds, cutControlReadsVersion). The status search's issue and document version
+// reads are selected by its status parameter, not by edited.
 type cutSearch struct {
 	name       string
 	query      url.Values
+	routes     cutServer
 	live, main explaintest.Statement
 	raw        map[string]map[string]int
 	edited     string
+}
+
+// cutServer is a server of the scenario's database that routes a search's pages: its handler, the
+// server, the counter its pool records each statement it sends in (searchStatementSent), and the
+// copies of the answers its meaning search scanned (cutScans).
+type cutServer struct {
+	handler    http.Handler
+	served     *server
+	statements *statementCounter
+	scans      *cutScans
+}
+
+// cutScans keeps a copy of each answer its server's meaning search scanned (server.searchScanned):
+// the rows the route's own meaning statement answered, read by the production scanner, before the
+// route stamps and decorates them in place. Each copy is a round trip through JSON, the form rule
+// 5 compares (cutResponseRows), so nothing the route writes after the scan reaches it.
+type cutScans struct {
+	mu      sync.Mutex
+	scanned []cutScan
+}
+
+// cutScan is one answer cutScans copied, or the error that copying it gave.
+type cutScan struct {
+	response displaymodel.SearchResponse
+	err      error
+}
+
+func (s *cutScans) record(response displaymodel.SearchResponse) {
+	var copied displaymodel.SearchResponse
+	encoded, err := json.Marshal(response)
+	if err == nil {
+		err = json.Unmarshal(encoded, &copied)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scanned = append(s.scanned, cutScan{response: copied, err: err})
+}
+
+func (s *cutScans) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.scanned = nil
+}
+
+// one answers the one copy kept since the last reset, failing the test unless exactly one was kept
+// and copied, label naming the page.
+func (s *cutScans) one(t *testing.T, label string) displaymodel.SearchResponse {
+	t.Helper()
+	s.mu.Lock()
+	scanned := s.scanned
+	s.mu.Unlock()
+	if len(scanned) != 1 {
+		t.Fatalf("%s: the route's meaning search scanned %d answers, want 1", label, len(scanned))
+	}
+	if scanned[0].err != nil {
+		t.Fatalf("%s: copy the answer the route's meaning search scanned: %v", label, scanned[0].err)
+	}
+	return scanned[0].response
 }
 
 // cutSearchAt is the search parameters names at cut (cutSearch), whose windows are embedded with
@@ -560,7 +652,7 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	if err != nil {
 		t.Fatalf("bind main's statement of %s to the cut: %v", query.Encode(), err)
 	}
-	args := searchMeaningQueryArguments(parameters, queryVector(), identity)
+	args := searchMeaningQueryArguments(asof.WithCut(t.Context(), cut), parameters, queryVector(), identity)
 	search := cutSearch{name: name, query: query,
 		live: explaintest.Statement{SQL: live, Args: args}, main: explaintest.Statement{SQL: main, Args: args}}
 	walked := args
@@ -579,8 +671,7 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 // (cutUnpaged); and, on every routed page, undegraded hits its reader may see, with real hits
 // above the unchanged floor on the first (cutRoutedPages). It answers each arm's walks, by kind,
 // and the routed pages, on which the caller plants its controls.
-func cutSearchHolds(t *testing.T, database *store.Store, served *server, statements *statementCounter, handler http.Handler,
-	cut asof.Cut, search cutSearch, label string) (map[string]cutWalkArm, []cutRoutedPage) {
+func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cutSearch, label string) (map[string]cutWalkArm, []cutRoutedPage) {
 	t.Helper()
 	arms := cutWalksHold(t, database, search.raw, search.live, search.main, label)
 	for _, kind := range searchIndexedKinds {
@@ -590,18 +681,18 @@ func cutSearchHolds(t *testing.T, database *store.Store, served *server, stateme
 	// The ask columns the head leaves null (owner_artifact_id, artifact_id, block_id,
 	// owner_project, owner_slug, owner_name) are display-only, read for the page from
 	// the shadows (searchAsOfShown), and stay out of these reads.
-	for _, stage := range []struct{ name, columns, order string }{
-		{"ranked", "kind, list, id, r, pos, window_id, covers, own, updated_at", "kind, list, pos, id"},
-		{"legs", "kind, list, id, r, pos, window_id, covers, own, updated_at", "kind, list, pos, id"},
-		{"legs_unique", "kind, id, covers, updated_at", "kind, id"},
-		{"fused", "kind, id, score, own_lead", "kind, id"},
-		{"totals", "total, reachable", "total, reachable"},
-	} {
-		relation := "(select " + stage.columns + " from " + stage.name + ")"
-		cutStageHolds(t, label+" "+stage.name, cutRelationRows(t, database, search.live, relation, stage.order),
-			cutRelationRows(t, database, search.main, relation, stage.order))
+	stages := []cutStageRead{
+		{"ranked", "(select kind, list, id, r, pos, window_id, covers, own, updated_at from ranked)", "kind, list, pos, id"},
+		{"legs", "(select kind, list, id, r, pos, window_id, covers, own, updated_at from legs)", "kind, list, pos, id"},
+		{"legs_unique", "(select kind, id, covers, updated_at from legs_unique)", "kind, id"},
+		{"fused", "(select kind, id, score, own_lead from fused)", "kind, id"},
+		{"totals", "(select total, reachable from totals)", "total, reachable"},
 	}
-	pages := cutRoutedPages(t, database, served, statements, handler, cut, search.live, search.main, search.query, label)
+	headStages, mainStages := cutStagesRows(t, database, search.live, stages), cutStagesRows(t, database, search.main, stages)
+	for at, stage := range stages {
+		cutStageHolds(t, label+" "+stage.name, headStages[at], mainStages[at])
+	}
+	pages := cutRoutedPages(t, database, search.routes, cut, search.live, search.main, search.query, label)
 	for _, page := range pages {
 		cutStageHolds(t, label+" "+page.stage, cutResponseRows(t, page.head), cutResponseRows(t, page.main))
 		cutStageHolds(t, label+" "+page.stage+" "+contracts.DispatchAsOfAbsentHeader,
@@ -614,6 +705,49 @@ func cutSearchHolds(t *testing.T, database *store.Store, served *server, stateme
 	}
 	cutStageHolds(t, label+" full reachable sequence", cutResponseRows(t, whole), cutResponseRows(t, mainWhole))
 	return arms, pages
+}
+
+// cutStageRead is one stage of a meaning statement that rule 5 holds (cutSearchHolds): name, which
+// names it in a problem; relation, a select over a relation of the statement's WITH list; and
+// order, the order its rows are read in.
+type cutStageRead struct{ name, relation, order string }
+
+// cutStagesRows is the rows of each of reads in statement, in reads' order, each as JSON
+// (cutRelationSelect), all from one run of statement, since each run plans and runs again the arms
+// and legs every stage is built from.
+func cutStagesRows(t *testing.T, database *store.Store, statement explaintest.Statement, reads []cutStageRead) [][]string {
+	t.Helper()
+	arrays := make([]string, len(reads))
+	for at, read := range reads {
+		arrays[at] = "array(" + cutRelationSelect(read.relation, read.order) + ")"
+	}
+	return cutReadArrays(t, database, cutReading(t, statement, "select "+strings.Join(arrays, ", ")), len(reads))
+}
+
+// cutReadArrays runs statement, whose one row is columns arrays of text, under the meaning scan's
+// settings (runSearchStatement), and answers each array, an empty list for an empty one.
+func cutReadArrays(t *testing.T, database *store.Store, statement explaintest.Statement, columns int) [][]string {
+	t.Helper()
+	read := make([][]string, columns)
+	targets := make([]any, columns)
+	for at := range read {
+		targets[at] = &read[at]
+	}
+	rows := 0
+	runSearchStatement(t, t.Context(), database, statement.SQL, statement.Args, searchScanSettings(searchMeaningScan, time.Minute),
+		func(row pgx.CollectableRow) error {
+			rows++
+			return row.Scan(targets...)
+		})
+	if rows != 1 {
+		t.Fatalf("the statement that reads %d arrays gave %d rows, want 1", columns, rows)
+	}
+	for at := range read {
+		if read[at] == nil {
+			read[at] = []string{}
+		}
+	}
+	return read
 }
 
 // cutReadsEachCase runs run as a subtest of t, named changed_1_in_<every>/<reader>, for each case
@@ -705,11 +839,12 @@ func cutWalkLimit(kind string) int {
 }
 
 // The positions of the arguments of a meaning statement these tests read
-// (searchMeaningQueryArguments): of searchQueryBase's, the project ($2), the offset ($6) and the
-// depth of each kind's list and of the issue arm's limit ($7, contracts.SearchKindDepth); then the
-// query's vector ($9) and the model ($11).
+// (searchMeaningQueryArguments): of searchQueryBase's, the project ($2), the page's limit ($3), the
+// offset ($6) and the depth of each kind's list and of the issue arm's limit ($7,
+// contracts.SearchKindDepth); then the query's vector ($9) and the model ($11).
 const (
 	cutArgProject = 1
+	cutArgLimit   = 2
 	cutArgOffset  = 5
 	cutArgDepth   = 6
 	cutArgVector  = 8
@@ -731,9 +866,10 @@ const cutMeaningColumns = "kind, list, issue_key, owner_artifact_id, artifact_id
 // answers each arm it read, by kind, for the checks after it.
 func cutWalksHold(t *testing.T, database *store.Store, raw map[string]map[string]int, live, main explaintest.Statement, label string) map[string]cutWalkArm {
 	t.Helper()
+	heads, mains := cutWalkSides(t, database, live), cutWalkSides(t, database, main)
 	arms := make(map[string]cutWalkArm, len(searchIndexedKinds))
 	for _, kind := range searchIndexedKinds {
-		arm := cutWalkArmOf(t, database, raw[kind], live, main, kind)
+		arm := cutWalkArmOfSides(t, database, raw[kind], main, kind, heads[kind], mains[kind])
 		eligibility := "the raw counts, which no full list falls short of"
 		if arm.unlimited != nil {
 			eligibility = fmt.Sprintf("main's walk without its limit, %d windows", len(arm.unlimited))
@@ -754,21 +890,59 @@ func cutWalksHold(t *testing.T, database *store.Store, raw map[string]map[string
 
 // cutWalkArmOf reads the meaning arm of kind in live, the head's statement, and in main: each
 // side's walk (cutWalkWindows) and representative windows (cutWalkRepresentatives), and the
-// eligible windows both share (cutWalkEligible), from raw, the arm's counts before any test.
+// eligible windows both share (cutWalkArmOfSides), from raw, the arm's counts before any test.
 func cutWalkArmOf(t *testing.T, database *store.Store, raw map[string]int, live, main explaintest.Statement, kind string) cutWalkArm {
 	t.Helper()
-	arm := cutWalkArm{kind: kind, limit: cutWalkLimit(kind),
-		head: cutWalkSide{rows: cutWalkWindows(t, database, live, kind), representatives: cutWalkRepresentatives(t, database, live, kind)},
-		main: cutWalkSide{rows: cutWalkWindows(t, database, main, kind), representatives: cutWalkRepresentatives(t, database, main, kind)}}
+	return cutWalkArmOfSides(t, database, raw, main, kind,
+		cutWalkSide{rows: cutWalkWindows(t, database, live, kind), representatives: cutWalkRepresentatives(t, database, live, kind)},
+		cutWalkSide{rows: cutWalkWindows(t, database, main, kind), representatives: cutWalkRepresentatives(t, database, main, kind)})
+}
+
+// cutWalkArmOfSides is the meaning arm of kind whose walks and representative windows head and
+// mainSide hold, the head's side and main's, with the eligible windows both share
+// (cutWalkEligible), from raw, the arm's counts before any test, and main, main's statement.
+func cutWalkArmOfSides(t *testing.T, database *store.Store, raw map[string]int, main explaintest.Statement, kind string, head, mainSide cutWalkSide) cutWalkArm {
+	t.Helper()
+	arm := cutWalkArm{kind: kind, limit: cutWalkLimit(kind), head: head, main: mainSide}
 	eligible, unlimited := cutWalkEligible(t, database, main, kind, arm.limit, raw, arm.head.rows, arm.main.rows)
 	arm.head.eligible, arm.main.eligible, arm.unlimited = eligible, eligible, unlimited
 	return arm
 }
 
-// cutWalkWindows is the rows the walk of the meaning arm of kind in statement keeps, in the walk's
-// own order: each its window's identity and, after a colon, its exact distance as distance::text
-// gives it (float8's shortest exact form). An issue window's identity is its id, the issue's key,
-// and every other window's is its id and, after a colon, its covers.
+// cutWalkSides is what statement gives each meaning arm, by kind, as cutWalkWindows and
+// cutWalkRepresentatives read one arm: its walk (cutWalkRead) and its representative windows
+// (cutWalkRepresentativesOf), every arm's read from one run of statement, since each run plans
+// the whole statement again.
+func cutWalkSides(t *testing.T, database *store.Store, statement explaintest.Statement) map[string]cutWalkSide {
+	t.Helper()
+	arrays := make([]string, 0, 2*len(searchIndexedKinds))
+	for _, kind := range searchIndexedKinds {
+		var walk string
+		statement.SQL, walk = cutWalkRead(t, statement.SQL, kind)
+		arrays = append(arrays, "array("+walk+")", "array("+cutWalkRepresentativesOf(kind)+")")
+	}
+	read := cutReadArrays(t, database, cutReading(t, statement, "select "+strings.Join(arrays, ", ")), len(arrays))
+	sides := make(map[string]cutWalkSide, len(searchIndexedKinds))
+	for at, kind := range searchIndexedKinds {
+		sides[kind] = cutWalkSide{rows: cutWalkDistancesRead(t, kind, read[2*at]), representatives: cutWalkByOwner(t, kind, read[2*at+1])}
+	}
+	return sides
+}
+
+// cutWalkWindows is the rows the walk of the meaning arm of kind in statement keeps (cutWalkRead),
+// read under the meaning scan's settings (cutReadStrings).
+func cutWalkWindows(t *testing.T, database *store.Store, statement explaintest.Statement, kind string) []string {
+	t.Helper()
+	var walk string
+	statement.SQL, walk = cutWalkRead(t, statement.SQL, kind)
+	return cutWalkDistancesRead(t, kind, cutReadStrings(t, database, cutReading(t, statement, walk)))
+}
+
+// cutWalkRead is sql, a meaning statement, readied to read the walk of the meaning arm of kind, and
+// the select that reads it: the rows the walk keeps, in the walk's own order, each its window's
+// identity and, after a colon, its exact distance as distance::text gives it (float8's shortest
+// exact form). An issue window's identity is its id, the issue's key, and every other window's is
+// its id and, after a colon, its covers.
 //
 // It reads the walk's own output. Where the candidates join the walk to its issues afterwards,
 // whose rows do not come in the walk's order, the walk is the MATERIALIZED member
@@ -777,18 +951,23 @@ func cutWalkArmOf(t *testing.T, database *store.Store, raw map[string]int, live,
 // (cutWalkHoisted): for the comment and document arms on both sides, and for the ask and message
 // arms on the head's side. Elsewhere it reads meaning_<kind>_candidates, which selects straight
 // from the walk with no join: for the issue arm on both sides, and for the ask and message arms on
-// main's (cutMainMeaningBody). It reads both sides under the meaning scan's settings
-// (cutReadStrings).
-func cutWalkWindows(t *testing.T, database *store.Store, statement explaintest.Statement, kind string) []string {
+// main's (cutMainMeaningBody).
+func cutWalkRead(t *testing.T, sql, kind string) (readied, walk string) {
 	t.Helper()
-	columns, walk := "window_id || ':' || covers::text || ':' || distance::text", "meaning_"+kind+"_candidates"
+	columns, from := "window_id || ':' || covers::text || ':' || distance::text", "meaning_"+kind+"_candidates"
 	if kind == "issue" {
 		columns = "id || ':' || distance::text"
 	}
-	if kind == "comment" || kind == "document" || strings.Contains(statement.SQL, cutWalkOpener(kind)) {
-		statement.SQL, walk = cutWalkHoisted(t, statement.SQL, kind), "meaning_"+kind+"_walk"
+	if kind == "comment" || kind == "document" || strings.Contains(sql, cutWalkOpener(kind)) {
+		sql, from = cutWalkHoisted(t, sql, kind), "meaning_"+kind+"_walk"
 	}
-	rows := cutReadStrings(t, database, cutReading(t, statement, "select "+columns+" from "+walk))
+	return sql, "select " + columns + " from " + from
+}
+
+// cutWalkDistancesRead is rows, the rows of the walk of the meaning arm of kind (cutWalkRead),
+// failing the test on a row whose distance is missing or does not read as a number.
+func cutWalkDistancesRead(t *testing.T, kind string, rows []string) []string {
+	t.Helper()
 	for _, row := range rows {
 		if _, distance := cutWalkWindow(row); distance == "" {
 			t.Fatalf("the %s arm's walk gave the row %q, with no distance", kind, row)
@@ -831,11 +1010,24 @@ func cutWalkHoisted(t *testing.T, sql, kind string) string {
 }
 
 // cutWalkRepresentatives is the representative window of each item of the meaning arm of kind in
-// statement, by its owner (cutWalkOwner of its window id, or its id where it has none, as an issue
-// has): the row meaning_<kind> gives the item, its kind, id, window_id, covers and r, as JSON.
+// statement (cutWalkRepresentativesOf), by its owner (cutWalkByOwner).
 func cutWalkRepresentatives(t *testing.T, database *store.Store, statement explaintest.Statement, kind string) map[string]string {
 	t.Helper()
-	rows := cutRelationRows(t, database, statement, "(select kind, id, window_id, covers, r from meaning_"+kind+" m("+cutMeaningColumns+"))", "id")
+	return cutWalkByOwner(t, kind, cutReadStrings(t, database, cutReading(t, statement, cutWalkRepresentativesOf(kind))))
+}
+
+// cutWalkRepresentativesOf is the select that reads the representative window of each item of the
+// meaning arm of kind: the row meaning_<kind> gives the item, its kind, id, window_id, covers and r,
+// as JSON, by id (cutRelationSelect).
+func cutWalkRepresentativesOf(kind string) string {
+	return cutRelationSelect("(select kind, id, window_id, covers, r from meaning_"+kind+" m("+cutMeaningColumns+"))", "id")
+}
+
+// cutWalkByOwner is rows, the representative windows of the meaning arm of kind
+// (cutWalkRepresentativesOf), by each one's owner: cutWalkOwner of its window id, or its id where
+// it has none, as an issue has. It fails the test on an owner with two.
+func cutWalkByOwner(t *testing.T, kind string, rows []string) map[string]string {
+	t.Helper()
 	byOwner := make(map[string]string, len(rows))
 	for _, row := range rows {
 		var representative struct {
@@ -982,11 +1174,10 @@ func cutReadStrings(t *testing.T, database *store.Store, statement explaintest.S
 	return read
 }
 
-// cutRelationRows is each row of relation, a relation of statement's WITH list or a select over
-// one, as JSON, in the order order gives (cutReading, cutReadStrings).
-func cutRelationRows(t *testing.T, database *store.Store, statement explaintest.Statement, relation, order string) []string {
-	t.Helper()
-	return cutReadStrings(t, database, cutReading(t, statement, "select to_jsonb(cut_row)::text from "+relation+" cut_row order by "+order))
+// cutRelationSelect is the select that reads each row of relation, a relation of a meaning
+// statement's WITH list or a select over one, as JSON, in the order order gives.
+func cutRelationSelect(relation, order string) string {
+	return "select to_jsonb(cut_row)::text from " + relation + " cut_row order by " + order
 }
 
 // cutSearchRoute is the route a routed page is served by, the key of asof.AbsentFields that its
@@ -994,9 +1185,10 @@ func cutRelationRows(t *testing.T, database *store.Store, statement explaintest.
 const cutSearchRoute = "GET /api/v1/search/results"
 
 // cutRoutedPage is one page of the routed search at a cut (cutRoutedPages): stage, which names it
-// in a problem; head and main, what the routed statement and main's, with the routed arguments,
-// give on a second run, through the production scanner (cutReadResponse); and the
-// Dispatch-As-Of-Absent the route answered, absent, and the one main's page gives, expectedAbsent.
+// in a problem; head, the rows the route's own meaning statement answered, as the production
+// scanner read them (cutScans), and main, main's rows at the page's positions with the routed
+// arguments, read by the same scanner (cutReadResponse); and the Dispatch-As-Of-Absent the route
+// answered, absent, and the one main's page gives, expectedAbsent.
 type cutRoutedPage struct {
 	stage                  string
 	head, main             displaymodel.SearchResponse
@@ -1067,18 +1259,23 @@ func cutControlDegradedPage(t *testing.T, database *store.Store, embedder *fakeE
 
 // cutRoutedPages reads every page of the routed search of query at cut, at the default page size,
 // from offset 0 until neither the routed statement nor main's has a reachable row left. Each page
-// is one request through the route, as alice, which must answer undegraded and, at offset 0, with
-// a result at least, since the fixture's positive vectors give real hits above the unchanged
-// similarity floor. Its own meaning statement is captured (searchStatementSent) and held to live at
-// the page's offset (cutRoutedStatement), and each hit it returns is held visible to alice
-// (cutHitsVisible). The routed statement, and main with the routed arguments, then each run again,
-// read through the production scanner, and the routed statement's second run must give the routed
-// answer's results, ranks and counts, so that a comparison of the two runs compares the routed page.
-// main's page gives the Dispatch-As-Of-Absent the routed page must carry (cutExpectedAbsent).
-func cutRoutedPages(t *testing.T, database *store.Store, served *server, statements *statementCounter, handler http.Handler, cut asof.Cut, live, main explaintest.Statement, query url.Values, label string) []cutRoutedPage {
+// is one request through the route of routes, as alice, which must answer undegraded and, at offset
+// 0, with a result at least, since the fixture's positive vectors give real hits above the
+// unchanged similarity floor. Its own meaning statement is captured (searchStatementSent) and held
+// to live at the page's offset (cutRoutedStatement), and each hit it returns is held visible to
+// alice (cutHitsVisible). The rows that statement answered, as the production scanner read them
+// before the route stamped and decorated them (cutScans), must give the routed answer's results,
+// ranks and counts, so that a comparison of those rows compares the routed page. main runs once,
+// with the first page's routed arguments and every reachable row on that page (cutEveryRow), and
+// each page is held to main's rows at the page's positions (cutPageOf): the page's order is total
+// (searchPageAndTailReading), so those rows are main's page at that offset, and each further run
+// of main would read the same list. main's page gives the Dispatch-As-Of-Absent the routed page
+// must carry (cutExpectedAbsent).
+func cutRoutedPages(t *testing.T, database *store.Store, routes cutServer, cut asof.Cut, live, main explaintest.Statement, query url.Values, label string) []cutRoutedPage {
 	t.Helper()
-	capture := &cutCapture{handler: handler}
+	capture := &cutCapture{handler: routes.handler}
 	var pages []cutRoutedPage
+	var mainRows displaymodel.SearchResponse
 	for offset := 0; ; offset += searchDefaultLimit {
 		paged := maps.Clone(query)
 		if offset > 0 {
@@ -1086,7 +1283,8 @@ func cutRoutedPages(t *testing.T, database *store.Store, served *server, stateme
 		}
 		page := cutRoutedPage{stage: fmt.Sprintf("routed page at offset %d", offset)}
 		capture.last = nil
-		routed := searchStatementSent(t, statements, capture, withAsOf(t, "/api/v1/search/results?"+paged.Encode(), cut), cut.String(), "meaning statements",
+		routes.scans.reset()
+		routed := searchStatementSent(t, routes.statements, capture, withAsOf(t, "/api/v1/search/results?"+paged.Encode(), cut), cut.String(), "meaning statements",
 			func(sql string) bool { return strings.Contains(sql, "meaning_comment_candidates") },
 			cutRoutedPageCheck(offset))
 		if capture.last == nil {
@@ -1094,13 +1292,16 @@ func cutRoutedPages(t *testing.T, database *store.Store, served *server, stateme
 		}
 		cutRoutedStatement(t, routed, live, offset, label+" "+page.stage)
 		answered := decodeBody[displaymodel.SearchResponse](t, capture.last)
-		cutHitsVisible(t, database, answered.Results, routed.Args[len(routed.Args)-1], label+" "+page.stage)
-		page.head = cutReadResponse(t, database, routed, offset)
-		page.main = cutReadResponse(t, database, explaintest.Statement{SQL: main.SQL, Args: routed.Args}, offset)
+		cutHitsVisible(t, database, answered.Results, routed.Args[searchMeaningSeenParam-1], label+" "+page.stage)
+		page.head = routes.scans.one(t, label+" "+page.stage)
+		if offset == 0 {
+			mainRows = cutReadResponse(t, database, cutEveryRow(explaintest.Statement{SQL: main.SQL, Args: routed.Args}), 0)
+		}
+		page.main = cutPageOf(mainRows, offset)
 		page.absent = capture.last.Header().Get(contracts.DispatchAsOfAbsentHeader)
-		page.expectedAbsent = cutExpectedAbsent(t, served, cut, page.main)
+		page.expectedAbsent = cutExpectedAbsent(t, routes.served, cut, page.main)
 		if !slices.Equal(cutIdentities(answered), cutIdentities(page.head)) || answered.Total != page.head.Total || answered.Reachable != page.head.Reachable {
-			t.Errorf("%s %s: a second run of the routed statement gives %q, total %d, reachable %d, not the routed answer's %q, total %d, reachable %d",
+			t.Errorf("%s %s: the rows the routed statement answered give %q, total %d, reachable %d, not the routed answer's %q, total %d, reachable %d",
 				label, page.stage, cutIdentities(page.head), page.head.Total, page.head.Reachable, cutIdentities(answered), answered.Total, answered.Reachable)
 		}
 		pages = append(pages, page)
@@ -1108,6 +1309,24 @@ func cutRoutedPages(t *testing.T, database *store.Store, served *server, stateme
 			return pages
 		}
 	}
+}
+
+// cutEveryRow is statement, a meaning statement at a cut, with its page's limit ($3) past every
+// row it can reach and its offset ($6) at 0, so that one run gives every reachable row in the
+// page's order.
+func cutEveryRow(statement explaintest.Statement) explaintest.Statement {
+	statement.Args = slices.Clone(statement.Args)
+	statement.Args[cutArgLimit], statement.Args[cutArgOffset] = math.MaxInt32, 0
+	return statement
+}
+
+// cutPageOf is the page at offset of rows, every reachable row of a statement in its page's order
+// (cutEveryRow): rows' results at the page's positions, at most searchDefaultLimit of them, with
+// rows' counts.
+func cutPageOf(rows displaymodel.SearchResponse, offset int) displaymodel.SearchResponse {
+	from, to := min(offset, len(rows.Results)), min(offset+searchDefaultLimit, len(rows.Results))
+	rows.Results, rows.Offset = rows.Results[from:to:to], offset
+	return rows
 }
 
 // cutCapture serves each request through handler and keeps the recorder of the last one, so that

@@ -5,12 +5,8 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import type { Comment } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 
-/**
- * What the outline's unit tests share (`IssueTree.test.tsx`, `outline-reads.test.tsx`, and the
- * stage's tests): frames run by hand (`framesByHand`), the
- * comments the comments' read answers for the fixtures' issue (`issueDetails`), and a wait inside
- * `act`.
- */
+/** Shared unit-test fixtures: frames run by hand (`framesByHand`), comments for the fixture issue
+ *  (`readComment`, `TWO_THREADS`), and a wait inside `act` (`waitInAct`). */
 
 /** Lets `ms` pass inside `act`, after `first` where given, and React draw what changed by then. */
 export function waitInAct(ms: number, first?: () => void): Promise<void> {

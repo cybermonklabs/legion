@@ -72,14 +72,16 @@ func (s documentSearchStatement) oracleArgs() []any {
 	return s.arguments
 }
 
-// documentSearchSeen is the acting credential and the caller's viewer every statement of this
-// build binds last (refs.VisibilityArg, access.VisibilityArgument): these reads act for a
-// credential that proves no author, which is what a read of a corpus holding no author-private
-// node answers for anyone, and for the server's viewer, which sees every project. Search's own
-// two statements take them from searchQueryArguments; the related-item check's four are bound by
-// hand here, as the check binds them.
+// documentSearchSeen is the acting credential, the caller's viewer and the snippet-origin flag and
+// cut every statement of this build binds after its own parameters (refs.VisibilityArg,
+// access.VisibilityArgument, appendSearchOrigins): these reads act for a credential that proves no
+// author, which is what a read of a corpus holding no author-private node answers for anyone, for
+// the server's viewer, which sees every project, and request no display trees. Search's own two
+// statements take them from searchQueryArguments; the related-item check's four are bound by hand
+// here, as the check binds them.
 func documentSearchSeen() []any {
-	return []any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}
+	return appendSearchOrigins(context.Background(),
+		[]any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}, false)
 }
 
 // documentSearchFixture is the corpus of R1's plan and equality tests: one project whose
@@ -202,7 +204,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 	ctx := context.Background()
 	present := searchKinds(0).statements()
 	searchArguments := presentKeywordArguments(t, ctx, f.database, subject)
-	meaningArguments := searchMeaningQueryArguments(subject, queryVector(), f.embedder.Identity())
+	meaningArguments := searchMeaningQueryArguments(ctx, subject, queryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments()
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{
@@ -224,7 +226,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			// Main's own meaning statement at 497581c7, written out whole (search_oracle_test.go):
 			// the older main's meaning arms read the whole-text rows this release deletes, for the
 			// reason document_search_oracle_test.go gives. It binds main's own eighteen parameters,
-			// without the caller's viewer.
+			// without the caller's viewer or the snippet-origin flag and cut.
 			oracle:          mainAt4975SearchQueryMeaningScoped,
 			arguments:       presentSearchArguments(t, ctx, f.database, subject, meaningArguments),
 			oracleArguments: mainAt4975Arguments(meaningArguments, true),
@@ -244,7 +246,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			statement:       relatedMeaningScopedQuery,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
 			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
-			oracleArguments: withoutViewer(slices.Concat(relatedMeaning, documentSearchSeen())),
+			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, documentSearchSeen()))),
 			holds:           documents,
 		},
 		{
@@ -381,15 +383,16 @@ func TestMainsDocumentArmSearchesNoDocumentSearchIndex(t *testing.T) {
 	}
 }
 
-func TestDocumentSearchPlanSeparatesIndependentSubplans(t *testing.T) {
+func TestDocumentSearchPlanTracksVersionSubplans(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		plan string
 		want int
 	}{
-		{"unrelated subplan", `{"Node Type":"Bitmap Heap Scan","Relation Name":"search_items","Recheck Cond":"search @@ q","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 0},
-		{"unrelated initplan", `{"Node Type":"Bitmap Heap Scan","Relation Name":"search_items","Recheck Cond":"search @@ q","Plans":[{"Parent Relationship":"InitPlan","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 0},
+		{"parent reading subplan", `{"Node Type":"Result","Filter":"(SubPlan 1) @@ q","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Index Scan","Relation Name":"artifact_versions","Subplan Name":"SubPlan 1"}]}`, 1},
+		{"parent reading initplan", `{"Node Type":"Result","Filter":"$0 @@ q","Plans":[{"Parent Relationship":"InitPlan","Node Type":"Index Scan","Relation Name":"artifact_versions","Subplan Name":"InitPlan 1 (returns $0)"}]}`, 1},
+		{"other relation", `{"Node Type":"Bitmap Heap Scan","Relation Name":"search_items","Recheck Cond":"search @@ q","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Index Scan","Relation Name":"documents"}]}`, 0},
 		{"version scan inside subplan", `{"Node Type":"Seq Scan","Relation Name":"search_items","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}]}`, 1},
 		{"version scan", `{"Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}`, 1},
 		{"version join", `{"Node Type":"Nested Loop","Join Filter":"v.search @@ q","Plans":[{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 1},
@@ -467,14 +470,13 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 // plan assertions above; the question here is a different one - whether any read of one named
 // relation tests a tsquery - so it reads the conditions no index scan carries too.
 type documentSearchPlanNode struct {
-	NodeType           string                   `json:"Node Type"`
-	ParentRelationship string                   `json:"Parent Relationship"`
-	Relation           string                   `json:"Relation Name"`
-	IndexCond          string                   `json:"Index Cond"`
-	RecheckCond        string                   `json:"Recheck Cond"`
-	Filter             string                   `json:"Filter"`
-	JoinFilter         string                   `json:"Join Filter"`
-	Plans              []documentSearchPlanNode `json:"Plans"`
+	NodeType    string                   `json:"Node Type"`
+	Relation    string                   `json:"Relation Name"`
+	IndexCond   string                   `json:"Index Cond"`
+	RecheckCond string                   `json:"Recheck Cond"`
+	Filter      string                   `json:"Filter"`
+	JoinFilter  string                   `json:"Join Filter"`
+	Plans       []documentSearchPlanNode `json:"Plans"`
 }
 
 // artifactVersionsTestingATSQuery names every node of the plan that tests a tsquery (@@) over a
@@ -507,14 +509,13 @@ func artifactVersionsTestingATSQuery(t *testing.T, planJSON json.RawMessage) []s
 	return matched
 }
 
-// readsRelation reports whether node or its input tree reads relation. A subplan or initplan
-// is a separate query: a condition on the parent does not apply to the subplan's rows.
+// readsRelation reports whether node or its input tree reads relation.
 func readsRelation(node documentSearchPlanNode, relation string) bool {
 	if node.Relation == relation {
 		return true
 	}
 	for _, child := range node.Plans {
-		if child.ParentRelationship != "SubPlan" && child.ParentRelationship != "InitPlan" && readsRelation(child, relation) {
+		if readsRelation(child, relation) {
 			return true
 		}
 	}
