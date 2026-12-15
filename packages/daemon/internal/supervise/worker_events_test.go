@@ -964,53 +964,33 @@ func TestAConfirmationAfterARestartNamesTheEarlierDaemonsSend(t *testing.T) {
 	}
 }
 
-// A worker event whose write the daemon's own stop cut short is logged at Info: the stop cancelled
-// the machine's context, and the database refused nothing. A write that ran out its bound while
-// the daemon stops waited on the database, and a cancellation the stop did not make is no stop's,
-// so both stay at Error, as every other failed write does (writeWorkerEvent). The write here is the
-// confirmation of an earlier daemon's send, which a result that ran a turn records first.
+// A worker event whose write the daemon's own stop cut short (cutByStop) is logged at Info: the
+// stop cancelled the machine's context, and the database refused nothing. Which failures are the
+// stop's is TestOnlyTheStopsCancellationIsAStoreCallTheStopCutShort's; a failure that is not the
+// stop's stays at Error (wantLaneWriteLogged). The write here is the confirmation of an earlier
+// daemon's send, which a result that ran a turn records first.
 func TestALaneWriteTheDaemonsStopCutShortIsLoggedAtInfo(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		stopping bool
-		err      error
-		want     slog.Level
-	}{
-		{name: "cancelled by the stop", stopping: true, err: context.Canceled, want: slog.LevelInfo},
-		{name: "out of its bound while the daemon stops", stopping: true, err: context.DeadlineExceeded, want: slog.LevelError},
-		{name: "cancelled while the daemon runs", stopping: false, err: context.Canceled, want: slog.LevelError},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newBareHarness(t)
-			c := queuedClaim()
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
-				t.Fatal(err)
-			}
-			h.start(c)
-			h.reach(StateReady)
-			h.m.Wait()
-			h.m.deps.WorkerEvent = func(context.Context, WorkerEvent) error {
-				return fmt.Errorf("queue the worker event: %w", tc.err)
-			}
-			if tc.stopping {
-				h.shutdown()
-			}
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.m.Wait()
+	h.m.deps.WorkerEvent = func(context.Context, WorkerEvent) error {
+		return fmt.Errorf("queue the worker event: %w", context.Canceled)
+	}
+	h.shutdown()
 
-			_ = h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: "delivery-1",
-				SendID: "delivery-1.EARLIERDAEMON", AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
-			h.m.Wait()
+	_ = h.m.Handle(h.ctx, StreamPromptResult{Claim: h.token, DeliveryID: "delivery-1",
+		SendID: "delivery-1.EARLIERDAEMON", AgentInvoked: true, Status: shimwire.PromptStatusCompleted})
+	h.m.Wait()
 
-			lines := h.records.of(workerEventWriteLine)
-			if len(lines) != 1 {
-				t.Fatalf("the failed lane write is logged %d times, want once", len(lines))
-			}
-			if kind, _ := lines[0].attr("kind"); kind.String() != string(WorkerEventPromptConfirmed) {
-				t.Fatalf("the failed lane write is of kind %s, want %s", kind, WorkerEventPromptConfirmed)
-			}
-			if lines[0].level != tc.want {
-				t.Fatalf("the failed lane write is logged at %s, want %s", lines[0].level, tc.want)
-			}
-		})
+	lines := h.records.of(workerEventWriteLine)
+	if len(lines) != 1 {
+		t.Fatalf("the failed lane write is logged %d times, want once", len(lines))
+	}
+	if kind, _ := lines[0].attr("kind"); kind.String() != string(WorkerEventPromptConfirmed) {
+		t.Fatalf("the failed lane write is of kind %s, want %s", kind, WorkerEventPromptConfirmed)
+	}
+	if lines[0].level != slog.LevelInfo {
+		t.Fatalf("the failed lane write is logged at %s, want %s", lines[0].level, slog.LevelInfo)
 	}
 }
 
@@ -1295,4 +1275,36 @@ func TestAPromptTheLaneCannotRecordIsNotSentAndIsTheStores(t *testing.T) {
 		t.Fatalf("the failed record was logged as the transport's: %v", lines)
 	}
 	h.wantBudgets(Budgets{})
+}
+
+// A prompt whose lane write the daemon's own stop cut short (cutByStop) is not sent either, and
+// the line of its refusal says the stop cut the record short, at Info: the store refused nothing,
+// so no line names the store.
+func TestAPromptTheStopCutFromTheLaneIsNotSentAndBlamesNoStore(t *testing.T) {
+	h := newBareHarness(t)
+	h.deps.WorkerEvent = func(_ context.Context, event WorkerEvent) error {
+		if event.Kind == WorkerEventPrompt {
+			h.shutdown()
+			return fmt.Errorf("queue the worker event: %w", context.Canceled)
+		}
+		return nil
+	}
+	c := queuedClaim()
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "the task", Reason: "operator task"})
+	h.m.Wait()
+	if sent := h.prompts(); len(sent) != 0 {
+		t.Fatalf("prompts sent = %+v, want none: the lane did not hold the prompt", sent)
+	}
+	if lines := h.logs.lines("could not record the prompt on the worker lane"); len(lines) != 0 {
+		t.Fatalf("the stop's cut was logged as the store's: %v", lines)
+	}
+	cut := h.records.of("supervise: the daemon's stop cut short the record of the prompt on the worker lane; the prompt was never sent and the delivery waits")
+	if len(cut) != 1 || cut[0].level != slog.LevelInfo {
+		t.Fatalf("lines of the stop's cut of the prompt's record = %+v, want one at Info; log:\n%s", cut, h.logs.String())
+	}
 }

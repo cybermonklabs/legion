@@ -2288,6 +2288,10 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // before the prompt was written among them — an adoption of the working copy, an identity mint, a
 // protocol negotiation (startSend) — since no prompt went out: the task is not sent, waits for the
 // next send, and no turn is taken for its own on the strength of a prompt that does not exist.
+//
+// A prompt the worker lane could not record (runtime.OutcomeWorkerEventUnavailable) is logged as
+// the store's failure at Warn, but where the daemon's own stop cut the record short (cutByStop):
+// then its line says so, at Info, since the store refused nothing.
 func refused(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(PromptRefused)
 	held := m.heldSend == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
@@ -2328,6 +2332,9 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		msg = "supervise: the daemon's store could not read or write the issue's mark of its start at the branch; the prompt was never sent and the delivery waits"
 	case runtime.OutcomeWorkerEventUnavailable:
 		msg = "supervise: the daemon's store could not record the prompt on the worker lane; the prompt was never sent and the delivery waits"
+		if m.cutByStop(r.Err) {
+			level, msg = slog.LevelInfo, "supervise: the daemon's stop cut short the record of the prompt on the worker lane; the prompt was never sent and the delivery waits"
+		}
 	case runtime.OutcomeStartAtRefused:
 		msg = "supervise: the shim refused to start the working copy at the branch; the prompt was never sent and the delivery waits"
 		m.tellStartRefused(ctx, p, r.Err)

@@ -2345,9 +2345,13 @@ type Machine struct {
 	// also marks that prompt's sending record answered, so fenceOutcome drops a later
 	// acknowledgement before acked and takeAck see it. It is memory only.
 	resulted string
-	// sends are the sends the worker lane recorded a prompt of last for this machine, newest last,
-	// with the session each went to and what Conn.Prompt answered it, which a later refusal of it
-	// reads (recordPromptRefused). It is memory only, and bounded (maxRecordedSends).
+	// sends are what this machine knows of each send (recordedSend), newest last: every send it
+	// begins with worker events on, remembered before the lane is asked to record its prompt
+	// (promptEvent), so also one whose branch start, mark or adoption failed, one an answer made
+	// moot and one whose prompt the lane could not record; and every send of an earlier daemon that
+	// a confirmation or a refusal named. Conn.Prompt's answer is marked on it (sendAnswered), and a
+	// later confirmation or refusal of a send reads it (recordPromptConfirmed, recordPromptRefused).
+	// It is memory only, and bounded (maxRecordedSends).
 	sends []recordedSend
 	// ranTask is the pending delivery's id when promptResulted last took a result as a turn that
 	// ran with no provider error — the task that result completed, under whichever id the task held
@@ -7609,6 +7613,22 @@ func (m *Machine) bounded(ctx context.Context) (context.Context, context.CancelF
 		return context.WithTimeout(ctx, m.deps.claimWrite())
 	}
 	return m.deps.BoundWrite(ctx, defaultClaimAcquire, m.deps.claimWrite())
+}
+
+// cutByStop is whether err ended a store call because the daemon is stopping: the stop's
+// cancellation, once the context the machine was built with has ended. The stop cancels that
+// context (supervision.halt in internal/daemon), and with it every context a store call of the
+// machine runs on: a decision's, the context of each decision a route still runs when the API's
+// drain ends among them, and a send's (worker) or the supervisor feed's, on which a worker event is
+// written. Such a call ended because the daemon is going, not because the database refused it or
+// did not answer, so its caller logs it at Info, where it logs any other failure higher
+// (oweWrite, writeWorkerEvent, refused): that is the stop ending a decision by design, which the
+// daemon logs at Info too (supervisor.decisionFailed), and a higher level would send whoever reads
+// the line to a database that refused nothing. A call that ran out its own bound while the daemon
+// stopped carries a deadline, not the stop's cancellation: it waited on the database, and keeps
+// its caller's level. A cancellation while the daemon runs is no stop's.
+func (m *Machine) cutByStop(err error) bool {
+	return errors.Is(err, context.Canceled) && m.ctx.Err() != nil
 }
 
 // putClaim writes the claim alone, under the claim-write deadline, and marks nothing owed and

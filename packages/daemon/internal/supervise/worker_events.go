@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -103,8 +104,9 @@ func (d Delivery) promptReason(role claim.Role) string {
 	return reason
 }
 
-// promptEvent is the worker lane's prompt of send, which the machine remembers with the session it
-// goes to (recordPromptRefused).
+// promptEvent is the worker lane's prompt of send. It remembers the send with the session it goes
+// to (Machine.sends) before the lane is asked to record the prompt, for a later confirmation or
+// refusal of it (recordPromptConfirmed, recordPromptRefused).
 func (m *Machine) promptEvent(d Delivery, send runtime.Send) WorkerEvent {
 	m.rememberSend(recordedSend{id: send.ID, session: m.claim.Session})
 	return WorkerEvent{Kind: WorkerEventPrompt, Issue: m.claim.Issue, Role: string(m.claim.Role),
@@ -241,11 +243,8 @@ const workerEventWriteLine = "supervise: recording a worker event"
 // the lane could not record can end as an answer of its task, or be dropped at the fence, and
 // neither logs the store's error.
 //
-// The line is at Error, but for a write the daemon's own stop cut short, which is at Info: the stop
-// cancels the context the machine was built with, so such a write ended because the daemon is
-// going, not because the database refused it or did not answer, as for an owed claim write
-// (oweWrite). A write that ran out its bound while the daemon stopped waited on the database, and
-// stays at Error.
+// The line is at Error, but for a write the daemon's own stop cut short (cutByStop), which is at
+// Info.
 func (m *Machine) writeWorkerEvent(ctx context.Context, event WorkerEvent) error {
 	bounded, cancel := m.bounded(ctx)
 	defer cancel()
@@ -253,11 +252,11 @@ func (m *Machine) writeWorkerEvent(ctx context.Context, event WorkerEvent) error
 	if err == nil {
 		return nil
 	}
-	attrs := []any{"kind", event.Kind, "session", event.Session, "delivery", event.Delivery, "send", event.Send, "error", err}
-	if errors.Is(err, context.Canceled) && m.ctx.Err() != nil {
-		m.log.Info(workerEventWriteLine, attrs...)
-	} else {
-		m.log.Error(workerEventWriteLine, attrs...)
+	level := slog.LevelError
+	if m.cutByStop(err) {
+		level = slog.LevelInfo
 	}
+	m.log.Log(ctx, level, workerEventWriteLine, "kind", event.Kind, "session", event.Session,
+		"delivery", event.Delivery, "send", event.Send, "error", err)
 	return err
 }
