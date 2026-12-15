@@ -11,7 +11,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
+
+var visibilityFetchBound = 20 * time.Second
+
+func init() {
+	programbound.Register(&visibilityFetchBound)
+}
 
 type projectVisibility struct {
 	tokens    appauth.Tokens
@@ -33,6 +40,9 @@ func newProjectVisibility(tokens appauth.Tokens, githubAPI string, now func() ti
 }
 
 func (v *projectVisibility) read(ctx context.Context, repo ghrepo.Repository) (string, time.Time, error) {
+	if err := ctx.Err(); err != nil {
+		return "", time.Time{}, err
+	}
 	key := strings.ToLower(repo.String())
 	for {
 		v.mu.Lock()
@@ -64,11 +74,14 @@ func (v *projectVisibility) read(ctx context.Context, repo ghrepo.Repository) (s
 		v.mu.Unlock()
 
 		at := v.now()
-		visibility, err := v.fetch(ctx, repo)
+		// A pod can stop waiting before GitHub answers; the result still serves other pods.
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), programbound.Of(&visibilityFetchBound))
+		visibility, err := v.fetch(fetchCtx, repo)
+		cancel()
 		v.mu.Lock()
 		if err == nil {
 			v.kept[key] = visibilityRead{visibility: visibility, readAt: at}
-		} else if ctx.Err() == nil {
+		} else {
 			v.kept[key] = visibilityRead{readAt: v.now(), err: err}
 		}
 		delete(v.pending, key)

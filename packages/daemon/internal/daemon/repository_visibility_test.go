@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestProjectVisibilityExpiresFromTheGitHubRead(t *testing.T) {
@@ -120,5 +123,87 @@ func TestProjectVisibilityDoesNotRememberCallerCancellation(t *testing.T) {
 	}
 	if got, _, err := cache.read(context.Background(), repo); err != nil || got != "private" {
 		t.Fatalf("subsequent read = %q, %v; want private", got, err)
+	}
+}
+
+type observedVisibilityTokens struct {
+	roleTokens
+	contexts chan context.Context
+}
+
+func (t observedVisibilityTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	t.contexts <- ctx
+	return t.roleTokens.Token(ctx, role, owner)
+}
+
+func (t observedVisibilityTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	t.contexts <- ctx
+	return t.roleTokens.ReadToken(ctx, role, owner)
+}
+
+func TestProjectVisibilityCompletesAfterCallerCancels(t *testing.T) {
+	t.Parallel()
+	for _, failed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("github_failure=%t", failed), func(t *testing.T) {
+			var reads atomic.Int32
+			started := make(chan struct{}, 2)
+			release := make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				reads.Add(1)
+				started <- struct{}{}
+				<-release
+				if failed {
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				_, _ = fmt.Fprint(w, `{"visibility":"private"}`)
+			}})
+			defer unblock()
+			contexts := make(chan context.Context, 2)
+			cache := newProjectVisibility(observedVisibilityTokens{contexts: contexts}, url, time.Now)
+			repo := ghrepo.MustParse("acme/widgets")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			type result struct {
+				visibility string
+				err        error
+			}
+			first := make(chan result, 1)
+			go func() {
+				visibility, _, err := cache.read(ctx, repo)
+				first <- result{visibility, err}
+			}()
+			upstream := testwait.Receive(t, "the token request", contexts)
+			if _, ok := upstream.Deadline(); !ok {
+				t.Error("shared fetch has no deadline")
+			}
+			testwait.Receive(t, "the GitHub request", started)
+			cancel()
+			if err := upstream.Err(); err != nil {
+				t.Errorf("caller cancellation reached the shared fetch: %v", err)
+			}
+			unblock()
+			got := testwait.Receive(t, "the first visibility read", first)
+			if failed {
+				if got.err == nil {
+					t.Error("failed GitHub read succeeded")
+				}
+			} else if got.err != nil || got.visibility != "private" {
+				t.Errorf("first read = %q, %v; want private", got.visibility, got.err)
+			}
+			visibility, _, err := cache.read(context.Background(), repo)
+			if failed {
+				if err == nil {
+					t.Error("cached GitHub failure was not returned")
+				}
+			} else if err != nil || visibility != "private" {
+				t.Errorf("second read = %q, %v; want private", visibility, err)
+			}
+			if got := reads.Load(); got != 1 {
+				t.Errorf("GitHub reads = %d; want one shared read", got)
+			}
+		})
 	}
 }
