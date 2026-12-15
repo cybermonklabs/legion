@@ -68,6 +68,10 @@ func (st *stepping) published(ev Published) {
 // records the show, and only the turn_ended of that launch carries the notice (carryShown). It may
 // come before the publish's result.
 func (st *stepping) noticeShown(ev NoticeShown) {
+	si, ok := st.session(ev.Agent)
+	if !ok || !st.s.Sessions[si].Up || st.s.Sessions[si].Launch != ev.Launch {
+		return
+	}
 	ni, ok := st.noticeIndex(ev.Notice)
 	if !ok {
 		return
@@ -105,7 +109,8 @@ func noticeWait(n Notice) func(Owed) bool {
 	return func(o Owed) bool { return o.Kind == KindNotice && o.Subject == subject }
 }
 
-// downNotices voids each attempt of a notice to the launch that ended: the notice goes again.
+// downNotices voids each attempt of a notice to the launch that ended: the notice goes again. A begun
+// publish waits for its result, and loses its show, so no late turn_ended of that launch carries it.
 func (st *stepping) downNotices(agent string, launch int64) {
 	for ni := range st.s.Notices {
 		n := &st.s.Notices[ni]
@@ -116,6 +121,8 @@ func (st *stepping) downNotices(agent string, launch int64) {
 		case NoticePublishing:
 			if st.cancel(n.Attempt.Effect) {
 				n.Phase, n.Attempt = NoticeWaiting, Attempt{}
+			} else {
+				n.Attempt.Shown = false
 			}
 		case NoticeAccepted:
 			n.Phase, n.Attempt = NoticeWaiting, Attempt{}

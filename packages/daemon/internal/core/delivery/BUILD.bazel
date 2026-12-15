@@ -25,6 +25,8 @@ go_test(
         "blocked_controller_test.go",
         "empty_cause_relaunch_test.go",
         "episodes_test.go",
+        "notice_late_show_test.go",
+        "notice_show_pod_loss_publishing_test.go",
         "notice_show_publish_failed_test.go",
         "notice_stale_turn_end_test.go",
         "notice_turn_close_test.go",
