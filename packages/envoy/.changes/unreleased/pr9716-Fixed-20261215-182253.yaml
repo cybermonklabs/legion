@@ -8,8 +8,15 @@ body: |-
   job passes; a re-run of the failed jobs alone, which GitHub lists with the kept production job
   under the re-run's attempt, moves nothing. Dispatch keeps when each attempt of a run started and
   each started job of a deploy run (migration `20261215184011`), so a later attempt's job no longer
-  hides an earlier attempt's pass. A deploy whose job names no known attempt keeps the attempt it
-  holds, and a listing that names it renames the deploy with no event.
+  hides an earlier attempt's pass. Where the settings name two production jobs, the deploy is the
+  first of them to pass in the latest attempt that ran one, so a second job that passes later
+  deploys the run's build no second time. Each step conclusion a listing read is kept by step name,
+  so a listing read under an older production rule no longer hides the current rule's apply step,
+  whichever listing lands first; the job intake reads the rule once it holds the listing, not when
+  the job event arrived. A deploy never moves back to an earlier attempt's completion, and one
+  recorded before a listing found its apply step did not pass stays. A deploy whose job names no
+  known attempt keeps the attempt it holds, and a listing that names it renames the deploy with no
+  event.
 time: 2026-12-15T18:22:53Z
 custom:
   Issue: pr9716

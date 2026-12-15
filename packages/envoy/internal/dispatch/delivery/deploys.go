@@ -160,20 +160,27 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy displaymodel.Dep
 	return deploy, true, nil
 }
 
-// productionDeployCandidatesQuery selects, for each deploy run on main, its newest passing
-// production job execution (delivery_job_executions) by the same class-derived literal set as
-// shippingJobs and Production.Conclusion, with the attempt that ran it. Executions are kept per
-// start, so a later attempt's failed, skipped or running job, which replaces the run's job row, does
-// not hide an earlier attempt's pass, and a job a re-run kept is the execution it kept. The attempt
-// that ran an execution listed at lowest attempt n is n where it started once attempt n had started
+// productionDeployCandidatesQuery selects, for each deploy run on main, the passing production job
+// execution (delivery_job_executions) that names its deploy, by the same class-derived literal set
+// as shippingJobs: of the latest attempt that ran one, the first to complete, the first by name
+// among those completing together, as Production.Job takes a listing's. Where $3 names an apply
+// step, an execution passes only where no listing of it was read for that step or one found the
+// step passed, as Production.Conclusion reads a job. Executions are kept per start, so a later
+// attempt's failed, skipped or running job, which replaces the run's job row, does not hide an
+// earlier attempt's pass, and a job a re-run kept is the execution it kept. The attempt that ran an
+// execution listed at lowest attempt n is n where it started once attempt n had started
 // (delivery_run_attempts); otherwise it is attempt 1 for n of 2, and else the latest attempt before
 // n that started before it, where every attempt before n has a known start; for n of 1 it is 1, and
-// else it is unknown. A run is a candidate while its deploy names another commit, completion or URL,
-// or an attempt other than a known one of the job; an unknown attempt keeps the deploy's own for
-// the same completion. The last column is the deploy's time where the deploy already names this
-// job's commit and completion, so that the write only renames it.
+// else it is unknown, and an execution of unknown attempt ranks after every known one. A run is a
+// candidate while its deploy names another commit, completion or URL, or an attempt other than a
+// known one of the job; an unknown attempt keeps the deploy's own for the same completion. A deploy
+// never moves back to an earlier completion: it stays where the execution it names no longer passes
+// the rule, or where an older attempt's execution ranks first because the previous release wrote a
+// newer one with no attempt, since moving back would deploy the run's build a second time. The
+// last column is the deploy's time where the deploy already names this job's commit and
+// completion, so that the write only renames it.
 var productionDeployCandidatesQuery = `select r.run_id, r.head_sha,
-			coalesce(job.attempt, case when d.run_completed_at = job.completed_at then d.run_attempt end),
+			coalesce(job.ran_attempt, case when d.run_completed_at = job.completed_at then d.run_attempt end),
 			r.url, job.completed_at,
 			case when d.commit_sha = r.head_sha and d.run_completed_at = job.completed_at then d.deployed_at end
 		from delivery_runs r
@@ -187,26 +194,32 @@ var productionDeployCandidatesQuery = `select r.run_id, r.head_sha,
 						where a.repo = e.repo and a.run_id = e.run_id and a.attempt < e.listing_attempt) = e.listing_attempt - 1
 					then (select max(a.attempt) from delivery_run_attempts a
 						where a.repo = e.repo and a.run_id = e.run_id and a.attempt < e.listing_attempt and a.started_at <= e.started_at)
-				end as attempt
+				end as ran_attempt
 			from delivery_job_executions e
 			left join delivery_run_attempts listed on listed.repo = e.repo and listed.run_id = e.run_id and listed.attempt = e.listing_attempt
 			where e.repo = r.repo and e.run_id = r.run_id and e.name = any($2)
 				and e.conclusion in (` + passingJobConclusionsSQL + `) and e.completed_at is not null
-				and ($3::text is null or e.apply_step is distinct from $3 or e.apply_step_conclusion in (` + passingJobConclusionsSQL + `))
-			order by e.completed_at desc, e.name limit 1) job on true
+				and ($3::text is null or e.apply_step_conclusions -> $3 is null
+					or e.apply_step_conclusions ->> $3 in (` + passingJobConclusionsSQL + `))
+			order by ran_attempt desc nulls last, e.completed_at, e.name limit 1) job on true
 		left join deploys d on d.source = 'delivery_run' and d.run_id = r.run_id
 		where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main'
 			and (d.id is null or (d.commit_sha, d.run_completed_at, d.url) is distinct from (r.head_sha, job.completed_at, r.url)
-				or coalesce(job.attempt, d.run_attempt) is distinct from d.run_attempt)
+				or coalesce(job.ran_attempt, d.run_attempt) is distinct from d.run_attempt)
+			and (d.run_completed_at is null or job.completed_at >= d.run_completed_at)
 		order by job.completed_at, r.run_id`
 
 // RecordProductionDeploys observes each successful production job in completion order, and names
-// on each deploy the attempt of the run that ran that job. The source completion is stored
-// separately from deployed_at: a rerun of the current build must be remembered without starting a
-// new interval for its existing results. A deploy of a new build owes its deploy.recorded events
-// (fanned_out_at null), which the fan-out worker appends after the commit; the first deploys a
-// repository records, a rerun of the current build, and a deploy that only names its job's attempt
-// anew, owe none.
+// on each deploy the attempt of the run that ran that job. It judges the stored executions by the
+// settings' production rule as they stand when it runs, so a listing read under an older rule hides
+// no apply step conclusion that another listing read. A deploy it recorded stays when a later
+// listing finds that its production job's apply step did not pass: its deploy.recorded events may
+// be out already, and pull requests attributed to it (pull_request_deploys) hold its row.
+// The source completion is stored separately from deployed_at: a rerun of the current build must
+// be remembered without starting a new interval for its existing results. A deploy of a new build
+// owes its deploy.recorded events (fanned_out_at null), which the fan-out worker appends after the
+// commit; the first deploys a repository records, a rerun of the current build, and a deploy that
+// only names its job's attempt anew, owe none.
 func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings DeliverySettings) (int, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -224,8 +237,8 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 		return 0, err
 	}
 	production := settings.Production()
-	// The newest passing execution is the latest attempt's pass; Production.Conclusion excludes a
-	// configured apply step that did not succeed (model.go).
+	// The latest attempt's first passing production execution; Production.Conclusion's rule
+	// excludes one whose configured apply step a listing found did not succeed (model.go).
 	rows, err := tx.Query(ctx, productionDeployCandidatesQuery, settings.DeployRepo, production.JobNames, production.ApplyStep)
 	if err != nil {
 		return 0, err

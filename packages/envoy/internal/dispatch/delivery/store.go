@@ -632,7 +632,9 @@ func scanRun(row pgx.Row, extra ...any) (DeliveryRun, error) {
 // more-complete write simply wins — there is no ordering to get wrong because every write states
 // the run's whole current fields, not a delta. It also records when the run's attempt started
 // (delivery_run_attempts), which a later read never moves earlier, so the attempt that ran a job a
-// re-run kept can be told after the run's row has moved to a later attempt.
+// re-run kept can be told after the run's row has moved to a later attempt. A re-run starts after
+// its run was created, so a later attempt whose start is no later than the run's creation, as
+// fetchedRunFromItem gives a run GitHub answers with no run_started_at, has no start recorded.
 func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 	var conclusion *string
 	if run.Conclusion != nil {
@@ -657,7 +659,7 @@ func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 			event = excluded.event,
 			run_attempt = excluded.run_attempt
 	`, run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt)
-		if err != nil || run.RunAttempt == nil {
+		if err != nil || run.RunAttempt == nil || *run.RunAttempt > 1 && run.CreatedAt != nil && !run.StartedAt.After(*run.CreatedAt) {
 			return err
 		}
 		_, err = q.Exec(ctx, `insert into delivery_run_attempts (repo, run_id, attempt, started_at) values ($1, $2, $3, $4)

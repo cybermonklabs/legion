@@ -14,12 +14,20 @@
 --                      each job of a deploy run that started, keyed by its start: a kept job keeps
 --                      its start, so every listing of one execution writes one row. listing_attempt
 --                      is the lowest attempt whose listing named it (delivery.UpsertRunJobs), null
---                      where only a write that names no attempt stored it. A row is never removed,
---                      a finished row's facts never change, and listing_attempt only goes down.
+--                      where only a write that names no attempt stored it. apply_step_conclusions
+--                      maps each apply step a listing of it was read for (delivery.RunJobs) to that
+--                      step's conclusion, null where the job lists no such step or the step has not
+--                      concluded: a listing adds the step its rule names, so a listing read under
+--                      an older rule hides no step's conclusion that another listing found. A
+--                      listing of the running job adds a step only once it has concluded: a null it
+--                      read is no fact, as the step can conclude after it. A row is never removed, a
+--                      finished row's facts and the step conclusions it holds never change, and
+--                      listing_attempt only goes down.
 --
 -- The attempt that ran an execution follows from the two (delivery.productionDeployCandidatesQuery),
--- whatever order the writes landed in, and a deploy names the attempt of the newest passing
--- production execution (delivery.RecordProductionDeploys).
+-- whatever order the writes landed in, and a deploy names the latest attempt that ran a passing
+-- production execution, by the production rule current when it is recorded
+-- (delivery.RecordProductionDeploys).
 --
 -- delivery_run_jobs_attempt_evidence writes an execution for every insert and update of a deploy
 -- run's job row, so the release before this one, a seed and any other writer of job rows leave the
@@ -28,9 +36,9 @@
 -- each run's known attempt, and skips rows already present, so a second run of it writes nothing.
 -- The release before this one neither reads nor writes either table.
 --
--- Both tables are new. Creating the trigger takes SHARE ROW EXCLUSIVE on delivery_run_jobs, which
--- waits for the table's open writers and holds new ones until the migration commits, after its
--- backfill's read of the deploy runs' jobs.
+-- Both tables are new. Creating the trigger, before the backfill, takes SHARE ROW EXCLUSIVE on
+-- delivery_run_jobs, which waits for the table's open writers and holds new ones until the migration
+-- commits, so no job row is written between the trigger and the backfill's read.
 
 create table delivery_run_attempts (
   repo text not null,
@@ -52,8 +60,7 @@ create table delivery_job_executions (
   listing_attempt integer,
   completed_at timestamptz,
   conclusion text,
-  apply_step text,
-  apply_step_conclusion text,
+  apply_step_conclusions jsonb not null,
   primary key (repo, run_id, name, started_at),
   foreign key (repo, run_id) references delivery_runs (repo, run_id) on delete cascade
 );
@@ -64,16 +71,18 @@ create function delivery_job_execution_write(
   p_conclusion text, p_apply_step text, p_apply_step_conclusion text
 ) returns void language sql as $$
   insert into delivery_job_executions as e (repo, run_id, name, started_at, listing_attempt, completed_at, conclusion,
-    apply_step, apply_step_conclusion)
-  select p_repo, p_run_id, p_name, p_started, p_attempt, p_completed, p_conclusion, p_apply_step, p_apply_step_conclusion
+    apply_step_conclusions)
+  select p_repo, p_run_id, p_name, p_started, p_attempt, p_completed, p_conclusion,
+    case when p_apply_step is null or (p_apply_step_conclusion is null and p_completed is null) then '{}'::jsonb
+      else jsonb_build_object(p_apply_step, p_apply_step_conclusion) end
   where p_started is not null
     and exists (select 1 from delivery_runs r where r.repo = p_repo and r.run_id = p_run_id and r.kind = 'deploy')
   on conflict (repo, run_id, name, started_at) do update set
     listing_attempt = least(e.listing_attempt, excluded.listing_attempt),
     completed_at = coalesce(e.completed_at, excluded.completed_at),
     conclusion = case when e.completed_at is null then excluded.conclusion else e.conclusion end,
-    apply_step = case when e.completed_at is null then excluded.apply_step else e.apply_step end,
-    apply_step_conclusion = case when e.completed_at is null then excluded.apply_step_conclusion else e.apply_step_conclusion end
+    apply_step_conclusions = case when e.completed_at is null then e.apply_step_conclusions || excluded.apply_step_conclusions
+      else excluded.apply_step_conclusions || e.apply_step_conclusions end
 $$;
 
 create function delivery_run_jobs_attempt_evidence() returns trigger language plpgsql as $$
@@ -90,8 +99,10 @@ insert into delivery_run_attempts (repo, run_id, attempt, started_at)
 select repo, run_id, run_attempt, started_at from delivery_runs where run_attempt is not null
 on conflict do nothing;
 
-insert into delivery_job_executions (repo, run_id, name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
-select j.repo, j.run_id, j.name, j.started_at, j.completed_at, j.conclusion, j.apply_step, j.apply_step_conclusion
+insert into delivery_job_executions (repo, run_id, name, started_at, completed_at, conclusion, apply_step_conclusions)
+select j.repo, j.run_id, j.name, j.started_at, j.completed_at, j.conclusion,
+  case when j.apply_step is null or (j.apply_step_conclusion is null and j.completed_at is null) then '{}'::jsonb
+    else jsonb_build_object(j.apply_step, j.apply_step_conclusion) end
 from delivery_run_jobs j join delivery_runs r on r.repo = j.repo and r.run_id = j.run_id
 where r.kind = 'deploy' and j.started_at is not null
 on conflict do nothing;
