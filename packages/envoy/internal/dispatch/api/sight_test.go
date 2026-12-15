@@ -710,6 +710,42 @@ func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 	}
 }
 
+// TestTheSpecFormNamesNoRootItsReaderMayNotRead: HIDDEN's issue is a spec root, and a SEEN issue
+// stands under it with a spec of its own. The spec form of that SEEN document names the root to
+// sightControl, who sees HIDDEN, and names no root to sightOutsider or sightRestricted, who do
+// not, while each still reads the document's own texts: the judgment is every reader's and the
+// answer is each reader's.
+func TestTheSpecFormNamesNoRootItsReaderMayNotRead(t *testing.T) {
+	t.Parallel()
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{testHooks: true, specRoots: sightHidden + "-1"}), nil)
+	handler := f.rig.handler
+	if f.hidden.issue != sightHidden+"-1" {
+		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s-1", f.hidden.issue, sightHidden)
+	}
+	under := createdIssue(t, "file SEEN's issue under HIDDEN's root", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": sightSeen, "title": "Under a hidden root", "parent": f.hidden.issue, "force": true,
+			"spec": "# Spec\n\n## Requirements\n\n- r1: the work is done.\n"}, "alice")).Key
+	document := f.lookup(`select id::text from artifacts where issue_key = $1 and is_primary order by created_at limit 1`, under)
+	if document == "x" {
+		t.Fatalf("%s holds no spec document", under)
+	}
+	rootOf := func(login string) string {
+		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/spec-form", nil, login)
+		if read.Code != http.StatusOK {
+			t.Fatalf("GET the spec form of %s as %s: %d %s", document, login, read.Code, read.Body.String())
+		}
+		return decodeBody[specFormRead](t, read).Root
+	}
+	if control := rootOf(sightControl); control != f.hidden.issue {
+		t.Fatalf("the spec form of %s as %s, who sees HIDDEN, names the root %q, want %s", document, sightControl, control, f.hidden.issue)
+	}
+	for _, login := range []string{sightOutsider, sightRestricted} {
+		if root := rootOf(login); root != "" {
+			t.Errorf("the spec form of %s as %s names the root %q, which stands in a project that member may not read", document, login, root)
+		}
+	}
+}
+
 // TestTheIssueWalkStopsBelowAHiddenIssue holds seenDescendants, the walk the coverage read and the
 // spec form's approved terms share, to what the caller sees: under SEEN's issue stand a SEEN child,
 // a HIDDEN child and a SEEN grandchild of that HIDDEN child. A viewer that sees both projects is

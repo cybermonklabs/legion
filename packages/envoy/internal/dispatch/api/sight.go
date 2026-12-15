@@ -175,6 +175,48 @@ func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
 	return sees, nil
 }
 
+// specFormAnswerFor holds one spec form answer to what ctx's viewer sees: the root is named only
+// to a caller that may read it (seenIssueKeys), and a finding is kept only where its document is
+// the one read or one the caller sees (access.DocumentClause). The judgment itself is every
+// reader's (approvedSpecTexts), so two readers meet one rule and each is told only what it may
+// read. A viewer that sees every row is answered the root and every finding.
+func specFormAnswerFor(ctx context.Context, q store.Queryer, read, root string, findings []specFormFinding) (string, []specFormFinding, error) {
+	if !viewerHidesRows(ctx) {
+		return root, findings, nil
+	}
+	if root != "" {
+		seen, err := seenIssueKeys(ctx, q, []string{root})
+		if err != nil {
+			return "", nil, err
+		}
+		if len(seen) == 0 {
+			root = ""
+		}
+	}
+	var ids []string
+	for _, finding := range findings {
+		if finding.ArtifactID != read && !slices.Contains(ids, finding.ArtifactID) {
+			ids = append(ids, finding.ArtifactID)
+		}
+	}
+	if len(ids) == 0 {
+		return root, findings, nil
+	}
+	viewer, _ := viewerFrom(ctx)
+	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and `+access.DocumentClause("a", "$2"),
+		ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return "", nil, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
+	}
+	visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", nil, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
+	}
+	return root, slices.DeleteFunc(slices.Clone(findings), func(finding specFormFinding) bool {
+		return finding.ArtifactID != read && !slices.Contains(visible, finding.ArtifactID)
+	}), nil
+}
+
 // seenDescendants is descendants, the issues below root as refs.IssueDescendants read them, in
 // their order, without each issue of a project ctx's viewer does not see and each issue below one,
 // since such an issue is not reached through a hidden one (access.IssueProjectClause on every step
