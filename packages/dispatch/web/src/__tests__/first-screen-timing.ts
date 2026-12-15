@@ -5,17 +5,19 @@ import * as rum from "../lib/rum";
 import { realClock } from "./fake-clock";
 
 /** What the code under test reads of an Element Timing entry. */
-type Paint = Pick<ElementPaint, "element" | "identifier" | "renderTime">;
+type Paint = Pick<ElementPaint, "element" | "identifier" | "renderTime" | "paintTime">;
 
-/** The Element Timing entry of `element`'s paint at `renderTime`. Like Chromium's, it gives its
- *  element only while that element is connected. */
-export function elementPaint(element: Element, renderTime: number): Paint {
+/** The Element Timing entry of `element`'s paint presented at `renderTime`, from a frame whose
+ *  paint phase started at `paintTime` where given. Like Chromium's, it gives its element only
+ *  while that element is connected. */
+export function elementPaint(element: Element, renderTime: number, paintTime?: number): Paint {
   return {
     get element() {
       return element.isConnected ? element : null;
     },
     identifier: element.getAttribute("elementtiming") ?? "",
     renderTime,
+    ...(paintTime === undefined ? {} : { paintTime }),
   };
 }
 
@@ -68,7 +70,8 @@ export function observeWithListeners(observeBrowserTimings: () => void): () => v
 /** A stand-in for Chromium's Element Timing observer on a shown page. It keeps the page's own
  *  `document.hidden` and `PerformanceObserver` when it is made; `install` shows the page and puts
  *  the stand-in in place, `observe` installs it and runs the code under test's observer at a
- *  path, `emit` delivers entries to the observer the code under test made, and `restore` puts
+ *  path, `emit` delivers entries to the observer the code under test made, `queue` holds entries
+ *  the browser has made but not delivered, which only `takeRecords` hands over, and `restore` puts
  *  back what it kept. */
 export function elementTimingObserver() {
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
@@ -76,6 +79,7 @@ export function elementTimingObserver() {
 
   type Notify = (list: { getEntries: () => readonly Partial<Paint>[] }) => void;
   let notify: Notify | undefined;
+  let queued: Partial<Paint>[] = [];
   class ElementObserver {
     static readonly supportedEntryTypes = ["element"];
     constructor(callback: Notify) {
@@ -83,7 +87,9 @@ export function elementTimingObserver() {
     }
     observe() {}
     takeRecords() {
-      return [];
+      const records = queued;
+      queued = [];
+      return records;
     }
   }
 
@@ -112,6 +118,9 @@ export function elementTimingObserver() {
     },
     emit(entries: readonly Partial<Paint>[]) {
       notify?.({ getEntries: () => entries });
+    },
+    queue(entries: readonly Partial<Paint>[]) {
+      queued.push(...entries);
     },
     restore() {
       if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
@@ -165,6 +174,9 @@ export function mockFirstScreen(
     },
     emit(entries: readonly Paint[]) {
       elementTiming.emit(entries);
+    },
+    queue(entries: readonly Paint[]) {
+      elementTiming.queue(entries);
     },
     observe: elementTiming.observe,
     restore() {

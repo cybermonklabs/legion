@@ -151,6 +151,41 @@ test("the bodies completed in one task are all read before any of them is renewe
   }
 });
 
+test("a body whose completion throws leaves the bodies after it in the batch renewed, then throws", () => {
+  const roots = [0, 1].map((index) => {
+    const root = document.createElement("div");
+    root.innerHTML = `<p>Reply ${index} words</p>`;
+    document.body.append(root);
+    return root;
+  });
+  const batches: (() => void)[] = [];
+  const microtask = spyOn(globalThis, "queueMicrotask").mockImplementation((callback) => {
+    batches.push(callback);
+  });
+  const fresh: (HTMLElement | undefined)[] = [];
+  try {
+    for (const [index, root] of roots.entries()) {
+      renewInboxOpenContent({
+        current: () => true,
+        done: (target) => {
+          fresh.push(target);
+          if (index === 0) throw new Error("the first body's highlight failed");
+        },
+        identifier: `inbox-open:thread:body-${index}`,
+        portalHosts: [],
+        renewed: () => {},
+        root,
+      });
+    }
+    expect(batches).toHaveLength(1);
+    expect(() => batches[0]?.()).toThrow("the first body's highlight failed");
+    expect(fresh.map((target) => target?.textContent)).toEqual(["Reply 0 words", "Reply 1 words"]);
+  } finally {
+    microtask.mockRestore();
+    for (const root of roots) root.remove();
+  }
+});
+
 /** A page laid out by each element's `data-top`: 40 px tall at that top, and not laid out without
  *  one. A renewal's fresh element copies its target's attributes, so it keeps its place. */
 function layOut(): () => void {

@@ -168,6 +168,7 @@ const REASON_RANK: Readonly<Record<InboxRenewalReason, number>> = {
   complete: 3,
   ready: 2,
   clipped: 1,
+  unreported: 1,
   rescan: 0,
 };
 
@@ -287,6 +288,10 @@ const clipAnswered = new WeakMap<
   Element,
   { readonly renderTime: number; readonly layout: number; readonly reader: readonly unknown[] }
 >();
+/** The body generations already renewed once because the browser painted a frame after the
+ *  target's renewal without reporting the target: a second renewal of the same generation would
+ *  meet the same browser, so it waits for the next generation instead. */
+const unreportedAnswered = new WeakSet<InboxOpenRenewal>();
 
 function recoveryOf(renewal: InboxOpenRenewal): Recovery {
   let recovery = recoveries.get(renewal);
@@ -392,18 +397,35 @@ function sameReader(left: readonly unknown[] | undefined, right: readonly unknow
 }
 
 /** Asks for a fresh target only where the page changed since the generation's last decision:
- *  `layout` counts the watch's page changes. A clipped paint, or a paint of the result reported
- *  after the target's renewal without the target itself, is answered once, and again only while
- *  that body's last decision found nothing usable and the page or the body's reader has changed
- *  since the answer: a released selection or focus can free the only holder. */
+ *  `layout` counts the watch's page changes. A clipped paint is answered once, and again only
+ *  while that body's last decision found nothing usable and the page or the body's reader has
+ *  changed since the answer: a released selection or focus can free the only holder. A target
+ *  left out of a frame the browser painted after the target's renewal is renewed once per body
+ *  generation. */
 export function recoverInboxOpenBodies(
   requests: readonly InboxOpenRecovery[],
   layout: number
 ): void {
   for (const request of requests) {
-    const paint = request.clipped ?? request.unreported;
-    if (paint !== undefined) {
-      const { renderTime, target } = paint;
+    if (request.unreported !== undefined) {
+      const { paintTime, target } = request.unreported;
+      const renewal = latest.get(request.body);
+      if (
+        renewal === undefined ||
+        unreportedAnswered.has(renewal) ||
+        !request.body.contains(target) ||
+        !request.body.isConnected ||
+        !renewal.current() ||
+        paintTime <= (renewedAt.get(target) ?? Number.NEGATIVE_INFINITY)
+      ) {
+        continue;
+      }
+      unreportedAnswered.add(renewal);
+      queueRenewal(renewal, "unreported");
+      continue;
+    }
+    if (request.clipped !== undefined) {
+      const { renderTime, target } = request.clipped;
       const renewal = latest.get(request.body);
       if (
         renewal === undefined ||
@@ -425,7 +447,7 @@ export function recoverInboxOpenBodies(
         continue;
       }
       clipAnswered.set(target, { layout, reader, renderTime });
-      queueRenewal(renewal, request.clipped === undefined ? "unreported" : "clipped");
+      queueRenewal(renewal, "clipped");
       continue;
     }
     eachRenewal(request.body, (root, renewal) => {
@@ -493,6 +515,16 @@ function renewBatch(): void {
     const target = paintTarget(renewal.root, renewal.portalHosts, reason !== "complete");
     return { candidate: candidateOf(target), target };
   });
+  // A body's completion draws its own extras (highlights, diagrams, column widths); one that throws
+  // must not leave the bodies after it in the batch without a target.
+  let failure: { readonly error: unknown } | undefined;
+  const done = (renewal: InboxOpenRenewal, fresh: () => HTMLElement | undefined) => {
+    try {
+      renewal.done(fresh());
+    } catch (error) {
+      failure ??= { error };
+    }
+  };
   let index = 0;
   for (const [renewal, reason] of renewals) {
     const { candidate, target } = decisions[index++];
@@ -509,21 +541,23 @@ function renewBatch(): void {
     recovery.wait = waits;
     report(renewal, reason, RENEWED[candidate.kind]);
     if (target === null) {
-      if (reason === "complete") renewal.done(undefined);
+      if (reason === "complete") done(renewal, () => undefined);
       // What the body shows may be React's alone, as a picture-only body's picture is.
       for (const holder of bodyHolders.get(renewal.root) ?? []) remounts.add(holder);
       continue;
     }
-    renewal.done(renew(renewal, target));
+    done(renewal, () => renew(renewal, target));
   }
-  if (claims === 0 || remounts.size === 0) return;
-  // Remounted now, the holders paint in the same frame as the nodes this batch moved.
-  flushSync(() => {
-    for (const holder of remounts) {
-      holder.wait = waits;
-      holder.renew();
-    }
-  });
+  if (claims > 0 && remounts.size > 0) {
+    // Remounted now, the holders paint in the same frame as the nodes this batch moved.
+    flushSync(() => {
+      for (const holder of remounts) {
+        holder.wait = waits;
+        holder.renew();
+      }
+    });
+  }
+  if (failure !== undefined) throw failure.error;
 }
 
 const TEXT_BLOCKS = "p, li, pre, h1, h2, h3, h4, h5, h6, td, th";

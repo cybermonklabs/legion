@@ -1394,6 +1394,30 @@ test("an Inbox open waits past its frame estimate for native content paint and k
   });
 });
 
+test("an Inbox open takes a native paint the browser made but had not delivered when its estimate timer fires", async () => {
+  await withNativeInboxOpen(({ timings, press, content, screen, frame, to }) => {
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+    frame(216);
+    frame(232);
+    screen.queue([elementPaint(content, 300)]);
+    to(1_231);
+    expect(screen.mark).not.toHaveBeenCalled();
+    to(1_232);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 200,
+          element_timing: "supported",
+          estimate_ms: 132,
+          press_to_mark_ms: 1_132,
+          render_source: "element",
+        },
+      ],
+    ]);
+  });
+});
+
 // The estimate's record names the entry, the check that turned it away, and the completion check
 // its last pass stopped at.
 test.each([
@@ -1439,6 +1463,13 @@ test.each([
     unpainted: [],
     unwitnessed: 0,
   },
+  {
+    wrong: "no render time",
+    entry: { check: "no_render_time", id: "root" },
+    incomplete: "target_unpainted",
+    unpainted: ["root"],
+    unwitnessed: 0,
+  },
 ] as const)(
   "an Inbox open rejects $wrong as native content, bounds its missing-entry wait and names the entry's check",
   async ({ wrong, entry: rejected, incomplete, unpainted, unwitnessed }) => {
@@ -1453,7 +1484,10 @@ test.each([
       const oldPaint = elementPaint(content, 180);
       if (wrong === "outside the result") pane.append(content);
       if (wrong === "no elementtiming") content.removeAttribute("elementtiming");
-      const entry = elementPaint(content, wrong === "future paint" ? 500 : 240);
+      const entry = elementPaint(
+        content,
+        wrong === "future paint" ? 500 : wrong === "no render time" ? Number.NaN : 240
+      );
       if (wrong === "previous identifier") content.setAttribute("elementtiming", "next-selection");
       if (wrong === "detached content") content.remove();
       to(250);
@@ -1831,13 +1865,14 @@ test.each(["pending", "untagged", "never eligible"] as const)(
         text.setAttribute("elementtiming", "inbox-open:row-1:reply");
         to(310);
         screen.emit([elementPaint(text, 300)]);
+        // A body still pending holds the frame bound back, so the open has no estimate yet.
         expect(screen.mark.mock.calls).toEqual([
           [
             "dispatch.inbox.open",
             {
               duration_ms: 200,
               element_timing: "supported",
-              estimate_ms: 132,
+              ...(state === "pending" ? {} : { estimate_ms: 132 }),
               press_to_mark_ms: 210,
               render_source: "element",
             },
@@ -1847,6 +1882,48 @@ test.each(["pending", "untagged", "never eligible"] as const)(
     });
   }
 );
+
+// The one-second wait for a native paint starts once the result is drawn: a body whose Markdown
+// formats a second after the press still ends the open at its own paint.
+test("an Inbox open whose body formats after the second a native paint is waited for takes that body's paint", async () => {
+  await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+    const reply = document.createElement("div");
+    reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+    reply.setAttribute("data-markdown-pending", "true");
+    reply.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
+    const text = document.createElement("p");
+    text.textContent = "The reply's long Markdown formats in the worker";
+    text.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
+    reply.append(text);
+    result.append(reply);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+    frame(216);
+    frame(232);
+    to(250);
+    screen.emit([elementPaint(content, 240)]);
+    to(1_300);
+    expect(screen.mark).not.toHaveBeenCalled();
+    reply.removeAttribute("data-markdown-pending");
+    text.setAttribute("elementtiming", "inbox-open:row-1:reply");
+    await batchesRun();
+    frame(1_316);
+    frame(1_332);
+    to(1_340);
+    screen.emit([elementPaint(text, 1_320)]);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 1_220,
+          element_timing: "supported",
+          estimate_ms: 1_232,
+          press_to_mark_ms: 1_240,
+          render_source: "element",
+        },
+      ],
+    ]);
+  });
+});
 
 const OPEN_RESULT = '#inbox-pane [data-inbox-thread="row-1"]';
 
@@ -2070,67 +2147,97 @@ test("an Inbox open whose renewed target never paints names its renewal and its 
   }
 });
 
-// Chromium reports an element's first paint once, with the other paints of its frame. A visible
-// target renewed before a reported paint of the result, and still unreported, was painted without
-// an entry: it is renewed, and the fresh element's paint is the open's.
-test("an Inbox open renews a visible target Chromium left out of a reported paint and takes the fresh paint", async () => {
-  const restore = layOutByTop();
-  try {
-    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
-      const { renewals, target } = markdownBody(result, content, [["Opening line", 0]]);
-      const reply = document.createElement("div");
-      reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
-      reply.setAttribute("data-top", "40");
-      const words = document.createElement("p");
-      words.textContent = "Reply line";
-      words.setAttribute("data-top", "40");
-      reply.append(words);
-      result.append(reply);
-      let replyTarget: HTMLElement | undefined;
-      renewInboxOpenContent({
-        current: () => true,
-        done: (fresh) => {
-          replyTarget = fresh;
-        },
-        identifier: "inbox-open:row-1:reply:paint:1:text:0",
-        portalHosts: [],
-        renewed: () => {},
-        root: reply,
-      });
-      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
-      await batchesRun();
-      const first = target();
-      expect(first?.textContent).toBe("Opening line");
-      expect(replyTarget?.textContent).toBe("Reply line");
-      frame(216);
-      frame(232);
-      to(250);
-      screen.emit([elementPaint(replyTarget as HTMLElement, 240)]);
-      await batchesRun();
-      const fresh = target();
-      expect(renewals()).toBe(2);
-      expect(fresh).not.toBe(first);
-      expect(fresh?.textContent).toBe("Opening line");
-      expect(screen.mark).not.toHaveBeenCalled();
-      to(310);
-      screen.emit([elementPaint(fresh as HTMLElement, 300)]);
-      expect(screen.mark.mock.calls).toEqual([
-        [
-          "dispatch.inbox.open",
-          {
-            duration_ms: 200,
-            element_timing: "supported",
-            estimate_ms: 132,
-            press_to_mark_ms: 210,
-            render_source: "element",
+// A frame reports every element it first painted together. A visible target renewed before the
+// paint phase of a reported frame, with no entry of its own, was painted there without one: it is
+// renewed once, and the fresh element's paint is the open's. A frame painted before the renewal and
+// presented after it, or an entry with no paint time, says nothing of the target, whose own paint
+// then ends the open.
+test.each([
+  { frame: "painted after the renewal", paintTime: 236 },
+  { frame: "painted before the renewal and presented after it", paintTime: 90 },
+  { frame: "with no paint time", paintTime: undefined },
+] as const)(
+  "an Inbox open judges a target left out of a reported paint by that paint's frame: $frame",
+  async ({ paintTime }) => {
+    const restore = layOutByTop();
+    try {
+      await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+        const { renewals, target } = markdownBody(result, content, [["Opening line", 0]]);
+        const reply = document.createElement("div");
+        reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+        reply.setAttribute("data-top", "40");
+        const words = document.createElement("p");
+        words.textContent = "Reply line";
+        words.setAttribute("data-top", "40");
+        reply.append(words);
+        result.append(reply);
+        let replyTarget: HTMLElement | undefined;
+        renewInboxOpenContent({
+          current: () => true,
+          done: (fresh) => {
+            replyTarget = fresh;
           },
-        ],
-      ]);
-    });
-  } finally {
-    restore();
+          identifier: "inbox-open:row-1:reply:paint:1:text:0",
+          portalHosts: [],
+          renewed: () => {},
+          root: reply,
+        });
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, "row-1");
+        await batchesRun();
+        const first = target();
+        expect(first?.textContent).toBe("Opening line");
+        expect(replyTarget?.textContent).toBe("Reply line");
+        frame(216);
+        frame(232);
+        to(250);
+        screen.emit([elementPaint(replyTarget as HTMLElement, 240, paintTime)]);
+        await batchesRun();
+        const fresh = target();
+        expect(screen.mark).not.toHaveBeenCalled();
+        if (paintTime !== 236) {
+          expect([renewals(), fresh === first]).toEqual([1, true]);
+          to(270);
+          screen.emit([elementPaint(first as HTMLElement, 260)]);
+          expect(screen.mark.mock.calls).toEqual([
+            [
+              "dispatch.inbox.open",
+              {
+                duration_ms: 160,
+                element_timing: "supported",
+                estimate_ms: 132,
+                press_to_mark_ms: 170,
+                render_source: "element",
+              },
+            ],
+          ]);
+          return;
+        }
+        expect(renewals()).toBe(2);
+        expect(fresh).not.toBe(first);
+        expect(fresh?.textContent).toBe("Opening line");
+        to(310);
+        screen.emit([elementPaint(replyTarget as HTMLElement, 305, 296)]);
+        await batchesRun();
+        expect(renewals()).toBe(2);
+        screen.emit([elementPaint(fresh as HTMLElement, 300)]);
+        expect(screen.mark.mock.calls).toEqual([
+          [
+            "dispatch.inbox.open",
+            {
+              duration_ms: 200,
+              element_timing: "supported",
+              estimate_ms: 132,
+              press_to_mark_ms: 210,
+              render_source: "element",
+            },
+          ],
+        ]);
+      });
+    } finally {
+      restore();
+    }
   }
-});
+);
 
 // A paint of the target while the pane clipped it is never taken: the target is renewed once the
 // body is shown with no visible target, or with a visible one whose paint came while it was

@@ -86,15 +86,18 @@ export function projectMissedPaint(value: unknown): MissedPaint | undefined {
   };
   const entries = list(raw.entries, (row) => {
     const id = text(row.id, missedPaintId);
-    const renderMs = time(row.render_ms);
+    const renderMs = row.render_ms === undefined ? undefined : time(row.render_ms);
     const check = oneOf<MissedPaint["entries"][number]["check"]>(row.check, entryChecks);
-    if (id === undefined || renderMs === undefined || check === undefined) return;
+    if (id === undefined || check === undefined) return;
+    if (renderMs === undefined && (row.render_ms !== undefined || check !== "no_render_time")) {
+      return;
+    }
     if (row.before_watch !== undefined && row.before_watch !== true) return;
     return {
       ...(row.before_watch === true ? { before_watch: true as const } : {}),
       check,
       id,
-      render_ms: renderMs,
+      ...(renderMs === undefined ? {} : { render_ms: renderMs }),
     };
   });
   const changes = list(raw.changes, (row) => {

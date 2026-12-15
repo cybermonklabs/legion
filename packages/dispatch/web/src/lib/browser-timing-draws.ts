@@ -21,6 +21,9 @@ export interface ElementPaint extends PerformanceEntry {
   readonly element: Element | null;
   readonly identifier: string;
   readonly renderTime: number;
+  /** When the paint phase of the entry's frame started on the main thread (Chromium 145 on),
+   *  where `renderTime` is when that frame was presented, which can come after later tasks. */
+  readonly paintTime?: number;
 }
 
 export interface InboxPaint {
@@ -48,13 +51,13 @@ export interface InboxOpenRenewalEvent {
 }
 
 /** A shown Inbox body without a visible witness; one whose visible target's latest paint was
- *  clipped; or one whose visible target Chromium has not reported although it reported a paint
- *  of the result at `renderTime`: its renewal owner decides whether the page changed enough to
- *  renew it. */
+ *  clipped; or one whose visible target has no accepted paint although the browser reported a
+ *  paint of the result from a frame whose paint phase started at `paintTime`: its renewal owner
+ *  decides whether the page changed enough to renew it. */
 export interface InboxOpenRecovery {
   readonly body: Element;
   readonly clipped?: { readonly target: Element; readonly renderTime: number };
-  readonly unreported?: { readonly target: Element; readonly renderTime: number };
+  readonly unreported?: { readonly target: Element; readonly paintTime: number };
 }
 
 export function latestInboxPaint(
@@ -360,9 +363,11 @@ export class BrowserDraws {
       inboxOpen === undefined
         ? undefined
         : (inboxOpen.held?.clipped ?? new WeakMap<Element, number>());
-    // The latest paint of the result Chromium reported to this watch, taken or clipped. Chromium
-    // reports an element's first paint once, with the other paints of its frame: a visible target
-    // renewed before that paint and still unreported was painted without an entry.
+    // The latest paint phase of a frame that painted part of the result and that the browser
+    // reported to this watch, taken or clipped. A frame reports every element it first painted
+    // together, so a visible target renewed before that paint phase, with no accepted paint, was
+    // painted there without an entry. `renderTime` cannot say this: a frame painted before the
+    // renewal can be presented after it.
     let reported = Number.NEGATIVE_INFINITY;
     const owner = root.ownerDocument ?? document;
     // What an estimate's missed-paint record names, kept only for an Inbox open: every entry from
@@ -528,8 +533,15 @@ export class BrowserDraws {
     const output = (draw: Draw, missed?: InboxOpenMissedPaint) => {
       if (finish()) done(draw, frameBound?.at, missed);
     };
+    // Whether the last completion pass found the result still drawing: a visible body's Markdown
+    // pending, or a stand-in for replies still to draw in view. No frame bound is taken then, so
+    // the one-second wait for a native paint starts only once the result is drawn.
+    let drawing = false;
     const stopAt = (check: InboxOpenIncomplete): false => {
       if (journal !== undefined) journal.last = { at: performance.now(), check };
+      drawing =
+        check === INBOX_OPEN_INCOMPLETE.pendingMarkdown ||
+        check === INBOX_OPEN_INCOMPLETE.laterShown;
       return false;
     };
     const completeContent = (): boolean => {
@@ -617,7 +629,7 @@ export class BrowserDraws {
             paints.get(element)?.identifier !== identifier
           ) {
             observeCandidates(body);
-            rejected.push({ body, unreported: { renderTime: reported, target: element } });
+            rejected.push({ body, unreported: { paintTime: reported, target: element } });
           }
         }
         if (rejected.length > 0) inboxOpen.recover(rejected, this.#layoutChanges);
@@ -665,7 +677,7 @@ export class BrowserDraws {
         journal?.checks.set(entry, check ?? INBOX_ENTRY_CHECK.noElement);
         return;
       }
-      reported = Math.max(reported, renderTime);
+      reported = Math.max(reported, entry.paintTime ?? Number.NEGATIVE_INFINITY);
       if (!visible(element)) {
         clipped?.set(element, renderTime);
         journal?.checks.set(entry, INBOX_ENTRY_CHECK.notVisible);
@@ -730,7 +742,7 @@ export class BrowserDraws {
           ...(held ? { before_watch: true as const } : {}),
           check,
           id: id(entry.identifier),
-          render_ms: ms(entry.renderTime),
+          ...(Number.isFinite(entry.renderTime) ? { render_ms: ms(entry.renderTime) } : {}),
         })),
         ...(entries.more > 0 ? { entries_more: entries.more } : {}),
         incomplete: last.check,
@@ -754,7 +766,7 @@ export class BrowserDraws {
         finish();
         return;
       }
-      if (completeContent() || frameBound !== undefined) return;
+      if (completeContent() || frameBound !== undefined || drawing) return;
       const target = firstVisibleTarget(root, selector);
       const draw = bound(target, performance.now(), watch.queue);
       if (draw === undefined) return;
@@ -765,6 +777,9 @@ export class BrowserDraws {
       frameBound = draw;
       clearTimeout(timeout);
       timeout = setTimeout(() => {
+        // Entries the browser made and has not delivered yet can still complete the open:
+        // nothing else drains them before the estimate ends the watch.
+        this.flush();
         if (isCurrent()) output(draw, missedPaint());
         else finish();
       }, FIRST_SCREEN_ELEMENT_WAIT_MS);

@@ -12,8 +12,8 @@
  * summary line that counts the paths the marks' `missed_paint` records name.
  *
  * `tagged-after-paint` takes the identifier off the reopened root's renewed target for the frame
- * that first paints it, so Chromium makes no entry for it: its estimate is the case of no entry,
- * which the record tells from a rejected one by the target's history.
+ * that first paints it, so Chromium makes no entry for it: the case of no entry, which an
+ * estimate's record tells from a rejected one by the target's history.
  * `target-scrolled-out` scrolls the pane, before the frame that first paints the reopened root's
  * renewed target, just far enough that the target leaves the pane for good while the root's later
  * words stay shown: its body has a picked target that is never visible again.
@@ -528,7 +528,7 @@ function pathsOf(mark: SeenMark | null): string[] {
     incomplete?: unknown;
     checks?: Record<string, unknown>;
     renewals?: { reason?: unknown; outcome?: unknown }[];
-    recover?: { bodies?: unknown; clipped?: unknown };
+    recover?: { bodies?: unknown; clipped?: unknown; unreported?: unknown };
   };
   return [
     `incomplete:${String(record.incomplete)}`,
@@ -536,6 +536,7 @@ function pathsOf(mark: SeenMark | null): string[] {
     ...(record.renewals ?? []).map(({ outcome, reason }) => `renewal:${reason} ${outcome}`),
     ...(record.recover?.bodies ? ["recover:bodies"] : []),
     ...(record.recover?.clipped ? ["recover:clipped"] : []),
+    ...(record.recover?.unreported ? ["recover:unreported"] : []),
   ];
 }
 

@@ -434,9 +434,12 @@ test("request-start and frame-estimate diagnostics never replace native latency 
 const missedPaint: InboxOpenMissedPaint = {
   changes: [{ at_ms: 12, change: "added", id: "body" }],
   checked_ms: 140,
-  checks: { not_visible: 1 },
+  checks: { no_render_time: 1, not_visible: 1 },
   commit_ms: 9,
-  entries: [{ check: "not_visible", id: "body", render_ms: 30.5 }],
+  entries: [
+    { check: "not_visible", id: "body", render_ms: 30.5 },
+    { check: "no_render_time", id: "body" },
+  ],
   incomplete: "target_unpainted",
   layout_changes: 3,
   recover: { bodies: 0, clipped: 2, unreported: 0 },
