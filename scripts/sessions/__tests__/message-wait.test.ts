@@ -871,7 +871,8 @@ test("a short window asks the archive nothing, also for a row gone by the time i
 
 // Sixteen sessions' manifests are read at once, and a session's competing copies, two of one
 // write each here, one after the other: the bucket holds the run's first manifest reads until 16
-// are open at once, however slowly the run sends them, and counts the most it held at once.
+// are open at once, however far apart the run sends them within the bucket's 10 s idle limit, and
+// counts the most it held at once.
 test("at most 16 manifest reads are open at once, however many copies a session has", async () => {
   const db = await scratchDatabase("crowd");
   const crowd: Fixture[] = Array.from({ length: 20 }, (_, place) => ({

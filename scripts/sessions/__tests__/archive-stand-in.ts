@@ -137,7 +137,8 @@ export class StandInArchive {
 export const BUCKET = "example-session-archive";
 const BUCKET_TOKEN = "example-access-token";
 /** The same objects, the first SLOW_AT_ONCE manifest reads after `resetPeak` held open until that
- *  many are open at once, so the reads a run makes at once pile up however slowly it sends them,
+ *  many are open at once, so the reads a run makes at once pile up however far apart it sends them
+ *  within the server's idle limit (Bun.serve's default idleTimeout, 10 s, which ends a held read),
  *  and the most of them at once can be counted (`peak`). */
 export const SLOW_BUCKET = "example-slow-archive";
 /** Buckets whose listing is malformed: `items` that is no list, and a next page token that is no
@@ -148,8 +149,9 @@ export const BAD_TOKEN_BUCKET = "example-bad-token-archive";
 export const EMPTY_BUCKET = "example-empty-archive";
 const TOKEN_PATH = "/computeMetadata/v1/instance/service-accounts/default/token";
 /** How many manifest reads the slow bucket holds open before it serves them: the script's bound,
- *  archive.ts's ARCHIVE_READERS. A run whose bound is lower never opens that many, so its reads
- *  wait until its own kill, which fails its test. */
+ *  archive.ts's ARCHIVE_READERS. A run whose bound is lower never opens that many, so the server's
+ *  10 s idle limit ends its first held read, which fails the run and its test. A run within the
+ *  bound sends its first SLOW_AT_ONCE reads at once, well inside that limit. */
 const SLOW_AT_ONCE = 16;
 /** How long the slow bucket keeps its full hold before it serves it: the window a read past the
  *  bound has to arrive in and be counted (`peak`). A run within the bound sends no such read
