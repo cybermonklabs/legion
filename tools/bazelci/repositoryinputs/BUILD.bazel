@@ -6,6 +6,7 @@ go_library(
         "executed.go",
         "global.go",
         "inputs.go",
+        "starlark.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/repositoryinputs",
     visibility = ["//visibility:public"],
@@ -14,7 +15,10 @@ go_library(
 
 go_test(
     name = "repositoryinputs_test",
-    srcs = ["inputs_test.go"],
+    srcs = [
+        "inputs_test.go",
+        "starlark_test.go",
+    ],
     # The check reads MODULE.bazel, bazel/repository_inputs.bzl and the repository rules' files
     # in the checkout, so every tracked file keys the result.
     data = ["//:tree"],  # keep

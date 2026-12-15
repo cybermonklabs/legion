@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 	"github.com/sjawhar/legion/tools/bazelci/repositoryinputs"
@@ -59,7 +60,7 @@ func newWriterFixture(t *testing.T, shape, part string) writerFixture {
 	t.Helper()
 	dir := t.TempDir()
 	f := writerFixture{root: filepath.Join(dir, "workspace"), leg: filepath.Join(dir, "leg"), part: filepath.Join(dir, "part.txt"), out: filepath.Join(dir, "out", "failed-targets.json"), bazel: filepath.Join(dir, "bazel"), calls: filepath.Join(dir, "calls"), pwd: filepath.Join(dir, "pwd")}
-	for _, file := range []string{"BUILD.bazel", "fail_test.sh", "flaky_test.sh", "pass_test.sh", "timeout_test.sh"} {
+	for _, file := range []string{"BUILD.bazel", "defs.bzl", "fail_test.sh", "flaky_test.sh", "pass_test.sh", "timeout_test.sh", "variant.bzl"} {
 		fixtureWrite(t, filepath.Join(f.root, file), nil)
 	}
 	fixtureWrite(t, filepath.Join(f.root, "MODULE.bazel"), []byte("module(name = \"fixture\")\n"))
@@ -77,11 +78,33 @@ func newWriterFixture(t *testing.T, shape, part string) writerFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixtureWrite(t, f.bazel, []byte("#!/bin/sh\npwd > '"+f.pwd+"'\nprintf '%s\\n' \"$@\" >> '"+f.calls+"'\ncat '"+dump+"'\n"))
+	loads, err := filepath.Abs(buildFilesDump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.standIn(t, dump, loads)
+	return f
+}
+
+// standIn makes f.bazel a stand-in Bazel that logs its directory to f.pwd and its arguments, one a
+// line, to f.calls, and answers `buildfiles(...)` with the file loads and every other query with
+// the file deps.
+func (f writerFixture) standIn(t *testing.T, deps, loads string) {
+	t.Helper()
+	fixtureWrite(t, f.bazel, []byte("#!/bin/sh\npwd > '"+f.pwd+"'\nprintf '%s\\n' \"$@\" >> '"+f.calls+"'\ncase \"$*\" in\n*buildfiles\\(*) cat '"+loads+"';;\n*) cat '"+deps+"';;\nesac\n"))
 	if err := os.Chmod(f.bazel, 0755); err != nil {
 		t.Fatal(err)
 	}
-	return f
+}
+
+// rootBuildFile is the answer of `buildfiles(...)` in a workspace of one package that loads no
+// Starlark file of its own: its BUILD file. The symlink captures were made in such workspaces,
+// which the repository does not keep, so their stand-ins answer with it.
+func (f writerFixture) rootBuildFile(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(filepath.Dir(f.bazel), "root-build-file.json")
+	fixtureWrite(t, p, []byte(`{"type":"SOURCE_FILE","sourceFile":{"name":"//:BUILD.bazel"}}`+"\n"))
+	return p
 }
 
 func (f writerFixture) run(t *testing.T, extra ...string) (int, string) {
@@ -124,10 +147,13 @@ func requireFailure(t *testing.T, got writerFile, label, status string) writerTa
 	return got.Targets[0]
 }
 
-func requireQuery(t *testing.T, f writerFixture, labels string) {
+// requireQuery holds that the writer asked for the graph of the one failed target and then for
+// the files its packages load.
+func requireQuery(t *testing.T, f writerFixture, label string) {
 	t.Helper()
 	calls, err := os.ReadFile(f.calls)
-	want := "query\n--output=streamed_jsonproto\ndeps(set(" + labels + "))\n"
+	want := "query\n--output=streamed_jsonproto\ndeps(set(\"" + label + "\"))\n" +
+		"query\n--output=streamed_jsonproto\nbuildfiles(deps(set(\"" + label + "\")))\n"
 	if err != nil || string(calls) != want {
 		t.Fatalf("query %q (%v), want %q", calls, err, want)
 	}
@@ -137,25 +163,38 @@ func TestFailedInputsWritesTheCapturedFailedTest(t *testing.T) {
 	f := newWriterFixture(t, "failure", "//:fail_test\n")
 	got := f.requireRun(t)
 	target := requireFailure(t, got, "//:fail_test", "FAILED")
-	if got.Version != 1 || !got.Complete || !slices.Equal(target.Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "fail_test.sh"}) ||
+	if got.Version != 1 || !got.Complete || !slices.Equal(target.Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "defs.bzl", "fail_test.sh", "variant.bzl"}) ||
 		len(got.GlobalDirs) != 0 || !slices.Equal(got.Packages, []string{""}) ||
 		!slices.Equal(got.GlobalNames, []string{"MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod", ".bazelversion", ".bazelrc", ".bazelignore", "go.work", "go.work.sum", "go.mod", "go.sum"}) ||
-		!slices.Equal(got.GlobalSuffixes, []string{".bzl"}) {
+		got.GlobalSuffixes == nil || len(got.GlobalSuffixes) != 0 {
 		t.Fatalf("written %+v", got)
 	}
-	requireQuery(t, f, `"//:fail_test"`)
+	requireQuery(t, f, "//:fail_test")
+}
+
+// The Starlark files MODULE.bazel loads make the external repositories, and no package's
+// `buildfiles(...)` names them, so each is an input of every failed target.
+func TestFailedInputsReadsMODULEBazelsStarlarkForEveryTarget(t *testing.T) {
+	f := newWriterFixture(t, "failure", "//:fail_test\n")
+	fixtureWrite(t, filepath.Join(f.root, "MODULE.bazel"), []byte("module(name = \"fixture\")\nr = use_repo_rule(\"//bazel:rule.bzl\", \"r\")\n"))
+	fixtureWrite(t, filepath.Join(f.root, "bazel/rule.bzl"), []byte("load(\":shared.bzl\", \"x\")\n"))
+	fixtureWrite(t, filepath.Join(f.root, "bazel/shared.bzl"), nil)
+	got := f.requireRun(t)
+	target := requireFailure(t, got, "//:fail_test", "FAILED")
+	if !got.Complete || !slices.Contains(target.Inputs, "bazel/rule.bzl") || !slices.Contains(target.Inputs, "bazel/shared.bzl") {
+		t.Fatalf("MODULE.bazel's Starlark: %+v", got)
+	}
 }
 
 func TestFailedInputsUsesTheSharedGlobalRules(t *testing.T) {
-	names, suffixes := repositoryinputs.GlobalNames, repositoryinputs.GlobalSuffixes
+	names := repositoryinputs.GlobalNames
 	t.Cleanup(func() {
-		repositoryinputs.GlobalNames, repositoryinputs.GlobalSuffixes = names, suffixes
+		repositoryinputs.GlobalNames = names
 	})
 	repositoryinputs.GlobalNames = append(slices.Clone(names), "future-global-input")
-	repositoryinputs.GlobalSuffixes = append(slices.Clone(suffixes), ".future-global")
 	f := newWriterFixture(t, "failure", "//:fail_test\n")
 	got := f.requireRun(t)
-	if !slices.Contains(got.GlobalNames, "future-global-input") || !slices.Contains(got.GlobalSuffixes, ".future-global") {
+	if !slices.Contains(got.GlobalNames, "future-global-input") {
 		t.Fatalf("writer omitted shared global rules: %+v", got)
 	}
 }
@@ -232,8 +271,7 @@ func TestFailedInputsAddsWhatCIExecutesToEveryTarget(t *testing.T) {
 		`{"type":"SOURCE_FILE","sourceFile":{"name":"//tools/lib:z.go"}}`)
 	got := f.requireRun(t, "--also=//:repository_inputs")
 	if !got.Complete || len(got.Targets) != 2 || len(got.GlobalDirs) != 0 ||
-		!slices.Equal(got.GlobalNames, repositoryinputs.GlobalNames) ||
-		!slices.Equal(got.GlobalSuffixes, repositoryinputs.GlobalSuffixes) {
+		!slices.Equal(got.GlobalNames, repositoryinputs.GlobalNames) || len(got.GlobalSuffixes) != 0 {
 		t.Fatalf("CI execution evidence: %+v", got)
 	}
 	want := map[string][]string{
@@ -268,7 +306,7 @@ func TestFailedInputsCommandWritesTheFile(t *testing.T) {
 	}
 	got := f.read(t)
 	target := requireFailure(t, got, "//:fail_test", "FAILED")
-	if !got.Complete || !slices.Equal(target.Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "fail_test.sh", "pass_test.sh"}) {
+	if !got.Complete || !slices.Equal(target.Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "defs.bzl", "fail_test.sh", "pass_test.sh", "variant.bzl"}) {
 		t.Fatalf("wrong combined inputs: %+v", got)
 	}
 	calls, err := os.ReadFile(f.calls)
@@ -276,6 +314,9 @@ func TestFailedInputsCommandWritesTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantCalls := "--bazelrc=runtime.bazelrc\nquery\n--lockfile_mode=error\n--output=streamed_jsonproto\ndeps(set(\"//:fail_test\" \"//:pass_test\"))\n"
+	for _, label := range []string{"//:fail_test", "//:pass_test"} {
+		wantCalls += "--bazelrc=runtime.bazelrc\nquery\n--lockfile_mode=error\n--output=streamed_jsonproto\nbuildfiles(deps(set(\"" + label + "\")))\n"
+	}
 	if string(calls) != wantCalls {
 		t.Fatalf("query arguments %q, want %q", calls, wantCalls)
 	}
@@ -315,7 +356,8 @@ func TestFailedInputsCommandWritesTheFile(t *testing.T) {
 		t.Fatalf("missing also label: %+v", unknown)
 	}
 	calls, err = os.ReadFile(f.calls)
-	wantUnknown := "query\n--output=streamed_jsonproto\ndeps(set(\"//:fail_test\" \"//:absent_steps\"))\n"
+	wantUnknown := "query\n--output=streamed_jsonproto\ndeps(set(\"//:fail_test\" \"//:absent_steps\"))\n" +
+		"query\n--output=streamed_jsonproto\nbuildfiles(deps(set(\"//:fail_test\")))\n"
 	if err != nil || !strings.HasSuffix(string(calls), wantUnknown) {
 		t.Fatalf("missing-label query %q (%v), want suffix %q", calls, err, wantUnknown)
 	}
@@ -349,7 +391,7 @@ func TestFailedInputsReadsEachTestStatus(t *testing.T) {
 		t.Fatalf("timeout incomplete: %+v", got)
 	}
 	requireFailure(t, got, "//:timeout_test", "TIMEOUT")
-	requireQuery(t, f, `"//:timeout_test"`)
+	requireQuery(t, f, "//:timeout_test")
 }
 
 func TestFailedInputsWritesUnreadableInputs(t *testing.T) {
@@ -760,7 +802,7 @@ func TestFailedInputsRetainsFailuresWithUnreadableCanonicalOptions(t *testing.T)
 		}
 		fixtureWrite(t, path, []byte(strings.Join(kept, "\n")+"\n"))
 		got := f.requireRun(t)
-		if got.Complete || !strings.Contains(got.Reason, "no canonical command line") || len(got.Targets) != 1 || got.Targets[0].Label != "//:fail_test" || !slices.Equal(got.Targets[0].Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "fail_test.sh"}) {
+		if got.Complete || !strings.Contains(got.Reason, "no canonical command line") || len(got.Targets) != 1 || got.Targets[0].Label != "//:fail_test" || !slices.Equal(got.Targets[0].Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "defs.bzl", "fail_test.sh", "variant.bzl"}) {
 			t.Fatalf("missing canonical: %+v", got)
 		}
 	})
@@ -800,7 +842,7 @@ func TestFailedInputsRetainsFailuresWithUnreadableCanonicalOptions(t *testing.T)
 			if got.Complete || !strings.Contains(got.Reason, tc.reason) {
 				t.Fatalf("bad options: %+v", got)
 			}
-			if tc.name != "unreadable stream" && (len(got.Targets) != 1 || got.Targets[0].Label != "//:fail_test" || !slices.Equal(got.Targets[0].Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "fail_test.sh"})) {
+			if tc.name != "unreadable stream" && (len(got.Targets) != 1 || got.Targets[0].Label != "//:fail_test" || !slices.Equal(got.Targets[0].Inputs, []string{".github/workflows/ci.yaml", "BUILD.bazel", "defs.bzl", "fail_test.sh", "variant.bzl"})) {
 				t.Fatalf("lost known failure or its inputs: %+v", got)
 			}
 			if tc.name == "unreadable stream" && len(got.Targets) != 0 {
@@ -823,7 +865,7 @@ func TestFailedInputsQuotesQueryLabels(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stderr bytes.Buffer
-			_, err := queryGraph(t.Context(), f.bazel, nil, nil, f.root, []string{tc.label}, &stderr)
+			_, err := queryGraph(t.Context(), f.bazel, nil, nil, f.root, []string{tc.label}, &stderr, time.Hour)
 			if tc.expression == "" {
 				if err == nil {
 					t.Fatal("label holding both quotes accepted")
@@ -868,12 +910,9 @@ func TestFailedInputsResolvesSymlinkedInputs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fixtureWrite(t, f.bazel, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" >> '"+f.calls+"'\ncat '"+dump+"'\n"))
-			if err := os.Chmod(f.bazel, 0755); err != nil {
-				t.Fatal(err)
-			}
+			f.standIn(t, dump, f.rootBuildFile(t))
 			got := f.requireRun(t)
-			requireQuery(t, f, `"//:symlink_test"`)
+			requireQuery(t, f, "//:symlink_test")
 			target := requireFailure(t, got, "//:symlink_test", "FAILED")
 			if got.Complete != tc.complete {
 				t.Fatalf("symlink: %+v", got)
@@ -941,10 +980,7 @@ func TestFailedInputsResolvesADirectoryForEachTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixtureWrite(t, f.bazel, []byte("#!/bin/sh\ncat '"+dump+"'\n"))
-	if err := os.Chmod(f.bazel, 0755); err != nil {
-		t.Fatal(err)
-	}
+	f.standIn(t, dump, f.rootBuildFile(t))
 	got := f.requireRun(t)
 	want := map[string][]string{"//:a_test": {".github/workflows/ci.yaml", "BUILD.bazel", "backing/value.txt", "dir-a"}, "//:b_test": {".github/workflows/ci.yaml", "BUILD.bazel", "backing/value.txt", "dir-b"}}
 	if !got.Complete || len(got.Targets) != 2 {

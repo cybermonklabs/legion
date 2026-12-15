@@ -4,12 +4,14 @@
 //
 //	failed-targets --leg <dir> --part <file> --out <file> [--workspace <dir>] [--bazel <cmd>]
 //	               [--startup-flag <flag>]... [--query-flag <flag>]... [--also <label>]...
+//	               [--load-budget <duration>]
 //
 // It reads <dir>/ordinary/bep.json and <dir>/ordinary/status, which .github/scripts/ci-leg.sh
-// writes, and runs `bazel query 'deps(<the failed targets>)'` in the workspace. A leg whose run
-// failed no target writes nothing. It exits 2 on a usage error and 1 when the file cannot be
-// written; a file it writes says by its complete field whether it names every failed target and
-// every file each reads.
+// writes, and runs `bazel query 'deps(<the failed targets>)'` and, for each failed target,
+// `bazel query 'buildfiles(deps(<target>))'` in the workspace, so each target's inputs hold the
+// Starlark files its own packages load and no other's. A leg whose run failed no target writes
+// nothing. It exits 2 on a usage error and 1 when the file cannot be written; a file it writes
+// says by its complete field whether it names every failed target and every file each reads.
 package main
 
 import (
@@ -22,6 +24,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func main() {
@@ -57,6 +60,7 @@ func execute(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&o.bazel, "bazel", "bazel", "the bazel command")
 	flags.Var((*repeated)(&o.startup), "startup-flag", "a Bazel startup option (repeatable)")
 	flags.Var((*repeated)(&o.query), "query-flag", "an option of the query (repeatable)")
+	flags.DurationVar(&o.loadBudget, "load-budget", 5*time.Minute, "how long to ask for each failed target's loads alone; past it the rest are asked together")
 	flags.Var((*repeated)(&o.also), "also", "a target whose files every failed target reads (repeatable)")
 	if err := flags.Parse(argv[1:]); err != nil {
 		return 2

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFailedInputsRequiresTheOrdinaryRunsStatus(t *testing.T) {
@@ -320,6 +321,7 @@ func TestFailedInputsRefusesAnUnmappedRepositoryReachedOnlyByBuildfiles(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			f := newWriterFixture(t, "failure", "//:fail_test\n")
 			fixtureWrite(t, filepath.Join(f.root, "MODULE.bazel"), []byte("r = use_repo_rule(\"//:defs.bzl\", \"r\")\nr(name = \"load_repo\")\n"))
+			fixtureWrite(t, filepath.Join(f.root, "defs.bzl"), nil)
 			fixtureWrite(t, filepath.Join(f.root, "fixture.lock"), nil)
 			repositoryGraph(t, f, "", "load_repo", "//:fixture.lock", tc.mapped)
 
@@ -369,7 +371,7 @@ func TestFailedInputsIncludesLoadOnlyRepositoryInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stderr bytes.Buffer
-	graph, err := queryGraph(t.Context(), bazel, nil, nil, work, []string{"//bazel/bun:tool_row_test", "//plain:test", "//:repository_inputs"}, &stderr)
+	graph, err := queryGraph(t.Context(), bazel, nil, nil, work, []string{"//bazel/bun:tool_row_test", "//plain:test", "//:repository_inputs"}, &stderr, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,5 +389,104 @@ func TestFailedInputsIncludesLoadOnlyRepositoryInputs(t *testing.T) {
 				t.Errorf("%s reads %q", target, files)
 			}
 		}
+	}
+}
+
+// familyLayout is a stand-in Bazel over the layout of the split .github/scripts package: its BUILD
+// file loads each families/*.bzl, which load bazel/sh/defs.bzl, and a test of another package,
+// //tools/x:x_test, loads bazel/go/defs.bzl alone. `buildfiles(deps(...))` answers, for each
+// label it is asked about, that package's files; asked about both, the union. Each call is logged.
+func familyLayout(t *testing.T) (bazel, calls string) {
+	t.Helper()
+	work := t.TempDir()
+	deps := filepath.Join(work, "deps.json")
+	fixtureWrite(t, deps, []byte(strings.Join([]string{
+		`{"type":"RULE","rule":{"name":"//.github/scripts:github_test","ruleClass":"sh_test","location":"/ws/.github/scripts/BUILD.bazel:1:1"}}`,
+		`{"type":"RULE","rule":{"name":"//tools/x:x_test","ruleClass":"go_test","location":"/ws/tools/x/BUILD.bazel:1:1"}}`,
+	}, "\n")+"\n"))
+	source := func(labels ...string) string {
+		var lines []string
+		for _, l := range labels {
+			lines = append(lines, `{"type":"SOURCE_FILE","sourceFile":{"name":"`+l+`"}}`)
+		}
+		return strings.Join(lines, "\n") + "\n"
+	}
+	scripts := source("//.github/scripts:BUILD.bazel", "//.github/scripts:families/github.bzl", "//.github/scripts:families/images.bzl", "//bazel/sh:BUILD.bazel", "//bazel/sh:defs.bzl")
+	tools := source("//tools/x:BUILD.bazel", "//bazel/go:BUILD.bazel", "//bazel/go:defs.bzl")
+	fixtureWrite(t, filepath.Join(work, "scripts.json"), []byte(scripts))
+	fixtureWrite(t, filepath.Join(work, "tools.json"), []byte(tools))
+	fixtureWrite(t, filepath.Join(work, "both.json"), []byte(scripts+tools))
+	calls = filepath.Join(work, "calls")
+	bazel = filepath.Join(work, "bazel")
+	fixtureWrite(t, bazel, []byte("#!/bin/sh\nprintf '%s\\n' \"$3\" >> '"+calls+"'\ncase \"$*\" in\n"+
+		"*buildfiles*github_test*x_test*) cat '"+work+"/both.json';;\n"+
+		"*buildfiles*github_test*) cat '"+work+"/scripts.json';;\n"+
+		"*buildfiles*x_test*) cat '"+work+"/tools.json';;\n"+
+		"*) cat '"+deps+"';;\nesac\n"))
+	if err := os.Chmod(bazel, 0755); err != nil {
+		t.Fatal(err)
+	}
+	return bazel, calls
+}
+
+// Each failed target's inputs hold the Starlark files its own packages load, and no other
+// package's: an edit to one of the split package's families reaches that package's targets, not
+// a test of another package. Before, the writer named every .bzl file global, so such an edit
+// reached every failed target of a red group.
+func TestEachTargetReadsTheStarlarkItsOwnPackagesLoad(t *testing.T) {
+	bazel, calls := familyLayout(t)
+	var stderr bytes.Buffer
+	graph, err := queryGraph(t.Context(), bazel, nil, nil, t.TempDir(), []string{"//.github/scripts:github_test", "//tools/x:x_test"}, &stderr, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scripts, err := graph.files("//.github/scripts:github_test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := graph.files("//tools/x:x_test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	family := ".github/scripts/families/images.bzl"
+	if !slices.Contains(scripts, family) || !slices.Contains(scripts, "bazel/sh/defs.bzl") || slices.Contains(scripts, "bazel/go/defs.bzl") {
+		t.Errorf("the split package's test reads %q", scripts)
+	}
+	if slices.Contains(tools, family) || !slices.Contains(tools, "bazel/go/defs.bzl") {
+		t.Errorf("the other package's test reads %q", tools)
+	}
+	logged, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "deps(set(\"//.github/scripts:github_test\" \"//tools/x:x_test\"))\nbuildfiles(deps(set(\"//.github/scripts:github_test\")))\nbuildfiles(deps(set(\"//tools/x:x_test\")))\n"; string(logged) != want {
+		t.Errorf("queries %q, want one deps query and one buildfiles query for each target", logged)
+	}
+}
+
+// Past its budget, the writer asks for the loads of the targets left in one query, and each takes
+// the union: never fewer files than its own, so no target loses a file its packages load.
+func TestTargetsPastTheLoadBudgetShareOneQuery(t *testing.T) {
+	bazel, calls := familyLayout(t)
+	var stderr bytes.Buffer
+	graph, err := queryGraph(t.Context(), bazel, nil, nil, t.TempDir(), []string{"//.github/scripts:github_test", "//tools/x:x_test"}, &stderr, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"//.github/scripts:github_test", "//tools/x:x_test"} {
+		files, err := graph.files(target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(files, ".github/scripts/families/images.bzl") || !slices.Contains(files, "bazel/go/defs.bzl") {
+			t.Errorf("%s reads %q, want the union", target, files)
+		}
+	}
+	logged, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "deps(set(\"//.github/scripts:github_test\" \"//tools/x:x_test\"))\nbuildfiles(deps(set(\"//.github/scripts:github_test\" \"//tools/x:x_test\")))\n"; string(logged) != want {
+		t.Errorf("queries %q, want one deps query and one buildfiles query for both", logged)
 	}
 }

@@ -17,6 +17,12 @@ func capturedFile(parts ...string) string {
 // --output=streamed_jsonproto` of capture-ws, whose sh_test targets each read their own script.
 var queryDump = capturedFile("query", "deps.streamed_jsonproto")
 
+// buildFilesDump is a real `bazel query 'buildfiles(deps(set("//:fail_test")))'
+// --output=streamed_jsonproto` of capture-ws: its BUILD file, the defs.bzl and variant.bzl it
+// loads, and the files of the external repositories they load. Every test of capture-ws is in its
+// one package, so the writer's tests give it as the answer for any of them.
+var buildFilesDump = capturedFile("query", "buildfiles-fail_test.streamed_jsonproto")
+
 func capturedGraph(t *testing.T) *Graph {
 	t.Helper()
 	f, err := os.Open(queryDump)

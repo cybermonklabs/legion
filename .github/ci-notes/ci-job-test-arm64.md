@@ -70,6 +70,8 @@ The BEP holds the labels, the statuses and whether every requested target ran to
 
 `attribute`, after the leg's evidence upload and before the verdict, runs only on the `group` route (a merge group, the train and the merge bot's runs) and only where the ordinary run exited other than 0 or a test summary is not `PASSED`.
 It runs `bazel run //tools/bazelci/cmd/failed-targets`, which reads `leg/ordinary/bep.json` and `leg/ordinary/status`, queries `deps()` of the failed targets with the leg's startup options, adds what CI executes outside the graph (`repositoryinputs.ExecutedByCI`) and each workspace file a repository rule or a patch of MODULE.bazel reads (`//bazel:repository_inputs`, which `//bazel:repository_inputs_test` holds to MODULE.bazel), and writes `$RUNNER_TEMP/merge-bot/failed-targets.json`.
+A Starlark (`.bzl`) file is no global file there: each failed target's inputs hold the BUILD and Starlark files its own packages load, from `bazel query 'buildfiles(deps(<target>))'`, and the Starlark files MODULE.bazel loads, which every target reads. So an edit to one package's macros reaches that package's failed tests and not the rest of a red group.
+The writer asks for each target's loads alone for 5 minutes (`--load-budget`), then for the targets left in one query, which gives each of them the union: never fewer files than its own, and the step ends well within its 10 minutes.
 The file says `complete: false`, with the reason, where any of that could not be read; the bot then never lands the group on it.
 The next step uploads the file, alone, as `bazel-failed-<job.check_run_id>`, the name the bot looks for: a check run id is new on each attempt, so a re-run of the leg leaves attempt 1's file beside its own.
 

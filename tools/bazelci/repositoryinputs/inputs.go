@@ -523,11 +523,16 @@ func ReadModule(root string) (Module, error) {
 				recognized = true
 			}
 		}
-		for _, arg := range call.List {
+		for i, arg := range call.List {
 			value := arg
 			key := ""
 			if assignment, ok := unparen(arg).(*build.AssignExpr); ok && assignment.Op == "=" {
 				key, value = ident(assignment.LHS), assignment.RHS
+			}
+			if name == "use_extension" && i == 0 && key == "" {
+				// The Starlark file that declares the extension, which MODULE.bazel loads:
+				// ModuleStarlark makes it, and each file it loads, an input of every target.
+				continue
 			}
 			if name == "local_path_override" && key == "path" {
 				resolved, err := literal(value, values, nil)

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 	"github.com/sjawhar/legion/tools/bazelci/repositoryinputs"
@@ -48,6 +49,8 @@ type failedTarget struct {
 type failedOptions struct {
 	leg, part, out, workspace, bazel string
 	startup, query, also             []string
+	// loadBudget is how long the writer asks for each failed target's loads alone (queryGraph).
+	loadBudget time.Duration
 }
 
 func defaultWorkspace() string {
@@ -77,7 +80,7 @@ func (o *failedOptions) run(ctx context.Context, stdout, stderr io.Writer) error
 	}
 	leg := fromWorkingDirectory(o.leg)
 	file, noFailure := legFailedTargets(workspace, leg, fromWorkingDirectory(o.part), o.also, func(labels []string) (*Graph, error) {
-		return queryGraph(ctx, o.bazel, o.startup, o.query, workspace, labels, stderr)
+		return queryGraph(ctx, o.bazel, o.startup, o.query, workspace, labels, stderr, o.loadBudget)
 	})
 	if noFailure {
 		fmt.Fprintln(stdout, "failed-targets: the leg has no failed targets")
@@ -145,8 +148,13 @@ func writeEvidence(out string, value any) error {
 	return os.Rename(f.Name(), out)
 }
 
+// legFailedTargets is the leg's failed-target file. Its global_suffixes is empty: a Starlark file
+// is no global file of the bot's rule (mergebot.FailedTargetsFile) but an input of each target
+// whose packages load it (queryGraph), and of every target where MODULE.bazel loads it
+// (repositoryinputs.ModuleStarlark), so a change to one package's Starlark reaches that package's
+// targets and no other's.
 func legFailedTargets(root, leg, part string, also []string, query func([]string) (*Graph, error)) (failedTargetsFile, bool) {
-	file := failedTargetsFile{Version: failedTargetsVersion, GlobalNames: repositoryinputs.GlobalNames, GlobalSuffixes: repositoryinputs.GlobalSuffixes, GlobalDirs: []string{}}
+	file := failedTargetsFile{Version: failedTargetsVersion, GlobalNames: repositoryinputs.GlobalNames, GlobalSuffixes: []string{}, GlobalDirs: []string{}}
 	var why []string
 	labels, err := readPart(part)
 	if err != nil {
@@ -250,7 +258,13 @@ func legFailedTargets(root, leg, part string, also []string, query func([]string
 			}
 		}
 		resolver := newResolver(root)
-		extraInputs, extraErr := resolver.inputs(append(slices.Clone(execution.Files), execution.Data...))
+		everyTarget := append(slices.Clone(execution.Files), execution.Data...)
+		moduleStarlark, err := repositoryinputs.ModuleStarlark(root)
+		if err != nil {
+			why = append(why, fmt.Sprintf("the Starlark files MODULE.bazel loads do not read: %v", err))
+		}
+		everyTarget = append(everyTarget, moduleStarlark...)
+		extraInputs, extraErr := resolver.inputs(everyTarget)
 		for _, target := range targets {
 			if target.Inputs != nil {
 				inputs := slices.Clone(target.Inputs)
@@ -727,7 +741,14 @@ func wholeLabel(l string) string {
 	return l + ":" + path.Base(l[2:])
 }
 
-func queryGraph(ctx context.Context, bazel string, startup, flags []string, workspace string, labels []string, stderr io.Writer) (*Graph, error) {
+// queryGraph reads the graph of the labels (`bazel query 'deps(...)'`) and, for each label but the
+// repository-input carrier, what the packages of its closure load: `bazel query
+// 'buildfiles(deps(<label>))'`, the BUILD files and the Starlark files they load, directly or
+// through other Starlark files. A Starlark file reaches a target only through these loads, so a
+// target's inputs hold its own and no other package's. Each label is asked alone while the
+// queries have taken less than budget; past it the labels left are asked together, and each takes
+// the union, which holds each one's own loads and some of the others'.
+func queryGraph(ctx context.Context, bazel string, startup, flags []string, workspace string, labels []string, stderr io.Writer, budget time.Duration) (*Graph, error) {
 	set, err := querySet(labels)
 	if err != nil {
 		return nil, err
@@ -737,49 +758,67 @@ func queryGraph(ctx context.Context, bazel string, startup, flags []string, work
 	if err != nil {
 		return nil, err
 	}
-	hasRepositoryInputs := false
-	for _, label := range labels {
-		if i, ok := graph.byLabel[wholeLabel(label)]; ok && slices.Contains(graph.nodes[i].tags, repositoryInputsTag) {
-			hasRepositoryInputs = true
-			break
-		}
-	}
-	if !hasRepositoryInputs {
-		return graph, nil
-	}
 	graph.packageRepositories = map[int32][]string{}
+	graph.packageFiles = map[int32][]string{}
+	var asked []string
 	for _, label := range labels {
 		i, ok := graph.byLabel[wholeLabel(label)]
-		if !ok || slices.Contains(graph.nodes[i].tags, repositoryInputsTag) {
+		if !ok || slices.Contains(graph.nodes[i].tags, repositoryInputsTag) || slices.ContainsFunc(asked, func(l string) bool { return wholeLabel(l) == wholeLabel(label) }) {
 			continue
 		}
-		if _, read := graph.packageRepositories[i]; read {
-			continue
+		asked = append(asked, label)
+	}
+	started := time.Now()
+	for len(asked) > 0 {
+		group := asked[:1]
+		if time.Since(started) >= budget {
+			group = asked
 		}
-		root, err := querySet([]string{label})
+		queried := time.Now()
+		files, repositories, err := query.buildFiles(group)
 		if err != nil {
 			return nil, err
 		}
-		buildFiles, err := query.read("buildfiles(deps(" + root + "))")
-		if err != nil {
-			return nil, fmt.Errorf("the build files of %s do not read: %w", label, err)
+		fmt.Fprintf(stderr, "failed-targets: read the loads of %d target(s) in %s: %s\n", len(group), time.Since(queried).Round(10*time.Millisecond), strings.Join(group, " "))
+		for _, label := range group {
+			i := graph.byLabel[wholeLabel(label)]
+			graph.packageFiles[i], graph.packageRepositories[i] = files, repositories
 		}
-		if len(buildFiles.nodes) == 0 {
-			return nil, fmt.Errorf("the build files of %s name no file", label)
-		}
-		var repositories []string
-		for _, file := range buildFiles.nodes {
-			if file.kind != kindSource {
-				return nil, fmt.Errorf("the build files of %s include a non-file target %s", label, file.label)
-			}
-			if repository := externalRepository(file.label); repository != "" {
-				repositories = append(repositories, repository)
-			}
-		}
-		slices.Sort(repositories)
-		graph.packageRepositories[i] = slices.Compact(repositories)
+		asked = asked[len(group):]
 	}
 	return graph, nil
+}
+
+// buildFiles asks `bazel query 'buildfiles(deps(<labels>))'`: the main repository's BUILD and
+// Starlark files the packages of the labels' closure load, as workspace paths, and the external
+// repositories whose files they load, each sorted.
+func (q graphQuery) buildFiles(labels []string) ([]string, []string, error) {
+	set, err := querySet(labels)
+	if err != nil {
+		return nil, nil, err
+	}
+	what := strings.Join(labels, ", ")
+	graph, err := q.read("buildfiles(deps(" + set + "))")
+	if err != nil {
+		return nil, nil, fmt.Errorf("the build files of %s do not read: %w", what, err)
+	}
+	if len(graph.nodes) == 0 {
+		return nil, nil, fmt.Errorf("the build files of %s name no file", what)
+	}
+	var files, repositories []string
+	for _, file := range graph.nodes {
+		if file.kind != kindSource {
+			return nil, nil, fmt.Errorf("the build files of %s include a non-file target %s", what, file.label)
+		}
+		if repository := externalRepository(file.label); repository != "" {
+			repositories = append(repositories, repository)
+		} else if file.file != "" {
+			files = append(files, file.file)
+		}
+	}
+	slices.Sort(files)
+	slices.Sort(repositories)
+	return slices.Compact(files), slices.Compact(repositories), nil
 }
 
 func querySet(labels []string) (string, error) {

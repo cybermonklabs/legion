@@ -45,9 +45,13 @@ type node struct {
 
 // Graph is a read dump.
 type Graph struct {
-	nodes               []node
-	byLabel             map[string]int32
+	nodes   []node
+	byLabel map[string]int32
+	// packageRepositories and packageFiles hold, for each requested target, what the packages of
+	// its closure load (`bazel query 'buildfiles(deps(<target>))'`): the external repositories, and
+	// the main repository's BUILD and Starlark files, each a path of the workspace.
 	packageRepositories map[int32][]string
+	packageFiles        map[int32][]string
 	// Rules, SourceFiles, GeneratedFiles and Others count the dump's targets by type.
 	Rules, SourceFiles, GeneratedFiles, Others int
 }
@@ -201,6 +205,7 @@ func (g *Graph) files(label string, repositories map[string]int32) ([]string, er
 		if input, ok := repositoryInput(repositories, externalRepository(nd.label)); ok && seen[input] != 1 {
 			g.walk(input, seen, 1, visit)
 		}
+		files = append(files, g.packageFiles[j]...)
 		for _, repo := range g.packageRepositories[j] {
 			if input, ok := repositoryInput(repositories, repo); ok && seen[input] != 1 {
 				g.walk(input, seen, 1, visit)
