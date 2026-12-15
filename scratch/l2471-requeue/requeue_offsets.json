@@ -1,0 +1,408 @@
+{
+  "2.1.310": {
+    "sha256": "b73676430af12f97316a798b8371f81d640f90a58bdcb8f3ce56a835bb47df56",
+    "matches": {
+      "interrupt-dispatch": [
+        {
+          "offset": 275832082,
+          "excerpt_range": [
+            275831882,
+            275832338
+          ],
+          "excerpt_sha256": "8a9aef3112812ebb7af27daed696c99c2fa1d9a6dd6a4133c163b3c732c980ad",
+          "match": "else if(j.request.subtype===\"interrupt\")gt(j,j.request);"
+        }
+      ],
+      "send-now-predicate": [
+        {
+          "offset": 244785136,
+          "excerpt_range": [
+            244784936,
+            244785381
+          ],
+          "excerpt_sha256": "7c9850e339c5775743c1702332afd2cf53d7d971f7177842262c11a889dc834d",
+          "match": "return e.send_now===!0&&e.cancel_queued!==!0}"
+        }
+      ],
+      "send-now-cut": [
+        {
+          "offset": 275428870,
+          "excerpt_range": [
+            275428670,
+            275429139
+          ],
+          "excerpt_sha256": "600179fe820469dd6f1a734eb5cbe75dad5f206773055a430cbc61397bdf17ea",
+          "match": "n.sendNowCutTurn=!0,Q.abort(Nl(\"remote-cancel\")),d_({cancelQueued:!1,"
+        }
+      ],
+      "plain-stop-aborts-remote-cancel": [
+        {
+          "offset": 275429517,
+          "excerpt_range": [
+            275429317,
+            275429817
+          ],
+          "excerpt_sha256": "c403b27168b7b209aea3208ed00f3a8443a947f4539fd7d374553d6645a21f46",
+          "match": "if(bnt(),n.abortController){if(!e.lateBind)i6t();return n.abortController.abort(Nl(\"remote-cancel\"))"
+        }
+      ],
+      "plain-stop-then-requeueTaken": [
+        {
+          "offset": 275828591,
+          "excerpt_range": [
+            275828391,
+            275828900
+          ],
+          "excerpt_sha256": "800f25961f5be5c5ef5082f9392256284f93ae1ce7339c7e99e75c103b4567fc",
+          "match": "let Mu=NR({drain:He,prewaitLatch:Jr,aim:Pr,cancelQueued:$r.cancel_queued===!0,lateBind:Go});d_({cancelQueued:"
+        }
+      ],
+      "remote-cancel-marks-stop-reached": [
+        {
+          "offset": 275406664,
+          "excerpt_range": [
+            275406464,
+            275407001
+          ],
+          "excerpt_sha256": "a705f0d9d1cc764f276e4700f6ffee4ea34502ed709e6729bb7bdb1718482e0c",
+          "match": "if(this.drain.abortController===n&&Fi(s)===\"remote-cancel\"&&!(this.drain.sendNowCutTurn&&!n.signal.aborted))this.drain.stopReachedTurn=!0"
+        }
+      ],
+      "prompt-check-flag": [
+        {
+          "offset": 275407808,
+          "excerpt_range": [
+            275407608,
+            275408043
+          ],
+          "excerpt_sha256": "e147fba494e2d2b6feb8614ec865e75249c1eaac12c237277883022117835b73",
+          "match": "onPromptCheckInterrupted:()=>{D=!0}"
+        }
+      ],
+      "put-back-call": [
+        {
+          "offset": 275408620,
+          "excerpt_range": [
+            275408420,
+            275408983
+          ],
+          "excerpt_sha256": "db6c35a5e95a33c023e08827cafba78f4b13b146d6d7c2a52fb76f083f221b2d",
+          "match": "D&&this.drain.abortController)ee=fR({batch:e,turnSignal:this.drain.abortController.signal,isStopped:this.drain.stopReachedTurn,isSentNow:this.drain.sendNowCutTurn,"
+        }
+      ],
+      "put-back-only-unstopped": [
+        {
+          "offset": 275399186,
+          "excerpt_range": [
+            275398986,
+            275399531
+          ],
+          "excerpt_sha256": "74817a074cf299ed2c144388c6f2d36cc81a52690e59fece942b862a65b66880",
+          "match": "({batch:e,turnSignal:n,isStopped:r,isSentNow:s,conversation:h,messageQueue:y}){let S=new Set,P=0;if(!(!r&&(s||Fi(n.reason)===\"interrupt\")))return"
+        }
+      ],
+      "put-back-log": [
+        {
+          "offset": 275399715,
+          "excerpt_range": [
+            275399515,
+            275399967
+          ],
+          "excerpt_sha256": "f3c7e815eee788fa21efb2c7ee714e2d2bd45464333c03f8abfe39bac18a2aa6",
+          "match": "[headless] a prompt check cut for a message to run: "
+        }
+      ],
+      "put-back-withholds-result": [
+        {
+          "offset": 275408845,
+          "excerpt_range": [
+            275408645,
+            275409075
+          ],
+          "excerpt_sha256": "f867c1e6294fddfe6b5deb231d104b485b48a594cd4f345e5a7ecda3e378b1ef",
+          "match": "let le=ee.count>0;if(!le)Q=we;"
+        }
+      ],
+      "put-back-skips-onResult": [
+        {
+          "offset": 275409993,
+          "excerpt_range": [
+            275409793,
+            275410223
+          ],
+          "excerpt_sha256": "f4bacee0ce0e7b677d5cf322c6b313382cae834598c676b3ae4c5dda7b23d93d",
+          "match": "=le?void 0:this.onResult(we,P)"
+        }
+      ],
+      "prompt-check-result": [
+        {
+          "offset": 275574080,
+          "excerpt_range": [
+            275573880,
+            275574355
+          ],
+          "excerpt_sha256": "df68aa361a114f6b98ff9e28445ba024d0c9f475b1e002671863d0e72b35f1e2",
+          "match": "errors:[\"prompt_check: the turn was stopped before its prompt was checked\"]"
+        }
+      ],
+      "requeue-candidate-absorbed-only": [
+        {
+          "offset": 247256899,
+          "excerpt_range": [
+            247256699,
+            247257168
+          ],
+          "excerpt_sha256": "28d7a53fabddcb9352340370f12203acce842e815534ab282ad00511120af86f",
+          "match": ".reason===\"absorbed_mid_turn\")for(let Zi of qr){if(Zi.mode!==\"prompt\""
+        }
+      ],
+      "requeueTaken-needs-withinMs": [
+        {
+          "offset": 247257432,
+          "excerpt_range": [
+            247257232,
+            247257708
+          ],
+          "excerpt_sha256": "26863e30a9cdd9403be49ccc9bd04975807fb5ec9ecd91a9fbb3b92d6f862ea7",
+          "match": "function Ga(){let Rr=Es;if(Es=void 0,Rr?.uuid===void 0||Rr.withinMs===void 0"
+        }
+      ],
+      "requeue-field-from-stdin": [
+        {
+          "offset": 275014596,
+          "excerpt_range": [
+            275014396,
+            275014846
+          ],
+          "excerpt_sha256": "e7504ff404b21599c520c0de888831496e1368159e99958fb0153b62bbb29427",
+          "match": "(e.requeue_if_interrupted_within_ms):void 0;return"
+        }
+      ],
+      "schema-requeue-field": [
+        {
+          "offset": 239652168,
+          "excerpt_range": [
+            239651968,
+            239652507
+          ],
+          "excerpt_sha256": "d3c6d8e0f295e2444f6199e764e8876e2c686e8d78bccd29d083a1bea18a71a9",
+          "match": "Asks the CLI to put this prompt back in its queue, instead of losing it, when an interrupt crosses with a running turn taking the prompt in"
+        }
+      ],
+      "hook-drop-remove": [
+        {
+          "offset": 247245933,
+          "excerpt_range": [
+            247245733,
+            247246197
+          ],
+          "excerpt_sha256": "5ebe64b687ee9b4191788cbf90124aaeca546b69907cd0100cb4426d4a5c1478",
+          "match": "if(\"dropped\"in gi)return ea([Rr],{reason:\"dropped_by_hook\"}),!0;"
+        }
+      ]
+    }
+  },
+  "2.1.311": {
+    "sha256": "86dc1fcc69498159eaf15f446613e847010f9036bfbbdffd4c49350be8489ada",
+    "matches": {
+      "interrupt-dispatch": [
+        {
+          "offset": 277524134,
+          "excerpt_range": [
+            277523934,
+            277524390
+          ],
+          "excerpt_sha256": "55301bfa6804b44aba004f0f60fab9d660b717fb88c8072b62b7ac1f605772b1",
+          "match": "else if(q.request.subtype===\"interrupt\")_r(q,q.request);"
+        }
+      ],
+      "send-now-predicate": [
+        {
+          "offset": 243998132,
+          "excerpt_range": [
+            243997932,
+            243998377
+          ],
+          "excerpt_sha256": "c88302ab27778787ce19a7c0a99da9757dbc71e133aefb46f3b4e03901ec22db",
+          "match": "return e.send_now===!0&&e.cancel_queued!==!0}"
+        }
+      ],
+      "send-now-cut": [
+        {
+          "offset": 277103735,
+          "excerpt_range": [
+            277103535,
+            277104004
+          ],
+          "excerpt_sha256": "7be7e187ac902d30629a3d38b36672a2ca0af36a448d101aac0ab107d5a50d23",
+          "match": "n.sendNowCutTurn=!0,x.abort(Gl(\"remote-cancel\")),J_({cancelQueued:!1,"
+        }
+      ],
+      "plain-stop-aborts-remote-cancel": [
+        {
+          "offset": 277104380,
+          "excerpt_range": [
+            277104180,
+            277104680
+          ],
+          "excerpt_sha256": "d26f94a706d11e883eb8932b676d1b596d9fa1b5105551b207d09e5a80a83795",
+          "match": "if(Iot(),n.abortController){if(!e.lateBind)v9t();return n.abortController.abort(Gl(\"remote-cancel\"))"
+        }
+      ],
+      "plain-stop-then-requeueTaken": [
+        {
+          "offset": 277520451,
+          "excerpt_range": [
+            277520251,
+            277520763
+          ],
+          "excerpt_sha256": "7919a0df445a7642ed52faeff387086989dfc36dc7cc6b29ddf772cb1636b314",
+          "match": "let Pa=NC({drain:$e,prewaitLatch:xo,aim:so,cancelQueued:po.cancel_queued===!0,lateBind:us});if(J_({cancelQueued:"
+        }
+      ],
+      "remote-cancel-marks-stop-reached": [
+        {
+          "offset": 277071954,
+          "excerpt_range": [
+            277071754,
+            277072291
+          ],
+          "excerpt_sha256": "dac926f77baa6b292f01b27f1825ad96e3c7df25a3a248f661ce2ccdd512f417",
+          "match": "if(this.drain.abortController===n&&Ri(s)===\"remote-cancel\"&&!(this.drain.sendNowCutTurn&&!n.signal.aborted))this.drain.stopReachedTurn=!0"
+        }
+      ],
+      "prompt-check-flag": [
+        {
+          "offset": 277073435,
+          "excerpt_range": [
+            277073235,
+            277073671
+          ],
+          "excerpt_sha256": "e12b7258ceef1f85189868aa4be9bc0ab63850b4e5d49a8bb66fd7bf36bb2926",
+          "match": "onPromptCheckInterrupted:()=>{ee=!0}"
+        }
+      ],
+      "put-back-call": [
+        {
+          "offset": 277074637,
+          "excerpt_range": [
+            277074437,
+            277075000
+          ],
+          "excerpt_sha256": "3a18ac8d14a15c0be5dbc2bea8819c952468d16c7e6f956973effc20b16cc35e",
+          "match": "ee&&this.drain.abortController)G=uC({batch:e,turnSignal:this.drain.abortController.signal,isStopped:this.drain.stopReachedTurn,isSentNow:this.drain.sendNowCutTurn,"
+        }
+      ],
+      "put-back-only-unstopped": [
+        {
+          "offset": 277064303,
+          "excerpt_range": [
+            277064103,
+            277064648
+          ],
+          "excerpt_sha256": "139f79421d5da7c53447bb7da40e5f86173502c2696061ed9d58ed4f00d97ae2",
+          "match": "({batch:e,turnSignal:n,isStopped:r,isSentNow:s,conversation:h,messageQueue:y}){let S=new Set,C=0;if(!(!r&&(s||Ri(n.reason)===\"interrupt\")))return"
+        }
+      ],
+      "put-back-log": [
+        {
+          "offset": 277064832,
+          "excerpt_range": [
+            277064632,
+            277065084
+          ],
+          "excerpt_sha256": "65dba1b675c382b9623361b700ef633b97750c29cdfb5db73f5d6111fda9b983",
+          "match": "[headless] a prompt check cut for a message to run: "
+        }
+      ],
+      "put-back-withholds-result": [
+        {
+          "offset": 277074862,
+          "excerpt_range": [
+            277074662,
+            277075091
+          ],
+          "excerpt_sha256": "b419c28ca88e35dfd83601df2c1ec99e271aaff08592e32ac73aaae41ab0d865",
+          "match": "let Ot=G.count>0;if(!Ot)x=je;"
+        }
+      ],
+      "put-back-skips-onResult": [
+        {
+          "offset": 277076114,
+          "excerpt_range": [
+            277075914,
+            277076344
+          ],
+          "excerpt_sha256": "022321f594fd6b0a915fee143b90bc3d35896b39ce4ab0e5b024c9f99b9f498c",
+          "match": "=Ot?void 0:this.onResult(je,w)"
+        }
+      ],
+      "prompt-check-result": [
+        {
+          "offset": 277260928,
+          "excerpt_range": [
+            277260728,
+            277261203
+          ],
+          "excerpt_sha256": "229cf180d828ed7e577a2869639a09563f71a5287ea10f95c048e2e695827b07",
+          "match": "errors:[\"prompt_check: the turn was stopped before its prompt was checked\"]"
+        }
+      ],
+      "requeue-candidate-absorbed-only": [
+        {
+          "offset": 249038866,
+          "excerpt_range": [
+            249038666,
+            249039135
+          ],
+          "excerpt_sha256": "f0f43503fcd572f371cdebba2cff58145177a39fa8bcb7b4635a696d5489474a",
+          "match": ".reason===\"absorbed_mid_turn\")for(let Ei of ri){if(Ei.mode!==\"prompt\""
+        }
+      ],
+      "requeueTaken-needs-withinMs": [
+        {
+          "offset": 249039399,
+          "excerpt_range": [
+            249039199,
+            249039675
+          ],
+          "excerpt_sha256": "81d6fc63a7df262c56c8a1da886c7ee6bb647ab99b3d21fa6cd1f3c18b4bac81",
+          "match": "function Zl(){let Mr=oi;if(oi=void 0,Mr?.uuid===void 0||Mr.withinMs===void 0"
+        }
+      ],
+      "requeue-field-from-stdin": [
+        {
+          "offset": 276672090,
+          "excerpt_range": [
+            276671890,
+            276672340
+          ],
+          "excerpt_sha256": "63a3610497bb4cf731865ab82f8729f11236f284f97bd9c835698bcac4d41bfb",
+          "match": "(e.requeue_if_interrupted_within_ms):void 0;return"
+        }
+      ],
+      "schema-requeue-field": [
+        {
+          "offset": 241094684,
+          "excerpt_range": [
+            241094484,
+            241095023
+          ],
+          "excerpt_sha256": "d3c6d8e0f295e2444f6199e764e8876e2c686e8d78bccd29d083a1bea18a71a9",
+          "match": "Asks the CLI to put this prompt back in its queue, instead of losing it, when an interrupt crosses with a running turn taking the prompt in"
+        }
+      ],
+      "hook-drop-remove": [
+        {
+          "offset": 249027882,
+          "excerpt_range": [
+            249027682,
+            249028146
+          ],
+          "excerpt_sha256": "70df63e442bf7915e321750b195999655eb26c5ece35774e6c62285d96643b25",
+          "match": "if(\"dropped\"in Xr)return fs([Mr],{reason:\"dropped_by_hook\"}),!0;"
+        }
+      ]
+    }
+  }
+}

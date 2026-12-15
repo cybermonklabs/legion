@@ -197,18 +197,19 @@ def timeline(zero, frame, stdout, stdin, requests, transcript, hooks, others, ev
     return out
 
 
-def verdict(sign, uuid_, marker, stdout, requests, transcript, hooks, stdin):
-    """Whether the frame ran after its sign: a queued or started state, an init, result or echo
-    naming it, a model request holding its text, a transcript row that carries it as input (its user
-    row, a queued_command attachment, an enqueue), or a hook call for its prompt, each after the
-    sign's time. Listed apart: a final state after the sign (settled), which ends the frame and runs
-    nothing; any other transcript row naming it (other_rows), such as a hook's block notice; and a
-    carrying row read within NEAR seconds after a stdout sign (near_sign), since Claude Code writes a
-    cut turn's rows before its result and the watch reads them up to 20 ms late (a run would also
-    show a started state or a model request)."""
-    if sign is None:
-        return {'sign_seen': False, 'ran_later': None, 'evidence': []}
-    after = sign['mono']
+def verdict(ref, sign_seen, uuid_, marker, stdout, requests, transcript, hooks, stdin):
+    """Whether the frame ran after ref (its sign, or where no sign came the case's own reference
+    point): a queued or started state, an init, result or echo naming it, a model request holding
+    its text, a transcript row that carries it as input (carries), or a hook call for its prompt,
+    each after ref. Listed apart: a final state after ref (settled), which ends the frame and runs
+    nothing; any other transcript row naming it (other_rows), such as a hook's block notice or an
+    interruption row's droppedPromptUuids; and a carrying row read within NEAR seconds after a stdout
+    ref (near_ref), since Claude Code writes a cut turn's rows before its result and the watch reads
+    them up to 20 ms late (a run would also show a started state or a model request). A transcript
+    ref is ordered by its line number, so a row is after it if it comes later in the file."""
+    if ref is None:
+        return {'sign_seen': False, 'reference': None, 'ran_later': None, 'evidence': []}
+    after = ref['mono']
     evidence, settled, near, other = [], [], [], []
     for mono, line in stdout:
         if mono <= after:
@@ -226,11 +227,12 @@ def verdict(sign, uuid_, marker, stdout, requests, transcript, hooks, stdin):
         if row['mono'] > after and 'F' in row['markers_any']:
             evidence.append({'dt': round(row['mono'] - after, 3), 'what': 'model request holds its text', 'path': row['path']})
     for row in transcript:
-        if row['mono'] > after and mentions(row['line'], uuid_, marker) and row['n'] != sign.get('n'):
-            item = {'dt': round(row['mono'] - after, 3), 'what': 'transcript row carrying it', 'n': row['n'], 'line': describe(row['line'])}
-            if not carries(row['line']):
+        later = row['n'] > ref['n'] if 'n' in ref else row['mono'] > after
+        if later and mentions(row['line'], uuid_, marker):
+            item = {'dt': round(row['mono'] - after, 3), 'what': 'transcript row naming it', 'n': row['n'], 'line': describe(row['line'])}
+            if not carries(row['line'], uuid_, marker):
                 other.append(item)
-            elif 'n' not in sign and row['mono'] - after <= NEAR:
+            elif 'n' not in ref and row['mono'] - after <= NEAR:
                 near.append(item)
             else:
                 evidence.append(item)
@@ -240,17 +242,34 @@ def verdict(sign, uuid_, marker, stdout, requests, transcript, hooks, stdin):
     evidence.sort(key=lambda r: r['dt'])
     rewritten = [{'dt': round(mono - after, 3), 'uuid': frame.get('uuid')} for mono, frame in stdin
                  if mono > after and frame.get('type') == 'user' and mentions(frame, uuid_, marker)]
-    return {'sign_seen': True, 'ran_later': bool(evidence), 'evidence': evidence, 'settled': settled, 'near_sign': near, 'other_rows': other,
-            'written_again_after_sign': rewritten}
+    return {'sign_seen': sign_seen, 'reference': ref['kind'], 'ran_later': bool(evidence), 'evidence': evidence, 'settled': settled, 'near_ref': near,
+            'other_rows': other, 'written_again_after_ref': rewritten}
 
 
 NEAR = 0.3
 
 
-def carries(line):
+def carries(line, uuid_, marker):
+    """Whether a transcript row carries the frame as input: its own user row (its uuid, or its text
+    in the message), a queued_command attachment of it, or an enqueue of it."""
     kind = line.get('type')
-    return (kind == 'user' or (kind == 'attachment' and (line.get('attachment') or {}).get('type') == 'queued_command')
-            or (kind == 'queue-operation' and line.get('operation') == 'enqueue'))
+    if kind == 'user':
+        return line.get('uuid') == uuid_ or marker in json.dumps((line.get('message') or {}).get('content'))
+    if kind == 'attachment':
+        attachment = line.get('attachment') or {}
+        return attachment.get('type') == 'queued_command' and (attachment.get('source_uuid') == uuid_ or marker in json.dumps(attachment))
+    return kind == 'queue-operation' and line.get('operation') == 'enqueue' and mentions(line, uuid_, marker)
+
+
+def reference(case, stdout, uuid_):
+    """Where a case's sign did not come: for an a-case, the answer to its interrupt; for a b-case,
+    the frame's first final state."""
+    for mono, line in stdout:
+        if case.startswith('a') and line.get('type') == 'control_response' and 'interrupt' in str(line.get('response', {}).get('request_id')):
+            return {'kind': 'no sign; reference: the interrupt answer', 'mono': mono, 'line': describe(line)}
+        if case.startswith('b') and line.get('type') == 'command_lifecycle' and line.get('command_uuid') == uuid_ and line.get('state') in FINAL:
+            return {'kind': 'no sign; reference: its first final state', 'mono': mono, 'line': describe(line)}
+    return None
 
 
 def marks():

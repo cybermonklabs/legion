@@ -52,9 +52,9 @@ def show(label, r, brief):
         print(r['error'])
     sign = r.get('sign')
     print('  F', (r.get('F') or {}).get('uuid') if isinstance(r.get('F'), dict) else r.get('F'), 'sign', None if sign is None else '%s at t=%s' % (sign['kind'], r.get('sign_t')))
-    print('  verdict sign_seen=%s ran_later=%s evidence=%s' % (v.get('sign_seen'), v.get('ran_later'), json.dumps(v.get('evidence'))))
-    print('  after the sign: settled=%s near_sign=%s other_rows=%s written_again=%s' % (json.dumps(v.get('settled')), json.dumps(v.get('near_sign')), json.dumps(v.get('other_rows')),
-                                                                                         json.dumps(v.get('written_again_after_sign'))))
+    print('  verdict sign_seen=%s reference=%s at t=%s ran_later=%s evidence=%s' % (v.get('sign_seen'), v.get('reference'), r.get('ref_t'), v.get('ran_later'), json.dumps(v.get('evidence'))))
+    print('  after the reference: settled=%s near_ref=%s other_rows=%s written_again=%s' % (json.dumps(v.get('settled')), json.dumps(v.get('near_ref')), json.dumps(v.get('other_rows')),
+                                                                                             json.dumps(v.get('written_again_after_ref'))))
     if r.get('stop_answer'):
         print('  stop answer', json.dumps({k: r['stop_answer'].get(k) for k in r['stop_answer'] if k not in ('sent', 'mono')}))
     for key in ('A', 'F', 'N1', 'N2'):

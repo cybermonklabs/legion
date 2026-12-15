@@ -330,9 +330,12 @@ def summarize(row, case, report):
         report['sign'] = rq.sign_a(stdout, f) if case.startswith('a') else rq.sign_b(transcript, f)
     zero = report['zero'] = next(mono for mono, frame in row.stdin if frame.get('uuid') == f)
     others = {name: (report.get(name), row.markers[name]) for name in ('W', 'A', 'S', 'N1', 'N2')}
-    report['sign_t'] = None if report['sign'] is None else round(report['sign']['mono'] - zero, 3)
+    sign = report['sign']
+    ref = sign or rq.reference(case, stdout, f)
+    report['sign_t'] = None if sign is None else round(sign['mono'] - zero, 3)
+    report['ref_t'] = None if ref is None else round(ref['mono'] - zero, 3)
     report['timeline'] = rq.timeline(zero, (f, row.markers['F']), stdout, row.stdin, row.requests, transcript, hooks, others, row.events)
-    report['verdict'] = rq.verdict(report['sign'], f, row.markers['F'], stdout, row.requests, transcript, hooks, row.stdin)
+    report['verdict'] = rq.verdict(ref, sign is not None, f, row.markers['F'], stdout, row.requests, transcript, hooks, row.stdin)
     report['transcript_rows_naming_F'] = [{'t': round(r['mono'] - zero, 3), 'n': r['n'], 'line': rq.describe(r['line'])} for r in transcript if rq.mentions(r['line'], f, row.markers['F'])]
     report['model_requests'] = [{'t': round(r['mono'] - zero, 3), 'path': r['path'], 'messages': r['messages'], 'markers_any': r['markers_any'], 'markers_last': r['markers_last'],
                                  'holds_F': 'F' in r['markers_any']} for r in row.requests]
@@ -340,8 +343,8 @@ def summarize(row, case, report):
         debug = (row.d / 'claude.debug.log').read_text(errors='replace').splitlines()
     except FileNotFoundError:
         debug = []
-    report['debug_lines'] = [line[:400] for line in debug if f in line or 'prompt check cut' in line or 'requeue' in line.lower() or 'resurrect' in line.lower()
-                             or 'Skipping duplicate' in line or 'dropped_by_hook' in line]
+    report['debug_lines'] = [line[:400] for line in debug if any(key in line for key in (f, 'prompt check cut', 'requeueTaken', 'requeue_taken', 'put back', 'resurrect', 'Skipping duplicate',
+                                                                                        'dropped_by_hook', 'Hooks: UserPromptSubmit', 'interrupt'))]
 
 
 def run(case, version, repeat):

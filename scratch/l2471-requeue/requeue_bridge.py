@@ -240,12 +240,15 @@ def summarize(name, markers, transcript_rows):
     zero = report['F']['zero'] = next((mono for mono, frame in writes if frame.get('uuid') == f), None) or case.deliveries[-1]['arrived']
     if report.get('sign') is None:
         report['sign'] = rq.sign_a(out, f) if name == 'a' else rq.sign_b(transcript_rows, f)
-    report['sign_t'] = None if report['sign'] is None else round(report['sign']['mono'] - zero, 3)
+    sign = report['sign']
+    ref = sign or rq.reference(name, out, f)
+    report['sign_t'] = None if sign is None else round(sign['mono'] - zero, 3)
+    report['ref_t'] = None if ref is None else round(ref['mono'] - zero, 3)
     others = {key: ((report.get(key) or {}).get('uuid'), markers[key]) for key in ('A', 'N1', 'N2')}
     driver = list(events) + [(row['mono'], row['event'] + ' ' + json.dumps(row.get('answer') or row.get('frame', {}).get('id') or '')[:200])
                              for row in e6.rows(case.d / 'events.jsonl') if row.get('event') in ('bridge_answer', 'delivery_arrived', 'own_turn_tool')]
     report['timeline'] = rq.timeline(zero, (f, markers['F']), out, writes, reqs, transcript_rows, calls, others, driver)
-    report['verdict'] = rq.verdict(report['sign'], f, markers['F'], out, reqs, transcript_rows, calls, writes)
+    report['verdict'] = rq.verdict(ref, sign is not None, f, markers['F'], out, reqs, transcript_rows, calls, writes)
     report['transcript_rows_naming_F'] = [{'t': round(r['mono'] - zero, 3), 'n': r['n'], 'line': rq.describe(r['line'])} for r in transcript_rows if rq.mentions(r['line'], f, markers['F'])]
     report['model_requests'] = [{'t': round(r['mono'] - zero, 3), 'path': r['path'], 'messages': r['messages'], 'markers_any': r['markers_any'], 'markers_last': r['markers_last'],
                                  'holds_F': 'F' in r['markers_any']} for r in reqs]
@@ -261,7 +264,8 @@ def summarize(name, markers, transcript_rows):
         item['journal'] = [{k: r.get(k) for k in ('seq', 'kind', 'reason', 'evidence') if r.get(k) is not None} for r in journal if r.get('uuid') == item['uuid'] or r.get('id') == item['delivery']]
         item['bridge_log'] = [line[:400] for line in log if item['uuid'] in line or item['delivery'] in line]
         item['claude_debug'] = [line[:400] for line in debug if item['uuid'] in line]
-    report['claude_debug_cuts'] = [line[:400] for line in debug if 'prompt check cut' in line or 'Skipping duplicate' in line or 'dropped_by_hook' in line]
+    report['claude_debug_cuts'] = [line[:400] for line in debug if any(key in line for key in ('prompt check cut', 'requeueTaken', 'requeue_taken', 'put back', 'Skipping duplicate',
+                                                                                             'dropped_by_hook', 'Hooks: UserPromptSubmit'))]
     report['bridge_log'] = log
 
 
