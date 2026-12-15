@@ -260,15 +260,18 @@ func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 // which sends what git named. Another helper that connects does too, and is read from the top all
 // the same: that can refuse such a push, never let one go unread. remote.<name>.vcs is read with
 // every scope the push reads, so without GIT_CONFIG, which only `git config` reads
-// (withoutConfigFile). Measured with git 2.43.0: HEAD:./f pushed from sub/ sent sub/f over a local
-// path, file://, ssh and ext::, and the top-level f over HTTP, the hook being named sub/f each time.
+// (withoutConfigFile); and not for a name git holds no configuration for: one that begins with
+// '/', which remote.c's handle_config passes over, and one with a newline, which no key can hold
+// and `git config --get` refuses. Measured with git 2.43.0: HEAD:./f pushed from sub/ sent sub/f
+// over a local path, file://, ssh and ext::, and the top-level f over HTTP, the hook being named
+// sub/f each time.
 func (g *Guard) pushSourcePrefix(ctx context.Context, req PushRequest) (string, error) {
 	prefix := value(g.base(), "GIT_PREFIX")
 	if prefix == "" {
 		return "", nil
 	}
 	helper, named := urlHelper(req.URL)
-	if !named {
+	if !named && !strings.HasPrefix(req.Remote, "/") && !strings.Contains(req.Remote, "\n") {
 		vcs, err := g.gitPushSource(ctx, child{dir: req.Dir, inherit: withoutConfigFile}, nil, "config", "--default", "", "--get", "remote."+req.Remote+".vcs")
 		if err != nil {
 			return "", err

@@ -181,14 +181,18 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 // that directory, GIT_PREFIX, where the push's transport sends the object git resolved for the
 // hook, and from the top of the work tree where a helper may be handed the name and resolve it
 // again there. The repository holds sub/f and a top-level f with other contents, and the hook was
-// named sub/f. A local path, an scp-like host:path, file://, ssh://, git://, ext:: and fd:: clear,
-// and so does ext:: from a remote whose remote.<name>.vcs names hg, since the helper a URL names
-// wins. These read the top-level f and refuse the push as moved, as every push does with no
-// GIT_PREFIX: http(s)://; another helper's <helper>::<address>, a digit-led one included, as
-// git's is_urlschemechar allows; a <scheme>:// git does not take natively, a digit-led one and
-// SSH:// in capitals included; and a remote whose remote.<name>.vcs names a helper, also where
-// GIT_CONFIG names a file without it, which git's push does not read. A read of
-// remote.<name>.vcs that fails refuses the push as a setup failure.
+// named sub/f. These clear: a local path, an scp-like host:path, file://, ssh://, git+ssh://,
+// ssh+git://, git://, ext:: and fd::; ext:: from a remote whose remote.<name>.vcs names hg, since
+// the helper a URL names wins; a remote whose remote.<name>.vcs names ext; and a remote whose name
+// begins with '/' or holds a newline, for which git reads no remote.<name>.vcs, the first with one
+// in the repository's file. These read the top-level f and refuse the push as moved, as every push
+// does with no GIT_PREFIX: http(s)://; another helper's <helper>::<address>, a digit-led one
+// included, as git's is_urlschemechar allows; a <scheme>:// git does not take natively, a
+// digit-led one and SSH:// in capitals included; and a remote whose remote.<name>.vcs names a
+// helper, in the repository's file, also where GIT_CONFIG names a file without it, which git's
+// push does not read, or in the command line's scope, from `git -c` (GIT_CONFIG_PARAMETERS) or a
+// GIT_CONFIG_COUNT block. A read of remote.<name>.vcs that fails refuses the push as a setup
+// failure.
 func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 	repo := t.TempDir()
 	git := fixturegit.Isolated(t, t.TempDir())
@@ -204,6 +208,8 @@ func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 	git.Run(repo, "git", "add", "-A")
 	git.Run(repo, "git", "commit", "-qm", "files")
 	git.Run(repo, "git", "config", "remote.hg.vcs", "hg")
+	git.Run(repo, "git", "config", "remote.viaext.vcs", "ext")
+	git.Run(repo, "git", "config", "remote./srv/r.vcs", "hg")
 	sub, top := git.Run(repo, "git", "rev-parse", "HEAD:sub/f"), git.Run(repo, "git", "rev-parse", "HEAD:f")
 	push := PushRequest{Dir: repo, Updates: []Update{{LocalRef: "HEAD:./f", LocalSHA: sub, RemoteRef: "refs/tags/blob", RemoteSHA: noSHA}}}
 	local := filepath.Join(t.TempDir(), "dst.git")
@@ -219,10 +225,15 @@ func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 		{remote: "origin", url: "host.example.invalid:o/r.git", sends: true},
 		{remote: "origin", url: "file:///srv/r.git", sends: true},
 		{remote: "origin", url: "ssh://host.example.invalid/o/r.git", sends: true},
+		{remote: "origin", url: "git+ssh://host.example.invalid/o/r.git", sends: true},
+		{remote: "origin", url: "ssh+git://host.example.invalid/o/r.git", sends: true},
 		{remote: "origin", url: "git://host.example.invalid/o/r.git", sends: true},
 		{remote: "origin", url: "ext::git %s /srv/r.git", sends: true},
 		{remote: "origin", url: "fd::3", sends: true},
 		{remote: "hg", url: "ext::git %s /srv/r.git", sends: true},
+		{remote: "viaext", url: "git %s /srv/r.git", sends: true},
+		{remote: "/srv/r", url: "/srv/r", sends: true},
+		{remote: "or\nigin", url: local, sends: true},
 		{remote: "origin", url: "https://host.example.invalid/o/r.git"},
 		{remote: "origin", url: "http://host.example.invalid/o/r.git"},
 		{remote: "origin", url: "hg::https://host.example.invalid/o/r"},
@@ -231,6 +242,8 @@ func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 		{remote: "origin", url: "SSH://host.example.invalid/o/r.git"},
 		{remote: "hg", url: "/srv/r"},
 		{remote: "hg", url: "/srv/r", env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG=" + os.DevNull}},
+		{remote: "origin", url: local, env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_PARAMETERS='remote.origin.vcs'='hg'"}},
+		{remote: "origin", url: local, env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=remote.origin.vcs", "GIT_CONFIG_VALUE_0=hg"}},
 		{remote: "origin", url: local, env: []string{}},
 	} {
 		env := tc.env
