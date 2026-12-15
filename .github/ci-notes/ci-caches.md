@@ -1015,7 +1015,8 @@ The bucket's credentials reach only setup-bazel's own steps and bazel-remote's e
 The S3 session lasts 3600 seconds (`role-duration-seconds`, the role's maximum) and bazel-remote does not renew it, so in a job that runs longer, the cache's lookups fail and their actions run on the runner, and its uploads fail, which the drain counts.
 `.github/scripts/ci-leg.sh` removes `ACTIONS_ID_TOKEN_REQUEST_TOKEN` and `ACTIONS_ID_TOKEN_REQUEST_URL` from its shell before any Bazel command of a leg, since the build events it writes, which the job uploads, record the client environment.
 No other Bazel command of a job writes build events, and the sign-in that needs both variables runs earlier, in setup.
-bazel-remote's private process log is not printed or uploaded, since its lines name the bucket.
+A start that fails once bazel-remote runs prints bazel-remote's log, which holds no credential: bazel-remote reads the key from its environment and prints no value read from there.
+The drain prints counts, not the log, which holds a line for each blob the job read or wrote.
 
 The cache is the pinned `bazel-remote` row for the runner's architecture, fetched by `.github/scripts/ci-tools.sh`.
 It listens on loopback, keeps each blob Bazel writes in its own directory, and queues the blob for the bucket; 16 uploaders send the queue to the bucket over HTTPS in the background.

@@ -26,7 +26,7 @@ import (
 // settings and its credential environment as bazel-remote does, and refuses to listen when they
 // would not reach the bucket straight over HTTPS with the session's credentials. It writes what
 // it read into its --dir as observed.json, so a test reads what the process received, not a
-// printed copy of the expected arguments; no file it writes holds a private value.
+// printed copy of the expected arguments; no file it writes holds a credential.
 func TestMain(m *testing.M) {
 	if mode := os.Getenv("CACHE_HELPER"); mode != "" {
 		if err := helper(mode); err != nil {
@@ -60,7 +60,7 @@ func inheritedListener(fd int) (net.Listener, error) {
 	return net.FileListener(f)
 }
 
-// observed is what the cache stand-in read at its start: only facts that hold no private value.
+// observed is what the cache stand-in read at its start, as facts: it holds no credential.
 // Target is the bucket its endpoint, bucket and region name: aws, the S3 bucket of baseEnv; r2, the
 // R2 bucket of r2Env; empty, any other. Credentials is the credential its environment holds:
 // session, the AWS session of baseEnv; key, the R2 key of r2Env with no session token; empty, any
@@ -77,7 +77,7 @@ type observed struct {
 	StorageMode       string `json:"storage_mode"`
 }
 
-// The R2 settings r2Env gives: the endpoint holds the account id, so it and the bucket are private.
+// The R2 endpoint and bucket r2Env gives.
 const (
 	fixtureR2Endpoint = "fixture-account.r2.example"
 	fixtureR2Bucket   = "fixture-r2-bucket"
@@ -120,7 +120,7 @@ func helper(mode string) error {
 	defer cancel()
 	a := arguments()
 	if mode == "exit" {
-		return fmt.Errorf("fixture bucket details must stay in the private process log")
+		return fmt.Errorf("bazel-remote stand-in could not open bucket %s", a["--s3.bucket"])
 	}
 	if mode == "silent" {
 		<-ctx.Done()
@@ -234,9 +234,9 @@ func r2Env(env map[string]string) {
 	env["LEGION_CACHE_R2_ACCESS_KEY_ID"], env["LEGION_CACHE_R2_SECRET_ACCESS_KEY"] = fixtureCredential("r2access"), fixtureCredential("r2secret")
 }
 
-// private is every value no output, ~/.bazelrc or stand-in record may hold.
-var private = []string{
-	"fixture-bucket", "fixture-role", fixtureR2Endpoint, fixtureR2Bucket,
+// secrets is every credential the fixtures hand the cache, which no output, ~/.bazelrc or stand-in
+// record may hold.
+var secrets = []string{
 	fixtureCredential("access"), fixtureCredential("secret"), fixtureCredential("session"),
 	fixtureCredential("r2access"), fixtureCredential("r2secret"),
 }
@@ -354,9 +354,6 @@ func TestDecideForkAndEveryMissingIdentifier(t *testing.T) {
 			if len(warnings(out)) != 0 {
 				t.Fatalf("decision warned: %q", out)
 			}
-			if strings.Contains(out, "fixture-bucket") || strings.Contains(out, "fixture-role") {
-				t.Fatal("decision disclosed an identifier")
-			}
 		})
 	}
 }
@@ -401,9 +398,9 @@ func TestDecideChoosesR2WhenEveryR2SettingIsSet(t *testing.T) {
 			if c.empty != "" && (len(w) != 1 || !strings.Contains(w[0], c.empty)) {
 				t.Fatalf("warnings %q, want one that names %s", w, c.empty)
 			}
-			for _, value := range private {
+			for _, value := range secrets {
 				if strings.Contains(out, value) {
-					t.Fatal("decision disclosed a private value")
+					t.Fatal("decision disclosed a credential")
 				}
 			}
 		})
@@ -433,9 +430,6 @@ func TestDecideAdmitsEveryRunOfThisRepository(t *testing.T) {
 			}
 			if w := warnings(out); len(w) != 0 {
 				t.Fatalf("an admitted run warned: %q", w)
-			}
-			if strings.Contains(out, "fixture-bucket") || strings.Contains(out, "fixture-role") {
-				t.Fatal("decision disclosed an identifier")
 			}
 		})
 	}
@@ -554,15 +548,17 @@ func TestStartReachesItsBucketOverHTTPSWithNoProxy(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(env["RUNNER_TEMP"], "bazel-remote.pid")); !os.IsNotExist(err) {
 				t.Fatal("owned cache process state remains")
 			}
-			for _, value := range private {
+			for _, value := range secrets {
 				if strings.Contains(out+rc+record, value) {
-					t.Fatal("public output disclosed a private value")
+					t.Fatal("public output disclosed a credential")
 				}
 			}
 		})
 	}
 }
 
+// A failed start configures no Bazel and leaves no process state, and where bazel-remote ran, it
+// prints bazel-remote's log, whose own words say why it ended, with no credential in it.
 func TestStartupFailuresKeepNoRemoteConfiguration(t *testing.T) {
 	for _, mode := range []string{"exit", "silent", "occupied", "missing-credentials", "missing-r2-credentials", "no-backend"} {
 		t.Run(mode, func(t *testing.T) {
@@ -622,8 +618,13 @@ func TestStartupFailuresKeepNoRemoteConfiguration(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(env["RUNNER_TEMP"], "bazel-remote.pid")); !os.IsNotExist(err) {
 				t.Fatal("failed startup left bazel-remote.pid")
 			}
-			if strings.Contains(out, "fixture bucket details") {
-				t.Fatal("private process log was printed")
+			if mode == "exit" && !strings.Contains(out, "bazel-remote stand-in could not open bucket fixture-bucket") {
+				t.Fatalf("the start did not print the log of a bazel-remote that exited: %q", out)
+			}
+			for _, value := range secrets {
+				if strings.Contains(out, value) {
+					t.Fatal("a failed start disclosed a credential")
+				}
 			}
 		})
 	}
@@ -936,9 +937,6 @@ func TestDrainCountsDroppedUploadsWithoutWaitingForThem(t *testing.T) {
 	if got, want := warnedCounts(t, out), []int{0, 30, 0, 2}; !slices.Equal(got, want) {
 		t.Fatalf("warning counts %v, want %v: %q", got, want, out)
 	}
-	if strings.Contains(out, "fixture-bucket") {
-		t.Fatal("the drain printed a line of the private log")
-	}
 }
 
 // An upload that S3 refused finishes, so the drain does not wait for it, and it is not stored, so
@@ -963,9 +961,6 @@ func TestDrainCountsFailedUploads(t *testing.T) {
 	}
 	if got, want := warnedCounts(t, out), []int{0, 30, 1, 0}; !slices.Equal(got, want) {
 		t.Fatalf("warning counts %v, want %v: %q", got, want, out)
-	}
-	if strings.Contains(out, "fixture-bucket") {
-		t.Fatal("the drain printed a line of the private log")
 	}
 }
 
@@ -1004,9 +999,6 @@ func TestDrainWarnsAtItsBoundAndNeverFails(t *testing.T) {
 			}
 			if got, want := warnedCounts(t, out), []int{2, seconds, 0, 0}; !slices.Equal(got, want) {
 				t.Fatalf("warning counts %v, want %v: %q", got, want, out)
-			}
-			if strings.Contains(out, "fixture-bucket") {
-				t.Fatal("the drain printed a line of the private log")
 			}
 		})
 	}
@@ -1129,9 +1121,6 @@ func TestDrainCountsTheJobsRemoteHits(t *testing.T) {
 	if got, want := hitCounts(t, out), [3]int{2, 1, 1}; got != want {
 		t.Fatalf("hits build, test, unread %v, want %v: %q", got, want, out)
 	}
-	if strings.Contains(out, "fixture-bucket") {
-		t.Fatal("the drain printed a line of the private log")
-	}
 }
 
 // cached puts a file of size bytes at rel in bazel-remote's directory, as bazel-remote keeps an
@@ -1190,8 +1179,5 @@ func TestDrainCountsTheBytesTheJobDownloaded(t *testing.T) {
 	}
 	if got, want := downloadCounts(t, out), [3]int{7, 120 + 5<<30 + 2*31 + 77 + 9, 1}; got != want {
 		t.Fatalf("downloads, bytes, unread %v, want %v: %q", got, want, out)
-	}
-	if strings.Contains(out, "fixture-bucket") {
-		t.Fatal("the drain printed a line of the private log")
 	}
 }

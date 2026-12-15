@@ -303,7 +303,6 @@ runs:
         role-to-assume: ${{ inputs.cache-role }}
         aws-region: ${{ inputs.cache-region }}
         role-duration-seconds: 3600
-        mask-aws-account-id: true
         output-env-credentials: false
         output-credentials: true
 

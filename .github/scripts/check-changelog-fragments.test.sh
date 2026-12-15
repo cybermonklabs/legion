@@ -41,36 +41,25 @@ git commit -qm 'Advance main'
 git switch -q feature
 
 bad_name="$fragments/$project-101-Fixed-20260102-030405.yaml"
-bad_body="$fragments/pr102-Fixed-20260102-030405.yaml"
+keyed_body="$fragments/pr102-Fixed-20260102-030405.yaml"
 good_pr="$fragments/pr103-Fixed-20260102-030405.yaml"
-good_legion="$fragments/pr104-Fixed-20260102-030405.yaml"
 bad_custom="$fragments/pr105-Fixed-20260102-030405.yaml"
-bad_other_custom="$fragments/pr106-Fixed-20260102-030405.yaml"
-bad_suffix="$fragments/pr107-$project-107.yaml"
-technical_terms=('UTF-8' 'SHA-256' 'GPT-6' 'ACME-1' 'DNS-1035' 'Z0-9' 'CORE-12')
+keyed_custom="$fragments/pr106-Fixed-20260102-030405.yaml"
+keyed_suffix="$fragments/pr107-$project-107.yaml"
 fragment "$bad_name" pr101 'Fix the filename.'
-fragment "$bad_body" pr102 "Fix the warning ($project-102)."
+fragment "$keyed_body" pr102 "Fix the warning ($project-102)."
 fragment "$good_pr" pr103 'Fix the display.'
-fragment "$good_legion" pr104 'Fix LEGION-104.'
 fragment "$bad_custom" "$project-105" 'Fix a custom field.'
-fragment "$bad_other_custom" pr106 'Fix another custom field.'
-printf '    Reference: %s-106\n' "$project" >> "$bad_other_custom"
-fragment "$bad_suffix" pr107 'Fix the filename suffix.'
+fragment "$keyed_custom" pr106 'Fix another custom field.'
+printf '    Reference: %s-106\n' "$project" >> "$keyed_custom"
+fragment "$keyed_suffix" pr107 'Fix the filename suffix.'
 fragment "$shared" "$project-100" 'Added independently on both branches.'
-for i in "${!technical_terms[@]}"; do
-  number=$((110 + i))
-  fragment "$fragments/pr$number-Fixed-20260102-030405.yaml" "pr$number" "Mention ${technical_terms[i]}."
-done
 fragment "$old" "$project-99" 'Modified on the pull request, not added.'
 git add .
 git commit -qm 'Add fragments to the feature branch'
 check 'the feature branch predates the check' "$(is "$(test -e .github/scripts/check-changelog-fragments.py && echo present || echo absent)" absent)"
 git switch -q main
 git merge -q --no-ff feature
-git branch "legion/$project-1" feature
-git branch legion/LEGION-1 main
-git branch legion/ACME-1 main
-git branch legion/UTF-8-example main
 git clone -q --depth=1 --no-tags "file://$work" "$work/checkout"
 cd "$work/checkout"
 export GITHUB_EVENT_NAME=pull_request GITHUB_SHA
@@ -82,24 +71,17 @@ out=$(.github/scripts/check-changelog-fragments.py "$base" HEAD 2>&1) || status=
 printf '%s\n' "$out" | sed 's/^/  | /'
 check 'the check exits 0' "$(is "$status" 0)"
 warnings=$(grep -c '^::warning ' <<<"$out" || true)
-check 'exactly five warning annotations' "$(is "$warnings" 5)"
-check 'filename warning names the fragment, key and README form' \
+check 'exactly two warning annotations' "$(is "$warnings" 2)"
+check 'filename warning names the fragment, its name and README form' \
   "$(contains "$out" "^::warning file=$bad_name::.*filename uses $project-101.*--custom Issue=pr<number>")"
-check 'body warning names the fragment, key and README form' \
-  "$(contains "$out" "^::warning file=$bad_body::.*body or custom fields.*$project-102.*--custom Issue=pr<number>")"
 check 'custom field warning names the fragment, key and README form' \
   "$(contains "$out" "^::warning file=$bad_custom::.*custom Issue.*$project-105.*--custom Issue=pr<number>")"
-check 'a different custom field names a deployment key' \
-  "$(contains "$out" "^::warning file=$bad_other_custom::.*body or custom fields.*$project-106")"
-check 'a filename suffix names a deployment key' \
-  "$(contains "$out" "^::warning file=$bad_suffix::.*filename names $project-107")"
-for i in "${!technical_terms[@]}"; do
-  number=$((110 + i))
-  check "${technical_terms[i]} is not a deployment key" \
-    "$(is "$(contains "$out" "^::warning file=$fragments/pr$number-")" false)"
-done
+check 'an issue key in the body does not warn' "$(is "$(contains "$out" "^::warning file=$keyed_body::")" false)"
+check 'an issue key in another custom field does not warn' \
+  "$(is "$(contains "$out" "^::warning file=$keyed_custom::")" false)"
+check 'an issue key after the PR number in a filename does not warn' \
+  "$(is "$(contains "$out" "^::warning file=$keyed_suffix::")" false)"
 check 'the pull request number alone does not warn' "$(is "$(contains "$out" "^::warning file=$good_pr::")" false)"
-check 'a Legion key in the body does not warn' "$(is "$(contains "$out" "^::warning file=$good_legion::")" false)"
 check 'a modified fragment from main does not warn' "$(is "$(contains "$out" "^::warning file=$old::")" false)"
 check 'a fragment only on main does not warn' "$(is "$(contains "$out" "^::warning file=$base_only::")" false)"
 check 'a fragment added independently to main and the pull request does not warn' \

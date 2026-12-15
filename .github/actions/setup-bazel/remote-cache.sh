@@ -151,6 +151,16 @@ stop() {
   stop_one bazel-remote 5
 }
 
+# print_log <log>: bazel-remote's log, after a start that failed once bazel-remote ran, so its own
+# lines say why. It holds no credential: bazel-remote 2.6.4 reads the key from its environment, and
+# neither its log lines nor its help text, which shows each flag's default, print a value read
+# from there.
+print_log() {
+  [ -s "$1" ] || return 0
+  echo "setup-bazel: bazel-remote's log:" >&2
+  cat "$1" >&2
+}
+
 start() {
   local binary=$1 version=$2 grpc http deadline pid status=0 prefix=
   local endpoint bucket region storage key secret token
@@ -193,7 +203,6 @@ start() {
   # action result's outputs stays on (its default; no --disable_grpc_ac_deps_check): it serves a
   # result only when every output blob the result names is in its --dir or the bucket, and answers
   # any other lookup as a miss.
-  # Never print its log: its lines name the bucket.
   BAZEL_REMOTE_S3_ACCESS_KEY_ID="$key" \
     BAZEL_REMOTE_S3_SECRET_ACCESS_KEY="$secret" \
     BAZEL_REMOTE_S3_SESSION_TOKEN="$token" \
@@ -204,14 +213,18 @@ start() {
       --s3.bucket="$bucket" --s3.endpoint="$endpoint" --s3.prefix="$prefix" \
       </dev/null >"$log" 2>&1 &
   pid=$!
-  remember bazel-remote "$pid" || fail "bazel-remote exited before startup"
+  remember bazel-remote "$pid" || { print_log "$log"; fail "bazel-remote exited before startup"; }
   deadline=$((SECONDS + BAZEL_REMOTE_WAIT_SECONDS))
   until answers "$grpc"; do
     if ! kill -0 "$pid" 2>/dev/null; then
       wait "$pid" || status=$?
+      print_log "$log"
       fail "bazel-remote exited with status $status before its gRPC port answered"
     fi
-    [ "$SECONDS" -lt "$deadline" ] || fail "bazel-remote's gRPC port did not answer within $BAZEL_REMOTE_WAIT_SECONDS s"
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      print_log "$log"
+      fail "bazel-remote's gRPC port did not answer within $BAZEL_REMOTE_WAIT_SECONDS s"
+    fi
     sleep 0.2
   done
   # Read and write: Bazel uploads the result and outputs of each action it runs here
@@ -281,7 +294,7 @@ readonly log_awk='
 # found it in the bucket shows it there. A drop names no blob, so the drops are taken off as a
 # count: a blob dropped twice is taken off twice, which can end the wait before another blob's
 # upload finishes, and bazel-remote drops only once max_queued_uploads (1,000,000, its default,
-# which start keeps) uploads are queued. It prints no line of the log: they name the bucket.
+# which start keeps) uploads are queued.
 drain_counts() {
   awk "$log_awk"'
     # The blob a ByteStream resource name names: its one path segment of 64 hex digits.
@@ -340,7 +353,7 @@ drain_counts() {
 # test, an entry with an output under testlogs/ (a test's log or XML, which only a test action
 # writes); build, any other entry; and unread, an entry no longer in the directory to read. A key
 # counts once however often it was read, and one grep reads every entry found, since a job can read
-# thousands. It prints no line of the log: they name the bucket.
+# thousands.
 drain_hits() {
   local log=$1 dir=$2 hash test=0 unread=0
   local -a entries found=()
@@ -383,7 +396,6 @@ drain_hits() {
 # cache entry that a later write of the job replaced counts at the replacement's size, and bazel-remote
 # logs OK before it reads the body, so a download whose copy failed counts at the size a later
 # fetch of that key stored. The bucket's bill is the measure; this line is the job's estimate.
-# It prints no line of the log: they name the bucket.
 drain_downloads() {
   awk "$log_awk"'
     # The listing: <path under the directory> <size in bytes>.
@@ -416,7 +428,8 @@ drain_downloads() {
 # `setup-bazel remote-cache-hits: build=<n> test=<n> unread=<n>`, and what it downloaded from the
 # bucket (drain_downloads) as another,
 # `setup-bazel remote-cache-s3-downloads: downloads=<n> bytes=<n> unread=<n>`. A job with no
-# bazel-remote of its own has nothing to wait for, no hits and no downloads.
+# bazel-remote of its own has nothing to wait for, no hits and no downloads. It prints counts, not
+# the log, which holds a line for each blob the job read or wrote.
 drain() {
   require RUNNER_TEMP
   local seconds=${BAZEL_REMOTE_DRAIN_SECONDS:-60} log="$RUNNER_TEMP/bazel-remote.log"
