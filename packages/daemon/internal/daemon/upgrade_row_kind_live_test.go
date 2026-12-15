@@ -60,6 +60,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -267,6 +268,8 @@ func newRowKRun(t *testing.T) *rowKRun {
 	r.board = newLiveDispatch(t, r.project)
 	r.model = serveRowKModel(t, r.bind, r.host, filepath.Join(r.evidence, "model"))
 	r.tools.natsURL = r.tools.startNATS()
+	var dispatchIdentity []string
+	r.tools.envoyEnv, dispatchIdentity = rowKDispatchIdentity(t, r.work)
 	r.tools.startListener()
 	nats, err := url.Parse(r.tools.natsURL)
 	if err != nil {
@@ -277,7 +280,7 @@ func newRowKRun(t *testing.T) *rowKRun {
 	nats.Host = net.JoinHostPort("127.0.0.1", nats.Port())
 	r.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{root: roleProfileEnv(t, testbuild.RootEnv), binary: roleProfileEnv(t, rowKDispatchBinEnv),
 		natsURL: nats.String(), log: evidenceFile(t, filepath.Join(r.evidence, "dispatch.log")),
-		env: []string{"ENVOY_URL=" + r.tools.listener, "ENVOY_TOKEN=" + envoyToken}})
+		env: append([]string{"ENVOY_URL=" + r.tools.listener, "ENVOY_TOKEN=" + envoyToken}, dispatchIdentity...)})
 	r.front = serveRowKDispatchFront(t, r.bind, r.host, r.dispatch.base, filepath.Join(r.evidence, "dispatch-pod-calls.log"),
 		r.board, r.project, burstableLiveRepository.String())
 	r.github = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
@@ -324,6 +327,45 @@ func newRowKRun(t *testing.T) *rowKRun {
 	fmt.Printf("   project %s, task %s, implementer %s on Claude Code; images %s then %s; Dispatch %s behind %s; listener %s; evidence %s\n",
 		r.project, r.issue, r.implementer, r.images[0], r.images[1], r.dispatch.base, r.front.url, r.tools.listener, r.evidence)
 	return r
+}
+
+// The audience and the principal of Dispatch's identity at the listener, as
+// scripts/e2e/lib/dispatch-identity.sh gives the tmux rigs theirs.
+const (
+	rowKDispatchAudience  = "envoy-listener-e2e"
+	rowKDispatchPrincipal = "system:serviceaccount:e2e:dispatch"
+)
+
+// rowKDispatchIdentity starts dev-oidc-issuer, the stand-in for a cluster's ServiceAccount token
+// issuer, which keeps Dispatch's token for the listener's audience in a file of dir and rewrites
+// it before it lapses, as scripts/e2e/lib/dispatch-identity.sh does: a Dispatch that presents no
+// identity of its own refuses every person's Send before it calls the listener, and the listener
+// takes a send's source dispatch from that identity alone. It answers the listener's settings
+// (the issuer, the audience and Dispatch's principal) and Dispatch's (its token file). The issuer
+// serves on loopback, which the listener and Dispatch, both in this container, reach.
+func rowKDispatchIdentity(t *testing.T, dir string) (listener, dispatch []string) {
+	t.Helper()
+	tokenFile := filepath.Join(dir, "dispatch-listener-token")
+	command := exec.Command(testbuild.EnvoyBinary(t, "./cmd/dev-oidc-issuer"), "--token", rowKDispatchAudience+"="+rowKDispatchPrincipal+"="+tokenFile)
+	command.Dir, command.Env = dir, []string{"HOME=" + dir, "PATH=" + os.Getenv("PATH")}
+	output := &syncBuffer{}
+	command.Stdout, command.Stderr = output, output
+	if err := command.Start(); err != nil {
+		t.Fatalf("start dev-oidc-issuer: %v", err)
+	}
+	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
+	listening := regexp.MustCompile(`issuer listening url=(\S+)`)
+	var match []string
+	if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool {
+		match = listening.FindStringSubmatch(output.String())
+		info, err := os.Stat(tokenFile)
+		return match != nil && err == nil && info.Size() > 0
+	}) {
+		t.Fatalf("dev-oidc-issuer named no URL or wrote no token into %s within a minute:\n%s", tokenFile, output.String())
+	}
+	fmt.Printf("   Dispatch's identity at the listener: %s, minted by dev-oidc-issuer at %s\n", rowKDispatchPrincipal, match[1])
+	return []string{"ENVOY_OIDC_ISSUER=" + match[1], "ENVOY_OIDC_AUDIENCE=" + rowKDispatchAudience, "ENVOY_DISPATCH_PRINCIPAL=" + rowKDispatchPrincipal},
+		[]string{"ENVOY_ACCOUNT_TOKEN_FILE=" + tokenFile}
 }
 
 func rowKHex(t *testing.T, n int) string {
