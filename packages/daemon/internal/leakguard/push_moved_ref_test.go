@@ -177,6 +177,67 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 	}
 }
 
+// A source that names a path relative to the directory git push ran in, HEAD:./f, is read from
+// that directory, GIT_PREFIX, where the push's transport sends the object git resolved for the
+// hook, and from the top of the work tree where a helper is handed the name and resolves it again
+// there. The repository holds sub/f and a top-level f with other contents, and the hook was named
+// sub/f: a local path, an scp-like host:path, file://, ssh://, git:// and ext:: clear; http(s)://,
+// another helper's <helper>::<address> and a remote whose remote.<name>.vcs names a helper read
+// the top-level f and refuse the push as moved, as they do with no GIT_PREFIX at all.
+func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
+	repo := t.TempDir()
+	git := fixturegit.Isolated(t, t.TempDir())
+	git.Run(repo, fixturegit.InitWorkTree("", "main")...)
+	if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, text := range map[string]string{filepath.Join(repo, "sub", "f"): "sub\n", filepath.Join(repo, "f"): "top\n"} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git.Run(repo, "git", "add", "-A")
+	git.Run(repo, "git", "commit", "-qm", "files")
+	git.Run(repo, "git", "config", "remote.hg.vcs", "hg")
+	sub, top := git.Run(repo, "git", "rev-parse", "HEAD:sub/f"), git.Run(repo, "git", "rev-parse", "HEAD:f")
+	for _, tc := range []struct {
+		remote, url string
+		prefix      bool
+		// sends is whether the transport sends sub/f, the object git resolved in sub/.
+		sends bool
+	}{
+		{"origin", filepath.Join(t.TempDir(), "dst.git"), true, true},
+		{"origin", "host.example.invalid:o/r.git", true, true},
+		{"origin", "file:///srv/r.git", true, true},
+		{"origin", "ssh://host.example.invalid/o/r.git", true, true},
+		{"origin", "git://host.example.invalid/o/r.git", true, true},
+		{"origin", "ext::git %s /srv/r.git", true, true},
+		{"origin", "https://host.example.invalid/o/r.git", true, false},
+		{"origin", "http://host.example.invalid/o/r.git", true, false},
+		{"origin", "hg::https://host.example.invalid/o/r", true, false},
+		{"hg", "/srv/r", true, false},
+		{"origin", filepath.Join(t.TempDir(), "dst.git"), false, false},
+	} {
+		t.Run(fmt.Sprintf("%s %s prefix=%t", tc.remote, tc.url, tc.prefix), func(t *testing.T) {
+			env := fixtureenv.Isolated(t.TempDir())
+			if tc.prefix {
+				env = append(env, "GIT_PREFIX=sub/")
+			}
+			guard := New(Options{Env: env})
+			err := guard.RecheckPushRefs(bound(t), PushRequest{Dir: repo, Remote: tc.remote, URL: tc.url, Updates: []Update{{LocalRef: "HEAD:./f", LocalSHA: sub, RemoteRef: "refs/tags/blob", RemoteSHA: noSHA}}})
+			if tc.sends {
+				if err != nil {
+					t.Errorf("a push whose transport sends sub/f: %v, want it cleared", err)
+				}
+				return
+			}
+			if refused := refusal(t, err); refused.By != byMovedRef || len(refused.Lines) != 1 || !strings.Contains(refused.Lines[0], top) {
+				t.Errorf("a push that reads HEAD:./f at the top: got %v, want the moved-ref refusal naming the top-level f %s", refused, top)
+			}
+		})
+	}
+}
+
 // The refs a push's sources can match are read by one git for the whole reread: by the names it
 // is given for at most pushSourcePatternLimit names, and by one listing of every ref, given no
 // name, for more. A git first on the guard's PATH records each git the guard starts

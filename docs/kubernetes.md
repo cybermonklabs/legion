@@ -99,7 +99,7 @@ It carries:
   The build's last step asserts that each wrapper is first on `PATH` with the real binary behind it and that the hook is root's and executable;
 
 - what that hook clears with no check, a push that can only write to a local path:
-  `legion leak-check pre-push` clears it before the leak guard runs, and gives it only the source reread below: exit 0 and nothing printed where no source moved (`Guard.StaysLocal`, `packages/daemon/internal/leakguard/local.go`).
+  `legion leak-check pre-push` clears it before the leak guard runs, and gives it only the source reread below: exit 0 and nothing printed where every source reads as it did, 3 where a source moved, and 2 where a source cannot be read again (`Guard.StaysLocal`, `packages/daemon/internal/leakguard/local.go`).
   A push can only write to a local path when all of these hold:
 
   - the URL git hands the hook begins with `/`, `./`, `../` or `file:///` and holds no `::`, and so does every fetch and push URL of every remote of the repository, read after `insteadOf` and `pushInsteadOf`, the remotes of the legacy `remotes` and `branches` files included;
@@ -117,7 +117,7 @@ It carries:
   Such a push copies bytes already on the pod's disk, and a later push of them to a host through the git wrapper meets the hook again.
   A cleared push runs the destination repository's own hooks, and a hook there that pushes onward runs the real git with no wrapper and no leak guard, since git puts its own exec path (`/usr/lib/git-core`) first on a hook's `PATH`.
   Every other push gets the leak guard, then the push step below where the destination is listed.
-  Every push the hook lets go, a cleared one included, ends with one reread of its sources as git's push resolves them: a source git names by the full name of a ref below `refs/<dir>/` that exists, as it names a branch or a tag, reads that ref; any other source is matched against the local refs first, and read as an object name only where none matches; a source that moved after git named it to the hook is refused.
+  Every push the hook lets go, a cleared one included, ends with one reread of its sources as git's push resolves them: a source git names by the full name of a ref below `refs/<dir>/` that exists, as it names a branch or a tag, reads that ref; any other source is matched against the local refs first, and read as an object name only where none matches, a path relative to the directory the push ran in (`HEAD:./f`) from that directory where the transport sends what git resolved there (a local path, `file://`, ssh, `ext::`), and from the top of the work tree where git's HTTP(S) helper resolves it again there; a source that moved after git named it to the hook is refused.
   A source can still move between that reread and the transport sending the push, after the hook exits;
 
 - the push step that hook runs once the leak guard clears a push that is not local, for a destination on the deployment's trusted list (`prepush-repositories.txt`, [Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod)), which is empty, so that no push runs the step, until the deployment lists a repository:
@@ -221,7 +221,7 @@ It carries:
   `legion leak-check` exits 0 for a write the guard cleared, 3 for one it refused and 2 for either of the other two — the shared check's own statuses — and 128 plus the signal when a SIGINT, SIGTERM or SIGHUP reaches it before it reports the guard's answer, whatever that answer was, and git stops the push on any of them but the first.
   A push can also print one `legion leak-check:` line on standard error if the guard could not read a fork's parent, and one if it could not remove a scratch repository.
   Neither line refuses the push or counts as one of the three answers.
-  `legion leak-check pre-push` exits 0 with nothing printed for a push that can only write to a local path and whose sources did not move, which it clears before the guard runs.
+  `legion leak-check pre-push` exits 0 with nothing printed for a push that can only write to a local path and whose sources read as they did, which it clears before the guard runs; it exits 3 for such a push whose source moved, and 2 for one whose source cannot be read again.
   For a push the guard cleared to a destination on the trusted list, a nonzero push-step status is the hook's; a zero status goes on to the source reread (the push step, above).
   A SIGINT, SIGTERM or SIGHUP that reaches the hook before the push step starts ends the hook with 128 plus the signal and starts no step; one that reaches it while the step runs is sent on to the step, whose 128 plus the signal is then the hook's, as it is for a step that exits 0 after it, and a step that has not ended 240 seconds after it, the length of its own bound, is killed.
   A signal sent to the hook's process alone reaches the step once; a terminal's signal goes to the whole foreground group, the step among it, so the step gets it twice, and the step's `stop` ignores the repeat.

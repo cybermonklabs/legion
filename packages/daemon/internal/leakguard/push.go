@@ -211,13 +211,14 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 
 // RecheckPushRefs reads each source but a deletion's once more, as git's push resolves it
 // (Guard.pushSourceObject), and refuses the push where a source names another object than the one
-// checked. A push over a remote helper resolves each source by name again after the hook returns,
-// so a source can move between the checks and the send; git's native transport, which a push to a
-// local path or over ssh takes, sends the object it named to the hook, and its sources are read
-// again by the same rules. The refs any source can match are read with one git for the whole push
-// (Guard.pushSourceRefs), and a push of deletions alone reads nothing. A read that fails, and a
-// source that is not the full name of a ref below refs/<dir>/ and that two refs of the class that
-// decides match (Guard.pushSourceObject), refuse as a setup failure.
+// checked. A remote helper that is handed each source by name, as git's HTTP(S) helper is,
+// resolves it again after the hook returns, so a source can move between the checks and the send;
+// git's native transport, which a push to a local path or over ssh takes, and a helper that
+// connects git to the remote's own (ext::, fd::) send the object git named to the hook, and their
+// sources are read again by the same rules. The refs any source can match are read with one git
+// for the whole push (Guard.pushSourceRefs), and a push of deletions alone reads nothing. A read
+// that fails, and a source that is not the full name of a ref below refs/<dir>/ and that two refs
+// of the class that decides match (Guard.pushSourceObject), refuse as a setup failure.
 func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 	what := PushName(req.Remote)
 	if !slices.ContainsFunc(req.Updates, func(update Update) bool { return !update.deletion() }) {
@@ -227,11 +228,15 @@ func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 	if err != nil {
 		return &SetupFailure{What: what, Why: "the push's source refs could not be reread", Err: err}
 	}
+	prefix, err := g.pushSourcePrefix(ctx, req)
+	if err != nil {
+		return &SetupFailure{What: what, Why: "the remote's helper could not be read", Err: err}
+	}
 	for _, update := range req.Updates {
 		if update.deletion() {
 			continue
 		}
-		now, err := g.pushSourceObject(ctx, req.Dir, refs, update.LocalRef)
+		now, err := g.pushSourceObject(ctx, req.Dir, prefix, refs, update.LocalRef)
 		if err != nil {
 			return &SetupFailure{What: what, Why: "the source ref " + shownText(update.LocalRef) + " could not be reread", Err: err}
 		}
@@ -242,6 +247,50 @@ func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 		}
 	}
 	return nil
+}
+
+// pushSourcePrefix is the directory, from the top of the work tree, that a source naming a path
+// relative to where git push ran, such as HEAD:./f, is read from (Guard.pushSourceObject). git runs
+// the hook at the top and hands it that directory as GIT_PREFIX. Where the transport sends the
+// object git resolved for the hook (sendsWhatGitNamed) it is GIT_PREFIX; it is "" where a remote
+// helper is handed the source by name and resolves it again at the top, as git's HTTP(S) helper
+// does and as any helper a remote's remote.<name>.vcs names may. Measured with git 2.43.0:
+// HEAD:./f pushed from sub/ sent sub/f over a local path, file://, ssh and ext::, and the
+// top-level f over HTTP, the hook being named sub/f each time.
+func (g *Guard) pushSourcePrefix(ctx context.Context, req PushRequest) (string, error) {
+	prefix := value(g.base(), "GIT_PREFIX")
+	if prefix == "" || !sendsWhatGitNamed(req.URL) {
+		return "", nil
+	}
+	vcs, err := g.gitPushSource(ctx, child{dir: req.Dir}, nil, "config", "--default", "", "--get", "remote."+req.Remote+".vcs")
+	if err != nil || strings.TrimSpace(vcs) != "" {
+		return "", err
+	}
+	return prefix, nil
+}
+
+// sendsWhatGitNamed is whether a push to url sends the objects git resolved for the hook, read as
+// git's transport_get reads url: git's native transport, for a local path, an scp-like host:path,
+// file://, ssh://, git+ssh://, ssh+git:// or git://, and the helpers that connect git to the
+// remote's own, ext:: and fd::. Any other <helper>::<address>, and any other <scheme>:// such as
+// http(s)://, runs a helper that may be handed each source by name.
+func sendsWhatGitNamed(url string) bool {
+	end := 0
+	for end < len(url) {
+		c := url[end]
+		if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || end > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.')) {
+			break
+		}
+		end++
+	}
+	scheme, rest := url[:end], url[end:]
+	switch {
+	case strings.HasPrefix(rest, "::"):
+		return scheme == "ext" || scheme == "fd"
+	case strings.HasPrefix(rest, "://"):
+		return slices.Contains([]string{"file", "ssh", "git+ssh", "ssh+git", "git"}, scheme)
+	}
+	return true
 }
 
 // pushSourceMatches are the refs git's push matches source, the local ref of a pre-push hook's
@@ -326,10 +375,11 @@ func (g *Guard) pushSourceRefs(ctx context.Context, dir string, updates []Update
 // beside refs/heads/main. Otherwise git's push matches the name against the local refs first
 // (remote.c's count_refspec_match), and reads it as an object name only where no ref matches
 // (get_oid), with replacement objects, so a full object name beside a ref one level under refs/ is
-// still the object. One strong match (pushSourceMatches) is the ref git sends; with no strong
-// match, one weak match is; and two of the class that decides are an ambiguous source, which git's
-// push refuses as well.
-func (g *Guard) pushSourceObject(ctx context.Context, dir string, refs map[string]string, source string) (string, error) {
+// still the object; a path in it relative to the directory the push ran in, as in HEAD:./f, is
+// read from prefix (Guard.pushSourcePrefix), "" for the top. One strong match (pushSourceMatches)
+// is the ref git sends; with no strong match, one weak match is; and two of the class that decides
+// are an ambiguous source, which git's push refuses as well.
+func (g *Guard) pushSourceObject(ctx context.Context, dir, prefix string, refs map[string]string, source string) (string, error) {
 	if object, ok := refs[source]; ok {
 		return object, nil
 	}
@@ -340,7 +390,11 @@ func (g *Guard) pushSourceObject(ctx context.Context, dir string, refs map[strin
 	}
 	switch matched {
 	case 0:
-		object, err := g.gitPushSource(ctx, child{dir: dir}, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", source)
+		args := []string{"rev-parse"}
+		if prefix != "" {
+			args = append(args, "--prefix", prefix)
+		}
+		object, err := g.gitPushSource(ctx, child{dir: dir}, nil, append(args, "--verify", "--quiet", "--end-of-options", source)...)
 		return strings.TrimSpace(object), err
 	case 1:
 		return object, nil
