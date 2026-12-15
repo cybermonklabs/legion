@@ -4,11 +4,21 @@ import { BLOCK_ID_ATTRIBUTE } from "./block-id";
 import { moveTheBox } from "./readers-place";
 import { refocusWhenSettled } from "./refocus-when-settled";
 
+/** Where `container`'s visible top stands on the screen: its box's top, under the band its
+ *  computed `scroll-padding-top` keeps clear. The phone reading view keeps its strip's height
+ *  there, since the strip lies over the column's top; a box with no such padding has its own top. */
+export function visibleTop(container: HTMLElement): number {
+  return (
+    container.getBoundingClientRect().top +
+    (Number.parseFloat(getComputedStyle(container).scrollPaddingTop) || 0)
+  );
+}
+
 /**
- * Scrolls `container` so `element` sits at its top, under the band its `scroll-padding-top`
- * keeps clear, as the browser's own `scrollIntoView` places it: the phone reading view keeps its
- * strip's height there, since the strip lies over the column's top. A container already showing
- * the element there is not moved.
+ * Scrolls `container` so `element` sits at its visible top (`visibleTop`), under the band its
+ * `scroll-padding-top` keeps clear. Unlike the browser's own `scrollIntoView`, it reads no
+ * `scroll-margin-top` of the element. A container already showing the element there is not
+ * moved.
  *
  * The move goes through `moveTheBox` (`readers-place.ts`), which records where it left the
  * container: this is the page placing a document it is drawing, so a landing correction
@@ -24,11 +34,7 @@ import { refocusWhenSettled } from "./refocus-when-settled";
  */
 export function scrollElementToTop(element: Element, container: HTMLElement): void {
   // A block a fold hides is measured at its fold, where the reader sees it.
-  const clear = Number.parseFloat(getComputedStyle(container).scrollPaddingTop) || 0;
-  moveTheBox(
-    container,
-    foldAnchor(element).getBoundingClientRect().top - container.getBoundingClientRect().top - clear
-  );
+  moveTheBox(container, foldAnchor(element).getBoundingClientRect().top - visibleTop(container));
 }
 
 /** The dispose of the latest scroll's re-run after the diagrams draw. One waits at a time, as the

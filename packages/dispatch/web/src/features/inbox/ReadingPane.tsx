@@ -452,10 +452,11 @@ function ApprovalBody({
     // alone and a reader reading one is not pulled back up.
     //
     // The start is written straight rather than through `scrollElementToTop`: that one measures
-    // the move against the drawn rects, and where nothing is laid out every rect is zero and
-    // the move computes to nothing. It goes through `putTheBoxAt` all the same, so the write is
-    // recorded as the page's own place-keeping and no landing correction watching this column
-    // reads it as the reader (`readers-place.ts`).
+    // the move against the drawn rects, which are all zero where nothing is laid out, so the move
+    // it computes there is nothing, or on a phone, whose column keeps its strip's band clear as
+    // scroll padding, that band upward: neither is the start. It goes through `putTheBoxAt` all
+    // the same, so the write is recorded as the page's own place-keeping and no landing correction
+    // watching this column reads it as the reader (`readers-place.ts`).
     putTheBoxAt(column, 0);
     // Once for each request, and the hold is what says so: let go here, it answers no to every
     // later pass of this request - a new version of the document, or a read that failed and

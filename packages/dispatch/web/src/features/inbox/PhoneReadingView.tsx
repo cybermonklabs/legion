@@ -153,6 +153,11 @@ export function PhoneReadingView({
       setStripHiddenFor(undefined);
     }
   }, [closeMenu, selectionShown]);
+  // Each row opens with the strip in place, whatever the reader did with it on a row they come
+  // back to: the placement's own scroll of that row leaves the strip where it stands.
+  useLayoutEffect(() => {
+    setStripHiddenFor(undefined);
+  }, [id]);
   const panelRef = useRef<HTMLElement | null>(null);
   const menuRef = useCallback((node: HTMLDivElement | null) => {
     panelRef.current = node;

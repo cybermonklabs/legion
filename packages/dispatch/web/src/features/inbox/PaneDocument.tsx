@@ -61,7 +61,12 @@ import {
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
 import { moveTheBox, placeInView, putTheBoxAt } from "../doc/readers-place";
-import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
+import {
+  cancelBlockScroll,
+  scrollBlockToTop,
+  scrollElementToTop,
+  visibleTop,
+} from "../doc/scroll-block";
 import { askBlockFacts, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { loadedEngine } from "../refs/markdown-engine";
 import type { DocumentOwner as ProjectDocument } from "../refs/routes";
@@ -178,12 +183,26 @@ function boxOf(
  *  comes to its foot, and what is taller than the box comes to its top. What is already in view
  *  moves nothing. In whole pixels, rounded toward what is brought in, since the column scrolls by
  *  whole pixels: a fraction rounded away would leave that fraction outside the box. */
-function leastMove(top: number, bottom: number, box: DOMRect): number {
+function leastMove(top: number, bottom: number, box: VisibleBox): number {
   if (top < box.top) return -Math.ceil(box.top - top);
   if (bottom > box.bottom) {
     return Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - box.top));
   }
   return 0;
+}
+
+/** The part of the column the reader sees on the screen: from its visible top (`visibleTop`),
+ *  under the band its scroll padding keeps clear for the phone's strip, to its foot. */
+interface VisibleBox {
+  readonly bottom: number;
+  readonly height: number;
+  readonly top: number;
+}
+
+function visibleBox(column: HTMLElement): VisibleBox {
+  const { bottom } = column.getBoundingClientRect();
+  const top = visibleTop(column);
+  return { bottom, height: bottom - top, top };
 }
 
 /**
@@ -203,7 +222,7 @@ function bringIntoView(
   if (at === undefined) {
     return;
   }
-  const box = column.getBoundingClientRect();
+  const box = visibleBox(column);
   // A decision's card the base's section placement already shows, whole or cut by the foot,
   // stays where the base leaves it: only a card wholly out of view is brought in.
   if (hiddenOnly && at.top < box.bottom && at.bottom > box.top) return;
@@ -359,9 +378,9 @@ interface EarlyThread {
   readonly theirTurn: RefObject<TheirTurn | undefined>;
 }
 
-/** `element` as the reader's turn: where it stands under the column's top now. */
+/** `element` as the reader's turn: where it stands under the column's visible top now. */
 function turnAt(element: HTMLElement, column: HTMLElement): TheirTurn {
-  return { element, top: element.getBoundingClientRect().top - column.getBoundingClientRect().top };
+  return { element, top: element.getBoundingClientRect().top - visibleTop(column) };
 }
 
 /** Puts the reader's turn back where it stood under the column's top. Given the comment's mark,
@@ -377,7 +396,7 @@ function keepTheirTurn(
   mark?: { readonly content: HTMLElement; readonly selector: string }
 ): void {
   if (!turn.element.isConnected) return;
-  const box = column.getBoundingClientRect();
+  const box = visibleBox(column);
   const kept = turn.element.getBoundingClientRect().top - box.top - turn.top;
   const at = mark === undefined ? undefined : boxOf(mark.content, mark.selector);
   if (at === undefined) {
@@ -1846,10 +1865,10 @@ function DecisionFooterPortal({
   );
 }
 
-/** The first turn of the thread in `host` that reaches into the column's box, which is the turn
- *  the reader is reading, or the thread itself where none does. */
+/** The first turn of the thread in `host` that reaches below the column's visible top, which is
+ *  the turn the reader is reading, or the thread itself where none does. */
 function turnInView(host: HTMLElement, column: HTMLElement): TheirTurn | undefined {
-  const top = column.getBoundingClientRect().top;
+  const top = visibleTop(column);
   const turns = host.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]");
   const element =
     [...turns].find((turn) => turn.getBoundingClientRect().bottom > top) ??

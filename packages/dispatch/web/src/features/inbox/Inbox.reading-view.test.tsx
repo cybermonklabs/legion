@@ -804,6 +804,44 @@ test("at 390 px a strip the reader slid away comes back with the page's write of
   }
 });
 
+// Each row opens with the strip in place. A reader who slid it away on one row, stepped to the
+// next and back, comes back to the strip in place, even where nothing but the placement's own
+// write - which keeps the strip where it stands - scrolls the column once they are back.
+test("at 390 px a row the reader slid the strip away on opens again with its strip in place once they step away and back", async () => {
+  const user = userEvent.setup();
+  const restoreViewport = phoneViewport();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  const getAsk = mockAskReads(SNOOZED_ROWS);
+  const getIssue = mockIssueReads();
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await user.click(shortRow("ask-b"));
+    await screen.findByTestId("inbox-reading-view");
+    viewMark().scrollTop = 600;
+    reportScroll(viewMark());
+    expect(readingStrip()).toHaveAttribute("data-inbox-strip-hidden", "");
+
+    await user.click(within(readingStrip()).getByRole("button", { name: "Next item" }));
+    await waitFor(() => expect(viewRow()).toBe("ask-c"));
+    await user.click(within(readingStrip()).getByRole("button", { name: "Previous item" }));
+    await waitFor(() => expect(viewRow()).toBe("ask-b"));
+    const scroller = viewMark();
+    const placement = holdSection(scroller);
+    moveTheBox(scroller, 600);
+    reportScroll(scroller);
+    expect(readingStrip()).not.toHaveAttribute("data-inbox-strip-hidden");
+    placement.release();
+  } finally {
+    unmount();
+    disarm();
+    restoreViewport();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
 // At 390 px the selection bar stands in the list's own bar's place while a row is marked. A click
 // on a row's mark that moves no focus - a script's, as a browser row sends it - while Inbox options
 // holds the focus is the reader's press all the same: it arms the phone's hand-off between its

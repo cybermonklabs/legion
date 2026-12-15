@@ -903,6 +903,59 @@ test("a wheel in the early stage leaves the reply where the reader left it once 
   }
 });
 
+/** The band the phone reading view keeps clear at the column's top for its strip
+ *  (`scroll-padding-top`, `PhoneReadingView.tsx`). */
+const STRIP_BAND = 44;
+
+// On a phone the strip lies over the column's top, which keeps that band clear as its scroll
+// padding: the placement measures the column's visible top under the band, so the mark it brings
+// in stands under the strip's foot rather than behind it.
+test("in a column that keeps a band clear at its top, the placed thread's mark comes to the band's foot with its first unread reply under it", async () => {
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    scroller.style.scrollPaddingTop = `${STRIP_BAND}px`;
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"] - STRIP_BAND));
+    await placeThread(runtime, view.container);
+    expect(scroller.scrollTop).toBe(MARK_AT - STRIP_BAND);
+    expect(boxOf(view.container, "mark").top).toBe(STRIP_BAND);
+    expect(boxOf(view.container, "root").top).toBeGreaterThanOrEqual(STRIP_BAND);
+    expect(boxOf(view.container, "reply").top).toBeLessThan(COLUMN_HEIGHT);
+  } finally {
+    view.unmount();
+    layout.restore();
+  }
+});
+
+// The turn the reader is reading is the first that reaches below the band, not one whose foot
+// stands behind the strip.
+test("in a column that keeps a band clear at its top, the reader's turn once they have taken the column over is the first below the band, which keeps its line as the thread is placed", async () => {
+  getComment.mockResolvedValue(THREAD_READ);
+  const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    scroller.style.scrollPaddingTop = `${STRIP_BAND}px`;
+    await waitFor(() => expect(scroller.scrollTop).toBe(EARLY_TURNS["comment-2"] - STRIP_BAND));
+    const reply = screen.getByText("Agreed; keep the lease.");
+    act(() => {
+      reply.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -66 }));
+      scroller.scrollTop = 90;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    // The root's foot stands 30 px down the column, behind the strip; the reply 110 px down.
+    expect(boxOf(view.container, "root").bottom).toBe(30);
+    expect(boxOf(view.container, "reply").top).toBe(110);
+    await placeThread(runtime, view.container);
+    expect(boxOf(view.container, "reply").top).toBe(110);
+  } finally {
+    view.unmount();
+    layout.restore();
+  }
+});
+
 test("after the reader's key in the column, a drawing pass that moves the thread scrolls nothing", async () => {
   getComment.mockResolvedValue(THREAD_READ);
   const { runtime, view } = renderPane(issueThread(), drawMarkedSection);
