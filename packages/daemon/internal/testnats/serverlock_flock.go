@@ -7,6 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 // errNoPlainLockFile is the refusal of a lock path that is not a regular file with one link.
@@ -72,8 +76,8 @@ func plainFile(f *os.File, path string) error {
 
 // makeLockFile puts a file of mode 0644 at path, so another user can open it to lock it whatever
 // this user's umask. It makes the file under a name of its own and moves it to path only once its
-// mode is set, so no open finds it with the mode the umask gave it, and the move replaces nothing
-// that is at path already.
+// mode is set, so no open finds it with the mode the umask gave it, and the move takes path only
+// where nothing is there (rolefile.RenameNoReplace).
 func makeLockFile(path string) error {
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
 	if err != nil {
@@ -84,7 +88,9 @@ func makeLockFile(path string) error {
 		err = closed
 	}
 	if err == nil {
-		err = renameNoReplace(f.Name(), path)
+		if err = rolefile.RenameNoReplace(unix.AT_FDCWD, f.Name(), path); err != nil {
+			err = &os.LinkError{Op: "rename", Old: f.Name(), New: path, Err: err}
+		}
 	}
 	if err != nil {
 		_ = os.Remove(f.Name())

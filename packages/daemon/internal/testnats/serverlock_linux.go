@@ -5,10 +5,7 @@ package testnats
 import (
 	"errors"
 	"net"
-	"os"
 	"syscall"
-
-	"golang.org/x/sys/unix"
 )
 
 // externalLockName is the abstract unix socket that is the external server at url's lock: one
@@ -26,12 +23,4 @@ func tryLockExternal(name string) (release func(), held bool, err error) {
 		return nil, false, err
 	}
 	return func() { _ = listener.Close() }, false, nil
-}
-
-// renameNoReplace renames from to to, and fails with EEXIST when anything is at to.
-func renameNoReplace(from, to string) error {
-	if err := unix.Renameat2(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE); err != nil {
-		return &os.LinkError{Op: "rename", Old: from, New: to, Err: err}
-	}
-	return nil
 }
