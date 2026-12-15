@@ -87,11 +87,10 @@ func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, b
 }
 
 // calls is every request the walk sends route at of's values: its path filled (path), with the
-// path's row written as a prefix too where the prefix layer resolves one, and once more for each
-// query key the route declares that takes a value of the fixture, filled from the route's own
-// declaration, which the OpenAPI document is emitted from (declaredQueryKeys). A /api/v1 row
-// declares no query keys there, and ignores a key it does not read, so it is sent the keys its
-// rows read a project, an issue, a session or a search by (sightV1QueryKeys).
+// path's row written as a prefix too where the prefix layer resolves one, once more for each query
+// key the route declares that takes a value of the fixture, filled from the route's own
+// declaration, which the OpenAPI document is emitted from (declaredQueryKeys), and once for each
+// whole query its rows are read by (rowQueries).
 func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	sent := func(path string) []string {
 		var values []string
@@ -106,16 +105,13 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 		short := f.path(route, of, true)
 		calls = append(calls, sightCall{target: short, sent: append(sent(short), sightPrefix(f.value(route, "id", of))), short: true})
 	}
-	// A row that refuses an undeclared query key (undeclaredKeyRefusal) is sent the keys its own
-	// Query declares and no other, whichever version it is served at; where it declares none it is
-	// sent none. Only a row that refuses no undeclared key, which ignores a key it does not read,
-	// is sent the keys its rows read a project, an issue, a session or a search by.
+	// Every row refuses a query key it does not declare, at either version, so a row is sent the
+	// keys its own Query declares and no other, and a row that declares none is sent none. A row
+	// whose rows are read by a query of several keys at once is sent that query whole
+	// (rowQueries).
 	var keys []string
-	switch {
-	case route.Query != nil:
+	if route.Query != nil {
 		keys = declaredQueryKeys(route.Query)
-	case !slices.Contains(route.Refusals, undeclaredKeyRefusal):
-		keys = sightV1QueryKeys
 	}
 	for _, key := range keys {
 		if value, takes := f.sightQueryValue(key, of); takes {
@@ -206,9 +202,6 @@ func sightNormalized(body string, call sightCall) string {
 	}
 	return body
 }
-
-// sightV1QueryKeys are the query keys a /api/v1 row is sent.
-var sightV1QueryKeys = []string{"q", "project", "issue", "session", "ref"}
 
 // rowQueries are the queries some rows read their rows by, filled from of's fixture: a whole query
 // a seed set for the row at of's values (valuesAt, keyed "<method> <pattern> ?") first; then the
