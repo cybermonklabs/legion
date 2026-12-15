@@ -846,8 +846,6 @@ test("a Send whose own row the plugin recorded before the bridge answered its li
     const holding = actOnAttempt(KEY, () => held.promise)
     await session.router().recover()
     held.resolve()
-    await holding
-    await actOnAttempt(KEY, () => undefined)
     expect(session.replies).toEqual([CANNOT_TELL])
     await inbox.settle()
     await until("the write receipt", () =>
