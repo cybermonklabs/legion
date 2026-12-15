@@ -1053,6 +1053,9 @@ describe("the frozen selected-conversation proof", () => {
     expect(stageContentDifferences(unread, "alice", "agent/root")).toEqual([]);
     for (const refuse of [
       (read: typeof stage.authoritative) => {
+        read.reader = "bob";
+      },
+      (read: typeof stage.authoritative) => {
         read.status = 403;
       },
       (read: typeof stage.authoritative) => {
@@ -1071,6 +1074,12 @@ describe("the frozen selected-conversation proof", () => {
       expect(conversationStageDifferences(refused, "alice", "agent/root")).not.toEqual([]);
       expect(stageContentDifferences(refused, "alice", "agent/root")).toEqual([]);
     }
+    const wordless = structuredClone(stage);
+    wordless.authoritative.turns[1].body = "";
+    expect(conversationStageDifferences(wordless, "alice", "agent/root")).toEqual([
+      "selected-agent-current:refresh.drawn.turns.1: the authoritative message has no rendered words",
+    ]);
+    expect(stageContentDifferences(wordless, "alice", "agent/root")).toEqual([]);
     const rename = retention.updates?.find((entry) => entry.kind === "registry-rename");
     if (rename === undefined) throw new Error("missing rename fixture");
     const named = structuredClone(rename);

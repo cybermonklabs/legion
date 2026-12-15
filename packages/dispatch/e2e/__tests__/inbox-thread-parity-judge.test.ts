@@ -745,9 +745,9 @@ describe("the scoring table", () => {
       ["no record", { recorded: true }],
       ["hook count wrong", { hookDelays: 0 }],
       ["unpainted, content differs", { frames: { selected: 4, control: 2 } }],
-      ["content differs", { content: [] }],
+      ["content differs", { content: [], frames: null }],
       ["oracle unread", { oracle: [] }],
-      ["crash after read", { crashedAfterRead: null, frames: null }],
+      ["crash after read", { crashedAfterRead: null }],
       ["paint not captured", { frames: { selected: 4, control: 2 } }],
       ["check failed", { checks: [] }],
       ["later by two or more frames", { frames: { selected: 3, control: 2 } }],
@@ -1354,6 +1354,22 @@ describe("the two-build judge", () => {
     expect(report.reasons[0]).toStartWith(
       "issue-comment/delete: the pairs are not balanced by seat, and base/base's position effect is beyond chance"
     );
+  });
+
+  test("fails a candidate that paints later beyond chance before reporting unbalanced seats as no pass", () => {
+    const both: Outcomes = (arm, pairing, kind, first) =>
+      arm === "candidate" && pairing === "bb" && kind === "issue-comment/delete"
+        ? first === "selected"
+          ? { later: 20 }
+          : { earlier: 20 }
+        : arm === "candidate" && pairing === "ab" && kind === "issue-comment/add"
+          ? { later: 15 }
+          : healthy(arm, pairing, kind, first);
+    const { launch, blocks } = launchOf(both, { split: [145, 125] });
+    const report = judgeLaunch(launch, blocks, BUILDS);
+    expect(report.findings.map(({ step }) => step)).toEqual(["frames", "seats"]);
+    expect(report.verdict).toBe("fail");
+    expect(report.noPassCauses).toEqual([report.reasons[1]]);
   });
 
   test("refuses blocks of another fixed input file, a pair run in two blocks, or one beyond a pairing's pairs", () => {
