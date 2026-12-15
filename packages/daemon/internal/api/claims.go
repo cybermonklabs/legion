@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -176,9 +177,14 @@ func (s *server) registration(ctx context.Context, w http.ResponseWriter, r *htt
 		return true, err
 	case answer = <-answered:
 	}
-	s.claimFailure(w, r, "register", ev.Claim, answer)
-	// The decision stops the agent's process once told the answer is out, so the answer leaves the
-	// server's buffer first.
+	// The decision stops the agent's process once told the answer is out, so the answer leaves whole
+	// first: written with its length stated and flushed, rather than as a chunked body whose last
+	// chunk goes out only when the route returns, after that stop has begun.
+	held := &heldAnswer{header: w.Header()}
+	s.claimFailure(held, r, "register", ev.Claim, answer)
+	w.Header().Set("Content-Length", strconv.Itoa(held.body.Len()))
+	w.WriteHeader(held.status)
+	_, _ = w.Write(held.body.Bytes())
 	_ = http.NewResponseController(w).Flush()
 	written()
 	go func() {
@@ -187,6 +193,28 @@ func (s *server) registration(ctx context.Context, w http.ResponseWriter, r *htt
 		s.logRegistrationEnded(ev.Claim, answer, end)
 	}()
 	return false, nil
+}
+
+// heldAnswer is a writer that keeps the one answer written to it, its status and body, so that
+// registration can state the answer's length before any of it goes out. Its header is the route's
+// own, so what the answer's writer sets there is set on the route's answer.
+type heldAnswer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (h *heldAnswer) Header() http.Header { return h.header }
+
+func (h *heldAnswer) WriteHeader(status int) {
+	if h.status == 0 {
+		h.status = status
+	}
+}
+
+func (h *heldAnswer) Write(b []byte) (int, error) {
+	h.WriteHeader(http.StatusOK)
+	return h.body.Write(b)
 }
 
 // logRegistrationEnded writes the end of a registration's decision whose route answered before it
