@@ -544,99 +544,116 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	t.Logf("walked %d rows, left out %d test hooks; %d blind", walked, hooks, blind)
 }
 
-// writeValues are the rows a write of hiddenWrites names: HIDDEN's, with the thread of HIDDEN's that
-// sightOutsider wrote in (seedOutsidersHiddenRows), or rows nobody holds, each of its own shape.
+// writeValues are the rows a write of hiddenWrites names, HIDDEN's or rows nobody holds, each of its
+// own shape, and the moments its body names, the same at both.
 type writeValues struct {
-	session, ask, document, issue, thread, project string
+	session, thread, ask, document, issue, project string
+	through, until                                 string
+}
+
+// sent is the values v names a row by, in the order an answer is normalized by (sightNormalized): a
+// session's id and an issue's key hold HIDDEN's key, so each is taken out before the key is.
+func (v writeValues) sent() []string {
+	return []string{v.session, v.thread, v.ask, v.document, v.issue, v.project}
 }
 
 // hiddenWrites are the writes of the sightFiltered rows whose handlers hold the rows a write names
 // to its caller's viewer, each with the path and body it is sent at values: a message to a session,
 // a broadcast to it, the caller's mark of the session, an ask, a document, an issue and a thread,
-// the Inbox's narrowing to a project, and a Define of an ask's words.
+// the Inbox's narrowing to a project, and a Define of an ask's words. ready, where it is set,
+// writes the row of HIDDEN's the write changes, in a state the write moves, for sightControl and
+// for the two viewers who do not see HIDDEN (readySnoozes, readyUnpinned, readyThread), and answers
+// the thread it wrote; every other write adds a row of its caller's own.
 var hiddenWrites = []struct {
-	name string
-	at   func(v writeValues) (path string, body any)
+	name  string
+	ready func(t *testing.T, f *sightFixture) string
+	at    func(v writeValues) (path string, body any)
 }{
-	{"POST /api/v1/agents/{session_id}/messages", func(v writeValues) (string, any) {
+	{"POST /api/v1/agents/{session_id}/messages", nil, func(v writeValues) (string, any) {
 		return "/api/v1/agents/" + v.session + "/messages", map[string]any{"body": "A note for the session.", "delivery": "aside"}
 	}},
-	{"POST /api/v2/agents/{session_id}/messages", func(v writeValues) (string, any) {
+	{"POST /api/v2/agents/{session_id}/messages", nil, func(v writeValues) (string, any) {
 		return "/api/v2/agents/" + v.session + "/messages", map[string]any{"body": "A note for the session.", "delivery": "aside"}
 	}},
-	{"POST /api/v1/broadcasts", func(v writeValues) (string, any) {
+	{"POST /api/v1/broadcasts", nil, func(v writeValues) (string, any) {
 		return "/api/v1/broadcasts", map[string]any{"body": "A broadcast for the session.", "delivery": "btw", "session_ids": []string{v.session}}
 	}},
-	{"POST /api/v2/broadcasts", func(v writeValues) (string, any) {
+	{"POST /api/v2/broadcasts", nil, func(v writeValues) (string, any) {
 		return "/api/v2/broadcasts", map[string]any{"body": "A broadcast for the session.", "delivery": "btw", "session_ids": []string{v.session}}
 	}},
-	{"PUT /api/v1/me/agents/{session_id}/state", func(v writeValues) (string, any) {
-		return "/api/v1/me/agents/" + v.session + "/state", map[string]any{"pinned": true}
+	{"PUT /api/v1/me/agents/{session_id}/state", nil, func(v writeValues) (string, any) {
+		return "/api/v1/me/agents/" + v.session + "/state", map[string]any{"read_through": v.through}
 	}},
-	{"PUT /api/v1/me/asks/{id}/snooze", func(v writeValues) (string, any) {
-		return "/api/v1/me/asks/" + v.ask + "/snooze", map[string]any{"snoozed_until": time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)}
+	{"PUT /api/v1/me/asks/{id}/snooze", nil, func(v writeValues) (string, any) {
+		return "/api/v1/me/asks/" + v.ask + "/snooze", map[string]any{"snoozed_until": v.until}
 	}},
-	{"DELETE /api/v1/me/asks/{id}/snooze", func(v writeValues) (string, any) {
+	{"DELETE /api/v1/me/asks/{id}/snooze", readySnoozes, func(v writeValues) (string, any) {
 		return "/api/v1/me/asks/" + v.ask + "/snooze", nil
 	}},
-	{"PUT /api/v1/me/documents/{id}/read", func(v writeValues) (string, any) {
+	{"PUT /api/v1/me/documents/{id}/read", nil, func(v writeValues) (string, any) {
 		return "/api/v1/me/documents/" + v.document + "/read", map[string]any{"version": 1}
 	}},
-	{"PUT /api/v1/me/issues/{key}/state", func(v writeValues) (string, any) {
+	{"PUT /api/v1/me/issues/{key}/state", readyUnpinned, func(v writeValues) (string, any) {
 		return "/api/v1/me/issues/" + v.issue + "/state", map[string]any{"pinned": true}
 	}},
-	{"PUT /api/v1/me/threads/{id}/read", func(v writeValues) (string, any) {
-		return "/api/v1/me/threads/" + v.thread + "/read", map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}
+	{"PUT /api/v1/me/threads/{id}/read", readyThread, func(v writeValues) (string, any) {
+		return "/api/v1/me/threads/" + v.thread + "/read", map[string]any{"read_through": v.through}
 	}},
-	{"POST /api/v1/me/inbox/read", func(v writeValues) (string, any) {
-		return "/api/v1/me/inbox/read", map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano), "project": []string{v.project}}
+	{"POST /api/v1/me/inbox/read", readyThread, func(v writeValues) (string, any) {
+		return "/api/v1/me/inbox/read", map[string]any{"read_through": v.through, "project": []string{v.project}}
 	}},
-	{"POST /api/v1/me/inbox/read-by-type", func(v writeValues) (string, any) {
-		return "/api/v1/me/inbox/read-by-type", map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano),
-			"type": []string{"comment"}, "project": []string{v.project}}
+	{"POST /api/v1/me/inbox/read-by-type", readyThread, func(v writeValues) (string, any) {
+		return "/api/v1/me/inbox/read-by-type", map[string]any{"read_through": v.through, "type": []string{"comment"}, "project": []string{v.project}}
 	}},
-	{"POST /api/v1/me/inbox/dismiss", func(v writeValues) (string, any) {
-		return "/api/v1/me/inbox/dismiss", map[string]any{"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano), "project": []string{v.project}}
+	{"POST /api/v1/me/inbox/dismiss", readyThread, func(v writeValues) (string, any) {
+		return "/api/v1/me/inbox/dismiss", map[string]any{"dismiss_through": v.through, "project": []string{v.project}}
 	}},
-	{"POST /api/v1/me/inbox/dismiss-by-type", func(v writeValues) (string, any) {
-		return "/api/v1/me/inbox/dismiss-by-type", map[string]any{"dismiss_through": time.Now().UTC().Format(time.RFC3339Nano),
-			"type": []string{"comment"}, "project": []string{v.project}}
+	{"POST /api/v1/me/inbox/dismiss-by-type", readyThread, func(v writeValues) (string, any) {
+		return "/api/v1/me/inbox/dismiss-by-type", map[string]any{"dismiss_through": v.through, "type": []string{"comment"}, "project": []string{v.project}}
 	}},
-	{"PATCH /api/v2/me/marks", func(v writeValues) (string, any) {
+	{"PATCH /api/v2/me/marks", readyUnpinned, func(v writeValues) (string, any) {
 		return "/api/v2/me/marks", map[string]any{"items": []map[string]any{{"kind": "issue", "id": v.issue, "pinned": true}}}
 	}},
-	{"PATCH /api/v2/me/marks/{kind}/{id}", func(v writeValues) (string, any) {
+	{"PATCH /api/v2/me/marks/{kind}/{id}", readyUnpinned, func(v writeValues) (string, any) {
 		return "/api/v2/me/marks/issue/" + v.issue, map[string]any{"pinned": true}
 	}},
-	{"POST /api/v1/definitions", func(v writeValues) (string, any) {
+	{"POST /api/v1/definitions", nil, func(v writeValues) (string, any) {
 		return "/api/v1/definitions", map[string]any{"ask_id": v.ask, "words": []string{"tour"}}
 	}},
-	{"POST /api/v2/definitions", func(v writeValues) (string, any) {
+	{"POST /api/v2/definitions", nil, func(v writeValues) (string, any) {
 		return "/api/v2/definitions", map[string]any{"ask_id": v.ask, "words": []string{"tour"}}
 	}},
 }
 
-// holdHiddenWrites sends each write of hiddenWrites, its row of routes by name, once
-// seedOutsidersHiddenRows has given sightOutsider rows of HIDDEN's that the write would change:
+// holdHiddenWrites sends each write of hiddenWrites, its row of routes by name, once its ready has
+// readied the rows it changes:
 //
 //   - as sightRestricted and as sightOutsider at HIDDEN's values, it changes no row of any table
-//     (databaseFingerprint), calls no model, and answers the status and code the same write answers
-//     at rows nobody holds;
-//   - as sightControl, who sees HIDDEN, at HIDDEN's values, it is taken or changes a row, so the
-//     write at those values is one the fingerprint would see.
+//     (databaseFingerprint), calls no model, and answers what the same write answers at rows nobody
+//     holds: one status, one set of headers and one body once the two writes' values are one
+//     placeholder (sightNormalized);
+//   - as sightControl, who sees HIDDEN, at HIDDEN's values, it is taken and changes a row, so the
+//     same write by a viewer its handler failed to hold would change one too.
 func (f *sightFixture) holdHiddenWrites(t *testing.T, tour *routeTour, routes map[string]apiRoute) {
 	t.Helper()
-	hidden := writeValues{session: f.hiddenSession, ask: f.hidden.ask, document: f.hidden.document, issue: f.hidden.issue,
-		thread: f.seedOutsidersHiddenRows(t), project: sightHidden}
-	missing := writeValues{session: "session-nobody-holds-0001", ask: uuid.NewString(), document: uuid.NewString(),
-		issue: sightHidden + "-1999999999", thread: uuid.NewString(), project: "ZNOPE"}
 	for _, write := range hiddenWrites {
 		route, walked := routes[write.name]
 		if !walked {
 			t.Errorf("%s is no sightFiltered write the server mounts", write.name)
 			continue
 		}
+		hidden := writeValues{session: f.hiddenSession, ask: f.hidden.ask, document: f.hidden.document, issue: f.hidden.issue,
+			project: sightHidden}
+		if write.ready != nil {
+			hidden.thread = write.ready(t, f)
+		}
+		now := time.Now().UTC()
+		hidden.through, hidden.until = now.Format(time.RFC3339Nano), now.Add(48*time.Hour).Format(time.RFC3339Nano)
+		missing := writeValues{session: "session-nobody-holds-0001", thread: uuid.NewString(), ask: uuid.NewString(),
+			document: uuid.NewString(), issue: sightHidden + "-1999999999", project: "ZNOPE", through: hidden.through, until: hidden.until}
 		path, body := write.at(hidden)
+		missingPath, missingBody := write.at(missing)
+		call, missingCall := sightCall{target: path, sent: hidden.sent()}, sightCall{target: missingPath, sent: missing.sent()}
 		for _, login := range []string{sightRestricted, sightOutsider} {
 			request := fmt.Sprintf("%s %s at HIDDEN's values as %s", route.Method, path, login)
 			awaitBackgroundWrites(t, f.rig.served)
@@ -647,48 +664,100 @@ func (f *sightFixture) holdHiddenWrites(t *testing.T, tour *routeTour, routes ma
 			if made := len(tour.rewriteModel.Requests()) - calls; made != 0 {
 				t.Errorf("%s made %d model calls, want none", request, made)
 			}
-			missingPath, missingBody := write.at(missing)
 			nobody := dispatchRequest(t, f.rig.handler, route.Method, missingPath, missingBody, login)
-			if answer.Code != nobody.Code || gateRefusalOf(answer).Code != gateRefusalOf(nobody).Code {
-				t.Errorf("%s answered %d %.600s, and at rows nobody holds (%s) %d %.600s; want one status and code",
-					request, answer.Code, answer.Body.String(), missingPath, nobody.Code, nobody.Body.String())
+			held, absent := sightNormalized(answer.Body.String(), call), sightNormalized(nobody.Body.String(), missingCall)
+			if answer.Code != nobody.Code || held != absent || !sightSameHeaders(answer.Header(), call, nobody.Header(), missingCall) {
+				t.Errorf("%s answered %d %v %.600s, and at rows nobody holds (%s) %d %v %.600s; want one answer once each value is a placeholder",
+					request, answer.Code, answer.Header(), held, missingPath, nobody.Code, nobody.Header(), absent)
 			}
 		}
 		awaitBackgroundWrites(t, f.rig.served)
 		before := databaseFingerprint(t, f.rig.database)
 		taken := dispatchRequest(t, f.rig.handler, route.Method, path, body, sightControl)
 		awaitBackgroundWrites(t, f.rig.served)
-		if taken.Code >= http.StatusMultipleChoices && maps.Equal(before, databaseFingerprint(t, f.rig.database)) {
-			t.Errorf("%s %s at HIDDEN's values as %s, who sees HIDDEN, answered %d %.600s and changed no row; want the write taken",
+		if taken.Code/100 != 2 || maps.Equal(before, databaseFingerprint(t, f.rig.database)) {
+			t.Errorf("%s %s at HIDDEN's values as %s, who sees HIDDEN, answered %d %.600s; want the write taken and a row changed",
 				route.Method, path, sightControl, taken.Code, taken.Body.String())
 		}
 	}
 }
 
-// seedOutsidersHiddenRows makes HIDDEN public for a moment, in which sightOutsider comments on
-// HIDDEN's issue and snoozes HIDDEN's ask, as a member who wrote in HIDDEN before it turned private
-// holds rows of it; once HIDDEN is private again, sightControl and alice reply to that comment, so
-// its thread is unread to both viewers. It answers the comment's thread. sightRestricted, whose list
-// names SEEN alone, sees HIDDEN at no moment, so it holds no row of HIDDEN's.
-func (f *sightFixture) seedOutsidersHiddenRows(t *testing.T) string {
+// whileListed runs write while HIDDEN's list names sightOutsider and sightRestricted, and then takes
+// them off it, as a project's list names a person for a time: what each writes in HIDDEN then stays
+// its own row of HIDDEN's, which it may not change once it no longer sees HIDDEN.
+func (f *sightFixture) whileListed(t *testing.T, write func()) {
 	t.Helper()
-	f.hiddenNoLonger(t)
-	thread := seededRowID(t, sightOutsider+"'s comment on HIDDEN's issue", http.StatusCreated,
-		dispatchRequest(t, f.rig.handler, http.MethodPost, "/api/v1/issues/"+f.hidden.issue+"/comments",
-			map[string]any{"body": "A remark on HIDDEN by " + sightOutsider + "."}, sightOutsider))
-	snooze := map[string]any{"snoozed_until": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)}
-	if snoozed := dispatchRequest(t, f.rig.handler, http.MethodPut, "/api/v1/me/asks/"+f.hidden.ask+"/snooze", snooze, sightOutsider); snoozed.Code != http.StatusOK {
-		t.Fatalf("snooze HIDDEN's ask as %s: %d %s", sightOutsider, snoozed.Code, snoozed.Body.String())
+	ctx, by := context.Background(), model.Actor{Kind: "user", ID: "alice"}
+	for _, login := range []string{sightOutsider, sightRestricted} {
+		accessWrite(t, f.rig.database, "name "+login+" on HIDDEN's list", func(tx pgx.Tx) error {
+			_, _, err := access.AddPrincipal(ctx, tx, f.rig.deps.Events, sightHidden, access.PrincipalPerson, login, by)
+			return err
+		})
 	}
-	accessWrite(t, f.rig.database, "make HIDDEN private again", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(context.Background(), tx, f.rig.deps.Events, sightHidden, model.ProjectPrivate,
-			model.Actor{Kind: "user", ID: "alice"})
-		return err
+	write()
+	for _, login := range []string{sightOutsider, sightRestricted} {
+		accessWrite(t, f.rig.database, "take "+login+" off HIDDEN's list", func(tx pgx.Tx) error {
+			_, _, err := access.RemovePrincipal(ctx, tx, f.rig.deps.Events, sightHidden, access.PrincipalPerson, login, by)
+			return err
+		})
+	}
+}
+
+// readyWrite is method at path with body as login, failing t unless it answered status.
+func (f *sightFixture) readyWrite(t *testing.T, method, path string, body any, login string, status int) {
+	t.Helper()
+	if written := dispatchRequest(t, f.rig.handler, method, path, body, login); written.Code != status {
+		t.Fatalf("%s %s as %s: %d %s, want %d", method, path, login, written.Code, written.Body.String(), status)
+	}
+}
+
+// readySnoozes snoozes HIDDEN's ask for sightControl, sightOutsider and sightRestricted, so each
+// holds a snooze an un-snooze ends.
+func readySnoozes(t *testing.T, f *sightFixture) string {
+	t.Helper()
+	path := "/api/v1/me/asks/" + f.hidden.ask + "/snooze"
+	snooze := func(login string) {
+		f.readyWrite(t, http.MethodPut, path, map[string]any{"snoozed_until": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339Nano)},
+			login, http.StatusOK)
+	}
+	f.whileListed(t, func() {
+		snooze(sightOutsider)
+		snooze(sightRestricted)
 	})
-	for _, login := range []string{sightControl, "alice"} {
-		seededRowID(t, login+"'s reply to "+sightOutsider+"'s comment", http.StatusCreated,
-			dispatchRequest(t, f.rig.handler, http.MethodPost, "/api/v1/issues/"+f.hidden.issue+"/comments",
-				map[string]any{"body": "A reply on HIDDEN by " + login + ".", "reply_to": thread}, login))
+	snooze(sightControl)
+	return ""
+}
+
+// readyUnpinned writes HIDDEN's issue unpinned for sightControl, sightOutsider and sightRestricted,
+// so a pin moves each one's state of it.
+func readyUnpinned(t *testing.T, f *sightFixture) string {
+	t.Helper()
+	path := "/api/v1/me/issues/" + f.hidden.issue + "/state"
+	f.whileListed(t, func() {
+		f.readyWrite(t, http.MethodPut, path, map[string]any{"pinned": false}, sightOutsider, http.StatusOK)
+		f.readyWrite(t, http.MethodPut, path, map[string]any{"pinned": false}, sightRestricted, http.StatusOK)
+	})
+	f.readyWrite(t, http.MethodPut, path, map[string]any{"pinned": false}, sightControl, http.StatusOK)
+	return ""
+}
+
+// readyThread writes a thread on HIDDEN's issue that sightOutsider begins and sightRestricted,
+// sightControl and alice, last, reply in, so it is unread to each of the three and in each one's
+// Inbox, and answers the thread.
+func readyThread(t *testing.T, f *sightFixture) string {
+	t.Helper()
+	comments := "/api/v1/issues/" + f.hidden.issue + "/comments"
+	reply := func(thread, login string) {
+		seededRowID(t, login+"'s reply in a thread of HIDDEN's", http.StatusCreated, dispatchRequest(t, f.rig.handler, http.MethodPost, comments,
+			map[string]any{"body": "A reply on HIDDEN by " + login + ".", "reply_to": thread}, login))
 	}
+	var thread string
+	f.whileListed(t, func() {
+		thread = seededRowID(t, sightOutsider+"'s comment on HIDDEN's issue", http.StatusCreated, dispatchRequest(t, f.rig.handler,
+			http.MethodPost, comments, map[string]any{"body": "A remark on HIDDEN by " + sightOutsider + "."}, sightOutsider))
+		reply(thread, sightRestricted)
+	})
+	reply(thread, sightControl)
+	reply(thread, "alice")
 	return thread
 }
