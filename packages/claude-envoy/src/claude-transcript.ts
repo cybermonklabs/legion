@@ -1109,6 +1109,7 @@ export function claudeTranscriptRowSync(
   let reader: Reader | undefined
   let closed = false
   const directoriesSynced = new Set<string>()
+  const cleared = new Set<string>()
   const decoder = new TextDecoder()
   let running: Promise<unknown> = Promise.resolve()
 
@@ -1193,7 +1194,8 @@ export function claudeTranscriptRowSync(
     if (start === undefined) return undefined
     const { inode } = current
     const failed = failures.of(inode)
-    if (failed !== undefined && (failed.directory || start < failed.size)) return "failed"
+    if (failed !== undefined && !cleared.has(inode) && (failed.directory || start < failed.size))
+      return "failed"
     try {
       await current.handle.sync()
     } catch {
@@ -1206,6 +1208,7 @@ export function claudeTranscriptRowSync(
       await failures.record({ file: inode, size: after, directory: false }).catch(() => undefined)
       return "failed"
     }
+    cleared.add(inode)
     if (directoriesSynced.has(inode)) return "synced"
     const directory = await files.open(dirname(path))
     try {
