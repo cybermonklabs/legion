@@ -1,15 +1,15 @@
 name: CI (main bypass check)
 
 # The backstop for a commit that reached main without the merge queue: an administrator's merge, a
-# direct push, a ruleset bypass. ci.yaml runs on no push, and its daily scheduled run reaches
-# such a commit only within a day, at main's tip then; this check
-# tests it at its push. On every push to main this workflow
-# reads the push's head alone, decides whether a passing run already tested it — the merge
-# queue's run of that head, or the run of a merge-train group whose landing the head ends
-# (.github/scripts/main-bypass-check.sh) — and when none did, starts ci.yaml on main by
-# workflow_dispatch, where `changes` selects every job. That one run tests main's tip, which
-# contains the head, so one run answers for the whole push; the job summary holds what the check
-# read of the head.
+# direct push, a ruleset bypass. ci.yaml runs on no push
+# (.github/ci-notes/ci-job-targets.md#routes-and-events says why), and its
+# daily scheduled run reaches such a commit only within a day, at main's tip then
+# (.github/ci-notes/ci-job-targets.md#concurrency-and-check-names); this check
+# tests it at its push. On every push to main this workflow reads the push's head alone and decides
+# whether the merge queue tested it or it ends a passing merge-train group's landing
+# (.github/scripts/main-bypass-check.sh). Otherwise it dispatches ci.yaml on main's tip, whose
+# full route tests the push's head with the other commits on that tip. The job summary holds what
+# the check read of the head.
 #
 # Why the head alone answers for the push: a passing run of the tree the head names tested main
 # as the push leaves it, every commit the push carried included. The queue lands a group by
@@ -59,11 +59,11 @@ jobs:
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # The dispatch of ci.yaml needs `actions: write`, and `gh run list`, the runs list of ci.yaml
-    # and `gh run download` need no more than that; nothing here needs another scope. The checkout
-    # and the history fetches need no `contents: read`, because this repository is public and
-    # GitHub serves a public repository's git data to any valid token, and the check-runs reads are
-    # the one `.github/workflows/ci.yaml#cancel-started` makes under the same one scope.
+    # The dispatch of ci.yaml needs `actions: write`, and `gh run list` needs no more than that;
+    # nothing here needs another scope. The checkout needs no `contents: read`, because this
+    # repository is public and GitHub serves a public repository's git data to any valid token,
+    # and the run list it reads is the one the cancel act of ci.yaml's targets job reads under the
+    # same one scope.
     permissions:
       actions: write
     steps:
@@ -89,17 +89,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.after }}
           HEAD_MESSAGE: ${{ github.event.head_commit.message }}
-          # The commit main pointed at before this push. The decision reads it (a group's landing
-          # this push did not continue does not count), and the dispatched run's envoy-go-build
-          # compares every migration it held with main's tip (ci.yaml's migration-base input), so
-          # an edit any commit of the push made is judged, not only the head's.
+          # The commit main pointed at before this push: the dispatched run's checks of the change
+          # base compare main's tip with it (ci.yaml's migration-base input), so an edit any
+          # commit of the push made is judged, not only the head's.
           BASE_SHA: ${{ github.event.before }}
         run: |
           # Every call below waits out a spent API budget within this job's limit, and fails by
           # name past it.
           source .github/scripts/gh-read.sh
           # The merge-group runs at the push's head. `--workflow ci.yaml` is what holds the list
-          # to this repository's router; the decision reads each run's headSha itself, so a run
+          # to this repository's main CI workflow; the decision reads each run's headSha itself, so a run
           # this filter returned for another commit is no run of this head.
           RUNS=$(gh_wait_reset gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --event merge_group \
             --commit "$HEAD_SHA" --limit 20 --json conclusion,headSha,workflowName)

@@ -1107,8 +1107,8 @@ const tmuxPauseUnavailable = "pause unavailable: runtime: tmux\n"
 // productionCheckTesterLine is the production-check line `legion config check` prints
 // for a project that names no `production_check` and so gets the tester, defaultStepsTodayLine
 // the default-steps line it prints for a project that names no `default_steps` and so runs
-// today's line, projectLines the two together, and deploysIgnoredLine the warning it prints, and
-// boot logs, for one that still sets `deploys`.
+// today's serial line, projectLines the two together, and deploysIgnoredLine the warning it prints,
+// and boot logs, for one that still sets `deploys`.
 func productionCheckTesterLine(key string) string {
 	return "projects." + key + ".production_check: tester — a merge that closes one of its issues opens a production check the tester works\n"
 }
@@ -1363,12 +1363,12 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 }
 
 // `legion config check` prints each project's `default_steps` beside its `production_check`, in
-// key order: the steps the file names, and today's line up to the owner's acceptance for the
-// project that names none, each list as the file would write it.
+// key order: the steps the file names, and today's serial line up to the owner's acceptance for
+// the project that names none, each list as the file would write it.
 func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
-	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, \"reviewer\"]\n")
+	config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, reviewer, tester]\n")
 
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
@@ -1376,10 +1376,23 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	const runs = " — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it\n"
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
 		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
-		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer]" + runs +
+		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, tester]" + runs +
 		modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	}
+
+	for _, joined := range []string{"tester+reviewer", "reviewer+tester"} {
+		config := projectsConfig(t, "projects:\n  DEMO: {}\n  OTHER:\n    default_steps: [implementer, \""+joined+"\"]\n")
+		out.Reset()
+		errb.Reset()
+		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+		want := "legion config check: projects.OTHER.default_steps: task default runs the steps " + joined +
+			" together, at steps 2 to 3. This release of Legion does not carry it out yet.\n"
+		if code != 1 || out.Len() != 0 || errb.String() != want {
+			t.Fatalf("joined default_steps %s: exit code = %d, stdout %q, stderr %q; want 1, no stdout and %q",
+				joined, code, out.String(), errb.String(), want)
+		}
 	}
 }
 
@@ -2834,9 +2847,9 @@ func TestTheStateLineCountsEachOpenCheckOfAnIssue(t *testing.T) {
 //   - a read time and no merge state -> `read <time> with no merge state`
 //   - no merge state and no read time -> `no read recorded for this head`
 //
-// and names the pull request of the issue's set whose head the wait is on, with its repository
-// when that is not the repository of the issue's `pullRequest`, so the line never names one pull
-// request's number beside another's head.
+// and names the merging task's pull request when its wait matches the issue's, else the pull
+// request of the issue's set whose head the wait is on. It names the repository when that is not
+// the repository of the issue's `pullRequest`, so one pull request's number never names another's head.
 func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// No admission block: the line reads the issues alone, and an issue at reviewing or
@@ -2882,10 +2895,10 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 		`"headUpdatedAt":"2026-10-18T12:00:00Z","checkRuns":1}}`
 	// An issue whose record holds no `mergeWait`.
 	working := `"LEGION-207":{"key":"LEGION-207","generation":1,"phase":"implementing","status":"in_progress"}`
-	// LEGION-215's `pullRequest` is its own acme/widgets#1310 and its set holds that one and
-	// acme/deploy#77, which it links in Dispatch. `pullRequest` stays the own pull request
-	// whichever of the two the round waits on (projection's Project), while `mergeWait` is the
-	// round of the newest open pull request of the set (mergeWaitView), so its head may be either.
+	// The linked-set issue has no plan rows: its `pullRequest` is its own acme/widgets#1310 and its set
+	// holds that one and acme/deploy#77, which it links in Dispatch. `pullRequest` stays the own
+	// pull request whichever of the two the round waits on (projection's Project), while
+	// `mergeWait` follows the newest open pull request of the set (mergeWaitView).
 	ownHead, linkedHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	linkedSet := `"LEGION-215":{"key":"LEGION-215","generation":1,"phase":"reviewing","status":"needs_review",` +
 		`"pullRequest":{"repo":"acme/widgets","number":1310,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
@@ -2895,6 +2908,17 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
 	waitsOnOwn := linkedSet + `"mergeWait":{"waitsOn":"` + ownHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
 		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}}`
+	// Both pull requests share a head, but the merging task's own is the higher number.
+	// The set's first head match must not replace the task's identity.
+	sameHeadWait := `{"waitsOn":"` + ownHead + `","mergeState":"behind","stateReadAt":"2026-10-19T09:15:00Z",` +
+		`"headUpdatedAt":"2026-10-18T16:00:00Z","checkRuns":1}`
+	waitsOnMergingTask := `"LEGION-216":{"key":"LEGION-216","generation":1,"phase":"reviewing","status":"needs_review",` +
+		`"pullRequest":{"repo":"acme/widgets","number":1311,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
+		`"pullRequests":[{"repo":"acme/widgets","number":1311,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","task":"a","linked":false},` +
+		`{"repo":"acme/widgets","number":1312,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved","task":"a","linked":false}],` +
+		`"tasks":[{"id":"a","state":"running","needs":[],"kind":"step","position":2,"phase":"reviewing","role":"reviewer","counts":{"pass":1,"rounds":0},` +
+		`"pullRequest":{"repo":"acme/widgets","number":1312,"head":"` + ownHead + `","state":"open","mergeState":"behind","reviewDecision":"approved"},` +
+		`"mergeWait":` + sameHeadWait + `}],"mergeWait":` + sameHeadWait + `}`
 	for _, tc := range []struct {
 		name, issues, want string
 	}{
@@ -2942,6 +2966,11 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 			name:   "a wait on the issue's own pull request names its number alone",
 			issues: `{` + waitsOnOwn + `}`,
 			want:   "merge waits: 1; the oldest head, LEGION-215 #1310, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
+		},
+		{
+			name:   "the merging task names its own pull request when two share a head",
+			issues: `{` + waitsOnMergingTask + `}`,
+			want:   "merge waits: 1; the oldest head, LEGION-216 #1312, head aaaaaaa, GitHub said behind, read 2026-10-19T09:15:00Z\n",
 		},
 		{name: "none waiting", issues: `{` + working + `}`, want: "merge waits: none\n"},
 		{name: "no issues", issues: `{}`, want: "merge waits: none\n"},
@@ -3966,6 +3995,27 @@ func TestPlainStateNamesEachLiveRepositoryGitHubDidNotReadOrAnAppIsMissingFrom(t
 		if strings.Contains(out, "repository "+repo) {
 			t.Errorf("legion state printed %q, which names %s: it has no read error and no App missing", out, repo)
 		}
+	}
+}
+
+// Plain `legion state` prints a declared wait's text, which its worker wrote, as terminalText:
+// an ESC in it cannot clear the operator's screen, and a line break in it cannot add a line that
+// reads as another wait.
+func TestPlainStateShowsAWaitsTextAsTerminalText(t *testing.T) {
+	// Not parallel: plainStateOf sets environment variables of the whole process and changes its working directory.
+	served := `{"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
+		`"pendingStatusWrites":[],"issues":{"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress",` +
+		`"waits":[{"id":"wait-1","issue":"LEGION-208","generation":1,"task":"a","kind":"step","position":1,"attempt":1,` +
+		`"claim":"legion-legion-legion-208-implementer","waitingOn":"the check\u001b[2J\nwait wait-2: LEGION-1 forged",` +
+		`"wakeAt":"2026-11-27T22:30:00Z","declaredAt":"2026-11-27T21:30:00Z","takenEntry":1}]}}}`
+	out := plainStateOf(t, served)
+	want := "wait wait-1: LEGION-208 task a step 1 attempt 1, claim legion-legion-legion-208-implementer; " +
+		`declared 2026-11-27T21:30:00Z; wake 2026-11-27T22:30:00Z; the check\x1b[2J\nwait wait-2: LEGION-1 forged` + "\n"
+	if !strings.Contains(out, want) {
+		t.Fatalf("legion state printed %q, want the line %q", out, want)
+	}
+	if strings.ContainsRune(out, '\x1b') || strings.Contains(out, "\nwait wait-2") {
+		t.Fatalf("legion state printed %q, which holds the worker's raw ESC or its forged line", out)
 	}
 }
 
