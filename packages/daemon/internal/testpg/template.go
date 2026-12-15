@@ -28,9 +28,9 @@ const Project = "LEGION"
 
 // Clone returns a separate database carrying every migration. Main migrates one initial
 // schema; testdb.Template clones it, bounds the pools, and waits for all cleanup. When the test
-// ends, before the clone is dropped, the test fails for each statement the daemon's code sent to it
-// that changed a pull request's base or state from a function other than
-// sqlcheck.BaseStateWriter (sqlcheck.BaseStateViolations).
+// ends, before the clone is dropped, the test fails for each write of a pull request's base or
+// state the daemon's code sent to it that the database refused to count as the engine's write
+// path's (sqlcheck.BaseStateViolations).
 func Clone(t testing.TB, prefix string) string {
 	t.Helper()
 	dsn := shared.Clone(t, prefix)
@@ -88,6 +88,24 @@ func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		t.Fatalf("open a pool on the cloned database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+// OpenPool opens a pool of its own on dsn, closed when the test ends; sqlcheck.Process sees its
+// statements, so a fixture written through it is the test's own to the base and state check
+// (sqlcheck.BaseStateViolations) and a read the daemon's code sends through it is judged.
+func OpenPool(t testing.TB, dsn string) *pgxpool.Pool {
+	t.Helper()
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("configure a pool: %v", err)
+	}
+	config.ConnConfig.Tracer = sqlcheck.Process
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open a pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
 	return pool

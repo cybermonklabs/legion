@@ -62,7 +62,15 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		e.logUnappliedSettlement(ctx, fact, *pr, candidate)
 		if pr.Run != nil {
 			*pr = settled
-			if err := e.store.PutPullRequest(ctx, tx, *pr); err != nil {
+			// The row is written back as it was read, its head run apart: the database refuses a
+			// move of the base or the state under this mark (record.MarkPullRequestWrite).
+			unmark, err := record.MarkPullRequestWrite(ctx, tx, record.PullRequestWriteBack)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			err = e.store.PutPullRequest(ctx, tx, *pr)
+			unmark()
+			if err != nil {
 				return intake.Result{}, err
 			}
 		}

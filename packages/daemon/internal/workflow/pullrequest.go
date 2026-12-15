@@ -98,7 +98,15 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 			}
 		}
 	}
-	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
+	// The engine's one path that may move a pull request's base or state names itself for the
+	// database, which refuses a move by any other writer (record.MarkPullRequestWrite).
+	unmark, err := record.MarkPullRequestWrite(ctx, tx, record.PullRequestWriteMove)
+	if err != nil {
+		return err
+	}
+	err = e.store.PutPullRequest(ctx, tx, pr)
+	unmark()
+	if err != nil {
 		return err
 	}
 	if err := e.askMergeStateOfMove(ctx, tx, recorded, pr); err != nil {

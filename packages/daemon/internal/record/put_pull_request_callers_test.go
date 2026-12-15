@@ -20,7 +20,8 @@ var putPullRequestCallers = []string{
 }
 
 // PutPullRequest's upsert is the one statement that may change a pull request's base or state
-// (sqlcheck.BaseStateWriter, which testpg's clones hold every test to), and only the engine's write
+// (the database refuses a write of either column under no mark of that path: testpg's clones carry
+// the log sqlcheck.InstallBaseStateLog adds), and only the engine's write
 // path and the three callers that write back a row unchanged name it: a new caller would move a
 // pull request's base, or reopen it, without the merge-state read a shared fact's read of the open
 // pull requests on a base relies on (treelock.ProjectReadOfBase). The control is that the scan finds

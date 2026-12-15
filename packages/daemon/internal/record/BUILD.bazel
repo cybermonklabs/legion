@@ -46,6 +46,7 @@ go_library(
         "priority.go",
         "project.go",
         "pull_request_links.go",
+        "pull_request_write.go",
         "quiet.go",
         "record.go",
         "release_retries.go",

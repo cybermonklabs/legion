@@ -636,6 +636,11 @@ func recordAskEnd(ctx context.Context, store record.Store, tx pgx.Tx, issue reco
 	}
 	own.SentLaunch = reached
 	pr.MergeForward = &own
+	unmark, err := record.MarkPullRequestWrite(ctx, tx, record.PullRequestWriteBack)
+	if err != nil {
+		return err
+	}
+	defer unmark()
 	return store.PutPullRequest(ctx, tx, *pr)
 }
 

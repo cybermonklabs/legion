@@ -59,7 +59,7 @@ func (r Read) String() string {
 }
 
 // Tracer records the reads of tree state across the project that the daemon's code sends on the
-// pools it is put on (pgx.QueryTracer and pgx.BatchTracer).
+// pools it is put on (pgx.QueryTracer, pgx.BatchTracer and pgx.CopyFromTracer).
 type Tracer struct {
 	// All classes every statement, not only one sent where treelock.ProjectRead refuses: a test
 	// that asks whether a call reads tree state project-wide at all sets it.
@@ -86,8 +86,8 @@ func (t *Tracer) Sent() int {
 // every daemon they boot; Check fails the test binary on what it records.
 var Process = &Tracer{}
 
-func (t *Tracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	t.trace(ctx, data.SQL, data.Args)
+func (t *Tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	t.trace(ctx, database(conn), data.SQL, data.Args)
 	return ctx
 }
 
@@ -97,29 +97,52 @@ func (*Tracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatc
 	return ctx
 }
 
-func (t *Tracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	t.trace(ctx, data.SQL, data.Args)
+func (t *Tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	t.trace(ctx, database(conn), data.SQL, data.Args)
 }
 
 func (*Tracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// trace notes who sent sql where it names pull_requests (writers), and records it when it reads
-// tree state project-wide, or cannot be classed, the daemon's code, not a test's, sent it, and the
-// allow table does not admit its sender.
-func (t *Tracer) trace(ctx context.Context, sql string, args []any) {
+// TraceCopyFromStart notes who sent a COPY, as it notes a statement: PostgreSQL logs its text
+// (copyText) where it writes a pull request's base or state (BaseStateViolations).
+func (t *Tracer) TraceCopyFromStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	if t == Process {
+		_, sender, product := senders()
+		noteSent(database(conn), copyText(data), sender, product)
+	}
+	return ctx
+}
+
+func (*Tracer) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
+
+// database is the name of the database conn is connected to, which keys what the trace notes of a
+// write: every test of a binary clones a database of its own, and one statement's text serves
+// them all, so a note of one clone's statement would answer for another's.
+func database(conn *pgx.Conn) string {
+	if conn == nil {
+		return ""
+	}
+	return conn.Config().Database
+}
+
+// trace notes who sent each statement Process sees, and the caller of each write of record's
+// upsert (noteSent, notePut), and records a statement when it reads tree state project-wide, or
+// cannot be classed, the daemon's code, not a test's, sent it, and the allow table does not admit
+// its sender.
+func (t *Tracer) trace(ctx context.Context, database, sql string, args []any) {
 	refused := treelock.ProjectRead(ctx) != nil
 	held := treelock.HeldOf(ctx)
 	taken := held != nil && held.Mark()
 	t.mu.Lock()
 	t.sent++
 	t.mu.Unlock()
-	names := strings.Contains(sql, "pull_requests")
-	if !refused && !t.All && !names {
+	if !refused && !t.All && t != Process {
 		return
 	}
 	callers, sender, product := senders()
-	if names && t == Process && product {
-		noteWriter(sql, sender)
+	if t == Process {
+		noteSent(database, sql, sender, product)
+		notePut(database, args)
 	}
 	if !refused && !t.All {
 		return
@@ -319,6 +342,7 @@ func senders() ([]string, string, bool) {
 // querier reads rows, as a pool does.
 type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 // schema is what Load read of the database: the tables of tree state, by name; the database's own

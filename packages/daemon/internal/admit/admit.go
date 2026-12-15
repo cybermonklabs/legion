@@ -2353,7 +2353,13 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			// (record.Store.ClearGeneration), since its replay would put the old fence back; the write
 			// deletes the run's own memory.
 			pr.Run = nil
-			if err := a.store.PutPullRequest(ctx, tx, *pr); err != nil {
+			unmark, err := record.MarkPullRequestWrite(ctx, tx, record.PullRequestWriteBack)
+			if err != nil {
+				return err
+			}
+			err = a.store.PutPullRequest(ctx, tx, *pr)
+			unmark()
+			if err != nil {
 				return fmt.Errorf("carry pull request to re-admitted orphan %s: %w", stored.Key, err)
 			}
 		}

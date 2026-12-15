@@ -2522,6 +2522,11 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	// moves it to another. No task and no link is written: a row's task is the task whose branch it
 	// is on and its link the link its issue holds, each read at each read.
 	var issue string
+	reset, err := markPut(ctx, tx)
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	defer reset()
 	err = tx.QueryRow(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
