@@ -1,0 +1,11 @@
+kind: Changed
+custom:
+  Issue: pr9505
+body: |-
+  The skill-scenarios rig's `askgate` scenario needs each label other than `off` built with
+  `rig.sh profile <label> <checkout> --envoy-json <file>`, the file holding
+  `{"askgate":{"enabled":true}}`, and `off` built with `{"askgate":{"enabled":false}}`; a run of a
+  label that says otherwise is refused. pi-envoy's AskGate is now off unless the session's
+  envoy.json turns it on, so every other scenario's label built from this checkout on runs with
+  no AskGate unless its envoy.json turns it on, and a comparison with a label built before this
+  change also measures AskGate's removal.

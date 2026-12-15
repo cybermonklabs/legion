@@ -6,7 +6,6 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -18,6 +17,7 @@ import {
   documentSurfaceHandlers,
   renderProofDocument,
 } from "../../__tests__/proof-document";
+import { statesOf } from "../../__tests__/registry-states";
 import type { Agent, Ask, AskRead, IssueReferenceSummary } from "../../api/types";
 import { statusGlyphElement } from "../../components/status-glyph";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -365,6 +365,18 @@ const reviewing: Agent = {
   title: "Reviewer",
 };
 
+/** The listener lists `agents`: the page's states read answers the rows of the sessions and the
+ *  roles its query names, as the server does. */
+function listening(agents: Agent[]): void {
+  answerRequests(
+    http.get("/api/v1/agents/states", async ({ request }) => {
+      const query = new URL(request.url).searchParams;
+      const items = await statesOf(agents)(query.getAll("id"), query.getAll("role"));
+      return Response.json({ items, limit: 100, offset: 0, total: items.length });
+    })
+  );
+}
+
 // R4 and R5 in the editor, as a rendered body reads them: a party's mention - the editor offers
 // its address as a mention - is drawn as `@` and the current name, a link with `@` words to
 // anything but a party is left as its words, a known person is drawn as their login and no link,
@@ -373,7 +385,7 @@ const reviewing: Agent = {
 // does.
 test("the live editor draws a mention as @ and the party's current name, a person as their login and a role as its token", async () => {
   const queryClient = seededQueryClient();
-  queryClient.setQueryData(["agents"], [renamed, reviewing]);
+  listening([renamed, reviewing]);
   queryClient.setQueryData(["users"], [{ login: "dana@example.test" }]);
   const { editors, sync, view } = renderProofDocument({ queryClient });
   const address = `dispatch://agent/${SESSION}`;
@@ -421,7 +433,7 @@ test("the live editor draws a mention as @ and the party's current name, a perso
 // name and the second in `mentions` as the mention sign and that name - never one for the other.
 test("the host answers a mention the editor offers in the map the editor draws mentions from", async () => {
   const queryClient = seededQueryClient();
-  queryClient.setQueryData(["agents"], [renamed]);
+  listening([renamed]);
   const { editors, sync, view } = renderProofDocument({ queryClient });
   const address = `dispatch://agent/${SESSION}`;
 
@@ -450,7 +462,7 @@ test("the host answers a mention the editor offers in the map the editor draws m
 // same address written as its own link's words is still a link in those words.
 test("the live editor draws a mention of a known session with no title as @ and its short form", async () => {
   const queryClient = seededQueryClient();
-  queryClient.setQueryData(["agents"], [{ ...renamed, title: "" }]);
+  listening([{ ...renamed, title: "" }]);
   const { editors, sync, view } = renderProofDocument({ queryClient });
   const address = `dispatch://agent/${SESSION}`;
 

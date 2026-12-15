@@ -25,8 +25,9 @@ import (
 // That test costs link rows × own nodes: Postgres does not hash an array an InitPlan reads, so it
 // compares each link row with the own nodes in turn, here each of 10,000 link rows with the 2,042
 // rows of targets. A bound on the read's time alone cannot fail on a fast machine, as the times
-// oneRowPerNode's comment gives show; the plan shows which form the statement takes on any
-// machine.
+// oneRowPerNode's comment gives show, and the rows the read's plans handle grow no faster with the
+// array than with the anti-join (referencesGrowthBound), since its comparisons are made inside one
+// expression; the plan shows which form the statement takes on any machine.
 //
 // The statement is the one the server builds and binds (referencesInStatement), explained as the
 // planner plans it for the server, with no setting of its own (explaintest.ExplainBuffered). Both

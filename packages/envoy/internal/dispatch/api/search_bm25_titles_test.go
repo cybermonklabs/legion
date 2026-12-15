@@ -229,3 +229,30 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 	}
 	return answer
 }
+
+// bm25ReadReplacingOwnerFilter is read, a one-project BM25 read of the present, with each copy of
+// its owner filter (searchBM25OwnerFilter, bound to the read's own viewer) replaced by
+// replace(filter). It fails tb unless read holds the filter and the replacement changes it.
+func bm25ReadReplacingOwnerFilter(tb testing.TB, read string, replace func(filter string) string) string {
+	tb.Helper()
+	filter := searchBM25OwnerFilter(searchOneProject, searchParam(searchBM25ReadParams(searchSince).viewer))
+	if !strings.Contains(read, filter) {
+		tb.Fatal("the BM25 read holds no owner filter to replace")
+	}
+	replaced := replace(filter)
+	if replaced == filter {
+		tb.Fatal("the replacement leaves the BM25 read's owner filter as it is")
+	}
+	return strings.ReplaceAll(read, filter, replaced)
+}
+
+// bm25ReadWithoutOwnerFilter is read with its owner filter replaced by a stub every row passes,
+// the control of a test that the filter keeps a row out. The stub still names the project ($2)
+// and the viewer, which no other part of the read names: the read goes over pgx's simple
+// protocol, which refuses an argument the text does not name.
+func bm25ReadWithoutOwnerFilter(tb testing.TB, read string) string {
+	tb.Helper()
+	return bm25ReadReplacingOwnerFilter(tb, read, func(string) string {
+		return "($2::text is not null and " + searchParam(searchBM25ReadParams(searchSince).viewer) + "::text is not null)"
+	})
+}

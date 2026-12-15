@@ -115,9 +115,8 @@ func (a routeAnswer) refused(t *testing.T, what string, status int, code string)
 
 // sendHeld posts body to the daemon's path, as a plugin does, from a goroutine of its own and
 // answers on the channel it returns once the daemon answers, so the test acts on Dispatch while
-// the route waits at a held call (callHold). The request ends with testwait.Context rather than
-// the harness client's ten seconds, since a held call outlasts those, and a stop of the Dispatch
-// process can happen inside it.
+// the route waits at a held call (callHold). The request ends with testwait.Context, and a stop
+// of the Dispatch process can happen inside it.
 func sendHeld(t *testing.T, d *daemon, path string, body any) <-chan routeAnswer {
 	t.Helper()
 	encoded, err := json.Marshal(body)

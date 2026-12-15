@@ -3,7 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { seedChunk } from "../../__tests__/registry-states";
 import type { IssueChild } from "../../api/types";
+import { namesValues } from "../refs/agent-registry";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
 import { NoTooltips } from "./NoTooltips";
 import { CONTROL_LABELS } from "./page-words";
@@ -30,8 +32,8 @@ const child: IssueChild = {
 function drawChild(one: IssueChild): void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  // The registry names no session, so a holder is named by the title its claim stamped.
-  client.setQueryData(["agents"], []);
+  const holder = one.claim?.actor.kind === "session" ? [one.claim.actor.id] : [];
+  if (holder.length > 0) seedChunk(client, namesValues({ sessions: holder }), []);
   render(
     <MemoryRouter initialEntries={["/issues/CORE-1"]}>
       <QueryClientProvider client={client}>

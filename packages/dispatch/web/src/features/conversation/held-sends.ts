@@ -937,8 +937,15 @@ export class HeldSends {
    *  through the host's save (`editAttempt`); its unedited Retry under its key makes that request
    *  again from the send's own record, the `If-Match` that press read with it, whatever request a
    *  build before this one kept beside the record. An edit an older build kept is never sent: it
-   *  is no press, and its Check again reads (`retry`). */
-  send(mutationKey: MutationKey, request: SentRequest, visibleDraft = request.draft): boolean {
+   *  is no press, and its Check again reads (`retry`). An Inbox send keeps `focus`, the press it
+   *  began under: the one armed now, unless its composer read something first
+   *  (`useComposerSend`'s `prepare`), when it is the press Send was made with. */
+  send(
+    mutationKey: MutationKey,
+    request: SentRequest,
+    visibleDraft = request.draft,
+    focus: WritePress = pressOfWrite()
+  ): boolean {
     const held = this.get(mutationKey);
     if (held !== undefined && held.status !== "refused") return false;
     if (request.edit?.olderBuild === true) return false;
@@ -971,7 +978,7 @@ export class HeldSends {
       .run({
         detail: {
           draft: { ask: request.ask, draft: visibleDraft },
-          focus: inboxThreadSentBy(mutationKey) === undefined ? undefined : pressOfWrite(),
+          focus: inboxThreadSentBy(mutationKey) === undefined ? undefined : focus,
           mutationKey: sendName(mutationKey),
           request,
           restored: retry?.restored,

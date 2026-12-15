@@ -285,8 +285,9 @@ var (
 	// setting is on, by a credential that does not prove the daemon's session.
 	RoleHolderSessionUnproven = Condition{"role holders on a credential that does not prove the daemon's session"}
 	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding
-	// neither person nor issue-create, independent of the actor the request body names.
-	IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope"}
+	// neither person nor issue-create, or holding issue-create but not person and naming a project
+	// other than the create's, independent of the actor the request body names.
+	IssueCreateWithoutScope = Condition{"issue creation without the person or issue-create scope, or with issue-create bound to another project"}
 	// AgentArtifactListWithoutPersonScope is the list of an agent conversation's files and images,
 	// the form that names no slug, read by a credential that does not hold the person scope.
 	AgentArtifactListWithoutPersonScope = Condition{"agent conversation's file list without the person scope"}
@@ -412,6 +413,9 @@ var (
 	// breaks one of the rules of a check CI proves, or that carries ci_repo with a value
 	// that is not one GitHub owner/repo. Repository applicability needs no ci_check.
 	CICheckRuleBroken = Condition{"ci check rule broken"}
+	// CheckBranchesInvalid is a check block a write puts into a document, or changes, whose
+	// branches attribute names no branch or a name git does not take as a branch name.
+	CheckBranchesInvalid = Condition{"check branches invalid"}
 	// DocumentPastSizeBound is a write that would leave a document, its margin or the marks on its
 	// text larger than the server stores.
 	DocumentPastSizeBound = Condition{"document past its size bound"}

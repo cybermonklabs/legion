@@ -395,6 +395,65 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 	})
 }
 
+// Each earlier report is the row of its own task and step: the reviewer of task a, at a start and a
+// resume, names task a's two checker steps once each, and neither task b's newer checker report nor a
+// checker row of no step. A report is left out of a start only where its own task's standing names it:
+// task a's linter fails at step 3 and returns the task to step 2 while task b stands at its step 4, and
+// the returned start still names the linter's report.
+func TestEarlierDeploymentReportsKeepTheirTaskAndStep(t *testing.T) {
+	t.Parallel()
+	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Reviewing, ViewTask: "a",
+		Running: []record.RunningStep{
+			{Task: "b", Place: stepPlace(3), Role: claim.RoleReviewer, Phase: phase.Reviewing},
+			{Task: "a", Place: stepPlace(3), Role: claim.RoleReviewer, Phase: phase.Reviewing},
+		}}
+	steps := []record.PlanStep{
+		{Task: "a", Position: 1, Role: "checker", Type: plan.TypeTesting},
+		{Task: "a", Position: 2, Role: "checker", Type: plan.TypeTesting},
+		{Task: "a", Position: 3, Role: "reviewer", Type: plan.TypeReview},
+	}
+	w := Walk{Stored: true, Task: "a", Text: "Check both parts.", Steps: steps,
+		Line: []phase.Phase{phase.Step, phase.Step, phase.Reviewing}, State: record.TaskRunning, Place: stepPlace(3)}
+	rows := []record.PhaseRow{
+		{Role: "checker", StepTask: "b", StepPlace: 1, Entry: 40, Verdict: "fail", Summary: "Another task's report."},
+		{Role: "checker", StepTask: "a", StepPlace: 2, Entry: 30, Verdict: "pass", Summary: "The second check passed."},
+		{Role: "checker", StepTask: "a", StepPlace: 1, Entry: 20, Verdict: "pass", Summary: "The first check passed."},
+		{Role: "checker", Entry: 10, Verdict: "fail", Summary: "The legacy role report."},
+	}
+	at, err := standingText(issue, nil, w, rows, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, text string }{
+		{"start", composedTask(t, issue, at, rows[1], nil, "")},
+		{"resume", resumeText(issue, at)},
+	} {
+		for _, report := range []string{
+			" Step 1 (checker) reported: pass. The first check passed.",
+			" Step 2 (checker) reported: pass. The second check passed.",
+		} {
+			if count := strings.Count(tc.text, report); count != 1 {
+				t.Fatalf("the reviewer's %s carries report %q %d times, want once: %q", tc.name, report, count, tc.text)
+			}
+		}
+		lacks(t, "reviewer's "+tc.name, tc.text, "Another task's report.", "The legacy role report.", "reported: fail.")
+	}
+
+	returned := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Step, ViewTask: "a",
+		Running: []record.RunningStep{
+			{Task: "a", Place: stepPlace(2), Role: "checker", Phase: phase.Step},
+			{Task: "b", Place: stepPlace(4), Role: "critic", Phase: phase.Step},
+		}}
+	failed := record.PhaseRow{Role: "linter", StepTask: "a", StepPlace: 3, Verdict: "fail", Summary: "The linter found a gap."}
+	report, err := startReport(returned, failed, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := " Step 3 (linter) reported: fail. The linter found a gap."; strings.Count(report, want) != 1 {
+		t.Fatalf("the returned checker's report = %q, want it to name %q once: task b's later step is no part of task a's standing", report, want)
+	}
+}
+
 // An issue with no plan rows, which started before plans existed, is told a task whose first line,
 // the working copy line, names its branch, before the lines that name its phase, and which holds
 // none of the labels a plan adds: the prompts read a task with no `Task:` line as such an issue.
@@ -542,7 +601,7 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 		"a resume": resumeText(issue, at),
 	} {
 		t.Run(name, func(t *testing.T) {
-			told := namingTheReviewRound(composed, claim.RoleReviewer, phase.Reviewing, reviewer)
+			told := namingTheReviewRound(composed, claim.RoleReviewer, phase.Reviewing, nil, reviewer, "")
 			if !strings.HasSuffix(told, round) {
 				t.Fatalf("the reviewer's task %q does not end with the daemon's round %q", told, round)
 			}
@@ -604,7 +663,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return namingTheReviewRound(compose(issue, at), RoleFor(p), p, reviewer)
+		return namingTheReviewRound(compose(issue, at), RoleFor(p), p, nil, reviewer, "")
 	}
 	start := func(issue record.Issue, at Standing) string {
 		return composedTask(t, issue, at, handoff, &record.PullRequest{Number: 42}, reason)

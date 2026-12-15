@@ -211,7 +211,7 @@
         "workflow": ".github/workflows/ci-job-daemon-go.yaml",
         "job": "daemon-go-legs",
         "matrix": [{ "leg": 1 }, { "leg": 2 }, { "leg": 3 }],
-        "deadline_minutes": 88,
+        "deadline_minutes": 89,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
@@ -323,7 +323,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
@@ -339,7 +338,7 @@
           { "project": "firefox-alone" },
           { "project": "webkit-alone" }
         ],
-        "deadline_minutes": 18,
+        "deadline_minutes": 22,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
@@ -362,7 +361,6 @@
       "flags": [
         "--test_env=HOME",
         "--test_env=DISPATCH_E2E_PG_IMAGE",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=LC_ALL",
@@ -393,7 +391,6 @@
       "flags": [
         "--test_env=HOME",
         "--test_env=DISPATCH_E2E_PG_IMAGE",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=DISPATCH_E2E_PG_STALL_DIR",
         "--test_env=DISPATCH_E2E_RETENTION_BUILD",
         "--test_env=GITHUB_WORKSPACE",
@@ -421,9 +418,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT",
-        "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
@@ -465,7 +459,6 @@
       "command": "test",
       "flags": [
         "--test_env=HOME",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=LC_ALL",
@@ -475,7 +468,7 @@
         "workflow": ".github/workflows/dispatch-browser.yaml",
         "job": "visual",
         "matrix": [{}],
-        "deadline_minutes": 15,
+        "deadline_minutes": 17,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
@@ -508,7 +501,6 @@
       "flags": [
         "--test_env=HOME",
         "--test_env=DISPATCH_E2E_PG_IMAGE",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=LC_ALL",
@@ -538,9 +530,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT",
-        "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
@@ -582,9 +571,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT",
-        "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
@@ -703,8 +689,8 @@
         "--test_timeout=1800",
         "--local_test_jobs=1",
         "--test_env=HOME",
+        "--test_env=RUNNER_TEMP",
         "--test_env=DISPATCH_E2E_PG_IMAGE",
-        "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
         "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD",
         "--test_env=FIRST_ROLLOUT_COMMIT"
@@ -765,7 +751,8 @@
         "--config=twobuild",
         "--test_timeout=1800",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
-        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD"
+        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD",
+        "--test_env=DISPATCH_RETRY_ROLLBACK_BUILD"
       ],
       "tag": "twobuild",
       "executor": {
@@ -1258,6 +1245,8 @@
             "//packages/envoy/scripts/approve:bun_test",
             "//packages/envoy/scripts:all",
             "-//packages/envoy/scripts:callout_check_stack_test",
+            "-//packages/envoy/scripts:count_filters",
+            "-//packages/envoy/scripts:count_filters_typecheck",
             "-//packages/envoy/scripts:database_skips_test",
             "-//packages/envoy/scripts:dispatch_first_rollout_build",
             "-//packages/envoy/scripts:dispatch_previous_build",
@@ -1400,6 +1389,7 @@
         {
           "from": "envoy-go-race/store",
           "patterns": [
+            "//packages/envoy/internal/dispatch/api:api_no_database_test",
             "//packages/envoy/internal/dispatch/store:store_group1_test",
             "//packages/envoy/internal/dispatch/store:store_test"
           ]
@@ -1551,9 +1541,12 @@
             "//packages/envoy-client:bun_test_dispatch_keyed_resend",
             "//packages/envoy-client:bun_test_moved_approval_advice",
             "//packages/envoy-client:bun_test_followers",
+            "//packages/envoy-client:bun_test_issue_blocker",
             "//packages/envoy-client:bun_test_typed_block_insert",
             "//packages/envoy-client:bun_test_retired_document_read",
             "//packages/envoy-client:bun_test_result_role",
+            "//packages/envoy/scripts:count_filters_typecheck",
+            "//packages/envoy/scripts:count_filters",
             "//.github/ci/jobs:envoy-session-stall_steps"
           ]
         }
@@ -2022,7 +2015,7 @@
         "workflow": ".github/workflows/ci-job-text-checks.yaml",
         "job": "text-checks",
         "matrix": [{}],
-        "deadline_minutes": 15,
+        "deadline_minutes": 20,
         "runner": "ubuntu-24.04-arm"
       },
       "pattern_sets": [
@@ -2033,7 +2026,6 @@
             "//packages/envoy/internal/textcheck:textcheck_go_list_test",
             "//packages/envoy/internal/textcheck:textcheck_packages_walk_test",
             "//packages/envoy/infra/internal/textcheck:textcheck_test",
-            "//packages/daemon/internal/textcheck:textcheck_test",
             "//packages/daemon/internal/textcheck:textcheck_go_list_test",
             "//packages/daemon/internal/textcheck:textcheck_claims_walk_test",
             "//packages/daemon/internal/textcheck:textcheck_repository_walk_test",
@@ -2044,6 +2036,26 @@
             "//packages/daemon/internal/api:api_census_test",
             "//.github/ci/jobs:text-checks_steps"
           ]
+        }
+      ]
+    },
+    {
+      "name": "text-checks-daemon-textcheck",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-text-checks.yaml",
+        "job": "text-checks-daemon-textcheck",
+        "matrix": [{}],
+        "deadline_minutes": 15,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "text-checks/daemon-textcheck",
+          "patterns": ["//packages/daemon/internal/textcheck:textcheck_test"]
         }
       ]
     },
