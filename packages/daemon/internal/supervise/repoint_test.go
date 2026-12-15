@@ -129,9 +129,9 @@ func TestEveryReplacementOfARunningProcessStopsItBeforeItsStartChargingNothing(t
 // A stop-first replacement whose stop the runtime refuses goes straight on to its start: the
 // Sandbox runtime refuses at once the stop of a role whose launcher dials a stream this daemon has
 // moved from, a process it reports at a stale address, and its Resume replaces that pod. The
-// refusal is logged at Warn and is no failure of the launch: nothing waits for the process, nothing
-// is charged, the one Resume follows over the process the stop could not reach, and the start that
-// comes up leaves no unconfirmed stop behind.
+// refusal is logged at Warn and is no failure of the launch: nothing is charged, the one Resume
+// follows over the process the stop could not reach, and the start that comes up leaves no
+// unconfirmed stop behind.
 func TestAStopFirstReplacementWhoseStopTheRuntimeRefusesGoesStraightOnToItsStart(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateIdle)
