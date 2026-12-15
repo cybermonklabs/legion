@@ -410,6 +410,18 @@
       "refutes": "TestStepAgreesWithLean"
     },
     {
+      "id": "go-resent-flag",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_resent_flag",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-merge-key",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_merge_key",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
       "id": "codec-swapped-fields",
       "kind": "go",
       "test": "TestCodecAgreesWithLean_PlantedFault",
