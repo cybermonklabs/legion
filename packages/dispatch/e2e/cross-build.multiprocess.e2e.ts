@@ -10,6 +10,7 @@ import {
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_RETRY_DELAYS_MS,
 } from "@legion/contracts";
+import { Y } from "@legion/proof-editor/sync-wire";
 
 import type {
   AgentToken,
@@ -76,7 +77,7 @@ import {
   watchLiveSockets,
 } from "./live-socket-watch";
 import { startProcess, stopProcess } from "./process-control";
-import { sql } from "./psql";
+import { spawnPsql, sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
 import { liveWindowSeconds, restoreRetiredBuilds, retireTheStoppedBuild } from "./seed";
@@ -665,6 +666,235 @@ test(`a token's scope change on a page of ${builds.b} against the server of ${bu
     ).toEqual(held.filter((scope) => scope !== "approve"));
   } finally {
     await context.close();
+  }
+});
+
+/** The name the lock row's psql gives PostgreSQL, so its backend is told apart from every psql of
+ *  the harness, whose backends a row's reset ends. */
+const documentLockHolder = "dispatch-e2e-document-lock";
+
+/** What the lock row's held lock reads as: the document lock's backend holds one granted advisory
+ *  lock in this run's database while it holds the lock. */
+async function documentLockHeld(): Promise<boolean> {
+  const held = await sql(
+    `select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
+     where l.locktype = 'advisory' and l.granted and a.application_name = '${documentLockHolder}'
+       and a.datname = current_database()`
+  );
+  return held === "1";
+}
+
+/** A saved row a tab of another browser client left in IndexedDB: that client's id, and the one
+ *  Yjs update the row holds. */
+interface SavedRow {
+  clientId: number;
+  update: Uint8Array;
+}
+
+/** A row of client `clientId` made on a document of its own, which holds no item of the live
+ *  document: what `change` writes into the editor's tree (`prosemirror`), applied at its start. */
+function savedRow(clientId: number, change: (tree: Y.XmlFragment) => void): SavedRow {
+  const doc = new Y.Doc({ gc: false });
+  doc.clientID = clientId;
+  const tree = doc.getXmlFragment("prosemirror");
+  doc.transact(() => change(tree));
+  return { clientId, update: Y.encodeStateAsUpdate(doc) };
+}
+
+/** Writes `rows` into the page's IndexedDB as each build's page keeps a tab's saved rows
+ *  (`packages/proof-editor/src/pending-edits.ts`, the same in both builds): database
+ *  `dispatch-pending-edits` at version 1, store `edits`, keyed `[artifactId, clientId, seq]`. */
+async function seedSavedRows(page: Page, artifactId: string, rows: SavedRow[]): Promise<void> {
+  await page.evaluate(
+    async ({ id, seeded }) => {
+      const opened = Promise.withResolvers<IDBDatabase>();
+      const request = indexedDB.open("dispatch-pending-edits", 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore("edits", { keyPath: ["artifactId", "clientId", "seq"] });
+      };
+      request.onerror = () => opened.reject(request.error);
+      request.onsuccess = () => opened.resolve(request.result);
+      const database = await opened.promise;
+      try {
+        const transaction = database.transaction("edits", "readwrite");
+        const store = transaction.objectStore("edits");
+        for (const row of seeded) {
+          store.put({
+            artifactId: id,
+            at: Date.now(),
+            clientId: row.clientId,
+            seq: 0,
+            update: new Uint8Array(row.update),
+          });
+        }
+        const committed = Promise.withResolvers<void>();
+        transaction.oncomplete = () => committed.resolve();
+        transaction.onerror = () => committed.reject(transaction.error);
+        await committed.promise;
+      } finally {
+        database.close();
+      }
+    },
+    {
+      id: artifactId,
+      seeded: rows.map((row) => ({ clientId: row.clientId, update: [...row.update] })),
+    }
+  );
+}
+
+/** The client ids of every struct the stored updates of document `artifactId` hold. */
+async function storedClients(artifactId: string): Promise<Set<number>> {
+  const rows = await sql(
+    `select encode(update, 'hex') from doc_updates where artifact_id = '${artifactId}' order by version`
+  );
+  const clients = new Set<number>();
+  for (const line of rows.split("\n").filter((row) => row !== "")) {
+    for (const struct of Y.decodeUpdate(Buffer.from(line, "hex")).structs) {
+      clients.add(struct.id.client);
+    }
+  }
+  return clients;
+}
+
+// A writer that holds the document's advisory lock - a settlement rendering the document, the
+// transaction of a write - delays no tab's authentication: the server answers a document socket's
+// token from the socket's admission alone, as the previous release answers it, and reads no row
+// under that lock (docs.Service.authorizeSchemaVersion). Here this tree's server serves a page of
+// Dispatch B, the previous release's real bundle where the run names one, while this test holds
+// the lock the server's writers take (`pg_advisory_xact_lock(hashtext(<document id>))`,
+// docs.lockDocumentRoom) for longer than five seconds. The tab must sync and show the document
+// writable while the lock is held, on the one document socket it opened: a token answer that
+// waited for the lock would leave the tab unsynced, then close the socket for the page to
+// reconnect.
+//
+// The tab's browser holds two saved rows of other tabs (pending-edits.ts). One adds only hidden
+// items, a paragraph inserted and deleted in one update: a read-only admission's pass over the
+// rows drops it, since it changes nothing a reader sees (pending-sync.ts, `changesNothing`), and
+// a writable admission applies it and sends it, so the store holds its client's items once the
+// lock is given back. The control is a row that adds a visible paragraph, which a read-only pass
+// keeps and a writable restore applies: the store holds its text after the lock either way. A row
+// that changes nothing at all is not one of them: a writable restore drops it as well, on both
+// builds (the accepted residual R-2 of the F0 compatibility spec), so it tells no answer apart.
+//
+// SLOW(>=2s): the lock is held for more than five seconds by design.
+test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a writer holds the document's lock, and its saved rows are applied`, async ({
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  await holdToTheFirstRollout();
+  const onA = { process: "a" } as const;
+  await createProject({ key: "XBL", name: "Cross build lock" }, onA);
+  const issue = await createIssue(
+    { project: "XBL", spec: "# Locked\n\nWritten before the lock.\n", title: "A held lock" },
+    onA
+  );
+  const artifactId = issue.primary_artifact_id;
+  if (!(await pageWritable("b", "a"))) {
+    throw new Error(
+      `the server of ${builds.a} admits a page of ${builds.b} read-only, so its token's answer ` +
+        "cannot tell an answer from the admission from one that read the document under its lock"
+    );
+  }
+
+  // The room is resident before the lock is taken, through a page of this tree's own, so the tab's
+  // admission loads nothing.
+  const resident = await splitContext(browser, "a", "a");
+  const tab = await splitContext(browser, "b", "a");
+  const holder = spawnPsql(documentLockHolder);
+  let holderExited = false;
+  const exited = Promise.withResolvers<void>();
+  holder.on("exit", () => {
+    holderExited = true;
+    exited.resolve();
+  });
+  try {
+    const residentPage = await resident.newPage();
+    await residentPage.goto(`/issues/${issue.key}/spec`);
+    await expect(documentEditor(residentPage)).toContainText("Written before the lock.");
+    await expect(connectedDot(residentPage)).toHaveText("connected");
+
+    const hidden = savedRow(0x5eed01, (tree) => {
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText("A hidden saved row.")]);
+      tree.insert(0, [paragraph]);
+      tree.delete(0, 1);
+    });
+    const visible = savedRow(0x5eed02, (tree) => {
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText("A visible saved row.")]);
+      tree.insert(0, [paragraph]);
+    });
+    const page = await tab.newPage();
+    await page.goto(`/projects/XBL/issues`);
+    await seedSavedRows(page, artifactId, [hidden, visible]);
+    const docSockets: { opened: number; closed?: number }[] = [];
+    page.on("websocket", (socket) => {
+      if (!new URL(socket.url()).pathname.startsWith("/ws/doc/")) return;
+      const record: { opened: number; closed?: number } = { opened: Date.now() };
+      docSockets.push(record);
+      socket.on("close", () => {
+        record.closed = Date.now();
+      });
+    });
+
+    try {
+      holder.stdin.write(`begin;\nselect pg_advisory_xact_lock(hashtext('${artifactId}'));\n`);
+      await expect.poll(documentLockHeld, { timeout: 30_000 }).toBe(true);
+
+      await page.goto(`/issues/${issue.key}/spec`);
+      // Soft, so a run that fails here still reports what the store holds once the lock is free.
+      await expect
+        .soft(
+          documentEditor(page),
+          "the tab's editor, drawn once its socket syncs, while the lock is held"
+        )
+        .toBeVisible({ timeout: 15_000 });
+      await expect
+        .soft(connectedDot(page), "the tab's document socket, connected while the lock is held")
+        .toHaveText("connected", { timeout: 1_000 });
+      expect
+        .soft(
+          await page.locator('.dispatch-doc[data-read-only="true"]').count(),
+          "read-only editors"
+        )
+        .toBe(0);
+      const opened = docSockets[0]?.opened ?? Date.now();
+      // Past five seconds from the socket's opening, the lock still held: a token answer that waited for the lock closes the tab's one socket at five seconds, so six show it stayed open and opened no other.
+      await page.waitForTimeout(Math.max(0, opened + 6_000 - Date.now()));
+      expect(await documentLockHeld(), "the document's lock, held through the checks").toBe(true);
+      expect
+        .soft(
+          docSockets.map((socket) => (socket.closed === undefined ? "open" : "closed")),
+          "the tab's document sockets, past five seconds of the held lock"
+        )
+        .toEqual(["open"]);
+    } finally {
+      if (!holderExited) {
+        holder.stdin.end("commit;\n\\q\n");
+        await exited.promise;
+      }
+    }
+
+    // The lock is given back: what the tab applied reaches the store, the hidden row's items and
+    // the visible row's text.
+    await expect
+      .poll(async () => (await storedClients(artifactId)).has(0x5eed01), {
+        message: "the hidden saved row's items in the stored updates",
+        timeout: 30_000,
+      })
+      .toBe(true);
+    await expect
+      .poll(async () => (await getIssueArtifactText(issue.key, "spec", onA)).markdown, {
+        message: "the visible saved row's text in the stored document",
+        timeout: 30_000,
+      })
+      .toContain("A visible saved row.");
+  } finally {
+    if (!holderExited) {
+      holder.kill();
+    }
+    await tab.close();
+    await resident.close();
   }
 });
 
