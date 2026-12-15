@@ -121,6 +121,7 @@ import {
 } from "./test";
 import { type Dist, pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
+import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
 
 /**
  * A rolling release runs two builds of Dispatch at once behind one load balancer, so a page one
@@ -2357,10 +2358,17 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     // held, so it sends the edit to no process once A is gone, and it is closed before A runs
     // again.
     const other = await splitContext(browser, "a", "a");
-    // The document's stored updates, and their count once A holds its appends of the document.
+    // The document's stored updates, and their count once nothing of A can store the document.
     const storedUpdates = () =>
       sql(`select count(*) from doc_updates where artifact_id = '${document.id}'`);
     let heldFrom = "";
+    // The document's advisory lock (`witness/store-gate.ts`): every write of the document's
+    // history takes it - each browser update's append and the settlement A runs once the
+    // document has been still for its settle delay - while a room applies and relays an update
+    // before its append. Holding it from before the other browser types until A is gone keeps
+    // every write of the edit waiting, so none can land before the kill, whenever the kill comes.
+    // A hold of A's appends alone left the settlement free to store the edit first.
+    let gate = undefined as StoreGate | undefined;
     let rows: StoredEditRow[];
     try {
       const otherPage = await other.newPage();
@@ -2369,15 +2377,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       await expect(documentEditor(otherPage)).toHaveAttribute("contenteditable", "true");
       await expect(connectedDot(otherPage)).toHaveText("connected");
       const ours = await openedOffline(context, document, async (page) => {
-        const origin = new URL(page.url()).origin;
-        const held = await page.request.post(
-          `${origin}/api/v1/artifacts/${document.id}/_test/hold-persistence`,
-          {
-            data: { duration: "120s" },
-            headers: { "Content-Type": "application/json", Origin: origin, ...pinnedTo("a") },
-          }
-        );
-        expect(held.status(), await held.text()).toBe(204);
+        gate = await holdDocumentLock(document.id, Date.now() + 60_000);
         heldFrom = await storedUpdates();
         await typeAtEnd(otherPage, elsewhere);
         await expect(documentEditor(page)).toContainText(elsewhere.trim());
@@ -2388,8 +2388,25 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       const liveAtKill = await liveProcesses();
       await killProcess("a");
       await other.close();
+      // A's writes of the document still wait on the lock in its database sessions, which outlive
+      // the process until Postgres next writes to them. Each is ended before the lock goes, so no
+      // statement A had already sent runs once it is granted. That one waited at all is how the
+      // row knows the lock held a write of the edit, rather than A never trying to store it.
+      const waiting = await sql(
+        `select count(pg_terminate_backend(l.pid)) from pg_locks l
+         cross join (select hashtext('${document.id}')::bigint as key) k
+         where l.locktype = 'advisory' and not l.granted and l.objsubid = 1
+           and l.classid::bigint = (k.key >> 32) & 4294967295
+           and l.objid::bigint = k.key & 4294967295`
+      );
+      expect(
+        Number(waiting),
+        "A's sessions waiting on the document's lock at the kill"
+      ).toBeGreaterThan(0);
+      await gate?.close();
       await forgetKilledProcess(liveAtKill, await sql("select now()"));
     } finally {
+      await gate?.close();
       await other.close();
     }
     expect(
