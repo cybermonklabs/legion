@@ -398,8 +398,8 @@ func TestAWakeDroppedBeforeItsTurnLaunchesNothingAndTheNextTakesItsTurn(t *testi
 	second.Wait()
 	third.Wait()
 
-	if state := second.Claim().State; state != StateRetired {
-		t.Fatalf("the stopped claim is %s, want %s", state, StateRetired)
+	if state := second.Claim().State; state != StateQueued {
+		t.Fatalf("the stopped claim is %s, want %s", state, StateQueued)
 	}
 	h.wantStarts(secondToken, 0)
 	h.wantStarts(thirdToken, 1)
@@ -675,8 +675,8 @@ func TestAnOperatorsRetryOfAWaitingClaimAPauseHoldsLaunchesNothing(t *testing.T)
 	err := h.postTo(second, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
 
 	var refused *RefusedError
-	if !errors.As(err, &refused) || refused.State != StateQueued {
-		t.Fatalf("the operator's retry under the pause answered %v, want a refusal naming %s", err, StateQueued)
+	if !errors.As(err, &refused) || refused.State != StateLaunching {
+		t.Fatalf("the operator's retry under the pause answered %v, want a refusal naming %s", err, StateLaunching)
 	}
 	h.wantStarts(secondToken, 0)
 	if again := second.View().WakeWaiting; again == nil || *again != *held {
@@ -701,8 +701,8 @@ func TestAnOperatorsRetryOfALaunchThePausesGateHeldRunsItOnceThePauseHasEnded(t 
 	err := h.postTo(h.m, RequestAskedRetry{Claim: h.token, By: AskedByOperator})
 
 	var refused *RefusedError
-	if !errors.As(err, &refused) || refused.State != StateQueued {
-		t.Fatalf("the operator's retry under the pause answered %v, want a refusal naming %s", err, StateQueued)
+	if !errors.As(err, &refused) || refused.State != StateLaunching {
+		t.Fatalf("the operator's retry under the pause answered %v, want a refusal naming %s", err, StateLaunching)
 	}
 	h.wantStarts(h.token, 0)
 
@@ -1511,7 +1511,7 @@ func TestTheRegistrationDeadlineOfADeadProcessIsNotFiredWhileItsRelaunchWaits(t 
 	if _, armed := h.m.timers[TimerRegistration]; armed {
 		t.Fatal("the registration deadline is armed inside the wait, want nothing of the dead process watching it until the turn")
 	}
-	if got := h.claim(); got.State == StateRetired {
+	if got := h.claim(); got.State == StateQueued {
 		t.Fatal("the claim was retired by a deadline inside the wait, want the launch's turn to decide it")
 	}
 
@@ -2766,13 +2766,13 @@ func TestADeliveryTheTableIgnoresRunsNoParkedLaunch(t *testing.T) {
 
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
-	h.m.claim.State = StateLaunchUncertain
+	h.m.claim.State = StateLaunching
 
 	err := h.handle(RequestDeliver{Claim: h.token, Task: "look at the production check"})
 
 	var refusal *RefusedError
-	if !errors.As(err, &refusal) || refusal.State != StateLaunchUncertain {
-		t.Fatalf("the delivery the table ignores = %v, want the refusal of %s", err, StateLaunchUncertain)
+	if !errors.As(err, &refusal) || refusal.State != StateLaunching {
+		t.Fatalf("the delivery the table ignores = %v, want the refusal of %s", err, StateLaunching)
 	}
 	h.wantStarts(h.token, 1)
 	h.wantWakeDueAt(waiting)

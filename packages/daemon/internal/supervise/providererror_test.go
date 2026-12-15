@@ -540,7 +540,7 @@ func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
 	owed := h.pending()
 
 	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	h.must(RequestAskedRetry{Claim: testToken, By: AskedByOperator})
 
 	err := h.handle(RequestDeliver{Claim: testToken, Task: "Continue the issue whose provider is overloaded.",
@@ -728,7 +728,7 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 
 	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	p := h.pending()
 	if p.ID != owed.ID || p.Task != owed.Task {
 		t.Fatalf("the stopped architect holds %+v, want the task %s it owes: no retry of its outbox row gives it again", p, owed.ID)
@@ -776,7 +776,7 @@ func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
 
 	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
 
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	if p := h.claim().Pending; p != nil {
 		t.Errorf("the stopped claim holds %+v, want nothing: the question %s went with the round", *p, owed.ID)
 	}
@@ -785,7 +785,7 @@ func TestAStopRetiresTheRoundsQuestionTheLadderKept(t *testing.T) {
 	}
 	var stopped []Claim
 	for _, written := range h.store.history() {
-		if written.State == StateRetired {
+		if written.State == StateQueued {
 			stopped = append(stopped, written)
 		}
 	}

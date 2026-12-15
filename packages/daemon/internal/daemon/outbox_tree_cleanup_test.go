@@ -119,7 +119,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 			if err := runner.execute(ctx, closeOf(root, claim.RoleArchitect)); err == nil {
 				t.Fatal("the first close finished its cleanup; want it to wait for the running claim or fail its delete")
 			}
-			if got := architect.Claim().State; got != supervise.StateRetired {
+			if got := architect.Claim().State; got != supervise.StateQueued {
 				t.Fatalf("architect after the reserving close = %s, want retired", got)
 			}
 
@@ -138,7 +138,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 				if err := runner.execute(ctx, closeOf(child, claim.RoleTester)); err != nil {
 					t.Fatalf("the tester's close after re-admission: %v", err)
 				}
-				if got := tester.Claim().State; got != supervise.StateRetired {
+				if got := tester.Claim().State; got != supervise.StateQueued {
 					t.Fatalf("tester after its close under the reservation = %s, want retired", got)
 				}
 			}
@@ -154,7 +154,7 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 				t.Fatalf("read claims: %v", err)
 			}
 			for _, c := range claims {
-				if c.Tree == root.Key && c.State != supervise.StateRetired {
+				if c.Tree == root.Key && c.State != supervise.StateQueued {
 					t.Fatalf("claim %s of the closed tree still %s, want retired", c.Token, c.State)
 				}
 			}
@@ -438,7 +438,7 @@ func TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed(t *testing.T) {
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the root's close: %v", err)
 			}
-			if machine, _ := sup.Machine(architect); machine.Claim().State != supervise.StateRetired {
+			if machine, _ := sup.Machine(architect); machine.Claim().State != supervise.StateQueued {
 				t.Fatalf("the root's architect after its close = %s, want retired", machine.Claim().State)
 			}
 			var waiting string
@@ -796,7 +796,7 @@ func TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp(t *testing.T) {
 	if err := runner.execute(ctx, closeRow); err != nil {
 		t.Fatalf("the tree_close naming %s = %v, want it to close that claim and confirm the cleanup", second, err)
 	}
-	if got := machine.Claim().State; got != supervise.StateRetired {
+	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("implementer-2 after the close = %s, want retired: the close reached its claim", got)
 	}
 	opened, err := trees.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow)

@@ -69,7 +69,7 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 	}{
 		{name: "a live claim", state: supervise.StateIdle, given: 1, queued: true},
 		{name: "a claim owed its phase start", state: supervise.StateIdle, given: 0},
-		{name: "a retired claim", state: supervise.StateRetired, given: 1},
+		{name: "a retired claim", state: supervise.StateQueued, given: 1},
 		{name: "a failed claim", state: supervise.StateFailed, given: 1},
 		{name: "a lingering tree", state: supervise.StateIdle, given: 1, lingers: true},
 		{name: "an issue not at work", state: supervise.StateIdle, given: 1, held: true},

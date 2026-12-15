@@ -238,11 +238,11 @@ func daemonDecisions() []daemonDecision {
 		{
 			name: "a worker's exit", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
 			},
-			to: StateRetired, acts: releasedAfter,
+			to: StateQueued, acts: releasedAfter,
 		},
 		{
 			// The read of the process is the first report of its death, so no death was judged
@@ -287,30 +287,30 @@ func daemonDecisions() []daemonDecision {
 		{
 			name: "a stop: the operator's stop of an idle claim", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestStop{Claim: r.token, By: AskedByOperator}) },
-			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the workflow's close of the tree", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestTreeClose{Claim: r.token}) },
-			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the workflow's close of an issue as done", claim: queuedClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestIssueClose{Claim: r.token}) },
-			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a close: the operator's close of a tree no workflow issue backs", claim: rootClaim,
 			before: func(r *recordFirst) { r.reachEnrolled(StateIdle) },
-			record: writesState(StateRetired),
+			record: writesState(StateQueued),
 			decide: func(r *recordFirst) error { return r.handle(RequestOperatorClose{Claim: r.token}) },
-			to:     StateRetired, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
+			to:     StateQueued, first: releasedFirst, acts: releasedAfter, refuse: refuseRelease,
 		},
 		{
 			name: "a relaunch: a prompt retirement that is not the last", claim: withBudgets(Budgets{PromptFailures: 2}),
@@ -569,7 +569,7 @@ func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 		if !errors.Is(err, owed) {
 			t.Fatalf("the stop answered %v, want the store's failure", err)
 		}
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 		if releases := h.rt.CallsOf("Release"); len(releases) != 1 {
 			t.Fatalf("the runtime released %+v, want the process released once", releases)
 		}
@@ -588,7 +588,7 @@ func TestAStopWhoseRetireWriteFailsLeavesTheClaimAsStored(t *testing.T) {
 			t.Fatalf("the claim's next decision answered %v", err)
 		}
 		row := h.store.load(h.token)
-		if row.State != StateRetired || row.Pending != nil {
+		if row.State != StateQueued || row.Pending != nil {
 			t.Fatalf("after the claim's next decision the row reads %s holding %+v, want retired with no delivery", row.State, row.Pending)
 		}
 		if releases := h.rt.CallsOf("Release"); len(releases) != 1 {
@@ -652,7 +652,7 @@ func TestADecisionInTheWindowAfterARefusalActsOnlyOnceItsRecordIsWritten(t *test
 			decide: func(r *recordFirst) error {
 				return r.handle(RequestExit{Claim: r.token, Generation: r.generation(), Session: session, Reason: "done"})
 			},
-			to: StateRetired, acts: acted{releases: 1, revocations: 1, registrationStops: 1},
+			to: StateQueued, acts: acted{releases: 1, revocations: 1, registrationStops: 1},
 		},
 		{
 			name: "a failure from a provider error that cannot clear",

@@ -234,7 +234,7 @@ func TestTheArchitectThatOwnsANotice(t *testing.T) {
 		{name: "a child owned by its sub-architect", issue: "LEGION-2", subArchitect: supervise.StateWorking, owner: "LEGION-2"},
 		{name: "a child whose sub-architect is launching", issue: "LEGION-2", subArchitect: supervise.StateLaunching, owner: "LEGION-2"},
 		{name: "a grandchild under the sub-architect's child", issue: "LEGION-3", subArchitect: supervise.StateWorking, owner: "LEGION-2"},
-		{name: "a child whose sub-architect retired", issue: "LEGION-2", subArchitect: supervise.StateRetired, owner: "LEGION-1"},
+		{name: "a child whose sub-architect retired", issue: "LEGION-2", subArchitect: supervise.StateQueued, owner: "LEGION-1"},
 		{name: "a child whose sub-architect failed", issue: "LEGION-2", subArchitect: supervise.StateFailed, owner: "LEGION-1"},
 		{name: "a child whose sub-architect's session the daemon ended", issue: "LEGION-2", subArchitect: supervise.StateQueued, owner: "LEGION-2"},
 		{name: "a child's close under its running sub-architect", issue: "LEGION-2", kind: "child-closed", subArchitect: supervise.StateWorking, owner: "LEGION-1"},
@@ -550,12 +550,12 @@ func TestANoticeForAnEndedArchitectFinishesWithoutDelivery(t *testing.T) {
 		issue   string
 		notice  record.Notice
 	}{
-		{name: "the architect's claim retired", state: supervise.StateRetired, issue: "LEGION-2", notice: childClosed},
+		{name: "the architect's claim retired", state: supervise.StateQueued, issue: "LEGION-2", notice: childClosed},
 		{name: "the architect's claim failed", state: supervise.StateFailed, issue: "LEGION-2", notice: childClosed},
 		// The linger's end_session of the architect is an outbox row of its own, which may not have run.
 		{name: "the tree lingers before its architect's end_session ran", state: supervise.StateWorking, lingers: true, issue: "LEGION-2", notice: childClosed},
 		{name: "an ancestor's resting-root notice with no architect claim", issue: "LEGION-1", notice: restingRoot},
-		{name: "an ancestor's resting-root notice, its architect's claim retired", state: supervise.StateRetired, issue: "LEGION-1", notice: restingRoot},
+		{name: "an ancestor's resting-root notice, its architect's claim retired", state: supervise.StateQueued, issue: "LEGION-1", notice: restingRoot},
 		{name: "an ancestor's resting-root notice, its architect's claim failed", state: supervise.StateFailed, issue: "LEGION-1", notice: restingRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

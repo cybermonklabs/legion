@@ -567,7 +567,7 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 	if !found {
 		t.Fatalf("the store holds no claim %s", rig.token)
 	}
-	if retired.State != supervise.StateRetired || retired.Pending != nil {
+	if retired.State != supervise.StateQueued || retired.Pending != nil {
 		t.Fatalf("after the stop the store holds the tester %s holding %+v, want it retired with the task its turn confirmed retired",
 			retired.State, retired.Pending)
 	}

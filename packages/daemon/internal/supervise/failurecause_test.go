@@ -269,7 +269,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 
 		h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 		h.wantFailure(CauseDied, "deaths with work outstanding ran out", at)
 		h.wantBudgets(Budgets{Deaths: limit})
 	})

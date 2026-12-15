@@ -303,7 +303,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	for _, c := range []supervise.Claim{
 		observedClaim(t, "LEGION-300", "LEGION-300", claim.RoleArchitect, supervise.StateIdle),
 		observedClaim(t, "LEGION-300", "LEGION-300", claim.RoleImplementer, supervise.StateWorking),
-		observedClaim(t, "LEGION-300", "LEGION-300", claim.RolePlanner, supervise.StateRetired),
+		observedClaim(t, "LEGION-300", "LEGION-300", claim.RolePlanner, supervise.StateQueued),
 		observedClaim(t, "LEGION-301", "LEGION-300", claim.RolePlanner, supervise.StateLaunching),
 		// LEGION-302's tester and LEGION-190's architect stand with no phases row naming them.
 		observedClaim(t, "LEGION-302", "LEGION-300", claim.RoleTester, supervise.StateWorking),

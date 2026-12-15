@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -30,8 +29,8 @@ import (
 // The process of the removed task's step may still work in the copy: the row waits while a
 // step_stop row queued before it, the stop of that step (workflow's stopTask), is still in the
 // outbox (record.Store.StepStopQueued), since a lifecycle row that backs off holds none of its
-// issue's later rows back. It waits too while a claim of the issue that is not retired holds a
-// pending delivery on the branch (supervise.Delivery.Branch): its turn works in the copy, and its
+// issue's later rows back. It waits too while a claim of the issue holds a pending delivery on
+// the branch (supervise.Delivery.Branch): its turn works in the copy, and its
 // task's `legion working-copy` line makes the copy again where it is gone. The claims of the issue are told
 // from the claim each machine last published (supervise.Machine.Published), as claimsOfIssueWhere
 // tells them, so a decision another issue's claim has in flight holds no removal; only theirs is
@@ -86,7 +85,7 @@ func (r *outbox) removeTaskCopy(ctx context.Context, row record.OutboxRow, paylo
 			continue
 		}
 		held := machine.Claim()
-		if held.Issue == issue.Key && held.State != supervise.StateRetired && held.Pending != nil && held.Pending.Branch == payload.Branch {
+		if held.Issue == issue.Key && held.Pending != nil && held.Pending.Branch == payload.Branch {
 			return wait.Errorf("the removal of task %s's working copy of %s waits for claim %s (%s), whose delivery %s is on %s",
 				payload.Task, issue.Key, held.Token, held.State, held.Pending.ID, payload.Branch)
 		}

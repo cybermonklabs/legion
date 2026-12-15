@@ -635,7 +635,7 @@ func TestANoticeToAnArchitectStoppedWithItsFinishedTreeIsNotSentAgain(t *testing
 		state supervise.ClaimState
 	}{
 		{"the close suspended the architect", supervise.StateQueued},
-		{"the architect's claim retired", supervise.StateRetired},
+		{"the architect's claim retired", supervise.StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)

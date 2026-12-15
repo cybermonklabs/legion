@@ -144,7 +144,7 @@ func TreeByKey(members []Issue) map[string]Issue {
 // StartFirstPhase), or, after its tree's linger, the re-admission's start of a child past admitted
 // (admit's startMidPhaseMembers).
 func ClaimEnded(state supervise.ClaimState) bool {
-	return state == "" || supervise.FailedOrRetired(state)
+	return state == "" || state == supervise.StateFailed
 }
 
 // ArchitectRuns is the owner walk's runs for a reader in a transaction (ReadOwnerWalk): it reads

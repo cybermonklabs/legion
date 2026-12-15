@@ -536,7 +536,7 @@ func owed(run record.RoleRun) (string, bool) {
 	case held == nil:
 		return "has no claim yet", true
 	case held.State == supervise.StateQueued && held.Launch == 0,
-		slices.Contains([]supervise.ClaimState{supervise.StateLaunchUncertain, supervise.StateLaunching,
+		slices.Contains([]supervise.ClaimState{supervise.StateLaunching,
 			supervise.StateShimConnected, supervise.StateRegistered}, held.State):
 		return fmt.Sprintf("is still starting (%s)", held.State), true
 	case supervise.HoldsWork(held.Pending) && held.Pending.ConfirmedAt.IsZero():

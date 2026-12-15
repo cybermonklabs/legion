@@ -501,7 +501,7 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 		return ""
 	}
 	held := run.Claim
-	if held != nil && held.State != supervise.StateFailed && held.State != supervise.StateRetired {
+	if held != nil && held.State != supervise.StateFailed {
 		return ""
 	}
 	relaunch := workflow.ArchitectRelaunchOf(run, root, floor.at, now)

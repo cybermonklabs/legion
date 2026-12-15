@@ -871,7 +871,7 @@ func TestTheControllersOwnWakeNeverWaits(t *testing.T) {
 	// on a wait of its own, which falls while the wave is still waiting.
 	controller := claim.ControllerToken(project)
 	putClaim(t, cfg, supervise.Claim{
-		Token: controller, Project: project, Role: claim.RoleController, Generation: 1, State: supervise.StateRetired,
+		Token: controller, Project: project, Role: claim.RoleController, Generation: 1, State: supervise.StateQueued,
 	})
 	writePrompt(t, cfg, controller)
 
@@ -996,7 +996,7 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 		if status != http.StatusOK {
 			t.Fatalf("the %s of a waiting claim = %d; body %s", each.route, status, body)
 		}
-		if c := d.claim(each.token); c.State != string(supervise.StateRetired) {
+		if c := d.claim(each.token); c.State != string(supervise.StateQueued) {
 			t.Fatalf("the %s left the waiting claim %s, want retired", each.route, c.State)
 		}
 	}
@@ -1116,10 +1116,10 @@ func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T)
 	if status != http.StatusOK {
 		t.Fatalf("the close of the tree of %s, whose worker %s waits its turn, = %d; body %s, want 200", architect, worker, status, body)
 	}
-	if c := d.claim(architect); c.State != string(supervise.StateRetired) {
+	if c := d.claim(architect); c.State != string(supervise.StateQueued) {
 		t.Fatalf("the closed root %s is %s, want retired", architect, c.State)
 	}
-	if c := d.claim(worker); c.State != string(supervise.StateRetired) {
+	if c := d.claim(worker); c.State != string(supervise.StateQueued) {
 		t.Fatalf("the worker %s of the closed tree is %s, want retired: the close stops every other claim of the tree, though no request named this one",
 			worker, c.State)
 	}

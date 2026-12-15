@@ -178,7 +178,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	moved := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	unread := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	leaves := rig.seed(t, phase.Merging, supervise.StateQueued, false)
-	retired := rig.seed(t, phase.Merging, supervise.StateRetired, false)
+	retired := rig.seed(t, phase.Merging, supervise.StateQueued, false)
 	failed := rig.seed(t, phase.Merging, supervise.StateFailed, true)
 	gated := rig.seed(t, phase.Merging, supervise.StateQueued, true)
 	lingering := rig.seedUnderSecondRoot(t, true)
@@ -297,7 +297,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		// before puts the issue where the case reads it, nil where the boot already has.
 		before func(t *testing.T, issue dequeueIssue)
 	}{
-		{name: "a retired merger is not told", issue: retired, state: supervise.StateRetired},
+		{name: "a retired merger is not told", issue: retired, state: supervise.StateQueued},
 		{name: "a failed merger is not told", issue: failed, state: supervise.StateFailed, before: rig.retryHeld},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

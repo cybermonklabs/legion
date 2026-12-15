@@ -1095,11 +1095,11 @@ func TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 		state    ClaimState
 		ask      func(h *harness) Event
 	}{
-		{name: "an operator's retry of a stopped claim", park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) }, state: StateRetired,
+		{name: "an operator's retry of a stopped claim", park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) }, state: StateQueued,
 			ask: func(h *harness) Event { return RequestAskedRetry{Claim: h.token, By: AskedByOperator} }},
 		{name: "an operator's start of an ended claim", park: func(h *harness) { h.must(RequestEnd{Claim: h.token}) }, state: StateQueued,
 			ask: func(h *harness) Event { return RequestSpawn{Claim: h.token, Exempt: true} }},
-		{name: "a retry for another step's agent", recorded: stepAgentA, park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) }, state: StateRetired,
+		{name: "a retry for another step's agent", recorded: stepAgentA, park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) }, state: StateQueued,
 			ask: func(h *harness) Event { return RequestRetry{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

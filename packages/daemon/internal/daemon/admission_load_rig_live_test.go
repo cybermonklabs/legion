@@ -1092,7 +1092,7 @@ func (r *loadRig) seedRecords() {
 		}
 		token := r.token(i.key, i.role)
 		held := supervise.Claim{Token: token, Project: r.projectToken, Tree: i.tree, Issue: i.key, Role: i.role, Generation: 1,
-			State: supervise.StateRetired, Session: i.session,
+			State: supervise.StateQueued, Session: i.session,
 			SessionFile:   filepath.Join(r.home, "sessions", i.session+".jsonl"),
 			BootTokenHash: supervise.HashBootToken("seeded-" + i.key), ServingGeneration: 1}
 		if i.role == claim.RoleReviewer {

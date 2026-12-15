@@ -115,7 +115,7 @@ func mergerMovesOutOfMerging(t *testing.T, pool *pgxpool.Pool, d time.Duration, 
 func askRowEndsOutsideMerging(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState) {
 	t.Helper()
 	launch := uint64(1)
-	if state == "" || supervise.FailedOrRetired(state) {
+	if state == "" || state == supervise.StateFailed {
 		launch = 0
 	}
 	askRowEnds(t, pool, readsAfter(3*time.Minute), false, 0, launch)
@@ -258,7 +258,7 @@ func TestTheMoveIntoMergingTellsEachLaunchOfTheMergerOnce(t *testing.T) {
 			atMove: atLaunch(1), after: relaunchedAfterTheMove},
 		{name: "a failed merger claim", state: supervise.StateFailed, rowEnds: true,
 			atMove: none, after: readyAtLaunch2},
-		{name: "a retired merger claim", state: supervise.StateRetired, rowEnds: true,
+		{name: "a retired merger claim", state: supervise.StateQueued, rowEnds: true,
 			atMove: none, after: readyAtLaunch2},
 		{name: "no merger claim recorded", rowEnds: true,
 			atMove: none, after: func(t *testing.T, pool *pgxpool.Pool) {

@@ -28,7 +28,7 @@ func unownedIssue() pods.IdleView {
 				UpdatedAt: idleNow.Add(-90 * time.Minute),
 			},
 			{
-				Role: claim.RolePlanner, State: supervise.StateRetired,
+				Role: claim.RolePlanner, State: supervise.StateQueued,
 				UpdatedAt: idleNow.Add(-60 * time.Minute),
 			},
 			{

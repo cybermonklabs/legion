@@ -1102,11 +1102,11 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 //
 // What the close does around the hand-over, for a member handed over under either rule: the same
 // expiry still queues a tree_close for every role of every member and a workspace removal for
-// every member, handed over or not (lingerExpired), so a handed member's claims are retired, their
-// sessions kept, and its workspace removed here with the rest of the tree. Its workspace comes
-// back when the first start of its new generation reaches one of those retired claims (the
-// promotion's start of its architect, or the start of its phase role): the outbox's start row
-// provisions the workspace in its supervise.StateRetired branch and then relaunches the claim
+// every member, handed over or not (lingerExpired), so a handed member's claims are ended to
+// queued, their sessions kept, and its workspace removed here with the rest of the tree. Its
+// workspace comes back when the first start of its new generation reaches one of those queued
+// claims (the promotion's start of its architect, or the start of its phase role): the outbox's
+// start row provisions the workspace of a queued claim that ran before and then spawns it
 // (internal/daemon/outbox.go). The phase it comes back in is the phase its record carries, and a
 // member carried in merging is merged by its own merger under its new tree, since the park
 // stopped the merge that tree's merger had not made. A member added to the handed set also takes

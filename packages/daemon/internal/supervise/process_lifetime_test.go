@@ -160,7 +160,7 @@ func TestAStopSpendsAQueuedRestartAndItsProcessLifetime(t *testing.T) {
 
 func TestProcessLifetimeNormalizationFencesOlderWriters(t *testing.T) {
 	t.Parallel()
-	for _, state := range []ClaimState{StateWorking, StateLaunching, StateQueued, StateFailed, StateRetired} {
+	for _, state := range []ClaimState{StateWorking, StateLaunching, StateQueued, StateFailed, StateQueued} {
 		t.Run(string(state), func(t *testing.T) {
 			t.Parallel()
 			c := queuedClaim()

@@ -152,8 +152,6 @@ const (
 	podProcessEnded podHoldEnd = "process end"
 	// podEnded is the holder's claim's session ended, its start or its load with it.
 	podEnded podHoldEnd = "end"
-	// podRetirement is the holder's claim retired, its start or its load with it.
-	podRetirement podHoldEnd = "retirement"
 	// podBound is podLoadBound passing over a load whose agent had not registered.
 	podBound podHoldEnd = "bound"
 )
@@ -638,8 +636,8 @@ func (m *Machine) adoptPodLoad() {
 //
 // A restart finds a claim whose launch was parked here stored launching with no process, as it
 // finds one the wake pacing parked over no process: internal/daemon's supervisor.restore writes
-// it launch_uncertain, and relaunchUnfinished, once the boot's reconciliation has proved that no
-// process of it runs, releases it to queued and spawns it again (launchUnfinished), which
+// it launching, and launchUnfinished, once the boot's reconciliation has proved that no process of
+// it runs, releases it to queued (ReleaseUnfinishedLaunch) and spawns it again, which
 // asks the new daemon's empty gate.
 func (m *Machine) askPod(ctx context.Context, l launchTry, token string) (*podHold, bool) {
 	if !m.gated() {
@@ -697,15 +695,13 @@ func (m *Machine) endPodPark() {
 }
 
 // podEndFor is the end a hold of a claim in state passes when its machine ends it (endPodPark,
-// endPodLoad): an end of its session, a retirement, or an end of its process for a claim that
-// failed; and live, the caller's own end, for a claim still live — a failed launch for a parked
-// start, an end of its process for a load.
+// endPodLoad): an end of its session, or an end of its process for a claim that failed; and live,
+// the caller's own end, for a claim still live — a failed launch for a parked start, an end of its
+// process for a load.
 func podEndFor(state ClaimState, live podHoldEnd) podHoldEnd {
 	switch state {
 	case StateQueued:
 		return podEnded
-	case StateRetired:
-		return podRetirement
 	case StateFailed:
 		return podProcessEnded
 	}

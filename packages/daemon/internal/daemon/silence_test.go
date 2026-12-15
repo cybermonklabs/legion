@@ -677,7 +677,7 @@ func TestSilentPhaseWorkerExits(t *testing.T) {
 			roles: []podUpdateRole{suspendedWorker(claim.RoleImplementer, supervise.StateFailed)},
 		},
 		"the claim is retired": {
-			roles: []podUpdateRole{suspendedWorker(claim.RoleImplementer, supervise.StateRetired)},
+			roles: []podUpdateRole{suspendedWorker(claim.RoleImplementer, supervise.StateQueued)},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

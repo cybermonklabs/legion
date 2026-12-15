@@ -68,7 +68,7 @@ func TestAStoppedLaunchKeepsItsPositionForTheNextLaunch(t *testing.T) {
 			}
 			joined := original.JoinedAt()
 			h.must(RequestStop{Claim: h.token, By: AskedByController})
-			h.wantState(StateRetired)
+			h.wantState(StateQueued)
 			if !original.Estimate().IsZero() {
 				t.Fatal("a stopped launch still occupies the pacing queue")
 			}
@@ -127,7 +127,7 @@ func TestASignOffPromotesAKeptSecondPlaceWithoutLosingItsPosition(t *testing.T) 
 	}
 	joined := original.JoinedAt()
 	h.must(RequestStop{Claim: h.token, By: AskedByController})
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	if !original.Estimate().IsZero() {
 		t.Fatal("the stopped launch still occupies the pacing queue")
 	}

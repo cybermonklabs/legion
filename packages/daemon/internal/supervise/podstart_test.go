@@ -798,7 +798,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			h.wantLoadEndLines(first.token, 0)
 		})
 
-		t.Run("a retirement of the first claim", func(t *testing.T) {
+		t.Run("a stop of the first claim", func(t *testing.T) {
 			h := podHarness(t, "")
 			first, second := h.endedPodRole(claim.RoleArchitect), h.endedPodRole(claim.RoleImplementer)
 
@@ -807,9 +807,9 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			h.clock.Advance(3 * time.Second)
 			h.mustPostTo(first.m, RequestStop{Claim: first.token, By: AskedByOperator})
 			h.wantGrantedStart(second, 1)
-			h.wantClaimState(first, StateRetired)
-			h.wantLoadEndLine(first.token, podIssue, podLoadWant{loaded: 3 * time.Second, endedBy: "retirement"})
-			h.wantStartLine(second.token, podIssue, &podWait{claim: first.token, waited: 3 * time.Second, endedBy: "retirement"})
+			h.wantClaimState(first, StateQueued)
+			h.wantLoadEndLine(first.token, podIssue, podLoadWant{loaded: 3 * time.Second, endedBy: "end"})
+			h.wantStartLine(second.token, podIssue, &podWait{claim: first.token, waited: 3 * time.Second, endedBy: "end"})
 		})
 	})
 

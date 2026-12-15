@@ -759,8 +759,8 @@ func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 	// A claim the boot restored with no process of its own is launch_uncertain until its release
 	// settles it, which is what the daemon's own unfinished-launch path does before it launches
 	// (releaseUnfinishedClaim, launchUnfinished).
-	if r.claimOf(role).State == supervise.StateLaunchUncertain {
-		if _, err := m.ReleaseUncertainLaunch(r.ctx); err != nil {
+	if r.claimOf(role).State == supervise.StateLaunching {
+		if _, err := m.ReleaseUnfinishedLaunch(r.ctx); err != nil {
 			r.t.Fatalf("release the %s's unfinished launch: %v", role, err)
 		}
 	}
@@ -1921,7 +1921,7 @@ func TestPodUpdateIgnoresARetiredClaimsLeftoverRound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
 		readyWorker(claim.RoleImplementer),
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateRetired, session: true,
+		podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true,
 			contract: api.DaemonAPIVersion(), round: supervise.PodRound(podUpdatePreviousPod), reasons: podUpdateDrift},
 	)
 	rig.drifts(podUpdateDrift)
@@ -3065,7 +3065,7 @@ func TestPodUpdateEndsAPodlessRoundWhoseOwnPodIsGone(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			rig := newPodUpdateRig(t,
-				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateLaunchUncertain, session: true, contract: api.DaemonAPIVersion(),
+				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateLaunching, session: true, contract: api.DaemonAPIVersion(),
 					round: podUpdateRound, reasons: podUpdateDrift},
 				podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued, session: true, contract: api.DaemonAPIVersion(),
 					round: podUpdateRound, reasons: podUpdateDrift, signalled: true},

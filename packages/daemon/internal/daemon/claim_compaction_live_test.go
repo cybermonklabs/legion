@@ -394,7 +394,7 @@ func (r *claimCompactionLive) seed() {
 			t.Fatalf("record the task %s's start left pending: %v", token, err)
 		}
 	}
-	r.seedClaim(ctx, r.ladder, r.onClaude, supervise.StateRetired)
+	r.seedClaim(ctx, r.ladder, r.onClaude, supervise.StateQueued)
 	r.note("seeded %s (%s, %s), %s (%s, %s), %s (%s, %s) and %s (%s, %s), each with its worker mid-launch — every phase "+
 		"worker holding the task its start left pending, which is what admission's repair of a slotted worker passes "+
 		"over — and %s's %s stopped",
@@ -829,10 +829,10 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	r.answeredTurn(planner, "CLEAR")
 	r.note("%s", r.legionClaims("stop", "--claim", string(planner)))
 	r.await(string(planner)+" to retire", 2*time.Minute, func() bool {
-		return r.claim(planner).State == string(supervise.StateRetired)
+		return r.claim(planner).State == string(supervise.StateQueued)
 	})
 	r.refusedThroughBothDoors("a worker an operator stopped", compactDoors, planner, r.ladder, claim.RolePlanner,
-		http.StatusConflict, "CLAIM_NOT_RUNNING", string(supervise.StateRetired), compactNamesFreshSession)
+		http.StatusConflict, "CLAIM_NOT_RUNNING", string(supervise.StateQueued), compactNamesFreshSession)
 
 	// A failed claim: an HTTP 400 is a client error that is none of 401, 403, 408 and 429, so the
 	// turn fails the claim rather than going again (supervise's classifyProviderError).

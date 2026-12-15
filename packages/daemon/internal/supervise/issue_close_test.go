@@ -65,11 +65,11 @@ func TestAnIssueCloseRetiresTheClaimAndKeepsItsSessionForAReopen(t *testing.T) {
 			case before.Locator != nil && (released.Locator == nil || *released.Locator != *before.Locator):
 				t.Errorf("released %+v, want the process %+v", released, before.Locator)
 			}
-			h.wantState(StateRetired)
+			h.wantState(StateQueued)
 			if c := h.claim(); c.Session != session || c.SessionFile != sessionFile || c.Locator != nil {
 				t.Errorf("claim %+v after the close, want it retired with its session, its resume path and no locator", c)
 			}
-			if stored := h.store.load(testToken); stored.State != StateRetired || stored.Session != session || stored.SessionFile != sessionFile {
+			if stored := h.store.load(testToken); stored.State != StateQueued || stored.Session != session || stored.SessionFile != sessionFile {
 				t.Errorf("stored %+v, want the retired claim with its session and resume path kept", stored)
 			}
 		})
@@ -93,7 +93,7 @@ func TestAnIssueCloseWhoseReleaseFailsKeepsTheClaimForTheRetry(t *testing.T) {
 
 	h.rt.FailRelease(nil)
 	h.must(RequestIssueClose{Claim: testToken})
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	if c := h.claim(); c.Session != session || c.SessionFile != sessionFile {
 		t.Fatalf("claim %+v after the retried close, want its session kept", c)
 	}
@@ -107,7 +107,7 @@ func TestAnIssueCloseOfARetiredClaimKeepsItsSessionAndWritesNothing(t *testing.T
 	h := closingHarness(t)
 	h.reach(StateIdle)
 	h.must(RequestTreeClose{Claim: testToken})
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	if c := h.claim(); c.Session != session || c.SessionFile != sessionFile {
 		t.Fatalf("claim %+v after the tree close, want its session kept", c)
 	}
@@ -116,7 +116,7 @@ func TestAnIssueCloseOfARetiredClaimKeepsItsSessionAndWritesNothing(t *testing.T
 
 	h.must(RequestIssueClose{Claim: testToken})
 
-	h.wantState(StateRetired)
+	h.wantState(StateQueued)
 	if c := h.claim(); c.Session != session || c.SessionFile != sessionFile {
 		t.Errorf("claim %+v after the issue close, want its session kept whole", c)
 	}
@@ -212,7 +212,7 @@ func TestAnUnstartedTreeCloseLeavesAClaimAStartHasRunAgainst(t *testing.T) {
 			t.Fatalf("the queued claim is not unstarted: %+v", h.claim())
 		}
 		h.must(RequestTreeClose{Claim: testToken, IfUnstarted: true})
-		h.wantState(StateRetired)
+		h.wantState(StateQueued)
 	})
 	t.Run("a start has run against it since: left alone", func(t *testing.T) {
 		h := newHarness(t)

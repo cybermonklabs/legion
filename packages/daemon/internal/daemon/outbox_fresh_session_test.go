@@ -498,7 +498,7 @@ func TestAStartOfALeftIssueRetiresItsUnstartedClaim(t *testing.T) {
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("the start of the issue that left the workflow = %v, want it finished without acting", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateRetired {
+	if got := machine.Claim(); got.State != supervise.StateQueued {
 		t.Fatalf("the unstarted claim of the issue that left the workflow is %s, want retired", got.State)
 	}
 }
@@ -704,10 +704,10 @@ func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("the reviewer start of the left issue = %v, want it finished without acting", err)
 	}
-	if c := retro.Claim(); c.State == supervise.StateRetired {
+	if c := retro.Claim(); c.State == supervise.StateQueued {
 		t.Fatalf("the retro's unstarted claim was retired, want it left alone")
 	}
-	if c := other.Claim(); c.State != supervise.StateRetired {
+	if c := other.Claim(); c.State != supervise.StateQueued {
 		t.Fatalf("the plain unstarted claim is %s, want it retired", c.State)
 	}
 }

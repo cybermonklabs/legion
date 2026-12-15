@@ -2918,7 +2918,7 @@ func (m *Machine) settle(ctx context.Context) error {
 		}
 	}
 	completed := turnOver && !ended && p.Ran && m.completedTask == p.ID &&
-		m.claim.State != StateFailed && m.claim.State != StateRetired && !m.claim.answeredOpenRound()
+		m.claim.State != StateFailed && !m.claim.answeredOpenRound()
 	if err := m.retirePendingWithCompletion(ctx, completed); err != nil {
 		return err
 	}

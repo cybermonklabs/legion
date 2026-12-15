@@ -117,7 +117,7 @@ type IdleClaim struct {
 // failed one and a retired one hold no pod.
 func (c IdleClaim) Live() bool {
 	switch c.State {
-	case supervise.StateQueued, supervise.StateFailed, supervise.StateRetired:
+	case supervise.StateQueued, supervise.StateFailed:
 		return false
 	}
 	return true

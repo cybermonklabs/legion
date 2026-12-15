@@ -197,9 +197,9 @@ func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				h.wantState(StateRetired)
+				h.wantState(StateQueued)
 				wantReleasedWithNoLocator(t, h, c.Token)
-				if got := h.store.load(c.Token).State; got != StateRetired {
+				if got := h.store.load(c.Token).State; got != StateQueued {
 					t.Fatalf("stored state = %s, want retired", got)
 				}
 				return
@@ -306,7 +306,7 @@ func fixture(state ClaimState) Claim {
 		}
 	}
 	switch state {
-	case StateRegistered, StateReady, StateWorking, StateIdle, StateQueued, StateFailed, StateRetired:
+	case StateRegistered, StateReady, StateWorking, StateIdle, StateQueued, StateFailed:
 		c.Session, c.SessionFile = session, sessionFile
 	}
 	if state == StateWorking {

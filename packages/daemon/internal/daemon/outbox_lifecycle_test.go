@@ -1212,9 +1212,9 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 		readyBeforeTask bool
 	}{
 		{"failed", supervise.StateFailed, false},
-		{"retired", supervise.StateRetired, false},
+		{"retired", supervise.StateQueued, false},
 		{"failed with ready before task handover", supervise.StateFailed, true},
-		{"retired with ready before task handover", supervise.StateRetired, true},
+		{"retired with ready before task handover", supervise.StateQueued, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, state := context.Background(), tc.state

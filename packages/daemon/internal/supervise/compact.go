@@ -99,7 +99,7 @@ type compacting struct {
 }
 
 // Compact compacts the claim's Oh My Pi session and sends the task it owes again. It is no event
-// of its own, as ReleaseUncertainLaunch and PodUpdateTold are none: the compaction is a model
+// of its own, as ReleaseUnfinishedLaunch and PodUpdateTold are none: the compaction is a model
 // call over the whole transcript, up to runtime.CompactTimeout, and a decision that waited it out
 // would hold the machine's lock for ten minutes — every other request on the claim, a
 // fresh_session's read of its state among them, would wait rather than be answered. So it is

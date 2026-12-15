@@ -75,7 +75,7 @@ func TestAPauseWithNoIdleReleaseResumesTheWorkflowsWorkAndNoBackloggedIssue(t *t
 	if launched := len(r.rt.launchesOf(worker(parked))) - parkedBefore; launched != 0 {
 		t.Fatalf("the resume launched the backlogged issue's worker %d times, want none", launched)
 	}
-	if c := r.claim(worker(parked)); c.State != supervise.StateQueued && c.State != supervise.StateRetired {
-		t.Fatalf("the backlogged issue's worker is %s after the resume, want it stopped, or retired by its park's close", c.State)
+	if c := r.claim(worker(parked)); c.State != supervise.StateQueued {
+		t.Fatalf("the backlogged issue's worker is %s after the resume, want it queued, its session ended", c.State)
 	}
 }

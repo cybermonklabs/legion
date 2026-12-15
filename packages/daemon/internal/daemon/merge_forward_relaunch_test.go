@@ -803,7 +803,7 @@ func TestAnAskOwedToAClaimThatExitedIsSentAgainAtItsRelaunch(t *testing.T) {
 func (r *freshSessionRig) relaunchSendsTheOwedAskOnce(ended string) {
 	r.t.Helper()
 	retired := r.machine.Claim()
-	if retired.State != supervise.StateRetired {
+	if retired.State != supervise.StateQueued {
 		r.t.Fatalf("after %s the implementer is %s, want retired", ended, retired.State)
 	}
 	if current, from := r.recordedPhase(); current != phase.Testing || from != "" {

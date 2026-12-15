@@ -170,7 +170,7 @@ func TestAChildsNextPhaseStartRestartsItsFailedArchitect(t *testing.T) {
 			{name: "its architect failed", state: supervise.StateFailed, starts: 1},
 			{name: "its architect ready", state: supervise.StateReady},
 			{name: "its architect queued with its session kept", state: supervise.StateQueued},
-			{name: "its architect retired", state: supervise.StateRetired},
+			{name: "its architect retired", state: supervise.StateQueued},
 			{name: "its architect never started"},
 		} {
 			t.Run(move.name+", "+tc.name, func(t *testing.T) {

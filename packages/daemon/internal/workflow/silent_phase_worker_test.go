@@ -121,7 +121,7 @@ func TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPass
 		},
 		{
 			name:   "the claim is retired",
-			change: func(s *silentRun) { inState(s, supervise.StateRetired) },
+			change: func(s *silentRun) { inState(s, supervise.StateQueued) },
 		},
 		{
 			name:   "the claim's process is still coming up",

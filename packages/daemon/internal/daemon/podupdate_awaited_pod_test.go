@@ -104,7 +104,7 @@ func (r *podUpdateRig) refusedFirstLaunch(role claim.Role) {
 	if !ok {
 		r.t.Fatalf("the %s is not supervised", role)
 	}
-	if _, err := m.ReleaseUncertainLaunch(r.ctx); err != nil {
+	if _, err := m.ReleaseUnfinishedLaunch(r.ctx); err != nil {
 		r.t.Fatalf("release the %s's unfinished launch: %v", role, err)
 	}
 	if err := m.Handle(r.ctx, supervise.RequestSpawn{Claim: token}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -916,7 +916,7 @@ func TestPodUpdateNamesNothingForAClaimWithNoSessionWhoseOwnRetryReplacesThePod(
 	if !ok {
 		t.Fatal("the implementer is not supervised")
 	}
-	if _, err := m.ReleaseUncertainLaunch(rig.ctx); err != nil {
+	if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
 		t.Fatalf("release the implementer's unfinished launch: %v", err)
 	}
 	if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: token}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -1008,7 +1008,7 @@ func TestPodUpdateNamesNothingForAnotherClaimWithNoSessionWhoseRetryFollowsTheRe
 		if !ok {
 			t.Fatalf("the %s is not supervised", role)
 		}
-		if _, err := m.ReleaseUncertainLaunch(rig.ctx); err != nil {
+		if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
 			t.Fatalf("release the %s's unfinished launch: %v", role, err)
 		}
 		if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: token}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -1108,7 +1108,7 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 	if !ok {
 		t.Fatal("the implementer is not supervised")
 	}
-	if _, err := m.ReleaseUncertainLaunch(rig.ctx); err != nil {
+	if _, err := m.ReleaseUnfinishedLaunch(rig.ctx); err != nil {
 		t.Fatalf("release the implementer's unfinished launch: %v", err)
 	}
 	if err := m.Handle(rig.ctx, supervise.RequestSpawn{Claim: implementer}); !errors.Is(err, runtime.ErrAwaitingPodRound) {

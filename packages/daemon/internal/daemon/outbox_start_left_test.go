@@ -65,7 +65,7 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 		{"a retry of a failed claim", supervise.Claim{State: supervise.StateFailed, Generation: 1,
 			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
 			Failure: "launch failures ran out", FailureCause: supervise.CauseNeverRegistered, FailedAt: time.Now().UTC()}},
-		{"a retry of a retired claim", supervise.Claim{State: supervise.StateRetired, Generation: 1,
+		{"a retry of a retired claim", supervise.Claim{State: supervise.StateQueued, Generation: 1,
 			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

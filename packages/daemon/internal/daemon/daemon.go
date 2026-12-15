@@ -3111,8 +3111,8 @@ func (s *supervision) registrationWatches() []supervise.RegistrationWatch {
 // supervisor holds for its catch-up and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, pauses *projectPause) (*supervision, error) {
-	// The boot builds a machine for every claim of the project, retired ones too, so an operator's
-	// retry of a retired claim, and an outbox start of a retired role, find its machine after a
+	// The boot builds a machine for every claim of the project, queued and failed ones too, so an
+	// operator's retry of a failed claim, and an outbox start of a queued role, find its machine after a
 	// restart. It reads them in one statement through claims_project (store.EveryClaimOfProject),
 	// whatever the project's size.
 	claims, err := st.EveryClaimOfProject(boot, p.project)
@@ -3538,7 +3538,7 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 // replaying a few hundred claims behind a few hundred hellos ran out of its budget and exited at
 // every restart while the shims kept redialing. An unrecorded launch is relaunched only
 // after that reconciliation proves any pre-crash pane absent or reaped; a failed listing leaves it
-// launch_uncertain until the bounded retry succeeds. The relaunches run after hellos are
+// unfinished until the bounded retry succeeds. The relaunches run after hellos are
 // resolved, on a goroutine of their own, so start returns, and the API serves, without waiting for
 // any (relaunchUnfinished): every re-adopted claim on another plugin contract that the lane
 // relaunches without a task (refreshStalePlugins) is posted its boot stale-plugin relaunch before
@@ -3549,10 +3549,10 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 // from then on (reconcileOrphans), not just at this boot pass. A daemon that leaves the controller
 // to its operator first stops the controller's claim an earlier
 // boot under `controller: daemon` left (stopLaunchedController), which leaves it absent or
-// retired. The only controller claim among the unrecorded launches is a
-// launch a crash cut short, and by then the stop has retired it, so launchUnfinished would not
-// relaunch it: its ReleaseUncertainLaunch acts only on a launch-uncertain claim. Dropping that token
-// is a second guard beside that check, so boot does not report the retired claim as an unrecorded
+// queued. The only controller claim among the unrecorded launches is a
+// launch a crash cut short, and by then the stop has ended it, so launchUnfinished would not
+// relaunch it: its ReleaseUnfinishedLaunch acts only on a live claim with no process. Dropping that
+// token is a second guard beside that check, so boot does not report the ended claim as an unrecorded
 // launch. Before any of that, before the first machine exists, every recorded session name no row
 // holds is held (holdRecordedSessions): restore builds each machine with its timers armed, and a
 // timer decides on its own goroutine the moment it fires, so a restored claim's deadline could
@@ -4081,21 +4081,19 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 }
 
 // sweepClaims is the minute sweep's list of claims, which every consumer of the sweep takes: every
-// claim live at the read, through claims_live (store.LiveClaims), and a retired entry for each
+// claim live at the read, through claims_live (store.LiveClaims), and a queued entry for each
 // machine the supervisor holds when that read returns whose token the read lacks, carrying the
 // identity its machine publishes (project, tree, issue, role, generation) and no step and no
 // activity of its own, all in token byte order.
 //
-// A token the read lacks was retired at the read, or made after it, so a claim made during the
-// read can appear a sweep early, as a retired entry. The orphan reconciliation knows every claim
-// that is not retired (knownClaims), the plugin refresh and the replacement recovery judge each
-// token by its machine as it stands when they run (refreshStalePlugins, finishReplacements), the
-// hold recovery reads each entry's hold and, where it differs, the hold its token's machine
+// A token the read lacks was made after it, so a claim made during the read can appear a sweep
+// early, as a queued entry with no process. The plugin refresh and the replacement recovery judge
+// each token by its machine as it stands when they run (refreshStalePlugins, finishReplacements),
+// the hold recovery reads each entry's hold and, where it differs, the hold its token's machine
 // publishes when it runs (reconcilePodReplacementHolds), so a machine-only entry, which carries
 // none, is judged by its machine, and the stall backstop and the silence pass judge each claim by
-// its listed state, so they pass a machine-only entry over as they pass over a retired claim. A
-// claim retired at the read and retried during the reconciliation is refreshed in that same
-// sweep: the list names its token, and the refresh judges it by its machine.
+// its listed state, so they pass a machine-only entry over as they pass over any claim that runs
+// nothing.
 func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
 	live, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {
@@ -4117,7 +4115,7 @@ func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error
 		listed[published.Token] = struct{}{}
 		claims = append(claims, supervise.Claim{
 			Token: published.Token, Project: published.Project, Tree: published.Tree, Issue: published.Issue,
-			Role: published.Role, Generation: published.Generation, State: supervise.StateRetired,
+			Role: published.Role, Generation: published.Generation, State: supervise.StateQueued,
 		})
 	}
 	slices.SortFunc(claims, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })

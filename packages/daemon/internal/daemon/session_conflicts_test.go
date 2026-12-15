@@ -154,7 +154,7 @@ func TestAClaimWhoseIdIsHeldTwiceFailsAtBoot(t *testing.T) {
 	// so the read waits for that release rather than race it.
 	released := testwait.Until(t, string(queued)+" released from launch_uncertain by the boot's relaunch pass", func() (string, bool) {
 		state := d.claim(queued).State
-		return state, state != string(supervise.StateLaunchUncertain)
+		return state, state != string(supervise.StateLaunching)
 	})
 	if released != string(supervise.StateQueued) {
 		t.Errorf("%s, queued with its session held for no claim, is %s after the boot; want it left queued, with no process to stop", queued, released)

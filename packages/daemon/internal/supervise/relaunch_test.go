@@ -149,7 +149,7 @@ func TestARelaunchSentenceSaysTheTasksTurnOnlyInFrontOfTheTaskTakenBack(t *testi
 			letGo: func(h *harness) string {
 				h.t.Helper()
 				h.must(RequestStop{Claim: h.token, By: AskedByOperator})
-				h.wantState(StateRetired)
+				h.wantState(StateQueued)
 				if p := h.claim().Pending; p != nil {
 					h.t.Fatalf("the stopped claim holds %+v, want the task its turn confirmed retired", p)
 				}

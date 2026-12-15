@@ -331,7 +331,7 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 		paths []path
 	}{
 		{"the retry of a retired claim", []path{{
-			claim:   byIDClaim(StateRetired, 3),
+			claim:   byIDClaim(StateQueued, 3),
 			trigger: func(r *byIDRig) { r.must(RequestRetry{Claim: testToken}) },
 		}}},
 		{"the operator's retry of a failed claim", []path{{
@@ -363,9 +363,9 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 			{name: "a claim queued at the generation of its last launch", claim: byIDClaim(StateQueued, 2), trigger: spawn},
 			{
 				name:  "a launch_uncertain claim released to queued",
-				claim: byIDClaim(StateLaunchUncertain, 2),
+				claim: byIDClaim(StateLaunching, 2),
 				before: func(r *byIDRig) {
-					if released, err := r.m.ReleaseUncertainLaunch(r.ctx); err != nil || !released {
+					if released, err := r.m.ReleaseUnfinishedLaunch(r.ctx); err != nil || !released {
 						r.t.Fatalf("release = %t, %v; want the uncertain launch released to queued", released, err)
 					}
 				},
@@ -442,7 +442,7 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 // store and the hold table record the session and that file again, the file's names held to the
 // claim as every registration holds them (RecordedHolds).
 func TestAClaimWithASessionAndNoFileResumesTheSessionItsStoreHolds(t *testing.T) {
-	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
+	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 
 	r.must(RequestRetry{Claim: testToken})
 
@@ -485,7 +485,7 @@ func TestAClaimWithASessionAndNoFileResumesTheSessionItsStoreHolds(t *testing.T)
 // told once, and the fresh agent's registration as a session of its own is accepted, since the
 // claim records no session by then. No Spawn runs while the claim still records the session.
 func TestAClaimWithASessionAndNoFileWhoseStoreHoldsNoneForgetsItOnce(t *testing.T) {
-	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
+	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 
 	r.must(RequestRetry{Claim: testToken})
@@ -562,7 +562,7 @@ func TestAForgottenSessionIsReportedOnceWhenTheFirstFreshSpawnFails(t *testing.T
 // agent it starts is told nothing of the first forget's cause, which says something of a session
 // that is no longer the one it replaces.
 func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *testing.T) {
-	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
+	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.must(RequestRetry{Claim: testToken})
 	if built := r.specs.last(t); built.SessionLost != SessionLossGone {
@@ -602,7 +602,7 @@ func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *test
 // person's (RequestAskedRetry), which starts the hour of the claim's failed launches over, so it
 // launches the claim at once.
 func TestAFreshSessionRetryBeforeTheFreshAgentRegistersKeepsTheForgetsCause(t *testing.T) {
-	r := newByIDRig(t, byIDClaim(StateRetired, 3), nil)
+	r := newByIDRig(t, byIDClaim(StateQueued, 3), nil)
 	r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom}, fake.SpawnResult{Err: errBoom})
 	if err := r.handle(RequestRetry{Claim: testToken}); !errors.Is(err, errBoom) {

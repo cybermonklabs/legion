@@ -564,9 +564,9 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 	failed.State, failed.Generation = StateFailed, 1
 	failed.FailureCause, failed.Failure, failed.FailedAt = CauseLaunchRefused, "launch failures ran out", epoch
 	retired := queuedClaim()
-	retired.State, retired.Generation = StateRetired, 1
+	retired.State, retired.Generation = StateQueued, 1
 	uncertain := queuedClaim()
-	uncertain.State, uncertain.Generation = StateLaunchUncertain, 1
+	uncertain.State, uncertain.Generation = StateLaunching, 1
 	for _, tc := range []struct {
 		name  string
 		claim Claim
@@ -587,7 +587,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 			name: "launch_uncertain: the release of an uncertain launch", claim: uncertain,
 			refuse: refuseMethod("PutClaim"),
 			decide: func(h *harness) error {
-				_, err := h.m.ReleaseUncertainLaunch(h.ctx)
+				_, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
 				return err
 			},
 		},
@@ -1221,7 +1221,7 @@ func TestARefusedWriteWhoseReadFailsDecidesNothingUntilARead(t *testing.T) {
 // as the request found it, with nothing posted again.
 func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 	uncertain := queuedClaim()
-	uncertain.State, uncertain.Generation = StateLaunchUncertain, 1
+	uncertain.State, uncertain.Generation = StateLaunching, 1
 	for _, tc := range []struct {
 		name  string
 		claim Claim
@@ -1237,15 +1237,15 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 			name: "the boot's release, then its launch", claim: uncertain,
 			refuse: func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateQueued },
 			open: func(h *harness) error {
-				_, err := h.m.ReleaseUncertainLaunch(h.ctx)
+				_, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
 				return err
 			},
 			inside: func(t *testing.T, h *harness, until time.Time) bool {
-				released, err := h.m.ReleaseUncertainLaunch(h.ctx)
+				released, err := h.m.ReleaseUnfinishedLaunch(h.ctx)
 				if at, waits := wait.UntilAt(err); released || !errors.Is(err, wait.ErrWaiting) || !waits || !at.Equal(until) {
 					t.Errorf("the release inside the window = %t, %v; want a wait until the window's end, %s", released, err, until)
 				}
-				if got, stored := h.claim().State, h.store.load(h.token).State; got != StateLaunchUncertain || stored != StateLaunchUncertain {
+				if got, stored := h.claim().State, h.store.load(h.token).State; got != StateLaunching || stored != StateLaunching {
 					t.Errorf("after the release inside the window the machine holds %s and the store %s, want both launch_uncertain", got, stored)
 				}
 				if err != nil {
@@ -1257,7 +1257,7 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 				return false
 			},
 			after: func(t *testing.T, h *harness) {
-				if released, err := h.m.ReleaseUncertainLaunch(h.ctx); err != nil || !released {
+				if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
 					t.Fatalf("the sweep's release after the window = %t, %v; want it released", released, err)
 				}
 				h.must(RequestSpawn{Claim: h.token})
