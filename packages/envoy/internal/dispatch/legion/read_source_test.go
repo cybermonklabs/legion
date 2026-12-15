@@ -240,7 +240,6 @@ func TestAStateMessageOfAProjectWithNoSettingIsRecordedFromItsSnapshot(t *testin
 func TestAMessageWhoseSnapshotNoDaemonAcceptsIsLoggedWithItsProjectAndReason(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
-	rig.acceptBound = 3 * time.Second
 	seedProject(t, rig.database, "OSSV")
 	daemons := rig.snapshotDaemons()
 	rig.start()
@@ -295,7 +294,6 @@ func inPhaseOf(project, phase string) string {
 func TestABootOfAProjectWithATypedAddressReadsItOnce(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
-	rig.acceptBound = 3 * time.Second
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedTypedProject(t, rig.database, "INFRA", daemon.URL)
 	daemons := rig.snapshotDaemons()
@@ -352,7 +350,6 @@ func TestABootOfAProjectWithATypedAddressReadsItOnce(t *testing.T) {
 func TestATakeOverReadsEachProjectWithATypedAddressOnce(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
-	rig.acceptBound = 3 * time.Second
 	daemons := rig.snapshotDaemons()
 	addresses := map[string]*fakeDaemon{}
 	for _, project := range []string{"INFRA", "LINUX", "BET"} {
@@ -434,7 +431,6 @@ func TestATakeOverReadsEachProjectWithATypedAddressOnce(t *testing.T) {
 func TestABusAnswerRetiresTheAddressAndKeepsTheCursor(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
-	rig.acceptBound = 3 * time.Second
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedTypedProject(t, rig.database, "INFRA", daemon.URL)
 	daemons := rig.snapshotDaemons()
@@ -820,7 +816,6 @@ func TestABurstPastTheCapDuringACutAddressReadLosesNoMove(t *testing.T) {
 func TestAnAddressReadThatStartsBehindAFullRunnerIsCutAsItRegisters(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
-	rig.acceptBound = 3 * time.Second
 	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
 	seedTypedProject(t, rig.database, "INFRA", daemon.URL)
 	daemons := rig.snapshotDaemons()
@@ -919,6 +914,9 @@ func TestACutAddressReadNoDaemonAnswersIsOwedNoMore(t *testing.T) {
 			if tc.reading {
 				daemon.holds(t)
 			} else {
+				// The daemon answers nothing, and the cut comes while the read waits for its answer:
+				// the test moves the rig's clock past the accept bound itself, once the read is cut.
+				daemons.answer("INFRA", silentAnswer)
 				rig.acceptBound = 20 * time.Second
 			}
 			rig.start()
@@ -1584,7 +1582,7 @@ func TestTheReadSourceStateTable(t *testing.T) {
 	t.Parallel()
 	const bound = 3 * time.Second
 	rig := newIntakeRig(t)
-	rig.acceptBound, rig.transferBound = bound, bound
+	rig.transferBound = bound
 	daemons := rig.snapshotDaemons()
 	rig.start()
 
@@ -1613,6 +1611,9 @@ func TestTheReadSourceStateTable(t *testing.T) {
 		// retired. A good read leaves the cursor following the address, or the bus where there is
 		// none.
 		configured, getNull, retired bool
+		// passTransfer is whether the row's answer never ends, so the test moves the rig's clock past
+		// the read's transfer bound once the read has armed it (passSpan).
+		passTransfer bool
 	}
 	rows := []row{
 		{name: "S3: an error after a good read, which leaves the project configured", project: "TABLES3B",
@@ -1638,8 +1639,8 @@ func TestTheReadSourceStateTable(t *testing.T) {
 		{name: "S5: a typed address, no part 0", project: "TABLES5", address: "typed", answer: nil, transport: transportAddress,
 			served: 1, configured: true},
 		{name: "S6: a typed address, part 0 and then no last part", project: "TABLES6", address: "typed",
-			answer: heldAnswer,
-			fails:  []error{ErrSnapshotIncomplete}, transport: transportSnapshot, configured: true},
+			answer: heldAnswer, passTransfer: true,
+			fails: []error{ErrSnapshotIncomplete}, transport: transportSnapshot, configured: true},
 		{name: "S7: a typed address, a snapshot of another project", project: "TABLES7", address: "typed",
 			answer: func(request snapshotRequestSeen) []map[string]any {
 				return append([]map[string]any{partZero(request, rigRun)}, bodyMessages(request, rigRun, anotherPieces, len(another), 10)...)
@@ -1683,7 +1684,11 @@ func TestTheReadSourceStateTable(t *testing.T) {
 		if seq == 0 {
 			seq = 11
 		}
+		armed := rig.clock.spans(bound)
 		rig.publish(row.project, change(seq, row.project+"-1", moved("phase", "implementing")))
+		if row.passTransfer {
+			rig.passSpan(bound, armed, row.name+": the transfer bound")
+		}
 		reads := rig.awaitWholeReadsOf(row.project, earlier+1)
 		read := reads[len(reads)-1]
 		if row.fails == nil {

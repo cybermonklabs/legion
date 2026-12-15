@@ -1,17 +1,15 @@
 package legion
 
-// cursor.go holds the intake's cursor of one project: the cursor type,
-// which is legion_event_cursors' row, and what it says of a message and of a read (follows,
-// forgets, drops, finishesUnapplied, marks, holdsStore, heldBy, releases, skips and the rest); the
-// one read rule every call for a whole read decides by (cursor.readFor, readAnswer, owedRead), with
-// the whole read in flight it reads (readInFlight), the bounds of a message's hold of an owed read
-// (holdAtLeast, stateMaxHolds) and what the rule owes, recorded on the row (owe, oweAgain); the
-// cursor a whole read leaves (cursor.afterRead), and what the late answer of a read the intake cut
-// short takes out of the reasons owed (dropOwed), and the one a write of the setting resets it to
-// (cursor.reset, resetCursor), with the helpers of the row's arrays (with, marked, without,
-// owedSince); and the row's columns, its reads and its writes (cursorColumns, cursorQuery,
-// lockedCursorQuery, scanCursor, writeCursor and the narrow writes beside it, endHold,
-// writeSkipped and writeReadStart; readPosition, Intake.position, lockPosition, lockCursor).
+// cursor.go holds the intake's cursor of one project: the cursor type, which is
+// legion_event_cursors' row, and what it says of a message and of a read (follows, forgets, drops,
+// finishesUnapplied, marks, holdsStore, ofRun, ofOtherRun, heldBy, releases, passedRun, skips and
+// the rest); the cursor a whole read leaves (cursor.afterRead, cursor.keeps), and the one a write
+// of the setting resets it to (cursor.reset, resetCursor), with the helpers of the row's arrays
+// (with, marked, without, owedSince); and the row's columns, its reads and its writes
+// (cursorColumns, cursorQuery, lockedCursorQuery, scanCursor, writeCursor and the narrow writes
+// beside it, endHold, writeSkipped and writeReadStart; readPosition, Intake.position,
+// lockPosition, lockCursor). The read rule every call for a whole read decides by, and what it
+// owes on the row, is in read_rule.go.
 
 import (
 	"context"
@@ -21,190 +19,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// holdAtLeast is the shortest time a message that holds its project's owed read goes back to the
-// stream for (cursor.readFor), so a message that comes back a moment before the read is due on
-// Dispatch's clock does not come straight back again.
-const holdAtLeast = time.Second
-
-// stateMaxHolds is how many times one message goes back to the stream holding its project's owed
-// whole read (cursor.readFor): the hand-back that waits for the read to be due, where the message
-// arrived inside ReadRetryAfter of the start of the last read, and one for each read its deliveries
-// made that failed or that the intake cut short (Intake.readWhole), each until ReadRetryAfter after
-// that read began, and one for each of its deliveries past the cap, beside the runner, which makes
-// no read and goes back, due or not (judgeCrowded). The cursor counts the hand-backs beside the
-// holder (cursor.readHolds): 1 when it records the message as the holder, one more at each
-// hand-back after it (owe), and 0 once it names no holder. A take-over creates the durable again,
-// which starts the message's own NumDelivered again at 1, and keeps the cursor's count, so the
-// bound holds for the message across every take-over. Neither a take-over's call for the read nor a
-// settings change's makes a read while the message holds it, a starting read's included, and
-// neither defers a call for it (cursor.readFor, Intake.startingPoint), so neither adds a read to
-// the hold. A write of the setting, a delete included, either leaves the holder and its count as
-// they are or ends the hold, by the rule that resetCursor and cursor.reset hold whole, so no write
-// starts the count again. A message whose hold a write ended is acknowledged unapplied at its next
-// delivery (outcomeReleased), and another message may then hold the read from a count of 1. A
-// holder that has gone back stateMaxHolds times holds the read no more: its next delivery is
-// acknowledged; on the project's runner it makes the read first where it is due (readFor), and on
-// its crowded key it makes none (judgeCrowded). Where a read is still owed then, for the reasons
-// the cursor holds (readReasons, as afterRead and owe leave them), the cursor names no holder from
-// then on (readAnswer.release), and the read waits for the project's next message, boot, settings
-// change or take-over, which makes it once it is due, as R3 makes every failed read. A read waits
-// 70 s at the most (the snapshot's accept and transfer bounds, or the accept bound and the address
-// read's RequestTimeout), so each message holds the durable's ack floor below it for about 13
-// minutes at the most, however many take-overs and writes of the setting there are, and a
-// take-over replays at most that long of messages (consumerConfig). One case is past that bound: a
-// write of another URL or a delete that ends a hold while maxReleasedHolders messages released
-// before it are all still out, whose oldest record then goes (cursor.reset), so that message may
-// hold a read again for about 13 minutes more.
-const stateMaxHolds = 10
-
-// owedRead is a whole read to make: the read source whose daemon it reads, the reason its
-// legion_reads row records, and every reason it is made for in the order they called for it,
-// reason first (joined), which its log line names (finishWhole). clears is the reasons the cursor
-// owed when the read was decided, which its record clears; what the record leaves of a reason that
-// a message adds while the read is in flight (judgeCrowded) is cursor.afterRead's rule.
-//
-// store is the store of the message that makes the read where that message is of another store
-// than the cursor's (ReadReasonStore), and "" for every other read, a read that no message makes
-// among them: a good read that finds the cursor's store unchanged marks it as no daemon of the
-// project (cursor.afterRead, foreign_state_ids).
-type owedRead struct {
-	source  ReadSource
-	reason  string
-	joined  []string
-	clears  []string
-	store   string
-	message *natsgo.Msg
-}
-
-// readOf is the whole read of source's daemon made for reason alone, decided while the cursor owed
-// no read: its record clears no reason.
-func readOf(source ReadSource, reason string) owedRead {
-	return owedRead{source: source, reason: reason, joined: []string{reason}}
-}
-
-// noGap reports whether every reason the read is made for is one made where no sequence gap stands
-// (noGapReason): a read a good answer leaves the cursor where it stands for (keepsCursor,
-// cursor.keeps), and that the intake cuts short where the messages behind it pile up on the
-// project's runner (Intake.readWhole, stateKeepWaiting).
-func (o owedRead) noGap() bool {
-	if len(o.joined) == 0 {
-		return false
-	}
-	for _, reason := range o.joined {
-		if !noGapReason(reason) {
-			return false
-		}
-	}
-	return true
-}
-
-// keepsCursor reports whether every reason keeps the cursor when a good answer is ahead in the
-// same store: address/schema reads, a store read that finds the store unchanged, and recovery of
-// a refused message. These retain their own reasons on failure. Only address/schema reads are
-// cut short for the waiting messages (noGap).
-func (o owedRead) keepsCursor() bool {
-	if len(o.joined) == 0 {
-		return false
-	}
-	for _, reason := range o.joined {
-		if !noGapReason(reason) && reason != ReadReasonStore && reason != ReadReasonRefused {
-			return false
-		}
-	}
-	return true
-}
-
-// forGap reports whether gap is among the read's reasons. A completed fill removes it; missing
-// intervals require snapshot-authorized replay, and a failed stream request is retried.
-func (o owedRead) forGap() bool {
-	return slices.Contains(o.joined, ReadReasonGap)
-}
-
-// owe records on project's cursor, through db (a batch's transaction, or the pool), what answer
-// owes (cursor.readFor): its reason after the reasons the read is owed for already; the message at
-// stream sequence seq as the owed read's holder where answer records it so (readAnswer.hold); the
-// hand-backs of the holder counted to answer's holds where answer sends the message back; and no
-// holder and no hand-back at all where answer releases the message that held the read. It writes
-// nothing where answer does none of these.
-func owe(ctx context.Context, db Execer, project string, answer readAnswer, seq int64) error {
-	if answer.owe == "" && answer.back == 0 && !answer.release {
-		return nil
-	}
-	reasons := []string{}
-	if answer.owe != "" {
-		reasons = append(reasons, answer.owe)
-	}
-	var holder *int64
-	if answer.hold {
-		holder = &seq
-	}
-	var holds *int
-	if answer.back > 0 {
-		holds = &answer.holds
-	}
-	if _, err := db.Exec(ctx, `
-		update legion_event_cursors
-		set read_reasons = read_reasons || $2::text[],
-			read_holder = case when $4::boolean then null else coalesce($3, read_holder) end,
-			read_holds = case when $4::boolean then 0 else coalesce($5, read_holds) end
-		where project = $1
-	`, project, reasons, holder, answer.release, holds); err != nil {
-		return fmt.Errorf("record the whole read %s owes: %w", project, err)
-	}
-	return nil
-}
-
-// oweAgain records on project's cursor, through db, each of reasons that the cursor does not owe
-// yet, in reasons' order, after the reasons it owes, as owe appends one: what a whole read that the
-// intake cut short leaves owed (Intake.readWhole), what a message taken or refused by a fill owes
-// (Intake.fillOne), an address read a take-over joins to a message's hold (Intake.startingPoint),
-// and the address read a write of the same address owes (resetCursor). It writes only where the
-// cursor still follows identity (ReadSource.Identity): every other write or a delete of the
-// setting resets the cursor to follow no daemon, with no read owed, and the reset calls for a
-// starting read. It leaves the holder and its count of hand-backs as they are.
-func oweAgain(ctx context.Context, db Execer, project, identity string, reasons []string) error {
-	if _, err := db.Exec(ctx, `
-		update legion_event_cursors
-		set read_reasons = read_reasons || array(
-			select owed.reason from unnest($2::text[]) with ordinality as owed(reason, place)
-			where owed.reason <> all(read_reasons)
-			order by owed.place)
-		where project = $1 and state_url = $3
-	`, project, reasons, identity); err != nil {
-		return fmt.Errorf("record the whole read %s owes again: %w", project, err)
-	}
-	return nil
-}
-
-// dropOwed takes each of reasons out of the reasons project's cursor owes a read for, through db,
-// where the cursor still follows identity, the daemon a read was made of (ReadSource.Identity), as
-// oweAgain writes only there, and keeps every other reason in its order. Where no reason is left
-// owed, it clears the holder and its count of hand-backs, as a good read that leaves nothing owed
-// does (afterRead). It reports whether the cursor followed identity, so that the reasons were
-// taken out: what the late answer of a read the intake cut short leaves (Intake.finishLate,
-// Intake.unanswered), and what a fill that took every message the stream holds past the cursor
-// leaves (Intake.fill).
-func dropOwed(ctx context.Context, db Execer, project, identity string, reasons []string) (bool, error) {
-	tag, err := db.Exec(ctx, `
-		update legion_event_cursors
-		set read_reasons = array(
-				select owed.reason from unnest(read_reasons) with ordinality as owed(reason, place)
-				where owed.reason <> all($3::text[])
-				order by owed.place),
-			read_holder = case when read_reasons <@ $3::text[] then null else read_holder end,
-			read_holds = case when read_reasons <@ $3::text[] then 0 else read_holds end
-		where project = $1 and state_url = $2
-	`, project, identity, reasons)
-	if err != nil {
-		return false, fmt.Errorf("take reasons out of those %s owes a whole read for: %w", project, err)
-	}
-	return tag.RowsAffected() == 1, nil
-}
 
 // cursor is one project's legion_event_cursors row: how far its observations have followed its
 // daemon (migration 20261118212431). exists is false for a project with no row.
@@ -235,10 +52,9 @@ type cursor struct {
 	// rule. lastReadStartedAt is when the project's newest whole read began, whatever its reason
 	// and whatever it came to: the next read waits ReadRetryAfter after it (readDueIn). Every whole
 	// read writes it before it calls the daemon (Intake.readWhole), so a read that a stop of the
-	// intake cuts short keeps its start (read-rule-cases row 7.6), and the read's record writes it
-	// again (recordWhole). A write of the setting does not reset it, so it holds across a write's
-	// reset of the cursor. It is nil only for a project with no whole read begun since its cursor
-	// was created.
+	// intake cuts short keeps its start, and the read's record writes it again (recordWhole). A
+	// write of the setting does not reset it, so it holds across a write's reset of the cursor. It
+	// is nil only for a project with no whole read begun since its cursor was created.
 	// readHolder is the stream sequence of the message that holds the owed read (readFor), and nil
 	// where no message holds it. readHolds is how many times that message has gone back holding the
 	// read (stateMaxHolds), and 0 where no message holds it.
@@ -287,217 +103,11 @@ const maxReleasedHolders = 8
 
 // maxSkippedStores is how many stores a cursor keeps the highest sequence skipped past
 // stateMaxWaiting of (skippedStateIDs). During a whole read that may verify a store the cursor does
-// not hold (read-rule-cases rows 4.4, 5.2 and 5.6), messages of the cursor's store, of the store a
-// write recorded and of the stores marked as no daemon of the project can all arrive past the cap,
-// so the cursor keeps several, bounded as the marks are (maxForeignStores). Past it the store
-// skipped longest ago goes: a read that then finds that store owes no gap read for it, and that
-// store's next message calls for one.
+// not hold, messages of the cursor's store, of the store a write recorded and of the stores marked
+// as no daemon of the project can all arrive past the cap, so the cursor keeps several, bounded as
+// the marks are (maxForeignStores). Past it the store skipped longest ago goes: a read that then
+// finds that store owes no gap read for it, and that store's next message calls for one.
 const maxSkippedStores = maxForeignStores
-
-// readOwed reports whether the cursor owes a whole read: whether it names a reason for one, which
-// is what the column read_owed, generated from read_reasons, says too.
-func (c cursor) readOwed() bool {
-	return len(c.readReasons) > 0
-}
-
-// readDueIn is how long after now a whole read of the project may start, whatever its reason, a
-// starting read's included: until ReadRetryAfter after the project's newest whole read began
-// (lastReadStartedAt). It is 0 where that moment has passed, or where the project has no read to
-// wait after.
-func (c cursor) readDueIn(now time.Time) time.Duration {
-	if c.lastReadStartedAt == nil {
-		return 0
-	}
-	return dueAfter(*c.lastReadStartedAt, now)
-}
-
-// dueAfter is how long after now a whole read is due where the project's newest whole read began
-// at started: ReadRetryAfter after started, and 0 once that moment has passed.
-func dueAfter(started, now time.Time) time.Duration {
-	return max(started.Add(ReadRetryAfter).Sub(now), 0)
-}
-
-// readInFlight is the whole read in flight on one project's runner (Intake.reading). started is
-// when it began, on the intake's clock, so a message past stateMaxWaiting that holds the read after
-// it goes back to the stream until ReadRetryAfter after that start. pastCap is the stream sequence
-// of the first message past stateMaxWaiting the intake judged since it began, 0 for none: that
-// message takes the hold of the read after it (judgeCrowded, Intake.inFlight, cursor.readFor). cut
-// cuts the read's fetch short, with a cause that names how many messages wait (readCut), where the
-// read is made where no sequence gap stands (owedRead.noGap), and is nil for every other read: the
-// intake calls it once stateKeepWaiting of the project's messages are keyed to its runner and
-// unfinished, the message that made the read among them, as the read registers and as each
-// message is keyed (Intake.cutCrowded). A cancel func is one-shot, so the read is cut once, and
-// the cause, the count it names among it, is the first cut's.
-type readInFlight struct {
-	started time.Time
-	pastCap int64
-	cut     context.CancelCauseFunc
-}
-
-// readAnswer is what the read rule answers a call for a whole read (cursor.readFor).
-type readAnswer struct {
-	// read is a whole read made now, for reason, the one its legion_reads row records, joined,
-	// every reason it is made for in the order they called for it, reason first, and clears, the
-	// reasons the cursor owes now, which the read's record clears (owedRead.clears). store is the
-	// store of the message that makes the read, where it is of another store (answerRead).
-	read   bool
-	reason string
-	joined []string
-	clears []string
-	store  string
-	// owe is the reason the call adds to the owed read, and "" where it adds none: no read is owed,
-	// the read is made now, or the cursor owes it for that reason already.
-	owe string
-	// back is how long the message that called goes back to the stream for, unacknowledged, where
-	// it holds the owed read: the time left until the read is due, holdAtLeast at the least and
-	// ReadRetryAfter at the most. It is 0 where the message is acknowledged. hold is whether the
-	// cursor records the message as the read's holder, which it does where it names none yet, and
-	// where the message takes the hold over from the holder of a read in flight (readFor, row 8.1).
-	// release is whether the cursor stops naming the message as the holder, which it does once the
-	// message has gone back stateMaxHolds times. holds is the hand-backs the cursor counts once
-	// back is recorded, which this one makes, and the hand-backs it counted where release is set.
-	back    time.Duration
-	hold    bool
-	release bool
-	holds   int
-	// later is, for a call no message makes, the time left until the read the call is for is due,
-	// where that read is the starting read (ReadReasonStart) or the read of a typed address
-	// (ReadReasonAddress), the read is not due and no message holds it: a wake's or a take-over's
-	// call then defers one call of the starting point for when the minute ends (startingPoint). It
-	// is 0 for every other call.
-	later time.Duration
-}
-
-// of is the read answer makes now, of source's daemon.
-func (a readAnswer) of(source ReadSource) owedRead {
-	return owedRead{source: source, reason: a.reason, joined: a.joined, clears: a.clears, store: a.store}
-}
-
-// readFor is the one rule of every whole read, which each call for one decides by: a message's
-// (applyBatch, readRefused, judgeCrowded) and a starting point's (startingPoint). reason is the
-// read the call needs, "" for none (a call that only makes a read owed already), now is the
-// intake's clock, seq is the stream sequence of the message that calls, 0 for a call no message
-// makes, and made whether the delivery of that message has made a whole read already
-// (messageAttempt.readMade). flight is the whole read in flight on the project's runner where a
-// message is judged beside the runner while that read is in flight (judgeCrowded,
-// Intake.inFlight), and nil for every other call. A message of a store the cursor drops (drops)
-// that the cursor finishes unapplied on the project's runner (finishesUnapplied) calls it as a
-// call no message makes, to decide whether to queue the project's starting point, which calls it
-// again on the project's runner (callRead). Where the cursor names it as the holder, which it can
-// become past stateMaxWaiting while a read is in flight (judgeCrowded), it calls it with no reason
-// as the holder (applyBatch, readRefused), so it makes the held read once that read is due and
-// goes back to the stream until then. A message on its project's crowded key calls it as a
-// delivery that made its read already, so it never makes the read (judgeCrowded).
-//
-// A read is due ReadRetryAfter after the project's newest whole read began (readDueIn). Where
-// flight names a read in flight, that read is the newest: the read after it is due ReadRetryAfter
-// after the start of the read in flight.
-//
-//   - ReadReasonStart is made now and alone where it is due and the delivery has made no read
-//     yet, but for a call no message makes where the cursor names a holder (below): each reason
-//     its cursor owes is for a daemon the setting no longer names, or for events the read's
-//     snapshot holds, if it has a cursor at all. Where it is not due, the project's newest whole
-//     read, of any kind, began less than ReadRetryAfter ago (read-rule-cases v11, row 3.2): the
-//     starting read is owed and held as every read below. A call no message makes that finds it
-//     so, and that no message holds, answers the time left until it is due (readAnswer.later).
-//   - ReadReasonAddress is a read as any below, and a call no message makes that finds it not due,
-//     and that no message holds, answers the time left until it is due as for the starting read:
-//     the read of a typed address is deferred to the end of the minute, never dropped.
-//   - A call with no reason, where no read is owed, makes no read and owes none.
-//   - A call no message makes, where the cursor names a holder, makes no read, due or not,
-//     whatever its reason, ReadReasonStart included: it joins the holder's read, which the
-//     holder's redelivery makes, the cursor counting its hand-backs on from readHolds. So neither
-//     a take-over nor a settings change (startingPoint) adds a read to the hold, whether the
-//     cursor follows the setting's daemon or no daemon yet, and the hold's bound (stateMaxHolds)
-//     stands however many of them come.
-//   - A read that is due is made now, for every reason the cursor owes it for, in the order they
-//     called for it, then for reason where it is not among them. It is recorded under the first.
-//     Its record clears the reasons the cursor owes now (readAnswer.clears). A reason that a
-//     message adds while the read is in flight stays owed where the read fails. A good read clears
-//     it too, but where cursor.afterRead owes gap or store with it. A delivery makes one read at
-//     the most: where it made one already, the read is held as one that is not due. The minute
-//     counts from the read's start, so a read that the daemon answers only after the minute, or
-//     never answers within RequestTimeout, is due again as soon as it fails, and its message goes
-//     back to the stream rather than reading at once.
-//   - Otherwise the read is owed, and reason joins it once: where it is not among the reasons the
-//     cursor owes it for. The message that holds the owed read goes back to the stream for the
-//     time left until the read is due, holdAtLeast at the least, so that its redelivery makes the
-//     read. Every message that holds no read is acknowledged.
-//   - A read in flight changes the holder (read-rule-cases row 8.1). The first message past
-//     stateMaxWaiting since that read began (flight.pastCap) holds the read after it, from a count
-//     of 1, whatever message the cursor names as the holder, unless the cursor names that message
-//     already. The holder the cursor names holds the read in flight, which clears the reasons it
-//     was made for. The read after it is for the events past its snapshot, and only the messages
-//     past the cap since it began can carry them.
-//   - In every other case, the message that holds the owed read is the message the cursor names as
-//     the holder, or the message that calls where the cursor names none. The cursor counts each
-//     hand-back (readHolds), and a holder that has gone back stateMaxHolds times holds the read no
-//     more: the cursor names no holder from then on (release).
-//
-// So each project that owes a read holds one message of the durable's window. Where a message
-// holds the read, a project that goes quiet is ReadRetryAfter behind at the most, and a read that
-// fails sends the message back until ReadRetryAfter after the read began, stateMaxHolds times at
-// the most in all, across take-overs too, which make no read of their own meanwhile. A failed
-// read that no message holds, a starting point's or one whose message went back stateMaxHolds
-// times, is made at the project's next message, boot, settings change or take-over, once it is
-// due: the next message to call holds it. A starting read, or a read of a typed address, that a
-// write's wake or a take-over finds not due, and that no message holds, is made when it is due by
-// one deferred call (startingPoint), which readAnswer.later times.
-func (c cursor) readFor(reason string, now time.Time, seq int64, made bool, flight *readInFlight) readAnswer {
-	dueIn := c.readDueIn(now)
-	if flight != nil {
-		dueIn = dueAfter(flight.started, now)
-	}
-	// A call no message makes joins the read a holder holds rather than making it, a starting
-	// read included: the holder's redelivery makes it.
-	reads := dueIn == 0 && !made && (seq != 0 || c.readHolder == nil)
-	switch {
-	case reason == ReadReasonStart && reads:
-		return readAnswer{read: true, reason: ReadReasonStart, joined: []string{ReadReasonStart}, clears: c.readReasons}
-	case reason == "" && !c.readOwed():
-		return readAnswer{}
-	case reads:
-		// A call with no reason reaches here only where a read is owed, so the read has a reason
-		// to be recorded under: the first it was owed for, or the call's own.
-		answer := readAnswer{read: true, reason: reason, joined: []string{reason}, clears: c.readReasons}
-		if c.readOwed() {
-			answer.reason, answer.joined = c.readReasons[0], c.readReasons
-			if reason != "" && !slices.Contains(c.readReasons, reason) {
-				answer.joined = append(slices.Clone(c.readReasons), reason)
-			}
-		}
-		return answer
-	}
-	var answer readAnswer
-	if reason != "" && !slices.Contains(c.readReasons, reason) {
-		answer.owe = reason
-	}
-	// back is the hand-back delay of a message that holds the read: the time left in the minute,
-	// at least holdAtLeast and at most ReadRetryAfter.
-	back := min(max(dueIn, holdAtLeast), ReadRetryAfter)
-	switch {
-	case seq == 0:
-		// No message calls: none holds the read. A starting read, or a read of a typed address,
-		// that no message holds is due dueIn from now, and a wake or a take-over defers its call
-		// for it that long (startingPoint).
-		if (reason == ReadReasonStart || reason == ReadReasonAddress) && c.readHolder == nil {
-			answer.later = dueIn
-		}
-	case flight != nil && flight.pastCap == seq && !c.heldBy(seq):
-		// Row 8.1: the first message past the cap since the read in flight began takes the hold
-		// of the read after it, from a count of 1, whatever message the cursor names.
-		answer.back = back
-		answer.hold, answer.holds = true, 1
-	case c.readHolder != nil && *c.readHolder != seq:
-		// The cursor names another message as the holder: this one holds none.
-	case c.readHolder != nil && c.readHolds >= stateMaxHolds:
-		answer.release, answer.holds = true, c.readHolds
-	default:
-		answer.back = back
-		answer.hold, answer.holds = c.readHolder == nil, c.readHolds+1
-	}
-	return answer
-}
 
 // follows reports whether the cursor follows identity, the daemon of a read source
 // (ReadSource.Identity): its address, or BusIdentity. A cursor that is missing, or that follows
@@ -510,7 +120,7 @@ func (c cursor) follows(identity string) bool {
 // forgets reports whether a message of the store stateID is one of a daemon the project's source no
 // longer names: its store is the one recorded by a write that named another daemon
 // (previousStateID), or one marked as no daemon of the project (foreignStateIDs), and the cursor
-// holds no store or another store. R3 applies no message of a daemon the setting named before once
+// holds no store or another store. No message of a daemon the setting named before is applied once
 // the setting names another, and what such a message does is drops' rule. A write back to the URL
 // recorded with that store clears the record, every write that resets the cursor clears the marks
 // (settingWritten), a delete clears the record too (reset), and a good read whose store is that one
@@ -525,9 +135,9 @@ func (c cursor) forgets(stateID string) bool {
 
 // drops reports whether message is one of a daemon the project's source no longer names: a message
 // of a store the cursor forgets, but a boot of such a store while the cursor follows identity, the
-// source's (ReadSource.Identity), in a store a read verified (read-rule-cases row 3.5). Such a boot
-// may say that a redeploy started the source's daemon in that store with no write of the setting.
-// R3 reads another store so that a daemon whose store was replaced is found again, so the boot is
+// source's (ReadSource.Identity), in a store a read verified. Such a boot may say that a redeploy
+// started the source's daemon in that store with no write of the setting. A message of another
+// store calls for a read so that a daemon whose store was replaced is found again, so the boot is
 // judged as a message of another store (ReadReasonStore): on the runner (judge), past
 // stateMaxWaiting (judgeCrowded) and when the database refuses it (readRefused).
 //
@@ -582,6 +192,25 @@ func (c cursor) holdsStore(stateID string) bool {
 	return c.stateID != nil && *c.stateID == stateID
 }
 
+// ofRun reports whether message is of the cursor's run: of the store the cursor holds, under the
+// run it names. A cursor that names no run has no message of its run, nor of another run
+// (ofOtherRun): a message of its store is then neither.
+func (c cursor) ofRun(message stateMessage) bool {
+	return c.holdsStore(message.StateID) && c.run != nil && message.Run == *c.run
+}
+
+// ofOtherRun reports whether message is of the store the cursor holds under another run than the
+// one the cursor names, and false where the cursor names no run (ofRun).
+func (c cursor) ofOtherRun(message stateMessage) bool {
+	return c.holdsStore(message.StateID) && c.run != nil && message.Run != *c.run
+}
+
+// sharesRun reports whether read's daemon may have served the cursor's run: its stateRun is the
+// cursor's run, or either names none, which tells nothing against it. It reads no store.
+func (c cursor) sharesRun(read *wholeRead) bool {
+	return read.stateRun == nil || c.run == nil || *read.stateRun == *c.run
+}
+
 // isPrevious reports whether stateID is the store that a write of the setting recorded as the
 // store of the daemon the setting named before (previousStateID).
 func (c cursor) isPrevious(stateID string) bool {
@@ -591,9 +220,9 @@ func (c cursor) isPrevious(stateID string) bool {
 // marking is the cursor's marks (foreignStateIDs) with the store stateID marked as no daemon of
 // the project, as the newest (marked). The cursor's own store and the store a write recorded
 // (isPrevious) are never marked: for either of them, marking is the marks without stateID. Two
-// steps mark a store. A good store read that finds the cursor's store unchanged marks the store
-// of the message that called for it (afterRead, read-rule-cases row 5.7). The message whose hold a
-// write of the setting ended marks its own store at its next delivery (endHold, row 6.3b).
+// steps mark a store. A good store read that finds the cursor's store unchanged marks the store of
+// the message that called for it (afterRead). The message whose hold a write of the setting ended
+// marks its own store at its next delivery (endHold).
 func (c cursor) marking(stateID string) []string {
 	if c.holdsStore(stateID) || c.isPrevious(stateID) {
 		return without(c.foreignStateIDs, stateID)
@@ -614,12 +243,21 @@ func (c cursor) heldBy(seq int64) bool {
 	return seq != 0 && c.readHolder != nil && *c.readHolder == seq
 }
 
-// passedRun reports whether message, at stream sequence seq, is of another run than the cursor's at
-// or below its stream position: the fill that set the position passed it, having taken the
-// cursor's own run, so its delivery calls for no read of its own (applyBatch, judgeCrowded). 0, a
-// message with no JetStream metadata, is none.
+// passedRun reports whether message, at stream sequence seq, is of another run of the cursor's
+// store (ofOtherRun) at or below its stream position: the fill that set the position passed it,
+// having taken the cursor's own run, so its delivery calls for no read of its own (applyBatch,
+// judgeCrowded). 0, a message with no JetStream metadata, is none.
 func (c cursor) passedRun(message stateMessage, seq int64) bool {
-	return seq > 0 && c.streamSeq != nil && seq <= *c.streamSeq && c.run != nil && message.Run != *c.run
+	return seq > 0 && c.streamSeq != nil && seq <= *c.streamSeq && c.ofOtherRun(message)
+}
+
+// passedByFill reports whether message, at stream sequence seq, is finished with nothing owed and
+// nothing written, on the project's runner (applyBatch) as beside it (judgeCrowded): the cursor
+// follows identity, the fill that set its stream position passed the message (passedRun), and the
+// message holds no read. A message so passed that holds the owed read still makes or holds that
+// read (judgeDelivery, judgeCrowded), or no delivery would.
+func (c cursor) passedByFill(message stateMessage, identity string, seq int64) bool {
+	return c.follows(identity) && c.passedRun(message, seq) && !c.heldBy(seq)
 }
 
 // skippedAbove reports whether a message of the store stateID that the intake acknowledged
@@ -818,15 +456,15 @@ func writeSkipped(ctx context.Context, tx pgx.Tx, project string, stateIDs []str
 // of the row's start and started, as every write of the start keeps it (writeCursor). It gives a
 // project that has no cursor yet a cursor that follows no daemon, as lockCursor does, and a key
 // that is no Dispatch project nothing, since every legion table references projects(key). A
-// project whose daemon a delete forgot keeps its cursor (read-rule-cases row 6.5), so its start is
-// written as any project's. The start is written before the call because a read that a stop of the
-// intake cuts short records nothing else. The next holder of the durable finds that start, at its
-// take-over and at the redelivery of the message that made the read, and makes no read until
-// ReadRetryAfter after it (R3-g, read-rule-cases row 7.6). The same statement empties the sequences
-// the cursor skipped past stateMaxWaiting (cursor.skippedStateIDs): the daemon commits each event
-// before it publishes it, so the read holds every event of a message published before it began, and
-// only a message skipped while it is in flight can be past its snapshot (recordWhole). So a read
-// owes no gap read for a message skipped before it, whatever sequence that message claims.
+// project whose daemon a delete forgot keeps its cursor, so its start is written as any
+// project's. The start is written before the call because a read that a stop of the intake cuts
+// short records nothing else. The next holder of the durable finds that start, at its take-over
+// and at the redelivery of the message that made the read, and makes no read until ReadRetryAfter
+// after it. The same statement empties the sequences the cursor skipped past stateMaxWaiting
+// (cursor.skippedStateIDs): the daemon commits each event before it publishes it, so the read
+// holds every event of a message published before it began, and only a message skipped while it is
+// in flight can be past its snapshot (recordWhole). So a read owes no gap read for a message
+// skipped before it, whatever sequence that message claims.
 //
 // It also keeps on the cursor the least of floor, the stream end the read read before it asks the
 // daemon (streamFloor), and the floors of the reads before it since the cursor's baseline last moved
@@ -909,30 +547,30 @@ func resetCursor(ctx context.Context, tx pgx.Tx, project, before, stateURL strin
 // (resetCursor): a cursor that follows no daemon, with every column at its empty value
 // (emptyCursor) but these. Among the columns it empties are the marks of stores that are no
 // daemon of the project (foreignStateIDs), since a mark says only that its store is no daemon the
-// source named before the write (read-rule-cases row 6.4b).
+// source named before the write.
 //   - lastReadStartedAt is c's. Whole reads of one project start ReadRetryAfter apart whatever
-//     their reasons (R3-g), so the starting read after a write within a minute of the project's
-//     newest whole read, with a delete between them or none, is made when that minute ends
-//     (Intake.startingPoint, rows 3.2 and 6.5).
+//     their reasons, so the starting read after a write within a minute of the project's newest
+//     whole read, with a delete between them or none, is made when that minute ends
+//     (Intake.startingPoint).
 //   - releasedHolders is c's with c's readHolder added as the newest, where a message held the
 //     read, and c's otherwise. resetCursor resets a cursor that names a holder only for a write of
 //     another URL than the source named, or for a delete, either of which ends that hold whatever
-//     daemon c followed, none included (rows 6.3b and 6.5). That message is finished unapplied at
-//     its next delivery, which takes its own record out and no other, and marks its store as no
-//     daemon of the project unless it is the store recorded below, the cursor's own, or the
-//     project's source is the bus (cursor.releases, endHold). A take-over's replay can deliver it
-//     again after a later write, and that delivery takes the record out (endHold). Past
-//     maxReleasedHolders the oldest record goes (marked): that message is judged as any message at
-//     its next delivery, which applies nothing of a store other than the cursor's, and it may hold
-//     a read again from a count of 1.
+//     daemon c followed, none included. That message is finished unapplied at its next delivery,
+//     which takes its own record out and no other, and marks its store as no daemon of the
+//     project unless it is the store recorded below, the cursor's own, or the project's source is
+//     the bus (cursor.releases, endHold). A take-over's replay can deliver it again after a later
+//     write, and that delivery takes the record out (endHold). Past maxReleasedHolders the oldest
+//     record goes (marked): that message is judged as any message at its next delivery, which
+//     applies nothing of a store other than the cursor's, and it may hold a read again from a
+//     count of 1.
 //   - previousStateID and previousStateURL are none for a delete: the project's source is the bus
 //     from then on, which reads whichever daemon answers its snapshot request, so no store is one
 //     of a daemon the source named before, and the next message of the store the cursor held makes
-//     a starting read rather than being dropped (drops). They are none too where the write names the
-//     URL recorded there (row 6.4): the daemon recorded is the source's again, and its messages are
+//     a starting read rather than being dropped (drops). They are none too where the write names
+//     the URL recorded there: the daemon recorded is the source's again, and its messages are
 //     judged as the source's daemon's. They are c's store and the daemon c followed, a URL or
-//     BusIdentity, where c followed another daemon than the write's URL and held a store (row 6.3,
-//     and a write onto a project recorded from a snapshot), and c's own pair otherwise. The cursor
+//     BusIdentity, where c followed another daemon than the write's URL and held a store, a write
+//     onto a project recorded from a snapshot included, and c's own pair otherwise. The cursor
 //     forgets the store recorded there while it holds no store or another store (cursor.forgets,
 //     drops), and a good read that gives the cursor that store clears the pair (afterRead). A
 //     cursor holds a store only after a good read of its source, whose identity is never "", so the
@@ -1030,7 +668,8 @@ func lockCursor(ctx context.Context, tx pgx.Tx, project string) (source ReadSour
 // cursor falls into a snapshot, unless a message added a reason that calls for a catch-up. Every
 // other failed read owes the read for retry (ReadReasonRetry), and after it each reason that a
 // message added while the read was in flight. A good one clears only the reasons its stateSeq
-// answers (read-rule-cases row 5.1).
+// answers.
+//
 // readWhole empties the skipped record as the read begins, so each sequence the record holds is of
 // a message that judgeCrowded acknowledged unapplied past stateMaxWaiting while the read was in
 // flight:
@@ -1085,11 +724,11 @@ func lockCursor(ctx context.Context, tx pgx.Tx, project string) (source ReadSour
 //
 // Every read, a good starting read's included, sets last_read_started_at to the read's start, and
 // the next read waits ReadRetryAfter after it (readDueIn). readWhole wrote that start before the
-// call to the daemon already, so a read that a stop cuts short keeps it too (read-rule-cases row
-// 7.6), and writeCursor keeps the later of the two. So the minute of a read the daemon is slow to
-// answer, or never answers, counts from when the read began and not from when it ended.
-// And a gap or a boot that a message calls for right after a good starting read is made when that
-// minute ends, through the delay of the message that holds it (read-rule-cases v11).
+// call to the daemon already, so a read that a stop cuts short keeps it too, and writeCursor keeps
+// the later of the two. So the minute of a read the daemon is slow to answer, or never answers,
+// counts from when the read began and not from when it ended. And a gap or a boot that a message
+// calls for right after a good starting read is made when that minute ends, through the delay of
+// the message that holds it.
 //
 // A good read whose store is the one a write recorded (isPrevious) clears that store and its URL
 // (previous_state_id, previous_state_url): the setting's daemon is the daemon the setting named
@@ -1189,17 +828,10 @@ func (c cursor) afterRead(owed owedRead, read *wholeRead) cursor {
 // Other reasons can move the cursor, but first fill retained messages and replay the good
 // snapshot's verified prefix across missing intervals (Intake.replaySnapshot), so later retained
 // transitions are not merged into the snapshot. A read that keeps the cursor keeps its stream
-// position too, which
-// still stands below every message past the cursor (afterRead).
+// position too, which still stands below every message past the cursor (afterRead). A read whose
+// daemon serves another run than the cursor's (sharesRun) moves the cursor as any other read.
 func (c cursor) keeps(owed owedRead, read *wholeRead) bool {
 	return read.failure == nil && owed.keepsCursor() && c.follows(read.source) && c.lastSeq != nil &&
 		read.stateID != nil && c.holdsStore(*read.stateID) && read.stateSeq != nil && *read.stateSeq > *c.lastSeq &&
-		(read.stateRun == nil || c.run == nil || *read.stateRun == *c.run)
-}
-
-// noGapReason reports whether reason calls for a read where no sequence gap stands, so that the
-// stream still holds every event above the cursor when the read is made: the read of a typed
-// address (ReadReasonAddress) and of a boot that moved the store's schema (ReadReasonSchema).
-func noGapReason(reason string) bool {
-	return reason == ReadReasonAddress || reason == ReadReasonSchema
+		c.sharesRun(read)
 }
