@@ -701,7 +701,7 @@ func sameReadLifecycle(t *testing.T) {
 		{"J17_held_from_retro", phase.Held, phase.Retro, "retro", "", false},
 		{"J17_held_from_merging", phase.Held, phase.Merging, "retro", "", false},
 		{"J16_held_without_From", phase.Held, "", "in_progress", "", true},
-		{"J17_held_for_children_from_implementing", phase.Held, phase.Implementing, "in_progress", record.HoldForChildren, false},
+		{"J17_held_for_children_from_retro", phase.Held, phase.Retro, "retro", record.HoldForChildren, false},
 		{"J17_held_for_children_from_merging", phase.Held, phase.Merging, "retro", record.HoldForChildren, false},
 	}
 	t.Run("phase_All_inventory_guard", func(t *testing.T) {
@@ -766,6 +766,26 @@ func sameReadLifecycle(t *testing.T) {
 					t.Fatal(err)
 				}
 				standAsRows(t, rig.pool, waitRoot)
+			case row.reason == record.HoldForChildren:
+				// As retroHeld holds a parent: a last step that is not acceptance, an open child holding
+				// it, and from merging only on the line of the retro beside the merge.
+				if row.from == phase.Merging {
+					seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+						return record.NewStore().MarkRunStarted(t.Context(), tx, waitRoot, changeGeneration, waitRoot, rig.now, true)
+					})
+				}
+				seedStepsPlan(t, rig.pool, waitRoot, changeGeneration, "implementer", "tester")
+				mirrorChild(t, rig.pool, waitChild, waitRoot, "todo", 1)
+				issue.Hold = &record.Hold{From: row.from, Reason: row.reason}
+				seedAt(t, rig.pool, issue, row.at)
+				held := record.TaskPlace{Kind: record.PlaceRetro}
+				if row.from == phase.Merging {
+					held.Kind = record.PlaceMerge
+				}
+				if w := walkOf(t, rig.pool, rig.engine, waitRoot); w.RetroBesideMerge != (row.from == phase.Merging) || w.Place != held ||
+					w.HoldReason != record.HoldForChildren {
+					t.Fatalf("premise: the walk of %s = %+v, want its task held for its children at %+v", waitRoot, w, held)
+				}
 			default:
 				if row.at == phase.Held {
 					issue.Hold = &record.Hold{From: row.from, Reason: row.reason}
