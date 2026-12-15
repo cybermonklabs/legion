@@ -761,9 +761,11 @@ func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
 }
 
 // readPriorities answers the whole body of GET /api/v1/priorities: the priorities in rank order,
-// the work under each, and the two faults, narrowed to `projects` where it is narrowed at all; and
-// how many live priorities there are, which a summary's empty list does not say and GET
-// /api/v2/priorities answers as its total.
+// the work under each, and the two faults, narrowed to `projects` where it is narrowed at all and
+// always to the projects the viewer ctx carries sees (priorityProjectsSeen); and how many live
+// priorities there are, which a summary's empty list does not say and GET /api/v2/priorities
+// answers as its total. A priority belongs to no project, so every live one is listed to every
+// caller; only the issues under it, counted and listed, are held to the caller's sight.
 //
 // It is two round trips: prioritystore.List, then the one statement of the form asked for, which
 // takes the live priority ids and reads their member issues itself: from priority_members and the
@@ -777,7 +779,8 @@ func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
 // it sends. A summary reads no issue of a priority that has no fault under it beyond the member
 // issues, and fills no priority's row. A deployment that has written no priority sends an empty
 // list of ids, so the statement reads no member issue and every open issue in flight is work under
-// no priority.
+// no priority. A caller who sees none of the projects the read would count sends no statement:
+// every count is 0 and both faults are empty, as they are over projects that hold no issue.
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
 	read, summarize := priorityReadQuery, prioritySummaryQuery
 	switch {
@@ -802,17 +805,17 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	for _, node := range nodes {
 		ids = append(ids, node.ID)
 	}
+	projects, counts := priorityProjectsSeen(ctx, projects)
 
 	if summary {
+		if !counts {
+			return body, len(nodes), nil
+		}
 		if err := s.deps.Store.Pool.QueryRow(ctx, summarize, ids, projects).
 			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
 			return displaymodel.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
 		}
 		return body, len(nodes), nil
-	}
-	var answer priorityReadAnswer
-	if err := s.deps.Store.Pool.QueryRow(ctx, read, ids, projects).Scan(answer.targets()...); err != nil {
-		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 	}
 	// Each priority is placed by its index in the answer's own slice rather than by a pointer
 	// into it, which the appends below would leave behind the moment the slice grew.
@@ -824,8 +827,41 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 			Work:     model.PriorityWork{ByStatus: zeroPriorityStatusCounts()},
 		})
 	}
+	if !counts {
+		return body, len(nodes), nil
+	}
+	var answer priorityReadAnswer
+	if err := s.deps.Store.Pool.QueryRow(ctx, read, ids, projects).Scan(answer.targets()...); err != nil {
+		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
+	}
 	answer.fill(&body, at)
 	return body, len(nodes), nil
+}
+
+// priorityProjectsSeen is the projects a priorities read counts the issues of, the request's
+// projects (none naming every project) held to those the viewer ctx carries sees (viewerFrom,
+// which the sight gate carried), by the access package's rule as Go reads it (model.Viewer.Sees,
+// as mergeBotSees reads it): the named projects it sees, or every project it sees where none is
+// named. counts is false where that leaves none, for which the read sends no statement, since the
+// statement reads every project where it is given none. A viewer that sees every row, and a
+// context that carries no viewer, which is the server's own read and no route's, count the
+// projects as named, so their answer is the one every caller had before a project could be
+// private.
+func priorityProjectsSeen(ctx context.Context, projects []string) (seen []string, counts bool) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return projects, true
+	}
+	if len(projects) == 0 {
+		return viewer.Sees, len(viewer.Sees) > 0
+	}
+	seen = make([]string, 0, len(projects))
+	for _, project := range projects {
+		if slices.Contains(viewer.Sees, project) {
+			seen = append(seen, project)
+		}
+	}
+	return seen, len(seen) > 0
 }
 
 // zeroPriorityStatusCounts is a priority's status counts before any row is read: every status of

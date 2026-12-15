@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -119,6 +120,16 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
 		return
 	}
+	hidden, err := s.sessionContentHidden(r, sessionID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if hidden {
+		// What a session no one runs is answered: the stop reaches no session.
+		writeAgentInterruptNoAnswer(w, r, "no session is listening for the stop request", "no_responder")
+		return
+	}
 
 	deadline := clock.Now().Add(stopAnswerWait)
 	press := s.readPressTime(ctx, deadline)
@@ -173,6 +184,25 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		response.Withdrawn = &withdrawn
 	}
 	WriteJSON(w, http.StatusOK, response)
+}
+
+// sessionContentHidden reports whether the caller of r may not read the conversation of the session
+// sessionID names (access.SessionContentClause), the rule the live agent view holds the turns it
+// shows to; a viewer that sees every row reads every one, with no read.
+func (s *server) sessionContentHidden(r *http.Request, sessionID string) (bool, error) {
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		return false, err
+	}
+	if viewerSeesEveryRow(viewer) {
+		return false, nil
+	}
+	var seen bool
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select `+access.SessionContentClause("$1::text", "$2"),
+		sessionID, access.VisibilityArgument(viewer)).Scan(&seen); err != nil {
+		return false, fmt.Errorf("read whether the caller sees session %s: %w", sessionID, err)
+	}
+	return !seen, nil
 }
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {

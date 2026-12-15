@@ -7,7 +7,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // results_rows.go holds the table of results, check_results: its column list, its one writer
@@ -44,16 +46,17 @@ func insertCheckResult(ctx context.Context, tx pgx.Tx, result *displaymodel.Chec
 }
 
 // loadCheckResults is every result recorded against the checks of one Verification document,
-// from any issue, by the block id of the check each names, newest first within each. One query
-// serves the whole document: a Verification document holding twenty checks is one round trip,
-// not twenty.
-func loadCheckResults(ctx context.Context, q queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
+// from any issue whose project viewer sees (access.IssueProjectClause), by the block id of the
+// check each names, newest first within each: a result recorded from an issue of a project the
+// reader does not see is no result of the check to that reader. One query serves the whole
+// document: a Verification document holding twenty checks is one round trip, not twenty.
+func loadCheckResults(ctx context.Context, q queryer, viewer model.Viewer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
 	rows, err := q.Query(ctx, `
 		select `+checkResultColumns+`
 		from check_results
-		where check_artifact_id = $1::uuid
+		where check_artifact_id = $1::uuid and `+access.IssueProjectClause("issue_key", "$2")+`
 		order by check_block_id, created_at desc, id desc
-	`, artifactID)
+	`, artifactID, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 	}

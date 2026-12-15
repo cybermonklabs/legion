@@ -31,6 +31,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -266,14 +267,15 @@ func (lens *lensRead) shape(reader *displayTreeReader) {
 // lensRowsStatement is the statement that reads lenses for the lens read: each lens's
 // graph_nodes row, held, beside its current part_of tuple, placed (to_kind, to_id), which source
 // names; the rows narrow keeps that are not gone (gone) and that the reader, bound at viewer, may
-// see through the predicate of a lens (refs.VisibleKindRow), in order, which may name invoked_seq,
+// see through the predicate of a lens (refs.VisibleKindRow), and, where seen binds a viewer, that
+// viewer sees by the project rule (lensSeen), in order, which may name invoked_seq,
 // where the lens stands in the order lenses were invoked (graphstore.InvokedSeqSQL). Beside each
 // ride that place, its stored state and visibility, off the row it holds (refs.StoredRowOf), its
 // verdict, its kind with that kind's words (refs.LensKindSQL), the far end of its current
 // authored_by tuple (refs.CurrentFarEndSQL), and the lenses at either end of its current
 // triggered_by tuples, each a lens that is not gone and that the reader may see, by id in the order
 // those tuples were written.
-func lensRowsStatement(source, narrow, order, gone, viewer string) string {
+func lensRowsStatement(source, narrow, order, gone, viewer, seen string) string {
 	lens := `'` + graphstore.KindLens + `'`
 	return `
 	select held.id, ` + graphstore.InvokedSeqSQL(`held.id`) + ` as invoked_seq, placed.to_kind, placed.to_id, held.made_at,
@@ -296,7 +298,7 @@ func lensRowsStatement(source, narrow, order, gone, viewer string) string {
 				and t.to_kind = `+lens+` and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 		) linked
 		join graph_nodes far on far.kind = ` + lens + ` and far.id = linked.to_id
-		where linked.asserted and far.state <> ` + gone + ` and ` + refs.VisibleKindRow(graphstore.KindLens, "far", viewer) + `
+		where linked.asserted and far.state <> ` + gone + ` and ` + refs.VisibleKindRow(graphstore.KindLens, "far", viewer) + lensSeen("far", seen) + `
 	) triggers on true
 	left join lateral (
 		select array_agg(linked.from_id order by linked.seq) as ids
@@ -306,31 +308,59 @@ func lensRowsStatement(source, narrow, order, gone, viewer string) string {
 				and t.from_kind = `+lens+` and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 		) linked
 		join graph_nodes far on far.kind = ` + lens + ` and far.id = linked.from_id
-		where linked.asserted and far.state <> ` + gone + ` and ` + refs.VisibleKindRow(graphstore.KindLens, "far", viewer) + `
+		where linked.asserted and far.state <> ` + gone + ` and ` + refs.VisibleKindRow(graphstore.KindLens, "far", viewer) + lensSeen("far", seen) + `
 	) triggered on true
-	where ` + narrow + ` and held.state <> ` + gone + ` and ` + refs.VisibleKindRow(graphstore.KindLens, "held", viewer) + order
+	where ` + narrow + ` and held.state <> ` + gone + ` and ` + refs.VisibleKindRow(graphstore.KindLens, "held", viewer) + lensSeen("held", seen) + order
+}
+
+// lensSeen is the project rule over the graph_nodes row alias names (refs.StoredNodeSeen), for the
+// viewer bound at seen, which a read held to a viewer binds beside the predicate of the row's kind,
+// and "" for a read whose caller sees every row, which binds none and sends the statement it sent
+// before a project could be private. Every lens, finding and risk names its issue's project, so
+// one of a project the viewer does not see is in no list, no chain and no count of its read.
+func lensSeen(alias, seen string) string {
+	if seen == "" {
+		return ""
+	}
+	return ` and ` + refs.StoredNodeSeen(alias, seen)
 }
 
 // lensesOnNodeQuery reads the lenses invoked on one node, which their part_of tuples name by the
 // kind and the id $1 and $2 (farEndOf): each lens whose current part_of tuple points at that node,
 // in the order the lenses were invoked, the seq of each one's first part_of tuple, for the reader
-// $4, gone being $3 (lensRowsStatement).
-var lensesOnNodeQuery = lensRowsStatement(`(
+// $4, gone being $3 (lensRowsStatement). lensesOnNodeSeenQuery is the same read held to the viewer
+// $5 as well (lensSeen).
+var (
+	lensesOnNodeQuery     = lensesOnNodeStatement("")
+	lensesOnNodeSeenQuery = lensesOnNodeStatement("$5")
+)
+
+func lensesOnNodeStatement(seen string) string {
+	return lensRowsStatement(`(
 		`+graphstore.CurrentTupleRead(`t.from_id`, `t.from_id, t.to_kind, t.to_id, t.asserted`,
-	`t.to_kind = $1 and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'
+		`t.to_kind = $1 and t.to_id = $2 and t.kind = '`+graphstore.TuplePartOf+`'
 			and t.from_kind = '`+graphstore.KindLens+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
 	) placed
 	join graph_nodes held on held.kind = '`+graphstore.KindLens+`' and held.id = placed.from_id`,
-	`placed.asserted`, `
-	order by invoked_seq`, "$3", "$4")
+		`placed.asserted`, `
+	order by invoked_seq`, "$3", "$4", seen)
+}
 
 // lensesByIDQuery reads the lenses whose ids are $1, wherever each stands, for the reader $3, gone
 // being $2 (lensRowsStatement): the lenses a chain reaches that the read holds no row of yet.
-var lensesByIDQuery = lensRowsStatement(`graph_nodes held
+// lensesByIDSeenQuery is the same read held to the viewer $4 as well (lensSeen).
+var (
+	lensesByIDQuery     = lensesByIDStatement("")
+	lensesByIDSeenQuery = lensesByIDStatement("$4")
+)
+
+func lensesByIDStatement(seen string) string {
+	return lensRowsStatement(`graph_nodes held
 	left join lateral (
 		`+refs.CurrentFarEndSQL(`'`+graphstore.KindLens+`'`, `held.id`, graphstore.TuplePartOf)+`
 	) placed on true`,
-	`held.kind = '`+graphstore.KindLens+`' and held.id = any($1)`, ``, "$2", "$3")
+		`held.kind = '`+graphstore.KindLens+`' and held.id = any($1)`, ``, "$2", "$3", seen)
+}
 
 // lensChainQuery reads, in one statement, the id of every lens of the chain the lens $1 stands in,
 // for the reader $3, gone being $2: the walk of a whole-chain read (lensWalk.loadChain). It starts
@@ -340,13 +370,20 @@ var lensesByIDQuery = lensRowsStatement(`graph_nodes held
 // of a lens (refs.VisibleKindRow), which are the steps lensRowsStatement answers in triggered_by and
 // triggered. So it reaches the lenses the walk of chainFrom reaches, and passes through no lens the
 // reader may not see. Its `union` drops a lens it holds already, so a lens two paths reach is read
-// once and the walk ends whatever the tuples join, a cycle among them.
-var lensChainQuery = `
+// once and the walk ends whatever the tuples join, a cycle among them. lensChainSeenQuery is the same
+// read held to the viewer $4 as well, at its start and at every step (lensSeen).
+var (
+	lensChainQuery     = lensChainStatement("")
+	lensChainSeenQuery = lensChainStatement("$4")
+)
+
+func lensChainStatement(seen string) string {
+	return `
 	with recursive lens_chain (id) as (
 		select held.id
 		from graph_nodes held
 		where held.kind = '` + graphstore.KindLens + `' and held.id = $1 and held.state <> $2
-			and ` + refs.VisibleKindRow(graphstore.KindLens, "held", "$3") + `
+			and ` + refs.VisibleKindRow(graphstore.KindLens, "held", "$3") + lensSeen("held", seen) + `
 		union
 		select far.id
 		from lens_chain
@@ -354,7 +391,7 @@ var lensChainQuery = `
 			select linked.to_id as id
 			from (
 				` + graphstore.CurrentTupleRead(`t.to_id`, `t.to_id, t.asserted`,
-	`t.from_kind = '`+graphstore.KindLens+`' and t.from_id = lens_chain.id and t.kind = '`+graphstore.TupleTriggeredBy+`'
+		`t.from_kind = '`+graphstore.KindLens+`' and t.from_id = lens_chain.id and t.kind = '`+graphstore.TupleTriggeredBy+`'
 					and t.to_kind = '`+graphstore.KindLens+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 			) linked
 			where linked.asserted
@@ -362,33 +399,42 @@ var lensChainQuery = `
 			select linked.from_id
 			from (
 				` + graphstore.CurrentTupleRead(`t.from_id`, `t.from_id, t.asserted`,
-	`t.to_kind = '`+graphstore.KindLens+`' and t.to_id = lens_chain.id and t.kind = '`+graphstore.TupleTriggeredBy+`'
+		`t.to_kind = '`+graphstore.KindLens+`' and t.to_id = lens_chain.id and t.kind = '`+graphstore.TupleTriggeredBy+`'
 					and t.from_kind = '`+graphstore.KindLens+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 			) linked
 			where linked.asserted
 		) step
 		join graph_nodes far on far.kind = '` + graphstore.KindLens + `' and far.id = step.id
-		where far.state <> $2 and ` + refs.VisibleKindRow(graphstore.KindLens, "far", "$3") + `
+		where far.state <> $2 and ` + refs.VisibleKindRow(graphstore.KindLens, "far", "$3") + lensSeen("far", seen) + `
 	)
 	select id from lens_chain`
+}
 
 // lensFindingsQuery reads the findings of the lenses whose ids are $1 for the reader $3: each
 // block node whose current part_of tuple points at one of those lenses, that is not gone ($2) and
 // that the reader may see through the predicate of a finding (refs.VisibleKindRow), with its text
 // (refs.StandingTextSQL) and its stored state and visibility off the row it holds
-// (refs.StoredRowOf), by lens and in rank order, the seq of that tuple.
-var lensFindingsQuery = `
+// (refs.StoredRowOf), by lens and in rank order, the seq of that tuple. lensFindingsSeenQuery is
+// the same read held to the viewer $4 as well (lensSeen).
+var (
+	lensFindingsQuery     = lensFindingsStatement("")
+	lensFindingsSeenQuery = lensFindingsStatement("$4")
+)
+
+func lensFindingsStatement(seen string) string {
+	return `
 	select placed.to_id, held.id, placed.seq, ` + refs.StandingTextSQL("held", "$3") + `,
 	       ` + refs.StoredRowOf("held") + `
 	from (
 		` + graphstore.CurrentTupleRead(`t.to_id, t.from_id`, `t.to_id, t.from_id, t.seq, t.asserted`,
-	`t.to_kind = '`+graphstore.KindLens+`' and t.to_id = any($1) and t.kind = '`+graphstore.TuplePartOf+`'
+		`t.to_kind = '`+graphstore.KindLens+`' and t.to_id = any($1) and t.kind = '`+graphstore.TuplePartOf+`'
 			and t.from_kind = '`+refs.BlockNodeKind+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 	) placed
 	join graph_nodes held on held.kind = '` + refs.BlockNodeKind + `' and held.id = placed.from_id
 	where placed.asserted and ` + graphstore.FindingIDSQL("held.id") + ` and held.state <> $2
-		and ` + refs.VisibleKindRow(graphstore.KindLensBlock, "held", "$3") + `
+		and ` + refs.VisibleKindRow(graphstore.KindLensBlock, "held", "$3") + lensSeen("held", seen) + `
 	order by placed.to_id, placed.seq`
+}
 
 // lensRisksQuery reads the risks under the lenses whose ids are $1 for the reader $3: each risk
 // whose current part_of tuple points at one of those lenses, that is not gone ($2) and that the
@@ -396,8 +442,15 @@ var lensFindingsQuery = `
 // visibility off the row it holds (refs.StoredRowOf), and the far end of each of its current
 // prevented_by tuples, in the order they were written. Those far ends are resolved afterwards
 // through the block loader (refs.Nodes), which binds the block predicate and answers a block no
-// current version holds as none.
-var lensRisksQuery = `
+// current version holds as none. lensRisksSeenQuery is the same read held to the viewer $4 as well
+// (lensSeen).
+var (
+	lensRisksQuery     = lensRisksStatement("")
+	lensRisksSeenQuery = lensRisksStatement("$4")
+)
+
+func lensRisksStatement(seen string) string {
+	return `
 	select placed.to_id, held.id,
 	       coalesce(held.attributes->>'` + graphstore.AttributeHeading + `', ''),
 	       coalesce(held.attributes->>'` + graphstore.AttributeEarlyWarning + `', ''),
@@ -406,7 +459,7 @@ var lensRisksQuery = `
 	       coalesce(checks.ids, '{}')
 	from (
 		` + graphstore.CurrentTupleRead(`t.to_id, t.from_id`, `t.to_id, t.from_id, t.seq, t.asserted`,
-	`t.to_kind = '`+graphstore.KindLens+`' and t.to_id = any($1) and t.kind = '`+graphstore.TuplePartOf+`'
+		`t.to_kind = '`+graphstore.KindLens+`' and t.to_id = any($1) and t.kind = '`+graphstore.TuplePartOf+`'
 			and t.from_kind = '`+graphstore.KindRisk+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 	) placed
 	join graph_nodes held on held.kind = '` + graphstore.KindRisk + `' and held.id = placed.from_id
@@ -414,13 +467,14 @@ var lensRisksQuery = `
 		select array_agg(prevented.to_id order by prevented.seq) as ids
 		from (
 			` + graphstore.CurrentTupleRead(`t.to_id`, `t.to_id, t.seq, t.asserted`,
-	`t.from_kind = '`+graphstore.KindRisk+`' and t.from_id = held.id and t.kind = '`+graphstore.TuplePreventedBy+`'
+		`t.from_kind = '`+graphstore.KindRisk+`' and t.from_id = held.id and t.kind = '`+graphstore.TuplePreventedBy+`'
 				and t.to_kind = '`+refs.BlockNodeKind+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 		) prevented
 		where prevented.asserted
 	) checks on true
-	where placed.asserted and held.state <> $2 and ` + refs.VisibleKindRow(graphstore.KindRisk, "held", "$3") + `
+	where placed.asserted and held.state <> $2 and ` + refs.VisibleKindRow(graphstore.KindRisk, "held", "$3") + lensSeen("held", seen) + `
 	order by placed.to_id, placed.seq`
+}
 
 // lensRow is one lens the read loaded: its answer but for its place and its children, where it
 // stands in the order lenses were invoked (invoked, the seq of its first part_of tuple, where it
@@ -505,10 +559,23 @@ type lensWalk struct {
 	ctx    context.Context
 	q      store.Queryer
 	viewer any
-	rows   map[string]*lensRow
+	// seen is the viewer the walk holds every lens to by the project rule, bound as
+	// access.VisibilityArgument, and nil for a caller that sees every row (heldTo).
+	seen []byte
+	rows map[string]*lensRow
 
 	// wholeChain lifts the node read's chain cut: the walk lists every lens joined to its root.
 	wholeChain bool
+}
+
+// heldTo is the walk's statement and its arguments: plain, the statement that binds the reader's
+// predicates alone, with args, where the walk holds its lenses to no viewer, and seen, the same
+// statement holding each lens to the viewer it binds after args, where it does.
+func (w *lensWalk) heldTo(plain, seen string, args ...any) (string, []any) {
+	if w.seen == nil {
+		return plain, args
+	}
+	return seen, append(args, w.seen)
 }
 
 // load reads the rows of the lenses of ids the walk has not asked for yet, in one statement.
@@ -522,7 +589,8 @@ func (w *lensWalk) load(ids []string) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	loaded, err := scanLensRows(w.q.Query(w.ctx, lensesByIDQuery, missing, graphstore.StateGone, w.viewer))
+	statement, args := w.heldTo(lensesByIDQuery, lensesByIDSeenQuery, missing, graphstore.StateGone, w.viewer)
+	loaded, err := scanLensRows(w.q.Query(w.ctx, statement, args...))
 	if err != nil {
 		return err
 	}
@@ -541,7 +609,8 @@ func (w *lensWalk) load(ids []string) error {
 // finds every row it steps to loaded. A seed that is gone or that the reader may not see answers
 // no id, so the walk holds no row of it.
 func (w *lensWalk) loadChain(seed string) error {
-	rows, err := w.q.Query(w.ctx, lensChainQuery, seed, graphstore.StateGone, w.viewer)
+	statement, args := w.heldTo(lensChainQuery, lensChainSeenQuery, seed, graphstore.StateGone, w.viewer)
+	rows, err := w.q.Query(w.ctx, statement, args...)
 	if err != nil {
 		return fmt.Errorf("read the lenses of a chain: %w", err)
 	}
@@ -662,25 +731,26 @@ func (w *lensWalk) chainFrom(seed string, visited map[string]bool) (chain walked
 	return chain, false, nil
 }
 
-// lensChildren is the findings and the risks of the lenses whose ids are ids, by lens, each one
-// the reader bound at viewer may see, with the ids of the checks each risk's prevented_by tuples
-// point at, by risk address: two statements for each batch of lensReadBatch lenses
-// (lensChildrenBatch), and none where ids names no lens.
-func lensChildren(ctx context.Context, q store.Queryer, viewer any, ids []string) (map[string][]lensFindingRead, map[string][]riskRead, map[string][]string, error) {
+// children is the findings and the risks of the lenses whose ids are ids, by lens, each one the
+// walk's reader may see and, where the walk holds its lenses to a viewer, that viewer sees, with the
+// ids of the checks each risk's prevented_by tuples point at, by risk address: two statements for
+// each batch of lensReadBatch lenses (childrenBatch), and none where ids names no lens.
+func (w *lensWalk) children(ids []string) (map[string][]lensFindingRead, map[string][]riskRead, map[string][]string, error) {
 	findings, risks, checks := map[string][]lensFindingRead{}, map[string][]riskRead{}, map[string][]string{}
 	for batch := range slices.Chunk(ids, lensReadBatch) {
-		if err := lensChildrenBatch(ctx, q, viewer, batch, findings, risks, checks); err != nil {
+		if err := w.childrenBatch(batch, findings, risks, checks); err != nil {
 			return nil, nil, nil, err
 		}
 	}
 	return findings, risks, checks, nil
 }
 
-// lensChildrenBatch reads one batch of lensChildren into findings, risks and checks: the findings
-// of the lenses whose ids are ids (lensFindingsQuery), then their risks (lensRisksQuery).
-func lensChildrenBatch(ctx context.Context, q store.Queryer, viewer any, ids []string,
+// childrenBatch reads one batch of children into findings, risks and checks: the findings of the
+// lenses whose ids are ids (lensFindingsQuery), then their risks (lensRisksQuery).
+func (w *lensWalk) childrenBatch(ids []string,
 	findings map[string][]lensFindingRead, risks map[string][]riskRead, checks map[string][]string) error {
-	rows, err := q.Query(ctx, lensFindingsQuery, ids, graphstore.StateGone, viewer)
+	statement, args := w.heldTo(lensFindingsQuery, lensFindingsSeenQuery, ids, graphstore.StateGone, w.viewer)
+	rows, err := w.q.Query(w.ctx, statement, args...)
 	if err != nil {
 		return fmt.Errorf("read the findings of lenses: %w", err)
 	}
@@ -699,7 +769,8 @@ func lensChildrenBatch(ctx context.Context, q store.Queryer, viewer any, ids []s
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the findings of lenses: %w", err)
 	}
-	rows, err = q.Query(ctx, lensRisksQuery, ids, graphstore.StateGone, viewer)
+	statement, args = w.heldTo(lensRisksQuery, lensRisksSeenQuery, ids, graphstore.StateGone, w.viewer)
+	rows, err = w.q.Query(w.ctx, statement, args...)
 	if err != nil {
 		return fmt.Errorf("read the risks of lenses: %w", err)
 	}
@@ -728,7 +799,10 @@ func lensChildrenBatch(ctx context.Context, q store.Queryer, viewer any, ids []s
 // visibility (lensReadNode, through refs.Node), so an address that decodes to nothing, a node of a
 // kind no lens stands on (lensStandsOnKinds), a node nobody holds and a node who may not see all
 // answer one 404 NOT_FOUND, in the same words but the address. A kind no lens stands on is refused
-// before anything is read, so that answer is the same whatever the store holds.
+// before anything is read, so that answer is the same whatever the store holds. Where ctx holds its
+// reads to a viewer (refs.WithViewer), a node that viewer does not see answers that 404 too, and a
+// lens, a finding or a risk of a project it does not see is in no list, no chain and no count, and
+// no chain passes through such a lens (lensSeen).
 //
 // A lens on a block a version removed, on a retired document or on a block of one, or on a block
 // of a comment or a part of an ask a revision removed, names that node at the version of its
@@ -773,9 +847,13 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 		}
 	}
 	walk := lensWalk{ctx: ctx, q: q, viewer: refs.VisibilityArg(who), rows: map[string]*lensRow{}, wholeChain: wholeChain}
+	if sees := refs.HeldViewer(ctx); sees != nil {
+		walk.seen = access.VisibilityArgument(*sees)
+	}
 	var placed []lensRow
 	if !wholeChain {
-		placed, err = scanLensRows(q.Query(ctx, lensesOnNodeQuery, on.kind, on.id, graphstore.StateGone, walk.viewer))
+		statement, args := walk.heldTo(lensesOnNodeQuery, lensesOnNodeSeenQuery, on.kind, on.id, graphstore.StateGone, walk.viewer)
+		placed, err = scanLensRows(q.Query(ctx, statement, args...))
 		if err != nil {
 			return nodeLenses{}, err
 		}
@@ -815,7 +893,7 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 	}
 	slices.Sort(answered)
 	answered = slices.Compact(answered)
-	findings, risks, checks, err := lensChildren(ctx, q, walk.viewer, answered)
+	findings, risks, checks, err := walk.children(answered)
 	if err != nil {
 		return nodeLenses{}, err
 	}
@@ -990,9 +1068,10 @@ func (s *server) listLensesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // answerLenses is either version's lens read of address for the caller (readLenses), of the whole
-// chain where wholeChain says so. The caller is read first, so a credential that does not read is
-// refused before the query is; then an empty address, which each route passes where its query
-// names no one read, is 400 INVALID_QUERY in the route's own words, missing.
+// chain where wholeChain says so, held to what the caller sees (readsHeldToCaller). The caller is
+// read first, so a credential that does not read is refused before the query is; then an empty
+// address, which each route passes where its query names no one read, is 400 INVALID_QUERY in the
+// route's own words, missing.
 func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address string, wholeChain bool, missing string) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
@@ -1001,6 +1080,10 @@ func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address st
 	}
 	if address == "" {
 		writeError(w, r, apicode.InvalidQuery, missing)
+		return
+	}
+	r, _, held := s.readsHeldToCaller(w, r)
+	if !held {
 		return
 	}
 	answer, err := readLenses(r.Context(), s.deps.Store.Pool, actor.Recorded(), address, wholeChain)

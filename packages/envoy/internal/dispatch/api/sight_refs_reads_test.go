@@ -1,0 +1,338 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// sightRefsNobody is an issue key no project holds: the address of a node nobody holds, which the
+// tests below read beside each of HIDDEN's.
+const sightRefsNobody = "NOBODY-1"
+
+// seedHiddenRefsReads writes into HIDDEN, before HIDDEN turns private, what the reads of the
+// reference graph read at HIDDEN's values beyond what seedHiddenReads writes: a lens alice invokes
+// on HIDDEN's issue, its verdict and its finding naming HIDDEN, which the lens reads list and
+// alice's page lists. The references reads list the edge of seedHiddenReads' comment on HIDDEN's
+// issue, which names HIDDEN's document.
+func seedHiddenRefsReads(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	invokeSightLens(t, tour.handler, f.hidden.issue, "HIDDEN's trade-off holds.", "")
+}
+
+// invokeSightLens is alice's lens on issue, its verdict and its one finding words, triggered by the
+// lens at trigger where trigger is not empty.
+func invokeSightLens(t *testing.T, handler http.Handler, issue, words, trigger string) lensInvoked {
+	t.Helper()
+	body := map[string]any{"on": "dispatch://" + issue, "kind": "trade-off", "verdict": words, "findings": []string{words}}
+	if trigger != "" {
+		body["triggered_by"] = trigger
+	}
+	invoked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses", body, brokerTestPerson)
+	if invoked.Code != http.StatusCreated {
+		t.Fatalf("invoke a lens on %s: %d %s", issue, invoked.Code, invoked.Body.String())
+	}
+	return decodeBody[lensInvoked](t, invoked)
+}
+
+// refsDocumentRef is the dispatch:// address of of's project document.
+func (f *sightFixture) refsDocumentRef(of projectFixture) string {
+	return "dispatch://" + of.key + "/artifact/" + f.lookup(`select slug from artifacts where id::text = $1`, of.document)
+}
+
+// refsNamingComment is the first comment on of's issue whose text starts with a dispatch://
+// address, which seedHiddenReads writes on HIDDEN's, and x where there is none.
+func (f *sightFixture) refsNamingComment(of projectFixture) string {
+	return f.lookup(`select id::text from comments where issue_key = $1 and body like 'dispatch://%' order by created_at limit 1`, of.issue)
+}
+
+// refsShortID is id written short, its first eight characters, as a reference writes an item's id
+// short; an id shorter than that is answered as it is.
+func refsShortID(id string) string {
+	if len(id) < 8 {
+		return id
+	}
+	return id[:8]
+}
+
+// refsQueries are the calls the mounted walk sends each read of the reference graph at of's values
+// beside the keys sightQueryValue fills: the backlinks and the links of the issue, the backlinks
+// of the project document and the links of the comment naming it, the question map of the document
+// and of each item on the issue, the targets of all of them in one read with a short id among
+// them, the lenses on the issue and on the document, and alice's nodes, who wrote HIDDEN's rows.
+// Every other row has none.
+func (f *sightFixture) refsQueries(route apiRoute, of projectFixture) []url.Values {
+	if route.Method != http.MethodGet {
+		return nil
+	}
+	issue, document := "dispatch://"+of.issue, f.refsDocumentRef(of)
+	switch route.Pattern {
+	case "/api/v1/references", "/api/v2/references":
+		return []url.Values{{"to": {issue}}, {"from": {issue}}, {"to": {document}}, {"from": {issue + "/comment/" + f.refsNamingComment(of)}}}
+	case "/api/v1/references/questions":
+		return []url.Values{
+			{"kind": {"artifact"}, "id": {of.document}}, {"kind": {"ask"}, "id": {of.ask}},
+			{"kind": {"comment"}, "id": {of.comment}}, {"kind": {"message"}, "id": {of.message}},
+		}
+	case "/api/v1/reference-targets", "/api/v2/reference-targets":
+		return []url.Values{{"ref": {
+			issue, document, issue + "/ask/" + of.ask, issue + "/comment/" + of.comment, issue + "/comment/" + refsShortID(of.comment),
+		}}}
+	case "/api/v1/lenses", "/api/v2/lenses":
+		return []url.Values{{"on": {issue}}, {"on": {document}}}
+	case "/api/v2/nodes":
+		return []url.Values{{"person": {brokerTestPerson}}}
+	}
+	return nil
+}
+
+// refsEchoes are the values the answers to route's refsQueries repeat in another form than the one
+// sent: a references read answers a node nobody holds 404 naming it by the id its address reads
+// as, the issue's key, the document's ref_key or the comment's uuid, so a walk that holds an
+// answer to what it sent takes these out of it too (heldMarkers).
+func (f *sightFixture) refsEchoes(route apiRoute, of projectFixture) []string {
+	switch route.Pattern {
+	case "/api/v1/references", "/api/v2/references":
+		return []string{of.issue, f.lookup(`select ref_key from artifacts where id::text = $1`, of.document), f.refsNamingComment(of)}
+	}
+	return nil
+}
+
+// refsPathValue is the login the page of a person's nodes is read at: alice's, who wrote HIDDEN's
+// rows (seedProject, seedHiddenReads, seedHiddenRefsReads), so sightControl's page reads them and
+// every other viewer's reads none of them.
+func (f *sightFixture) refsPathValue(route apiRoute, wildcard string, _ projectFixture) (string, bool) {
+	if route.Pattern == "/api/v1/people/{login}/nodes" && wildcard == "login" {
+		return brokerTestPerson, true
+	}
+	return "", false
+}
+
+// requireReadAlike fails unless hidden, a read naming HIDDEN's rows, answers what nobodys, the same
+// read naming rows nobody holds, answers, once each value nobody holds is read as the HIDDEN value
+// written before it in written (pairs of a HIDDEN value and the value nobody holds, the longer
+// first): the same status and the same body.
+func requireReadAlike(t *testing.T, name string, hidden, nobodys *httptest.ResponseRecorder, written ...string) {
+	t.Helper()
+	want := nobodys.Body.String()
+	for at := 0; at+1 < len(written); at += 2 {
+		want = strings.ReplaceAll(want, written[at+1], written[at])
+	}
+	if hidden.Code != nobodys.Code || hidden.Body.String() != want {
+		t.Errorf("%s: %d %s, want what the same read of rows nobody holds answers: %d %s", name, hidden.Code, hidden.Body.String(), nobodys.Code, want)
+	}
+}
+
+// sightEdgeIDs is the id of the far end of each edge a references read answered 200, from its
+// edges (GET /api/v1/references) or its items (GET /api/v2/references).
+func sightEdgeIDs(t *testing.T, name string, response *httptest.ResponseRecorder) []string {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: %d %s, want 200", name, response.Code, response.Body.String())
+	}
+	type edge struct {
+		Node struct {
+			ID string `json:"id"`
+		} `json:"node"`
+	}
+	var read struct {
+		Edges []edge `json:"edges"`
+		Items []edge `json:"items"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
+		t.Fatalf("%s: decode %s: %v", name, response.Body.String(), err)
+	}
+	var ids []string
+	for _, edge := range slices.Concat(read.Edges, read.Items) {
+		ids = append(ids, edge.Node.ID)
+	}
+	return ids
+}
+
+// TestAReferenceReadAnswersAHiddenNodeAsOneNobodyHolds drives the reads of the reference graph at
+// HIDDEN's rows: both references reads of HIDDEN's issue, its document and a comment of it, the
+// question map of its items and its document, and both reference-targets reads of them, a short id
+// among them. sightRestricted and sightOutsider are answered each read as the same read of a row
+// nobody holds is answered, and sightControl reads each row. Then the nodes of SEEN that link to
+// HIDDEN's, and that HIDDEN's link to: a comment on SEEN's issue naming HIDDEN's issue, and SEEN's
+// issue, which HIDDEN's child issue names its parent. Their edges to HIDDEN reach sightControl alone.
+func TestAReferenceReadAnswersAHiddenNodeAsOneNobodyHolds(t *testing.T) {
+	t.Parallel()
+	var naming, linking string
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
+		naming = createReferenceAPIComment(t, f.rig.handler, f.hidden.issue, f.refsDocumentRef(f.hidden)).ID
+		linking = createReferenceAPIComment(t, f.rig.handler, f.seen.issue, "Waits on dispatch://"+f.hidden.issue+".").ID
+	})
+	get := func(path string, query url.Values, login string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, f.rig.handler, http.MethodGet, path+"?"+query.Encode(), nil, login)
+	}
+	slug := f.lookup(`select slug from artifacts where id::text = $1`, f.hidden.document)
+	const nobodysSlug = "nobodys-notes-md"
+	nobodysComment, nobodysDocument := uuid.NewString(), uuid.NewString()
+	issue, nobodysIssue := "dispatch://"+f.hidden.issue, "dispatch://"+sightRefsNobody
+	document, nobodysDocumentRef := f.refsDocumentRef(f.hidden), "dispatch://"+sightHidden+"/artifact/"+nobodysSlug
+	seen := "dispatch://" + f.seen.issue
+	targets := url.Values{"ref": {seen, issue, document, issue + "/comment/" + f.hidden.comment, issue + "/comment/" + refsShortID(f.hidden.comment)}}
+	nobodysTargets := url.Values{"ref": {seen, nobodysIssue, nobodysDocumentRef, nobodysIssue + "/comment/" + nobodysComment,
+		nobodysIssue + "/comment/" + refsShortID(nobodysComment)}}
+	question := func(kind, id string) url.Values { return url.Values{"kind": {kind}, "id": {id}} }
+	for _, login := range []string{sightRestricted, sightOutsider} {
+		for _, path := range []string{"/api/v1/references", "/api/v2/references"} {
+			for _, direction := range []string{"to", "from"} {
+				requireNobodysAnswer(t, login+": "+path+" "+direction+" HIDDEN's issue",
+					get(path, url.Values{direction: {issue}}, login), get(path, url.Values{direction: {nobodysIssue}}, login),
+					f.hidden.issue, sightRefsNobody)
+			}
+			requireNobodysAnswer(t, login+": "+path+" to HIDDEN's document",
+				get(path, url.Values{"to": {document}}, login), get(path, url.Values{"to": {nobodysDocumentRef}}, login), slug, nobodysSlug)
+			requireNobodysAnswer(t, login+": "+path+" from HIDDEN's comment naming its document",
+				get(path, url.Values{"from": {issue + "/comment/" + naming}}, login),
+				get(path, url.Values{"from": {issue + "/comment/" + nobodysComment}}, login), naming, nobodysComment)
+			for name, read := range map[string]url.Values{
+				"from SEEN's comment naming HIDDEN's issue":   {"from": {seen + "/comment/" + linking}},
+				"to SEEN's issue, which HIDDEN's child names": {"to": {seen}},
+			} {
+				if ids := sightEdgeIDs(t, login+": "+path+" "+name, get(path, read, login)); slices.Contains(ids, f.hidden.issue) || slices.Contains(ids, f.hiddenChild) {
+					t.Errorf("%s: %s %s lists an edge to HIDDEN's issue: %v", login, path, name, ids)
+				}
+			}
+		}
+		for _, item := range []struct{ kind, id string }{{"comment", f.hidden.comment}, {"ask", f.hidden.ask}} {
+			requireNobodysAnswer(t, login+": the question map of HIDDEN's "+item.kind,
+				get("/api/v1/references/questions", question(item.kind, item.id), login),
+				get("/api/v1/references/questions", question(item.kind, nobodysComment), login), item.id, nobodysComment)
+		}
+		requireReadAlike(t, login+": the question map of HIDDEN's document",
+			get("/api/v1/references/questions", question("artifact", f.hidden.document), login),
+			get("/api/v1/references/questions", question("artifact", nobodysDocument), login), f.hidden.document, nobodysDocument)
+		for _, path := range []string{"/api/v1/reference-targets", "/api/v2/reference-targets"} {
+			requireReadAlike(t, login+": "+path+" of HIDDEN's rows beside SEEN's issue",
+				get(path, targets, login), get(path, nobodysTargets, login),
+				f.hidden.comment, nobodysComment, refsShortID(f.hidden.comment), refsShortID(nobodysComment),
+				f.hidden.issue, sightRefsNobody, slug, nobodysSlug)
+		}
+	}
+
+	for _, path := range []string{"/api/v1/references", "/api/v2/references"} {
+		if ids := sightEdgeIDs(t, sightControl+": "+path+" from SEEN's comment", get(path, url.Values{"from": {seen + "/comment/" + linking}}, sightControl)); !slices.Contains(ids, f.hidden.issue) {
+			t.Errorf("%s: %s from SEEN's comment naming HIDDEN's issue lists %v, want HIDDEN's issue", sightControl, path, ids)
+		}
+		if ids := sightEdgeIDs(t, sightControl+": "+path+" to SEEN's issue", get(path, url.Values{"to": {seen}}, sightControl)); !slices.Contains(ids, f.hiddenChild) {
+			t.Errorf("%s: %s to SEEN's issue lists %v, want HIDDEN's child %s", sightControl, path, ids, f.hiddenChild)
+		}
+		if ids := sightEdgeIDs(t, sightControl+": "+path+" to HIDDEN's document", get(path, url.Values{"to": {document}}, sightControl)); !slices.Contains(ids, naming) {
+			t.Errorf("%s: %s to HIDDEN's document lists %v, want the comment naming it, %s", sightControl, path, ids, naming)
+		}
+	}
+	if read := get("/api/v1/references/questions", question("comment", f.hidden.comment), sightControl); read.Code != http.StatusOK {
+		t.Errorf("%s: the question map of HIDDEN's comment: %d %s, want 200", sightControl, read.Code, read.Body.String())
+	}
+	for _, path := range []string{"/api/v1/reference-targets", "/api/v2/reference-targets"} {
+		if read := get(path, targets, sightControl); read.Code != http.StatusOK || !strings.Contains(read.Body.String(), "A remark on "+sightHidden) {
+			t.Errorf("%s: %s of HIDDEN's rows: %d %s, want HIDDEN's comment named", sightControl, path, read.Code, read.Body.String())
+		}
+	}
+}
+
+// TestTheLensReadHoldsAHiddenViewerToWhatItSees drives both lens reads: sightRestricted and
+// sightOutsider are answered the lenses on HIDDEN's issue, and the whole chain of HIDDEN's lens, as
+// the same read of a node nobody holds is answered, and sightControl reads them. On SEEN's issue
+// stand two lenses, the second triggered by the first, and the second is moved into HIDDEN, a lens
+// of another project in a chain of SEEN's, a shape no route writes: the lenses on SEEN's issue
+// answer sightRestricted and sightOutsider the first alone, with no trigger naming the second, and
+// sightControl both.
+func TestTheLensReadHoldsAHiddenViewerToWhatItSees(t *testing.T) {
+	t.Parallel()
+	var hidden, first, second lensInvoked
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
+		hidden = invokeSightLens(t, f.rig.handler, f.hidden.issue, "HIDDEN's trade-off holds.", "")
+		first = invokeSightLens(t, f.rig.handler, f.seen.issue, "SEEN's first trade-off holds.", "")
+		second = invokeSightLens(t, f.rig.handler, f.seen.issue, "SEEN's second trade-off holds.", first.Address)
+	})
+	seedExec(t, f.rig.database, "move the second lens on SEEN's issue into HIDDEN",
+		`update graph_nodes set project_key = $1 where kind = 'lens' and id = $2`, sightHidden, second.ID)
+	get := func(path string, query url.Values, login string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, f.rig.handler, http.MethodGet, path+"?"+query.Encode(), nil, login)
+	}
+	nobodysLens := uuid.NewString()
+	issue, seen := "dispatch://"+f.hidden.issue, "dispatch://"+f.seen.issue
+	for _, login := range []string{sightRestricted, sightOutsider} {
+		for _, path := range []string{"/api/v1/lenses", "/api/v2/lenses"} {
+			requireNobodysAnswer(t, login+": "+path+" on HIDDEN's issue",
+				get(path, url.Values{"on": {issue}}, login), get(path, url.Values{"on": {"dispatch://" + sightRefsNobody}}, login),
+				f.hidden.issue, sightRefsNobody)
+			read := get(path, url.Values{"on": {seen}}, login)
+			if body := read.Body.String(); read.Code != http.StatusOK || !strings.Contains(body, first.Address) || strings.Contains(body, second.Address) {
+				t.Errorf("%s: %s on SEEN's issue: %d %s, want %s and nothing of %s", login, path, read.Code, body, first.Address, second.Address)
+			}
+		}
+		requireNobodysAnswer(t, login+": the chain of HIDDEN's lens",
+			get("/api/v2/lenses", url.Values{"chain": {hidden.Address}}, login),
+			get("/api/v2/lenses", url.Values{"chain": {"dispatch://lens/" + nobodysLens}}, login), hidden.ID, nobodysLens)
+	}
+	for _, path := range []string{"/api/v1/lenses", "/api/v2/lenses"} {
+		if read := get(path, url.Values{"on": {issue}}, sightControl); read.Code != http.StatusOK || !strings.Contains(read.Body.String(), hidden.Address) {
+			t.Errorf("%s: %s on HIDDEN's issue: %d %s, want %s", sightControl, path, read.Code, read.Body.String(), hidden.Address)
+		}
+		read := get(path, url.Values{"on": {seen}}, sightControl)
+		if body := read.Body.String(); read.Code != http.StatusOK || !strings.Contains(body, first.Address) || !strings.Contains(body, second.Address) {
+			t.Errorf("%s: %s on SEEN's issue: %d %s, want %s and %s", sightControl, path, read.Code, body, first.Address, second.Address)
+		}
+	}
+}
+
+// TestThePersonPageHoldsAHiddenViewerToWhatItSees drives both reads of a person's nodes: alice's
+// comment on HIDDEN's issue is on her page for sightControl alone. A person who wrote on SEEN's
+// issue and is now a restricted member listed on HIDDEN alone is a person of no project
+// sightRestricted sees: her page answers sightRestricted what a login nobody holds answers, though
+// sightRestricted sees the comment, and answers sightOutsider and sightControl, who see every person,
+// that comment.
+func TestThePersonPageHoldsAHiddenViewerToWhatItSees(t *testing.T) {
+	t.Parallel()
+	const former, nobody = "former@example.com", "nobody-at-all@example.com"
+	var hiddenComment, formerComment string
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{}), func(f *sightFixture) {
+		hiddenComment = createReferenceAPIComment(t, f.rig.handler, f.hidden.issue, "Alice's remark on HIDDEN.").ID
+		seedMember(t, f.rig.database, f.rig.deps, former, "full", "")
+		written := dispatchRequest(t, f.rig.handler, http.MethodPost, "/api/v1/issues/"+f.seen.issue+"/comments",
+			map[string]string{"body": "A remark on SEEN by a member since narrowed."}, former)
+		if written.Code != http.StatusCreated {
+			t.Fatalf("comment on SEEN's issue as %s: %d %s", former, written.Code, written.Body.String())
+		}
+		formerComment = decodeBody[model.Comment](t, written).ID
+	})
+	seedMember(t, f.rig.database, f.rig.deps, former, "restricted", sightHidden)
+	get := func(target, login string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, f.rig.handler, http.MethodGet, target, nil, login)
+	}
+	page := func(person string) string { return "/api/v1/people/" + url.PathEscape(person) + "/nodes" }
+	nodes := func(person string) string { return "/api/v2/nodes?" + url.Values{"person": {person}}.Encode() }
+	for _, login := range []string{sightRestricted, sightOutsider} {
+		for _, target := range []string{page(brokerTestPerson), nodes(brokerTestPerson)} {
+			if read := get(target, login); strings.Contains(read.Body.String(), hiddenComment) || strings.Contains(read.Body.String(), sightHidden) {
+				t.Errorf("%s: %s: %d %s, want nothing of HIDDEN", login, target, read.Code, read.Body.String())
+			}
+		}
+	}
+	for _, target := range []string{page(brokerTestPerson), nodes(brokerTestPerson)} {
+		if read := get(target, sightControl); read.Code != http.StatusOK || !strings.Contains(read.Body.String(), hiddenComment) {
+			t.Errorf("%s: %s: %d %s, want alice's comment on HIDDEN, %s", sightControl, target, read.Code, read.Body.String(), hiddenComment)
+		}
+	}
+	for _, read := range []struct{ narrowed, nobodys string }{{page(former), page(nobody)}, {nodes(former), nodes(nobody)}} {
+		requireReadAlike(t, sightRestricted+": "+read.narrowed, get(read.narrowed, sightRestricted), get(read.nobodys, sightRestricted))
+	}
+	for _, login := range []string{sightOutsider, sightControl} {
+		if read := get(page(former), login); read.Code != http.StatusOK || !strings.Contains(read.Body.String(), formerComment) {
+			t.Errorf("%s: %s: %d %s, want the comment on SEEN, %s", login, page(former), read.Code, read.Body.String(), formerComment)
+		}
+	}
+}

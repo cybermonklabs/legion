@@ -128,6 +128,18 @@ func (s *server) questionMapAAD(trees bool, kind, canonicalID string, who model.
 	)
 }
 
+// questionMapSightAAD is aad bound as well to what the caller whose request ctx carries sees
+// (listAnswerSight), where that caller does not see every row: a tag then opens only for a caller
+// that sees the projects it saw when the tag was sealed, so one whose sight has changed since is
+// answered the map anew, held to what it sees now, rather than 304. A caller that sees every row
+// binds nothing more, so its tags are sealed and opened as they were before.
+func questionMapSightAAD(ctx context.Context, aad []byte) []byte {
+	if sight := listAnswerSight(ctx); sight != "" {
+		return fmt.Appendf(aad, "sight=%q\n", sight)
+	}
+	return aad
+}
+
 // parseQuestionMapIfNoneMatch parses RFC 9110 §13.1.2 If-None-Match header values into candidate
 // opaque entity tags (weak W/ prefix stripped, quotes stripped, qm3. prefix required). A list with
 // more than questionMapETagMaxList (8) non-empty elements skips 304 and reads the map; `*` is read

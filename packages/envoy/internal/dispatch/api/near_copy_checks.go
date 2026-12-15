@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -270,8 +272,10 @@ func scanNearCopyCheck(row pgx.Row, check *model.NearCopyCheck) error {
 // getNearCopyChecks answers GET /api/v1/near-copy-checks: model.NearCopyChecksPage, the rows of
 // ?project= recorded within [from, to), oldest first, at most ?limit= of them, after the row
 // ?after= names. It reads one more row than the page holds to know whether another page follows.
+// A project the caller does not see answers as one that holds no row (viewerSeesProject).
 func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	query := r.URL.Query()
@@ -299,6 +303,7 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	seen := viewerSeesProject(viewer, page.Project)
 	var afterAt *time.Time
 	var afterID *string
 	if raw := strings.TrimSpace(query.Get("after")); raw != "" {
@@ -309,9 +314,12 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		}
 		id := parsed.String()
 		var at time.Time
-		err = pool.QueryRow(r.Context(), `
-			select created_at from near_copy_checks where id = $1::uuid and project_key = $2
-		`, id, page.Project).Scan(&at)
+		err = pgx.ErrNoRows
+		if seen {
+			err = pool.QueryRow(r.Context(), `
+				select created_at from near_copy_checks where id = $1::uuid and project_key = $2
+			`, id, page.Project).Scan(&at)
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, r, apicode.InvalidQuery,
 				fmt.Sprintf("after %s is no near-copy check of project %s", raw, page.Project))
@@ -322,6 +330,10 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		afterAt, afterID = &at, &id
+	}
+	if !seen {
+		WriteJSON(w, http.StatusOK, page)
+		return
 	}
 	rows, err := pool.Query(r.Context(), nearCopyChecksPageQuery,
 		page.Project, page.From, page.To, afterAt, afterID, limit+1)
@@ -347,13 +359,19 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 		next := page.Checks[limit-1].ID
 		page.NextAfter = &next
 	}
+	if err := hideUnseenParents(r.Context(), pool, viewer, page.Checks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, page)
 }
 
 // getNearCopyCheck answers GET /api/v1/near-copy-checks/{id}: the one row of that id, a refused
-// row with the spec it refused, or 404 NEAR_COPY_CHECK_NOT_FOUND.
+// row with the spec it refused, or 404 NEAR_COPY_CHECK_NOT_FOUND, which a row of a project the
+// caller does not see answers too (readNearCopyCheck).
 func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	if !requireUUIDPath(w, r, "near_copy_check", apicode.NearCopyCheckIDInput) {
@@ -365,7 +383,7 @@ func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	check, err := readNearCopyCheck(r.Context(), pool, id)
+	check, err := readNearCopyCheck(r.Context(), pool, viewer, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.NearCopyCheckNotFound, "near-copy check "+id+" not found")
 		return
@@ -378,11 +396,57 @@ func (s *server) getNearCopyCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 // readNearCopyCheck reads the one row of the uuid id with its spec, the row both versions' read of
-// one near-copy check answers, or pgx.ErrNoRows where no row has that id.
-func readNearCopyCheck(ctx context.Context, q queryer, id string) (model.NearCopyCheck, error) {
+// one near-copy check answers, or pgx.ErrNoRows where no row has that id or viewer does not see its
+// project, with its parent left out where viewer does not see the parent's (hideUnseenParents).
+func readNearCopyCheck(ctx context.Context, q queryer, viewer model.Viewer, id string) (model.NearCopyCheck, error) {
 	var check model.NearCopyCheck
-	err := scanNearCopyCheck(q.QueryRow(ctx, `
-		select `+nearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid
-	`, id), &check)
-	return check, err
+	if err := scanNearCopyCheck(q.QueryRow(ctx, `
+		select `+nearCopyCheckColumns+`, spec from near_copy_checks where id = $1::uuid and `+access.ProjectClause("project_key", "$2"),
+		id, access.VisibilityArgument(viewer)), &check); err != nil {
+		return model.NearCopyCheck{}, err
+	}
+	held := []model.NearCopyCheck{check}
+	if err := hideUnseenParents(ctx, q, viewer, held); err != nil {
+		return model.NearCopyCheck{}, err
+	}
+	return held[0], nil
+}
+
+// hideUnseenParents leaves out of checks each parent in a project viewer does not see: a create may
+// name a parent of another project, and its row keeps the parent it named, which is no row of the
+// project the row is read under. A viewer that sees every row reads every parent, with no read.
+func hideUnseenParents(ctx context.Context, q queryer, viewer model.Viewer, checks []model.NearCopyCheck) error {
+	if viewerSeesEveryRow(viewer) {
+		return nil
+	}
+	var parents []string
+	for _, check := range checks {
+		if check.Parent != nil && !slices.Contains(parents, *check.Parent) {
+			parents = append(parents, *check.Parent)
+		}
+	}
+	if len(parents) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `select parent.key from unnest($1::text[]) as parent (key) where not `+
+		access.IssueProjectClause("parent.key", "$2"), parents, access.VisibilityArgument(viewer))
+	if err != nil {
+		return fmt.Errorf("read which parents of near-copy checks the caller sees: %w", err)
+	}
+	hidden, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read which parents of near-copy checks the caller sees: %w", err)
+	}
+	for index := range checks {
+		if parent := checks[index].Parent; parent != nil && slices.Contains(hidden, *parent) {
+			checks[index].Parent = nil
+		}
+	}
+	return nil
+}
+
+// viewerSeesProject reports whether viewer sees project: access.ProjectClause's rule, over the
+// projects access.Resolve read for it.
+func viewerSeesProject(viewer model.Viewer, project string) bool {
+	return viewer.All || slices.Contains(viewer.Sees, project)
 }

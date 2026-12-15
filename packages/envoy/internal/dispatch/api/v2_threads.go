@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1025,7 +1026,8 @@ func (s *server) createBroadcastV2(w http.ResponseWriter, r *http.Request) {
 // (handoffByIDQuery), an id that is no uuid naming no handoff, 404 HANDOFF_NOT_FOUND, as every
 // other id no handoff has (dispatch://INFRA-4071/spec R7).
 func (s *server) getHandoffV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
@@ -1034,7 +1036,7 @@ func (s *server) getHandoffV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.HandoffNotFound, missing)
 		return
 	}
-	s.writeHandoff(w, r, missing, handoffByIDQuery, id)
+	s.writeHandoff(w, r, missing, handoffByIDQuery, id, access.VisibilityArgument(viewer))
 }
 
 // handoffListOrder is the ORDER BY of a sort of GET /api/v2/issues/{key}/handoffs: -created_at,

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -47,7 +48,9 @@ var ErrSessionGroupNotFound = errors.New("no such session group")
 var ErrSessionGroupEmpty = errors.New("a session group holds at least one session; delete the group instead")
 
 // SessionInGroupError is a session another group already holds: a session belongs to at most one
-// group, so its pull requests have one Parent agent.
+// group, so its pull requests have one Parent agent. GroupID and GroupName are empty where the
+// writer does not see the session (sessionsSeenByWriter): which group holds a session is the
+// session's, so the refusal names no group to such a writer.
 type SessionInGroupError struct {
 	Session   string
 	GroupID   string
@@ -55,6 +58,9 @@ type SessionInGroupError struct {
 }
 
 func (e *SessionInGroupError) Error() string {
+	if e.GroupID == "" {
+		return fmt.Sprintf("session %s is already in another session group", e.Session)
+	}
 	return fmt.Sprintf("session %s is already in the group %q; remove it there first", e.Session, e.GroupName)
 }
 
@@ -172,8 +178,8 @@ func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pg
 }
 
 // refuseHeldSessions refuses the first of sessions another group than groupID holds (any group,
-// when groupID is nil).
-func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, sessions []string) error {
+// when groupID is nil), naming that group only where writer sees the session (SessionInGroupError).
+func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, sessions []string, writer *model.Viewer) error {
 	if len(sessions) == 0 {
 		return nil
 	}
@@ -191,6 +197,13 @@ func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, session
 	}
 	if err != nil {
 		return err
+	}
+	seen, err := sessionsSeenByWriter(ctx, tx, writer, []string{held.Session})
+	if err != nil {
+		return err
+	}
+	if !seen[held.Session] {
+		return &SessionInGroupError{Session: held.Session}
 	}
 	return &held
 }
@@ -229,20 +242,54 @@ func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []strin
 	return outside, nil
 }
 
+// sessionsSeenByWriter is which of sessions writer sees, by the access package's rule
+// (access.SessionClause), in one statement: every one where writer is nil, the server's own write
+// or one whose caller sees every row, which reads nothing.
+func sessionsSeenByWriter(ctx context.Context, q store.Queryer, writer *model.Viewer, sessions []string) (map[string]bool, error) {
+	seen := make(map[string]bool, len(sessions))
+	if writer == nil {
+		for _, session := range sessions {
+			seen[session] = true
+		}
+		return seen, nil
+	}
+	rows, err := q.Query(ctx, `select asked.id from unnest($1::text[]) as asked (id) where `+access.SessionClause("asked.id", "$2"),
+		sessions, access.VisibilityArgument(*writer))
+	if err != nil {
+		return nil, fmt.Errorf("read which sessions the group's writer sees: %w", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which sessions the group's writer sees: %w", err)
+	}
+	for _, session := range held {
+		seen[session] = true
+	}
+	return seen, nil
+}
+
 // refuseTitleClash holds a group's name to the title rule: a name may be a session's title only
 // while the group holds every session the population names under that title, so a Parent agent
 // label means one thing. A write that sets the name (a create or a rename) is refused for any
 // session outside the group with that title. A write that keeps the name is refused only for a
 // session it removes: a session that took the group's name as its title after the group was
 // named is already outside it, and the timeline tells the two apart by showing that session's id
-// beside its title (api/delivery.go), so it does not block edits that change nothing about it.
-func refuseTitleClash(ctx context.Context, tx pgx.Tx, name string, members, removed []string, setsName bool) error {
+// beside its title (api/delivery.go), so it does not block edits that change nothing about it. A
+// session writer does not see (sessionsSeenByWriter) blocks nothing, as a session that does not
+// exist blocks nothing, so the refusal names no such session and its title to that writer; the
+// timeline tells a group and that session apart for a reader who sees both, as it does for a
+// session titled after the group was named.
+func refuseTitleClash(ctx context.Context, tx pgx.Tx, name string, members, removed []string, setsName bool, writer *model.Viewer) error {
 	outside, err := sessionsTitled(ctx, tx, name, members)
+	if err != nil || len(outside) == 0 {
+		return err
+	}
+	seen, err := sessionsSeenByWriter(ctx, tx, writer, outside)
 	if err != nil {
 		return err
 	}
 	for _, session := range outside {
-		if setsName || slices.Contains(removed, session) {
+		if seen[session] && (setsName || slices.Contains(removed, session)) {
 			return &SessionGroupNameIsTitleError{Name: name, Session: session}
 		}
 	}
@@ -253,7 +300,9 @@ func refuseTitleClash(ctx context.Context, tx pgx.Tx, name string, members, remo
 // session another group holds, a name another group has, and a name that is the title of a
 // session outside the group. name is already trimmed and sessions de-duplicated and non-empty.
 // The group's id is drawn here, a random UUID as the column's default draws one, so its writes and
-// the read of it go in one round trip (writeSessionGroup).
+// the read of it go in one round trip (writeSessionGroup). actor.Viewer, where the caller sets it,
+// is what the writer sees: the refusals of a held session and of a title answer by it
+// (refuseHeldSessions, refuseTitleClash), and with none they answer as the server sees.
 func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []string, actor model.Actor) (SessionGroup, error) {
 	if len(sessions) == 0 {
 		return SessionGroup{}, ErrSessionGroupEmpty
@@ -261,13 +310,13 @@ func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return SessionGroup{}, err
 	}
-	if err := refuseHeldSessions(ctx, tx, nil, sessions); err != nil {
+	if err := refuseHeldSessions(ctx, tx, nil, sessions, actor.Viewer); err != nil {
 		return SessionGroup{}, err
 	}
 	if err := refuseTakenName(ctx, tx, nil, name); err != nil {
 		return SessionGroup{}, err
 	}
-	if err := refuseTitleClash(ctx, tx, name, sessions, nil, true); err != nil {
+	if err := refuseTitleClash(ctx, tx, name, sessions, nil, true, actor.Viewer); err != nil {
 		return SessionGroup{}, err
 	}
 	actorJSON, err := json.Marshal(actor)
@@ -300,12 +349,13 @@ type SessionGroupUpdate struct {
 }
 
 // UpdateSessionGroup applies update to the group id in tx, after the same refusals as
-// CreateSessionGroup for what it adds and names, and ErrSessionGroupEmpty for an edit that
-// removes every session. An edit that changes neither the name nor the members writes nothing and
-// answers the group as it stands, whoever sends it: the change trigger of delivery_session_groups
-// (migration 0100) logs no update that moves updated_at alone, so writing one would leave a live
-// view answering the old updated_at while the read answers the new. That decision is a read under
-// the session groups' lock, so such an edit never takes the change log's lock.
+// CreateSessionGroup for what it adds and names, answered by the same writer's sight
+// (actor.Viewer), and ErrSessionGroupEmpty for an edit that removes every session. An edit that
+// changes neither the name nor the members writes nothing and answers the group as it stands,
+// whoever sends it: the change trigger of delivery_session_groups (migration 0100) logs no update
+// that moves updated_at alone, so writing one would leave a live view answering the old updated_at
+// while the read answers the new. That decision is a read under the session groups' lock, so such
+// an edit never takes the change log's lock.
 func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update SessionGroupUpdate, actor model.Actor) (SessionGroup, error) {
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return SessionGroup{}, err
@@ -341,7 +391,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	if !setsName && len(removed) == 0 && len(added) == 0 {
 		return current, nil
 	}
-	if err := refuseHeldSessions(ctx, tx, &id, added); err != nil {
+	if err := refuseHeldSessions(ctx, tx, &id, added, actor.Viewer); err != nil {
 		return SessionGroup{}, err
 	}
 	if setsName {
@@ -349,7 +399,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 			return SessionGroup{}, err
 		}
 	}
-	if err := refuseTitleClash(ctx, tx, name, members, removed, setsName); err != nil {
+	if err := refuseTitleClash(ctx, tx, name, members, removed, setsName, actor.Viewer); err != nil {
 		return SessionGroup{}, err
 	}
 	actorJSON, err := json.Marshal(actor)

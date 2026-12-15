@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -135,13 +136,16 @@ type listUsersResponse struct {
 	Users []dispatchUser `json:"users"`
 }
 
-// listUsers returns everyone who has signed in, sorted by email: the assignee picker's options. The
-// list belongs to no project, so every authenticated caller reads it.
+// listUsers returns everyone who has signed in that the caller sees, sorted by email: the assignee
+// picker's options. A person belongs to no project, so a member who is not restricted reads every
+// one, and a restricted member reads its own person and the people of its projects
+// (access.PersonClause).
 func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
-	users, err := s.signedInUsers(r.Context())
+	users, err := s.signedInUsers(r.Context(), viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -149,10 +153,11 @@ func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, listUsersResponse{Users: users})
 }
 
-// signedInUsers is everyone who has signed in, sorted by email, which both versions of the users
-// route answer.
-func (s *server) signedInUsers(ctx context.Context) ([]dispatchUser, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `select email from people order by email`)
+// signedInUsers is everyone who has signed in that viewer sees (access.PersonClause), sorted by
+// email, which both versions of the users route answer.
+func (s *server) signedInUsers(ctx context.Context, viewer model.Viewer) ([]dispatchUser, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `select email from people where `+access.PersonClause("people.email", "$1")+` order by email`,
+		access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("list people: %w", err)
 	}
@@ -172,11 +177,15 @@ type directoryPerson struct {
 	Email string  `json:"email"`
 }
 
+// listPeople is the people directory, each person the caller sees (access.PersonClause) with the
+// name a sign-in supplied, sorted by email.
 func (s *server) listPeople(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `select name, email from people order by email`)
+	rows, err := s.deps.Store.Pool.Query(r.Context(), `select name, email from people where `+access.PersonClause("people.email", "$1")+` order by email`,
+		access.VisibilityArgument(viewer))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

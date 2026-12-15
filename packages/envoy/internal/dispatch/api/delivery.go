@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -167,7 +168,8 @@ func deliveryNotConfigured(version apiVersion) string {
 // page showing both reads the population once. GET /api/v1/delivery/measures and GET
 // /api/v2/delivery/measures are the measures alone, for another window. The answer is
 // readDeliveryPopulation's read and deliveryTimelineCompute's compute, the two halves the live hub
-// calls too, so a live page's snapshot is this body.
+// calls too, so a live page's snapshot is this body for a caller who sees every row; between the
+// two halves this route holds the population to what its caller sees (deliveryPopulationSeen).
 func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -183,6 +185,9 @@ func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	population, err := s.readDeliveryPopulation(r.Context(), settings, from, to, query, true)
+	if err == nil {
+		population, err = s.deliveryPopulationSeen(r, population)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -501,6 +506,123 @@ func deliveryIssueProjects(issues map[string]deliveryIssue) []string {
 		}
 	}
 	return projects
+}
+
+// deliveryPopulationSeen is pop as the caller of r may read it (callerViewer). Every pull request
+// stays, since a pull request is its repository's, which GitHub guards and no project does, as the
+// merge bot's reads keep each one (mergeBotGroupV2Of); but one whose issue is of a project the
+// caller does not see (access.IssueProjectClause) carries nothing of that issue: it names no issue,
+// so it shows no issue title, priority or component, no facet counts it under them, and no
+// selection by them keeps it. A session the caller does not see (access.SessionClause) is left out
+// of each pull request's sessions, as a session that wrote nothing in it, so its Parent agent is
+// the first session the caller sees; out of each session group, and a group none of whose sessions
+// the caller sees is left out whole, as a group nobody holds; and its title goes. The open P0
+// issues with no owner keep those the caller sees, and an issue whose resolved priority comes from
+// an issue above it that the caller does not see keeps no priority. A caller who sees every row
+// reads pop as it is, and pays no read.
+func (s *server) deliveryPopulationSeen(r *http.Request, pop deliveryPopulation) (deliveryPopulation, error) {
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		return deliveryPopulation{}, err
+	}
+	if viewerSeesEveryRow(viewer) {
+		return pop, nil
+	}
+	issueKeys, sessionIDs := map[string]bool{}, map[string]bool{}
+	for _, pr := range slices.Concat(pop.prs, pop.waiting) {
+		if pr.IssueKey != nil {
+			issueKeys[*pr.IssueKey] = true
+		}
+		for _, session := range pr.Sessions {
+			sessionIDs[session] = true
+		}
+	}
+	for _, issue := range pop.unownedP0 {
+		issueKeys[issue.Key] = true
+	}
+	for _, issue := range pop.issues {
+		if issue.priorityFrom != nil {
+			issueKeys[*issue.priorityFrom] = true
+		}
+	}
+	for _, group := range pop.groups {
+		for _, session := range group.Sessions {
+			sessionIDs[session] = true
+		}
+	}
+	issuesSeen, err := issueKeysSeenBy(r.Context(), s.deps.Store.Pool, viewer, slices.Collect(maps.Keys(issueKeys)))
+	if err != nil {
+		return deliveryPopulation{}, err
+	}
+	sessionsSeen := map[string]bool{}
+	if len(sessionIDs) > 0 {
+		if sessionsSeen, err = sessionsSeenBy(r.Context(), s.deps.Store.Pool, viewer, slices.Collect(maps.Keys(sessionIDs))); err != nil {
+			return deliveryPopulation{}, err
+		}
+	}
+	seenSessions := func(sessions []string) []string {
+		if sessions == nil {
+			return nil
+		}
+		kept := make([]string, 0, len(sessions))
+		for _, session := range sessions {
+			if sessionsSeen[session] {
+				kept = append(kept, session)
+			}
+		}
+		return kept
+	}
+	seenPRs := func(prs []delivery.DeliveryPullRequest) []delivery.DeliveryPullRequest {
+		if prs == nil {
+			return nil
+		}
+		kept := make([]delivery.DeliveryPullRequest, len(prs))
+		for index, pr := range prs {
+			if pr.IssueKey != nil && !issuesSeen[*pr.IssueKey] {
+				pr.IssueKey = nil
+			}
+			pr.Sessions = seenSessions(pr.Sessions)
+			kept[index] = pr
+		}
+		return kept
+	}
+	seen := pop
+	seen.prs, seen.waiting = seenPRs(pop.prs), seenPRs(pop.waiting)
+	seen.groups = make([]delivery.SessionGroup, 0, len(pop.groups))
+	for _, group := range pop.groups {
+		if group.Sessions = seenSessions(group.Sessions); len(group.Sessions) > 0 {
+			seen.groups = append(seen.groups, group)
+		}
+	}
+	if pop.unownedP0 != nil {
+		seen.unownedP0 = make([]delivery.UnownedIssue, 0, len(pop.unownedP0))
+		for _, issue := range pop.unownedP0 {
+			if issuesSeen[issue.Key] {
+				seen.unownedP0 = append(seen.unownedP0, issue)
+			}
+		}
+	}
+	if pop.titles != nil {
+		seen.titles = make(map[string]string, len(pop.titles))
+		for session, title := range pop.titles {
+			if sessionsSeen[session] {
+				seen.titles[session] = title
+			}
+		}
+	}
+	if pop.issues != nil {
+		seen.issues = make(map[string]deliveryIssue, len(pop.issues))
+		for key, issue := range pop.issues {
+			if !issuesSeen[key] {
+				continue
+			}
+			if issue.priorityFrom != nil && !issuesSeen[*issue.priorityFrom] {
+				issue.resolvedPriority, issue.priorityFrom = nil, nil
+			}
+			seen.issues[key] = issue
+		}
+	}
+	return seen, nil
 }
 
 // derive computes, from the population alone, each pull request's deploy (the deploy attributed to

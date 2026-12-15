@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -740,8 +741,9 @@ func foldsAnswers(query Query) bool {
 
 // Node resolves the node a query addresses, for the person or session who the read acts for.
 // Artifacts are addressed by ref_key on the to side of an edge and by uuid on the from side;
-// found is false when no such node exists, and false too for a node reserved for an author who
-// is not who - a read of such an address answers, byte for byte, what an address nobody holds
+// found is false when no such node exists, false too for a node reserved for an author who
+// is not who, and, under a context that holds a viewer (WithViewer), for a node that viewer does
+// not see - a read of such an address answers, byte for byte, what an address nobody holds
 // answers (visibility.go).
 //
 // It is the read of the node's own address, which answers two things no other read of the node
@@ -1018,10 +1020,11 @@ type DocumentBlockAddress struct {
 }
 
 // DeletedDocumentBlockNames answers delete marks, keyed by index in blocks, for recorded blocks
-// of visible deleted documents that the reader may see. The latest index verifies a current
-// block; a pin checks the indexed version and the last record at or before that version. The
-// query returns only the document's mark, never the block's text. It runs once per batch of
-// unresolved blocks and not at all when every block was named by TargetNames.
+// of visible deleted documents that the reader may see, and, under a context that holds a viewer
+// (WithViewer), that viewer sees. The latest index verifies a current block; a pin checks the
+// indexed version and the last record at or before that version. The query returns only the
+// document's mark, never the block's text. It runs once per batch of unresolved blocks and not at
+// all when every block was named by TargetNames.
 func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.Actor, blocks []DocumentBlockAddress) (map[int]TargetName, error) {
 	if len(blocks) == 0 {
 		return nil, nil
@@ -1030,13 +1033,18 @@ func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.A
 	for index, block := range blocks {
 		documents[index], ids[index], pins[index] = block.Document, block.Block, int64(block.Pin)
 	}
+	held, args := "", []any{documents, ids, pins, VisibilityArg(who)}
+	if sees := HeldViewer(ctx); sees != nil {
+		held = ` and ` + access.DocumentClause("a", "$5")
+		args = append(args, access.VisibilityArgument(*sees))
+	}
 	rows, err := q.Query(ctx, `
 		select b.n, mark.deleted_at, mark.deleted_by
 		from unnest($1::text[], $2::text[], $3::bigint[]) with ordinality as b (document, block_id, pin, n)
 		join artifacts a on a.ref_key = b.document
 		join artifact_deletions mark on mark.artifact_id = a.id and mark.deleted_at is not null
 		where `+VisibleKind("artifact", "a.ref_key", "$4")+` and
-		      `+VisibleKind("block", "a.ref_key || '#' || b.block_id", "$4")+`
+		      `+VisibleKind("block", "a.ref_key || '#' || b.block_id", "$4")+held+`
 		  and case when b.pin = 0 then exists (
 		      select 1 from document_blocks d where d.artifact_id = a.id and d.block_id = b.block_id
 		  ) else exists (
@@ -1045,7 +1053,7 @@ func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.A
 		      select t.text is not null from document_block_texts t
 		      where t.artifact_id = a.id and t.block_id = b.block_id and t.version <= b.pin
 		      order by t.version desc limit 1
-		  ), false) end`, documents, ids, pins, VisibilityArg(who))
+		  ), false) end`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("name blocks of deleted documents: %w", err)
 	}
@@ -1110,7 +1118,8 @@ func (n resolvedNode) name(origins text.Origins) string {
 }
 
 // resolveNodes loads every distinct other end by kind, each loader answering only what who may
-// see.
+// see, and, under a context that holds a viewer (WithViewer), only what that viewer sees by the
+// project rule too (keepSeen).
 func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, rows []edgeRow) (map[[2]string]resolvedNode, error) {
 	return resolveNodesWith(ctx, q, who, byRefKey, rows, nodeRegistry)
 }
@@ -1139,6 +1148,11 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 			continue
 		}
 		if err := load(ctx, q, who, kind, byRefKey, ids, nodes); err != nil {
+			return nil, err
+		}
+	}
+	if sees := HeldViewer(ctx); sees != nil && len(nodes) > 0 {
+		if err := keepSeen(ctx, q, *sees, byRefKey, nodes); err != nil {
 			return nil, err
 		}
 	}

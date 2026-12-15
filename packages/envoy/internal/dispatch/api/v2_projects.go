@@ -572,9 +572,11 @@ select count(*)
 // listNearCopyChecksV2 answers GET /api/v2/projects/{key}/near-copy-checks: the rows GET
 // /api/v1/near-copy-checks?project={key} reads, in the envelope, paged by limit and offset in
 // place of /api/v1's after and next_after, since this read is none of the logs of
-// dispatch://INFRA-4071/spec R5.
+// dispatch://INFRA-4071/spec R5. The sight gate holds the project to the caller; a parent of
+// another project it does not see is left out (hideUnseenParents).
 func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	// Ahead of the project check, which reads the pool too: a server with no store is answered
@@ -612,14 +614,19 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := hideUnseenParents(r.Context(), pool, viewer, checks); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, newPage(checks, total, query.pageQuery))
 }
 
 // getNearCopyCheckV2 answers GET /api/v2/near-copy-checks/{id}: the row GET
 // /api/v1/near-copy-checks/{id} reads (readNearCopyCheck), an id that is no uuid naming no row
-// either (dispatch://INFRA-4071/spec R7).
+// either (dispatch://INFRA-4071/spec R7), nor one of a project the caller does not see.
 func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	pool, err := s.readyPool()
@@ -631,7 +638,7 @@ func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
 	err = pgx.ErrNoRows
 	var check model.NearCopyCheck
 	if _, parsed := uuid.Parse(id); parsed == nil {
-		check, err = readNearCopyCheck(r.Context(), pool, id)
+		check, err = readNearCopyCheck(r.Context(), pool, viewer, id)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.NearCopyCheckNotFound, "no near-copy check has the id "+id)
@@ -831,9 +838,11 @@ type relatedCheckStatsV2 struct {
 }
 
 // getRelatedCheckStatsV2 answers GET /api/v2/related-check-stats: the counts GET
-// /api/v1/related-checks answers (relatedChecksReportOf), of every project project= names.
+// /api/v1/related-checks answers (relatedChecksReportOf), of every project project= names that
+// the caller sees.
 func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	query := v2Query[relatedCheckStatsV2Query](r)
@@ -860,7 +869,7 @@ func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) 
 	if len(projects) > 0 {
 		filter = projects
 	}
-	if err := s.relatedChecksReportOf(r.Context(), &report, filter); err != nil {
+	if err := s.relatedChecksReportOf(r.Context(), viewer, &report, filter); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
