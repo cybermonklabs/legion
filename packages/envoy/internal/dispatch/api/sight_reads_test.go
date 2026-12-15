@@ -138,9 +138,10 @@ func seedWordAsked(t *testing.T, database *store.Store, person, project, word st
 }
 
 // sessionQueries are the calls the reads of a session by id take, HIDDEN's own session at HIDDEN's
-// values and a session nothing records at another project's, and the call the words read takes,
-// sightControl's words. A row served at both versions is walked at each version's path, so each
-// version's path is named.
+// values and a session nothing records at another project's; the call the words read takes,
+// sightControl's words; and the call the near-copy list takes, which refuses a call that names no
+// project and is sent no key the walk would fill (it refuses an undeclared one), its project's own.
+// A row served at both versions is walked at each version's path, so each version's path is named.
 func (f *sightFixture) sessionQueries(route apiRoute, of projectFixture) []url.Values {
 	switch route.Pattern {
 	case "/api/v1/agents/states", "/api/v2/agents/states", "/api/v1/agents/known", "/api/v2/known-sessions":
@@ -153,6 +154,8 @@ func (f *sightFixture) sessionQueries(route apiRoute, of projectFixture) []url.V
 		return []url.Values{{"reader": {sightControl}}}
 	case "/api/v1/deploys", "/api/v2/deploys":
 		return []url.Values{{"repo": {sightDeployRepo}}}
+	case "/api/v1/near-copy-checks":
+		return []url.Values{{"project": {of.key}}}
 	}
 	return nil
 }
