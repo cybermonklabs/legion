@@ -72,6 +72,29 @@ func TestALegionGhLineCountsChargedRevalidatedAndRefusedByRoute(t *testing.T) {
 	})
 }
 
+// No count of a session's REST calls refuses one: each of 1,501 requests that one call of an
+// agent session sends reaches GitHub and gets GitHub's answer, and the line counts every one as
+// charged and none as refused.
+func TestASessionsRESTCallsAreNeverRefusedForTheirNumber(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	const uri = "/repos/acme/widgets/issues/1"
+	proxy.relayReplies("api.github.com", "GET", uri, ghRelayReply{Body: `{}`})
+	requests := make([]ghRelayRequest, 1501)
+	for i := range requests {
+		requests[i] = ghRelayRequest{Method: "GET", Host: "api.github.com", URI: uri}
+	}
+	ghRelaySetRequests(t, env, requests...)
+	run := ghRelayRun(t, env, "api", "repos/acme/widgets/issues/1")
+	if run.code != 0 {
+		t.Fatalf("legion gh exited %d for a session's 1,501 REST requests, want 0: stderr %q", run.code, run.stderr)
+	}
+	if sent := len(proxy.relayTake()); sent != len(requests) {
+		t.Errorf("GitHub received %d requests, want all %d", sent, len(requests))
+	}
+	ghRelayWantTotals(t, run.lines(t), len(requests), 0, 0)
+}
+
 func TestALegionGhLineWithEveryRouteFitsInOneWrite(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)

@@ -2736,6 +2736,10 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 			key: "pod_update_notice_hours", line: "pod_update_notice_hours: 4", class: warned,
 			want: "setting pod_update_notice_hours changes nothing: the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 		},
+		{
+			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,
+			want: "setting github_session_rest_budget changes nothing: legion gh no longer counts or refuses an agent session's REST calls to api.github.com, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
+		},
 		{key: "capabilities", line: `capabilities: {decided: {secrets: "dispatch://LEGION-205 enrolls pods later"}}`, class: modelled},
 		{key: "hooks", line: "hooks: [{name: stuck, on: work_back, every: 5, roles: [implementer], prompt: Say what is in your way.}]", class: modelled},
 

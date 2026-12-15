@@ -247,7 +247,6 @@ func ghRelayRig(t *testing.T) (map[string]string, *captureProxy) {
 	env["NO_PROXY"], env["no_proxy"] = "", ""
 	env[testGhChildEnv] = "SSL_CERT_FILE=" + proxy.caFile
 	env["DISPATCH_HOST"], env["DISPATCH_SESSION_ID"] = "omp", "relay-fixture-session"
-	env["LEGION_GH_SESSION_REST_BUDGET"] = "100"
 	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets", ghRelayOK())
 	proxy.relayReplies("api.github.com", "POST", "/graphql", ghRelayReply{Body: `{"data":{"repository":{"nameWithOwner":"acme/widgets","visibility":"PRIVATE"}}}`})
 	return env, proxy
