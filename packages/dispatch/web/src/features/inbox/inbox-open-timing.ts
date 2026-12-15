@@ -30,7 +30,7 @@ import {
 import type { InboxOpenBylines } from "../../lib/inbox-open-paint";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { startAgentStatesRead } from "../refs/agent-registry";
-import { commentQuery, messageQuery } from "../refs/reference-target";
+import { cancelGatheredFetch, commentQuery, messageQuery } from "../refs/reference-target";
 import { isSessionActor } from "../refs/SessionName";
 import { isDecisionAsk } from "./ask-decision";
 import { decisionReadinessQuery } from "./decision-readiness";
@@ -364,6 +364,23 @@ function startDecisionDocumentReads(client: QueryClient, answer: AskRead, thread
   startPressRead(client, decisionReadinessQuery(ask.block_artifact.id, ask.block_id));
 }
 
+/** The key of the pressed thread's own read (`startInboxRowRead`); undefined for a question, whose
+ *  facts come in its row, and for a comment or message thread on no issue and in no document. */
+function rowReadKey(row: InboxListRow | undefined): QueryKey | undefined {
+  if (row?.kind !== "thread") return undefined;
+  const thread = inboxThreadRow(row.thread);
+  if (thread.kind === "agent") return inboxAgentQuery(thread.session.id).queryKey;
+  if (thread.kind === "ask") return inboxAskQuery(thread.thread_id).queryKey;
+  if (thread.kind === "message") {
+    return thread.issue === undefined
+      ? undefined
+      : inboxMessageQuery(thread.issue.key, thread.thread_id).queryKey;
+  }
+  return thread.issue === undefined && thread.document === undefined
+    ? undefined
+    : inboxCommentQuery(thread.thread_id).queryKey;
+}
+
 /** Drops the pressed thread's own cached read when it is a comment thread's or an issue message
  *  conversation's, a live event has marked it stale since it was last read, and nothing draws it.
  *  The issue page reads the thread's owner list again when that event lands there, and that list
@@ -371,20 +388,8 @@ function startDecisionDocumentReads(client: QueryClient, answer: AskRead, thread
  *  press records the reads it found (`useInboxOpenTiming`), so the press's read is the open's cold,
  *  timed read, which the open waits on. */
 export function dropStaleRowRead(client: QueryClient, row: InboxListRow | undefined): void {
-  if (row?.kind !== "thread") return;
-  const thread = inboxThreadRow(row.thread);
-  let queryKey: QueryKey | undefined;
-  if (thread.kind === "message") {
-    if (thread.issue !== undefined) {
-      queryKey = inboxMessageQuery(thread.issue.key, thread.thread_id).queryKey;
-    }
-  } else if (
-    thread.kind !== "agent" &&
-    thread.kind !== "ask" &&
-    (thread.issue !== undefined || thread.document !== undefined)
-  ) {
-    queryKey = inboxCommentQuery(thread.thread_id).queryKey;
-  }
+  if (row?.kind !== "thread" || row.thread.kind === "agent" || row.thread.kind === "ask") return;
+  const queryKey = rowReadKey(row);
   if (queryKey === undefined) return;
   const query = client.getQueryCache().find({ exact: true, queryKey });
   if (
@@ -396,6 +401,18 @@ export function dropStaleRowRead(client: QueryClient, row: InboxListRow | undefi
     return;
   }
   client.getQueryCache().remove(query);
+}
+
+/** Cancels the pressed thread's own read where a view on the page sent it in the page's reads and
+ *  it has not answered (`cancelGatheredFetch`): a document in the reading column reads there, held
+ *  while its first wave mounts, the threads of its decision blocks' footers and the comments and
+ *  messages its links name. An open's own read is never the page's to hold. It runs before the
+ *  press records the reads it found (`useInboxOpenTiming`), so the press's read is the open's
+ *  cold, timed read, which the open waits on. */
+export function cancelGatheredRowRead(client: QueryClient, row: InboxListRow | undefined): void {
+  const queryKey = rowReadKey(row);
+  if (queryKey === undefined) return;
+  cancelGatheredFetch(client.getQueryCache().find({ exact: true, queryKey }));
 }
 
 /** Starts the pressed thread's own cold read, and then the registry's read of every session the

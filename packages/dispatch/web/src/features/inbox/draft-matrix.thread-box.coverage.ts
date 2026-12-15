@@ -501,7 +501,8 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   // A press on another row first drops that row's own read when an event left it stale and
-  // nothing draws it (`dropStaleRowRead`); it draws nothing either.
+  // nothing draws it (`dropStaleRowRead`), and cancels one the page's reads hold
+  // (`cancelGatheredRowRead`); it draws nothing either.
   ...answers("InboxBody | - | form | if (id !== paneSelection.id)", {
     reason: REASONS[13],
   }),
