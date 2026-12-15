@@ -1146,7 +1146,7 @@ theorem workflow_notice_kept_coverage :
     (find? noticeRef noticeTold.table.entries).map (·.ownerTold) = some true ∧
     find? noticeRef (stepWorkflow defaultLimits noticeTold noticeCarried).1.table.entries = none ∧
     (find? noticeRef (stepWorkflow defaultLimits noticeTold anotherNoticeCarried).1.table.entries).isSome = true := by
-  decide
+  decide +kernel
 
 /-- info: 'Daemon.workflow_notice_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms workflow_notice_kept
