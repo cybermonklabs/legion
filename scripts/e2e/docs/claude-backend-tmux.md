@@ -103,7 +103,8 @@ The checks:
   The pane's shell execs the worker-shim: the recorded pane process is the shim itself, with an optional Claude bridge below it, not a shell parent of the shim.
   The bridge's executable and ordered arguments and the actual agent's executable are still checked; an Oh My Pi that Claude Code starts as a tool is not the pane's agent.
   The watcher reads an agent's environment once, NUL-delimited;
-  an environment it cannot read is not checked, never clean, and is recorded with why in the evidence's `pane-endpoints-unchecked.txt`, which this check's failure names.
+  an environment it cannot read is not checked, never clean, and is recorded with why in the evidence's `pane-endpoints-unchecked.txt`, which this check's failure names;
+  on the proxy route, so is an agent checked while the run's `airlock-proxy` file cannot be read.
 
 - `step-models-c-real`: before the teardown the run reads its own Claude Code step's record, as an operator reads one with [`step-models-check.sh`](./step-models-check.md#step-models-checksh).
   The step it judges is the implementer's second, from `claude-implementer-second-step`: the comparator takes a step only on one read of its agent's calls at its start and one at its end, the daemon reads at a step's start only an agent whose launch is live then (`keepStartTotals`, `packages/daemon/internal/workflow/step_models.go`), and the implementer's first step started before its claim launched.
@@ -169,9 +170,14 @@ The proxy route, where no key command is given, is a Legion issue pod's, whose s
 both roles act as the implement App `legion-implementer`, and `legion.yaml`'s `github_apps` names that App's id for both roles with `one_app_for_both_roles: true`, the daemon's setting that takes one App for both roles.
 Every GitHub call the run makes with a role's credential goes through the secrets broker's airlock proxy, so no process of the run holds a GitHub token or an App key, only placeholders that the proxy alone replaces.
 Each role's `token_command` ([`write_github_apps --proxy`](./lib/github-apps.md#libgithub-appssh)) runs a nested `agent-secrets GITHUB_WRITE` run, or `GITHUB_READ` for a read-only request, narrowed with `--target sjawhar/legion-smoke`, and prints a release for `sjawhar` whose token is that run's placeholder, or no installation for any other account.
-The driver's proof of the App runs inside an `agent-secrets GITHUB_WRITE --target sjawhar/legion-smoke` run of its own, and the daemon starts inside one such run of six hours (`start_daemon`), whose proxy address, `NO_PROXY` and trust variables the daemon and every process it starts inherit, its panes' `gh` among them.
-Right before `legion start`, inside that run, the run's certificate bundle is copied to `airlock-bundle.pem` in the work directory, and `legion.yaml`'s `runtime.tmux.pane_env` names that copy as `GIT_SSL_CAINFO`, in the one block that also holds `ANTHROPIC_BASE_URL` where a model base URL is named, so each pane's `git` trusts the proxy:
-the daemon hands a pane no `GIT_SSL_CAINFO` of its own environment.
+The driver's proof of the App runs inside an `agent-secrets GITHUB_WRITE --target sjawhar/legion-smoke` run of its own, and the daemon starts inside one such run of six hours (`start_daemon`), whose proxy address, `NO_PROXY` and trust variables the daemon and its token commands' nested runs inherit.
+A pane inherits `NO_PROXY` and the trust variables.
+The daemon gives no pane a value that holds a URL with a password, and the proxy's address holds the run's proxy password, so the panes reach the proxy through `legion.yaml`'s provider key `HTTPS_PROXY`, which every pane's shim exports into its agent's environment:
+without it a pane's `git` and `gh` send their placeholder straight to GitHub, which answers 401.
+Right before `legion start`, inside that run, the run's `HTTPS_PROXY` is written to `airlock-proxy` in the work directory, 0600, the file that provider key names, and the run's certificate bundle is copied to `airlock-bundle.pem` there, which `legion.yaml`'s `runtime.tmux.pane_env` names as `GIT_SSL_CAINFO`, in the one block that also holds `ANTHROPIC_BASE_URL` where a model base URL is named:
+each pane's `git` then trusts the proxy at a path that outlives the airlock run's own.
+The watcher holds every agent to the proxy: on this route an agent whose `HTTPS_PROXY` is unset or names another proxy fails the run as an endpoint outside the rig does, and neither value is printed.
+The cleanup removes `airlock-proxy` and the daemon's copy of the key on every exit, since the address works until the grant ends.
 The listener and Dispatch run outside any proxy run.
 On either route `prerequisites` proves each App from a token of its own ([`read_app_logins`](./lib/workflow.md#libworkflowsh)) before the run's first write, and the run's notes name in one line each role's App, by its login and id, and its broker profile, and the proof human's App and profile (`note_github_route`).
 The proof human is the devbox's ordinary `gh` acting as `sjawhar-agent[bot]` ([`require_proof_human`](./lib/workflow.md#libworkflowsh)), so the run starts from the operator's own Oh My Pi session.

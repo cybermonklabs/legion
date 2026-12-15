@@ -49,9 +49,15 @@ const functions = [
 // before drop_role_environment runs; and lib/workflow.sh's proof_human_login, which the proof
 // human's broker reason names.
 const globals = [
-  ...["repo", "role_issue", "rig_path", "proof_human_bin", "github_route", "airlock_bundle"].map(
-    assignment
-  ),
+  ...[
+    "repo",
+    "role_issue",
+    "rig_path",
+    "proof_human_bin",
+    "github_route",
+    "airlock_bundle",
+    "airlock_proxy",
+  ].map(assignment),
   scriptAssignments(workflow)("proof_human_login"),
 ].join("\n");
 
@@ -251,6 +257,7 @@ function airlockRuns(file: string): AirlockRun[] {
 // The parts of the legion.yaml a row's write_legion_config wrote that the route's rows read.
 interface LegionYaml {
   github_apps?: Record<string, unknown>;
+  provider_keys?: Record<string, unknown>;
 }
 function legionYaml(r: Run): LegionYaml {
   return Bun.YAML.parse(readFileSync(join(r.run, "work", "legion.yaml"), "utf8")) as LegionYaml;
@@ -608,6 +615,53 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
         expect(JSON.parse(other.out)).toEqual({ installations: {} });
         expect(other.runs).toEqual([]);
       }
+    },
+    slow
+  );
+
+  test(
+    "on the proxy route, every pane gets the airlock's proxy: legion.yaml names HTTPS_PROXY a provider key read from a 0600 file, which the daemon's airlock run writes with its own HTTPS_PROXY before the daemon starts, and the key route names none",
+    () => {
+      // start_daemon as the driver runs it, but start_kept runs the daemon's command in the
+      // foreground, and the daemon is a stand-in that records the provider key's file as it found
+      // it at its start: the daemon reads every provider key once, at its boot. The caller's umask
+      // is an open one, so the file's 0600 is the driver's own doing.
+      const daemonStart = `umask 022
+state=$work/state realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude
+daemon_pid= app_key_unsets=()
+printf '#!/bin/sh\\ncp -- %s "$RECORDS/daemon-saw"\\n' "$work/airlock-proxy" >"$work/legion"
+chmod 0700 "$work/legion"
+keep_port() { :; }
+write_legion_config() { :; }
+await_start() { :; }
+start_kept() {
+  while [ "$1" != -- ]; do shift; done
+  shift
+  "$@"
+}
+start_daemon`;
+      const r = run(`${withApps}\n${writeConfig}\n${daemonStart}`, proxyPath);
+      expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+      expect(r.code).toBe(0);
+      expect(r.facts.get("github_route")).toBe("proxy");
+      const file = join(r.run, "work", "airlock-proxy");
+      expect(legionYaml(r).provider_keys).toEqual({ HTTPS_PROXY: `file:${file}` });
+      // The one run of the airlock is the daemon's, and the file holds that run's proxy, readable by
+      // its owner alone, as the daemon requires of a provider key's file.
+      const runs = airlockRuns(join(r.run, "records", "airlock"));
+      expect(runs.map((one) => one.argv.slice(0, 5))).toEqual([
+        ["GITHUB_WRITE", "--target", smoke, "--ttl", "6h"],
+      ]);
+      expect(readFileSync(file, "utf8").trim()).toBe(airlockProxy);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(readFileSync(join(r.run, "records", "daemon-saw"), "utf8").trim()).toBe(airlockProxy);
+
+      const key = run(
+        `${withApps}\n${configInputs}\ngithub_route=key\nwrite_legion_config`,
+        proxyPath
+      );
+      expect(key.code).toBe(0);
+      expect(legionYaml(key).provider_keys).toBeUndefined();
     },
     slow
   );

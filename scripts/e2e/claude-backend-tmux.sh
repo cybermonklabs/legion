@@ -81,7 +81,10 @@
 #     repository (lib/github-apps.sh, write_github_apps --proxy); the driver's proof of the App runs
 #     inside a proxy run of its own; the daemon starts inside one run of
 #     `agent-secrets GITHUB_WRITE --target <smoke repository>`, whose proxy and trust variables it
-#     and every process it starts inherit (start_daemon); and each pane's git trusts the airlock's
+#     and its token commands' nested runs inherit (start_daemon); the daemon gives no pane a value
+#     holding a URL with a password, and the proxy's address holds the run's proxy password, so
+#     every pane gets that run's HTTPS_PROXY as legion.yaml's provider key HTTPS_PROXY, read from a
+#     0600 file of the work directory that the run writes; and each pane's git trusts the airlock's
 #     certificate bundle through GIT_SSL_CAINFO in legion.yaml's runtime.tmux.pane_env, a copy of
 #     that run's bundle at a fixed path of the work directory. LEGION_E2E_IMPLEMENT_APP_SECRET,
 #     LEGION_E2E_REVIEW_APP_ID and the retired LEGION_E2E_REVIEW_APP_SECRET are the key route's
@@ -216,9 +219,11 @@ rig_path=$PATH
 proof_human_bin=
 # github_route is how the run's roles reach GitHub, `key` or `proxy`, which read_role_apps chooses;
 # airlock_bundle is where start_daemon copies the proxy run's certificate bundle on the proxy route,
-# a fixed path that legion.yaml's pane_env names before that run exists.
+# a fixed path that legion.yaml's pane_env names before that run exists, and airlock_proxy where it
+# writes that run's proxy address, the file legion.yaml's provider key HTTPS_PROXY names.
 github_route=
 airlock_bundle="$work/airlock-bundle.pem"
+airlock_proxy="$work/airlock-proxy"
 issue=
 pr_number=
 smoke_file=
@@ -288,6 +293,9 @@ cleanup() {
   # the operator's key command into $work/app-key for the daemon to read, and $work itself is kept
   # when a run fails.
   rm -rf "$work/app-key" || true
+  # The airlock proxy's address holds the grant's proxy password, which works until the grant ends,
+  # so its file and the daemon's copy of that provider key go with them.
+  rm -f "$airlock_proxy" "$state/secrets/provider-env/HTTPS_PROXY" || true
   stop_tree "$watcher_pid"
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
@@ -633,8 +641,11 @@ start_dispatch() {
 # profile's own anthropic baseUrl, which outranks the variable. On the proxy route GIT_SSL_CAINFO
 # names airlock_bundle, the copy of the airlock run's certificate bundle start_daemon makes, so
 # each pane's git trusts the proxy at a path that outlives the airlock run's own, and the bundle
-# holds CA certificates alone. jq quotes each value as a JSON string, which YAML reads as a
-# double-quoted scalar.
+# holds CA certificates alone. The proxy's address holds the airlock run's proxy password, and the
+# daemon gives no pane such a value, so on that route the provider key HTTPS_PROXY names
+# airlock_proxy, the file start_daemon writes the address to, and every pane's shim exports it:
+# without it a pane's git and gh send the placeholder past the airlock, and GitHub answers 401.
+# jq quotes each value as a JSON string, which YAML reads as a double-quoted scalar.
 write_legion_config() {
   cat >"$work/legion.yaml" <<EOF
 project: $project
@@ -674,6 +685,8 @@ EOF
   {
     printf 'runtime:\n  tmux:\n    pane_env:\n'
     printf '      %s\n' "${pane_env[@]}"
+    [ "$github_route" != proxy ] ||
+      printf 'provider_keys:\n  HTTPS_PROXY: %s\n' "$(jq -n --arg value "file:$airlock_proxy" '$value')"
   } >>"$work/legion.yaml"
 }
 
@@ -687,13 +700,16 @@ EOF
 # (HTTPS_PROXY, with the grant's proxy password in it), NO_PROXY (loopback and the cluster's own
 # names, so the rig's services and an in-cluster model gateway are reached directly) and its trust
 # variables (SSL_CERT_FILE, GIT_SSL_CAINFO, NODE_EXTRA_CA_CERTS and the rest, one bundle) in the
-# environment the daemon and every process it starts inherit, its token commands' nested runs and
-# its panes among them. agent-secrets execs its command in its own process, as env and the sh after
+# environment the daemon and its token commands' nested runs inherit. A pane inherits NO_PROXY and
+# the trust variables, and its agent gets HTTPS_PROXY through the provider key alone.
+# agent-secrets execs its command in its own process, as env and the sh after
 # it do, so the pid start_kept records is the daemon's, and the kept socket's descriptor reaches
 # it. A placeholder stops working when its run ends, so the run outlasts the daemon: 6h, well past
 # this script's waits, which add up to under two hours. The sh copies the run's bundle to
-# airlock_bundle, the fixed path legion.yaml's pane_env names, right before it execs the daemon,
-# since the bundle's path is known only inside the run, after legion.yaml is written. The listener
+# airlock_bundle, the fixed path legion.yaml's pane_env names, and writes the run's HTTPS_PROXY to
+# airlock_proxy, the file legion.yaml's provider key names, 0600 and with the shell's own printf, so
+# the address is in no process's arguments, right before it execs the daemon, which reads that key
+# once, at its boot: both are known only inside the run, after legion.yaml is written. The listener
 # and Dispatch run outside any such run.
 start_daemon() {
   local -a daemon=("$work/legion" start --config "$work/legion.yaml")
@@ -704,7 +720,8 @@ start_daemon() {
     daemon=(agent-secrets "$app_proxy_write_profile" --target "$repo" --ttl 6h
       --reason "${role_issue:+$role_issue: }the Claude Code test deployment (scripts/e2e/claude-backend-tmux.sh) runs its Legion daemon as the implement App on $repo through the airlock proxy" --
       sh -c '[ -n "${GIT_SSL_CAINFO-}" ] || { echo "the airlock run gave the daemon no GIT_SSL_CAINFO to copy to $1" >&2; exit 1; }
-cp -- "$GIT_SSL_CAINFO" "$1" && shift && exec "$@"' sh "$airlock_bundle" "${daemon[@]}")
+[ -n "${HTTPS_PROXY-}" ] || { echo "the airlock run gave the daemon no HTTPS_PROXY to write to $2" >&2; exit 1; }
+cp -- "$GIT_SSL_CAINFO" "$1" && (umask 077 && printf "%s\n" "$HTTPS_PROXY" >"$2") && shift 2 && exec "$@"' sh "$airlock_bundle" "$airlock_proxy" "${daemon[@]}")
   fi
   # HOME, OMP_PROFILE, PATH and the Claude Code launch are the daemon's alone, set by its env, not
   # the held-port helper's that runs it. PATH is the launcher directory, then the real binaries,
@@ -834,12 +851,15 @@ claim_incarnation() {
   printf '%s\n' "$inc"
 }
 # endpoint_mismatch AGENT_PID checks the agent's environment, read once (read_environ), and
-# prints what it found: the first rig endpoint the agent does not carry, or a model credential
-# variable it must not carry, and returns 0; nothing, and returns 1, when the environment is clean;
-# why it could not be read, and returns 2, when it was not checked. Every agent's key is a key
-# command's, never its environment's. Beside ANTHROPIC_API_KEY, Oh My Pi reads
-# ANTHROPIC_OAUTH_TOKEN and ANTHROPIC_FOUNDRY_API_KEY, and Claude Code ANTHROPIC_AUTH_TOKEN and
-# CLAUDE_CODE_OAUTH_TOKEN.
+# prints what it found: the first rig endpoint the agent does not carry, a model credential
+# variable it must not carry, or, on the proxy route, an HTTPS_PROXY other than the airlock run's
+# that airlock_proxy holds, and returns 0; nothing, and returns 1, when the environment is clean;
+# why it could not be read, or that the airlock_proxy file could not be read, and returns 2, when
+# it was not checked. Every agent's key is a key command's, never its environment's. Beside
+# ANTHROPIC_API_KEY, Oh My Pi reads ANTHROPIC_OAUTH_TOKEN and ANTHROPIC_FOUNDRY_API_KEY, and Claude
+# Code ANTHROPIC_AUTH_TOKEN and CLAUDE_CODE_OAUTH_TOKEN. A pane's git and gh reach GitHub only
+# through the airlock proxy, whose address holds the grant's proxy password: the check compares
+# it in the shell and never prints it.
 endpoint_mismatch() {
   local agent=$1 name want
   local -A env=()
@@ -862,6 +882,19 @@ endpoint_mismatch() {
       return 0
     fi
   done
+  if [ "$github_route" = proxy ]; then
+    if ! { want=$(<"$airlock_proxy"); } 2>/dev/null || [ -z "$want" ]; then
+      printf 'the airlock proxy file %s could not be read, so HTTPS_PROXY was not checked\n' "$airlock_proxy"
+      return 2
+    fi
+    if [ -z "${env[HTTPS_PROXY]+set}" ]; then
+      printf 'HTTPS_PROXY unset, want the airlock proxy %s holds\n' "$airlock_proxy"
+      return 0
+    elif [ "${env[HTTPS_PROXY]}" != "$want" ]; then
+      printf 'HTTPS_PROXY names another proxy than the airlock proxy %s holds\n' "$airlock_proxy"
+      return 0
+    fi
+  fi
   return 1
 }
 # pane_agent_read INCARNATION sets pane_agent to the pane's agent (agent_descendant), and where the
@@ -898,7 +931,8 @@ assert_claim_endpoints() {
 }
 # pane_watcher checks every pane the daemon launches as soon as its agent process exists, before it
 # registers and before any turn; a mismatch kills the private tmux server, and the next bounded wait
-# aborts naming the pane. An agent whose environment could not be read is not checked: the watcher
+# aborts naming the pane. An agent whose environment could not be read, or that was read while the
+# airlock_proxy file could not be, is not checked: the watcher
 # records why in $evidence/pane-endpoints-unchecked.txt, once per incarnation, and reads it again at
 # its next poll, so an incarnation never read stays out of pane-endpoints-checked.txt and
 # every-launch-endpoint-checked fails naming it.

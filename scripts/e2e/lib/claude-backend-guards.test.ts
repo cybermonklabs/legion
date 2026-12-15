@@ -24,7 +24,7 @@ fail() { echo "fail: $*" >&2; exit 1; }
 . ${JSON.stringify(rig)}
 until_true_deadline=$((SECONDS + ${waits.secondsLeft()}))
 ${guards}
-port_dispatch=1 port_listener=2 port_nats=3 nats_host=127.9.9.9 state=/rig
+port_dispatch=1 port_listener=2 port_nats=3 nats_host=127.9.9.9 state=/rig github_route=key airlock_proxy=/rig/airlock-proxy
 scratch=$(mktemp -d "$SCRATCH/run.XXXXXX")
 started=()
 # The shell's own notice of each job the trap stops goes nowhere: it is no output of a row.
@@ -157,6 +157,51 @@ printf 'stderr: [%s]\\n' "$(cat "$err")"`,
       expect(r.out.trim()).toMatch(
         /^status 2: its environment could not be read \(\/proc\/\d+\/environ\)$/
       );
+    },
+    slow
+  );
+
+  test(
+    "on the proxy route, holds the agent to the airlock proxy the run's file holds, never printing either value, and reports a file it cannot read as not checked",
+    () => {
+      const airlock = "http://agent-secrets:stand-in-proxy-password@airlock.internal.example:3128";
+      const other = "http://agent-secrets:another-password@elsewhere.internal.example:3128";
+      // The proxy route, with the run's airlock proxy file as start_daemon writes it.
+      const proxyRoute = `github_route=proxy airlock_proxy=$scratch/airlock-proxy
+printf '%s\\n' '${airlock}' >"$airlock_proxy"`;
+      const cases: [string, string[], string][] = [
+        ["the airlock's", [`HTTPS_PROXY=${airlock}`], "status 1:"],
+        [
+          "none",
+          [],
+          "status 0: HTTPS_PROXY unset, want the airlock proxy $SCRATCH_RUN/airlock-proxy holds",
+        ],
+        [
+          "another",
+          [`HTTPS_PROXY=${other}`],
+          "status 0: HTTPS_PROXY names another proxy than the airlock proxy $SCRATCH_RUN/airlock-proxy holds",
+        ],
+      ];
+      for (const [, extra, want] of cases) {
+        const r = run(
+          `${proxyRoute}\n${agent([...rig, ...extra])}\nprintf 'scratch %s\\n' "$scratch"`
+        );
+        const scratch = /^scratch (.*)$/m.exec(r.out)?.[1] ?? "";
+        expect(scratch).not.toBe("");
+        const out = r.out.replace(/^scratch .*\n?/m, "").trim();
+        expect(out).toBe(want.replace("$SCRATCH_RUN", scratch));
+        expect(`${r.out}${r.err}`).not.toContain("password");
+      }
+      // The same agent with the right proxy, but no file to compare it to, is not checked.
+      const unread = run(
+        `github_route=proxy airlock_proxy=$scratch/missing\n${agent([...rig, `HTTPS_PROXY=${airlock}`])}\nprintf 'scratch %s\\n' "$scratch"`
+      );
+      const scratch = /^scratch (.*)$/m.exec(unread.out)?.[1] ?? "";
+      expect(unread.out.replace(/^scratch .*\n?/m, "").trim()).toBe(
+        `status 2: the airlock proxy file ${scratch}/missing could not be read, so HTTPS_PROXY was not checked`
+      );
+      // The key route reads no file and holds no agent to a proxy.
+      expect(run(agent(rig)).out.trim()).toBe("status 1:");
     },
     slow
   );
