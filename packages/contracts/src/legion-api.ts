@@ -2584,9 +2584,11 @@ export type LegionActivityRequestBody = z.output<typeof LegionActivityRequest>;
  * `claims/activity` carries — the claim, the session the claim records, and the registration's
  * secret — and no generation, since the question changes nothing. A token the daemon does not
  * hold, a wrong secret and a session the claim does not record are each refused 403 with
- * `Invalid session secret`, with one exception: a claim the daemon holds failed, asked from the
- * session the claim records (from any session when it records none), is answered 200 with
- * `owes` false whatever the secret, since a failed claim holds no secret any more. */
+ * `Invalid session secret`, with two exceptions, each answered 200 with `owes` false whatever the
+ * secret, since neither claim holds a secret any more: a claim the daemon holds failed, asked from
+ * the session the claim records (from any session when it records none), and a retired claim of
+ * the daemon's project, asked from the session it records, whether or not the daemon still holds
+ * its machine (contract entry 20261211144214). */
 export const LegionOwedRequest = z.strictObject({
   claimToken: nonEmptyString,
   sessionId: nonEmptyString,
@@ -2636,8 +2638,8 @@ export type LegionWaitNews = z.output<typeof LegionWaitNewsResponse>;
  * daemon's own notices of the issue take: the issue's own architect while its claim holds its
  * role, else the nearest one above it that does, else the tree root's. It is named for a phase
  * worker whose issue the daemon records, owed or not, and absent for an architect, the
- * controller, a failed claim and an unrecorded issue; the reminder's architect notice and the
- * stall watch's notice go to it. */
+ * controller, a failed claim, a retired claim and an unrecorded issue; the reminder's architect
+ * notice and the stall watch's notice go to it. */
 export const LegionOwedResponse = z
   .object({
     owes: z.boolean(),
