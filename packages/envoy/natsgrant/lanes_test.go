@@ -110,28 +110,28 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // TestEachGrantMatchesTheSetItReplaces compares the allow lists alone, and the lane deny adds deny
 // entries alone, so these are the deny's own assertions: the listener grant's deny in every grant
 // built on it, Edge's included, the lane of each lane's one publisher taken off its own, the
-// resume lane added to Dispatch's, and no deny in a session's, the daemon's, the measurement job's,
-// the JetStream reader's, the leader step-down service's, the OSS Verify find-index runner's or the
-// grant of the Job that makes its durable. The webhook listener's grants differ from the
-// listener's in that deny alone.
+// resume lane added to Dispatch's, the CI lane denied in Host's subscribe alone, and no deny in a
+// session's, the daemon's, the measurement job's, the JetStream reader's, the leader step-down
+// service's, the OSS Verify find-index runner's or the grant of the Job that makes its durable.
+// The webhook listener's grants differ from the listener's in that deny alone.
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		edge, err := natsgrant.Edge(id, []string{"PRIV"})
 		require.NoError(t, err)
 		for name, row := range map[string]struct {
-			grant natsgrant.Permissions
-			deny  []string
+			grant           natsgrant.Permissions
+			deny, subscribe []string
 		}{
-			"Listener":            {natsgrant.Listener(id), listenerDeny},
-			"ListenerHost":        {natsgrant.ListenerHost(id), listenerDeny},
-			"Host":                {natsgrant.Host(id), listenerDeny},
-			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>"}},
-			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>"}},
-			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.ci.>", "notifications.envoy.resume.>"}},
-			"Edge":                {edge, listenerDeny},
+			"Listener":            {natsgrant.Listener(id), listenerDeny, nil},
+			"ListenerHost":        {natsgrant.ListenerHost(id), listenerDeny, nil},
+			"Host":                {natsgrant.Host(id), listenerDeny, []string{"notifications.ci.>"}},
+			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>"}, nil},
+			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>"}, nil},
+			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.ci.>", "notifications.envoy.resume.>"}, nil},
+			"Edge":                {edge, listenerDeny, nil},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
-			require.Empty(t, row.grant.SubscribeDeny, "%s(%q) subscribe deny", name, id)
+			require.Equal(t, row.subscribe, row.grant.SubscribeDeny, "%s(%q) subscribe deny", name, id)
 		}
 		for name, pair := range map[string][2]natsgrant.Permissions{
 			"WebhookListener":     {natsgrant.Listener(id), natsgrant.WebhookListener(id)},

@@ -838,19 +838,30 @@ func Daemon() Permissions {
 // shares takes ListenerHost instead, which holds those calls beside the same notifications.>
 // subscribe. The publish direction keeps the listener grant's deny too, joined with the session's
 // as the allows are, so no session on a host and no listener connecting as a host user may publish
-// directly on Dispatch's lane, GitHub's or the CI lane. A session on a host can still have a
-// message stored under Dispatch's lane or GitHub's: this set keeps the stream's update, and a
-// stream update that adds a subject transform stores its publish there. The comment on
-// dispatchLane says which grants hold that update and what closes the gap.
+// directly on Dispatch's lane, GitHub's or the CI lane. The deny stops a direct publish alone. A
+// session on a host can still have a message stored under each of the three lanes: this set keeps
+// the notification stream's update, and an update that adds a subject transform stores its publish
+// under Dispatch's lane or GitHub's, and one that adds a republish into notifications.ci. has the
+// CI events stream store the republished message. Like every grant that holds a JetStream API
+// request, it can also have the server store a JetStream answer on a reply subject of its choosing,
+// a CI subject among them, with bytes it chose by writing a key of a bucket it writes
+// (operatorReleased's comment). The comment on dispatchLane says which grants hold that update and
+// what closes the gap.
 //
 // That subscribe is this set's own, not one it takes from the session's: SessionPattern holds it
 // no longer. It is the reach the sessions sharing a host user already have - one user is one
-// grant, so each of them may subscribe to every notification topic. No Envoy program reads it: the
-// listener holds no core subscription on notifications.> any more, and a start that still sets
-// ENVOY_SUBSCRIBE_ALL_TOPICS is warned about by name and otherwise ignored (cmd/listener/main.go's
-// warnIgnoredEnv). Dropping it would rewrite every deployed host user, and a hub's users are
-// rendered into the VM's cloud-config, which changes only by replacing the VM, so it stays until
-// sessions connect through the auth service and take Session instead.
+// grant, so each of them may subscribe to every notification topic but the CI lane. No Envoy
+// program reads it: the listener holds no core subscription on notifications.> any more, and a
+// start that still sets ENVOY_SUBSCRIBE_ALL_TOPICS is warned about by name and otherwise ignored
+// (cmd/listener/main.go's warnIgnoredEnv). Dropping it would rewrite every deployed host user, and
+// a hub's users are rendered into the VM's cloud-config, which changes only by replacing the VM, so
+// it stays until sessions connect through the auth service and take Session instead.
+//
+// The subscribe deny names the CI lane (ciLane). Without it, notifications.> would hand every
+// session on a host each raw workflow_job body, and a session could answer a CI publish that no
+// stream took, as during a leader change of the CI events stream, with an acknowledgement the
+// webhook route would read as stored. nats-server admits the subscription to notifications.> and
+// withholds each message under the deny from it.
 func Host(machineID string) Permissions {
 	listener, agent := listenerGrant(machineID), SessionPattern()
 	// notifications.> admits every notification subject the session's set names, its relay subject
@@ -862,9 +873,10 @@ func Host(machineID string) Permissions {
 		return strings.HasPrefix(entry, bus.NotificationTopicPrefix)
 	})
 	return Permissions{
-		Publish:     union(listener.Publish, agent.Publish),
-		Subscribe:   union(subscribe, outside),
-		PublishDeny: union(listener.PublishDeny, agent.PublishDeny),
+		Publish:       union(listener.Publish, agent.Publish),
+		Subscribe:     union(subscribe, outside),
+		PublishDeny:   union(listener.PublishDeny, agent.PublishDeny),
+		SubscribeDeny: []string{ciLane},
 	}
 }
 

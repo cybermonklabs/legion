@@ -29,20 +29,25 @@ import (
 // The deny is in PublishDeny, so a hub's static user (packages/envoy/infra/core renders it) and a
 // connection the auth service admits (internal/cipher/natscallout encodes it) both carry it.
 //
-// The deny alone does not stop a session on a shared host user from posing as Dispatch or as
-// GitHub. listenerGrant allows the stream's create and update ($JS.API.STREAM.CREATE and
-// STREAM.UPDATE on ENVOY_NOTIFICATIONS), so every grant built on it but Edge holds both: Listener,
-// ListenerHost, WebhookListener, WebhookListenerHost, Dispatch and Host. Edge takes both off its
-// list. No session shares the user of the first five. Host is the grant of the user that a host's
-// listener and every session on the host share. Such a session can update the stream to add a
-// subject transform, or a Sources entry with transforms, and then publish on a subject the deny
-// allows. The stream stores that message under Dispatch's lane or GitHub's, and the Legion daemon
-// trusts it there. No other session can: SessionPattern and Session hold no stream call, so
-// neither a session of a hub's shared session user nor a session the auth service admits can
-// change the stream. The gap stays open until each session of a host connects through the auth
-// service with its own broker token, holding Session in place of the host user it shares with the
-// listener. The CI lane's stream, ENVOY_CI_EVENTS, is no stream any of these grants may create or
-// update.
+// The deny alone does not stop a session on a shared host user from posing as Dispatch, as GitHub
+// or as the CI lane's publisher. listenerGrant allows the notification stream's create and update
+// ($JS.API.STREAM.CREATE and STREAM.UPDATE on ENVOY_NOTIFICATIONS), so every grant built on it but
+// Edge holds both: Listener, ListenerHost, WebhookListener, WebhookListenerHost, Dispatch and Host.
+// Edge takes both off its list. No session shares the user of the first five. Host is the grant of
+// the user that a host's listener and every session on the host share. Such a session can update
+// the stream to add a subject transform, or a Sources entry with transforms, and then publish on a
+// subject the deny allows: the stream stores that message under Dispatch's lane or GitHub's, and
+// the Legion daemon trusts it there. It can instead add a republish whose destination is under
+// notifications.ci.: the CI events stream, ENVOY_CI_EVENTS, captures the republished message and
+// stores it, and the event store reads it as GitHub's, though no grant here may create or update
+// that stream itself. And any grant that holds a JetStream API request, Host among them, can have
+// the server store a JetStream answer on a reply subject of its choosing, under any of the three
+// lanes (operatorReleased's comment says which grants can choose the stored bytes). No other
+// session can change the stream: SessionPattern and Session hold no stream call and no JetStream
+// API request, so neither a session of a hub's shared session user nor a session the auth service
+// admits can. The gap stays open until each session of a host connects through the auth service
+// with its own broker token, holding Session in place of the host user it shares with the
+// listener.
 const (
 	dispatchLane = bus.DispatchTopicPrefix + ">"
 	githubLane   = contracts.GithubTopicPrefix + ">"

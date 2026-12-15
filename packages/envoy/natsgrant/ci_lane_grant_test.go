@@ -16,12 +16,17 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// On a real nats-server holding the CI events stream, only the webhook listener's user stores a
-// workflow_job on the CI lane. A host's shared user, which every session on the host holds, a
-// session's own user, Dispatch's user, a listener's and an edge listener's each send the same
-// publish and are refused it by name, and the stream holds the webhook listener's message alone:
-// none of them can put a forged GitHub job where the event store reads GitHub's.
-func TestOnlyTheWebhookListenersUserStoresAWorkflowJobOnTheCILane(t *testing.T) {
+// On a real nats-server holding the CI events stream, only the webhook listener's user publishes a
+// workflow_job directly on the CI lane. A host's shared user, which every session on the host
+// holds, a session's own user, Dispatch's user, a listener's and an edge listener's each send the
+// same publish and are refused it by name, and the stream holds the webhook listener's message
+// alone. The deny refuses a direct publish and nothing more: a stream update that adds a republish
+// into notifications.ci. and a JetStream answer on a CI reply subject still reach the stream (the
+// comment on natsgrant's dispatchLane). The host's user, subscribed to notifications.> before the
+// publishes, takes the webhook listener's next notification and none of its CI messages, and its own
+// subscription to notifications.ci.> is refused by name, so no session on a host reads a raw
+// workflow_job body or answers a CI publish.
+func TestOnlyTheWebhookListenersUserPublishesOnTheCILaneAndAHostReadsNoneOfIt(t *testing.T) {
 	t.Parallel()
 	subject := contracts.GithubCISubject("acme", "widgets", contracts.GithubWorkflowJob)
 	session, err := natsgrant.Session("ses_ci_lane")
@@ -67,9 +72,22 @@ func TestOnlyTheWebhookListenersUserStoresAWorkflowJobOnTheCILane(t *testing.T) 
 			}
 		}
 	}
+	conns := make(map[string]*natsgo.Conn, len(users))
+	refusals := make(map[string]<-chan error, len(users))
+	for _, u := range users {
+		conns[u.role], refusals[u.role] = streamNamesConnection(t, server.URL(), u.seed, u.role)
+	}
+	host := conns["host"]
+	notifications, err := host.SubscribeSync("notifications.>")
+	if err != nil {
+		t.Fatalf("host: subscribe notifications.>: %v", err)
+	}
+	if err := host.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("host: flush: %v", err)
+	}
 
 	for _, u := range users {
-		conn, errs := streamNamesConnection(t, server.URL(), u.seed, u.role)
+		conn := conns[u.role]
 		if err := conn.Publish(subject, []byte(`{"from":"`+u.role+`"}`)); err != nil {
 			t.Fatalf("%s: publish %s: %v", u.role, subject, err)
 		}
@@ -80,10 +98,34 @@ func TestOnlyTheWebhookListenersUserStoresAWorkflowJobOnTheCILane(t *testing.T) 
 			continue
 		}
 		for {
-			err := testwait.Receive(t, u.role+"'s refusal of "+subject, errs)
+			err := testwait.Receive(t, u.role+"'s refusal of "+subject, refusals[u.role])
 			if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), `Publish to "`+subject+`"`) {
 				break
 			}
+		}
+	}
+	// The webhook listener's connection delivers in the order it publishes, so a CI message handed
+	// to the host would arrive before this notification.
+	agent := "notifications.agent.ses_ci_lane"
+	if err := conns["webhook listener"].Publish(agent, []byte(`{"from":"webhook listener"}`)); err != nil {
+		t.Fatalf("webhook listener: publish %s: %v", agent, err)
+	}
+	taken, err := notifications.NextMsgWithContext(testnats.Context(t))
+	if err != nil || taken.Subject != agent {
+		t.Fatalf("the host's notifications.> subscription took %v (%v) first, want %s and no CI message before it", taken, err, agent)
+	}
+	// Last: without the deny no refusal comes and this wait runs to the test's bound, so the
+	// delivery check above is the one that fails first.
+	if _, err := host.SubscribeSync(contracts.CITopicPrefix + ">"); err != nil {
+		t.Fatalf("host: subscribe %s>: %v", contracts.CITopicPrefix, err)
+	}
+	if err := host.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("host: flush: %v", err)
+	}
+	for {
+		err := testwait.Receive(t, "the host's refusal of "+contracts.CITopicPrefix+">", refusals["host"])
+		if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), `Subscription to "`+contracts.CITopicPrefix+`>"`) {
+			break
 		}
 	}
 	testwait.Until(t, "the CI events stream to hold the webhook listener's message", func() (uint64, bool) {

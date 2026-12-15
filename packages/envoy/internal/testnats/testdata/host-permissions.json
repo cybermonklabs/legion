@@ -106,6 +106,9 @@
       "notifications.role.> envoy-roles",
       "notifications.>",
       "agentstream.*.control"
+    ],
+    "deny": [
+      "notifications.ci.>"
     ]
   }
 }
