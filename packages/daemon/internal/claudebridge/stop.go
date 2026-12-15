@@ -221,8 +221,21 @@ func (b *bridge) withdrawQueuedFirst(p *turnStop) *pendingWithdrawal {
 // card names its Send only in its envelope, so a stop that matches queued lines by Dispatch message
 // misses it, and the card, read or handed over after the stop, would run the Send. The bridge
 // holds nothing else of such a Send, and that plugin keeps no withdrawal record of its own, so the
-// stop withdraws each card as a saved line, once its withdrawn record is durable.
+// stop withdraws each card as a saved line, once its withdrawn record is durable. Before any read of
+// the transcript has succeeded, Claude Code may have run a card's Send before a restart, which only
+// such a read can show: each card then waits under the stop's intent (cardIntents), a held one in
+// the queue, for a read that decides it (answeredTargetedCard).
 func (b *bridge) withdrawCards(w *pendingWithdrawal) {
+	if b.native == nil {
+		for _, id := range slices.Sorted(maps.Keys(b.cardReads)) {
+			c := b.cardReads[id]
+			delete(b.cardReads, id)
+			for _, card := range c.cards {
+				b.deliver(card)
+			}
+		}
+		return
+	}
 	for _, id := range slices.Sorted(maps.Keys(b.cardReads)) {
 		c := b.cardReads[id]
 		delete(b.cardReads, id)
@@ -243,6 +256,30 @@ func (b *bridge) withdrawCards(w *pendingWithdrawal) {
 	if len(kept) < n {
 		b.queue = append(kept, b.queue[n:]...)
 	}
+}
+
+// cardIntents is p's intent to withdraw each claude-envoy 7.3.0 card that withdrawCards leaves
+// waiting for a read of the transcript, none having succeeded: each card held while Dispatch's
+// record of its Send is read, and each queued card of a Send the bridge holds no attempt of
+// (queuedCard). A restart that finds the intent decides the card as this bridge does.
+func (b *bridge) cardIntents(p *turnStop) []JournalRecord {
+	if b.native != nil {
+		return nil
+	}
+	var records []JournalRecord
+	intend := func(send delivery) {
+		records = append(records, JournalRecord{Kind: JournalStopTarget, ID: send.id, UUID: send.uuid, Message: send.message, Reason: stopReason(p)})
+	}
+	for _, id := range slices.Sorted(maps.Keys(b.cardReads)) {
+		c := b.cardReads[id]
+		intend(delivery{id: id, uuid: c.cards[0].uuid, message: c.message})
+	}
+	for _, d := range b.captured(p) {
+		if send, ok := b.queuedCard(d); ok {
+			intend(send)
+		}
+	}
+	return records
 }
 
 // queuedCard is the Send of which d, a queued line, is claude-envoy 7.3.0's card, and whether a
@@ -461,7 +498,7 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
 		}
 		records = append(records, record)
 	}
-	return append(records, b.owedRecords(p)...), cancels
+	return append(append(records, b.owedRecords(p)...), b.cardIntents(p)...), cancels
 }
 
 // owedRecords is p's intent for each person's Send a restart left owed, its read having failed
@@ -761,7 +798,7 @@ func (b *bridge) stopRecording(p *turnStop) {
 // once its record is durable. Without them a read that decides an owed Send hands it over again
 // after the stop, and a card runs after it.
 func (b *bridge) recordUnpressed(p *turnStop) {
-	if intents := b.owedRecords(p); len(intents) > 0 {
+	if intents := append(b.owedRecords(p), b.cardIntents(p)...); len(intents) > 0 {
 		b.holdIntents(intents)
 		b.record(&journalOp{records: intents, durable: func() {}, unwritable: keepTrying})
 	}
