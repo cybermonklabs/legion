@@ -8,7 +8,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { createContext, type RefObject, use, useLayoutEffect, useRef } from "react";
+import { createContext, type RefObject, use, useLayoutEffect, useMemo, useRef } from "react";
 
 import { api } from "../../api/client";
 import {
@@ -27,6 +27,7 @@ import {
   type InboxPressRoute,
   type NamedInboxPress,
 } from "../../lib/browser-timings";
+import type { InboxOpenBylines } from "../../lib/inbox-open-paint";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { startAgentStatesRead } from "../refs/agent-registry";
 import { commentQuery, messageQuery } from "../refs/reference-target";
@@ -268,15 +269,25 @@ function namingSessions<T>(client: QueryClient, answer: T, sessions: readonly st
   return answer;
 }
 
-/** The selector each byline of `threadId`'s result takes part in `open` by
- *  (`InboxOpenBylineContext`), while that open is timed: none otherwise, so a byline drawn with no
- *  open, in the drawer's card say, holds and renews nothing. */
-export function inboxOpenBylines(
+/** What each byline of `threadId`'s result takes part in `open` by (`InboxOpenBylineContext`):
+ *  undefined where no press timed an open, as for a card in the drawer. The open stays the
+ *  selection's after its mark, so the bylines ask it whether it still waits. One value for each
+ *  open, so a memoized view of the result draws again for none of its renders. */
+export function useInboxOpenBylines(
   open: InboxOpenTiming | undefined,
   threadId: string,
   target: "thread" | "ask" = "thread"
-): string | undefined {
-  return open === undefined ? undefined : inboxOpenResultSelector(threadId, target);
+): InboxOpenBylines | undefined {
+  return useMemo(
+    () =>
+      open === undefined
+        ? undefined
+        : {
+            result: inboxOpenResultSelector(threadId, target),
+            waits: () => open.isCurrent() && !open.press.marked,
+          },
+    [open, target, threadId]
+  );
 }
 
 export const inboxCommentQuery = (threadId: string, read: InboxOpenReader = untimedRead) =>

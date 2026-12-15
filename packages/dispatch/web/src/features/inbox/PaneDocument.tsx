@@ -82,7 +82,7 @@ import {
 import {
   InboxOpenContext,
   type InboxOpenTiming,
-  inboxOpenBylines,
+  useInboxOpenBylines,
   useInboxOpenResult,
 } from "./inbox-open-timing";
 import { holdSection, type SectionHold } from "./pane-placement";
@@ -1173,6 +1173,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     initialData: decision?.initialThread,
   });
   const decisionAsk = decision === undefined ? undefined : (askThread.data?.ask ?? decision.ask);
+  const bylines = useInboxOpenBylines(decision?.open, item, "ask");
   // Where the readiness read fails, the document's present read says whether it is retired: the
   // server's own fact, with no room. A refusal of that read says nothing of retirement.
   const retirementRead = useQuery({
@@ -1702,13 +1703,9 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
       scroller={document.scroller}
       sectionBar={fallsBack ? undefined : document.sectionBar}
     >
-      {/* The decision's bylines - its asker's and its exchange's - take part in its open
-          wherever it is drawn: its early form, its placed block, its retired text. */}
-      <InboxOpenBylineContext
-        value={decision === undefined ? undefined : inboxOpenBylines(decision.open, item, "ask")}
-      >
-        {body}
-      </InboxOpenBylineContext>
+      {/* Every byline in the pane body takes part in the decision's open, and those inside the
+          decision - its early form, its placed block or its retired text - can hold it. */}
+      <InboxOpenBylineContext value={bylines}>{body}</InboxOpenBylineContext>
     </PaneFrame>
   );
 });

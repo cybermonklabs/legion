@@ -246,10 +246,10 @@ export function SessionAgentName({
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  const result = useContext(InboxOpenBylineContext);
+  const bylines = useContext(InboxOpenBylineContext);
   const { registry, settled } = useRegistrySettled(
     { sessions: ["actor" in subject ? subject.actor.id : subject.sessionId] },
-    result !== undefined
+    bylines?.waits() === true
   );
   const { attribution, sessionId } = resolveAgent(subject, registry);
   // Every form names a session by the one rule for a drawn session name, whether the host gave
@@ -261,7 +261,11 @@ export function SessionAgentName({
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
   const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
   const state = registry.state(sessionId);
-  const { naming, ref } = useInboxOpenByline(result, `${state} ${name}${attribution}`, settled);
+  const { naming, ref } = useInboxOpenByline<HTMLSpanElement>(
+    bylines,
+    `${state} ${name}${attribution}`,
+    settled
+  );
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });
 
