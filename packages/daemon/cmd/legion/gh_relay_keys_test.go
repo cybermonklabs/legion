@@ -387,6 +387,47 @@ func TestARetriedPostLooksAgainBeforeItPosts(t *testing.T) {
 	}
 }
 
+// A lost answer and a failed read come from the same troubled moment of GitHub's, so a read of the
+// comments that did not reach GitHub, or that GitHub answered with a 5xx, is no answer: the run of
+// the post again reads again, until the bound of its look, before it posts. A run that posted on
+// the first failed read would post the comment twice.
+func TestARetriedPostReadsAgainAfterAFailedRead(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	const comments = "/repos/acme/widgets/issues/7/comments"
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: comments, Body: `{"body":"Review done."}`})
+	proxy.relayReplies("api.github.com", "POST", comments, ghRelayReply{Close: true}, ghRelayReply{Status: 201, Body: `{"id":99}`})
+	args := []string{"api", "--method", "POST", comments[1:], "-f", "body=Review done."}
+
+	if run := ghRelayRun(t, env, args...); run.code == 0 {
+		t.Fatal("the post whose answer was lost exited 0")
+	}
+	sent := ghRelayPosts(proxy.relayTake(), "POST", comments)
+	if len(sent) != 1 {
+		t.Fatalf("the first run posted %d times, want once", len(sent))
+	}
+	var first struct {
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(sent[0].body), &first); err != nil {
+		t.Fatalf("the post's body %q: %v", sent[0].body, err)
+	}
+
+	ghRelayAgeJournal(t, env, ghKeyedSettle+5*time.Second)
+	took := fmt.Sprintf(`[{"id":42,"body":%q,"created_at":%q}]`, first.Body, time.Now().UTC().Format(time.RFC3339))
+	proxy.relayReplies("api.github.com", "GET", comments+"?*", ghRelayReply{Close: true},
+		ghRelayReply{Status: 502, Body: `{"message":"Server Error"}`}, ghRelayReply{Status: 200, Body: took})
+	rerun := ghRelayRun(t, env, args...)
+
+	seen := proxy.relayTake()
+	if posts := ghRelayPosts(seen, "POST", comments); len(posts) != 0 {
+		t.Fatalf("the re-run posted %d more times, want none: GitHub's list named the comment once its reads came through", len(posts))
+	}
+	if lists := ghRelayPosts(seen, "GET", comments); len(lists) != 3 || rerun.code != 0 || !strings.Contains(rerun.stdout, `"id":42`) {
+		t.Fatalf("the re-run listed %d times and = exit %d, stdout %q; want three lists and the comment GitHub took, #42", len(lists), rerun.code, rerun.stdout)
+	}
+}
+
 // A run of a post again that finds no comment of its attempt by the time GitHub's list can no
 // longer be lagging posts it, under the same attempt, and that send is the one the next run of it
 // waits and looks from.

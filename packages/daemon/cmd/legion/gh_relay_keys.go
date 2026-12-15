@@ -554,7 +554,7 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 
 // recover answers gh, through w, with the comment an earlier attempt of the write made (look), and
 // marks the write answered: nothing is sent again. It answers false where it answered nothing: the
-// attempt was not sent before, GitHub holds no such comment, or the read failed, which it reports
+// attempt was not sent before, GitHub holds no such comment, or the reads failed, which it reports
 // on stderr. It then stamps the attempt as sent again (resending), and the write goes out.
 func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http.Request) bool {
 	if k == nil || !k.earlier {
@@ -587,8 +587,10 @@ func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http
 // look waits until the attempt's latest send is ghKeyedSettle old and looks for the comment that
 // send made, then looks again every ghKeyedLook until it finds one or that send is ghKeyedLag old:
 // GitHub's lists lag a write it has taken, and a write sent again in that window would be made
-// twice. It answers the comment, or nil where none holds
-// the attempt's marker.
+// twice. A read that did not reach GitHub, or that GitHub answered with a 5xx, is no answer, and
+// is made again in the same way, since a lost answer and a failed read come from the same troubled
+// moment of GitHub's. It answers the comment, or nil where none holds the attempt's marker, with
+// the error of the last read where it failed, and the error of a read GitHub refused at once.
 func (k *ghKeyedWrite) look(r *ghRelay, upstream *http.Request) ([]byte, error) {
 	read := k.recoverREST
 	if k.path == "" {
@@ -599,13 +601,28 @@ func (k *ghKeyedWrite) look(r *ghRelay, upstream *http.Request) ([]byte, error) 
 			return nil, err
 		}
 		answer, err := read(r, upstream)
-		if err != nil || answer != nil {
+		if answer != nil || err != nil && !ghKeyedReadAgain(err) {
 			return answer, err
 		}
 		if !k.writes.now().Before(k.attempt.Sent.Add(ghKeyedLag)) {
-			return nil, nil
+			return nil, err
 		}
 	}
+}
+
+// ghKeyedReadAgain says whether err, a keyed write's failed read, is one to make again: a read
+// that did not reach GitHub or whose answer could not be read (errGhKeyedRead), or one GitHub
+// answered with a 5xx.
+func ghKeyedReadAgain(err error) bool {
+	var status ghKeyedStatus
+	return errors.Is(err, errGhKeyedRead) || errors.As(err, &status) && status >= http.StatusInternalServerError
+}
+
+// ghKeyedStatus is the status GitHub answered a keyed write's read with, where it is not 200.
+type ghKeyedStatus int
+
+func (s ghKeyedStatus) Error() string {
+	return "GitHub answered " + strconv.Itoa(int(s))
 }
 
 // wait waits until until, or until ctx ends, which it answers.
@@ -746,8 +763,8 @@ func (k *ghKeyedWrite) addCommentAnswer(node map[string]json.RawMessage) []byte 
 // ghKeyedRead sends one of a keyed write's own reads to GitHub's API through r's transport, with
 // upstream's credential and headers, counts it as the call's, and answers its body where GitHub
 // answered 200. It answers errGhKeyedRead where the read did not reach GitHub, its answer could
-// not be read or its answer is past the relay's read bound, and an error naming the status GitHub
-// answered otherwise.
+// not be read or its answer is past the relay's read bound, and the status GitHub answered
+// otherwise (ghKeyedStatus).
 func ghKeyedRead(r *ghRelay, upstream *http.Request, method, target string, body []byte) ([]byte, error) {
 	request, err := http.NewRequestWithContext(upstream.Context(), method, "https://"+upstream.URL.Host+target, bytes.NewReader(body))
 	if err != nil {
@@ -775,7 +792,7 @@ func ghKeyedRead(r *ghRelay, upstream *http.Request, method, target string, body
 		return nil, errGhKeyedRead
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GitHub answered %d", response.StatusCode)
+		return nil, ghKeyedStatus(response.StatusCode)
 	}
 	return read, nil
 }

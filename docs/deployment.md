@@ -433,7 +433,7 @@ A run whose gh goes away while the relay looks sends nothing and stamps nothing.
 A comment posted again after an answered one is a deliberate second post: it goes through, with an id of its own, so a run of it again after a lost answer never takes the first post's comment for its own.
 Two posts of the same text, by one session on one issue, that run at the same moment are one attempt, and the second is answered with the first's comment: a session that must post the same text twice at once posts them under texts that differ.
 A GraphQL `addComment` whose answer selects more than `commentEdge { node { … } }` with `id`, `url`, `body`, `createdAt` or `databaseId` is posted unkeyed, as the agent wrote it: its answer cannot be rebuilt, so a key could only hold a run of it again for nothing.
-A comment whose journal could not be written goes out unkeyed too, and one whose earlier attempt could not be read for is posted again; the relay reports each on standard error.
+A read of the comments that did not reach GitHub, or that GitHub answered with a 5xx, is no answer, and the relay reads again in the same way until the bound of its look; GitHub's 4xx to a read ends the look at once. A comment whose journal could not be written goes out unkeyed, and one whose earlier attempt could not be read for within the bound is posted again; the relay reports each on standard error.
 
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
