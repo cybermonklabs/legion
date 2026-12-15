@@ -24,9 +24,9 @@ const ActionsStateSource = "actions-state"
 // and jobs/DAY.tsv) and, once UseRecords names it, the records directory of the same owner. The
 // cache alone answers only the Actions reads whose answer holds no record: a run list of a range
 // it holds no run in, and the jobs of attempts it holds as having none. The counting rules read
-// record fields it lacks (a job's created_at and steps, an attempt's run_started_at, every
-// record's whole bytes for its size), which the records hold: with them it also answers each jobs,
-// attempt jobs and attempt read whose whole answer the two hold.
+// fields of a job record it lacks (created_at, steps, the record's whole bytes for its size), which
+// the records hold: with them it also answers each jobs and attempt jobs read whose whole answer
+// the two hold.
 type ActionsState struct {
 	dir, records, owner string
 	floor               time.Time
@@ -62,7 +62,6 @@ type heldRun struct {
 	// runs.tsv writes, which names the run's directory of records.
 	repo, name, day string
 	attempt         int
-	created         int64
 	// awaitingApproval is a latest attempt GitHub holds for a maintainer's approval (conclusion
 	// action_required, no job); approval gives the run its next attempt.
 	awaitingApproval bool
@@ -129,7 +128,7 @@ func OpenActionsState(dir string) (*ActionsState, error) {
 			names[name[1]] = name
 		}
 		created = created.UTC()
-		h.runs[id] = heldRun{repo: name[0], name: name[1], day: created.Format(time.DateOnly), attempt: attempt, created: created.Unix(), awaitingApproval: string(cols[7]) == "action_required"}
+		h.runs[id] = heldRun{repo: name[0], name: name[1], day: created.Format(time.DateOnly), attempt: attempt, awaitingApproval: string(cols[7]) == "action_required"}
 		h.created[name[0]] = append(h.created[name[0]], created.Unix())
 		return nil
 	}); err != nil {
@@ -188,8 +187,6 @@ func (h *ActionsState) answer(repo string, q Request, attempts int) (Answer, boo
 		body, err = h.runList(name, q)
 	case "jobs", "attempt-jobs":
 		body, err = h.jobList(name, q, attempts)
-	case "run-attempt":
-		body, err = h.attemptRecord(name, q)
 	}
 	if body == nil || err != nil {
 		return Answer{}, false, err
@@ -297,42 +294,8 @@ func (h *ActionsState) jobList(name string, q Request, attempts int) (json.RawMe
 	return list.page("jobs", q), nil
 }
 
-// attemptRecord is GitHub's answer to the read of one earlier attempt of a run, which carries the
-// run's created_at.
-func (h *ActionsState) attemptRecord(name string, q Request) (json.RawMessage, error) {
-	run, ok := h.runs[q.RunID]
-	if !ok || run.repo != name {
-		return nil, nil
-	}
-	path := h.recordPath(run, "attempts", q.RunID, strconv.Itoa(q.Attempt)+".json")
-	raw, found, err := h.readRecord(path)
-	if !found || err != nil {
-		return nil, err
-	}
-	var list recordList
-	var record struct {
-		ID         int64      `json:"id"`
-		Attempt    int        `json:"run_attempt"`
-		Created    string     `json:"created_at"`
-		Repository repository `json:"repository"`
-	}
-	if err := list.add(raw, &record); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	created := time.Unix(run.created, 0).UTC().Format(time.RFC3339)
-	if record.ID != q.RunID || record.Attempt != q.Attempt || record.Created != created || !strings.EqualFold(record.Repository.FullName, h.owner+"/"+run.name) {
-		return nil, fmt.Errorf("%s is not the record of %s/%s run %d attempt %d created at %s", path, h.owner, run.name, q.RunID, q.Attempt, created)
-	}
-	return list.buf.Bytes(), nil
-}
-
 func (h *ActionsState) recordPath(run heldRun, kind string, id int64, file string) string {
 	return filepath.Join(h.records, run.name, run.day, kind, strconv.FormatInt(id, 10), file)
-}
-
-// repository is the repository object of an attempt record, which names the run's owner and name.
-type repository struct {
-	FullName string `json:"full_name"`
 }
 
 // readRecord is the object at path; found is false when the records directory holds none.

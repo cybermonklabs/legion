@@ -293,6 +293,12 @@ func anyOf(reads ...func(string) bool) func(string) bool {
 	}
 }
 
+// earlierAttemptRead matches the read of one earlier attempt of a run, which GitHub answers.
+func earlierAttemptRead(call string) bool {
+	parts := strings.Split(call, "/")
+	return len(parts) == 8 && parts[3] == "actions" && parts[4] == "runs" && parts[6] == "attempts"
+}
+
 // runListWithRuns matches a run list of world whose range holds a run, which GitHub answers.
 func runListWithRuns(world []synthRepo) func(string) bool {
 	return func(call string) bool {
@@ -325,8 +331,9 @@ func runListWithRuns(world []synthRepo) func(string) bool {
 }
 
 // assertReachGitHub collects world without the Actions history and through it, and holds the
-// second to send GitHub exactly the Actions reads of the first that reach matches or that list a
-// range holding a run, to answer every other from the history, and to the same results.
+// second to send GitHub exactly the Actions reads of the first that reach matches, that list a
+// range holding a run or that read an earlier attempt, to answer every other from the history, and
+// to the same results.
 func assertReachGitHub(t *testing.T, world []synthRepo, state, records string, reach func(string) bool) (github, stored *actionsStateRig) {
 	t.Helper()
 	github = actionsStateCollection(t, world, "owner-a", nil)
@@ -339,7 +346,7 @@ func assertReachGitHub(t *testing.T, world []synthRepo, state, records string, r
 		case reach != nil && reach(call):
 			reached = append(reached, call)
 			named++
-		case listsRuns(call):
+		case listsRuns(call) || earlierAttemptRead(call):
 			reached = append(reached, call)
 		default:
 			fromHistory = append(fromHistory, call)
@@ -356,7 +363,7 @@ func assertReachGitHub(t *testing.T, world []synthRepo, state, records string, r
 	return github, stored
 }
 
-func TestActionsRecordsAnswerEveryJobsAndAttemptReadOfACoveredWindow(t *testing.T) {
+func TestActionsRecordsAnswerEveryJobsReadOfACoveredWindow(t *testing.T) {
 	t.Parallel()
 	world := coveredWorld()
 	state, records := writeActionsHistory(t, world, "owner-a")
@@ -372,7 +379,7 @@ func TestActionsRecordsAnswerEveryJobsAndAttemptReadOfACoveredWindow(t *testing.
 		"a jobs list's second page":     func(c string) bool { return jobsOf(302)(c) && strings.Contains(c, "&page=2&") },
 		"an attempt's empty jobs list":  func(c string) bool { return strings.Contains(c, "/actions/runs/301/attempts/2/jobs?") },
 		"a held attempt's jobs list":    func(c string) bool { return strings.Contains(c, "/actions/runs/4001/attempts/1/jobs?") },
-		"an attempt's record":           attemptOf(301, 2),
+		"an earlier attempt's read":     attemptOf(301, 2),
 		"an empty run list":             runListOf("owner-a/repo-0003"),
 		"a run list that holds its run": func(c string) bool { return runListWithRuns(world)(c) },
 	} {
@@ -438,7 +445,6 @@ func TestActionsRecordsLeaveEachMissingPieceToGitHub(t *testing.T) {
 			}
 			t.Fatalf("%s holds no job of attempt 2: %s", path, raw)
 		}, reach: jobsOf(201)},
-		{name: "a run-attempt without its record", cut: remove("repo-0001", "2026-12-02", "attempts", "201", "1.json"), reach: attemptOf(201, 1)},
 		{name: "a range past the span", cut: func(t *testing.T, state, _ string) {
 			editTSV(t, state, "listed.tsv", func(cols []string) {
 				if cols[0] == "repo-0003" {
@@ -559,6 +565,23 @@ func TestActionsRecordsLeaveAJobsReadOfAnAttemptRunsTSVDoesNotReachToGitHub(t *t
 	assertReachGitHub(t, world, state, records, jobsOf(202))
 }
 
+// GitHub fills an attempt record's pull_requests, and its repository's description, when it
+// answers the read, so a record the loader kept while a pull request was open differs from GitHub's
+// answer once it closes. Run 201's attempt 1 record names a pull request GitHub's answer no longer
+// names: the earlier attempt's read goes to GitHub, and the results are GitHub's.
+func TestActionsRecordsLeaveAnEarlierAttemptReadToGitHub(t *testing.T) {
+	t.Parallel()
+	world := missingWorld()
+	state, records := writeActionsHistory(t, world, "owner-a")
+	path := filepath.Join(records, "repo-0001", "2026-12-02", "attempts", "201", "1.json")
+	raw, err := os.ReadFile(path)
+	if err != nil || !bytes.HasPrefix(raw, []byte("{")) {
+		t.Fatalf("attempt 1 of run 201 has no record object: %v %s", err, raw)
+	}
+	writeTestFile(t, path, append([]byte(`{"pull_requests":[{"number":7}],`), raw[1:]...))
+	assertReachGitHub(t, world, state, records, attemptOf(201, 1))
+}
+
 func TestActionsRecordsBuildAListOnceForAllItsPages(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -602,7 +625,6 @@ func TestActionsRecordsBuildAListOnceForAllItsPages(t *testing.T) {
 func TestActionsRecordsRefuseARecordOutsideTheFormat(t *testing.T) {
 	t.Parallel()
 	jobs := Request{Purpose: "jobs", RunID: 202, Page: 1}
-	attempt := Request{Purpose: "run-attempt", RunID: 201, Attempt: 1, Page: 1}
 	replace := func(content []byte) func(*testing.T, string, []byte) []byte {
 		return func(*testing.T, string, []byte) []byte { return content }
 	}
@@ -622,9 +644,6 @@ func TestActionsRecordsRefuseARecordOutsideTheFormat(t *testing.T) {
 	}{
 		{"a job record cut short", "repo-0001/2026-12-03/jobs/202/1.jsonl", replace([]byte("{\"id\":2021,\n")), jobs, 1},
 		{"a job record of another repository's run", "repo-0001/2026-12-03/jobs/202/1.jsonl", swap("/repos/owner-a/repo-0001/actions/runs/202", "/repos/owner-a/repo-0002/actions/runs/202"), jobs, 1},
-		{"an attempt record cut short", "repo-0001/2026-12-02/attempts/201/1.json", replace([]byte(`{"id":201,"run_attempt":`)), attempt, 0},
-		{"an attempt record of another owner", "repo-0001/2026-12-02/attempts/201/1.json", swap(`"full_name":"owner-a/repo-0001"`, `"full_name":"owner-b/repo-0001"`), attempt, 0},
-		{"an attempt record of another creation time", "repo-0001/2026-12-02/attempts/201/1.json", swap(`"created_at":"2026-12-02T10:00:00Z"`, `"created_at":"2026-12-02T10:00:01Z"`), attempt, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
