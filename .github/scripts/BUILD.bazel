@@ -1839,7 +1839,7 @@ exports_files(
 exports_files(
     ["gofmt-check.sh"],
     visibility = [
-        "//.github/actions/setup-bazel:__pkg__",
+        "//.github/actions:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",

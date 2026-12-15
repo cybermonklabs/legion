@@ -8,8 +8,8 @@
 # (tools), //packages/pi-legion:gofmt_skill_scenarios (the skill-scenario rig's standalone Go
 # files), //scripts/e2e/lib:gofmt (the e2e libraries' standalone Go file), //scripts:gofmt
 # (scripts/check-comment-citations.go, the comment citation check's helper) and
-# //.github/actions/setup-bazel:gofmt (the action's Go test files, which their scripts run outside
-# every module). The
+# //.github/actions:gofmt (every Go file under .github/actions, such as setup-bazel's test files,
+# which their scripts run outside every module). The
 # gofmt is the one on PATH, setup-go's, at go.work's version, which each target holds in its data
 # (//:go_work), so a new Go release runs them again.
 #

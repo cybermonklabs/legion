@@ -1,3 +1,5 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
@@ -50,4 +52,20 @@ filegroup(
         "//.github/actions/spec-check:all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# Job test-arm64: "Check the Go daemon's formatting" for every Go file under .github/actions, as the
+# lint job's gofmt read the whole directory (#9651), such as setup-bazel's two test files, which
+# their scripts run outside every module: gofmt -l walks .github/actions in the runfiles of :tree,
+# which holds every package's all_files under it (bazel/tree-aggregates.sh keeps the list whole), so
+# a Go file added to any action is checked (.github/scripts/gofmt-check.sh). //:go_work holds
+# go.work's Go version, which is the gofmt's on PATH.
+harness_test(
+    name = "gofmt",
+    src = "//.github/scripts:gofmt-check.sh",
+    args = [".github/actions"],
+    data = [
+        ":tree",
+        "//:go_work",
+    ],
 )
