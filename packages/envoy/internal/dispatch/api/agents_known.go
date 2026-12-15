@@ -64,7 +64,7 @@ type knownSessions struct {
 //
 // A session the reader bound at $2 does not see (access.SessionClause) is answered as one with no
 // record, so the route says nothing of a session of a private project to a reader not on it.
-const knownSessionsStatement = `
+var knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
 		       entry->>'session_id' as id, nullif(entry->>'title', '') as title
