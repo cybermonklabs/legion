@@ -32,6 +32,7 @@ const (
 )
 
 func TestPrebuiltCommandSelection(t *testing.T) {
+	// Not parallel: it uses t.Setenv to change process-wide build settings.
 	root := t.TempDir()
 	t.Setenv("TEST_SRCDIR", root)
 	t.Setenv("ENVOY_TEST_BINARIES", `{"":"_main/default","-ldflags\n-X main.flag=1":"_main/variant"}`)
