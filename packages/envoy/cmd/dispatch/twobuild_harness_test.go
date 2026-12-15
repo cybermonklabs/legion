@@ -43,7 +43,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -164,19 +163,6 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 
 func (b previousBuild) path(parts ...string) string {
 	return filepath.Join(append([]string{b.dir}, parts...)...)
-}
-
-// holds reports whether part, a file of the build's directory (previousBuildParts), holds text:
-// a fact fixed in the build, which nothing either server writes to the database they share can
-// change. A row reads it to judge the previous build's side of a rule only where that build has the
-// rule (twoBuilds.judgesPrevious), as a string the code of the rule compiles into the build.
-func (b previousBuild) holds(t *testing.T, part, text string) bool {
-	t.Helper()
-	content, err := os.ReadFile(b.path(part))
-	if err != nil {
-		t.Fatalf("read the %s's %s: %v", b.variable, part, err)
-	}
-	return bytes.Contains(content, []byte(text))
 }
 
 // ───── the two builds ───────────────────────────────────────────────────────
@@ -370,19 +356,6 @@ func (b *twoBuilds) previousName() string {
 }
 
 func (b *twoBuilds) currentName() string { return "current build" }
-
-// judgesPrevious is whether a row judges the previous build's side of its rule: has, true where
-// the previous build's own files hold that rule (previousBuild.holds). Where they do not, it logs
-// one sentence, lacks, naming the rule that build lacks and the fact that shows it, and the row
-// judges this tree's side alone. A row's assertions on this tree's side run whatever the previous
-// build is, since no previous build excuses this tree.
-func (b *twoBuilds) judgesPrevious(t *testing.T, has bool, lacks string) bool {
-	t.Helper()
-	if !has {
-		t.Logf("the %s lacks %s, so this row judges this tree's side alone", b.previousName(), lacks)
-	}
-	return has
-}
 
 func shortCommit(commit string) string {
 	if len(commit) > 12 {

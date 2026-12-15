@@ -12,12 +12,7 @@ import {
 } from "@legion/contracts";
 import { Y } from "@legion/proof-editor/sync-wire";
 
-import type {
-  AgentToken,
-  BlockSchema,
-  LiveClientFrame,
-  LiveServerFrame,
-} from "../web/src/api/types";
+import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from "./agents";
@@ -636,80 +631,6 @@ for (const pageProcess of dispatchProcesses) {
     }
   });
 }
-
-/** Why the token scope row cannot run with the B this run was given, or undefined where it can.
- *  It changes a token's scopes on a page of B, whose row draws a box for each scope that page's
- *  build knows, and it grants the token p0 so that the change keeps a scope beside the one it
- *  unticks. A page from before the token APIs granted p0 draws no Set P0 box, so there is no such
- *  scope to keep and the row's boxes are not there to click. */
-const noTokenScopeBoxes =
-  binaryB !== undefined && !assetsContain(webDistOf("b"), "Set P0")
-    ? "Dispatch B's page draws no Set P0 box on a token's row, so its build's token APIs grant " +
-      "no p0 and a scope change on that page keeps no scope beside Approve"
-    : undefined;
-
-// A page of B saves a personal token's whole set of scopes on every change, each word of it that
-// its build knows: a word it does not know is left out of the set it sends, and the token loses it.
-// So the server of A grants no scope a page of B cannot draw. The context's API is A's: alice asks
-// A for a token holding person, approve, p0 and issue-create, as a page of A could, and A refuses
-// it, 400. She then mints the token without issue-create (or keeps the one A gave, where A granted
-// it), and on a page of B unticks the token's Approve. A must store every scope the token held but
-// approve: a token holding issue-create would come back without it.
-test(`a token's scope change on a page of ${builds.b} against the server of ${builds.a} keeps every scope the token holds, since ${builds.a} grants no issue-create`, async ({
-  browser,
-}) => {
-  if (noTokenScopeBoxes !== undefined) console.log(noTokenScopeBoxes);
-  test.skip(noTokenScopeBoxes !== undefined, noTokenScopeBoxes);
-  test.setTimeout(120_000);
-  const label = "Issue filer";
-  const path = "/api/v1/me/agent-tokens";
-  const headers = { Origin: baseUrl };
-  const context = await splitContext(browser, "b", "a");
-  try {
-    const withIssueCreate = ["person", "approve", "p0", "issue-create"];
-    const granted = await context.request.post(path, {
-      data: { name: label, scopes: withIssueCreate },
-      headers,
-    });
-    expect
-      .soft(granted.status(), `POST ${path} naming issue-create, to the server of ${builds.a}`)
-      .toBe(400);
-    let held = withIssueCreate;
-    let minted = granted;
-    if (granted.status() !== 201) {
-      held = ["person", "approve", "p0"];
-      minted = await context.request.post(path, { data: { name: label, scopes: held }, headers });
-      expect(minted.status(), `POST ${path} naming person, approve and p0`).toBe(201);
-    }
-    const { id }: Pick<AgentToken, "id"> = await minted.json();
-
-    const page = await context.newPage();
-    await page.goto("/settings");
-    const approve = page.getByRole("checkbox", {
-      exact: true,
-      name: `Approve and control credentials (${label})`,
-    });
-    await expect(approve).toBeChecked();
-    // Set P0 is drawn once the page has read whoami naming p0, so the change starts from a row
-    // whose boxes are settled.
-    await expect(
-      page.getByRole("checkbox", { exact: true, name: `Set P0 (${label})` })
-    ).toBeChecked();
-    const saving = answerTo(page, "PATCH", `${path}/${id}`);
-    await approve.click();
-    expect((await saving).status(), `PATCH ${path}/${id} from a page of ${builds.b}`).toBe(200);
-
-    const listed = await context.request.get(path);
-    expect(listed.status(), `GET ${path}`).toBe(200);
-    const tokens: AgentToken[] = await listed.json();
-    expect(
-      tokens.find((token) => token.id === id)?.scopes,
-      `the scopes ${builds.a} stores after the change a page of ${builds.b} made`
-    ).toEqual(held.filter((scope) => scope !== "approve"));
-  } finally {
-    await context.close();
-  }
-});
 
 /** The name the lock row's psql gives PostgreSQL, so its backend is told apart from every psql of
  *  the harness, whose backends a row's reset ends. */

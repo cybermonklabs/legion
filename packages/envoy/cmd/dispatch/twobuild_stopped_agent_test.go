@@ -3,14 +3,59 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// deliveryAttempt is one delivery attempt as its row records it: the state, the failure, the
+// session and whether it names an envelope.
+type deliveryAttempt struct {
+	State, Error, Session string
+	Envelope              bool
+}
+
+func (a deliveryAttempt) String() string {
+	return fmt.Sprintf("%s/%q/session %q/envelope %t", a.State, a.Error, a.Session, a.Envelope)
+}
+
+// settledAttempts waits for every attempt query reads to have left pending, and answers them in
+// attempt order.
+func settledAttempts(t *testing.T, builds *twoBuilds, what, query, id string) []deliveryAttempt {
+	t.Helper()
+	return testwait.Until(t, what+" to settle", func() ([]deliveryAttempt, bool) {
+		rows, err := builds.database.Pool.Query(context.Background(), query, id)
+		if err != nil {
+			t.Fatalf("read %s: %v", what, err)
+		}
+		defer rows.Close()
+		var attempts []deliveryAttempt
+		for rows.Next() {
+			var attempt deliveryAttempt
+			if err := rows.Scan(&attempt.State, &attempt.Error, &attempt.Session, &attempt.Envelope); err != nil {
+				t.Fatalf("read %s: %v", what, err)
+			}
+			attempts = append(attempts, attempt)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read %s: %v", what, err)
+		}
+		for _, attempt := range attempts {
+			if attempt.State == "pending" {
+				return attempts, false
+			}
+		}
+		return attempts, len(attempts) > 0
+	})
+}
 
 // ───── a stopped Legion agent whose daemon answers ──────────────────────────
 
@@ -19,7 +64,7 @@ import (
 // read of that session (GET /v1/registry/<id>) is the no-live-session 404 carrying handoff true
 // (listenerwire.NoLiveSessionRefusal.Handoff), and it hands a send to that session to the agent's
 // daemon, answering it 200 with the session as recipient and no state. A build that reads no
-// handoff, as the release before this one, takes the 404 as no live session. It records the
+// handoff, as a release from before it, takes the 404 as no live session. It records the
 // session of every send it takes. Every other route is a 404.
 type handoffListener struct {
 	*httptest.Server
@@ -97,7 +142,7 @@ func messageDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []ser
 
 // mentionDeliveriesOn is the attempts of comment id's mention as process p serves its issue's
 // comments, each as state, error and session.
-func mentionDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []unheldRoleAttempt {
+func mentionDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []deliveryAttempt {
 	t.Helper()
 	var comments []struct {
 		ID         string `json:"id"`
@@ -112,9 +157,9 @@ func mentionDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []unh
 		if comment.ID != id {
 			continue
 		}
-		attempts := make([]unheldRoleAttempt, 0, len(comment.Deliveries))
+		attempts := make([]deliveryAttempt, 0, len(comment.Deliveries))
 		for _, delivery := range comment.Deliveries {
-			attempt := unheldRoleAttempt{State: delivery.State}
+			attempt := deliveryAttempt{State: delivery.State}
 			if delivery.Error != nil {
 				attempt.Error = *delivery.Error
 			}
@@ -131,21 +176,21 @@ func mentionDeliveriesOn(t *testing.T, p *dispatchProcess, key, id string) []unh
 
 // stoppedAgentOutcome is what a build recorded for its targeted message and its mention to a
 // stopped Legion agent: attempt 1 of each, as its row holds it.
-type stoppedAgentOutcome struct{ message, mention unheldRoleAttempt }
+type stoppedAgentOutcome struct{ message, mention deliveryAttempt }
 
 // A targeted message and a mention to a stopped Legion agent whose daemon answers (the listener's
 // session read says handoff) are recorded by each build in one of two ways, and by no other:
 //
 //   - handed off, as this tree records them: the listener hands each send to the agent's daemon,
 //     so both are sent to the agent's session with the hand-off's envelope;
-//   - not handed off, as a build that reads no handoff records them, the release before this one
+//   - not handed off, as a build that reads no handoff records them, a release from before it
 //     among them: the message queued by Dispatch itself for the session, under the envelope of its
 //     own copy on the session's subject, and the mention failed with no live session, with nothing
 //     sent to the listener for either.
 //
 // This tree's own rows must be handed off. The previous build's are read first and must be one of
 // the two, and the rest of the row expects what that build recorded, so it runs the same checks
-// beside the release before this one and beside this tree's own build. For each build's rows:
+// beside an earlier release and beside this tree's own build. For each build's rows:
 //
 //   - both builds serve them as that build wrote them, so a tab of either build reads the same;
 //   - nothing is lost: the listener took exactly the sends of the rows recorded handed off, and a
@@ -170,14 +215,14 @@ func TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent(t *testing.T) {
 	const agent = "stopped-agent-1"
 	target := "session:" + agent
 	handedOff := stoppedAgentOutcome{
-		message: unheldRoleAttempt{State: "sent", Session: agent, Envelope: true},
-		mention: unheldRoleAttempt{State: "sent", Session: agent, Envelope: true},
+		message: deliveryAttempt{State: "sent", Session: agent, Envelope: true},
+		mention: deliveryAttempt{State: "sent", Session: agent, Envelope: true},
 	}
 	notHandedOff := stoppedAgentOutcome{
-		message: unheldRoleAttempt{State: "queued", Session: agent, Envelope: true},
-		mention: unheldRoleAttempt{State: "failed", Error: "no live session " + agent},
+		message: deliveryAttempt{State: "queued", Session: agent, Envelope: true},
+		mention: deliveryAttempt{State: "failed", Error: "no live session " + agent},
 	}
-	oneAttempt := func(what, query, id string) unheldRoleAttempt {
+	oneAttempt := func(what, query, id string) deliveryAttempt {
 		t.Helper()
 		attempts := settledAttempts(t, builds, what, query, id)
 		if len(attempts) != 1 {

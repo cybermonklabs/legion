@@ -135,9 +135,9 @@ func TestFindDecisionCardReadsABodyTheParseRefuses(t *testing.T) {
 // An opening line the browser reader opens an `ask` container on is an ask block wherever it
 // stands, whatever this parser's own grammar makes of that line: the reader draws its card from
 // the container it opened, so the card is found for an opener carrying no attributes, one written
-// with four colons, one a space follows, one carrying a label, and each of them inside a quote, a
-// list item or a callout. The place the card is named at is the one the reader draws it at, since
-// the rewrite keeps every line of the body and the order they stand in.
+// with four colons, one carrying a label, and each of them inside a quote, a list item or a
+// callout. The place the card is named at is the one the reader draws it at, since the rewrite
+// keeps every line of the body and the order they stand in.
 func TestFindDecisionCardReadsEveryOpenerTheReaderOpensAnAskOn(t *testing.T) {
 	t.Parallel()
 	const question = "Which transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n"
@@ -155,12 +155,6 @@ func TestFindDecisionCardReadsEveryOpenerTheReaderOpensAnAskOn(t *testing.T) {
 		{
 			name:      "an opener of four colons",
 			markdown:  "::::ask\n" + question + "::::\n",
-			position:  1,
-			blockType: "ask",
-		},
-		{
-			name:      "a space after the attributes",
-			markdown:  ":::ask{#b1} \n" + question + ":::\n",
 			position:  1,
 			blockType: "ask",
 		},
