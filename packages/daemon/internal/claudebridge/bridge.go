@@ -395,8 +395,8 @@ type bridge struct {
 	claudeStart string
 	captureID   string
 	captureGate *CaptureGate
-	// claudeVersion is the version captureCoverage read when the capture started, which each
-	// handover record names, "" where unknown or no capture started.
+	// claudeVersion is the version probeClaudeVersion read when the bridge started, which the
+	// capture's start and each handover record name, "" where unknown.
 	claudeVersion string
 	// heldSends counts each retained frame, including agents, by attempt; heldCount and
 	// heldReason are the session's count last reported, where heldReported.
@@ -457,6 +457,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			_ = b.journal.Close()
 		}
 	}()
+	b.claudeVersion = b.probeClaudeVersion(ctx)
 	captureEnv, stopCapture := b.startCapture(ctx, opened.journal)
 	defer stopCapture()
 	b.toShim = newOutput("the shim", cfg.Stdout, stop, b.log)

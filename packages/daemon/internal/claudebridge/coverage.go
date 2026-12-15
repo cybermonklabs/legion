@@ -67,13 +67,24 @@ var attendedEntrypoints = []string{"claude-vscode", "claude-desktop", "claude-de
 // delays a launch by this much at most.
 const claudeVersionTimeout = 5 * time.Second
 
-// captureCoverage is what the capture's start records of the Claude Code it serves: the version
-// its --version prints (claudeVersionOf), "" where that fails, and a listed setting
-// (uncoveredSetting). Each that keeps recovery closed is logged; neither fails or holds the launch.
-func (b *bridge) captureCoverage(ctx context.Context) (version, setting string) {
+// probeClaudeVersion is the version of the Claude Code cfg.Argv runs, as its --version prints it
+// (claudeVersionOf), or "" where that fails, which it logs. The bridge probes at every start,
+// whether or not a capture starts, and neither fails nor holds the launch on it.
+func (b *bridge) probeClaudeVersion(ctx context.Context) string {
 	version, err := claudeVersionOf(ctx, b.cfg.clock(), b.cfg.Argv[0], b.cfg.Env, claudeVersionTimeout)
 	if err != nil {
-		b.log.Printf("no restart replays a hand-over to this Claude Code: its version is unknown: %v", err)
+		b.log.Printf("the Claude Code version is unknown: %v", err)
+	}
+	return version
+}
+
+// captureCoverage is what the capture's start records of the Claude Code it serves: its version
+// (bridge.claudeVersion), "" where unknown, and a listed setting (uncoveredSetting). Each that
+// keeps recovery closed is logged.
+func (b *bridge) captureCoverage() (version, setting string) {
+	version = b.claudeVersion
+	if version == "" {
+		b.log.Printf("no restart replays a hand-over to this Claude Code: its version is unknown")
 	} else if why := uncoveredVersion(version); why != "" {
 		b.log.Printf("no restart replays a hand-over to this Claude Code: %s", why)
 	}
