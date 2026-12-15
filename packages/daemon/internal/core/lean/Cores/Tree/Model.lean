@@ -114,7 +114,7 @@ def start (s : State) (L : List Nat) : State := repair { s with listed := L }
 /-! ## The engine -/
 
 /-- The rows Dispatch's write of `e` changes: the issue it names, and for a reopen each closed
-issue above it. -/
+issue of a listed project above it. -/
 def touched (s : State) : Event → List Id
   | .setStatus i st =>
     if Closed s i ∧ st ≠ .done then
