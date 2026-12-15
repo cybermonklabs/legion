@@ -269,8 +269,9 @@ func (r *Reconcile) readOwedRuns(ctx context.Context, c *ciResultsCounts, projec
 // project (projectOf), until the repair has read CIResultsReadsPerPass runs (listOwed). A listing
 // that finished, every run it named done, deletes its row, as does a repository no project
 // defaults to any more; one that failed, or named a run not completed, pending or failed, keeps the
-// row for a listing ciResultsOwedBackoff later; one the cap cut short stays as it was. ended reports
-// that the repair ends here.
+// row for a listing ciResultsOwedBackoff later; one the cap, the repair's bound or a rate limit cut
+// short keeps its due time. Each row kept records how far its listing got (listOwed's through),
+// where its next listing starts. ended reports that the repair ends here.
 func (r *Reconcile) readOwedListings(ctx context.Context, c *ciResultsCounts, projects map[string]string, now time.Time) (limit *githubapp.RateLimitError, where string, ended bool) {
 	owed, err := owedCIResultsListings(ctx, r.pool, now)
 	if err != nil {
@@ -295,11 +296,16 @@ func (r *Reconcile) readOwedListings(ctx context.Context, c *ciResultsCounts, pr
 			githubreads.NoteFailuref(ctx, "read the projects to list owed CI-results runs of %s for: %w", listing.repository, err)
 			continue
 		}
-		outcome := runDone
+		outcome, through := runDone, time.Time{}
 		if project == "" {
 			c.unowned++
 		} else {
-			outcome, limit, where = r.listOwed(ctx, c, project, listing)
+			outcome, through, limit, where = r.listOwed(ctx, c, project, listing)
+		}
+		if err := settleOwedCIResultsListing(ctx, r.pool, listing, outcome == runDone, outcome == runAgain, through, now); err != nil {
+			slog.Warn("dispatch delivery: did not settle an owed listing of CI-results runs",
+				"repository", listing.repository, "path", listing.path, "created_until", listing.until, "error", err)
+			githubreads.NoteFailuref(ctx, "settle the owed listing of %s runs of %s: %w", listing.path, listing.repository, err)
 		}
 		switch outcome {
 		case runStopped:
@@ -307,31 +313,28 @@ func (r *Reconcile) readOwedListings(ctx context.Context, c *ciResultsCounts, pr
 		case runLeft:
 			return nil, "", false
 		}
-		if err := settleOwedCIResultsListing(ctx, r.pool, listing, outcome == runAgain, now); err != nil && ctx.Err() == nil {
-			slog.Warn("dispatch delivery: did not settle an owed listing of CI-results runs",
-				"repository", listing.repository, "path", listing.path, "created_until", listing.until, "error", err)
-			githubreads.NoteFailuref(ctx, "settle the owed listing of %s runs of %s: %w", listing.path, listing.repository, err)
-		}
 	}
 	return nil, "", false
 }
 
-// listOwed lists the runs of listing's workflow created in its window, oldest window first
-// (ListWorkflowRuns), under the name the repository has now (CIResults.renames), and reads each
-// completed one for project, its latest attempt (readRun). It answers runDone where every run it
-// named is done, or GitHub holds no such workflow (noRunsListed); runAgain where a run is not
-// completed or its read is not done, or the listing failed; runLeft where the cap left a run
-// unread; and runStopped, with the limit and where it ended, at the end of the repair's context or
-// a rate limit.
-func (r *Reconcile) listOwed(ctx context.Context, c *ciResultsCounts, project string, listing owedCIResultsListing) (outcome runRead, limit *githubapp.RateLimitError, where string) {
+// listOwed lists the runs of listing's workflow created from where its last listing stopped
+// (listing.from) to the end of its window, oldest window first (ListWorkflowRuns), under the name
+// the repository has now (CIResults.renames), and reads each completed one for project, its latest
+// attempt (readRun). It answers runDone where every run it named is done, or GitHub holds no such
+// workflow (noRunsListed); runAgain where a run is not completed or its read is not done, or the
+// listing failed; runLeft where the cap left a run unread; and runStopped, with the limit and where
+// it ended, at the end of the repair's context or a rate limit. through is the end of the longest
+// prefix of the windows it visited in which every run was done, zero where it finished none: a
+// window that holds a run not done ends the prefix, so the next listing lists that run again.
+func (r *Reconcile) listOwed(ctx context.Context, c *ciResultsCounts, project string, listing owedCIResultsListing) (outcome runRead, through time.Time, limit *githubapp.RateLimitError, where string) {
 	owner, name, err := refs.SplitGitHubRepo(r.ciResults.renames.Canonical(listing.repository))
 	if err != nil {
 		slog.Warn("dispatch delivery: lists no owed CI-results runs of a repository whose name GitHub does not allow", "repository", listing.repository, "error", err)
-		return runDone, nil, ""
+		return runDone, through, nil, ""
 	}
-	open := false
+	open, prefix := false, true
 	capped := c.capped
-	err = ListWorkflowRuns(ctx, r.clock, r.github, owner, name, listing.path, listing.since, listing.until, workflowRunsPageSize, func() error {
+	err = ListWorkflowRuns(ctx, r.clock, r.github, owner, name, listing.path, listing.from, listing.until, workflowRunsPageSize, func() error {
 		if ctx.Err() != nil {
 			return errRunsEnded
 		}
@@ -339,10 +342,11 @@ func (r *Reconcile) listOwed(ctx context.Context, c *ciResultsCounts, project st
 		c.calls++
 		c.pages++
 		return nil
-	}, func(_ time.Time, runs []FetchedRun) error {
+	}, func(windowUntil time.Time, runs []FetchedRun) error {
+		windowOpen := false
 		for _, run := range runs {
 			if run.Status != "completed" {
-				open = true
+				windowOpen = true
 				continue
 			}
 			c.listed++
@@ -358,8 +362,12 @@ func (r *Reconcile) listOwed(ctx context.Context, c *ciResultsCounts, project st
 				return errRunsEnded
 			case runDone:
 			default:
-				open = true
+				windowOpen = true
 			}
+		}
+		open = open || windowOpen
+		if prefix = prefix && !windowOpen; prefix {
+			through = windowUntil
 		}
 		if c.capped > capped {
 			return errRunsCapped
@@ -368,27 +376,27 @@ func (r *Reconcile) listOwed(ctx context.Context, c *ciResultsCounts, project st
 	})
 	switch {
 	case errors.Is(err, errRunsEnded):
-		return runStopped, limit, where
+		return runStopped, through, limit, where
 	case errors.Is(err, errRunsCapped):
-		return runLeft, nil, ""
+		return runLeft, through, nil, ""
 	case err == nil && open:
-		return runAgain, nil, ""
+		return runAgain, through, nil, ""
 	case err == nil:
-		return runDone, nil, ""
+		return runDone, through, nil, ""
 	}
 	if limited, ok := githubapp.AsRateLimit(err); ok {
-		return runStopped, limited, "the owed listing of the " + listing.path + " runs of " + listing.repository
+		return runStopped, through, limited, "the owed listing of the " + listing.path + " runs of " + listing.repository
 	}
 	if ctx.Err() != nil {
-		return runStopped, nil, ""
+		return runStopped, through, nil, ""
 	}
 	if noRunsListed(err) {
-		return runDone, nil, ""
+		return runDone, through, nil, ""
 	}
 	githubreads.NoteFailure(ctx, err)
 	slog.Warn("dispatch delivery: listed no owed CI-results runs of a workflow; a later pass lists them again",
 		"repository", listing.repository, "path", listing.path, "error", err)
-	return runAgain, nil, ""
+	return runAgain, through, nil, ""
 }
 
 // paceCIResults leaves ciResultsPace on the pass's clock before each call of GitHub the repair

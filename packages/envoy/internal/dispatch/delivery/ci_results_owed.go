@@ -65,12 +65,19 @@ type owedCIResultsRun struct {
 	owedAt time.Time
 }
 
-// owedCIResultsListing is a row of ci_results_listings_owed.
+// owedCIResultsListing is a row of ci_results_listings_owed. from is where its next listing starts:
+// listed_through, or created_since where no listing has gone past it.
 type owedCIResultsListing struct {
-	repository, path string
-	since, until     time.Time
-	reads            int64
+	repository, path   string
+	since, until, from time.Time
+	reads              int64
 }
+
+// ciResultsProgressTimeout bounds each write of an owed listing (settleOwedCIResultsListing),
+// which runs on a context of its own: the repair's bound and a rate limit are what cut a listing
+// short, and the progress it made must outlive them, or a window longer than one pass's bound is
+// listed again from its start in every pass and never finished.
+const ciResultsProgressTimeout = 5 * time.Second
 
 // oweCIResultsRun owes the read of key from at. A read owed already stays as it is.
 func oweCIResultsRun(ctx context.Context, pool *store.Pool, key specresults.RunKey, at time.Time) error {
@@ -113,7 +120,8 @@ func owedCIResultsRuns(ctx context.Context, q store.Queryer, now time.Time, limi
 // owedCIResultsListings is every listing due at now, the longest due first.
 func owedCIResultsListings(ctx context.Context, q store.Queryer, now time.Time) ([]owedCIResultsListing, error) {
 	rows, err := q.Query(ctx, `
-		select repository, workflow_path, created_since, created_until, reads from ci_results_listings_owed
+		select repository, workflow_path, created_since, created_until, coalesce(listed_through, created_since), reads
+		from ci_results_listings_owed
 		where next_read_at <= $1
 		order by next_read_at, repository, workflow_path, created_until`, now)
 	if err != nil {
@@ -121,7 +129,7 @@ func owedCIResultsListings(ctx context.Context, q store.Queryer, now time.Time) 
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedCIResultsListing, error) {
 		var listing owedCIResultsListing
-		err := row.Scan(&listing.repository, &listing.path, &listing.since, &listing.until, &listing.reads)
+		err := row.Scan(&listing.repository, &listing.path, &listing.since, &listing.until, &listing.from, &listing.reads)
 		return listing, err
 	})
 }
@@ -141,17 +149,32 @@ func settleOwedCIResultsRun(ctx context.Context, pool *store.Pool, run owedCIRes
 	return err
 }
 
-// settleOwedCIResultsListing deletes listing's row, or, where again, keeps it as
-// settleOwedCIResultsRun keeps a run's.
-func settleOwedCIResultsListing(ctx context.Context, pool *store.Pool, listing owedCIResultsListing, again bool, now time.Time) error {
-	if !again {
+// settleOwedCIResultsListing deletes listing's row, where done; or else keeps it with its listing
+// done through through, a zero through where none of its windows was, never moving listed_through
+// back; and, where again, makes one more read, due as settleOwedCIResultsRun makes a run's. It
+// writes on a context of its own (ciResultsProgressTimeout), so the progress of a listing the
+// repair's bound ended is kept.
+func settleOwedCIResultsListing(ctx context.Context, pool *store.Pool, listing owedCIResultsListing, done, again bool, through, now time.Time) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ciResultsProgressTimeout)
+	defer cancel()
+	if done {
 		_, err := pool.Exec(ctx, `delete from ci_results_listings_owed where repository = $1 and workflow_path = $2 and created_until = $3`,
 			listing.repository, listing.path, listing.until)
 		return err
 	}
-	_, err := pool.Exec(ctx, `update ci_results_listings_owed set reads = $4, next_read_at = $5
+	var progress *time.Time
+	if through.After(listing.from) {
+		progress = &through
+	}
+	reads, next := listing.reads, (*time.Time)(nil)
+	if again {
+		due := now.Add(ciResultsOwedBackoff(listing.reads + 1))
+		reads, next = listing.reads+1, &due
+	}
+	_, err := pool.Exec(ctx, `update ci_results_listings_owed
+		set listed_through = greatest(listed_through, $4::timestamptz), reads = $5, next_read_at = coalesce($6::timestamptz, next_read_at)
 		where repository = $1 and workflow_path = $2 and created_until = $3`,
-		listing.repository, listing.path, listing.until, listing.reads+1, now.Add(ciResultsOwedBackoff(listing.reads+1)))
+		listing.repository, listing.path, listing.until, progress, reads, next)
 	return err
 }
 

@@ -24,6 +24,12 @@
 --                    the window: the day before the run's completion as the envelope gives it
 --                    (delivery.ciResultsOwedWindow). The same envelope gives the same window, so
 --                    owing it again is one row.
+--   listed_through   where the next listing of the window starts, null for created_since: the end
+--                    of the longest prefix of the window's listing, oldest first, in which every
+--                    run was done, written by a listing the repair's bound, a rate limit, the read
+--                    cap or a run still open cut short, and never moved back
+--                    (delivery.Reconcile.listOwed). A window too long for one pass is so listed
+--                    over several, each going on where the last stopped.
 --   reads, owed_at, next_read_at
 --                    as above.
 --
@@ -54,6 +60,7 @@ create table ci_results_listings_owed (
     created_until timestamptz not null,
     reads bigint not null default 0,
     owed_at timestamptz not null,
+    listed_through timestamptz,
     next_read_at timestamptz not null,
     primary key (repository, workflow_path, created_until),
     constraint ci_results_listings_owed_window check (created_since < created_until)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -155,9 +156,11 @@ func TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure(t *testing.T) {
 }
 
 // An owed listing that names a run not completed, or one whose read fails, records the runs it
-// finished and stays owed, listed once. A pass inside its backoff asks GitHub nothing of it; the
-// first pass after lists the same window again and reads the run it left, asking nothing of the
-// runs it recorded before, and the listing is owed no more.
+// finished and stays owed, listed once. Fifteen older runs split the listing into windows, oldest
+// first: the row keeps how far the listing got, the end of the last window before the one that
+// holds the run it left, so before that run. A pass inside its backoff asks GitHub nothing of it;
+// the first pass after lists from that point, never a window before it, reads the run it left,
+// asking nothing of the runs it recorded before, and the listing is owed no more.
 func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -180,11 +183,15 @@ func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 			h.github.addAt(8001, "completed", start.Add(-3*time.Hour))
 			h.github.addAt(8003, "completed", start.Add(-2*time.Hour))
 			h.github.addAt(8004, "completed", start.Add(-time.Hour))
+			older := func(k int64) time.Time { return start.Add(-23*time.Hour + time.Duration(k)*5*time.Minute) }
+			for k := int64(1); k <= 15; k++ {
+				h.github.addAt(9000+k, "completed", older(k))
+			}
 			row.unread(h)
 			window := h.oweListing(contracts.CIResultsPath, start)
 
 			h.pass()
-			h.requireReads(row.reads)
+			h.requireReads(row.reads + 15)
 			h.requireRecorded(8001, 8004)
 			if _, found := h.readOf(8003); found {
 				t.Fatal("the first pass recorded run 8003, want it unread")
@@ -192,6 +199,11 @@ func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 			want := []string{fmt.Sprintf("%s %s %s 1", contracts.CIResultsPath, window.since.Format(time.RFC3339), window.until.Format(time.RFC3339))}
 			if owed := h.owedListings(); !slices.Equal(owed, want) {
 				t.Fatalf("after the listing left run 8003 unread, the owed listings are %q, want %q", owed, want)
+			}
+			through, listed := h.listedThrough(contracts.CIResultsPath)
+			if !listed || through.Before(older(15)) || !through.Before(start.Add(-2*time.Hour)) {
+				t.Fatalf("the listing that left run 8003 unread got through %s (%t), want from run 9015's creation, %s, to before run 8003's, %s",
+					through, listed, older(15), start.Add(-2*time.Hour))
 			}
 			row.mend(h)
 			asked := len(h.github.windows(0))
@@ -203,8 +215,9 @@ func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 			}
 			h.advance(time.Minute)
 			h.pass()
-			if again := h.github.windows(asked); len(again) != 1 || !again[0].since.Equal(window.since) || !again[0].until.Equal(window.until) {
-				t.Fatalf("the pass after the listing's backoff asked for %v, want the owed window %v again", again, window)
+			again := h.github.windows(asked)
+			if len(again) == 0 || !again[0].since.Equal(through) || !again[len(again)-1].until.Equal(window.until) {
+				t.Fatalf("the pass after the listing's backoff asked for %v, want windows from where the listing got, %s, to %s", again, through, window.until)
 			}
 			h.requireReads(1)
 			h.requireRecorded(8003)
@@ -521,6 +534,73 @@ func TestTheRolloutReadsACIResultsRunTheReleaseBeforeLeftUnread(t *testing.T) {
 	h.pass()
 	if pages := h.github.pages(h.lastSent); pages != 0 {
 		t.Fatalf("the pass after the rollout's listings listed %d pages, want none", pages)
+	}
+}
+
+// A rollout listing too long for one pass's bound goes on where it stopped. The window of
+// ci-results.yaml holds 640 runs whose reads are recorded already, so only its pages cost calls,
+// more than 120 at ten runs a window and two calls a second: the repair's one-minute bound cuts the
+// walk, and the row keeps how far it got. The next pass, of a process restarted since, lists from
+// there alone, asking GitHub for no window the first pass finished, and finishes the listing.
+func TestARolloutListingLongerThanItsBoundGoesOnWhereItStopped(t *testing.T) {
+	t.Parallel()
+	h := newRepairRig(t)
+	rollout, err := store.MigrationText(20261215041015)
+	if err != nil {
+		t.Fatalf("read the rollout's migration: %v", err)
+	}
+	if _, err := h.pool.Exec(h.ctx, rollout); err != nil {
+		t.Fatalf("apply the rollout's migration: %v", err)
+	}
+	var since, until time.Time
+	if err := h.pool.QueryRow(h.ctx, `select created_since, created_until from ci_results_listings_owed
+		where repository = $1 and workflow_path = $2`, deliveryRepo, contracts.CIResultsPath).Scan(&since, &until); err != nil {
+		t.Fatalf("read the listing of %s the rollout owes: %v", contracts.CIResultsPath, err)
+	}
+	h.moments.Set(until.Add(time.Minute))
+	const runs = 640
+	for i := range runs {
+		id := int64(10000 + i)
+		h.github.addAt(id, "completed", since.Add(time.Minute+time.Duration(i)*(70*time.Hour/runs)))
+		if _, err := specresults.RefuseRead(h.ctx, h.pool, specresults.RunRead{
+			RunKey: specresults.RunKey{Repository: deliveryRepo, RunID: id, Attempt: 1}, Project: repairProject,
+			WorkflowPath: contracts.CIResultsPath, Event: "schedule", HeadSHA: ciResultsHead,
+		}, "READ_BEFORE", "an earlier process read the run"); err != nil {
+			t.Fatalf("record the earlier read of run %d: %v", id, err)
+		}
+	}
+
+	bound := h.passAtRepairBound()
+
+	if !bound.reached || !errors.Is(bound.atBound, context.DeadlineExceeded) {
+		t.Fatalf("at the repair's one-minute bound: reached=%t, repair context error=%v; want its own deadline reached", bound.reached, bound.atBound)
+	}
+	through, listed := h.listedThrough(contracts.CIResultsPath)
+	if !listed || !through.After(since) || !through.Before(until) {
+		t.Fatalf("the listing the bound cut got through %s (%t), want a point inside its window, %s to %s", through, listed, since, until)
+	}
+	if reads := h.github.reads(h.lastSent); reads != 0 {
+		t.Fatalf("the listing read %d runs whose reads were recorded already, want none", reads)
+	}
+	resume := through.Truncate(time.Second)
+	asked := len(h.github.windows(0))
+	h.useClient(h.github.client)
+	h.advance(ReconcileInterval)
+
+	h.pass()
+
+	next := h.github.windows(asked)
+	if len(next) == 0 || !next[0].since.Equal(resume) {
+		t.Fatalf("the next pass asked for %v, want windows from where the first pass got, %s", next, resume)
+	}
+	for _, window := range next {
+		if window.until.Before(resume) {
+			t.Fatalf("the next pass asked for the window %v again, which the first pass finished before %s", window, resume)
+		}
+	}
+	h.requireReads(0)
+	if owed := h.owedListings(); len(owed) != 0 {
+		t.Fatalf("after the next pass the owed listings are %q, want the listing finished", owed)
 	}
 }
 

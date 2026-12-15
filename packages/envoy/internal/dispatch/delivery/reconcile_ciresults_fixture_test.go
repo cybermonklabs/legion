@@ -482,3 +482,18 @@ func (h *repairRig) oweListing(path string, completed time.Time) repairWindow {
 	}
 	return repairWindow{since: since, until: until}
 }
+
+// listedThrough is the listed_through of the owed listing of path of the rig's repository, and
+// whether it holds one.
+func (h *repairRig) listedThrough(path string) (time.Time, bool) {
+	h.t.Helper()
+	var through *time.Time
+	if err := h.pool.QueryRow(h.ctx, `select listed_through from ci_results_listings_owed where repository = $1 and workflow_path = $2`,
+		deliveryRepo, path).Scan(&through); err != nil {
+		h.t.Fatalf("read how far the owed listing of %s got: %v", path, err)
+	}
+	if through == nil {
+		return time.Time{}, false
+	}
+	return *through, true
+}
