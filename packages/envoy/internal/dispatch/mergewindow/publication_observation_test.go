@@ -319,6 +319,8 @@ func TestARefusedPublicationReadDoesNotRepeatAConfirmedFailure(t *testing.T) {
 	h.Pass()
 	uncertain := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
 	h.Settle(2, x.q)
+	// P is read once GitHub can no longer be making a run of the lost success.
+	h.Clock.Advance(mergewindow.CreateLands)
 	h.GitHub.RefusePublicationReads(http.StatusBadGateway, 100)
 	beforeRead := h.GitHub.PublicationReads()
 	h.Pass()
@@ -638,6 +640,41 @@ func requireNoRunLines(t *testing.T, logged *logtest.Buffer, want ...string) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("the lost creates logged as making no run are at\n  %s\nwant\n  %s\nlog:\n%s", strings.Join(got, "\n  "), strings.Join(want, "\n  "), logged.String())
+	}
+}
+
+// A create of a success whose answer is lost fast, as a hop's 502 is, may still be becoming a run
+// at GitHub for the ten seconds GitHub works on a request. For fifteen seconds after the answer its
+// head is not read and gets no new success, so a second success does not race GitHub's work: a
+// failure still posts at once, and once that time is past the success posts once. Rows: P's verdict
+// stays a success, or Q holds P again. Negative control: no hold makes P's success again ten
+// seconds after the lost one, and the first row fails.
+func TestAFastLostCreateHoldsBackOnlyASuccessForFifteenSeconds(t *testing.T) {
+	for _, heldAgain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held again %t", heldAgain), func(t *testing.T) {
+			x := newPair(t)
+			h, w := x.h, x.w
+			h.Approve(2, x.q)
+			h.Pass()
+			w.require(t, "P held by Q", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))
+			h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
+			h.Settle(2, x.q, "ci-ok")
+			h.Pass()
+			w.require(t, "P's success answered 502, GitHub holding no run of it", patch(x.q))
+			if heldAgain {
+				h.Settle(2, x.q)
+				h.Clock.Advance(10 * time.Second)
+				h.Pass()
+				w.require(t, "Q holds P again ten seconds on", create(x.p, "failure", "Held by #2"), patch(x.q))
+				return
+			}
+			h.Clock.Advance(10 * time.Second)
+			h.Pass()
+			w.require(t, "ten seconds after the lost create")
+			h.Clock.Advance(20 * time.Second)
+			h.Pass()
+			w.require(t, "thirty seconds after the lost create", create(x.p, "success", freeTitle(1)))
+		})
 	}
 }
 

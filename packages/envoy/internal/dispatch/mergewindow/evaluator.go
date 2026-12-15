@@ -52,6 +52,16 @@ const (
 	// so it settles the attempt (observePublications). It is less than PassInterval, so the read
 	// that follows one too early to settle an attempt settles it.
 	postSettled = 2 * time.Minute
+	// githubWorks is the longest GitHub works on a request: it ends one it has spent ten seconds on
+	// (https://docs.github.com/en/rest/using-the-rest-api/troubleshooting-the-rest-api).
+	githubWorks = 10 * time.Second
+	// clockSkew is room for the clocks of two replicas.
+	clockSkew = 5 * time.Second
+	// createLands is how long after its answer was lost a create of a success may still become a
+	// run at GitHub, where the answer came back before GitHub's work ended, as a hop's 5xx or 408
+	// or a reset connection can. Until then post leaves its head unread, which holds back only a
+	// new success there (planPosts), so a second success does not race GitHub's work on the first.
+	createLands = githubWorks + clockSkew
 	// questionsPerRequest is the most questions one request to the worker carries, its own bound.
 	questionsPerRequest = 64
 	// requestsAtOnce is the most requests to the worker one repository's pass has open at once.
@@ -1503,6 +1513,14 @@ func (e *Evaluator) post(p *publication, c change) {
 	if err != nil && refused {
 		if restoreErr := refusePublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, c.row.confirmed); restoreErr != nil {
 			log.Error("dispatch: merge window: record a refused check write", "error", restoreErr)
+		}
+	} else if err != nil && c.create && c.verdict.Conclusion == "success" {
+		// The head stays unread until its read is due, createLands from now (createLands). A lost
+		// failure holds nothing: a new failure posts at once, and a success after it races no run
+		// of its own verdict.
+		if _, holdErr := lease.Exec(ctx, `update merge_window_post_attempts set observe_after=$2 where id=$1 and unresolved and received_run_id=0`,
+			reservation, at.Add(createLands)); holdErr != nil {
+			log.Error("dispatch: merge window: hold the head of a lost create", "error", holdErr)
 		}
 	}
 	if err != nil {
