@@ -311,6 +311,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start bazel/coverage-list.test.sh bash bazel/coverage-list.test.sh
       - name: Test the Bazel cache fill
         run: .github/scripts/harness-pool.sh start bazel/cache-fill.test.sh bash bazel/cache-fill.test.sh
+      - name: Test the Bun checkout install's publication and check
+        run: .github/scripts/harness-pool.sh start bazel/tools/bun-checkout.test.sh bash bazel/tools/bun-checkout.test.sh
       # The pinned Bazel this setup installs, on fixture workspaces with a fixture home's rc that
       # home-rc.sh writes.
       - name: Test setup-bazel's downloader config with the pinned Bazel and a stand-in mirror and GitHub
