@@ -944,9 +944,9 @@ type passedSuite struct {
 // the head has not completed, and for actionsSuiteQuiet after its newest change (suiteNewest). Past
 // that it holds only where seen, the run ids the head's last whole read found in the suite, lacks
 // one of this read's: GitHub added a run since. Otherwise the answer goes past it (passed). Every
-// suite is judged, so runs holds the run ids of every such suite, whichever suite holds. Two rare
-// cases hold too: a GitHub Actions suite with no updated_at, or one of whose runs has no
-// completed_at, and a suite GitHub lists with no id.
+// suite is judged, so runs holds the run ids of every such suite, whichever suite holds. A GitHub
+// Actions suite with no updated_at, or one of whose runs has no completed_at, holds too. The read
+// refuses a suite with no id or status (githubapp.Client.CommitCheckSuites), so none reaches here.
 //
 // A held head is read again at the latest end of its holds, a quiet hold's end or verifyRetry
 // after now for any other, and never later than verifyRetry after now. Suite and run ids are
@@ -967,19 +967,14 @@ func judgeSuites(suites []github.CheckSuite, runs []github.CheckRun, seen map[st
 	var bySuite map[int64][]*github.CheckRun
 	for i := range suites {
 		suite := &suites[i]
-		if status := suite.GetStatus(); status == "" || status == "completed" || suite.GetLatestCheckRunsCount() <= 0 {
-			continue
-		}
-		switch {
-		case suite.GetID() == 0:
-			// GitHub gives every suite an id: one with none is matched with no run, and holds.
-			hold("unknown", "the suite has no id", retry)
-			continue
-		case suite.GetApp().GetSlug() != githubActionsSlug:
-			hold(strconv.FormatInt(suite.GetID(), 10), "another App's suite has not completed", retry)
+		if suite.GetStatus() == "completed" || suite.GetLatestCheckRunsCount() <= 0 {
 			continue
 		}
 		id := strconv.FormatInt(suite.GetID(), 10)
+		if suite.GetApp().GetSlug() != githubActionsSlug {
+			hold(id, "another App's suite has not completed", retry)
+			continue
+		}
 		if bySuite == nil {
 			bySuite = runsBySuite(runs)
 		}

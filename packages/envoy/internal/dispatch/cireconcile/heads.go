@@ -295,14 +295,10 @@ func refused(err error) bool {
 }
 
 func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string) (contracts.CIObservation, bool) {
-	id := run.GetID()
-	if id <= 0 {
-		return contracts.CIObservation{}, false
-	}
 	return contracts.NormalizeCIObservation(contracts.CIObservation{
 		Owner: owner, Repo: repo, Number: number, SHA: run.GetHeadSHA(), AppID: restGitHubID(run.App.GetID()),
 		Status: run.GetStatus(), Conclusion: run.GetConclusion(), CheckName: run.GetName(),
-		CheckRunID: uint64(id), URL: run.GetHTMLURL(),
+		CheckRunID: uint64(run.GetID()), URL: run.GetHTMLURL(),
 		ObservedAt: restGitHubTime(cmp.Or(run.CompletedAt, run.StartedAt)),
 	}, true)
 }
