@@ -399,6 +399,12 @@ func (m *Machine) suspendedFor(ctx context.Context, request RequestSuspend, laun
 	// its own mark here through suspendHeld, which a step preparation set when it took the hold
 	// (holdSuspension). It is set before the write below persists it.
 	m.claim.StepSuspended = request.StepSuspend
+	// A fresh session's suspension keeps a waiting launch's position, as a stop does, before the
+	// let-go disarms that launch's timer; the let-go, whose cause keeps none, leaves the kept
+	// position as it stands for the resume's launch (RequestSuspend.KeepsWakePlace).
+	if request.KeepsWakePlace {
+		m.keepWakePlace()
+	}
 	if err := m.suspended(ctx, request.By, stop, stops); err != nil {
 		return err
 	}

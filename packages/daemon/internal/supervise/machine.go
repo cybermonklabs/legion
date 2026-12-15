@@ -6615,9 +6615,10 @@ const (
 // launching write is made (launchNow), and so does the stop of a replacement, whose record is the
 // relaunch's write (suspendProcess).
 func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
-	// Only the controller's or operator's stop keeps a waiting launch's position.
-	// Other ends leave an earlier unspent position as it stands; the pacer's let-out of a returned
-	// place spends it whatever the cause (wakepace.KeptPlace.IsZero).
+	// Only the controller's or operator's stop keeps a waiting launch's position here; a fresh
+	// session's suspension kept its own before this let-go (suspendedFor). Other ends leave an
+	// earlier unspent position as it stands; the pacer's let-out of a returned place spends it
+	// whatever the cause (wakepace.KeptPlace.IsZero).
 	if keepsWakePlace(cause) {
 		m.keepWakePlace()
 	}

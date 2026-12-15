@@ -83,9 +83,10 @@ func (w *wake) leave() {
 // and the boot reads it for the places it takes (internal/daemon's placeRelaunches), so none of
 // them sorts a claim apart.
 //
-// The controller's or the operator's stop of a claim whose launch waits keeps that
-// launch's position in memory (keepWakePlace): its queue, its order among the pacing's joins, and
-// its original join time and turn. The claim's next launch takes the position back ahead of every
+// The controller's or the operator's stop of a claim whose launch waits keeps that launch's
+// position in memory (keepWakePlace), and so does the suspension of a fresh session one of them
+// asks for (RequestSuspend.KeepsWakePlace): its queue, its order among the pacing's joins, and its
+// original join time and turn. The claim's next launch takes the position back ahead of every
 // wake that joined that queue later (placeFor), in the first queue where the position was kept
 // there, even once the charged death that put it there is cleared, or where this rule names the
 // first now, including a standing sign-off mark. The line its let-out writes counts its wait and
@@ -130,10 +131,11 @@ func wakeReason(c *Claim) WakeReason {
 
 // placeFor is the place a paced launch of this claim waits in: carried, the place its caller took
 // for it (RequestSpawn.Place, RecordedDeath.Place), by the rule RequestSpawn.Place states; else,
-// where a stop kept an unspent position for the claim's launch (Machine.keptPlace), that position
-// taken back (wakepace.KeptPlace.Rejoin), in the first queue where it was kept there or where the
-// claim's current reason names the first, and in the second otherwise. A position spent before
-// Rejoin joins afresh, as does a launch with no position, each at the rank of the claim's issue
+// where a stop or a fresh session's suspension kept an unspent position for the claim's launch
+// (Machine.keptPlace), that position taken back (wakepace.KeptPlace.Rejoin), in the first queue
+// where it was kept there or where the claim's current reason names the first, and in the second
+// otherwise. A position spent before Rejoin joins afresh, as does a launch with no position, each
+// at the rank of the claim's issue
 // (issueRank). A carried place that waits in the second queue while the claim's current reason
 // names the first moves there (wakepace.Place.Mark), as a mark moves a waiting wake (markMessage,
 // markSignOff). A carried place the pacer let out an interval or more before now is not run at
@@ -387,7 +389,8 @@ func (m *Machine) moveWakeToFirst(line string, markedAt time.Time) {
 
 // keepWakePlace keeps a waiting launch's position before letGo disarms its timer, for the claim's
 // next launch (Machine.keptPlace, placeFor), at a controller's or operator's stop
-// (keepsWakePlace). Only a wake that starts a process holds one (StartsProcess). Keep and a racing
+// (keepsWakePlace) and at a fresh session's suspension (RequestSuspend.KeepsWakePlace). Only a
+// wake that starts a process holds one (StartsProcess). Keep and a racing
 // turn are decided under the pacer's lock: a returned place let out first has spent its position,
 // and Keep answers nothing (wakepace.Place.Keep).
 func (m *Machine) keepWakePlace() {

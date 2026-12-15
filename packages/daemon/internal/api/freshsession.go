@@ -836,11 +836,13 @@ func storedWorking(state supervise.ClaimState) bool {
 // no longer working); a suspension held over the claim keeps the answer every held agent takes
 // (refuseHeldSuspension). Every other refusal is the machine's own answer, in the words
 // operationFailure gives it. It reports false when it answered the caller. by is the caller
-// (freshSession); the suspension is the daemon's own whoever asked.
+// (freshSession); the suspension is the daemon's own whoever asked, and it keeps the position of
+// a launch of the claim that waits in the wake pacing for the start the resume makes, as the
+// caller's stop would (supervise.RequestSuspend.KeepsWakePlace).
 func (s *server) suspendForFreshSession(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	by supervise.Asker) bool {
 	posted, err := s.postClaimEvent(w, r, m, token, "suspend", supervise.RequestSuspend{
-		Claim: token, Reason: freshSessionReason, By: supervise.SuspendedByDaemon, NeverHold: true,
+		Claim: token, Reason: freshSessionReason, By: supervise.SuspendedByDaemon, NeverHold: true, KeepsWakePlace: true,
 	})
 	var refused *supervise.RefusedError
 	switch {

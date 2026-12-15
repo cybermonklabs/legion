@@ -304,6 +304,62 @@ func TestADaemonSuspensionOfAReturnedLaunchLeavesItsKeptPositionToTheNextLaunch(
 	h.wantWakeLine(h.token, "paced=true", "keptPlace=true")
 }
 
+// A fresh session's suspension of a claim whose launch waits in the pacing keeps that launch's
+// position, as the controller's or the operator's stop does (RequestSuspend.KeepsWakePlace): the
+// resume's launch takes it back, with its original join, ahead of a place that joined after the
+// suspension, and runs before that place, its line naming the kept position.
+//
+// The negative control is the same suspension without the field, the daemon's own: the machine
+// keeps no position, and the resume's launch joins its queue behind the later place.
+func TestAFreshSessionsSuspensionKeepsTheWaitingLaunchsPosition(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		keeps bool
+	}{
+		{name: "a fresh session's suspension", keeps: true},
+		{name: "the daemon's own suspension", keeps: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := pacedHarness(t, wakeRate)
+			pacer := h.deps.WakePace.Pacer
+			pacer.Join(wakepace.Second, wakepace.Rank{}) // Spend the burst.
+			h.must(RequestSpawn{Claim: h.token})
+			waiting := waitingPlace(t, h.m)
+
+			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "a fresh session", KeepsWakePlace: tc.keeps})
+
+			h.wantState(StateSuspended)
+			h.m.mu.Lock()
+			kept := h.m.keptPlace
+			h.m.mu.Unlock()
+			if kept.IsZero() == tc.keeps || !waiting.Estimate().IsZero() {
+				t.Fatalf("after the suspension the machine keeps %+v and the waiting place estimates %s; want a position kept %t and the place given up",
+					kept, waiting.Estimate(), tc.keeps)
+			}
+
+			later := pacer.Join(wakepace.Second, wakepace.Rank{})
+			h.must(RequestResume{Claim: h.token, By: AskedByController})
+			next := waitingPlace(t, h.m)
+			if next.Before(later) != tc.keeps {
+				t.Fatalf("the resume's launch waits until %s and the later place until %s; want the launch ahead of the later place %t",
+					next.Estimate(), later.Estimate(), tc.keeps)
+			}
+			if !tc.keeps {
+				return
+			}
+			if !next.JoinedAt().Equal(waiting.JoinedAt()) {
+				t.Fatalf("the resume's launch joined %s, want the kept join %s", next.JoinedAt(), waiting.JoinedAt())
+			}
+			h.advanceToTurn(h.m)
+			h.wantStarts(h.token, 1)
+			if _, out := later.Let(); out {
+				t.Fatal("the place that joined after the suspension was let out with the claim's launch")
+			}
+			h.wantWakeLine(h.token, "paced=true", "keptPlace=true")
+		})
+	}
+}
+
 // The operator's retry of a claim whose returned launch waits at its kept position runs that
 // launch at once, spending no turn of the pacing, and the line it writes names the kept position
 // it took (runDroppedLaunchForRetry, runWake).
