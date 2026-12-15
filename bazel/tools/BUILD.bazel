@@ -37,7 +37,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Job test: bun-checkout.sh publish's check of an existing install, on a scratch install of two
+# Job test-arm64: bun-checkout.sh publish's check of an existing install, on a scratch install of two
 # members: it refuses a changed dependency and an extra entry, a .vite-temp in a member among them,
 # and a publication that fails partway leaves no staging directory.
 harness_test(

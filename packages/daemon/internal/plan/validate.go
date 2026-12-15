@@ -854,6 +854,10 @@ func Supported(p Plan, d Deployment) []Refusal {
 // taskReasons adds Supported's causes in one task to found: its attributes first, then its steps
 // (stepReasons), each step's role as roles (RolesOf) answers it.
 func taskReasons(t Task, roles map[string]RoleDef, found *reasons) {
+	// A release that lifts this refusal queues task_branch rows that keep their needs' heads
+	// (record.TaskBranch.Heads), which a release before that field refuses to decode, so a row
+	// keeping them would fail on every claim after a rollback. That release's way back takes the
+	// field off first: update outbox set payload = payload - 'heads' where kind = 'task_branch'.
 	if len(t.Needs) > 0 {
 		found.yet(taskNeeds, t.ID, func() string { return fmt.Sprintf("task %s needs %s.", t.ID, listed(t.Needs)) })
 	}
