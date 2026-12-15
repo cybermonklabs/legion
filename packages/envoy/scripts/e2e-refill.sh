@@ -11,7 +11,9 @@
 # (internal/testnats/cmd/refillrig): it seeds the session and interest buckets, through the
 # listener's registration route and straight into the buckets, deletes and recreates a bucket,
 # polls GET /v1/sessions, GET /v1/interests/ and /metrics as fast as they answer, and judges each
-# scenario from those polls and the listener's own log lines. Each scenario prints one line:
+# scenario from those polls and the listener's own log lines. With --binaries it builds none of
+# these programs and runs those of a directory (the Bazel target's
+# //packages/envoy/scripts:e2e_refill_binaries). Each scenario prints one line:
 #
 #   verdict <scenario> PASS <what it saw>
 #   verdict <scenario> FAIL <reason>
@@ -34,8 +36,8 @@ usage() {
   cat <<'EOF'
 Usage: e2e-refill.sh [--scenario reread|interrupt|refuse|recreate-live|all]
                      [--interrupt-by stop|restart|both]
-                     [--listener-bin <path>] [--natsd-bin <path>] [--out <dir>]
-                     [--during-refuse <command>] [--after-refuse <command>]
+                     [--binaries <dir>] [--listener-bin <path>] [--natsd-bin <path>]
+                     [--out <dir>] [--during-refuse <command>] [--after-refuse <command>]
 
 Run the listener and a throwaway NATS server and prove, per scenario:
   reread         a recreated bucket's re-read keeps every record until it completes (session
@@ -52,10 +54,14 @@ Run the listener and a throwaway NATS server and prove, per scenario:
                  longer)
 
 Options:
-  --listener-bin, --natsd-bin  run these binaries instead of building them from this checkout,
-                               e.g. a build of the merge base for a negative control.
-                               The supplied natsd must honor -a and -p.
-  --out <dir>                  evidence directory (default $TMPDIR/envoy-e2e-refill); its contents
+  --binaries <dir>             run refillrig, fixturebuckets, loopbackhost, the listener and natsd
+                               of this directory, built from this checkout (the Bazel target's
+                               e2e_refill_binaries), and build none, so go is not needed
+  --listener-bin, --natsd-bin  run these binaries instead of building them from this checkout or
+                               taking them from --binaries, e.g. a build of the merge base for a
+                               negative control. The supplied natsd must honor -a and -p.
+  --out <dir>                  evidence directory (default $TEST_UNDECLARED_OUTPUTS_DIR/envoy-e2e-refill
+                               under a Bazel test, else $TMPDIR/envoy-e2e-refill); its contents
                                are replaced
   --during-refuse <command>    run with bash -c while both lists refuse with NATS down, with
                                ENVOY_URL and the REFILL_RIG_* variables exported; its output goes
@@ -72,7 +78,8 @@ scenario=all
 interrupt_by=both
 listener_bin=""
 natsd_bin=""
-out_dir="${TMPDIR:-/tmp}/envoy-e2e-refill"
+binaries=""
+out_dir="${TEST_UNDECLARED_OUTPUTS_DIR:-${TMPDIR:-/tmp}}/envoy-e2e-refill"
 during_refuse=""
 after_refuse=""
 while (($#)); do
@@ -81,7 +88,7 @@ while (($#)); do
       usage
       exit 0
       ;;
-    --scenario | --interrupt-by | --listener-bin | --natsd-bin | --out | --during-refuse | --after-refuse)
+    --scenario | --interrupt-by | --binaries | --listener-bin | --natsd-bin | --out | --during-refuse | --after-refuse)
       if (($# < 2)); then
         printf 'ERR: %s needs a value\n' "$1" >&2
         usage >&2
@@ -90,6 +97,7 @@ while (($#)); do
       case "$1" in
         --scenario) scenario=$2 ;;
         --interrupt-by) interrupt_by=$2 ;;
+        --binaries) binaries=$2 ;;
         --listener-bin) listener_bin=$2 ;;
         --natsd-bin) natsd_bin=$2 ;;
         --out) out_dir=$2 ;;
@@ -125,6 +133,22 @@ for binary in "$listener_bin" "$natsd_bin"; do
     exit 2
   fi
 done
+if [[ -n "$binaries" ]]; then
+  if [[ ! -d "$binaries" ]]; then
+    printf 'ERR: --binaries names no directory: %s\n' "$binaries" >&2
+    exit 2
+  fi
+  binaries="$(cd "$binaries" && pwd)"
+  given=(refillrig fixturebuckets loopbackhost)
+  [[ -n "$listener_bin" ]] || given+=(listener)
+  [[ -n "$natsd_bin" ]] || given+=(natsd)
+  for name in "${given[@]}"; do
+    if [[ ! -x "${binaries}/${name}" || -d "${binaries}/${name}" ]]; then
+      printf 'ERR: --binaries %s holds no executable %s\n' "$binaries" "$name" >&2
+      exit 2
+    fi
+  done
+fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly script_dir
@@ -178,7 +202,9 @@ readonly refill_holder="ses_refill_api_0"
 mkdir -p "$out_dir"
 out_dir="$(cd "$out_dir" && pwd)"
 readonly out_dir
-readonly bin_dir="${out_dir}/bin"
+# Where refillrig, fixturebuckets and loopbackhost, and the listener and natsd unless given, come
+# from: the --binaries directory, or the bin/ of the output directory, which this run builds.
+readonly bin_dir="${binaries:-${out_dir}/bin}"
 readonly nats_store_dir="${out_dir}/nats-store"
 readonly lock_file="${out_dir}/run.lock"
 readonly rig="${bin_dir}/refillrig"
@@ -206,7 +232,9 @@ cleanup() {
   cleanup_rig "$1" "${pollers[@]}" "$awaiter" "$listener_pid" "$nats_pid"
 }
 
-for command in curl flock go jq setsid; do
+required=(curl flock jq setsid)
+[[ -n "$binaries" ]] || required+=(go)
+for command in "${required[@]}"; do
   command -v "$command" >/dev/null || {
     printf 'ERR: required command is unavailable: %s\n' "$command" >&2
     exit 3
@@ -223,24 +251,30 @@ trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 
-rm -rf "$bin_dir" "$nats_store_dir" "${out_dir}/reread" "${out_dir}/interrupt-stop" \
+rm -rf "$nats_store_dir" "${out_dir}/reread" "${out_dir}/interrupt-stop" \
   "${out_dir}/interrupt-restart" "${out_dir}/refuse" "${out_dir}/recreate-live"
-mkdir -p "$bin_dir"
-claim_nats_host "$bin_dir"
-say "NATS address: ${nats_host}"
-
-say "building refillrig and fixturebuckets, and the listener and natsd unless given"
-(
-  cd "$envoy_dir"
-  go build -o "$rig" ./internal/testnats/cmd/refillrig
-  go build -o "$fixturebuckets" ./internal/testnats/cmd/fixturebuckets
-  if [[ -z "$listener_bin" ]]; then
-    go build -o "${bin_dir}/listener" ./cmd/listener
-  fi
-  if [[ -z "$natsd_bin" ]]; then
-    go build -o "${bin_dir}/natsd" ./internal/testnats/cmd/natsd
-  fi
-)
+if [[ -n "$binaries" ]]; then
+  claim_nats_host "$bin_dir" "${bin_dir}/loopbackhost"
+  say "NATS address: ${nats_host}"
+  say "running refillrig and fixturebuckets, and the listener and natsd unless given, of ${binaries}"
+else
+  rm -rf "$bin_dir"
+  mkdir -p "$bin_dir"
+  claim_nats_host "$bin_dir"
+  say "NATS address: ${nats_host}"
+  say "building refillrig and fixturebuckets, and the listener and natsd unless given"
+  (
+    cd "$envoy_dir"
+    go build -o "$rig" ./internal/testnats/cmd/refillrig
+    go build -o "$fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+    if [[ -z "$listener_bin" ]]; then
+      go build -o "${bin_dir}/listener" ./cmd/listener
+    fi
+    if [[ -z "$natsd_bin" ]]; then
+      go build -o "${bin_dir}/natsd" ./internal/testnats/cmd/natsd
+    fi
+  )
+fi
 listener_binary="${listener_bin:-${bin_dir}/listener}"
 natsd_binary="${natsd_bin:-${bin_dir}/natsd}"
 readonly listener_binary natsd_binary
