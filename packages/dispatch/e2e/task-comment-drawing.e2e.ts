@@ -116,7 +116,7 @@ import {
   watchAnswers,
 } from "./task-drawing/surfaces";
 import { htmlOccurrences, treeDifferences } from "./task-drawing/trees";
-import { expect, test } from "./test";
+import { type Browser, expect, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
 // SLOW(>=2s): fourteen documents written through the published write or the test hook, each
@@ -172,11 +172,9 @@ test("task drawing/read-access selection: a selection dragged from the task's bo
   await readAccessSelectionRow(browser, testInfo);
 });
 
-// SLOW(>=2s): thirteen open asks, the Inbox, and each ask's card picked in the reading column.
-test("task drawing/block-small: an ask card's question body draws the form's box, state and block with its comment hidden", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(180_000);
+/** Thirteen open asks, the Inbox, and each ask's card picked in the reading column, each
+ *  question drawn whole. */
+async function blockSmallPart(browser: Browser, testInfo: TestInfo): Promise<void> {
   const asks = await seedAsks(askFixtures());
   const evidence = new RowEvidence(testInfo, "task drawing/block-small");
   const alice = await probedContext(browser, FIXTURE_WORDS);
@@ -214,13 +212,10 @@ test("task drawing/block-small: an ask card's question body draws the form's box
     await alice.close();
   }
   await evidence.attach();
-});
+}
 
-// SLOW(>=2s): one ask of over 500 nodes, the Inbox, its card picked, and its body drawn in slices.
-test("task drawing/block-sliced: a question of over 500 nodes draws through the sliced build and replace with its comment hidden and its tree unchanged", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(120_000);
+/** One ask of over 500 nodes, the Inbox, its card picked, and its body drawn in slices. */
+async function blockSlicedPart(browser: Browser, testInfo: TestInfo): Promise<void> {
   const fixture = slicedFixture();
   const [ask] = await seedAsks([fixture]);
   const evidence = new RowEvidence(testInfo, "task drawing/block-sliced");
@@ -256,6 +251,22 @@ test("task drawing/block-sliced: a question of over 500 nodes draws through the 
     await alice.close();
   }
   await evidence.attach();
+}
+
+// SLOW(>=2s): thirteen open asks, the Inbox, and each ask's card picked in the reading column;
+// then one ask of over 500 nodes, the Inbox again, its card picked, and its body drawn in slices.
+test("task drawing/block: an ask card's question body draws the form's box, state and block with its comment hidden, and a question of over 500 nodes draws through the sliced build and replace with its tree unchanged", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(300_000);
+  await test.step("small questions: each card question drawn whole", async () => {
+    await blockSmallPart(browser, testInfo);
+  });
+  await test.step("sliced question: a question of over 500 nodes drawn in slices", async () => {
+    // Both parts seed the same project key; the sliced question starts from an empty database.
+    await resetDatabase();
+    await blockSlicedPart(browser, testInfo);
+  });
 });
 
 // SLOW(>=2s): thirteen open asks and the Inbox, each short row's preview read.
