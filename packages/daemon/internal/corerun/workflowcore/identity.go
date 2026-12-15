@@ -17,8 +17,8 @@ import (
 // AskPoint effects before the runner carries the corresponding owed start.
 // A resend opens nothing: its identity is the original matching kept Owed and
 // live table entry, and its generation is read from the live projection.
-func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject string, before, next composed.WorkflowDeliveryState,
-	effects []composed.WorkflowDeliveryEffect,
+func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject string, before, next composed.WorkflowState,
+	effects []composed.WorkflowEffect,
 ) error {
 	queue, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
@@ -30,7 +30,7 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 		if outer.Part != composed.PartWorkflow {
 			continue
 		}
-		effect := outer.Workflow.Workflow
+		effect := outer.Workflow
 		kind := workflow.ObligationStep
 		switch effect.Kind {
 		case workflow.EffectOweTask, workflow.EffectOweEntry:
@@ -39,7 +39,7 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 		default:
 			continue
 		}
-		if outer.Workflow.Issue != subject || len(before.Workflow.Issues) != 1 || before.Workflow.Issues[0].Issue != subject {
+		if outer.Issue != subject || len(before.Issues) != 1 || before.Issues[0].Issue != subject {
 			return fmt.Errorf("owed effect %d has no matching loaded issue %s", effect.ID, subject)
 		}
 		var ref composed.ID
@@ -49,7 +49,7 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 				return fmt.Errorf("effect %d is a resent non-entry", effect.ID)
 			}
 			var episode core.EffectID
-			for _, owed := range before.Workflow.Issues[0].Owed {
+			for _, owed := range before.Issues[0].Owed {
 				if owed.Claim == effect.Owe.Claim && owed.Task == effect.Owe.Task && owed.Place == effect.Owe.Place &&
 					owed.Role == effect.Owe.Role && owed.Entry == effect.Owe.Entry {
 					if episode != 0 {
@@ -61,7 +61,7 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 			if episode == 0 {
 				return fmt.Errorf("resent effect %d has no original owed entry", effect.ID)
 			}
-			for _, entry := range before.Workflow.Table.Entries {
+			for _, entry := range before.Table.Entries {
 				if entry.ID.Kind == kind && entry.ID.Episode == int64(episode) && strings.HasPrefix(entry.ID.Subject, subject+"/") {
 					if ref.Kind != "" {
 						return fmt.Errorf("resent effect %d matches multiple live obligations", effect.ID)
@@ -84,10 +84,10 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 		} else {
 			points := map[composed.Point]bool{}
 			for _, candidate := range effects {
-				if candidate.Part != composed.PartTable || candidate.Workflow.Table.Kind != composed.AskPoint {
+				if candidate.Part != composed.PartTable || candidate.Table.Kind != composed.AskPoint {
 					continue
 				}
-				point := candidate.Workflow.Table
+				point := candidate.Table
 				if point.Ref.Kind != kind || point.Ref.Episode != int64(effect.ID) || !strings.HasPrefix(point.Ref.Subject, subject+"/") {
 					continue
 				}
@@ -101,7 +101,7 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 				return fmt.Errorf("owed effect %d did not open its original obligation", effect.ID)
 			}
 			found := false
-			for _, entry := range next.Workflow.Table.Entries {
+			for _, entry := range next.Table.Entries {
 				if entry.ID == ref {
 					found = true
 					break
@@ -110,10 +110,10 @@ func (c composedCore) bindOwedIdentities(ctx context.Context, tx pgx.Tx, subject
 			if !found {
 				return fmt.Errorf("owed effect %d's original obligation is not live", effect.ID)
 			}
-			if before.Workflow.Issues[0].Generation <= 0 {
+			if before.Issues[0].Generation <= 0 {
 				return fmt.Errorf("owed effect %d has no original generation", effect.ID)
 			}
-			generation = uint64(before.Workflow.Issues[0].Generation)
+			generation = uint64(before.Issues[0].Generation)
 		}
 		if generation == 0 {
 			return fmt.Errorf("owed effect %d has no original generation", effect.ID)

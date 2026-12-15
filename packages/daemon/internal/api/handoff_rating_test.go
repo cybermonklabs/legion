@@ -697,7 +697,7 @@ type unholding struct {
 	retry map[string]bool
 }
 
-func (u unholding) Apply(ctx context.Context, subject, key string, e composed.WorkflowDeliveryEvent) (corerun.Result[composed.WorkflowDeliveryEffect], error) {
+func (u unholding) Apply(ctx context.Context, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error) {
 	if u.retry[subject] {
 		if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
@@ -708,7 +708,7 @@ func (u unholding) Apply(ctx context.Context, subject, key string, e composed.Wo
 			_, err = recordtest.SeedAt(ctx, tx, records, *issue, issue.Hold.From)
 			return err
 		}); err != nil {
-			return corerun.Result[composed.WorkflowDeliveryEffect]{}, err
+			return corerun.Result[composed.WorkflowEffect]{}, err
 		}
 	}
 	return u.CompletionRunner.Apply(ctx, subject, key, e)

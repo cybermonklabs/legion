@@ -22,11 +22,11 @@ func TestApplyReturnsTheActualComposedEffects(t *testing.T) {
 	for _, effect := range result.Effects {
 		switch effect.Part {
 		case composed.PartWorkflow:
-			if effect.Workflow.Workflow.Kind == workflow.EffectOweTask {
+			if effect.Workflow.Kind == workflow.EffectOweTask {
 				owed++
 			}
 		case composed.PartTable:
-			if effect.Workflow.Table.Kind == composed.AskPoint {
+			if effect.Table.Kind == composed.AskPoint {
 				points++
 			}
 		}

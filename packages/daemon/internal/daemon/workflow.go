@@ -77,7 +77,7 @@ type workflowRuntime struct {
 	dispatch  dispatch.Client
 	// runner is the workflow core's runner (workflowcore.Runner), which decides what a phase
 	// worker's completion advances and is told each delivery of a task it owed.
-	runner *corerun.Runner[coredaemon.WorkflowDeliveryState, coredaemon.WorkflowDeliveryEvent, coredaemon.WorkflowDeliveryEffect]
+	runner *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	// startFailures retries observations that could not be stored while leaving the launch free
 	// to continue; the store checks the original live episode again on every attempt.
 	startFailures *startFailureQueue
@@ -3288,7 +3288,7 @@ func (w *workflowRuntime) applyCore(ctx context.Context, issue, key string, e co
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
-		_, err := w.runner.Apply(ctx, issue, key, coredaemon.WorkflowDeliveryWorkflowEvent(coredaemon.WorkflowCoreEvent(issue, e)))
+		_, err := w.runner.Apply(ctx, issue, key, coredaemon.WorkflowCoreEvent(issue, e))
 		return err
 	})
 }

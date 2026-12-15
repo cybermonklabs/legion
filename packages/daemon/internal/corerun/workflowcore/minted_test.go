@@ -20,7 +20,7 @@ func TestAReloadsMintedIsNeverBelowTheHighestCommittedId(t *testing.T) {
 	if err := r.pool.QueryRow(t.Context(), `select greatest(
 		coalesce((select max(id) from core_effects where core = 'workflow' and subject = $1), 0),
 		coalesce((select max(episode) from core_obligation_points where core = 'workflow' and issue = $1), 0),
-		coalesce((select max((e->'ID'->>'Episode')::bigint) from core_obligation_tables, jsonb_array_elements(state->'Workflow'->'Table'->'Entries') e where core = 'workflow' and project = 'LEGION'), 0)
+		coalesce((select max((e->'ID'->>'Episode')::bigint) from core_obligation_tables, jsonb_array_elements(state->'Table'->'Entries') e where core = 'workflow' and project = 'LEGION'), 0)
 	)`, issueKey).Scan(&highest); err != nil {
 		t.Fatal(err)
 	}

@@ -17,7 +17,7 @@ import (
 // EventsRunner is the workflow core's runner (Runner) as the engine's handlers and settle reach
 // it: an apply in the transaction they hold open (corerun.Runner.ApplyIn).
 type EventsRunner interface {
-	ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e composed.WorkflowDeliveryEvent) (corerun.Result[composed.WorkflowDeliveryEffect], error)
+	ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error)
 }
 
 // Events is the workflow core's runner as the engine reaches it (the engine's CoreEvents): each

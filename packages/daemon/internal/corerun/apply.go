@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"sync"
 
@@ -143,9 +142,6 @@ func (r *Runner[S, E, F]) Subjects(ctx context.Context) ([]string, error) {
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the %s subjects: %w", r.core.Name(), err)
-	}
-	if filter, ok := r.core.(SubjectFilter); ok && r.composed != nil {
-		subjects = slices.DeleteFunc(subjects, func(subject string) bool { return !filter.IsIssueSubject(subject) })
 	}
 	return subjects, nil
 }
