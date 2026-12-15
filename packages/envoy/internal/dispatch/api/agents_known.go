@@ -99,10 +99,9 @@ const knownSessionIDMax = text.MaxTargetBytes
 // the id. A page asks once for every such reference it holds (knownSessionsStatement reads them
 // in one statement), naming each in `id`, 1 to contracts.KnownSessionsMax times.
 //
-// The record of a session belongs to no project, so every authenticated caller reads it, as every
-// caller reads the people list (listUsers), but for the sessions the caller does not see
-// (knownSessionsStatement). The route takes no `session` parameter, so one a request sends is
-// read by nothing.
+// The record of a session belongs to no project, so every authenticated caller reads it, but for
+// the sessions the caller does not see (knownSessionsStatement). The route takes no `session`
+// parameter, so one a request sends is read by nothing.
 //
 // `id` is held to its rule before anything is read, each refusal 400 INVALID_QUERY naming it: no
 // `id` at all, more than contracts.KnownSessionsMax of them (counted as sent, duplicates
