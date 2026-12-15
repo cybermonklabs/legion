@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -32,8 +33,8 @@ import (
 // closeReadBoard is outboxDispatch answering the reads of an issue's close: its results (and its
 // results at one commit, each commit asked kept in askedAt), its children, and its Verification
 // document's approval and blocks at each version. resultsErr is what the results read answers in
-// place of all that. onResults runs during the results read, after the executor captured its
-// issue snapshot.
+// place of all that. onResults runs at the start of each results read, the read's first Dispatch
+// call, after the executor captured its issue snapshot.
 type closeReadBoard struct {
 	*outboxDispatch
 	mu         sync.Mutex
@@ -81,10 +82,11 @@ func (d *closeReadBoard) PlanDocument(_ context.Context, artifactID string, vers
 // merge's final head where a before_merge check has no subject at that head, the issue's children,
 // and the Verification document's approved and current check blocks. It also collects directed
 // ancestry for a different selected after_merge basis. It carries one CloseChecksRead fact of the
-// issue: the captured issue snapshot's generation, the moment the row began its first Dispatch
-// call, and the answer in the close's stored layout (record.CheckReadAnswer). A check with a subject
-// at the merge head is read once. A Dispatch or comparison error fails the row, so the outbox retries
-// it, and the fact says why the read failed. An upstream error page is cut to its start.
+// issue: the generation from the last issue snapshot before its first Dispatch call, the moment
+// that call began, and the answer in the close's stored layout (record.CheckReadAnswer). A check
+// with a subject at the merge head is read once. A Dispatch or comparison error fails the row, so
+// the outbox retries it, and the fact says why the read failed. An upstream error page is cut to
+// its start.
 func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	t.Parallel()
 	const mergeHead = "1111111111111111111111111111111111111111"
@@ -426,10 +428,129 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	}
 }
 
+// The real change transition keeps an older waiting row unchanged. A read started after creation
+// can end the withdrawn no-PR change; a read already in flight keeps its old identity and cannot.
+func TestACloseReadKeepsItsReadStartGeneration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		inFlight bool
+	}{
+		{name: "an older queued row starts after the change"},
+		{name: "an old read is in flight across the change", inFlight: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			since := time.Date(2026, 12, 8, 2, 0, 0, 0, time.UTC)
+			issue := waitingIssue(t, since, record.StoredWait{Entered: since})
+			putOutboxIssue(t, pool, records, issue)
+			issue.Merge = record.Merge{Number: 70, Head: "1111111111111111111111111111111111111111",
+				SHA: "2222222222222222222222222222222222222222", Base: "main", Repo: issue.Repo, MergedAt: since}
+			defect := record.Defect{Issue: issue.Key, Generation: issue.Generation, Kind: record.DefectKindDefect,
+				Text: "The retry never stops.", Role: claim.RoleImplementer, Head: issue.Merge.Head, ReportedAt: since}
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := records.PutMergeSnapshot(ctx, tx, issue.Key, issue.Merge); err != nil {
+					return err
+				}
+				var err error
+				defect.ID, err = records.PutDefect(ctx, tx, defect)
+				return err
+			}); err != nil {
+				t.Fatalf("record the merge and reported defect: %v", err)
+			}
+			row := mustOutboxRow(t, issue.Key, record.CloseRead{Generation: issue.Generation}, since)
+			enqueueOutbox(t, pool, records, row)
+			if err := pool.QueryRow(t.Context(), "select id, payload from outbox where issue = $1 and kind = 'close_read'", issue.Key).
+				Scan(&row.ID, &row.Payload); err != nil {
+				t.Fatalf("read the queued close_read: %v", err)
+			}
+			queuedPayload := string(row.Payload)
+			gate := newGate()
+			t.Cleanup(gate.open)
+			board := &closeReadBoard{results: dispatch.IssueResults{Issue: issue.Key}, onResults: gate.enter}
+			handler := &outboxFactHandler{}
+			readAt := since.Add(time.Minute)
+			if !tc.inFlight {
+				readAt = since.Add(3 * time.Minute)
+			}
+			now := since.Add(2 * time.Minute)
+			engine := workflow.New(records, workflow.Config{Project: issue.Project, Steps: config.DesignGateRootIssues.Steps(),
+				Clock: func() time.Time { return now }}, quietLogger())
+			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board,
+				handlers: []intake.Handler{handler, engine}, now: func() time.Time { return readAt }}
+			done := make(chan error, 1)
+			if tc.inFlight {
+				go func() { done <- runner.execute(t.Context(), row) }()
+				testwait.Eventually(t, "the read's first Dispatch call", func() bool { return gate.entries() == 1 })
+			}
+
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := engine.StartNextChange(ctx, tx, issue, []record.Defect{defect}, workflow.ChangeInPlace(issue)); err != nil {
+					return err
+				}
+				withdrawn, err := records.WithdrawDefect(ctx, tx, issue.Key, defect.ID, "The retry was the fixture's.", now)
+				if err == nil && !withdrawn {
+					t.Error("the carried reported defect was not withdrawn")
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("create the next change and withdraw its reported defect: %v", err)
+			}
+			issue = recordOf(t, pool, records, issue.Key)
+			if issue.Generation != defect.Generation+1 || issue.NextChange != issue.Generation || issue.Phase != phase.Admitted {
+				t.Fatalf("the real change transition did not create the next generation: %+v", issue)
+			}
+			var queuedID int64
+			var payload string
+			if err := pool.QueryRow(t.Context(), "select id, payload::text from outbox where issue = $1 and kind = 'close_read'", issue.Key).
+				Scan(&queuedID, &payload); err != nil {
+				t.Fatalf("read the older queued close_read after the generation changed: %v", err)
+			}
+			if queuedID != row.ID || payload != queuedPayload {
+				t.Fatalf("the generation change replaced or relabelled close_read: row %d %s, want row %d %s", queuedID, payload, row.ID, queuedPayload)
+			}
+			now = since.Add(4 * time.Minute)
+			gate.open()
+			if !tc.inFlight {
+				go func() { done <- runner.execute(t.Context(), row) }()
+			}
+			if err := testwait.Receive(t, "the close_read executor's answer", done); err != nil {
+				t.Fatalf("execute the older close_read: %v", err)
+			}
+			wantGeneration := issue.Generation
+			if tc.inFlight {
+				wantGeneration--
+			}
+			facts := handler.facts()
+			if len(facts) != 1 {
+				t.Fatalf("the executor returned %d facts, want its one real read: %#v", len(facts), facts)
+			}
+			read, ok := facts[0].(intake.CloseChecksRead)
+			if !ok || read.Generation != wantGeneration || !read.ReadAt.Equal(readAt) || read.Failure != "" ||
+				read.Answer == nil || read.Answer.Results.Issue != issue.Key || gate.entries() != 1 {
+				t.Fatalf("read-start identity: got %#v after %d Dispatch reads, want generation %d at %s with its answer",
+					facts[0], gate.entries(), wantGeneration, readAt)
+			}
+			after := recordOf(t, pool, records, issue.Key)
+			wantPhase, wantChange := phase.Verifying, uint64(0)
+			if tc.inFlight {
+				wantPhase, wantChange = phase.Admitted, issue.Generation
+			}
+			if after.Generation != issue.Generation || after.Phase != wantPhase || after.NextChange != wantChange || after.NextChanges != 1 {
+				t.Fatalf("read-start change fence: got generation %d phase %s next change %d count %d, want %d %s %d count 1",
+					after.Generation, after.Phase, after.NextChange, after.NextChanges, issue.Generation, wantPhase, wantChange)
+			}
+		})
+	}
+}
+
 // A backoff row queued before a production change reads the change's current generation when
-// its recovery event expedites that same row. All production-look checks passing then ends the
-// change without a pull request. A read already in flight when the change starts keeps its older
-// snapshot's generation and cannot end that change, even when Dispatch returns the same passes.
+// its recovery event expedites that same row. A fresh bound assessment and all production-look
+// checks passing then end the change without a pull request. A read already in flight when the
+// change starts keeps its older snapshot's generation and cannot end that change, even when the
+// assessment passes before Dispatch returns the same passes.
 func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -538,6 +659,18 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 					t.Fatalf("the change's reasons = %+v, want only the carried production failure", reasons)
 				}
 			}
+			assessRecovery := func() {
+				t.Helper()
+				assessment := readProductionCheck(t, pool, records, issue.Key)
+				current := readIssue(t, pool, issue.Key)
+				if current == nil || !assessment.Open() || !assessment.Reassesses(*current) ||
+					assessment.Generation != issue.Generation+1 || !assessment.OpenedAt.After(check.OpenedAt) {
+					t.Fatalf("the recovery result opened %+v for %+v, want the change's bound retained-merge assessment", assessment, current)
+				}
+				now = now.Add(time.Second)
+				apply("production-assessed", intake.CheckReport{Issue: issue.Key, Look: assessment.Looks, OpenedAt: assessment.OpenedAt,
+					Verdict: "pass", Summary: "The widget cache serves current pages again at the retained merge."})
+			}
 			if !tc.inFlight {
 				startChange()
 				if row := waiting(); row.ID != backoff.ID || !row.NextAt.Equal(backoff.NextAt) {
@@ -553,11 +686,20 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 				!row.NextAt.Equal(now) || !row.NextAt.Before(backoff.NextAt) {
 				t.Fatalf("the recovery event queued %+v, want the same older-generation row %d expedited to %s", row, backoff.ID, now)
 			}
+			if !tc.inFlight {
+				assessRecovery()
+			}
 			row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
 			if tc.inFlight {
-				// The production report commits while IssueResults is in progress, after
-				// closeRead has captured its snapshot and ReadAt but before the answer returns.
-				board.onResults = startChange
+				// Both the production failure and its recovery assessment commit during
+				// IssueResults. The captured read still belongs to the preceding generation.
+				board.onResults = func() {
+					startChange()
+					now = now.Add(time.Second)
+					apply("production-recovered-during-read", intake.DispatchResultChanged{Key: issue.Key, Seq: 51, ResultID: "result-later-pass",
+						Check: "c-after", Verdict: "pass", Commit: merge.SHA})
+					assessRecovery()
+				}
 			}
 			readAt := now
 			execute(row)

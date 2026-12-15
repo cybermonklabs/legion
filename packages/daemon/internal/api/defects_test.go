@@ -537,7 +537,7 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 			t.Fatalf("the close of %s waits on the requests %v after the withdrawal, want none", statusRoot, requests)
 		}
 		wait := storedWaitOn(t, h, statusRoot)
-		if len(wait.Withdrawn) != 1 || wait.Withdrawn[0].ID != id || wait.Withdrawn[0].Reason != reason {
+		if len(wait.Withdrawn) != 1 || wait.Withdrawn[0].ID != id || wait.Withdrawn[0].Kind != record.DefectKindRequest || wait.Withdrawn[0].Reason != reason {
 			t.Fatalf("the stored wait's withdrawals = %+v, want request %s with its reason", wait.Withdrawn, request)
 		}
 	})
@@ -621,7 +621,7 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 			Role: claim.RoleMerger, Head: defectHead, ReportedAt: time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)})
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
-			if err := records.CarryDefects(ctx, tx, statusRoot, 2, []int64{id}); err != nil {
+			if err := records.CarryDefects(ctx, tx, statusRoot, 2, "", []int64{id}); err != nil {
 				return err
 			}
 			return records.MergeDefects(ctx, tx, statusRoot, 2, time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC))

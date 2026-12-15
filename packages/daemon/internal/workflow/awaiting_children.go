@@ -466,7 +466,7 @@ func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (r
 // would have carried, with ended, the role whose step the move ends.
 func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase,
 	place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest, reason string, open []record.OpenChild, ended claim.Role,
-	reports []record.PhaseRow,
+	reports []record.PhaseRow, disclosure ...string,
 ) error {
 	issue, from := s.issue, s.at()
 	if err := e.nameMoveEnd(ctx, s, trigger, placeNamed(place, to), handoff); err != nil {
@@ -489,7 +489,11 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, s TaskScope, tr
 	waiting := s
 	waiting.walk = moved.walk
 	report := moveReport(moved.issue, handoff, reports, at.reports)
-	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: to, Task: taskReported(moved.issue, at, report, reason), TaskPull: pull.snapshot(),
+	taskReason := reason
+	if len(disclosure) > 0 && disclosure[0] != "" {
+		taskReason = strings.TrimSpace(reason + "\n\n" + disclosure[0])
+	}
+	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: to, Task: taskReported(moved.issue, at, report, taskReason), TaskPull: pull.snapshot(),
 		Cause: heldCause(trigger, from, ended, replaced, reason), Open: open,
 		Summary: replaced.Summary, Verdict: replaced.Verdict, Readmission: readmissionIn(ctx, issue.Key)})
 }

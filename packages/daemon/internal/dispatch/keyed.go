@@ -108,14 +108,17 @@ func retriesUnderKey(status int, code string) bool {
 // (packages/envoy-client/src/dispatch-http.ts, isStoredKeyAnswer). A route whose run keeps its
 // failure stores its other 5xx too (storedAnswer), which no write of the daemon's is.
 func storedKeyAnswer(status int, code string) bool {
-	return status >= 400 && status < 500 && status != http.StatusUnauthorized &&
-		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests ||
-		status == http.StatusServiceUnavailable && code == CheckStatesUnsettled
+	return storedKeyStatus(status) || status == http.StatusServiceUnavailable && code == CheckStatesUnsettled
 }
 
-// VerdictOf is the verdict of err, the error a keyed write answered (HTTPClient.SetAcceptanceStatus):
-// nil is Landed, a *Error carries its answer's verdict, and every other error, a transport
-// failure among them, is Unsettled.
+func storedKeyStatus(status int) bool {
+	return status >= 400 && status < 500 && status != http.StatusUnauthorized &&
+		status != http.StatusRequestTimeout && status != http.StatusTooManyRequests
+}
+
+// VerdictOf is the verdict of err, the error a keyed write answered (HTTPClient.SetAcceptanceStatus,
+// HTTPClient.SetStatusAtKeyed): nil is Landed, a *Error carries its answer's verdict, and every
+// other error, a transport failure among them, is Unsettled.
 func VerdictOf(err error) Verdict {
 	if err == nil {
 		return Landed
@@ -125,4 +128,16 @@ func VerdictOf(err error) Verdict {
 		return Unsettled
 	}
 	return KeyedVerdict(answer.Status, answer.Code, answer.Echoed, answer.Replayed)
+}
+
+// Unlanded says whether err, the answer to one unkeyed write (HTTPClient.SetStatusAt,
+// HTTPClient.HandOver), is Dispatch's own refusal of that very request, which never lands: a 4xx
+// carrying one of Dispatch's codes, but a 401, a 408 and a 429, the statuses Dispatch's keyed
+// layer stores no verdict for (storedKeyStatus). A 5xx, a transport failure and a codeless 4xx of
+// whatever stands in front of Dispatch say nothing of whether the write landed. It says nothing of
+// any earlier request either: a write sent again after an answer that settled nothing may meet
+// the refusal its own first request's landing caused (ISSUE_CHANGED).
+func Unlanded(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Code != "" && storedKeyStatus(refusal.Status)
 }

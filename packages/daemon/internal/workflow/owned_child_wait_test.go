@@ -782,7 +782,8 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 			return engine.ReenterChild(ctx, tx, issue, RecordedFact(issue))
 		}},
 		{name: "next change", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {
-			return engine.StartNextChange(ctx, tx, issue, nil, ChangeInPlace(issue))
+			_, err := engine.StartNextChange(ctx, tx, issue, nil, ChangeInPlace(issue))
+			return err
 		}},
 		{name: "a write of the next generation that keeps the wait", refused: true,
 			advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {

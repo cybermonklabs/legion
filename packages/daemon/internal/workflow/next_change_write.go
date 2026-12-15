@@ -46,11 +46,12 @@ import (
 //  1. no write id: not matched, the fact takes dispatchIssue's path;
 //  2. the identity of this issue, not yet matched, and an observation the record has not applied:
 //     the ancestors in verifying are asked to read their checks where the fact changes what
-//     Dispatch shows (askAncestorsReadOnShownChange, dispatchIssue's own condition); the links the
-//     fact names are taken (takeLinks); the observation is recorded with the record's status kept
-//     (keepStatus), which records the todo Dispatch shows, so admission stops at its sequence fence
-//     and a later edit that still shows todo is an edit; the identity is matched at WriteSeq;
-//     consumed;
+//     Dispatch shows (askAncestorsReadOnShownChange, dispatchIssue's own condition); a request
+//     that waits for its merge read hears it as it hears every newer event of the issue
+//     (pendingRequestEvent), which asks one read of the links; the links the fact names are taken
+//     (takeLinks); the observation is recorded with the record's status kept (keepStatus), which
+//     records the todo Dispatch shows, so admission stops at its sequence fence and a later edit
+//     that still shows todo is an edit; the identity is matched at WriteSeq; consumed;
 //  3. the identity of this issue, matched at the fact's WriteSeq (the write's own event delivered
 //     again or replayed, the event of a write the boot listing matched, or a listing of the write
 //     whose event the consumer matched): an observation the record has not applied, a listing a
@@ -118,16 +119,20 @@ func (e *Engine) ownNextChangeWrite(ctx context.Context, tx pgx.Tx, issue record
 
 // recordOwnWrite records fact, an observation of the status of a next change's own todo write the
 // record has not applied, with no move of its status: the ancestors in verifying are asked to read
-// their checks where it changes what Dispatch shows (askAncestorsReadOnShownChange), the links it
-// names are taken where it names them at all (intake.DispatchIssue.LinksKnown, takeLinks), and the
-// observation is written with the record's status kept (keepStatus). Only the status is the
-// write's own, so only the status is held back: the links are Dispatch's, which a newer observation
-// names whole whatever its status does, and once this one is recorded the sequence fence keeps
-// every older event of the issue, and the links it names, out of the record. Taking the links can
-// move the issue on or write its row (judgeMergeWait), so the record is read again before the
-// observation is written over it.
+// their checks where it changes what Dispatch shows (askAncestorsReadOnShownChange), a request that
+// waits for its merge read hears it as dispatchIssue has every newer event heard
+// (pendingRequestEvent), the links it names are taken where it names them at all
+// (intake.DispatchIssue.LinksKnown, takeLinks), and the observation is written with the record's
+// status kept (keepStatus). Only the status is the write's own, so only the status is held back:
+// the links are Dispatch's, which a newer observation names whole whatever its status does, and
+// once this one is recorded the sequence fence keeps every older event of the issue, and the links
+// it names, out of the record. Taking the links can move the issue on or write its row
+// (judgeMergeWait), so the record is read again before the observation is written over it.
 func (e *Engine) recordOwnWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	if err := e.askAncestorsReadOnShownChange(ctx, tx, issue, fact); err != nil {
+		return err
+	}
+	if err := e.pendingRequestEvent(ctx, tx, issue, fact); err != nil {
 		return err
 	}
 	if fact.LinksKnown {

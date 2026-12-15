@@ -64,11 +64,16 @@ type Client interface {
 	IssueResultsAt(ctx context.Context, key, commit string) (IssueResults, error)
 	// SetStatusAt writes the issue's status as the daemon, fenced on the issue's sequence as the
 	// caller read it (issue.LastSeq), so a change Dispatch recorded since that read is refused
-	// ISSUE_CHANGED rather than written over. The daemon's own queued writes (the outbox's status
-	// row) and every route that writes a status for its caller (set_status, release_children,
-	// rerun_child) go through it; the todo that starts a next change goes marked
-	// (SetStatusMarked), and through it only where Dispatch does not serve that route.
+	// ISSUE_CHANGED rather than written over. The outbox's status row writes through it, but the
+	// todo that starts a next change goes marked (SetStatusMarked), and through it only where
+	// Dispatch does not serve that route.
 	SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error)
+	// SetStatusAtKeyed is SetStatusAt under key (IdempotencyKeyHeader), whose answer reads as a
+	// Verdict (VerdictOf): every status write the daemon makes for a caller who asked for it goes
+	// through it (api's sendOwnWrite; record.OwnWriteAsker names who asks), under the key it
+	// recorded with who asked before the write, and sends a write that did not settle again under
+	// that key.
+	SetStatusAtKeyed(ctx context.Context, issue Issue, status, key string) (Issue, error)
 	// SetAcceptanceStatus is SetStatusAt for the daemon's own acceptance of an issue, retro or
 	// done, sent with refuse_open_foreign_children: Dispatch refuses it while a child of another
 	// project is open under the issue (409 ForeignChildOpen, an *Error naming each in its Issues),

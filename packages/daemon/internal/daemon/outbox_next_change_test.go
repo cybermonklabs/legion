@@ -117,7 +117,9 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 // every request, a request after one whose outcome is unknown goes only once the events after that
 // request's sequence settled it, an answer that settles nothing goes back as an error that carries
 // no Dispatch code (so the permanent-refusal rule retries it), the router's 404 is written on PATCH
-// at once, and the outbox deletes no identity.
+// at once, each request, marked or on PATCH, holds the row of the daemon's fenced writes at the
+// reading it goes at, a reading another unsettled write holds is fenced before any request goes,
+// and the outbox deletes no identity.
 func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("call Dispatch POST /api/v2/issues/LEGION-208/status-writes: read tcp: connection reset by peer")
@@ -371,6 +373,12 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			r.wantAfters(7)
 			r.wantPatches(8)
 			r.wantLogged(outboxRouterNotFoundLine, 1)
+			// Each request holds the reading it went at: the router's 404 settles that the marked
+			// request at 7 never lands, so its row goes, and the PATCH at 8 records its own, naming no
+			// asker, so no route's asker below 8 is taken by its event.
+			if got, want := ownWriteRowsIn(t, r.pool, nextChangeKey), []string{`(8,todo,"","")`}; !slices.Equal(got, want) {
+				t.Fatalf("the rows of the daemon's fenced writes after the run = %q, want the PATCH's own at its read, %q", got, want)
+			}
 		})
 	})
 
@@ -606,6 +614,31 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			r.wantIdentity(7, 0)
 			r.wantLogged(nextChangeLandedLine, 0)
 		})
+	})
+
+	t.Run("O20 another write's unsettled row at the reading, fenced, the request at the read after the fence", func(t *testing.T) {
+		t.Parallel()
+		r := newNextChangeRig(t, markedAnswer{landed: true})
+		// A controller's set_status todo whose answer was lost holds the reading the row reads (api's
+		// sendOwnWrite records its row before it sends). The row's request does not go there, since
+		// its event would then take the controller's asker: it posts that write's fence, reads the
+		// issue again past it, and goes at the new reading under a row of its own.
+		controller := record.OwnWriteAsker{Issue: nextChangeKey, ReadingSeq: nextChangeSeq, Status: "todo", Requester: claim.RoleController,
+			Operation: "legion:set_status:" + nextChangeKey + ":unsettled"}
+		recordOwnWriteIn(t, r.pool, controller)
+		r.runner.dispatch = fencingDispatch{r.client}
+		r.wantFinished(r.run())
+		if !slices.Equal(r.client.messages, []string{controller.Fence()}) {
+			t.Fatalf("the row posted %q, want the controller's write's fence once, %q", r.client.messages, controller.Fence())
+		}
+		r.wantMarked(requestAt{seq: nextChangeSeq + 1})
+		r.wantIdentity(nextChangeSeq+1, 0)
+		r.wantPatches()
+		r.wantAfters()
+		r.wantLogged("outbox status write found another unsettled status write at its reading, fenced it, and reads the issue again", 1)
+		if got, want := ownWriteRowsIn(t, r.pool, nextChangeKey), []string{`(7,todo,controller,"")`, `(8,todo,"","")`}; !slices.Equal(got, want) {
+			t.Fatalf("the rows of the daemon's fenced writes after the run = %q, want the controller's as it stood and the row's own past the fence, %q", got, want)
+		}
 	})
 }
 

@@ -1353,6 +1353,17 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // any defect. No earlier release decodes the kind, so block A of the done-by-checks migration
 // deletes its unsent rows.
 //
+// A merge-unread notice names a closed issue whose request for new work waits because the merge
+// read could not tell whether its work merged (MergeUnreadNotice, workflow's tellMergeUnread): the
+// record holds no proof of its merge and the read found no candidate that answers, or the record
+// knows a merge without its base or its final head and the read of that pull request did not
+// confirm it, or a stage of the read failed three times. It names the issue and what the read waits
+// on, and, for a merge the record knows without its base or its final head, that pull request and
+// what the record lacks. A person ends the wait by a link or by a confirmation, and the controller
+// asks one. It is written once when the read ends so, and once each UTC day after while the request
+// stands (MergeRead.ToldAt). No earlier release decodes the kind, so the way back of migration
+// 20261207090000_request_asker deletes its unsent rows, as the way back of 20261201223438 does.
+//
 // A claim-write-refused notice names a claim whose write the store refused for good under
 // fault.ClaimWrite: the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
@@ -1379,6 +1390,7 @@ const (
 	ProjectResumedNotice    NoticeKind = "project-resumed"
 	IntakeGaveUpNotice      NoticeKind = "intake-gave-up"
 	ClosedCheckFailedNotice NoticeKind = "closed-check-failed"
+	MergeUnreadNotice       NoticeKind = "merge-unread"
 	ClaimWriteRefusedNotice NoticeKind = "claim-write-refused"
 	// ArchitectEscalationNotice is an architect's escalation to the controller (the `legion`
 	// tool's `escalate`, `POST /legion/v1/escalations`): Role is the architect, and Reason the
@@ -2596,15 +2608,15 @@ type BranchFrom struct {
 // next change (Issue.NextChange is the generation) and such a merge stands, and nil for any other
 // generation. It never reads the merge snapshot (Issue.Merge), which can be a linked merge of
 // another repository. The engine builds the row of every first phase here (workflow's
-// gateOpened), so the first phase of a next change queues a
-// row with From. Admit builds its two rows directly, with no From. The root a promotion opens a
-// tree for (admit's promoteHolds) stands on no next change: a queued root never ran, or a
-// re-admission took it back, a hand-over's among them, which clears Issue.NextChange (admit's
-// readmit), and a root on a next change kept its opened design gate, which says it ran
-// (QueuedRoot). A member past admitted that a re-admitted tree's first run brings back (admit's
-// startMidPhaseMembers) keeps its own generation, so it can stand on a next change: that change's
-// first phase queued its row with From already, and the later row, with none, moves no branch
-// GitHub has (the daemon's issueBranch).
+// gateOpened), and admission builds its two rows here too: the row of the root a promotion opens a
+// tree for (admit's promoteHolds, LineQueuedRoot) and the row of each member past admitted that a
+// re-admitted tree's first run brings back (admit's startMidPhaseMembers). Either can stand on a
+// next change: a root on the next change a request started waits in the line as a queued root
+// until that promotion (QueuedRoot, ran), and a member keeps its own generation. Such a change
+// queues two rows with the same From, the promotion's before its first phase's for a root, the
+// first phase's before the return's for a member, and the later row finds the branch where the
+// earlier one left it (the daemon's startBranchAtBase): at the base, which it leaves as it stands,
+// or left as someone's work, which the earlier row already told the owning architect of.
 func IssueBranchOf(issue Issue) IssueBranch {
 	row := IssueBranch{Generation: issue.Generation}
 	if issue.NextChange != 0 && issue.NextChange == issue.Generation && issue.NextChangeStart.Merged() {
@@ -2653,11 +2665,12 @@ func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
 // CloseRead reads Dispatch's states of the row's issue's checks (GET /api/v1/issues/{key}/results),
 // its children (dispatch.Client.IssueChildren) and the approval of its Verification document, and
 // carries them back as a fact the judge of the close reads. Generation is the generation the issue
-// stood at when the row was queued. The read carries back the generation of the issue record when
-// the read begins (the daemon's closeRead), so no reader of this release reads Generation. The
-// field stays because the outbox decodes a payload strictly and refuses an unknown field, so a row
-// an older daemon queued must still decode, and an older daemon tags its read with it. One row
-// stands for an issue at a time.
+// stood at when the row was queued. A waiting row can outlive that generation: the executor takes
+// the generation from its last issue snapshot before the first Dispatch call, after any merge
+// metadata completion, and keeps it throughout that read. No reader of this release uses the
+// payload's Generation. The field stays because the outbox decodes a payload strictly and refuses
+// an unknown field, so a row an older daemon queued must still decode, and an older daemon tags
+// its read with it. One waiting row stands for an issue at a time.
 type CloseRead struct {
 	Generation uint64 `json:"generation"`
 }
@@ -2677,16 +2690,23 @@ func (CloseWaitPublish) OutboxKind() OutboxKind { return OutboxKindCloseWaitPubl
 // waits on it: the issue's record shows no positive merge (MergeHistoryPartial or MergeHistoryNone),
 // so the door queued this read instead of a next change. Issue and Generation are the issue and
 // the generation the request was taken at. Requester is who asked (RequesterPerson,
-// claim.RoleController or claim.RoleArchitect), and Request the request's text. A later request by
-// a person writes its asker and its text over the row's; the apply of the read's fact reads both
-// from the row as it stands then. Progress is the read's saved stage, written by the executor
-// alone. One row stands for an issue at a time.
+// claim.RoleController or claim.RoleArchitect), and Request the request's text. Person is the
+// person who asked for a request of a person (Defect.Person), omitted where the door named none. A
+// later request by a person writes its asker, its text and its person over the row's; the apply of
+// the read's fact reads them from the row as it stands then. Progress is the read's saved stage,
+// written by the executor alone. ToldAt is when the project's controller was last told that the
+// read found nothing (MergeUnreadNotice), zero for never: written by the workflow alone, it keeps
+// that notice to once a UTC day. One row stands for an issue at a time. A release before ToldAt and
+// Person refuses a row that carries either (DisallowUnknownFields), and applies no read's answer,
+// so the way back of migration 20261207090000_request_asker deletes every merge_read row.
 type MergeRead struct {
 	Issue      string            `json:"issue"`
 	Generation uint64            `json:"generation"`
 	Requester  claim.Role        `json:"requester"`
 	Request    string            `json:"request"`
+	Person     string            `json:"person,omitempty"`
 	Progress   MergeReadProgress `json:"progress"`
+	ToldAt     time.Time         `json:"toldAt,omitzero"`
 }
 
 func (MergeRead) OutboxKind() OutboxKind { return OutboxKindMergeRead }
@@ -2729,10 +2749,10 @@ const MergeReadMaxFailures = 3
 // stage's next attempt after it. Reserved is an attempt reserved whose answer is not saved yet, and
 // Uncertain counts such attempts a crash left. MetadataReads counts the pull-request reads of
 // missing branch metadata of a known merge. Refreshes counts the doors' asks for one links read
-// each, which the executor's save never writes over (store.CheckpointMergeRead), and RefreshesRead
-// how many of them the executor's links reads answered: a refresh asked while a links read runs is
-// one more than that read answers, so it stays asked (RefreshAsked). No token or credential is kept
-// here.
+// each, which only RefreshMergeRead raises and the executor's save never writes over
+// (store.CheckpointMergeRead), and RefreshesRead how many of them the executor's links reads
+// answered: a refresh asked while a links read runs is one more than that read answers, so it
+// stays asked (RefreshAsked). No token or credential is kept here.
 type MergeReadProgress struct {
 	Stage         string               `json:"stage,omitempty"`
 	State         string               `json:"state,omitempty"`
@@ -4789,8 +4809,9 @@ func designReview(decision DecisionKind) bool {
 var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, claim.RoleArchitect}
 
 // validMergeRead refuses a merge read no row may carry: one of another issue than the row's, of no
-// generation, of an asker who cannot ask, or of no request's text, and a saved stage the executor
-// could not resume (validMergeReadProgress).
+// generation, of an asker who cannot ask, of no request's text, or naming a person on a request
+// the controller or an architect asked for, and a saved stage the executor could not resume
+// (validMergeReadProgress).
 func validMergeRead(issue string, value MergeRead) error {
 	switch {
 	case value.Issue == "" || value.Issue != issue:
@@ -4801,6 +4822,8 @@ func validMergeRead(issue string, value MergeRead) error {
 		return fmt.Errorf("a merge read's request was asked by a person, the controller or an architect, not %q", value.Requester)
 	case strings.TrimSpace(value.Request) == "":
 		return fmt.Errorf("a merge read carries the text of the request it waits on")
+	case value.Person != "" && value.Requester != RequesterPerson:
+		return fmt.Errorf("a merge read names the person who asked only for a request of a person, not one of %s", value.Requester)
 	}
 	return validMergeReadProgress(value.Progress)
 }
@@ -5291,8 +5314,9 @@ const (
 // (workflow's controllerMemoryGuardKill), a run of provider errors, whose session the
 // controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
 // after an issue closed by its checks, which the controller routes as it routes any defect
-// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), an issue whose next changes
-// reached a multiple of the round cap, where the controller decides whether the work goes on
+// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), a request awaiting a person's merge
+// evidence (MergeUnreadNotice, workflow's tellMergeUnread), or an issue whose next changes reached
+// a multiple of the round cap, where the controller decides whether the work goes on
 // (`next-change-count`, workflow's tellChangeCount). An escalation is an architect's hand-off:
 // the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
 // (ArchitectEscalationNotice). An alert is a fault of the deployment
@@ -5320,6 +5344,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	MemoryGuardKillNotice:     ClassWake,
 	ProviderErrorsNotice:      ClassWake,
 	ClosedCheckFailedNotice:   ClassWake,
+	MergeUnreadNotice:         ClassWake,
 	"next-change-count":       ClassWake,
 	"held":                    ClassEscalation,
 	ArchitectEscalationNotice: ClassEscalation,

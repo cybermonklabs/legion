@@ -176,13 +176,12 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // issue held for another task's hold); the lookup runs only where the copy names the phase the
 // hold came from (held_from), so a hold whose origin the record does not know, which began before
 // this release and which no move of it begins, reads no time an earlier hold left in the table
-// (Hold). Its last two columns are no columns of issues: the tasks of the plan rows of its
+// (Hold). Its last three columns are no columns of issues: the tasks of the plan rows of its
 // generation that stand at a join holding the reviewer's step (pods.JoinedReviewColumn), which
 // scanIssue reads as Issue.JoinedReviewTasks, and the read of the issue's running steps from those
-// plan rows (pods.RunningColumn), one row for each
-// task whose step runs, which scanIssue reads as Issue.Running. So issueColumns is no constant, and
-// each statement that selects it is a package variable built once (issueByKeySQL and those beside
-// each reader below), never text built again at every call.
+// plan rows (pods.RunningColumn), one row for each task whose step runs, which scanIssue reads
+// as Issue.Running, and whether a merge_read outbox row stands, read as Issue.MergeReadWaits.
+// Each statement selecting issueColumns is built once.
 var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
@@ -191,7 +190,8 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
-	pods.RunningColumn("issues.key", "issues.generation"))
+	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
+	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `')`)
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
 // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
@@ -1061,7 +1061,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -4625,10 +4625,11 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 
 // productionCheckColumns reads the look id's three columns and opened_generation, which an older
 // binary leaves null on a check it inserts, as the empty id, look 0, the zero time and generation 0.
+// result_floor defaults to 0 on rows an older binary inserts; its updates leave an existing floor.
 const productionCheckColumns = `issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, role, looks, look_open,
 	look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at, last, closed_at, outcome, failed_looks,
 	coalesce(look_id, ''), coalesce(look_id_look, 0), look_id_opened_at, coalesce(opened_generation, 0), relook_seq, generation, task,
-	owed_closes`
+	result_floor, owed_closes`
 
 func (s *Postgres) ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error) {
 	if openedAt.IsZero() {
@@ -4684,9 +4685,11 @@ func (s *Postgres) OpenProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, i
 
 // PutProductionCheck writes the whole check. The look id's columns and opened_generation are
 // written null for their zero values, as an older binary, which names none of them, leaves them on
-// a check it inserts. owed_closes is not null and defaults to the empty array, which an older
-// binary's insert takes, so a check that owes no close is written as that same empty array, which
-// scanProductionCheck reads back as none.
+// a check it inserts. result_floor only rises: an update keeps the greater of the stored floor and
+// the check's (record.ProductionCheck.ResultFloor), so no copy read before a report lowers it.
+// owed_closes is not null and defaults to the empty array, which an older binary's insert takes,
+// so a check that owes no close is written as that same empty array, which scanProductionCheck
+// reads back as none.
 func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
 	if check.Generation > maxInt64 {
 		return fmt.Errorf("put production check of %s: generation %d does not fit a bigint", check.Issue, check.Generation)
@@ -4698,6 +4701,9 @@ func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check Prod
 	if !check.LookIDOpenedAt.IsZero() {
 		lookIDOpenedAt = check.LookIDOpenedAt
 	}
+	if check.ResultFloor < 0 {
+		return fmt.Errorf("put production check of %s: result floor %d is negative", check.Issue, check.ResultFloor)
+	}
 	owedCloses := []byte("[]")
 	if len(check.OwedCloses) > 0 {
 		var err error
@@ -4708,9 +4714,9 @@ func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check Prod
 	_, err := tx.Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at,
 		role, looks, look_open, look_wake_at, last_wake_kind, last_wake_detail, last_wake_at, wake_at,
 		last, closed_at, outcome, failed_looks, look_id, look_id_look, look_id_opened_at, opened_generation, relook_seq, generation, task,
-		owed_closes)
+		result_floor, owed_closes)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, nullif($19::text, ''), $20,
-		nullif($21::text, ''), nullif($22::integer, 0), $23, nullif($24::bigint, 0), $25, $26, $27, $28)
+		nullif($21::text, ''), nullif($22::integer, 0), $23, nullif($24::bigint, 0), $25, $26, $27, $28, $29)
 		on conflict (issue, opened_at) do update set project = excluded.project, tree = excluded.tree, repo = excluded.repo,
 		pr_number = excluded.pr_number, merge_sha = excluded.merge_sha, bound_at = excluded.bound_at,
 		role = excluded.role, looks = excluded.looks, look_open = excluded.look_open, look_wake_at = excluded.look_wake_at,
@@ -4719,12 +4725,12 @@ func (s *Postgres) PutProductionCheck(ctx context.Context, tx pgx.Tx, check Prod
 		failed_looks = excluded.failed_looks, look_id = excluded.look_id, look_id_look = excluded.look_id_look,
 		look_id_opened_at = excluded.look_id_opened_at, opened_generation = excluded.opened_generation,
 		relook_seq = excluded.relook_seq, generation = excluded.generation, task = excluded.task,
-		owed_closes = excluded.owed_closes`,
+		result_floor = greatest(production_checks.result_floor, excluded.result_floor), owed_closes = excluded.owed_closes`,
 		check.Issue, check.Project, check.Tree, check.Repo, check.Number, check.MergeSHA, check.OpenedAt, check.BoundAt,
 		string(check.Role), check.Looks, check.LookOpen, check.LookWakeAt, check.LastWakeKind, check.LastWakeDetail, check.LastWakeAt,
 		check.WakeAt, check.Last, check.ClosedAt, string(check.Outcome), check.FailedLooks,
 		check.LookID, check.LookIDLook, lookIDOpenedAt, int64(check.OpenedGeneration), check.RelookSeq, int64(check.Generation), check.Task,
-		owedCloses,
+		check.ResultFloor, owedCloses,
 	)
 	if err != nil {
 		return fmt.Errorf("put production check of %s: %w", check.Issue, err)
@@ -4788,7 +4794,7 @@ func scanProductionCheck(row scanner) (*ProductionCheck, error) {
 		&role, &check.Looks, &check.LookOpen, &check.LookWakeAt, &check.LastWakeKind, &check.LastWakeDetail, &check.LastWakeAt,
 		&check.WakeAt, &check.Last, &check.ClosedAt, &outcome, &check.FailedLooks,
 		&check.LookID, &check.LookIDLook, &lookIDOpenedAt, &openedGeneration, &check.RelookSeq, &generation, &check.Task,
-		&owedCloses); err != nil {
+		&check.ResultFloor, &owedCloses); err != nil {
 		return nil, err
 	}
 	// The empty array is what nearly every check holds, so it reads as no owed close without a

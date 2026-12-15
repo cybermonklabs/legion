@@ -405,6 +405,9 @@ func readmissionRig(t *testing.T, suspend func(*supervisor, claim.Token)) (rt *f
 	}
 	readmit = func() {
 		t.Helper()
+		// The root closed with no merge in its record: a person's confirmation that its work never
+		// merged (D17) is what lets the todo take today's re-admission.
+		confirmOutboxNeverMerged(t, pool, root.Key)
 		applyFact(t, pool, "dispatch", "todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "todo",
 			Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
 		// The re-admission writes the mid-phase child's start owing a slot (admit's

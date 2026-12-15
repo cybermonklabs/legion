@@ -24,8 +24,8 @@ section can use the words without stopping to explain them.
 - **[Dispatch](/legion/dispatch/)** is where people and agents meet: the issue, its spec, the
   questions an agent asks you, the approvals, the messages and the status everyone reads. Legion
   never reads or writes a GitHub issue.
-- **GitHub** holds the code: one branch, `legion/<KEY>`, in the issue's repository, and each pull
-  request of the issue. Each issue targets one repository, the one Dispatch resolves for it (its
+- **GitHub** holds the code: the issue branch `legion/<KEY>`, the branches of its tasks, and its
+  pull requests. Each issue targets one repository, the one Dispatch resolves for it (its
   own, else its nearest ancestor's in its own project, else the project's default repository,
   which is set in Dispatch), which Legion records, with that repository's default branch as GitHub
   names it, when it first records the issue. The record then follows Dispatch: a later change of
@@ -194,10 +194,11 @@ first phase, so a child it files stops the child's phase in this way.
 
 ## Phase workers
 
-The daemon starts each phase's worker itself, one phase at a time, and runs only the phases of the
-steps the issue's [plan](#the-plan-of-an-issue) names, in the order the plan names them; the table
-below lists them in the order of the default steps. A role keeps
-its session between its assignments, and also after its issue leaves the workflow, so its next task reaches
+The daemon starts each task's phase workers itself and runs the steps of the issue's
+[plan](#the-plan-of-an-issue) in the order the plan names for that task. Independent tasks can run
+at the same time; a step that shares an agent with another task waits for that agent to be free.
+The table below lists the default steps. A role keeps its session between its assignments, and also
+after its issue leaves the workflow, so its next task reaches
 the same session. Under the Kubernetes runtime the pod is shorter-lived than the session: the
 daemon releases an issue's pod once no role of it has a turn in progress or a turn due for ten
 minutes and no working copy or bookmark of its workspace holds a commit that origin does not hold,
@@ -261,8 +262,12 @@ Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
-The owner writes the plan as the issue's `plan.md` document, with one `plan_task` block such as
-`:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
+A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their
+steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
+and review, and its attestation of their joined work gates the merge.
+
+The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
+such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
 starts: for a child, before `release_children` releases it, since a released child can start its
 first step in the next admission pass, which runs within one rest and one pass of the release (the
@@ -533,8 +538,9 @@ decision: it stays on the ask for the person who asked, and nothing wakes.
 A held root is not a parked one. Its work stopped because a worker's budget ran out
 ([Supervision](#supervision)), and it is still in the workflow. Setting it to `todo` releases the
 hold: the issue returns to the phase it was held from and that phase's worker starts again, with
-no new run of the tree. A root you parked, by contrast, starts a new run when you set it to
-`todo`.
+no new run of the tree. A root you parked before it closed runs again when you set it to `todo`:
+where its record shows that its work merged, that is one next change of it ([the close](#the-close));
+where its record shows no merge, it is a new run of its tree.
 
 ## The design gate
 
@@ -1010,8 +1016,27 @@ It moves no work back, for any cause, and holds neither the merge nor the close.
 Its task and its skill say where each defect goes.
 For an open issue whose own pull request merged, it reports a missing `before_merge` pass with `report_defect`.
 The checks themselves can still hold the close until their required passes stand.
+
+If the owner stops the task and restarts it with a revised plan, the restarted work takes the eligible reports of its generation.
+This applies when the task keeps its ID or a new task replaces it.
+The same applies when a person's `todo` on a root held for a stopped task restarts it at its first step.
+Legion records which task carries each report.
+Each later start of that task's first step names those reports, including a start held for open children, a start that waited for the tasks it needs, and a start after the task is stopped and restarted again.
+No other task's start names them.
+If a later version removes the task that carries reports, those reports are no longer carried.
+Where the version replaces the whole plan of a stopped task and so restarts its new tasks, the first new task carries them.
+Otherwise the next return of the generation carries them.
+On an open next change that has not passed its last step, Legion joins them to that change the next time it judges the change, as at the controller's tick or a read of its checks, if no return carried them first.
+It tells the owning architect, and that change's merge resolves them.
+Where neither a return nor such a join carries them, the merge leaves them open, and they start the next change after that merge.
+The restart raises the pass of a task whose work ran, not the issue generation.
+A replacement task starts at pass zero.
+That generation's merge resolves only the reports it carries, leaving unrelated reports open for later work.
+
 A next change for repository work opens a new pull request of the same issue, on the same branch `legion/<KEY>`.
-Legion first moves the branch to the head of the base of the merge the change starts from, the newest merge of the run in the issue's own repository; where the run merged nothing there, Legion does not move the branch, and makes it at the default branch only where GitHub has none.
+Legion starts from the newest merge of the run in the issue's own repository. Where the run merged
+nothing there, Legion does not move the branch, and makes it at the default branch only where GitHub
+has none. The conditions for moving an existing branch are below.
 It runs the default steps, or the steps of a plan that its owning architect gives before its first step.
 It asks no person to approve the design again.
 Its own pull request needs its own pass of each `before_merge` check.
@@ -1019,6 +1044,9 @@ A change's own pull request merged before the issue reaches `merging` still runs
 A change with no own pull request and only an external record corrected can use the independent-result route below.
 It starts only after the merge of the reviewed work, and after the merger's completion.
 A next change never starts while another one is open.
+A `todo` on a live tree's child whose next change runs does not restart it.
+The daemon keeps its generation, task, gates and carried reports, then reasserts the workflow status.
+The same rule applies to a newer `todo` recovered at boot.
 Legion stops no next change for a count: at each multiple of `review_round_cap` next changes, it
 tells the owning architect and the controller, and goes on.
 The tree's architect keeps its run through a next change of its root: its pending task and a
@@ -1087,6 +1115,47 @@ An own pull request merged before `merging` also keeps those steps.
 An initial code-free root whose work merges through its children still uses its existing empty-commit/pull-request procedure.
 An old pull request approval certifies no changed external evidence.
 
+A next change that opens no pull request can end when every reason it carries is resolved.
+Every reason, including a withdrawn report, still requires a counted verification-results read of the active change's generation.
+The read that created the change belongs to the prior generation and cannot end it.
+A read queued before the change can supply that fresh read if it starts after the change begins.
+A read already in progress when the change begins keeps its earlier generation and cannot end the change.
+Withdrawing a reason of an active change requests that read immediately, without waiting for an unrelated result event.
+A parked change stays parked: neither a withdrawal nor an already-queued read restarts it or requests a new read or work.
+
+A production failure needs a fresh production assessment at the merge the change retained, not just a new read of verification results.
+Recovery also requires a fresh read in the change's generation in which every check the production look runs passes.
+That set must be nonempty; a pass outside it cannot replace those passes or the bound assessment.
+Recording a result for an `after_merge` or `default_branch` Verification check with no `ci_check` requests that assessment while the change remains open.
+The daemon delivers its task to the checking role, using the production-check opening, look ID, pending wake and whole-check bound.
+The task names the carried production failures it assesses.
+Its delivery, retry after a failed checking claim, daemon recovery and fresh-session replacement keep the same change generation and retained merge.
+A failed assessment can be assessed again after another recorded result.
+Each fail report reads the check's own issue's Dispatch event-log position before applying, as does a final pending report that closes a current reassessment.
+Results at or below that report prefix, including the failed look's own result and sibling results recorded before it reported, request no new assessment of that retained merge across generations.
+The prefix is not an atomic cross-store close: another writer can commit after the read and before local close.
+If consumed after close, that result can request one eligible look; if consumed while the look is open, it is spent without another look on redelivery.
+Failure to obtain a positive position refuses the closing report so the caller can report again.
+Older rows and report facts have an unknown prefix, 0, and keep their unfenced trigger behavior until a new closing report supplies one.
+
+Pending and failed assessments preserve the change's unfinished work, including a planner at work or a wait for an open child.
+If the checking claim later takes a phase task, that task owns its failure; a remembered assessment does not.
+An assessment wake cannot retry a failed or held phase worker.
+
+A final pending report closes the assessment as `not_run`, which also proves no recovery.
+A later recorded result can request another look of that assessment without ending the change first.
+Redelivery and repeated reads start no assessment loop.
+An old pass, a pass of another merge, or a report naming another assessment or a superseded look proves no recovery.
+The current look can still report after its timeout until another look replaces it.
+
+Once a fresh pass and a fresh verification-results read resolve every carried reason, the change ends in `verifying` at the same generation.
+Its own tasks end, but no child's work is cancelled.
+Legacy records with no failure merge or assessment identity cannot establish this no-pull-request recovery; a corrective merge still ends their change normally.
+
+If the change instead opens and merges a corrective pull request, that merge ends the retained-merge assessment.
+The assessment keeps its actual failed or `not_run` outcome, but no longer holds the corrective merge's close or starts another change.
+The corrective merge needs its own production pass, and every ordinary check of the same generation still needs its pass.
+
 ### What changes a check, and who else closes an issue
 
 Only a new version of the Verification document that a person approves removes or rewords a check,
@@ -1105,10 +1174,50 @@ to take the running issues' links), the child stays held and the set-back says w
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.
-After the close, Legion opens nothing for the issue but the
-[retro after a close](#the-retro-after-a-close).
+At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
+A later request for new work can start the next change described below.
 A `fail` recorded later on an issue that Legion closed by its checks sends the controller one
 notice, `closed-check-failed`.
+
+**New work on a merged issue.**
+A request for new work on a closed issue whose work merged starts one next change of it, never a
+new run of its tree.
+A request is a person's, an operator's or the controller's `todo`; an architect's `rerun_child`, or
+its `release_children` of a parked child; or a person's approval of a parked root's spec.
+A `todo` on an issue in `verifying` is a request too.
+The approved design gate, the branch and the other issues' work stay.
+Before the change ends, its owner writes the requested work as checks of the Verification document
+that run after the merge.
+It reads that work in the comment that begins `Reopened after an early close:`, or else in the
+reason of whoever asked.
+A request of a person ends with no pull request only on that person's `done`.
+Another person's `done`, or a session's, closes the issue and leaves that request open.
+Legion's message on the issue names each request left open and who ends it: that person sets the
+issue to `icebox`, then to `done`, which starts no change.
+The next request on the issue carries an open request on.
+A request that waits for its merge read, or that Legion keeps for a child its tree cannot place
+yet, ends the same way.
+Where Legion could not tell who asked, as for a `todo` a session wrote or one through the
+operator's grant, any person's own `done` ends the request.
+A request of the controller or of an architect ends so when the owner withdraws it with evidence
+that the work is done.
+Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'
+results in Dispatch, and on GitHub.
+Where it finds none, it starts nothing and tells the controller (`merge-unread`).
+A person then ends the wait in one of two ways.
+They link the merged pull request to the issue (`dispatch issue-update --external-links`).
+A link counts only in the issue's own repository, or in the one Dispatch resolves it to.
+Or they confirm that the work never merged: they set the issue to `backlog`, then `todo`, in
+Dispatch.
+A `backlog` by anyone else leaves the issue closed, so its next `todo` waits again.
+A `backlog` that Legion reads only in its boot listing is that person's own where the issue's event log shows the person made that change, so it confirms that the work never merged.
+Where the log shows no person, it names nobody and leaves the issue closed.
+That holds for the operator's `legion issue status` too: under `controller: operator`, the
+controller's agent holds the operator token as well.
+For a closed issue, only that confirmation runs the tree again whole, as a new generation from its
+architect.
+An issue parked before it closed is no closed issue: where its record shows no merge, its `todo`
+runs its tree again as a new generation, from its architect.
 
 ## The production check
 
@@ -1237,8 +1346,9 @@ Closing a root yourself
 from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
 that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a
 workspace lives as long as the pod it was provisioned in, and the next pod provisions it again
-from that branch. Setting a done root back to `todo` runs it again as a new generation, starting
-from its architect.
+from that branch. Setting a done root back to `todo` starts one next change of it where its work
+merged, and runs its tree again as a new generation, from its architect, only where a person
+confirmed that its work never merged ([the close](#the-close)).
 
 ## The retro after a close
 

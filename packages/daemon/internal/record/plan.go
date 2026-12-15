@@ -275,7 +275,8 @@ type ReturnCounts struct {
 // The issue alone stores a start held for open children (Issue.ChildrenWait).
 // StepWait and StepWaitSince describe a start waiting for its join or its agent.
 // JoinAttempt fences the result of that join. A move or stop ends the wait, but keeps its attempt.
-// WaitedStart stores the work that the waiting start must send when the join or agent is ready.
+// WaitedStart stores the work that the waiting start must send when the join or agent is ready,
+// or the reason and re-admission a task at no act keeps for its first start (KeepStartAtNoAct).
 // JoinReported and JoinReturnTo are what the task keeps of the reports of the steps that run
 // together at its place (ReportJoinedStep, RetractJoinedReport, store migration
 // 20261203095600_join_reports): the place of each step of that join whose report the join has taken,
@@ -342,11 +343,14 @@ type PlanTask struct {
 // a task's first start, whose text names no own pull request and whose actual start resolves it.
 // It is false for legacy work, whatever phase StepWaitFrom names. Readmission is the
 // person's re-admission the start names (SuperviseRequest.Readmission, plan_tasks.start_readmission),
-// kept so the start after the wait names it too; it is also what the
-// first start of a task a person's todo on its held root left waiting at no act names, which the
-// task's row keeps until that start (SetStartReadmission, workflow's waitAtNoAct and startReady).
-// Each is empty, or false, or nil, where the start held none of it, and the zero WaitedStart is the
-// row of every task whose step waited for nothing since its last move.
+// kept so the start after the wait names it too.
+// StartReason and Readmission also keep the next first start of a task waiting at no act
+// (KeepStartAtNoAct, workflow's waitAtNoAct and startReady): a restart waiting for unfinished needs
+// keeps its reason, and a person's todo on a held root keeps that re-admission; the defects a return
+// carries for the task stay on their own rows (Defect.CarriedTask), which that start reads too.
+// That start reads both before moving the task clears them. Each field is empty, false or nil
+// where the start kept none of it, and the zero WaitedStart is the row of every task that kept no
+// start since its last move.
 type WaitedStart struct {
 	StepWaitFrom   phase.Phase
 	StartReport    string
@@ -1597,6 +1601,17 @@ func (s *Postgres) DeletePlan(ctx context.Context, tx pgx.Tx, issue string, gene
 // later version that removes a task writes. Only a waiting or a stopped task is removed, since a
 // later version changes nothing that runs or ran; a name that is neither, or that the plan does not
 // hold, is refused, naming it.
+//
+// It also gives back the carry of each open reported defect the generation carries for a removed
+// task (Defect.CarriedTask, workflow's carryReturn): carried_by and carried_task are cleared, so
+// the defect is a reason of the generation again, which the next return carries. On an open next
+// change, the change's next judge joins it to that change where the change has not passed its last
+// step and no return carried it before (workflow's joinReasons, D7): the change carries it with no
+// task, the owning architect is told, and the change's merge marks it merged. Otherwise only a
+// return tells its work about such a defect, so a task the version adds beside the others, whose
+// start names none of it, does not resolve it at the merge: where no return carries it, the merge
+// leaves it open, and the change after the merge carries it. A carry that names no task, a next
+// change's or a check's among them, is never given back.
 func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error {
 	describe := fmt.Sprintf("delete tasks %v of the plan of %s at generation %d", tasks, issue, generation)
 	rows, err := tx.Query(ctx, `delete from plan_tasks where issue = $1 and generation = $2 and task = any($3)
@@ -1617,9 +1632,15 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 	if len(kept) > 0 {
 		return fmt.Errorf("%s: the plan holds no waiting or stopped task %v", describe, kept)
 	}
-	if len(deleted) > 0 {
-		noteRecordWrite(ctx)
+	if len(deleted) == 0 {
+		return nil
 	}
+	if _, err := tx.Exec(ctx, `update defects set carried_by = null, carried_task = ''
+		where issue = $1 and carried_by = $2 and kind = '`+string(DefectKindDefect)+`' and carried_task = any($3) and `+openDefect,
+		issue, int64(generation), deleted); err != nil {
+		return fmt.Errorf("%s: give back the carries of the removed tasks: %w", describe, err)
+	}
+	noteRecordWrite(ctx)
 	return nil
 }
 

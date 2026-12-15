@@ -91,7 +91,7 @@ func appliedFactKinds(t *testing.T) []string {
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
 			DispatchResultChanged
 			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound HandoffComplete
-			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeSnapshotRead
+			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeRead MergeSnapshotRead MergeUnread
 			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
@@ -101,7 +101,7 @@ func appliedFactKinds(t *testing.T) []string {
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
 			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
-			LingerDeadline OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
+			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
 	}
 	for file, baseline := range baselines {
 		actual := bySource[file]
@@ -336,6 +336,9 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		keeps        string
 		then         func(t *testing.T, pr record.PullRequest)
 		lingerClosed bool
+		// rises is the issue whose generation the fact raises, by a re-admission or a next change
+		// it starts, "" for none.
+		rises string
 	}
 	none := func(*testing.T, *pgxpool.Pool, *Admission, intake.Handler) {}
 	parked := parkFinishingTree
@@ -347,13 +350,28 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		}
 		return fact
 	}
+	// The closed root holds no merge in its record, so its todo is a request that waits for its
+	// merge read (D17): a person's confirmation that its work never merged re-admits it as today,
+	// and otherwise the read's answer starts its next change.
+	neverMerged := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
+		closed(t, pool, admission, engine)
+		confirmNeverMerged(t, pool, finishedRoot)
+	}
+	waitsForItsRead := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
+		closed(t, pool, admission, engine)
+		apply(t, pool, admission, "root-asked-again", issueFact(finishedRoot, "todo"), engine)
+		mnwWaits(t, pool, finishedRoot, 1, record.RequesterPerson)
+	}
 	moves := map[string][]row{
 		"DispatchIssue": {
 			{name: "a person parks a child", arrange: none, fact: issueFact(planning, "backlog"), leaves: planning},
 			{name: "a person parks the root, and its tree lingers", arrange: none, fact: issueFact(finishedRoot, "backlog"), leaves: finishedRoot},
 			{name: "a person sets a running child back to todo", arrange: none, fact: issueFact(planning, "todo"), leaves: planning},
-			{name: "a person reopens the closed root, and the tree is promoted again", arrange: closed, fact: issueFact(finishedRoot, "todo")},
+			{name: "a person reopens the closed root, and the tree is promoted again", arrange: neverMerged, fact: issueFact(finishedRoot, "todo"), rises: finishedRoot},
 		},
+		"MergeRead": {{name: "the merge read finds the closed root's merge, and its next change starts", arrange: waitsForItsRead, source: "outbox",
+			fact: intake.MergeRead{Issue: finishedRoot, Generation: 1, Merge: record.Merge{Number: 1, Head: "head-1", SHA: "merge-1", Base: "main",
+				Repo: "acme/widgets", MergedAt: fixedNow}}, rises: finishedRoot}},
 		"BackwardMove": {{name: "the implementer moves its retro back", arrange: none,
 			fact: intake.BackwardMove{Issue: inRetro, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "redo"}, leaves: inRetro}},
 		// The route builds each architect's request with its owner and the run it read (api's
@@ -425,12 +443,15 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
 				pool, admission, engine := seedFinishingTree(t)
 				tc.arrange(t, pool, admission, engine)
-				var before, kept record.Issue
+				var before, kept, risen record.Issue
 				if tc.leaves != "" {
 					before = issue(t, pool, tc.leaves)
 				}
 				if tc.keeps != "" {
 					kept = issue(t, pool, tc.keeps)
+				}
+				if tc.rises != "" {
+					risen = issue(t, pool, tc.rises)
 				}
 				source := tc.source
 				if source == "" {
@@ -443,6 +464,11 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					after := issue(t, pool, tc.leaves)
 					if at, _ := standsAt(after); at == stepPlaces[record.StandsAt(before)] && after.Generation == before.Generation {
 						t.Fatalf("%s left %s in %s at generation %d, want it out of the step it stood in", kind, tc.leaves, record.StandsAt(after), after.Generation)
+					}
+				}
+				if tc.rises != "" {
+					if after := issue(t, pool, tc.rises); after.Generation <= risen.Generation {
+						t.Fatalf("%s left %s in %s at generation %d, want a generation above %d", kind, tc.rises, after.Phase, after.Generation, risen.Generation)
 					}
 				}
 				if tc.keeps != "" {
@@ -506,8 +532,8 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.TaskConfirmed{},
 		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
 		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.TaskJoined{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
-		// An older issue's merge read, which names no issue here, so it moves nothing.
-		intake.MergeRead{},
+		// A merge read's end with no answer names no issue here, so it moves nothing.
+		intake.MergeUnread{},
 		intake.ForwardMergeComputed{},
 		// A role's report of a defect and the architect's withdrawal of one, which name no issue
 		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.

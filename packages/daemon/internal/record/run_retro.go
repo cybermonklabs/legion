@@ -16,8 +16,8 @@ import (
 // RetroOutcome is how a retro Legion ran as a task of no phase, after its issue's close or beside
 // its merge, ended: the retro's own report took it (RetroOutcomePassed), or something other than a
 // report ended it (RetroOutcomeStopped): the 24-hour bound, a `todo` that put the issue back in
-// the workflow, or the merger's return of the issue out of merging. It is "" while the retro is
-// open, and in a row that holds no retro of no phase.
+// the workflow, the merger's return of the issue out of merging, or the start of a next change of
+// the issue. It is "" while the retro is open, and in a row that holds no retro of no phase.
 type RetroOutcome string
 
 const (
@@ -28,8 +28,8 @@ const (
 // RetroEndCause is what ended a retro of no phase: its report (RetroEndReport), its bound
 // (RetroEndBound), the issue's return to `todo` (RetroEndTodo), the merger's return of the issue
 // out of merging (RetroEndReturn), or the start of a next change of the issue, which takes it into
-// a new generation while an earlier run's retro beside the merge is open (RetroEndNextChange). It
-// is "" exactly where the outcome is, while the retro is open.
+// a new generation while an earlier run's retro, beside the merge or after the close, is open
+// (RetroEndNextChange). It is "" exactly where the outcome is, while the retro is open.
 type RetroEndCause string
 
 const (
@@ -37,10 +37,12 @@ const (
 	RetroEndBound  RetroEndCause = "bound"
 	RetroEndTodo   RetroEndCause = "todo"
 	RetroEndReturn RetroEndCause = "return"
-	// RetroEndNextChange is the end of a run's open retro beside the merge at the start of the
-	// issue's next change (workflow's StartNextChange), which leaves verifying for a new generation
-	// whose issue takes no task of that retro (RetroTaskHolds), as RetroEndReturn is the end of one
-	// at the merger's return out of merging.
+	// RetroEndNextChange is the end of a run's open retro of no phase at the start of the issue's
+	// next change (workflow's StartNextChange), which takes the issue into a new generation whose
+	// issue takes no task of that retro (RetroTaskHolds), as RetroEndReturn is the end of a retro
+	// beside the merge at the merger's return out of merging. The retro it ends is the one beside
+	// the merge where the change leaves verifying, or the one after the close where a request for
+	// new work starts the change at done.
 	RetroEndNextChange RetroEndCause = "next_change"
 )
 

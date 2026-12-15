@@ -11,7 +11,8 @@
 // the order its case names. Where Dispatch marks the write with its UUID, the event moves nothing: no
 // generation, change, phase, status, gate or hold of the child, and no re-entry notice. Where the
 // proxy answers the router's 404, as a Dispatch that does not serve the route does, the row writes on
-// PATCH at its read sequence with no UUID and waits for nothing, and the event takes main's path.
+// PATCH at its read sequence with no UUID and waits for nothing, and the event takes the path of a
+// todo with no write id, which keeps the child's running change (the workflow's keepNextChange).
 package daemon
 
 import (
@@ -84,8 +85,9 @@ type nextChangeWriteRig struct {
 	change *heldStatusRow
 	row    record.OutboxRow
 	// promoted is what the child stood at once admission promoted its change, before the change's
-	// todo read Dispatch.
-	promoted nextChangeStanding
+	// todo read Dispatch, and promotedPhases its phase rows then.
+	promoted       nextChangeStanding
+	promotedPhases []record.PhaseRow
 }
 
 // nextChangeStanding is what the child on its next change holds that the event of the change's own
@@ -178,6 +180,11 @@ func (r *nextChangeWriteRig) startChange() {
 		return nil
 	})
 	r.promoted = r.standing()
+	r.read(func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		r.promotedPhases, err = r.records.Phases(ctx, tx, r.child)
+		return err
+	})
 	if r.promoted.nextChange != 2 || r.promoted.changes != 1 {
 		t.Fatalf("%s once its change is promoted = %+v, want change 2 open, its first", r.child, r.promoted)
 	}
@@ -470,28 +477,33 @@ func (r *nextChangeWriteRig) awaitPatchedTodo(after int64) doneByChecksEvent {
 	return found
 }
 
-// reenteredAsOnMain fails the test unless the child took main's path for the event of a todo the
-// row wrote on PATCH, which carries no UUID, after the change's promotion: the child re-entered its
-// tree at generation 3 with no change open, and the architect was told of the re-entry.
-func (r *nextChangeWriteRig) reenteredAsOnMain() {
+// keptRunningChange fails the test unless the child kept its running change through event, the
+// event of the todo the row wrote on PATCH, which carries no UUID, after the change's promotion.
+// The daemon applies that event, which takes the path of a todo with no write id: a todo on a
+// child whose next change runs asks for the work that change does already (the workflow's
+// keepNextChange). The child stands as it stood once promoted, with the phase rows it had then,
+// and no architect was told of a re-entry (movedNothing). The identity of the change's todo is kept
+// and never matched: no event carries it.
+func (r *nextChangeWriteRig) keptRunningChange(event doneByChecksEvent) {
 	t := r.t
 	t.Helper()
-	r.awaitIssue(r.child, "main's path for the event of the todo written on PATCH", func(issue api.Issue) error {
-		if issue.Generation != 3 {
-			return fmt.Errorf("it stands at generation %d in %s, want main's re-entry at generation 3", issue.Generation, issue.Phase)
-		}
-		return nil
+	r.awaitApplied("the event of the todo written on PATCH", r.child, func(applied doneByChecksEvent) bool { return applied.ID == event.ID })
+	r.movedNothing("the event of the todo written on PATCH")
+	var phases []record.PhaseRow
+	r.read(func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		phases, err = r.records.Phases(ctx, tx, r.child)
+		return err
 	})
-	if row := r.issueRow(r.child); row.NextChange != 0 {
-		t.Fatalf("%s re-entered at generation %d with change %d open, want main's run with no change", r.child, row.Generation, row.NextChange)
+	if !reflect.DeepEqual(phases, r.promotedPhases) {
+		t.Fatalf("the phase rows of %s after the event of the todo written on PATCH = %+v, want them as they stood once its change was promoted, %+v",
+			r.child, phases, r.promotedPhases)
 	}
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the architect told of "+r.child+"'s re-entry", func() bool {
-		return len(r.reentryTold()) > 0
-	})
 	if id := r.identity(); id == nil || id.MatchedSeq != 0 {
-		t.Fatalf("the identity of %s's change's todo is %+v after main's path, want it kept and never matched: no event carries it", r.child, id)
+		t.Fatalf("the identity of %s's change's todo is %+v after the event of the todo written on PATCH, want it kept and never matched: no event carries it", r.child, id)
 	}
-	t.Logf("%s took main's path: it re-entered its tree at generation 3 with no change, and its architect was told: %v", r.child, r.reentryTold())
+	t.Logf("%s kept its running change through the event of the todo written on PATCH: generation %d in %s with change %d open, and no architect was told of a re-entry",
+		r.child, r.promoted.generation, r.promoted.phase, r.promoted.nextChange)
 }
 
 // On the real surface: admission's promotion of a child's next change comes before the event of the
@@ -746,8 +758,8 @@ func (r *nextChangeWriteRig) rowsOf(kind record.StatusRowKind) int {
 // router's 404 (routerNotFoundBody) and forwards nothing. The row writes on PATCH, with no UUID, at
 // the sequence it read, in the same run: no event came after that sequence, so the PATCH's fence
 // passes, and the row waits for no deploy. Dispatch shows the change's todo, whose event carries no
-// UUID, and the event takes main's path: the child re-enters its tree at the next generation. Only
-// the event of a write Dispatch marks moves nothing.
+// UUID and takes the path of any todo with no write id, which keeps the child's running change
+// (keptRunningChange). The marked identity stays unmatched.
 func TestARouterNotFoundWritesOnPatchAsMainDoesAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newNextChangeWriteRig(t, nil)
@@ -772,7 +784,7 @@ func TestARouterNotFoundWritesOnPatchAsMainDoesAgainstScratchDispatch(t *testing
 	if failed, told := r.logged(outboxRowFailedLine), r.logged(outboxRouterNotFoundLine); failed != 0 || told != 1 {
 		t.Fatalf("the row failed %d times and logged the router's 404 %d times, want it written on PATCH in the run the 404 answered, logged once", failed, told)
 	}
-	r.reenteredAsOnMain()
+	r.keptRunningChange(event)
 }
 
 // The rollout, the first answer of a Dispatch that does not serve the marked write lost: the proxy
@@ -780,7 +792,7 @@ func TestARouterNotFoundWritesOnPatchAsMainDoesAgainstScratchDispatch(t *testing
 // 404 to the retry. The retry reads the events after the sequence the first request was fenced on,
 // finds none, and sends the marked write again at that sequence; at the router's 404 it writes on
 // PATCH at that same sequence S, with no UUID, which no later event has passed. Dispatch shows the
-// change's todo, and its event takes main's path.
+// change's todo, and its event keeps the child's running change (keptRunningChange).
 func TestALostRouterNotFoundThenAnotherWritesOnPatchAtTheReadSequenceAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newNextChangeWriteRig(t, nil)
@@ -805,5 +817,5 @@ func TestALostRouterNotFoundThenAnotherWritesOnPatchAtTheReadSequenceAgainstScra
 	if failed, told := r.logged(outboxRowFailedLine), r.logged(outboxRouterNotFoundLine); failed != 1 || told != 1 {
 		t.Fatalf("the row failed %d times and logged the router's 404 %d times, want one failure, the lost request, and the PATCH in the run the 404 answered", failed, told)
 	}
-	r.reenteredAsOnMain()
+	r.keptRunningChange(event)
 }

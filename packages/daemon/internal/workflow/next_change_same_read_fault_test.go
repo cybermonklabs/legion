@@ -147,8 +147,8 @@ func (s *sameReadFaultStore) PutDefect(ctx context.Context, tx pgx.Tx, defect re
 	return id, err
 }
 
-func (s *sameReadFaultStore) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) error {
-	if err := s.Store.CarryDefects(ctx, tx, issue, generation, ids); err != nil {
+func (s *sameReadFaultStore) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, ids []int64) error {
+	if err := s.Store.CarryDefects(ctx, tx, issue, generation, task, ids); err != nil {
 		return err
 	}
 	if issue == waitRoot && len(ids) > 0 {

@@ -32,6 +32,7 @@ var wantControllerNoticeClasses = map[NoticeKind]NoticeClass{
 	MemoryGuardKillNotice:     ClassWake,
 	ProviderErrorsNotice:      ClassWake,
 	ClosedCheckFailedNotice:   ClassWake,
+	MergeUnreadNotice:         ClassWake,
 	"next-change-count":       ClassWake,
 	ClaimWriteRefusedNotice:   ClassAlert,
 	"session-store-fault":     ClassAlert,

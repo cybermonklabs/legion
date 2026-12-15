@@ -86,8 +86,12 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 //
 // At the gate's opening of a next change, each task's first start names each reason the change
 // carries, whatever its kind (carriedByChange, withChangeReasons, D7), as transition's start names
-// them on a run with no plan rows: each task the change starts works on what the change is for.
-// Every other start names no reason, and reads none.
+// them on a run with no plan rows. Every first start names the reason its own task kept while
+// waiting at no act (waitAtNoAct), and the reported defects the generation carries for that task
+// from a return (carriedForTask, withCarried), read from the record: a restart that waited for
+// unfinished needs, and a later restart after a stop of the waiting task, both name them. A sibling
+// names none, and the gate's opening names none twice, since the change's carry names no task. A
+// child wait keeps that same disclosure.
 func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, trigger TriggerKind, cause string) error {
 	if stored == nil {
 		return nil
@@ -98,14 +102,22 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			ready = append(ready, row.Task)
 		}
 	}
+	if len(ready) == 0 {
+		return nil
+	}
 	// opening holds until the first task the gate's opening starts has written the plan node and
 	// the notice, each once.
 	opening := trigger == TriggerGateOpened
-	changing, err := e.carriedByChange(ctx, tx, trigger, issue)
+	carried, err := e.carriedByChange(ctx, tx, trigger, issue)
 	if err != nil {
 		return err
 	}
-	startReason := withChangeReasons("", changing)
+	// No start below writes a carry of another ready task (carryReturn carries for the task it
+	// returns), so one read serves every task's list.
+	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+	if err != nil {
+		return err
+	}
 	written := issue
 	// readAgain reads the issue and the plan again after a write of a task that wrote the issue
 	// too, the hold of a start, so the next task reads both as written.
@@ -145,19 +157,22 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if len(steps) == 0 {
 			return fmt.Errorf("start task %s of %s: its line %v holds no first step", id, issue.Key, s.walk.Line)
 		}
-		// The person's re-admission a held root's release left on the task's row for this start
-		// (waitAtNoAct), read before the task's arrival at its first step clears it.
+		// The reason and person's re-admission this task kept at no act (waitAtNoAct), read before
+		// its arrival or child hold moves it to its first step and clears them.
+		var startReason string
 		var readmission *record.Readmission
 		if row, ok := stored.TaskOf(id); ok {
+			startReason = row.StartReason
 			readmission = row.Readmission
 		}
+		startReason = withChangeReasons(withCarried(startReason, carriedForTask(open, s.issue, id)), carried)
 		if trigger != TriggerGateOpened {
-			open, _, err := e.childrenHoldingTaskStart(ctx, tx, s, steps[0])
+			holding, _, err := e.childrenHoldingTaskStart(ctx, tx, s, steps[0])
 			if err != nil {
 				return err
 			}
-			if len(open) > 0 {
-				if err := e.holdFirstStep(ctx, tx, s, steps[0], cause, open, readmission); err != nil {
+			if len(holding) > 0 {
+				if err := e.holdFirstStep(ctx, tx, s, steps[0], cause, startReason, holding, readmission); err != nil {
 					return err
 				}
 				if err := readAgain(); err != nil {
@@ -185,8 +200,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		}
 		// The first start of a task names no pull request, as the move out of admitted never named
 		// one, and no report (firstStartPull), though its step's record still starts at the task's
-		// head; its reason names what a next change carries (startReason, changing), and is empty for
-		// every other start.
+		// head. Its reason names the change and the defects carried for this task.
 		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from, StartReason: startReason, Readmission: readmission}, firstStartPull); err != nil {
 			return err
 		}
@@ -211,13 +225,11 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // guard holds the start its row chose (holdForChildren): the task, which waits for that step, moves
 // to it, running (moveTask), and the issue moves to awaiting_children in place of the start
 // (awaitChildren), holding it on the task's row with the task the step's worker would have been
-// given, composed as startReady's start composes it (task) and naming no pull request of its own,
-// beside the row the first-start rule resolves for that start, or a known absence (resolvedFirst),
-// which the return's run, start commit and snapshot use; cause, what made the task ready, as what
-// the start was for; and readmission, the person's re-admission the task's row kept for that start
-// (waitAtNoAct), which the return's start names. No role is started, and no step ends, since the
-// task stood at no act.
-func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause string, open []record.OpenChild,
+// given, composed with its disclosure reason and naming no pull request of its own, beside the
+// row the first-start rule resolves (resolvedFirst), which the return's run, start commit and
+// snapshot use. The cause says what made the task ready, and readmission names the person's
+// re-admission kept on the task's row (waitAtNoAct). No role starts, and no step ends.
+func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause, reason string, open []record.OpenChild,
 	readmission *record.Readmission) error {
 	from := s.at()
 	moved := s
@@ -237,6 +249,6 @@ func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, firs
 	// The wait is written on the issue as the task stood, its task where the move put it.
 	waiting := s
 	waiting.walk = moved.walk
-	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, ""), TaskPull: pull.snapshot(),
+	return e.awaitChildren(ctx, tx, waiting, from, childrenHold{Start: first, Task: task(moved.issue, at, record.PhaseRow{}, reason), TaskPull: pull.snapshot(),
 		Cause: cause, Open: open, Readmission: readmission})
 }

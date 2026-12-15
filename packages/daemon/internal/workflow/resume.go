@@ -23,7 +23,8 @@ import (
 // pull request already merged is one a release before left there, and the merge will never come
 // again, so the boot takes it as the merge would have (closeMerged): the issue waits in verifying,
 // where its close waits for the issues beneath it and its checks, and no running child is
-// suspended under a mass of lingers. Each issue in verifying is then read again and judged.
+// suspended under a mass of lingers. The sweep then reads and judges verifying issues and
+// each open next change that is not parked (checksJudged).
 //
 // Second, the status repair (correctStatuses): every issue the daemon works whose recorded
 // Dispatch status is not the status of its phase gets the Dispatch status write that corrects it,
@@ -125,7 +126,7 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 // takes no link of an issue that left the workflow; and a check opened then would open while that
 // pull request holds the close. The boot's fact takes those links first (takeBootLinks), and its
 // sweep then takes every merge held here and judges every issue in verifying, asking a read of
-// each, which opens its checks (sweepMerged, judgeEachVerifying). It is called once, before any
+// each, which opens its checks (sweepMerged, judgeEachOnChecks). It is called once, before any
 // fact applies; an engine never told it holds nothing.
 func (e *Engine) AwaitBoot(source, eventID string) {
 	e.bootSource, e.bootEvent = source, eventID
@@ -457,20 +458,19 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // (record.Store.MergeRunPullRequestRow), which that task takes (pullRequestScope), so a merged pull
 // request of another task of its plan takes nothing. A release before left such an issue in
 // merging, waiting for the issues beneath it, and so does a merge this process applied before its
-// boot's fact (AwaitBoot); the boot moves it into verifying, whose close waits for those issues as
-// a term (closeMerged; D16, door 4). Each is re-read before its move: a child's close may have
-// moved the merged issues above it. An issue it moves is told close-waits once, at that move. The
-// sweep skips merges recorded as merges into the branches of other issues' pull requests
-// (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose merge a pull
-// request of its set still holds (closeMerged, dispatch://INFRA-5910 D4). Then it reads again,
-// completes the merge snapshot of each issue in verifying whose snapshot is not complete
-// (record.Merge.Complete) from its merged row (completeSnapshotFromRow), since a release before
-// could enter verifying with none, and judges each issue that stands in verifying
-// (judgeEachVerifying): a read whose row a restart stopped runs again as the durable row it is,
-// and one queued where none stands answers a read the release before never made. The read the
-// boot asks of an issue whose snapshot its row could not complete fills the fields that row lacks
-// from GitHub (daemon's closeRead). Nothing is told again of a wait that stood in verifying before
-// the boot.
+// boot's fact (AwaitBoot); the boot moves it into verifying, whose close
+// waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
+// child's close may have moved the merged issues above it. An issue it moves is told close-waits
+// once, at that move. The sweep skips merges recorded as merges into the branches of other issues'
+// pull requests (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
+// merge a pull request of its set still holds (closeMerged). Then it reads again, completes the
+// merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
+// from its merged row (completeSnapshotFromRow), since a release before could enter verifying with
+// none, and recovers eligible close and open-change judgments (judgeEachOnChecks). A read whose
+// row a restart stopped runs again as the durable row it is. Recovery queues a read where none
+// waits and makes a waiting one due now. The read the boot asks of an issue whose snapshot its row
+// could not complete fills the fields that row lacks from GitHub (daemon's closeRead). Nothing is
+// told again of a wait that stood in verifying before the boot.
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
@@ -531,5 +531,5 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 	}
-	return e.judgeEachVerifying(ctx, tx, issues)
+	return e.judgeEachOnChecks(ctx, tx, issues)
 }

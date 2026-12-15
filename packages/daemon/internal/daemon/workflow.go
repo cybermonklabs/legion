@@ -2705,28 +2705,45 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// (listingAncestry); each listed issue's fact carries that chain, or that setter, to admission.
 	// The records are what say which arm a summary takes, and what keep judges a summary against,
 	// so they are read with that walk once for the whole listing, before any summary is judged.
+	//
+	// A listed issue's status write a caller asked for whose event the listing would pass over is
+	// applied first, as its event, from Dispatch's event log (catchUpListedOwnWrites): the listing
+	// names no actor, so in that event's place it would make the request a person's. The records
+	// are read after it, so they hold what it applied. An issue whose log that read cannot decode,
+	// whose log page the Dispatch client cannot read, or whose read Dispatch answers with a 5xx is
+	// left out of admission's decision with an ERROR line naming it, and the listing goes on; a write
+	// the catch-up leaves pending (a RetryLater) is logged at Info and left out the same way, and
+	// every other failure of the catch-up fails the listing.
+	held, err := w.catchUpListedOwnWrites(ctx, issues)
+	if err != nil {
+		return nil, nil, err
+	}
 	var records map[string]*record.Issue
 	var walk ancestry
-	var err error
 	if keep != nil || len(issues) > 0 {
 		if records, walk, err = w.listingAncestry(ctx, issues); err != nil {
 			return nil, nil, err
 		}
 	}
+	// Every kept summary is in scope, an issue left out of admission's decision below too: scope
+	// feeds the copy of Dispatch's issues, the claims the boot releases, and the boot refill's check
+	// of which keys the listing holds.
 	scope := make([]dispatch.IssueSummary, 0, len(issues))
-	listed := make([]intake.DispatchIssue, 0, len(issues))
+	for _, summary := range issues {
+		if keep == nil || keep(records, summary) {
+			scope = append(scope, summary)
+		}
+	}
+	decides, err := w.personsMoveDecide(ctx, records, scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	listed := make([]intake.DispatchIssue, 0, len(scope))
 	// leftOut is each recorded issue this listing leaves out of admission on a failed read of the
 	// write of its listed status (listedWriteLeftOut), with what the retry after the boot owes it
 	// once the listing commits.
 	leftOut := map[string]listedWriteOwed{}
-	for _, summary := range issues {
-		if keep != nil && !keep(records, summary) {
-			continue
-		}
-		// Every kept summary is in scope, an issue left out of admission's decision below too:
-		// scope feeds the copy of Dispatch's issues, the claims the boot releases, and the boot
-		// refill's check of which keys the listing holds.
-		scope = append(scope, summary)
+	for _, summary := range scope {
 		fact := intake.ListedIssue(summary)
 		labelledTriageRoot := fact.LabelledTriageRoot()
 		switch {
@@ -2764,12 +2781,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// from the status change it shows, where listedWrite reads one. A person's proven move
 			// carries that change's sequence (intake.DispatchIssue.StatusMoveSeq), so it bypasses the
 			// edit test when it returns to the last observed Dispatch status only while the record
-			// has not applied that change when the fact applies (workflow's statusMoved).
+			// has not applied that change when the fact applies (workflow's statusMoved). It names
+			// that person too (intake.DispatchIssue.PersonActor), as the change's own event would, so
+			// a request it makes keeps who asked, and a done or a backlog it shows is that person's.
 			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
 			// its record and identity as they stand, and owes it to the retry after the boot;
 			// every other failed read fails the listing (listedWriteLeftOut says which is which).
 			if recorded := records[summary.Key]; recorded != nil {
-				change, err := w.listedWrite(ctx, *recorded, fact)
+				change, err := w.listedWrite(ctx, *recorded, fact, decides[summary.Key])
 				if w.listedWriteLeftOut(summary.Key, err) {
 					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
@@ -2780,7 +2799,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				if change != nil {
 					fact.DaemonActor = change.DaemonActor
 					if change.Actor.Person() {
-						fact.StatusMoveSeq = change.Seq
+						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
 					}
 					if change.WriteID != "" {
 						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
@@ -2906,8 +2925,15 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		if !boot {
 			reconcile = w.admission.Recover
 		}
-		var err error
-		if refused, err = reconcile(ctx, tx, listed, target, position); err != nil {
+		// A write the catch-up still left pending, one whose writer has not had Dispatch's answer
+		// yet or whose issue's event log the catch-up could not read, keeps its issue out of
+		// admission's decision: the listing's actorless view must not stand in for the event that
+		// says who asked, which applies when it arrives.
+		decided, err := w.outsidePendingOwnWrites(ctx, tx, listed, held)
+		if err != nil {
+			return err
+		}
+		if refused, err = reconcile(ctx, tx, decided, target, position); err != nil {
 			return err
 		}
 		return settle(ctx, tx)

@@ -54,21 +54,19 @@ const (
 // each created with a spec, seeds the daemon's store of proof with each issue at admitted with no
 // design gate and no pull request (seedAdmitted), boots the daemon at Dispatch and registers each
 // tree's architect. Nothing of an issue starts until its gate opens (firstStep). The walk's steps act
-// on the first issue until on moves them.
-func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project) *ownerStepsRig {
+// on the first issue until on moves them. configure runs before boot after all issues are seeded.
+func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, configure ...func(*ownerStepsRig)) *ownerStepsRig {
 	t.Helper()
 	r := seededOwnerStepsRig(t, proof, dispatch, issues, project, newStepRecordsGitHub(t))
+	for _, setup := range configure {
+		setup(r)
+	}
 	r.boot()
 	r.registerArchitects()
 	return r
 }
 
-// seededOwnerStepsRig is newOwnerStepsRig up to the boot, with github the GitHub its daemon will
-// read: Dispatch holds the run's project and its issues, and the daemon's store holds each issue at
-// admitted (seedAdmitted). It returns with the walk on the last issue. A test that needs more of
-// the issues in the store, or in the stand-ins the daemon reads, before the boot adds it then
-// (issueBranchAfterMergeLive's seedHistory). A rig that boots the daemon its own way (tasksRig)
-// boots it and then registers the architects (registerArchitects).
+// seededOwnerStepsRig prepares the issues before boot, with the supplied GitHub stand-in.
 func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, github *stepRecordsGitHub) *ownerStepsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
@@ -112,8 +110,7 @@ func seededOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatc
 	return r
 }
 
-// registerArchitects registers each tree's architect, whose launch the boot relaunched
-// (seedAdmitted), and moves the walk's steps to the first issue.
+// registerArchitects registers each tree's architect after boot.
 func (r *ownerStepsRig) registerArchitects() {
 	r.t.Helper()
 	for _, issue := range r.issues {
@@ -376,10 +373,41 @@ func (r *ownerStepsRig) launchesOfRole(role claim.Role) []string {
 // run <run>`, in key order: by its place and its count.
 func (r *ownerStepsRig) stepStarts() []string {
 	r.t.Helper()
+	return r.stepStartsOf(r.key)
+}
+
+// stepStartsOf reads the persistent step starts of key in key order.
+func (r *ownerStepsRig) stepStartsOf(key string) []string {
+	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from step_starts where issue = $1
-		order by task, kind, place, starts`, r.key)
+		order by task, kind, place, starts`, key)
 	if err != nil {
-		r.t.Fatalf("read the step starts of %s: %v", r.key, err)
+		r.t.Fatalf("read the step starts of %s: %v", key, err)
+	}
+	defer rows.Close()
+	var all []string
+	for rows.Next() {
+		var task, kind, run string
+		var place int
+		var starts int64
+		if err := rows.Scan(&task, &kind, &place, &starts, &run); err != nil {
+			r.t.Fatal(err)
+		}
+		all = append(all, fmt.Sprintf("%s %s %d starts %d run %s", task, kind, place, starts, run))
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatal(err)
+	}
+	return all
+}
+
+// stepStartsOfGeneration reads only the starts of the named generation.
+func (r *ownerStepsRig) stepStartsOfGeneration(key string, generation uint64) []string {
+	r.t.Helper()
+	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from step_starts
+		where issue = $1 and generation = $2 order by task, kind, place, starts`, key, generation)
+	if err != nil {
+		r.t.Fatalf("read the step starts of %s at generation %d: %v", key, generation, err)
 	}
 	defer rows.Close()
 	var all []string

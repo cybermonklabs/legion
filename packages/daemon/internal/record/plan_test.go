@@ -2,6 +2,7 @@ package record_test
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -565,6 +566,84 @@ func TestDeleteTasksRemovesTheirStepsAndLeavesTheRest(t *testing.T) {
 			t.Fatalf("the plan after task a was deleted = %#v, want task b and its step alone: %#v", got, want)
 		}
 	})
+}
+
+// A carry writes the task a return carries a reported defect for, and every other carry writes no
+// task over whatever an earlier carry left; only a reported defect a change carries names a task.
+// DeleteTasks gives back the carry of each open reported defect its generation carries for a task it
+// removes: carried_by and the task are cleared, so the defect is a reason again. It gives back no
+// other task's carry, no carry that names no task (a next change's, a check's), and no carry of
+// another generation.
+func TestDeleteTasksGivesBackOnlyTheCarriesOfTheTasksItRemoves(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
+	b := tasks[0]
+	b.Task, b.Needs, b.Merges = "b", nil, false
+	bStep := PlanStep{Issue: planIssue, Generation: 1, Task: "b", Position: 1, Role: planStepOne, Type: "implementation"}
+	head := strings.Repeat("a", 40)
+	reported := func(text string) Defect {
+		return Defect{Issue: planIssue, Generation: 1, Kind: DefectKindDefect, Text: text, Role: claim.RoleMerger, Head: head, ReportedAt: planGivenAt}
+	}
+	ids := map[string]int64{}
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issueFixture(planIssue), phase.Admitted)
+		putPlan(t, tx, v, append(tasks, b), append(steps, bStep))
+		for _, name := range []string{"of a", "of b", "of the change", "of a, then the change", "of a at generation 2"} {
+			id, err := records.PutDefect(ctx, tx, reported(name))
+			must(t, err)
+			ids[name] = id
+		}
+		check := Defect{Issue: planIssue, Generation: 1, Kind: DefectKindCheck, Text: "c-done failed", Check: "c-done", Result: "result-1",
+			ReportedAt: planGivenAt, CarriedBy: 1}
+		id, err := records.PutDefect(ctx, tx, check)
+		must(t, err)
+		ids["a check's"] = id
+		must(t, records.CarryDefects(ctx, tx, planIssue, 1, "a", []int64{ids["of a"], ids["of a, then the change"]}))
+		must(t, records.CarryDefects(ctx, tx, planIssue, 1, "b", []int64{ids["of b"]}))
+		must(t, records.CarryDefects(ctx, tx, planIssue, 1, "", []int64{ids["of the change"], ids["of a, then the change"]}))
+		must(t, records.CarryDefects(ctx, tx, planIssue, 2, "a", []int64{ids["of a at generation 2"]}))
+	})
+	for _, refused := range []Defect{
+		{Issue: planIssue, Generation: 1, Kind: DefectKindRequest, Text: "a request", Role: claim.RoleController, ReportedAt: planGivenAt,
+			CarriedBy: 1, CarriedTask: "a"},
+		func() Defect { d := reported("uncarried"); d.CarriedTask = "a"; return d }(),
+	} {
+		inTx(t, st, func(tx pgx.Tx) {
+			if _, err := records.PutDefect(ctx, tx, refused); err == nil {
+				t.Fatalf("PutDefect took %+v, want it refused: only a reported defect a change carries names a task", refused)
+			}
+		})
+	}
+	carries := func() map[string]string {
+		t.Helper()
+		got := map[string]string{}
+		inTx(t, st, func(tx pgx.Tx) {
+			open, err := records.OpenDefects(ctx, tx, planIssue)
+			must(t, err)
+			for name, id := range ids {
+				for _, defect := range open {
+					if defect.ID == id {
+						got[name] = fmt.Sprintf("%d/%s", defect.CarriedBy, defect.CarriedTask)
+					}
+				}
+			}
+		})
+		return got
+	}
+	if got, want := carries(), map[string]string{"of a": "1/a", "of b": "1/b", "of the change": "1/", "of a, then the change": "1/",
+		"of a at generation 2": "2/a", "a check's": "1/"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the carries (carried_by/task) = %v, want %v: each carry writes its task, the change's none", got, want)
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.DeleteTasks(ctx, tx, planIssue, 1, []string{"a"}))
+	})
+	if got, want := carries(), map[string]string{"of a": "0/", "of b": "1/b", "of the change": "1/", "of a, then the change": "1/",
+		"of a at generation 2": "2/a", "a check's": "1/"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the carries after task a was removed = %v, want %v: only a's carry of generation 1 given back", got, want)
+	}
 }
 
 // MoveTask writes where one task stands and its state, the place one function of the walk keeps
