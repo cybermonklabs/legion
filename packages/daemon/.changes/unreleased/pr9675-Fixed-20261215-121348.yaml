@@ -8,4 +8,4 @@ body: |-
     plugin is stale now gets its refusal before the relaunch stops the process that registered.
 time: 2026-12-15T12:13:48.000000000Z
 custom:
-    Issue: LINUX-2471
+    Issue: pr9675
