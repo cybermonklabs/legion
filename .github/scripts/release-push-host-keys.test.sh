@@ -32,11 +32,13 @@ echo "Case: the host keys release-push.sh pins are the ones github.com serves"
 pinned=$(sed -n 's/^github\.com //p' "$release_push" | sort)
 check "release-push.sh pins github.com host keys" "$([ -n "$pinned" ] && echo true || echo false)"
 # ssh-keyscan writes the keys on standard output, as `github.com <type> <key>`, and its own
-# comment and error lines on standard error, which the log shows when no key came back.
+# comment and error lines on standard error. The log shows those when it fails, returns no key,
+# or returns keys other than the pins: a connection for one key type can drop while ssh-keyscan
+# still exits 0 with the other two, which would otherwise read as a rotated key.
 status=0
 served=$(ssh-keyscan -T 15 -t ed25519,ecdsa,rsa github.com 2> "$work/keyscan.err") || status=$?
 served=$(sed -n 's/^github\.com //p' <<<"$served" | sort)
-if [ -z "$served" ]; then sed 's/^/    /' "$work/keyscan.err"; fi
+if [ -z "$served" ] || [ "$status" != 0 ]; then sed 's/^/    /' "$work/keyscan.err"; fi
 check "ssh-keyscan read github.com's host keys (exit $status)" "$([ -n "$served" ] && echo true || echo false)"
 if [ -n "$served" ]; then
   check "the pinned keys are the keys github.com serves" "$(is "$pinned" "$served")"
@@ -45,6 +47,10 @@ if [ -n "$served" ]; then
     comm -23 <(printf '%s\n' "$pinned") <(printf '%s\n' "$served") | sed 's/^/    /'
     echo "  served, and not pinned:"
     comm -13 <(printf '%s\n' "$pinned") <(printf '%s\n' "$served") | sed 's/^/    /'
+    if [ "$status" = 0 ]; then
+      echo "  ssh-keyscan's own lines:"
+      sed 's/^/    /' "$work/keyscan.err"
+    fi
   fi
 fi
 
