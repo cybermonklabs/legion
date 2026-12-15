@@ -5,9 +5,10 @@ body: |-
     `addComment`) by a hash of the session, the issue and the text, gives each attempt a random
     id, and ends the comment with the hidden marker `<!-- legion-key: <id> -->`, which shows in the
     comment's raw markdown. It journals the attempt before sending. A run of the same comment whose
-    earlier attempt has no answer keeps that id and first reads the issue's comments of the last 15
-    minutes; where one carries the marker, the relay answers with that comment and posts nothing. A
-    comment posted again after an answered one goes through, with an id of its own.
+    earlier attempt has no answer keeps that id, waits for GitHub's list to catch up and reads the
+    issue's comments until it finds the one carrying the marker, which it answers with, posting
+    nothing. Where none carries it, the comment is posted under the same attempt. A comment posted
+    again after an answered one goes through, with an id of its own.
 time: 2026-12-15T03:41:05Z
 custom:
     Issue: INFRA-4192

@@ -81,7 +81,7 @@ type ghRelay struct {
 }
 
 func newGhRelays(stderr io.Writer, call *ghCallRecord) *ghRelays {
-	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call, writes: newGhKeyedWrites(call.env)}
+	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call, writes: newGhKeyedWrites(call.env, stderr)}
 }
 
 // child takes ghChildEnviron's result BEFORE GH_CONFIG_DIR is replaced. In particular, the
@@ -288,6 +288,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 			if capture != nil {
 				_, _ = capture.Write(buffer[:n])
 			}
+			write.observe(buffer[:n])
 		}
 		if readErr != nil {
 			if readErr != io.EOF {

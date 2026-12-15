@@ -131,12 +131,14 @@ func (p *captureProxy) relayTake() []ghRelayCapturedRequest {
 // ghRelayReply is an upstream response. Conditional answers 304 only for the validator of
 // this response; Headers are deliberately not merged into the cached response on a 304.
 // A sequence consumes every member but its last, which repeats. Close sends no HTTP answer.
+// Delay holds the answer back, as a slow GitHub does.
 type ghRelayReply struct {
 	Status      int
 	Headers     http.Header
 	Body        string
 	Conditional bool
 	Close       bool
+	Delay       time.Duration
 }
 
 func (p *captureProxy) relayReplies(host, method, uri string, replies ...ghRelayReply) {
@@ -171,6 +173,9 @@ func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request, body 
 		p.relayAnswers[key] = replies[1:]
 	}
 	p.mu.Unlock()
+	if reply.Delay > 0 {
+		time.Sleep(reply.Delay)
+	}
 	if reply.Close {
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err == nil {

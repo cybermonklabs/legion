@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 )
@@ -29,27 +30,68 @@ const ghKeyedWindow = 15 * time.Minute
 // ghKeyedKeep is how long a session's journal keeps an attempt, and a journal no session wrote.
 const ghKeyedKeep = 24 * time.Hour
 
-// ghKeyedPages bounds the pages of an issue's comments a run reads for an earlier attempt's.
+// ghKeyedSettle is how long after an attempt's latest send a run of it again waits before it looks
+// for what that send made: GitHub can answer a request of its own timeout (10 s) and make the
+// comment after that answer.
+const ghKeyedSettle = 15 * time.Second
+
+// ghKeyedLook is how long a run waits between looks.
+const ghKeyedLook = 5 * time.Second
+
+// ghKeyedLag is how long after an attempt's latest send a run of it keeps looking for the comment
+// that send made before it sends again: GitHub's list has lagged a write it had taken by 79 s in
+// this deployment (`.github/scripts/dispatch-worker-image.sh`), and a run that sent again on the
+// first empty list would make the comment twice. It bounds how long the relay holds the agent's
+// own gh, which waits for this answer.
+const ghKeyedLag = 180 * time.Second
+
+// ghKeyedSkew is the margin a look takes against GitHub's own clock: a comment GitHub stamped a
+// little before this box's reading of the send is still looked at.
+const ghKeyedSkew = time.Minute
+
+// ghKeyedJournalBound bounds a journal write made after gh has GitHub's answer, which gh's exit
+// must not cut short (the relay's close waits for this handler).
+const ghKeyedJournalBound = 10 * time.Second
+
+// ghKeyedPages bounds the pages of comments a run reads for an earlier attempt's.
 const ghKeyedPages = 10
+
+// ghKeyedCommentsPage is how many comments a page of either read holds. GitHub's REST page of 100
+// issue comments has measured about 13 KB a comment, which a page of 100 can take past the
+// relay's read bound (ghRelayReplayBound).
+const ghKeyedCommentsPage = 20
+
+// ghCommentRuneBound is GitHub's bound on a comment's text, which it refuses a longer body with
+// ("Body is too long (maximum is 65536 characters)").
+const ghCommentRuneBound = 65536
+
+// ghKeyedMarkerRunes is how many characters the marker a keyed comment ends with takes.
+const ghKeyedMarkerRunes = len("\n\n<!-- legion-key: ") + 16 + len(" -->")
 
 // ghIssueComments is the REST path of an issue's or a pull request's comments.
 var ghIssueComments = regexp.MustCompile(`^/repos/[^/]+/[^/]+/issues/[0-9]+/comments$`)
 
+// ghAddCommentCall is the one call of addComment a run keys: of the variable `$input`, under no
+// alias, which a query holds once. gh's own CommentCreate (`gh pr comment`, `gh issue comment`)
+// sends that call.
+var ghAddCommentCall = regexp.MustCompile(`addComment\s*\(\s*input\s*:\s*\$input\s*\)`)
+
 // ghCommentEdgeNode is the one shape of an addComment answer a run rebuilds from the comment an
 // earlier attempt made: commentEdge's node and some of its fields, which ghCommentNodeFields
-// names. gh's own CommentCreate (`gh pr comment`, `gh issue comment`) selects its url alone.
+// names. gh's own CommentCreate selects its url alone.
 var ghCommentEdgeNode = regexp.MustCompile(`addComment\s*\(\s*input\s*:\s*\$input\s*\)\s*\{\s*commentEdge\s*\{\s*node\s*\{([^{}]*)\}\s*\}\s*\}`)
 
 // ghCommentNodeFields are the fields of a comment ghCommentEdgeNode's node may select.
 var ghCommentNodeFields = map[string]bool{"id": true, "url": true, "body": true, "createdAt": true, "databaseId": true}
 
-// ghKeyedComments is the query that reads a subject's newest comments for an earlier attempt's.
-const ghKeyedComments = `query LegionKeyedComments($id: ID!) { node(id: $id) { ` +
-	`... on Issue { comments(last: 100) { nodes { id url body createdAt databaseId } } } ` +
-	`... on PullRequest { comments(last: 100) { nodes { id url body createdAt databaseId } } } } }`
+// ghKeyedComments is the query that reads a subject's comments for an earlier attempt's, a page at
+// a time, newest first: a page before the cursor $before, or the newest page where it is null.
+const ghKeyedComments = `query LegionKeyedComments($id: ID!, $page: Int!, $before: String) { node(id: $id) { ` +
+	`... on Issue { comments(last: $page, before: $before) { pageInfo { hasPreviousPage startCursor } nodes { id url body createdAt databaseId } } } ` +
+	`... on PullRequest { comments(last: $page, before: $before) { pageInfo { hasPreviousPage startCursor } nodes { id url body createdAt databaseId } } } } }`
 
 // errGhKeyedRead is a read of a keyed write's earlier attempt that did not reach GitHub, or whose
-// answer was lost or could not be read.
+// answer was lost, cut at the read bound or could not be read.
 var errGhKeyedRead = errors.New("the read did not reach GitHub, or its answer could not be read")
 
 // ghKeyedWrites is one agent session's journal of the comments `legion gh` relays, which GitHub
@@ -59,11 +101,11 @@ var errGhKeyedRead = errors.New("the read did not reach GitHub, or its answer co
 // subject) and its body, and each attempt of it an id of 16 random hex digits. The body ends with
 // the hidden marker `<!-- legion-key: <id> -->`, which shows in the comment's raw markdown and
 // carries nothing of the session, the issue or the text. The journal holds each key's latest
-// attempt, written before the write is sent, and marks it answered once gh has GitHub's whole
-// answer. A write whose earlier attempt has no answer keeps that attempt's id and first reads the
-// comments of the last ghKeyedWindow for one carrying its marker, and answers gh with that one
-// instead of writing again. A write after an answered one is a deliberate second post: it gets an
-// id of its own, so a run of it again never takes the first one's comment for its own.
+// attempt, written before the write is sent, and marks it answered once gh has an answer that says
+// what GitHub did with it. A write whose earlier attempt has no answer keeps that attempt's id and
+// first looks for the comment that attempt made (look), and answers gh with it instead of writing
+// again. A write after an answered one is a deliberate second post: it gets an id of its own, so a
+// run of it again never takes the first one's comment for its own.
 //
 // The journal is `<state home>/legion-gh/writes/<session>.json`, kept by the rules every store of
 // `legion gh` holds (gh_state.go). A session with no id, or a state home that is not absolute, has
@@ -72,22 +114,23 @@ type ghKeyedWrites struct {
 	dir, session string
 	uid          int
 	now          func() time.Time
+	stderr       io.Writer
 }
 
-func newGhKeyedWrites(env map[string]string) *ghKeyedWrites {
+func newGhKeyedWrites(env map[string]string, stderr io.Writer) *ghKeyedWrites {
 	session := agentSession(env)
 	base := xdgstate.StateHome(func(name string) string { return env[name] })
 	if session == "" || !filepath.IsAbs(base) {
 		return nil
 	}
-	return &ghKeyedWrites{dir: filepath.Join(base, "legion-gh", "writes"), session: session, uid: os.Getuid(), now: time.Now}
+	return &ghKeyedWrites{dir: filepath.Join(base, "legion-gh", "writes"), session: session, uid: os.Getuid(), now: time.Now, stderr: stderr}
 }
 
-// ghKeyedWrite is one keyed comment the relay is about to send.
+// ghKeyedWrite is one keyed write the relay is about to send.
 type ghKeyedWrite struct {
 	writes *ghKeyedWrites
 	// key names the write in the journal, and attempt is its attempt: its id and when it was
-	// first sent.
+	// last sent.
 	key     string
 	attempt ghKeyedAttempt
 	// path is a REST post's comments path; subject and fields are a GraphQL addComment's subject
@@ -96,6 +139,9 @@ type ghKeyedWrite struct {
 	fields        []string
 	// earlier says the attempt was sent before, within ghKeyedWindow, and has no answer.
 	earlier bool
+	// seen is the head of the answer gh was given, up to ghRelayReplayBound, which a GraphQL
+	// write reads to tell an addComment GitHub made from one it refused (made).
+	seen bytes.Buffer
 }
 
 // ghKeyedJournal is a session's journal file: each key's latest attempt.
@@ -112,10 +158,16 @@ type ghKeyedAttempt struct {
 // prepare keys request, a POST gh sent for GitHub's API whose body ghRelayReplayable kept, where it
 // is a comment: it journals the attempt and ends the comment's body with the attempt's marker. It
 // answers nil, and leaves request as it was, for any other request, a body it cannot read as a
-// comment, a GraphQL addComment whose input is no `$input` variable, and a session with no journal.
-// A journal it cannot write is reported on stderr, and the write goes on unkeyed.
+// comment, a GraphQL document whose one unaliased addComment of `$input` it does not find, a text
+// the marker would take past GitHub's bound, and a session with no journal. A journal it cannot
+// write is reported on stderr, and the write goes on unkeyed.
 func (w *ghKeyedWrites) prepare(request *http.Request, stderr io.Writer) *ghKeyedWrite {
 	if w == nil || request.Method != http.MethodPost || !strings.EqualFold(request.URL.Hostname(), "api.github.com") || request.GetBody == nil {
+		return nil
+	}
+	// The path decides before the body is read: gh's own reads are GraphQL POSTs too.
+	comments := ghIssueComments.MatchString(request.URL.Path)
+	if !comments && request.URL.Path != "/graphql" {
 		return nil
 	}
 	reader, err := request.GetBody()
@@ -129,10 +181,10 @@ func (w *ghKeyedWrites) prepare(request *http.Request, stderr io.Writer) *ghKeye
 	write := &ghKeyedWrite{writes: w}
 	var mark func() []byte
 	switch {
-	case ghIssueComments.MatchString(request.URL.Path):
+	case comments:
 		write.path = request.URL.Path
 		mark = write.readREST(body)
-	case request.URL.Path == "/graphql":
+	case bytes.Contains(body, []byte("addComment")):
 		mark = write.readAddComment(body)
 	}
 	if mark == nil {
@@ -173,12 +225,27 @@ func (k *ghKeyedWrite) readREST(body []byte) func() []byte {
 	}
 }
 
-// readAddComment is readREST for a GraphQL request whose query is an addComment of the variable
-// `$input`, which names the comment's subject and its text: the write is keyed by its subject.
+// ghAddsOneComment says whether query holds one call of addComment, of the variable `$input` and
+// under no alias: the one shape a run can rebuild an answer for. A query with another call, or
+// with the call under an alias (`posted: addComment(…)`) or as a field of another name, is not
+// one.
+func ghAddsOneComment(query string) bool {
+	calls := ghAddCommentCall.FindAllStringIndex(query, 2)
+	if strings.Count(query, "addComment") != 1 || len(calls) != 1 {
+		return false
+	}
+	before := strings.TrimRight(query[:calls[0][0]], " \t\n\r")
+	return before == "" || !strings.ContainsAny(before[len(before)-1:], ":_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+}
+
+// readAddComment is readREST for a GraphQL request whose query holds one unaliased addComment of
+// the variable `$input` (ghAddCommentCall), which names the comment's subject and its text: the
+// write is keyed by its subject. A document with another call of addComment, or one under an
+// alias, is left as it is: its answer could not be rebuilt in the shape it asked for.
 func (k *ghKeyedWrite) readAddComment(body []byte) func() []byte {
 	var document map[string]json.RawMessage
 	var query string
-	if json.Unmarshal(body, &document) != nil || json.Unmarshal(document["query"], &query) != nil || !strings.Contains(query, "addComment") {
+	if json.Unmarshal(body, &document) != nil || json.Unmarshal(document["query"], &query) != nil || !ghAddsOneComment(query) {
 		return nil
 	}
 	var variables, input map[string]json.RawMessage
@@ -215,10 +282,12 @@ func (k *ghKeyedWrite) readAddComment(body []byte) func() []byte {
 }
 
 // keyBy keys the write by the session, scope and the comment's text, fields' "body". It answers
-// false where fields hold no text.
+// false where fields hold no text, and where the marker would take the text past GitHub's bound
+// (ghCommentRuneBound), which would make GitHub refuse a comment it takes today.
 func (k *ghKeyedWrite) keyBy(fields map[string]json.RawMessage, scope string) bool {
 	var text string
-	if json.Unmarshal(fields["body"], &text) != nil || text == "" {
+	if json.Unmarshal(fields["body"], &text) != nil || text == "" ||
+		utf8.RuneCountInString(text)+ghKeyedMarkerRunes > ghCommentRuneBound {
 		return false
 	}
 	sum := sha256.Sum256([]byte(k.writes.session + "\x00" + scope + "\x00" + text))
@@ -247,7 +316,8 @@ func (k *ghKeyedWrite) marker() string {
 
 // begin answers the attempt of the write key to send, and whether it was sent before: the key's
 // latest attempt, where it was sent within ghKeyedWindow and has no answer, else a new attempt
-// with an id of its own, journaled in its place.
+// with an id of its own, journaled in its place. It is the one update that sweeps the journals of
+// other sessions, so a write's answer takes the lock for its own journal alone.
 func (w *ghKeyedWrites) begin(ctx context.Context, key string) (ghKeyedAttempt, bool, error) {
 	var attempt ghKeyedAttempt
 	earlier := false
@@ -255,7 +325,7 @@ func (w *ghKeyedWrites) begin(ctx context.Context, key string) (ghKeyedAttempt, 
 	if _, err := rand.Read(id); err != nil {
 		return attempt, false, err
 	}
-	err := w.update(ctx, func(journal *ghKeyedJournal, now time.Time) {
+	err := w.update(ctx, true, func(journal *ghKeyedJournal, now time.Time) {
 		latest, found := journal.Writes[key]
 		if earlier = found && latest.ID != "" && !latest.Answered && now.Sub(latest.Sent) < ghKeyedWindow; earlier {
 			attempt = latest
@@ -267,27 +337,75 @@ func (w *ghKeyedWrites) begin(ctx context.Context, key string) (ghKeyedAttempt, 
 	return attempt, earlier, err
 }
 
-// answered marks the write's attempt answered: gh has GitHub's whole answer, of a status below
-// 500, which says whether GitHub made the comment. A 5xx says nothing of that, so the attempt
-// stays one with no answer. A journal it cannot write is reported on stderr.
-func (k *ghKeyedWrite) answered(ctx context.Context, status int, stderr io.Writer) {
-	if k == nil || status >= http.StatusInternalServerError {
+// resending stamps the attempt as sent now, keeping its id: a run that looked for the comment an
+// earlier send made and found none sends that attempt again, and the window, the settle and the
+// look-back of the next run count from this send. A failure is reported on stderr: the write still
+// goes out, and the attempt keeps the time of its earlier send.
+func (k *ghKeyedWrite) resending(ctx context.Context) {
+	if err := k.writes.update(ctx, false, func(journal *ghKeyedJournal, now time.Time) {
+		if latest := journal.Writes[k.key]; latest.ID == k.attempt.ID && !latest.Answered {
+			latest.Sent = now
+			journal.Writes[k.key] = latest
+			k.attempt = latest
+		}
+	}); err != nil {
+		fmt.Fprintf(k.writes.stderr, "legion gh: this comment's send could not be journaled, so a run of it again may look for it from the earlier send: %v\n", err)
+	}
+}
+
+// observe keeps the head of the answer gh is given, up to the relay's read bound, for a GraphQL
+// write, whose answer says whether GitHub made the comment (made).
+func (k *ghKeyedWrite) observe(answer []byte) {
+	if k == nil || k.subject == "" || k.seen.Len() >= ghRelayReplayBound {
 		return
 	}
-	if err := k.writes.update(ctx, func(journal *ghKeyedJournal, _ time.Time) {
+	k.seen.Write(answer[:min(len(answer), ghRelayReplayBound-k.seen.Len())])
+}
+
+// made says whether the answer gh was given says GitHub made the comment: a 2xx for a REST post,
+// and for a GraphQL addComment a 200 whose `data.addComment` is not null, since GitHub answers a
+// refused mutation 200 with `errors` and no data. Any other answer leaves the attempt unanswered,
+// which costs the next run of the write one read and swallows nothing.
+func (k *ghKeyedWrite) made(status int) bool {
+	if status < 200 || status > 299 {
+		return false
+	}
+	if k.subject == "" {
+		return true
+	}
+	var answer struct {
+		Data struct {
+			AddComment json.RawMessage `json:"addComment"`
+		} `json:"data"`
+	}
+	return json.Unmarshal(k.seen.Bytes(), &answer) == nil && len(answer.Data.AddComment) > 0 && string(answer.Data.AddComment) != "null"
+}
+
+// answered marks the write's attempt answered, where GitHub's answer says it made the comment
+// (made). A journal it cannot write is reported on stderr. Its ctx outlives gh, so a journal whose
+// lock another `legion gh` holds is still written (ghKeyedJournalBound).
+func (k *ghKeyedWrite) answered(ctx context.Context, status int, stderr io.Writer) {
+	if k == nil || !k.made(status) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ghKeyedJournalBound)
+	defer cancel()
+	if err := k.writes.update(ctx, false, func(journal *ghKeyedJournal, _ time.Time) {
 		if latest := journal.Writes[k.key]; latest.ID == k.attempt.ID {
 			latest.Answered = true
 			journal.Writes[k.key] = latest
 		}
 	}); err != nil {
-		fmt.Fprintf(stderr, "legion gh: the comment's answer could not be journaled, so a deliberate second post of it may be answered with this one: %v\n", err)
+		fmt.Fprintf(stderr, "legion gh: the write's answer could not be journaled, so a deliberate second write of it may be answered with this one: %v\n", err)
 	}
 }
 
 // update changes the session's journal under the journal directory's lock: it reads the journal,
-// drops the attempts older than ghKeyedKeep, applies change and writes it whole. It also removes
-// the journal of any other session no attempt has changed for ghKeyedKeep.
-func (w *ghKeyedWrites) update(ctx context.Context, change func(*ghKeyedJournal, time.Time)) error {
+// drops the attempts older than ghKeyedKeep, applies change and writes it whole. With sweep it also
+// removes the journal of any other session no attempt has changed for ghKeyedKeep; a journal it
+// cannot remove is reported on stderr and the update stands, since the session's own journal is
+// written by then.
+func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghKeyedJournal, time.Time)) error {
 	return ghWithDirLock(ctx, w.dir, w.uid, func() error {
 		name := w.session + ".json"
 		journal := ghKeyedJournal{Writes: map[string]ghKeyedAttempt{}}
@@ -316,6 +434,9 @@ func (w *ghKeyedWrites) update(ctx context.Context, change func(*ghKeyedJournal,
 		if err := ghReplaceFile(filepath.Join(w.dir, name), ".writes-", data); err != nil {
 			return err
 		}
+		if !sweep {
+			return nil
+		}
 		entries, err := os.ReadDir(w.dir)
 		if err != nil {
 			return err
@@ -332,7 +453,7 @@ func (w *ghKeyedWrites) update(ctx context.Context, change func(*ghKeyedJournal,
 			other.Close()
 			if now.Sub(info.ModTime()) > ghKeyedKeep {
 				if err := os.Remove(filepath.Join(w.dir, entry.Name())); err != nil && !os.IsNotExist(err) {
-					return err
+					fmt.Fprintf(w.stderr, "legion gh: a journal of a session that has ended could not be removed: %v\n", err)
 				}
 			}
 		}
@@ -340,40 +461,75 @@ func (w *ghKeyedWrites) update(ctx context.Context, change func(*ghKeyedJournal,
 	})
 }
 
-// recover answers gh, through w, with the comment an earlier attempt of the write made, where the
-// attempt was sent before with no answer and GitHub holds a comment of the last ghKeyedWindow that
-// carries its marker, and marks the write answered: nothing is sent again. It reads those comments
-// with upstream's credential, each read counted as the call's (observe). It answers false where it
-// answered nothing: the attempt was not sent before, GitHub holds no such comment, or the read
-// failed, which it reports on stderr, and the write is then sent.
+// recover answers gh, through w, with the comment an earlier attempt of the write made (look), and
+// marks the write answered: nothing is sent again. It answers false where it answered nothing: the
+// attempt was not sent before, GitHub holds no such comment, or the read failed, which it reports
+// on stderr. It then stamps the attempt as sent again (resending), and the write goes out.
 func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http.Request) bool {
 	if k == nil || !k.earlier {
 		return false
 	}
-	var answer []byte
-	var err error
-	if k.path != "" {
-		answer, err = k.recoverREST(r, upstream)
-	} else {
-		answer, err = k.recoverGraphQL(r, upstream)
-	}
+	answer, err := k.look(r, upstream)
 	if err != nil {
 		fmt.Fprintf(r.owner.stderr, "legion gh: could not read whether an earlier post of this comment reached GitHub, so it is posted: %v\n", err)
-		return false
 	}
 	if answer == nil {
+		k.resending(upstream.Context())
 		return false
 	}
 	status := http.StatusOK
 	if k.path != "" {
 		status = http.StatusCreated
 	}
+	k.seen.Reset()
+	k.observe(answer)
 	ghKeyedAnswer(w, status, answer)
 	k.answered(upstream.Context(), status, r.owner.stderr)
 	return true
 }
 
-// ghKeyedAnswer writes status and body, JSON, as the answer gh reads in place of GitHub's.
+// look waits until the attempt's latest send is ghKeyedSettle old and looks for the comment that
+// send made, then looks again every ghKeyedSettle until it finds one or that send is ghKeyedLag
+// old: GitHub's list of an issue's comments has lagged a write by as much as 79 s, and a write
+// sent again in that window would be made twice. It answers the comment, or nil where none holds
+// the attempt's marker.
+func (k *ghKeyedWrite) look(r *ghRelay, upstream *http.Request) ([]byte, error) {
+	read := k.recoverREST
+	if k.path == "" {
+		read = k.recoverGraphQL
+	}
+	for next := k.attempt.Sent.Add(ghKeyedSettle); ; next = k.writes.now().Add(ghKeyedLook) {
+		if err := k.wait(upstream.Context(), next); err != nil {
+			return nil, err
+		}
+		answer, err := read(r, upstream)
+		if err != nil || answer != nil {
+			return answer, err
+		}
+		if !k.writes.now().Before(k.attempt.Sent.Add(ghKeyedLag)) {
+			return nil, nil
+		}
+	}
+}
+
+// wait waits until until, or until ctx ends, which it answers.
+func (k *ghKeyedWrite) wait(ctx context.Context, until time.Time) error {
+	rest := until.Sub(k.writes.now())
+	if rest <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(rest)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// ghKeyedAnswer writes status and body, JSON, as the answer gh reads in place of GitHub's, and
+// flushes it, so gh has the whole answer before the write is marked answered.
 func ghKeyedAnswer(w http.ResponseWriter, status int, body []byte) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
@@ -381,14 +537,18 @@ func ghKeyedAnswer(w http.ResponseWriter, status int, body []byte) {
 	if _, err := w.Write(body); err != nil {
 		panic(http.ErrAbortHandler)
 	}
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		panic(http.ErrAbortHandler)
+	}
 }
 
-// recoverREST reads the issue's comments updated within ghKeyedWindow, a page of 100 at a time,
-// and answers the one whose body ends with the attempt's marker, as GitHub wrote it, or nil.
+// recoverREST reads the issue's comments updated since the attempt's send, less the clock margin
+// (ghKeyedSkew), a page at a time, and answers the one whose body ends with the attempt's marker,
+// as GitHub wrote it, or nil.
 func (k *ghKeyedWrite) recoverREST(r *ghRelay, upstream *http.Request) ([]byte, error) {
-	since := k.writes.now().Add(-ghKeyedWindow).UTC().Format(time.RFC3339)
+	since := k.attempt.Sent.Add(-ghKeyedSkew).UTC().Format(time.RFC3339)
 	for page := 1; page <= ghKeyedPages; page++ {
-		query := url.Values{"since": {since}, "per_page": {"100"}, "page": {strconv.Itoa(page)}}
+		query := url.Values{"since": {since}, "per_page": {strconv.Itoa(ghKeyedCommentsPage)}, "page": {strconv.Itoa(page)}}
 		body, err := ghKeyedRead(r, upstream, http.MethodGet, k.path+"?"+query.Encode(), nil)
 		if err != nil {
 			return nil, err
@@ -405,82 +565,114 @@ func (k *ghKeyedWrite) recoverREST(r *ghRelay, upstream *http.Request) ([]byte, 
 				return comment, nil
 			}
 		}
-		if len(comments) < 100 {
+		if len(comments) < ghKeyedCommentsPage {
 			return nil, nil
 		}
 	}
 	return nil, nil
 }
 
-// recoverGraphQL reads the subject's newest 100 comments (ghKeyedComments) and answers the
-// addComment answer of the one created within ghKeyedWindow whose body ends with the attempt's
-// marker, its node holding the fields the mutation selected; or nil, where there is none, or
-// where the mutation selects what ghCommentEdgeNode does not read and no answer can be rebuilt.
+// recoverGraphQL reads the subject's comments (ghKeyedComments), a page of ghKeyedCommentsPage at
+// a time and newest first, back to the attempt's send less the clock margin, and answers the
+// addComment answer of the one whose body ends with the attempt's marker, its node holding the
+// fields the mutation selected; or nil, where there is none, or where the mutation selects what
+// ghCommentEdgeNode does not read and no answer can be rebuilt.
 func (k *ghKeyedWrite) recoverGraphQL(r *ghRelay, upstream *http.Request) ([]byte, error) {
 	if k.fields == nil {
 		return nil, nil
 	}
-	request, err := json.Marshal(map[string]any{"query": ghKeyedComments, "variables": map[string]string{"id": k.subject}})
-	if err != nil {
-		return nil, err
-	}
-	body, err := ghKeyedRead(r, upstream, http.MethodPost, "/graphql", request)
-	if err != nil {
-		return nil, err
-	}
-	var answer struct {
-		Data struct {
-			Node struct {
-				Comments struct {
-					Nodes []map[string]json.RawMessage `json:"nodes"`
-				} `json:"comments"`
-			} `json:"node"`
-		} `json:"data"`
-		Errors json.RawMessage `json:"errors"`
-	}
-	if json.Unmarshal(body, &answer) != nil || len(answer.Errors) > 0 {
-		return nil, errGhKeyedRead
-	}
-	oldest := k.writes.now().Add(-ghKeyedWindow)
-	for _, node := range answer.Data.Node.Comments.Nodes {
-		var text string
-		var created time.Time
-		if json.Unmarshal(node["body"], &text) != nil || json.Unmarshal(node["createdAt"], &created) != nil ||
-			!strings.HasSuffix(text, k.marker()) || created.Before(oldest) {
-			continue
+	oldest := k.attempt.Sent.Add(-ghKeyedSkew)
+	before := ""
+	for page := 1; page <= ghKeyedPages; page++ {
+		variables := map[string]any{"id": k.subject, "page": ghKeyedCommentsPage}
+		if before != "" {
+			variables["before"] = before
 		}
-		var built bytes.Buffer
-		built.WriteString(`{"data":{"addComment":{"commentEdge":{"node":{`)
-		for i, field := range k.fields {
-			if i > 0 {
-				built.WriteByte(',')
+		request, err := json.Marshal(map[string]any{"query": ghKeyedComments, "variables": variables})
+		if err != nil {
+			return nil, err
+		}
+		body, err := ghKeyedRead(r, upstream, http.MethodPost, "/graphql", request)
+		if err != nil {
+			return nil, err
+		}
+		var answer struct {
+			Data struct {
+				Node struct {
+					Comments struct {
+						PageInfo struct {
+							HasPreviousPage bool   `json:"hasPreviousPage"`
+							StartCursor     string `json:"startCursor"`
+						} `json:"pageInfo"`
+						Nodes []map[string]json.RawMessage `json:"nodes"`
+					} `json:"comments"`
+				} `json:"node"`
+			} `json:"data"`
+			Errors json.RawMessage `json:"errors"`
+		}
+		if json.Unmarshal(body, &answer) != nil || len(answer.Errors) > 0 {
+			return nil, errGhKeyedRead
+		}
+		comments := answer.Data.Node.Comments
+		older := false
+		for _, node := range comments.Nodes {
+			var text string
+			var created time.Time
+			if json.Unmarshal(node["body"], &text) != nil || json.Unmarshal(node["createdAt"], &created) != nil {
+				continue
 			}
-			name, _ := json.Marshal(field)
-			built.Write(name)
-			built.WriteByte(':')
-			built.Write(node[field])
+			if created.Before(oldest) {
+				older = true
+				continue
+			}
+			if strings.HasSuffix(text, k.marker()) {
+				return k.addCommentAnswer(node), nil
+			}
 		}
-		built.WriteString(`}}}}}`)
-		return built.Bytes(), nil
+		if older || !comments.PageInfo.HasPreviousPage || comments.PageInfo.StartCursor == "" {
+			return nil, nil
+		}
+		before = comments.PageInfo.StartCursor
 	}
 	return nil, nil
 }
 
+// addCommentAnswer is the answer an addComment of the comment node makes, holding the fields the
+// mutation selected.
+func (k *ghKeyedWrite) addCommentAnswer(node map[string]json.RawMessage) []byte {
+	var built bytes.Buffer
+	built.WriteString(`{"data":{"addComment":{"commentEdge":{"node":{`)
+	for i, field := range k.fields {
+		if i > 0 {
+			built.WriteByte(',')
+		}
+		name, _ := json.Marshal(field)
+		built.Write(name)
+		built.WriteByte(':')
+		built.Write(node[field])
+	}
+	built.WriteString(`}}}}}`)
+	return built.Bytes()
+}
+
 // ghKeyedRead sends one of a keyed write's own reads to GitHub's API through r's transport, with
 // upstream's credential and headers, counts it as the call's, and answers its body where GitHub
-// answered 200. It answers errGhKeyedRead where the read did not reach GitHub or its answer could
-// not be read, and an error naming the status GitHub answered otherwise.
+// answered 200. It answers errGhKeyedRead where the read did not reach GitHub, its answer could
+// not be read or its answer is past the relay's read bound, and an error naming the status GitHub
+// answered otherwise.
 func ghKeyedRead(r *ghRelay, upstream *http.Request, method, target string, body []byte) ([]byte, error) {
 	request, err := http.NewRequestWithContext(upstream.Context(), method, "https://"+upstream.URL.Host+target, bytes.NewReader(body))
 	if err != nil {
 		return nil, errGhKeyedRead
 	}
-	for _, name := range []string{"Authorization", "User-Agent", "X-Github-Api-Version"} {
+	for _, name := range []string{"Authorization", "User-Agent", "X-Github-Api-Version", "Accept"} {
 		if value := upstream.Header.Get(name); value != "" {
 			request.Header.Set(name, value)
 		}
 	}
-	request.Header.Set("Accept", "application/vnd.github+json")
+	if request.Header.Get("Accept") == "" {
+		request.Header.Set("Accept", "application/vnd.github+json")
+	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -490,8 +682,8 @@ func ghKeyedRead(r *ghRelay, upstream *http.Request, method, target string, body
 		return nil, errGhKeyedRead
 	}
 	defer response.Body.Close()
-	read, err := io.ReadAll(io.LimitReader(response.Body, ghRelayReplayBound))
-	if err != nil {
+	read, err := io.ReadAll(io.LimitReader(response.Body, ghRelayReplayBound+1))
+	if err != nil || len(read) > ghRelayReplayBound {
 		return nil, errGhKeyedRead
 	}
 	if response.StatusCode != http.StatusOK {

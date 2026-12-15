@@ -112,8 +112,10 @@ var ghFormattedValues = map[string]string{
 	"refuseLegionGhAsRealGh: %s gh":                                 "LEGION_GH_PATH, a configured path, no argument of the call",
 	"ghUnsetRefusal: %s name":                                       "the name of an environment variable",
 	"ghRunError: %s gh":                                             "LEGION_GH_PATH, a configured path",
-	"ghKeyedWrites.prepare: %v err":                                 "an error of the session's comment journal, a file under the state home, or of the random source of an attempt's id",
-	"ghKeyedWrite.answered: %v err":                                 "an error of the session's comment journal, a file under the state home",
+	"ghKeyedWrites.prepare: %v err":                                 "an error of the session's write journal, a file under the state home, or of the random source of an attempt's id",
+	"ghKeyedWrites.update: %v err":                                  "an error of removing the journal of a session that has ended, a file under the state home",
+	"ghKeyedWrite.answered: %v err":                                 "an error of the session's write journal, a file under the state home",
+	"ghKeyedWrite.resending: %v err":                                "an error of the session's write journal, a file under the state home",
 	"ghKeyedWrite.recover: %v err":                                  "errGhKeyedRead or the HTTP status GitHub answered a keyed write's read with, which name no path, subject or body",
 }
 

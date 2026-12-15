@@ -412,13 +412,17 @@ The relay and bundle-authenticated curl reads send every request upstream and co
 A session that spends too much of its App installation's hourly GitHub rate is fixed by removing the polling it repeats, as the ETag cache above and the 60-second floor of `gh run watch` do for the reads they cover, never by a limit on the agent.
 `github_session_rest_budget` in `legion.yaml` changes nothing ([No limit on a session's GitHub REST calls](#no-limit-on-a-sessions-github-rest-calls)).
 
-GitHub's API takes no idempotency key, so the relay keys each comment a session posts: a REST `POST /repos/{owner}/{repo}/issues/{n}/comments`, and a GraphQL `addComment` whose input is the variable `$input`, as `gh pr comment` and `gh issue comment` send it.
+GitHub's API takes no idempotency key, so the relay keys each comment a session posts: a REST `POST /repos/{owner}/{repo}/issues/{n}/comments`, and a GraphQL `addComment` of the variable `$input`, under no alias, as `gh pr comment` and `gh issue comment` send it.
 The key is the SHA-256 of the session, the issue (the REST path, or GraphQL's subject) and the comment's text, and each attempt of a key gets an id of 16 random hex digits: the relay ends the text with the hidden marker `<!-- legion-key: <id> -->`.
 The marker holds that random id alone, and GitHub does not render it, but it shows in the comment's raw markdown, which anyone who can read the repository can read.
-Before it sends a comment, the relay journals the attempt under the session, in `<state home>/legion-gh/writes/<session>.json`, and it marks the attempt answered once gh has GitHub's whole answer with a status below 500.
-A comment whose earlier attempt, made within 15 minutes, has no answer (the answer was lost, or gh stopped waiting) keeps that attempt's id and first reads the comments of the last 15 minutes: the REST `?since=` list, or the subject's newest 100 for GraphQL.
+A text the marker would take past GitHub's bound of 65,536 characters is left unkeyed and posted as the agent wrote it, since a marked one GitHub takes today would be refused.
+Before it sends a comment, the relay journals the attempt under the session, in `<state home>/legion-gh/writes/<session>.json`, and it marks the attempt answered once gh has an answer that says what GitHub did with it: a REST status of 2xx, or a GraphQL 200 whose `data.addComment` is not null, since GitHub answers a mutation it refused 200 with `errors` and no data.
+A comment whose earlier attempt, made within 15 minutes, has no answer (the answer was lost, or gh stopped waiting) keeps that attempt's id and looks for the comment that attempt made before it posts: it waits until that send is 15 seconds old, reads the comments GitHub has, and reads again every 5 seconds until that send is 3 minutes old, since GitHub's list has lagged a comment it had taken by as much as 79 seconds.
+The read is the REST `?since=` list, or the subject's comments for GraphQL, a page of 20 at a time, back to the send less a minute for GitHub's own clock.
 Where one carries its marker, the relay answers gh with that comment and sends nothing again; those reads count on the call's `legion_gh_calls` line.
+Where none does, the relay posts under the same attempt, and stamps it as sent again, so the next run of it looks from that send.
 A comment posted again after an answered one is a deliberate second post: it goes through, with an id of its own, so a run of it again after a lost answer never takes the first post's comment for its own.
+Two posts of the same text, by one session on one issue, that run at the same moment are one attempt, and the second is answered with the first's comment: a session that must post the same text twice at once posts them under texts that differ.
 A GraphQL `addComment` whose answer selects more than `commentEdge { node { … } }` with `id`, `url`, `body`, `createdAt` or `databaseId` is keyed and marked, but its answer cannot be rebuilt, so a run of it again after a lost answer posts it again.
 So does a comment whose journal could not be written, or whose earlier attempt could not be read for, which the relay reports on standard error.
 
