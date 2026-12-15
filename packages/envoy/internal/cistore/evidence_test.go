@@ -268,11 +268,13 @@ func TestANewerPendingStatusReplacesAnOlderSuccess(t *testing.T) {
 }
 
 // Two builds of the re-keyed fold give the same record, and the same revision, for the same writes
-// in either order (R6). Each case's writes run in both orders on a fresh store; the evidence record
-// and the revision's bytes must match apart from the stores' own sequences. A run two completions
-// leave unresolved is stored in a form of the observations alone (unresolve): two differing
-// webhook completions, and a sparse completion bridged from the build before's record against a
-// webhook completion, whichever arrives first.
+// in either order (R6). Each case's writes run in both orders, each order in a subtest of its own,
+// so on a store of its own NATS account (testnats keys the account by the test's name), and each
+// asserts its store holds no evidence of the head before its first write. The two evidence records,
+// and the revisions each one encodes, must match apart from the stores' own sequences. A run two
+// completions leave unresolved is stored in a form of the observations alone (unresolve): two
+// differing webhook completions, and a sparse completion bridged from the build before's record
+// against a webhook completion, whichever arrives first.
 func TestTwoWritesOfOneHeadGiveOneRecordInEitherOrder(t *testing.T) {
 	completed := capturedEvidenceRun(t)
 	queued := completed
@@ -312,29 +314,40 @@ func TestTwoWritesOfOneHeadGiveOneRecordInEitherOrder(t *testing.T) {
 			var records []cievidence.Record
 			var revisions [][]byte
 			for _, reversed := range []bool{false, true} {
-				g := newGuardRig(t)
-				steps := slices.Concat(tc.first, tc.second, tc.then)
-				if reversed {
-					steps = slices.Concat(tc.second, tc.first, tc.then)
-				}
-				for _, s := range steps {
-					s(t, g)
-				}
-				value := evidenceOf(t, g.store, completed)
-				for i := range value.Record.CheckRuns {
-					value.Record.CheckRuns[i].Seq = 0
-				}
-				if run := value.Record.CheckRuns[0]; tc.unresolved && (!run.Unresolved || run.Conclusion != "" || !run.StartedAt.IsZero() ||
-					!run.CompletedAt.IsZero() || run.Output != (cievidence.Output{}) || run.Held) {
-					t.Fatalf("reversed %t: the unresolved run is stored as %+v, want it unresolved with no conclusion, times or output", reversed, run)
-				}
-				revision := value.revision()
-				revision.Seq, revision.LowestSeq = 1, 1
-				data, err := cievidence.EncodeRevision(revision)
-				if err != nil {
-					t.Fatal(err)
-				}
-				records, revisions = append(records, value.Record), append(revisions, data)
+				t.Run(fmt.Sprintf("reversed %t", reversed), func(t *testing.T) {
+					g := newGuardRig(t)
+					if !g.store.evidence.Opened() {
+						t.Fatal("the rig's store opened no evidence bucket, so its freshness cannot be read")
+					}
+					if stale, seq, err := g.store.readEvidence(t.Context(), evidenceHeadOf(completed)); err != nil || seq != 0 || stale.Series != "" {
+						t.Fatalf("the store holds evidence of the head at %d (series %q, %v) before its first write: not a fresh store", seq, stale.Series, err)
+					}
+					steps := slices.Concat(tc.first, tc.second, tc.then)
+					if reversed {
+						steps = slices.Concat(tc.second, tc.first, tc.then)
+					}
+					for _, s := range steps {
+						s(t, g)
+					}
+					value := evidenceOf(t, g.store, completed)
+					for i := range value.Record.CheckRuns {
+						value.Record.CheckRuns[i].Seq = 0
+					}
+					if run := value.Record.CheckRuns[0]; tc.unresolved && (!run.Unresolved || run.Conclusion != "" || !run.StartedAt.IsZero() ||
+						!run.CompletedAt.IsZero() || run.Output != (cievidence.Output{}) || run.Held) {
+						t.Fatalf("the unresolved run is stored as %+v, want it unresolved with no conclusion, times or output", run)
+					}
+					revision := value.revision()
+					revision.Seq, revision.LowestSeq = 1, 1
+					data, err := cievidence.EncodeRevision(revision)
+					if err != nil {
+						t.Fatal(err)
+					}
+					records, revisions = append(records, value.Record), append(revisions, data)
+				})
+			}
+			if len(records) != 2 {
+				t.Fatalf("%d orders ran to the end, want both", len(records))
 			}
 			if !reflect.DeepEqual(records[0], records[1]) {
 				t.Fatalf("the evidence records differ by arrival order:\n%+v\n%+v", records[0], records[1])
