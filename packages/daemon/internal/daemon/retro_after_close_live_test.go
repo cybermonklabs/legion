@@ -77,6 +77,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -260,7 +261,7 @@ func (r *retroLive) seedRoot(key, rank string) {
 	r.board.show(key, "in_progress")
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
 			Title: key, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: rank,
 			LastDispatchSeq: 1, HandedOver: true,
@@ -1731,7 +1732,16 @@ func (r *retroLive) walkTo(key string, to phase.Phase) {
 			r.complete(key, tree, claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead})
 		}},
 		{phase.Testing, phase.Reviewing, func() {
-			r.complete(key, tree, claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass"})
+			answer, _ := r.github.pullRequest(r.pullRequestOf(key))
+			var pull struct {
+				Head struct {
+					SHA string `json:"sha"`
+				} `json:"head"`
+			}
+			if err := json.Unmarshal([]byte(answer), &pull); err != nil {
+				r.fail("decode the pull request head the tester reads for %s: %v", key, err)
+			}
+			r.complete(key, tree, claim.RoleTester, "test", testCompletion(pull.Head.SHA))
 		}},
 		{phase.Reviewing, phase.Accepting, func() {
 			reviewer := r.registerTask(key, tree, claim.RoleReviewer)

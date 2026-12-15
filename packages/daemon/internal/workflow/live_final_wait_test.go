@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -119,29 +120,33 @@ func TestLateCountCoversALiveLaunchAwaitingItsFinal(t *testing.T) {
 }
 
 // pendingFinalEnd applies a fact by ending a step through the engine's real count writer. Embedding
-// Engine gives intake the same ReadFact implementation the daemon uses before the transaction.
+// Engine gives intake the same ReadFact implementation the daemon uses before the transaction. The
+// run it ends is the agent's run the store holds, with the start totals its start kept.
 type pendingFinalEnd struct {
 	*Engine
 	agent claim.Token
 }
 
 func (h pendingFinalEnd) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
-	start := record.StepStart{Agent: string(h.agent), StartTotals: &record.StartTotals{
+	run, ran, err := h.store.RunOfClaim(ctx, tx, "LEGION-208", 1, h.agent)
+	if err != nil || !ran {
+		return intake.Result{}, fmt.Errorf("read the run of %s: ran %t, %v", h.agent, ran, err)
+	}
+	run.StartTotals = &record.StartTotals{
 		Generation: 2, Live: true, Read: &record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 1))}, FromZero: 3,
-	}}
+	}
 	write := record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 2,
 		Kind: "step", Role: "implementer", Agent: string(h.agent), Generation: 1}
-	err := h.writeCounts(ctx, tx, "LEGION-208", record.StepPlace{Task: "default", Kind: "step", Place: 2}, start, 0, &write)
-	return intake.Result{}, err
+	return intake.Result{}, h.writeCounts(ctx, tx, run, 0, &write)
 }
 
 // An end fact carries the live launch marked by ReadTotals through ReadFact into writeCounts.
 func TestAnEndFactKeepsTheLiveFinalMarkedByItsRead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main",
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
+		Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 	agent := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleImplementer, "")
 	if _, err := pool.Exec(t.Context(), `update claims set locator = '{}'::jsonb where token = $1`, string(agent)); err != nil {
 		t.Fatal(err)

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -83,7 +84,7 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 			for i, key := range keys {
 				issue := runningRoot(key, phase.Merging)
-				if err := records.PutIssue(ctx, tx, issue); err != nil {
+				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 					return err
 				}
 				if _, err := records.OpenTreeLifecycle(ctx, tx, project, key, treelifecycle.AuthorityWorkflow); err != nil {
@@ -242,7 +243,7 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 			if err != nil {
 				return err
 			}
-			pr, err := record.NewStore().PullRequest(ctx, tx, key)
+			pr, err := record.NewStore().PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 			if err != nil {
 				return err
 			}

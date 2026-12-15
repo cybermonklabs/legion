@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -99,7 +100,7 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 	issues[5].DispatchStatus, issues[5].LingerUntil = "backlog", &lingerUntil
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}

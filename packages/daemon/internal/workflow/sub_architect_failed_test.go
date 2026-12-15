@@ -47,8 +47,8 @@ func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 
 	t.Run("a child in the workflow", func(t *testing.T) {
 		pool := migratedPool(t)
-		seedIssue(t, pool, liveRoot)
-		seedIssue(t, pool, child)
+		seedAt(t, pool, liveRoot, phase.Implementing)
+		seedAt(t, pool, child, phase.Testing)
 		before := storedIssue(t, pool, child.Key)
 
 		apply(t, pool)
@@ -111,8 +111,8 @@ func TestASubArchitectsFailedClaimTellsTheArchitectAboveIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedIssue(t, pool, tc.root)
-			seedIssue(t, pool, tc.child)
+			seedAt(t, pool, tc.root, tc.root.Phase)
+			seedAt(t, pool, tc.child, tc.child.Phase)
 			before := storedIssue(t, pool, tc.child.Key)
 
 			apply(t, pool)

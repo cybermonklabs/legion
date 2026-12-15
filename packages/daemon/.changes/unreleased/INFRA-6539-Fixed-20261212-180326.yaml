@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  A role an issue's plan defines with the type `review` follows the same recorded-head,
+  no-pull-request launch and shared-workspace rules as a review role the deployment defines.
+  Where it reviews a recorded head, its launch is told that head and base (LEGION_REVIEW_HEAD,
+  LEGION_REVIEW_BASE) and its process is started again when that head moves. Its phase task
+  adopts no working copy, its shared-workspace shim read is returned directly, merge-forward
+  messages and fences treat it as a review role, and its start, tasks and held messages wait for
+  an issue pod whose role-init prepares its recorded review commits.
+  A role the plan defines with any other type commits in its phase as a writer does. Where the
+  plan and the deployment define one name, the plan's type decides on that issue. The launch
+  reads the role's definition once and passes its commit policy to the machine and runtime.
+  The machine reads it again for a later phase entry, so a later version's type decides the next
+  phase task, in the process the claim already runs or, for a review role, in one started again
+  at the recorded head.
+  The pod-update sweep reads each claim's role and the plan in force to decide whether an older
+  issue pod lacks a review role's recorded review commits, for a claim whose process runs there as
+  for one that waits on it. So a numbered agent of a review role, such as `critic-2`, and a role
+  that a later plan version makes a review role open that pod's update round, and their held
+  tasks and messages reach them in the pod that replaces it.
+time: 2026-12-12T18:03:26Z
+custom:
+  Issue: INFRA-6539

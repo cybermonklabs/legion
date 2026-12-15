@@ -113,6 +113,11 @@ func (p *Pool) logger() *slog.Logger {
 	return slog.Default()
 }
 
+// Logger is the pool's log, where its refusals and Transact's lines about a commit are written:
+// the logger its Wrap or Open was given (WithLog), else the process's default logger. The store
+// writes its own lines about the pool's work there too.
+func (p *Pool) Logger() *slog.Logger { return p.logger() }
+
 // storableArgs is the argument rule: args, with each string argument that the store's text rule
 // changes (storetext.Changes) given as a *string to the same text, in a copy of args. pgx sends a
 // plain string in text format as it is, without asking the codec of its parameter's type, and a
