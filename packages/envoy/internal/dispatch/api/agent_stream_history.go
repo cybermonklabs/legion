@@ -90,6 +90,11 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 // sessionHiddenNow is agentSessionHidden under what the caller of r sees now: its viewer resolved
 // again (access.Resolve), not the one r carries, on a context its access-log line is masked from,
 // as callerViewer resolves it. A server with no store holds every caller to *model.ServerViewer.
+//
+// An access change this process hears while the read runs (the live sockets' access epoch, which
+// every announcement and every relayed access event moves) may have committed after the snapshot
+// the read answered from, so a read that finds the session readable counts only once the epoch
+// stood across it; past a move it reads again. A session found hidden is answered at once.
 func (s *server) sessionHiddenNow(r *http.Request, sessionID string) (bool, error) {
 	if s.deps.Store == nil {
 		return false, nil
@@ -98,11 +103,17 @@ func (s *server) sessionHiddenNow(r *http.Request, sessionID string) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	viewer, err := access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
-	if err != nil {
-		return false, err
+	for {
+		epoch := s.liveViewers.epoch.Load()
+		viewer, err := access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
+		if err != nil {
+			return false, err
+		}
+		hidden, err := s.agentSessionHidden(r.Context(), viewer, sessionID)
+		if err != nil || hidden || s.liveViewers.epoch.Load() == epoch {
+			return hidden, err
+		}
 	}
-	return s.agentSessionHidden(r.Context(), viewer, sessionID)
 }
 
 func writeAgentHistoryNoAnswer(w http.ResponseWriter, r *http.Request) {
