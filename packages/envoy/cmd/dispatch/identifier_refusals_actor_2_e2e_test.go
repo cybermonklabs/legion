@@ -866,9 +866,9 @@ func (c *actorRowCase) verifySubscriberEvent() func(*testing.T, *identifierRoleS
 	}
 }
 
-// actorRowRemovalStates are the states an own-session removal of a lone-CR session can meet
-// (dispatch://LINUX-3242/comment/c4afae50): none of the session's interest and nothing pending,
-// an interest the listener answers from its cache or record, and a removal still pending. Each
+// actorRowRemovalStates are the states an own-session removal of a lone-CR session can meet: none
+// of the session's interest and nothing pending, an interest the listener answers from its cache or
+// record, and a removal still pending. Each
 // can answer differently, so a case records the one it ran in rather than standing for all three.
 var actorRowRemovalStates = []string{"cold", "listener-answered", "pending-removal"}
 
@@ -1537,8 +1537,8 @@ func actorOwnSessCheckOK(checks []actorOwnSessCheck, name string) bool {
 // actorOwnSessStateProvenance tries to reach, through the native listener alone, the two removal
 // states besides the cold one: an interest the listener answers for the lone-CR session, and a
 // removal of it left pending. A state no native path reaches is never built with SQL or a cache
-// row; its record carries the source bound the architect's ruling sets out
-// (dispatch://LINUX-3242/comment/d85be1e0-e5ca-4af7-9906-f7310fc4ad82), and a state the run does
+// row; its record carries the source bound that actorOwnSessCachedBound and actorOwnSessPendingBound
+// state, and a state the run does
 // produce contradicts that bound and fails. Only the v1 issue route is driven: all four routes read
 // the session's interest through the same call (unsubscribeSession, subscribers.go:600), so one
 // listener's answer bounds them all.
@@ -1617,7 +1617,7 @@ func actorOwnSessStateProvenance(t *testing.T, h *identifierRefusalsHarness, ent
 }
 
 // The source bound on the two unreached own-session states, at B 9e78cb99 with the matching W
-// 6cece6d2 lines, from the architect's ruling dispatch://LINUX-3242/comment/d85be1e0.
+// 6cece6d2 lines.
 const (
 	actorOwnSessCachedBound = "unsubscribeSession reads the interest of the untrimmed path session (internal/dispatch/api/subscribers.go:599-600 at B, :381 at W) " +
 		"through the listener's adminInterestsHandler, which reads the path id untrimmed (cmd/listener/api.go:2536,2578 at B; :2428,2470 at W), " +

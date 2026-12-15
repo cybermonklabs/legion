@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The reviewed builds-linux Job launcher of LINUX-3242's exact-image recovery exercise; its guide is
+# The reviewed builds-linux Job launcher of the identifier refusals' exact-image recovery exercise; its guide is
 # scripts/e2e/docs/dispatch-identifier-refusals.md.
 
 usage() {
