@@ -5,8 +5,9 @@ body: |-
   while a head's evidence record owes a whole read and any other reader writes through `kvask.Ask`,
   for a head of any age, open, closed or merged, or one GitHub alone knows: nothing its rows say
   gates the read. Its verify loop lists those requests once a minute beside the read requests,
-  reads the head from GitHub whole and the state of its newest pull request, writes them as one
-  read answer of the head's evidence record, and logs `ci read answered` with `state`,
+  reads the head from GitHub whole, writes it as one read answer of the head's evidence record,
+  then reads the state of the head's newest pull request, and logs `ci read answered` with `state`
+  (`unknown`, and `state_error`, where that read fails, which leaves the answer as written),
   `record_seq`, `complete` and, where the answer is not complete, `cause`. A read now lists a head's
   statuses from `GET /repos/{owner}/{repo}/commits/{sha}/statuses`, every status in any state with
   its creator, and, where the App's token holds Actions, the head's workflow runs, whose events it
