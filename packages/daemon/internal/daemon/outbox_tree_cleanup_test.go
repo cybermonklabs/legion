@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -909,10 +910,27 @@ func TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot(t *testing.
 	settleOwedPasses(t, pool, w.handlers...)
 
 	// The close runs again on its backoff and confirms the cleanup. That confirmation owes the pass
-	// that admits the waiting root, with no fact and no timer of its own.
+	// that admits the waiting root, with no fact and no timer of its own, and owes it only once the
+	// old tree's pods have ended, so the pass it starts cannot admit the root during their end.
 	rt.FailCleanupTree(nil)
+	podEnded := runner.podEnded
+	var podEnds int
+	var owedDuringPodEnd []string
+	runner.podEnded = func(ctx context.Context, issues []string) {
+		podEnds++
+		if owed, paid, _ := admission.OwedPasses(); owed > paid {
+			owedDuringPodEnd = append(owedDuringPodEnd, fmt.Sprintf("owed %d, paid %d at the end of %v", owed, paid, issues))
+		}
+		podEnded(ctx, issues)
+	}
 	if err := runner.execute(ctx, closeRow); err != nil {
 		t.Fatalf("the close's retry: %v", err)
+	}
+	if podEnds == 0 {
+		t.Fatal("the close's retry ended no pod of the old tree, so the order of its tell was not seen")
+	}
+	if len(owedDuringPodEnd) > 0 {
+		t.Fatalf("the confirmed cleanup owed admission its pass while the old tree's pods were still ending (%s): that pass could admit the root during their end", strings.Join(owedDuringPodEnd, "; "))
 	}
 	if got := lifecycle(); got.CleanupConfirmedAt.IsZero() {
 		t.Fatalf("the tree's lifecycle after the close's retry = %+v, want its cleanup confirmed", got)
