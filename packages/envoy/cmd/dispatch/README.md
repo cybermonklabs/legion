@@ -976,6 +976,7 @@ An answer ends the hold, and where the answer was lost, the hold moves to 15 sec
 While a hold lasts, the head gets no new success, so a second success does not race GitHub's work on the first; a failure still posts at once.
 The attempt's `success_held_until` holds that time, apart from `observe_after`, which schedules the head's next read and which the head's absence and a retry rewrite.
 A head's absence from the judged heads keeps the hold, so a head that comes back is held for what is left of it; a lost failure holds no success there or anywhere else.
+A run a read adopts while a hold lasts becomes the posted run unconfirmed, since the held create can still land above it, so a failure verdict posts again at once rather than leave the held success to become GitHub's latest.
 A hold ends at its time, but the head's success waits as well for the head's next complete read, since only a read can show the lost create's run absent.
 That read is due when the hold ends, also where another lost write at the head brought a read during the hold: that read leaves the head unread for its pass and keeps the holding create's next read at the hold's end, so the success waits for its hold alone.
 The window logs each run it finds as `dispatch: merge window: found the run of a lost create`, with `repository`, `head`, `attempt`, `check_run` and `adopted`, whether the run became the head's posted run.

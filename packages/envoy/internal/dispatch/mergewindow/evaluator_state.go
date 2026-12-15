@@ -466,7 +466,7 @@ func (e *Evaluator) observePublications(ctx context.Context, lease *pgxpool.Conn
 			}
 			continue
 		}
-		found, err := e.recoverLostCreates(ctx, lease, repo, head, o.unanswered, o.received, observation, posted, now)
+		found, err := e.recoverLostCreates(ctx, lease, repo, head, o.unanswered, o.received, o.held, observation, posted, now)
 		if err != nil {
 			e.log().Error("dispatch: merge window: record the runs of lost creates", "head", head, "error", err)
 			unread[head], all = true, false
@@ -537,9 +537,11 @@ func createExternalID(head string, attempt int64) string {
 // that commits posted holds the row it wrote, so the plan patches the run the lost create made
 // rather than create a second one. A run a receipt names (received), which a session that lost its
 // lease records in place of the head's posted run, becomes the posted run the same way where it is
-// GitHub's latest and no run of the App has a higher id. It logs each run it found, since no answer
-// logged it (post), and answers the attempts it recorded a receipt for.
-func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head string, unanswered, received []int64,
+// GitHub's latest and no run of the App has a higher id. While a create of a success holds the head
+// (held), an adopted run is written unconfirmed, since that create can still land above it. It logs
+// each run it found, since no answer logged it (post), and answers the attempts it recorded a
+// receipt for.
+func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn, repo, head string, unanswered, received []int64, held bool,
 	observed publicationObservation, posted map[string]verdictRow, now time.Time) ([]int64, error) {
 	var found []int64
 	adopt := slices.Contains(received, observed.latest.id) && observed.highestID <= observed.latest.id &&
@@ -566,9 +568,10 @@ func (e *Evaluator) recoverLostCreates(ctx context.Context, lease *pgxpool.Conn,
 	}
 	latest := observed.latest
 	// A run with a higher id than GitHub's latest makes the head's run uncertain, as the check of the
-	// posted row after this says too; the row says so from this commit on, so no write that fails
-	// after it leaves the head confirmed.
-	latest.confirmed = observed.highestID <= latest.id
+	// posted row after this says too, and so does a create of a success that holds the head and can
+	// still land; the row says so from this commit on, so no write that fails after it leaves the
+	// head confirmed.
+	latest.confirmed = observed.highestID <= latest.id && !held
 	latest.postedAt = now
 	if adopt {
 		if _, err := tx.Exec(ctx, `
