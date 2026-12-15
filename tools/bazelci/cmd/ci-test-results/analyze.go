@@ -59,10 +59,15 @@ type evidence struct {
 	ReadFrom    time.Time `json:"read_from"`
 	ReadThrough time.Time `json:"read_through"`
 	// FailuresFrom starts the window in which a failure establishes a new confirmation.
-	FailuresFrom time.Time  `json:"failures_from"`
-	Complete     bool       `json:"complete"`
-	Unread       []unread   `json:"unread"`
-	Intervals    []interval `json:"intervals"`
+	FailuresFrom time.Time `json:"failures_from"`
+	// Complete says every source of the window was read, but for those Skipped and Foreign name,
+	// which hold no test result to read: invocations a cancelled run stopped before Bazel finished
+	// their files, and build events no invocation of bazel-shards binds to their run.
+	Complete  bool       `json:"complete"`
+	Unread    []unread   `json:"unread"`
+	Skipped   []unread   `json:"skipped"`
+	Foreign   []unread   `json:"foreign"`
+	Intervals []interval `json:"intervals"`
 	// Rehearsal is set where the reading took commits off main as main's: no publisher takes it.
 	Rehearsal *rehearsal `json:"rehearsal,omitempty"`
 	// Control is set where the reading joined failures and passes by target alone: no publisher
@@ -249,6 +254,15 @@ type observation struct {
 	row *results.Row
 }
 
+// at is when the observation's attempt started, or its run's creation where the build events give
+// no start.
+func (o observation) at() time.Time {
+	if o.row.Start.IsZero() {
+		return o.run.CreatedAt
+	}
+	return o.row.Start
+}
+
 func (o observation) witness(mainCommit string) witness {
 	return witness{Run: o.run.ID, RunAttempt: o.inv.RunAttempt, RunEvent: o.run.Event, HeadBranch: o.run.HeadBranch, HeadSHA: o.run.HeadSHA, TestedCommit: o.inv.Commit,
 		MainCommit: mainCommit, Artifact: o.inv.Artifact, ArtifactName: o.inv.ArtifactName, ArtifactSHA256: o.inv.ArtifactSHA256,
@@ -264,7 +278,7 @@ type targetKey struct{ target, key string }
 // no file covers is unread.
 func analyze(files []*rowsFile, o analyzeOptions) (*evidence, error) {
 	ev := &evidence{Version: evidenceVersion, Repository: o.repository, ReadFrom: o.from, ReadThrough: o.through, FailuresFrom: o.failure,
-		Unread: []unread{}, Intervals: []interval{}, Entries: []entry{}, FailingOnMain: []mainFailure{}, Diagnosis: []diagnosis{}}
+		Unread: []unread{}, Skipped: []unread{}, Foreign: []unread{}, Intervals: []interval{}, Entries: []entry{}, FailingOnMain: []mainFailure{}, Diagnosis: []diagnosis{}}
 	if len(o.assumed) > 0 {
 		ev.Rehearsal = &rehearsal{AssumedOnMain: slices.Sorted(slices.Values(o.assumed))}
 	}
@@ -273,7 +287,8 @@ func analyze(files []*rowsFile, o analyzeOptions) (*evidence, error) {
 	}
 	slices.SortFunc(files, func(a, b *rowsFile) int { return a.From.Compare(b.From) })
 	// Each reading continues the one before it, so the earliest of the window's can start before
-	// the window: its rows are read whole.
+	// the window: it counts toward the window's coverage, and its runs created before the window
+	// are no part of it (below).
 	cursor := o.from
 	var held []*rowsFile
 	for _, f := range files {
@@ -312,6 +327,8 @@ func analyze(files []*rowsFile, o analyzeOptions) (*evidence, error) {
 			}
 			ev.Unread = append(ev.Unread, u)
 		}
+		ev.Skipped = append(ev.Skipped, f.Skipped...)
+		ev.Foreign = append(ev.Foreign, f.Foreign...)
 		if !f.Complete && len(f.Unread) == 0 {
 			ev.Unread = append(ev.Unread, unread{Reason: fmt.Sprintf("the rows of %s..%s say they are incomplete and name nothing unread", f.From.Format(time.RFC3339), f.Through.Format(time.RFC3339))})
 		}
@@ -356,6 +373,11 @@ func analyze(files []*rowsFile, o analyzeOptions) (*evidence, error) {
 			}
 			for j := range inv.Rows {
 				obs := observation{run: run, inv: inv, row: &inv.Rows[j]}
+				// An attempt that started outside the window gives no observation: neither an
+				// older pass nor an older failure enters the evidence.
+				if at := obs.at(); at.Before(o.from) || !at.Before(o.through) {
+					continue
+				}
 				r := obs.row
 				tk := targetKey{r.Result.Label, r.Key}
 				keyed := execlog.IsSHA256Hex(r.Key)
@@ -398,7 +420,9 @@ func analyze(files []*rowsFile, o analyzeOptions) (*evidence, error) {
 		if reason == "" {
 			onMainFailures[tk] = append(onMainFailures[tk], f)
 		}
-		if f.run.CreatedAt.Before(o.failure) {
+		// The failure window is the failed attempt's own: a run the reading before left pending
+		// was created before it, and its failures can still fall in this one.
+		if f.at().Before(o.failure) {
 			continue
 		}
 		if reason == "" && len(passes[join(tk)]) == 0 {
@@ -460,68 +484,57 @@ func preferred(pool []observation, run int64) observation {
 	return best
 }
 
-// previousRows reads the readings of the daily workflow on main of this repository that came
-// before the earliest file of have, each the one whose end is the next one's start, back over the
-// window's start: of two readings with one end, a complete one before an incomplete one, then the
-// newer. A candidate it cannot read is unread; where the chain breaks, analyze names the gap.
+// previousRows reads the readings that came before the earliest file of have, back over the
+// window's start, by the reading each continued (continues_from): collect chose that reading, so
+// the chain is the one collect read. Each must be a reading of the daily workflow on main that ends
+// where the reading after it starts. A link it cannot read or that breaks the chain is unread, and
+// analyze names the part of the window no reading covers.
 func previousRows(ctx context.Context, client *gh.Client, scratch string, from, through time.Time, have []*rowsFile) ([]*rowsFile, []unread) {
 	if len(have) == 0 {
 		return nil, nil
 	}
-	artifacts, err := client.NamedArtifacts(ctx, rowsArtifact)
-	if err != nil {
-		return nil, []unread{{Reason: "the earlier ci-test-rows artifacts: " + err.Error()}}
-	}
-	producers := map[int64]bool{}
-	type candidate struct {
-		artifact gh.Artifact
-		file     *rowsFile
-	}
-	// The readings by their end; a reading is written after its end, which follows the window's
-	// start.
-	byEnd := map[time.Time]candidate{}
-	var missing []unread
-	for _, a := range artifacts {
-		if a.Expired || a.CreatedAt.Before(from) || a.WorkflowRun.HeadBranch != "main" || a.WorkflowRun.RepositoryID != a.WorkflowRun.HeadRepositoryID {
-			continue
-		}
-		ours, held := producers[a.WorkflowRun.ID]
-		if !held {
-			run, err := client.Run(ctx, a.WorkflowRun.ID)
-			if err != nil {
-				missing = append(missing, unread{Run: a.WorkflowRun.ID, Artifact: a.ID, Name: a.Name, Reason: err.Error()})
-				continue
-			}
-			ours = run.Path == dailyWorkflow && run.HeadBranch == "main" && !run.Fork()
-			producers[a.WorkflowRun.ID] = ours
-		}
-		if !ours {
-			continue
-		}
-		f := &rowsFile{}
-		if err := readArtifactJSON(ctx, client, scratch, a, rowsMember, f); err != nil {
-			missing = append(missing, unread{Run: a.WorkflowRun.ID, Artifact: a.ID, Name: a.Name, Reason: err.Error()})
-			continue
-		}
-		if len(f.Explicit) > 0 || f.Through.After(through) || !f.From.Before(f.Through) {
-			continue
-		}
-		old, ok := byEnd[f.Through]
-		if !ok || f.Complete && !old.file.Complete || f.Complete == old.file.Complete && (a.CreatedAt.After(old.artifact.CreatedAt) || a.CreatedAt.Equal(old.artifact.CreatedAt) && a.ID > old.artifact.ID) {
-			byEnd[f.Through] = candidate{a, f}
-		}
-	}
-	start := slices.MinFunc(have, func(a, b *rowsFile) int { return a.From.Compare(b.From) }).From
+	earliest := slices.MinFunc(have, func(a, b *rowsFile) int { return a.From.Compare(b.From) })
+	start, next := earliest.From, earliest.ContinuesFrom
 	var out []*rowsFile
-	for start.After(from) {
-		c, ok := byEnd[start]
-		if !ok {
-			break
+	for next != 0 && start.After(from) {
+		f, err := dailyReading(ctx, client, scratch, next)
+		if err == nil && !f.Through.Equal(start) {
+			err = fmt.Errorf("it reads %s..%s, which does not end where the reading after it starts, %s", f.From.Format(time.RFC3339), f.Through.Format(time.RFC3339), start.Format(time.RFC3339))
 		}
-		out = append(out, c.file)
-		start = c.file.From
+		if err != nil {
+			return out, []unread{{Artifact: next, Name: rowsArtifact, Reason: "the reading continued: " + err.Error()}}
+		}
+		out = append(out, f)
+		start, next = f.From, f.ContinuesFrom
 	}
-	return out, missing
+	return out, nil
+}
+
+// dailyReading reads the rows of the ci-test-rows artifact id, which must be a reading of the
+// daily workflow on main of this repository.
+func dailyReading(ctx context.Context, client *gh.Client, scratch string, id int64) (*rowsFile, error) {
+	a, err := client.ArtifactByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if a.Name != rowsArtifact || a.Expired || a.WorkflowRun.HeadBranch != "main" || a.WorkflowRun.RepositoryID != a.WorkflowRun.HeadRepositoryID {
+		return nil, fmt.Errorf("artifact %d is %q of branch %q, expired %v: no kept reading on main", id, a.Name, a.WorkflowRun.HeadBranch, a.Expired)
+	}
+	run, err := client.Run(ctx, a.WorkflowRun.ID)
+	if err != nil {
+		return nil, err
+	}
+	if run.Path != dailyWorkflow || run.HeadBranch != "main" || run.Fork() {
+		return nil, fmt.Errorf("artifact %d comes from run %d of %s on %s, not the daily reading on main", id, run.ID, run.Path, run.HeadBranch)
+	}
+	f := &rowsFile{}
+	if err := readArtifactJSON(ctx, client, scratch, *a, rowsMember, f); err != nil {
+		return nil, err
+	}
+	if len(f.Explicit) > 0 {
+		return nil, fmt.Errorf("artifact %d is a rehearsal's rows", id)
+	}
+	return f, nil
 }
 
 // readArtifactJSON downloads an artifact and decodes its one JSON member.

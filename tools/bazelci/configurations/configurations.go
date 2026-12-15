@@ -29,16 +29,20 @@ type File struct {
 // EvidenceAttempt is the flaky-test record's evidence attempt (docs/testing/the-flaky-test-record.md):
 // the flags of the second invocation in which bazel-shards runs the tests a Bazel test group failed,
 // in a merge-group run, the merge bot's staging dispatch, a dispatch of a branch under one of
-// Branches and the flake drill's dispatch, where a group sets no --flaky_test_attempts of its own.
-// The flags keep that invocation's results out of every cache, and its passes change no verdict.
+// Branches and the flake drill's dispatch, where a group sets no --flaky_test_attempts of its own
+// and its configuration is not one of Except. The flags keep that invocation's results out of
+// every cache, and its passes change no verdict.
 type EvidenceAttempt struct {
 	About string   `json:"about,omitempty"`
 	Flags []string `json:"flags"`
 	// Branches are branch-name prefixes, each ending in a slash.
 	Branches []string `json:"branches"`
+	// Except names the configurations that never take the attempt, each a configuration of the
+	// catalog.
+	Except []string `json:"except,omitempty"`
 }
 
-func (e EvidenceAttempt) validate() error {
+func (e EvidenceAttempt) validate(configurations []Configuration) error {
 	if len(e.Flags) == 0 || len(e.Branches) == 0 {
 		return fmt.Errorf("evidence_attempt needs flags and branches")
 	}
@@ -57,6 +61,11 @@ func (e EvidenceAttempt) validate() error {
 	for _, branch := range e.Branches {
 		if !strings.HasSuffix(branch, "/") || strings.ContainsAny(branch, "*?[ \t\r\n") || strings.HasPrefix(branch, "/") {
 			return fmt.Errorf("evidence_attempt: branch prefix %q must end in a slash and hold no pattern", branch)
+		}
+	}
+	for _, name := range e.Except {
+		if !slices.ContainsFunc(configurations, func(c Configuration) bool { return c.Name == name }) {
+			return fmt.Errorf("evidence_attempt: except names %q, which is no configuration of the catalog", name)
 		}
 	}
 	return nil
@@ -130,7 +139,7 @@ func Read(path, workflowPath string) (*File, error) {
 		return nil, fmt.Errorf("%s: no configurations", path)
 	}
 	if e := file.EvidenceAttempt; e != nil {
-		if err := e.validate(); err != nil {
+		if err := e.validate(file.Configurations); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}

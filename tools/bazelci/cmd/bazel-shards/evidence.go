@@ -23,7 +23,7 @@ import (
 //
 // Bazel writes the second invocation's test logs over the first's, so it first keeps every test
 // log directory of the targets it reruns in dir/testlogs, where the bazel-test action keeps each
-// other target's.
+// other target's, and afterwards keeps the second invocation's own in dir/evidence/testlogs.
 func evidenceAttempt(g group, root, dir, bazel string, identity []byte, env []string, stdout, stderr io.Writer) error {
 	stream, err := bep.ReadFile(filepath.Join(dir, "bep.json"))
 	if err != nil {
@@ -40,31 +40,8 @@ func evidenceAttempt(g group, root, dir, bazel string, identity []byte, env []st
 	if len(labels) == 0 {
 		return nil
 	}
-	for _, r := range stream.TestResults {
-		if _, rerun := slices.BinarySearch(labels, r.ID.Label); !rerun {
-			continue
-		}
-		for _, output := range r.Outputs {
-			if output.Name != "test.log" {
-				continue
-			}
-			uri, err := url.Parse(output.URI)
-			if output.Kind != bep.FileURI || err != nil || uri.Scheme != "file" {
-				return fmt.Errorf("evidence attempt: the test log of %s is no file URI", r.ID.Label)
-			}
-			source := filepath.Dir(uri.Path)
-			_, relative, ok := strings.Cut(source, "/testlogs/")
-			if !ok {
-				return fmt.Errorf("evidence attempt: the test log %s of %s is under no testlogs directory", uri.Path, r.ID.Label)
-			}
-			kept := filepath.Join(dir, "testlogs", relative)
-			if err := os.MkdirAll(kept, 0o755); err != nil {
-				return err
-			}
-			if out, err := exec.Command("cp", "-RL", "--", source+"/.", kept+"/").CombinedOutput(); err != nil {
-				return fmt.Errorf("evidence attempt: keeping %s: %w: %s", source, err, out)
-			}
-		}
+	if err := keepTestLogs(stream, labels, filepath.Join(dir, "testlogs")); err != nil {
+		return err
 	}
 	evidence := filepath.Join(dir, "evidence")
 	if err := os.MkdirAll(evidence, 0o755); err != nil {
@@ -88,6 +65,43 @@ func evidenceAttempt(g group, root, dir, bazel string, identity []byte, env []st
 	// A test that fails again exits non-zero, as evidence, not as an error of the attempt.
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintf(stdout, "bazel-shards: %s: the evidence attempt ended with %v; the group's verdict stands\n", g.Configuration, err)
+	}
+	second, err := bep.ReadFile(filepath.Join(evidence, "bep.json"))
+	if err != nil {
+		fmt.Fprintf(stdout, "bazel-shards: %s: the evidence attempt's build events cannot be read, so its test logs are not kept: %v\n", g.Configuration, err)
+		return nil
+	}
+	return keepTestLogs(second, labels, filepath.Join(evidence, "testlogs"))
+}
+
+// keepTestLogs copies the test log directory of each result of stream whose label is among labels,
+// a sorted list, into the same path under into.
+func keepTestLogs(stream *bep.Stream, labels []string, into string) error {
+	for _, r := range stream.TestResults {
+		if _, rerun := slices.BinarySearch(labels, r.ID.Label); !rerun {
+			continue
+		}
+		for _, output := range r.Outputs {
+			if output.Name != "test.log" {
+				continue
+			}
+			uri, err := url.Parse(output.URI)
+			if output.Kind != bep.FileURI || err != nil || uri.Scheme != "file" {
+				return fmt.Errorf("evidence attempt: the test log of %s is no file URI", r.ID.Label)
+			}
+			source := filepath.Dir(uri.Path)
+			_, relative, ok := strings.Cut(source, "/testlogs/")
+			if !ok {
+				return fmt.Errorf("evidence attempt: the test log %s of %s is under no testlogs directory", uri.Path, r.ID.Label)
+			}
+			kept := filepath.Join(into, relative)
+			if err := os.MkdirAll(kept, 0o755); err != nil {
+				return err
+			}
+			if out, err := exec.Command("cp", "-RL", "--", source+"/.", kept+"/").CombinedOutput(); err != nil {
+				return fmt.Errorf("evidence attempt: keeping %s: %w: %s", source, err, out)
+			}
+		}
 	}
 	return nil
 }

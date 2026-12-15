@@ -47,8 +47,8 @@ on:
       flake-drill:
         description: >-
           Run the flaky-test record's drill alone (docs/testing/the-flaky-test-record.md): run runs
-          both drill targets; break also makes broken_test fail on every attempt. Dispatch a
-          branch, not main.
+          the drill's targets; break also makes broken_test fail on every attempt. Dispatch a
+          branch outside main, force-march/ and automation/merge-bot/.
         type: choice
         options: [none, run, break]
         default: none
@@ -58,8 +58,10 @@ on:
     - cron: "37 16 * * *"
 
 concurrency:
-  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep }}
+  # A drill runs in a group of its own, as formal-models-deep does: on a train's branch it would
+  # otherwise cancel the train's run before the scope step refuses it.
+  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && format('formal-models-deep-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && inputs.flake-drill && inputs.flake-drill != 'none' && format('flake-drill-{0}', github.run_id) || github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && !inputs.formal-models-deep && (!inputs.flake-drill || inputs.flake-drill == 'none') }}
 
 permissions:
   contents: read
@@ -170,7 +172,8 @@ jobs:
             exit 1
           fi
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${FLAKE_DRILL:-none}" != none ] && f=true || f=
-          # A train or staging branch shares its concurrency group with the run that lands it.
+          # A run on a train or staging branch is one that lands or stages a change: a drill
+          # there would be read as that branch's run.
           if [ -n "$f" ] && [[ $IS_MAIN == true || $EVERY_JOB == true || -n $t || -n $d || $GITHUB_REF != refs/heads/* || $GITHUB_REF == refs/heads/force-march/* || $GITHUB_REF == refs/heads/automation/merge-bot/* ]]; then
             echo "::error::flake-drill runs the drill alone: dispatch a branch outside main, force-march/ and automation/merge-bot/ (one at main's head tests main's tree), without every-job, two-builds-previous or formal-models-deep" >&2
             exit 1

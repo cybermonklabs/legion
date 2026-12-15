@@ -113,11 +113,12 @@ type planOptions struct {
 	noBase, quality               bool
 	only                          string
 	deep                          bool
-	// evidence are the flags of the catalog's evidence attempt where this run takes it.
-	evidence              []string
-	reached               map[string]bool
-	changedWorkflows      map[string]bool
-	bazelrcOptionsChanged bool
+	// evidence are the flags of the catalog's evidence attempt where this run takes it, and
+	// evidenceExcept the configurations that never take it.
+	evidence, evidenceExcept []string
+	reached                  map[string]bool
+	changedWorkflows         map[string]bool
+	bazelrcOptionsChanged    bool
 }
 
 func gitOutput(root string, args ...string) (string, error) {
@@ -194,7 +195,7 @@ func runPlan(args []string, stdout, stderr io.Writer, d dependencies) int {
 			return 2
 		}
 		if evidence {
-			opts.evidence = e.Flags
+			opts.evidence, opts.evidenceExcept = e.Flags, e.Except
 		}
 	}
 	// Only pull requests use graph reach. Groups and workflow_dispatch trains request the full
@@ -341,9 +342,11 @@ func plan(file *configurations.File, opts planOptions, d dependencies) (*shardPl
 			flags = append(flags, "--config=quality")
 		}
 		// The evidence attempt runs a failed test once more in a second invocation (evidence.go).
-		// A group that retries its tests itself keeps its own attempts.
+		// A group that retries its tests itself keeps its own attempts, and a configuration the
+		// catalog excepts takes none.
 		var evidence []string
-		if c.Execution == "bazel" && c.Command == "test" && !slices.ContainsFunc(flags, func(flag string) bool { return strings.HasPrefix(flag, "--flaky_test_attempts") }) {
+		if c.Execution == "bazel" && c.Command == "test" && !slices.Contains(opts.evidenceExcept, c.Name) &&
+			!slices.ContainsFunc(flags, func(flag string) bool { return strings.HasPrefix(flag, "--flaky_test_attempts") }) {
 			evidence = opts.evidence
 		}
 		if opts.noBase {

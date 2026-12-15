@@ -277,6 +277,19 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         no_schedule = mutate_ci(("github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || ", ""))
         self.assertEqual(eval_concurrency(no_schedule, "schedule", sha=OLD_SHA, run_id="46000000001"),
                          (f"ci-{OLD_SHA}", False))
+        # A drill has a group of its own and cancels nothing: on a train's branch it would
+        # otherwise cancel the train's run before the scope step refuses it.
+        for value in ("run", "break"):
+            self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/force-march/gM144", sha=OLD_SHA,
+                                              run_id="7654322", inputs={"flake-drill": value}),
+                             ("ci-flake-drill-7654322", False))
+        self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/force-march/gM144", sha=OLD_SHA,
+                                          run_id="7654322", inputs={"flake-drill": "none"}),
+                         ("ci-refs/heads/force-march/gM144", True))
+        no_drill_group = mutate_ci(("github.event_name == 'workflow_dispatch' && inputs.flake-drill && inputs.flake-drill != 'none' && format('flake-drill-{0}', github.run_id) || ", ""))
+        self.assertEqual(eval_concurrency(no_drill_group, "workflow_dispatch", ref="refs/heads/force-march/gM144", sha=OLD_SHA,
+                                          run_id="7654322", inputs={"flake-drill": "run"})[0],
+                         "ci-refs/heads/force-march/gM144")
 
     def test_scope_step_admission_refusals_and_broken_copy_controls(self):
         all_false = {"dispatch_two_builds": "false", "dispatch_two_builds_go": "false", "formal_models": "false"}

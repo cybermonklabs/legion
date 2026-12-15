@@ -34,13 +34,15 @@ type fakeGitHub struct {
 	// is not the run's head.
 	gitCommits map[string]map[string]any
 	tested     map[int64]string
-	remaining  int
-	requests   []string
+	// bad counts the 502 answers a path gets before its real answers.
+	bad       map[string]int
+	remaining int
+	requests  []string
 }
 
 func newFakeGitHub() *fakeGitHub {
 	return &fakeGitHub{runs: map[int64]map[string]any{}, jobs: map[int64][]map[string]any{}, artifacts: map[int64][]map[string]any{}, archives: map[int64][]byte{},
-		gitCommits: map[string]map[string]any{}, tested: map[int64]string{}, remaining: 14000}
+		gitCommits: map[string]map[string]any{}, tested: map[int64]string{}, bad: map[string]int{}, remaining: 14000}
 }
 
 func (f *fakeGitHub) serve(t *testing.T) *gh.Client {
@@ -56,12 +58,28 @@ func (f *fakeGitHub) serve(t *testing.T) *gh.Client {
 		path := strings.TrimPrefix(r.URL.Path, "/repos/o/r")
 		parts := strings.Split(strings.Trim(path, "/"), "/")
 		page := r.URL.Query().Get("page")
+		if f.bad[path] > 0 {
+			f.bad[path]--
+			http.Error(w, `{"message": "Server Error"}`, http.StatusBadGateway)
+			return
+		}
 		answer := func(v any) {
 			if err := json.NewEncoder(w).Encode(v); err != nil {
 				t.Error(err)
 			}
 		}
 		switch {
+		case len(parts) == 3 && parts[0] == "actions" && parts[1] == "artifacts":
+			id, _ := strconv.ParseInt(parts[2], 10, 64)
+			for _, list := range f.artifacts {
+				for _, a := range list {
+					if a["id"] == id {
+						answer(a)
+						return
+					}
+				}
+			}
+			http.NotFound(w, r)
 		case path == "/commits":
 			if page != "1" {
 				answer([]any{})
@@ -78,14 +96,14 @@ func (f *fakeGitHub) serve(t *testing.T) *gh.Client {
 						}
 					}
 				}) {
-					list = append(list, f.runs[id])
+					list = append(list, f.answerRun(id))
 				}
 			}
 			answer(map[string]any{"total_count": len(f.runs), "workflow_runs": list})
 		case len(parts) == 3 && parts[0] == "actions" && parts[1] == "runs":
 			id, _ := strconv.ParseInt(parts[2], 10, 64)
-			if run, ok := f.runs[id]; ok {
-				answer(run)
+			if _, ok := f.runs[id]; ok {
+				answer(f.answerRun(id))
 				return
 			}
 			http.NotFound(w, r)
@@ -137,6 +155,18 @@ func (f *fakeGitHub) run(id int64, event, branch, head, tree, status, conclusion
 	f.runs[id] = map[string]any{"id": id, "run_attempt": 1, "path": ".github/workflows/ci.yaml", "event": event, "head_branch": branch,
 		"head_sha": head, "status": status, "conclusion": conclusion, "created_at": created.Format(time.RFC3339),
 		"repository": map[string]any{"id": 1, "full_name": "o/r"}, "head_repository": headRepo, "head_commit": map[string]any{"id": head, "tree_id": tree}}
+}
+
+// answerRun is the run as GitHub answers it: its reusable workflows were called at the commit it
+// checked out, f.tested[id] for a run whose invocations name one, else its head.
+func (f *fakeGitHub) answerRun(id int64) map[string]any {
+	run := maps.Clone(f.runs[id])
+	checkedOut := f.tested[id]
+	if checkedOut == "" {
+		checkedOut, _ = run["head_sha"].(string)
+	}
+	run["referenced_workflows"] = []map[string]any{{"path": "o/r/.github/workflows/ci-job-test.yaml@" + checkedOut, "sha": checkedOut}}
+	return run
 }
 
 // gitCommit adds a commit to the git database the fake answers from.
@@ -315,6 +345,51 @@ func TestUnderTheBudgetsFloorCollectLeavesTheRestToTheNextReadingWithoutWaiting(
 	}
 }
 
+func TestAReadGitHubAnswersWithA5xxIsTriedAgainAndThenLeftToTheNextReading(t *testing.T) {
+	t.Parallel()
+	f := newFakeGitHub()
+	at := windowEnd.Add(-5 * time.Hour)
+	f.commits = []map[string]any{}
+	failed := []map[string]any{{"id": 1, "name": "envoy-go / envoy-go-alone (1)", "conclusion": "failure"}}
+	for _, id := range []int64{101, 102} {
+		f.run(id, "workflow_dispatch", "scratch", strings.Repeat("d", 40), "", "completed", "failure", at, false)
+		f.jobs[id] = failed
+		f.artifact(t, id*10+1, id, "bazel-bep-envoy-go-alone-1", "", "failure")
+	}
+	// Run 101's jobs answer 502 twice and then answer; run 102's answer 502 on each try.
+	f.bad["/actions/runs/101/attempts/1/jobs"] = 2
+	f.bad["/actions/runs/102/attempts/1/jobs"] = 3
+	file := collected(t, f.serve(t), collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2})
+	if len(file.Runs) != 1 || file.Runs[0].ID != 101 || len(file.Invocations) != 1 {
+		t.Errorf("runs %+v, %d invocations; want run 101 read after its retries", file.Runs, len(file.Invocations))
+	}
+	if len(file.Pending) != 1 || file.Pending[0].ID != 102 || !strings.Contains(file.Pending[0].Reason, "502") {
+		t.Errorf("pending %+v, want run 102 left to the next reading after three 502 answers", file.Pending)
+	}
+	if len(file.Unread) != 1 || file.Unread[0].Run != 102 || !strings.Contains(file.Unread[0].Reason, "the next reading reads it") {
+		t.Errorf("unread %+v, want run 102 named until a later reading reads it", file.Unread)
+	}
+}
+
+func TestTheDailyReadingOnMainOnlyContinuesTheChain(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "token")
+	t.Setenv("GITHUB_REF", "refs/heads/main")
+	t.Setenv("GITHUB_WORKFLOW_REF", "o/r/"+dailyWorkflow+"@refs/heads/main")
+	out := filepath.Join(t.TempDir(), "rows.json")
+	status, err := collectCommand(context.Background(), []string{"--repository", "o/r", "--hours", "48", "--out", out})
+	if status != 2 || err == nil || !strings.Contains(err.Error(), "--continue") {
+		t.Errorf("a reading of days of its own on main: status %d, error %v; want a refusal naming --continue", status, err)
+	}
+	// The control: the same reading on another branch passes the check, and fails later only for
+	// want of a GitHub to read.
+	t.Setenv("GITHUB_REF", "refs/heads/scratch")
+	t.Setenv("GITHUB_WORKFLOW_REF", "o/r/"+dailyWorkflow+"@refs/heads/scratch")
+	t.Setenv("GITHUB_API_URL", "http://127.0.0.1:1")
+	if status, err := collectCommand(context.Background(), []string{"--repository", "o/r", "--hours", "48", "--out", out}); status == 2 || err == nil || strings.Contains(err.Error(), "--continue") {
+		t.Errorf("a diagnosis on a branch: status %d, error %v; want it past the check", status, err)
+	}
+}
+
 func TestAPullRequestRunIsHeldToTheMergeCommitItTested(t *testing.T) {
 	t.Parallel()
 	f := newFakeGitHub()
@@ -348,6 +423,11 @@ func TestAPullRequestRunIsHeldToTheMergeCommitItTested(t *testing.T) {
 	pr(103, head3, merge3, 1031)
 	// Unread: a commit the git database does not hold.
 	pr(104, strings.Repeat("0", 40), strings.Repeat("d", 40), 1041)
+	// Read, and not on main: a head that is itself a listed commit of main, merged into main1 as a
+	// tree main never held.
+	merge6 := strings.Repeat("e", 40)
+	f.gitCommit(merge6, strings.Repeat("c", 40), main1, main1)
+	pr(106, main1, merge6, 1061)
 	// Unread: a run of another event names a commit that is not its head.
 	f.run(105, "workflow_dispatch", "force-march/g1", strings.Repeat("6", 40), "", "completed", "failure", at, false)
 	f.jobs[105] = failed
@@ -356,11 +436,23 @@ func TestAPullRequestRunIsHeldToTheMergeCommitItTested(t *testing.T) {
 	client := f.serve(t)
 	file := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2})
 
-	if len(file.Invocations) != 2 || file.Invocations[0].Artifact != 1011 || file.Invocations[0].Commit != merge1 || file.Invocations[1].Artifact != 1031 || file.Invocations[1].Commit != merge3 {
-		t.Errorf("invocations %+v, want artifacts 1011 and 1031, which tested %s and %s", file.Invocations, merge1, merge3)
+	var read []string
+	for _, inv := range file.Invocations {
+		read = append(read, fmt.Sprintf("%d:%.1s", inv.Artifact, inv.Commit))
 	}
-	if r := file.Runs[0]; r.ID != 101 || r.TestedCommit != merge1 || r.TestedTree != tree2 || r.MainCommit != main2 || r.MainBy != "tree" {
-		t.Errorf("run 101 %+v: want it bound to %s, whose tree is main %s's", r, merge1, main2)
+	if want := []string{"1011:2", "1031:8", "1061:e"}; !slices.Equal(read, want) {
+		t.Errorf("invocations %v, want %v: each bound to the merge commit it tested", read, want)
+	}
+	runs := map[int64]runFacts{}
+	for _, r := range file.Runs {
+		runs[r.ID] = r
+	}
+	// The tested tree chooses what is read and whether the run tested a tree of main.
+	if r := runs[101]; r.TestedCommit != merge1 || r.TestedTree != tree2 || r.MainCommit != main2 || r.MainBy != "tree" || r.Read != "whole" {
+		t.Errorf("run 101 %+v: want it bound to %s, whose tree is main %s's, and read whole", r, merge1, main2)
+	}
+	if r := runs[106]; r.TestedCommit != merge6 || r.MainCommit != "" || r.MainBy != "" || r.Read != "failed-jobs" {
+		t.Errorf("run 106 %+v: want its head on main to count for nothing, and only its failed jobs read", r)
 	}
 	reasons := map[int64]string{}
 	for _, u := range file.Unread {
@@ -377,31 +469,55 @@ func TestAPullRequestRunIsHeldToTheMergeCommitItTested(t *testing.T) {
 	}
 }
 
-func TestAnInvocationWithNoBuildEventsIsUnreadAndDiagnosticsAloneAreNoInvocation(t *testing.T) {
+func TestEachInvocationOfAnArtifactIsReadSkippedUnreadOrForeign(t *testing.T) {
 	t.Parallel()
 	f := newFakeGitHub()
 	at := windowEnd.Add(-5 * time.Hour)
 	main1, tree1 := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	f.commits = []map[string]any{{"sha": main1, "commit": map[string]any{"tree": map[string]any{"sha": tree1}}}}
+	native := func(shape, file string) []byte {
+		content, err := os.ReadFile(filepath.Join("..", "..", "testdata", "bazel", shape, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return content
+	}
 	f.run(101, "schedule", "main", main1, tree1, "completed", "success", at, false)
 	// The control: an artifact with its native invocation is read.
 	f.artifact(t, 1011, 101, "bazel-bep-envoy-go-alone-1", "", "flaky")
 	// Its identity and requested targets, but no build events: the test process ended first.
 	f.artifact(t, 1012, 101, "bazel-bep-envoy-go-race-1", "envoy-go-race", "")
-	// Requested targets alone, with no identity and no build events.
-	f.store(t, 1013, 101, "bazel-bep-daemon-go-1", map[string][]byte{"daemon/targets.txt": []byte("//:d_test\n")})
-	// Diagnostics alone, and an empty request: no invocation, and nothing unread.
+	// The leg's requested targets alone, the job having failed before bazel-shards started.
+	f.store(t, 1013, 101, "bazel-bep-daemon-go-1", map[string][]byte{"targets.txt": []byte("//:d_test\n")})
+	// Diagnostics alone, and a subdirectory's empty request: no invocation, and nothing unread.
 	f.store(t, 1014, 101, "bazel-bep-pi-envoy-1", map[string][]byte{"setup.log": []byte("bazelisk download failed\n"), "x/targets.txt": []byte("\n")})
-	// Build events another tool wrote beside the invocation, with no identity: foreign.
-	content, err := os.ReadFile(filepath.Join("..", "..", "testdata", "bazel", "cold", "bep.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.store(t, 1015, 101, "bazel-bep-envoy-go-race-packages-2", map[string][]byte{"uncached/bep.json": content})
+	// Build events another tool wrote, with no invocation.json above them, or with no compact log
+	// beside them: foreign. With both, they are read under the leg's identity.
+	f.store(t, 1015, 101, "bazel-bep-envoy-go-race-packages-2", map[string][]byte{"uncached/bep.json": native("cold", "bep.json")})
+	f.store(t, 1016, 101, "bazel-bep-envoy-go-race-store-2", map[string][]byte{
+		"invocation.json":                  fmt.Appendf(nil, `{"head":%q,"run_id":"101","run_attempt":"1"}`, main1),
+		"bep.json":                         native("flaky", "bep.json"),
+		"execution-log.binpb.zst":          native("flaky", "execution-log.binpb.zst"),
+		"targets.txt":                      []byte("//:flaky_test\n"),
+		"uncached/bep.json":                native("cold", "bep.json"),
+		"uncached/execution-log.binpb.zst": native("cold", "execution-log.binpb.zst"),
+		"uncached/targets.txt":             []byte("//:pass_test\n"),
+		"uncached-old/bep.json":            native("cold", "bep.json"),
+		"uncached-old/targets.txt":         []byte("//:pass_test\n"),
+	})
+	// A cancelled run's invocation that Bazel did not finish is skipped, not unread.
+	f.run(102, "schedule", "main", main1, tree1, "completed", "cancelled", at, false)
+	f.artifact(t, 1021, 102, "bazel-bep-envoy-go-alone-1", "", "")
 	client := f.serve(t)
 	file := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2})
-	if len(file.Invocations) != 1 || file.Invocations[0].Artifact != 1011 {
-		t.Errorf("invocations %+v, want the control's alone", file.Invocations)
+
+	var read []string
+	for _, inv := range file.Invocations {
+		read = append(read, fmt.Sprintf("%d:%s:%.1s", inv.Artifact, inv.Directory, inv.Commit))
+	}
+	// uncached/ is read under the leg's invocation.json, which bazel-shards wrote above it.
+	if want := []string{"1011::a", "1016::a", "1016:uncached:a"}; !slices.Equal(read, want) {
+		t.Errorf("invocations %v, want %v", read, want)
 	}
 	var unreadArtifacts []int64
 	for _, u := range file.Unread {
@@ -413,7 +529,14 @@ func TestAnInvocationWithNoBuildEventsIsUnreadAndDiagnosticsAloneAreNoInvocation
 	if !slices.Equal(unreadArtifacts, []int64{1012, 1013}) || file.Complete {
 		t.Errorf("unread artifacts %v, complete %v; want 1012 and 1013 unread and the reading incomplete", unreadArtifacts, file.Complete)
 	}
-	if len(file.Foreign) != 1 || file.Foreign[0].Artifact != 1015 || !strings.Contains(file.Foreign[0].Reason, `"uncached"`) {
-		t.Errorf("foreign %+v, want artifact 1015's directory uncached", file.Foreign)
+	var foreign []string
+	for _, u := range file.Foreign {
+		foreign = append(foreign, fmt.Sprintf("%d %s", u.Artifact, u.Reason))
+	}
+	if len(foreign) != 2 || !strings.HasPrefix(foreign[0], `1015 its directory "uncached"`) || !strings.HasPrefix(foreign[1], `1016 its directory "uncached-old"`) {
+		t.Errorf("foreign %q, want 1015's uncached and 1016's uncached-old", foreign)
+	}
+	if len(file.Skipped) != 1 || file.Skipped[0].Run != 102 || !strings.Contains(file.Skipped[0].Reason, "run 102 was cancelled") {
+		t.Errorf("skipped %+v, want run 102's unfinished invocation", file.Skipped)
 	}
 }

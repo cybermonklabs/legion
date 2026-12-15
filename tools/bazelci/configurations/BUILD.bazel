@@ -4,6 +4,7 @@ go_test(
     name = "configurations_test",
     srcs = [
         "configurations_test.go",
+        "evidence_test.go",
         "tagged_test.go",
     ],
     data = [

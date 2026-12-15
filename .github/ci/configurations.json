@@ -1,9 +1,19 @@
 {
   "about": "Configured target populations and their unchanged dedicated source executors. Patterns are authoritative here; matrix coordinates retain source leg identity.",
   "evidence_attempt": {
-    "about": "The flaky-test record's evidence attempt (docs/testing/the-flaky-test-record.md): after a Bazel test group of a merge-group run, of the merge bot's staging dispatch (merge-bot-staging true), of a dispatch of a branch below or of the flake drill's dispatch fails tests, bazel-shards runs those tests once more in a second invocation with these flags, unless the group sets --flaky_test_attempts itself. They keep the second invocation's results out of every cache, so its passes are evidence alone: a pass at the failure's input key shows the test flaky, the native verdict of the first invocation still fails the run, and no later run is served the pass.",
+    "about": "The flaky-test record's evidence attempt (docs/testing/the-flaky-test-record.md): after a Bazel test group of a merge-group run, of the merge bot's staging dispatch (merge-bot-staging true), of a dispatch of a branch below or of the flake drill's dispatch fails tests, bazel-shards runs those tests once more in a second invocation with these flags, unless the group sets --flaky_test_attempts itself or its configuration is one of except. They keep the second invocation's results out of every cache, so its passes are evidence alone: a pass at the failure's input key shows the test flaky, the native verdict of the first invocation still fails the run, and no later run is served the pass. The Playwright suites are excepted: a whole-target confirmation confirms no browser case, and their step limits leave no time for a second run.",
     "flags": ["--nocache_test_results", "--noremote_upload_local_results"],
-    "branches": ["force-march/", "automation/merge-bot/"]
+    "branches": ["force-march/", "automation/merge-bot/"],
+    "except": [
+      "dispatch-browser-alone",
+      "dispatch-browser-embedder",
+      "dispatch-browser-multiprocess",
+      "dispatch-browser-pr-embedder",
+      "dispatch-browser-pr-shard",
+      "dispatch-browser-shard",
+      "dispatch-browser-visual",
+      "dispatch-two-builds-browser"
+    ]
   },
   "configurations": [
     {

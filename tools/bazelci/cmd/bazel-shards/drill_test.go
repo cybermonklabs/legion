@@ -108,9 +108,12 @@ func TestTheEvidenceAttemptReachesGroupsTrainsStagingAndTheDrillAlone(t *testing
 	own := catalog.Configurations[0]
 	own.Name, own.Flags = "own", []string{"--flaky_test_attempts=3"}
 	own.PatternSets = []configurations.PatternSet{{From: "owner/unit", Patterns: []string{"//o/..."}}}
-	catalog.Configurations = append(catalog.Configurations, build, own)
+	browser := catalog.Configurations[0]
+	browser.Name = "browser"
+	browser.PatternSets = []configurations.PatternSet{{From: "browser/unit", Patterns: []string{"//w/..."}}}
+	catalog.Configurations = append(catalog.Configurations, build, own, browser)
 	evidence := []string{"--nocache_test_results", "--noremote_upload_local_results"}
-	p, err := plan(catalog, planOptions{head: testHead, base: testBase, event: "merge_group", mode: "head", evidence: evidence},
+	p, err := plan(catalog, planOptions{head: testHead, base: testBase, event: "merge_group", mode: "head", evidence: evidence, evidenceExcept: []string{"browser"}},
 		dependencies{query: func(string) ([]target, error) { return []target{{Label: "//p:a_test"}}, nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -127,5 +130,9 @@ func TestTheEvidenceAttemptReachesGroupsTrainsStagingAndTheDrillAlone(t *testing
 	}
 	if len(groups["built"].Evidence) != 0 || len(groups["own"].Evidence) != 0 || !slices.Equal(groups["own"].Flags, []string{"--flaky_test_attempts=3"}) {
 		t.Errorf("build group %+v, own-attempts group %+v: want no evidence attempt for either, and the group's own attempts kept", groups["built"], groups["own"])
+	}
+	// A configuration the catalog excepts takes none, as the Playwright suites do.
+	if g, held := groups["browser"]; !held || len(g.Evidence) != 0 {
+		t.Errorf("excepted group %+v (planned %v): want it planned with no evidence attempt", g, held)
 	}
 }

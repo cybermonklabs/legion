@@ -14,7 +14,8 @@ const capturedExecroot = "/legion/scratch/tmp/infra-7803/bazel-root/24ae75e2f8df
 
 // evidenceFixture writes a captured shape's build events into a group directory, with its test log
 // URIs moved under execroot, and a Bazel stub that records its arguments to args.txt and, as Bazel
-// does, writes its own test log over the first invocation's.
+// does, writes its own test log over the first invocation's and its build events to the file its
+// --build_event_json_file names.
 func evidenceFixture(t *testing.T, shape string) (dir, execroot, bazel string) {
 	t.Helper()
 	root := t.TempDir()
@@ -26,7 +27,12 @@ func evidenceFixture(t *testing.T, shape string) (dir, execroot, bazel string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "bep.json"), bytes.ReplaceAll(raw, []byte(capturedExecroot), []byte(execroot)), 0o644); err != nil {
+	events := bytes.ReplaceAll(raw, []byte(capturedExecroot), []byte(execroot))
+	if err := os.WriteFile(filepath.Join(dir, "bep.json"), events, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(root, "second-bep.json")
+	if err := os.WriteFile(second, events, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	log := filepath.Join(execroot, "bazel-out", "k8-fastbuild", "testlogs", "fail_test", "test.log")
@@ -37,7 +43,8 @@ func evidenceFixture(t *testing.T, shape string) (dir, execroot, bazel string) {
 		t.Fatal(err)
 	}
 	bazel = filepath.Join(root, "bazel")
-	stub := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + filepath.Join(root, "args.txt") + "\nprintf 'the evidence attempt\\n' > " + log + "\nexit 3\n"
+	stub := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + filepath.Join(root, "args.txt") + "\nprintf 'the evidence attempt\\n' > " + log +
+		"\nfor a in \"$@\"; do case \"$a\" in --build_event_json_file=*) cp " + second + " \"${a#--build_event_json_file=}\";; esac; done\nexit 3\n"
 	if err := os.WriteFile(bazel, []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -69,9 +76,10 @@ func TestTheEvidenceAttemptRerunsTheFailedTestsUncachedAndKeepsTheirFirstLogs(t 
 		}
 	}
 	for name, want := range map[string]string{
-		filepath.Join(evidence, "targets.txt"):            "//:fail_test\n",
-		filepath.Join(evidence, "invocation.json"):        string(identity),
-		filepath.Join(dir, "testlogs/fail_test/test.log"): "the first invocation's failure\n",
+		filepath.Join(evidence, "targets.txt"):                 "//:fail_test\n",
+		filepath.Join(evidence, "invocation.json"):             string(identity),
+		filepath.Join(dir, "testlogs/fail_test/test.log"):      "the first invocation's failure\n",
+		filepath.Join(evidence, "testlogs/fail_test/test.log"): "the evidence attempt\n",
 	} {
 		if got, err := os.ReadFile(name); err != nil || string(got) != want {
 			t.Errorf("%s: %q, %v; want %q", name, got, err, want)

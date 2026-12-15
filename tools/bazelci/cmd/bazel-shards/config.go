@@ -42,7 +42,7 @@ func eventScope(event, path string) (only string, deep bool, err error) {
 	if deep && only != "" {
 		return "", false, fmt.Errorf("formal-models-deep and two-builds-previous are exclusive")
 	}
-	// flake-drill runs the flake drill's two targets alone (docs/testing/the-flaky-test-record.md).
+	// flake-drill runs the flake drill's configuration alone (docs/testing/the-flaky-test-record.md).
 	if value, ok := payload.Inputs["flake-drill"]; ok {
 		switch value {
 		case "", "none":

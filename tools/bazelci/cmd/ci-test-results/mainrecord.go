@@ -42,6 +42,12 @@ type mainRecord struct {
 	ReadFrom    time.Time `json:"read_from"`
 	ReadThrough time.Time `json:"read_through"`
 	Complete    bool      `json:"complete"`
+	// Invocations counts the invocations the evidence's readings read, and Skipped and Foreign the
+	// sources it names that complete does not wait for (evidence.Complete), so that a week whose
+	// sources were mostly skipped shows in the record.
+	Invocations int `json:"invocations"`
+	Skipped     int `json:"skipped"`
+	Foreign     int `json:"foreign"`
 	// ConfirmedFlaky and ConfirmedCases stay empty: see the file's comment.
 	ConfirmedFlaky []struct{}      `json:"confirmed_flaky"`
 	ConfirmedCases []struct{}      `json:"confirmed_cases"`
@@ -125,10 +131,10 @@ func mainRecordCommand(ctx context.Context, args []string) (int, error) {
 	if err := writeJSON(filepath.Join(*out, recordMember), record); err != nil {
 		return 1, err
 	}
-	summary := fmt.Sprintf("## main-record\n\nFrom evidence artifact %d of run %d attempt %d (%s), reading %s to %s. Complete: %v. %d failing on main. "+
+	summary := fmt.Sprintf("## main-record\n\nFrom evidence artifact %d of run %d attempt %d (%s), reading %s to %s. Complete: %v, with %d invocations read, %d skipped and %d foreign. %d failing on main. "+
 		"The evidence confirms %d flaky targets at main's key; the record permits no retry until a confirmation names its owner.\n",
 		src.Artifact, src.Run, src.Attempt, src.CreatedAt.Format(time.RFC3339), ev.ReadFrom.Format(time.RFC3339), ev.ReadThrough.Format(time.RFC3339),
-		record.Complete, len(record.FailingOnMain), len(ev.Entries))
+		record.Complete, record.Invocations, record.Skipped, record.Foreign, len(record.FailingOnMain), len(ev.Entries))
 	if err := writePrivate(filepath.Join(*out, "summary.md"), []byte(summary)); err != nil {
 		return 1, err
 	}
@@ -139,7 +145,11 @@ func mainRecordCommand(ctx context.Context, args []string) (int, error) {
 // project is the record of the evidence src published.
 func project(ev *evidence, src recordSource) mainRecord {
 	r := mainRecord{Version: 1, Repository: ev.Repository, ReadFrom: ev.ReadFrom, ReadThrough: ev.ReadThrough, Complete: ev.Complete,
+		Skipped: len(ev.Skipped), Foreign: len(ev.Foreign),
 		ConfirmedFlaky: []struct{}{}, ConfirmedCases: []struct{}{}, FailingOnMain: []recordFailure{}, Evidence: src}
+	for _, i := range ev.Intervals {
+		r.Invocations += i.Invocations
+	}
 	for _, f := range ev.FailingOnMain {
 		r.FailingOnMain = append(r.FailingOnMain, recordFailure{Target: f.Target, InputKey: f.InputKey, SinceRun: f.SinceRun})
 	}

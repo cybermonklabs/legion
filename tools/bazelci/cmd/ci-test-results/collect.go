@@ -9,18 +9,19 @@ package main
 // tested tree landed); and, of every other run that did not succeed, the bazel-bep-* artifacts of
 // each job that failed. A run of a fork is no part of it. Every artifact of the population that
 // cannot be read is named in the file's unread list with its reason, and the file is complete only
-// when that list is empty.
+// when that list is empty. An invocation a cancelled run stopped before Bazel finished its files is
+// no evidence, and is named in the skipped list instead.
 //
 // A reading continues the one before it (--continue): its interval starts where that reading's
 // ended, and it reads the runs that reading left pending too. A run is pending when it had not
-// completed by the cutoff, when the API budget refused a call it needed, or when the reading reached
-// its time limit before starting it: collect never waits for the budget's reset, which would hold a
-// runner to do nothing, so it leaves the rest to the next reading, and names each run it left
-// unread until a later reading reads it.
+// completed by the cutoff, when the API budget refused a call it needed, when GitHub answered none
+// of the tries of one, or when the reading reached its time limit before starting it: collect never
+// waits for the budget's reset, which would hold a runner to do nothing, so it leaves the rest to
+// the next reading, and names each run it left unread until a later reading reads it.
 //
 // An invocation tested its run's head commit, or, in a pull-request run, the merge commit of that
-// head into main that GitHub checks out; its tree decides whether a pull-request run tested a tree
-// of main.
+// head into its base that GitHub checks out; that commit's tree alone decides whether a
+// pull-request run tested a tree of main.
 
 import (
 	"archive/zip"
@@ -73,12 +74,16 @@ type rowsFile struct {
 	// Foreign names the build events of the population no bazel-shards invocation wrote, which
 	// nothing binds to their run: they are no source of the population, so the file is complete
 	// without them.
-	Foreign []unread    `json:"foreign"`
+	Foreign []unread `json:"foreign"`
+	// Skipped names the invocations of a cancelled run that Bazel did not finish writing: the run
+	// was stopped, so they hold no evidence, and the file is complete without them.
+	Skipped []unread    `json:"skipped"`
 	Cost    collectCost `json:"cost"`
 }
 
 // pendingRun is a run a reading listed and did not read: it had not completed by the cutoff, the
-// API budget refused a call it needed, or the reading's time ran out. The next reading reads it.
+// API budget refused a call it needed, GitHub answered none of the tries of one, or the reading's
+// time ran out. The next reading reads it.
 type pendingRun struct {
 	ID        int64     `json:"id"`
 	CreatedAt time.Time `json:"created_at"`
@@ -103,13 +108,14 @@ type runFacts struct {
 	HeadTree   string    `json:"head_tree"`
 	CreatedAt  time.Time `json:"created_at"`
 	Conclusion string    `json:"conclusion"`
-	// TestedCommit and TestedTree are, for a pull-request run, the merge commit GitHub tested
-	// and its tree, where its invocations name one (bindTested).
+	// TestedCommit and TestedTree are, for a pull-request run, the commit its invocations tested,
+	// the merge of its head into its base, and that commit's tree (bindTested).
 	TestedCommit string `json:"tested_commit,omitempty"`
 	TestedTree   string `json:"tested_tree,omitempty"`
 	// MainCommit is the commit of main whose tree the run tested: its head commit (MainBy head),
-	// or the earliest listed commit of main with the tree of its head or of its tested merge commit
-	// (MainBy tree). Empty for a run whose tree main never held in the commits listed.
+	// or the earliest listed commit of main with the tree it tested (MainBy tree). A pull-request
+	// run's is read from its tested commit alone, never from its head. Empty for a run whose tree
+	// main never held in the commits listed.
 	MainCommit string `json:"main_commit,omitempty"`
 	MainBy     string `json:"main_by,omitempty"`
 	// Read is what of the run is in the population: whole, failed-jobs or none.
@@ -151,7 +157,7 @@ func collectCommand(ctx context.Context, args []string) (int, error) {
 	flags := flag.NewFlagSet("collect", flag.ContinueOnError)
 	repository := flags.String("repository", os.Getenv("GITHUB_REPOSITORY"), "owner/name of the repository")
 	through := flags.String("through", "", "end of the interval, RFC 3339 (default: today's 00:00Z)")
-	hours := flags.Int("hours", 24, "length of the interval in hours, where it continues no reading")
+	hours := flags.Int("hours", 24, "length of the interval in hours, where it continues no reading (the first reading of a chain too)")
 	cont := flags.Bool("continue", false, "start the interval where the newest reading of "+dailyWorkflow+" on main ended, and read the runs it left pending too")
 	out := flags.String("out", "", "rows file to write")
 	workers := flags.Int("workers", 4, "runs read at once")
@@ -163,6 +169,11 @@ func collectCommand(ctx context.Context, args []string) (int, error) {
 	}
 	if flags.NArg() != 0 || *out == "" || *repository == "" || *hours < 1 || *workers < 1 || *cont && len(runs) > 0 {
 		return 2, fmt.Errorf("collect takes --out, --repository, --hours of at least 1, --workers of at least 1, --continue or --run but not both, and no arguments")
+	}
+	// The daily reading on main is one chain: a reading of its own interval there would join it,
+	// and the next reading would continue from it, leaving the runs the chain left pending unread.
+	if !*cont && len(runs) == 0 && os.Getenv("GITHUB_REF") == "refs/heads/main" && os.Getenv("GITHUB_WORKFLOW_REF") == *repository+"/"+dailyWorkflow+"@refs/heads/main" {
+		return 2, fmt.Errorf("the daily reading on main continues the last reading (--continue); a reading of days of its own runs on another branch")
 	}
 	end, err := intervalEnd(*through, time.Now())
 	if err != nil {
@@ -278,19 +289,22 @@ type runRead struct {
 	invocations []invocationRows
 	unread      []unread
 	foreign     []unread
+	skipped     []unread
 	// left says why the run is left to the next reading, "" where it was read: the API budget
-	// refused a call it needed, or the reading reached its time limit before starting it.
+	// refused a call it needed, GitHub answered none of the tries of one, or the reading reached
+	// its time limit before starting it.
 	left string
 }
 
 // collect reads the interval's population and the runs carried from the reading it continues. It
 // fails only when it cannot list main's commits or the interval's runs; each other source it
 // cannot read is named unread. A run that had not completed by the cutoff is pending; so is a run
-// left because the API budget refused a call it needed, or because the reading reached its time
-// limit before starting it, and such a run is also unread until a later reading reads it.
+// left because the API budget refused a call it needed, because GitHub answered none of the tries
+// of one, or because the reading reached its time limit before starting it, and such a run is
+// also unread until a later reading reads it.
 func collect(ctx context.Context, client *gh.Client, o collectOptions, now func() time.Time) (*rowsFile, error) {
 	file := &rowsFile{Version: rowsVersion, Repository: o.repository, From: o.from, Through: o.through, Explicit: o.runs, ContinuesFrom: o.continuesFrom,
-		Unread: []unread{}, Runs: []runFacts{}, Invocations: []invocationRows{}, Pending: []pendingRun{}, Foreign: []unread{}}
+		Unread: []unread{}, Runs: []runFacts{}, Invocations: []invocationRows{}, Pending: []pendingRun{}, Foreign: []unread{}, Skipped: []unread{}}
 	start := now()
 	spent := &meter{}
 	leave := func(id int64, created time.Time, reason string) {
@@ -321,7 +335,7 @@ func collect(ctx context.Context, client *gh.Client, o collectOptions, now func(
 	for _, id := range ids {
 		run, err := client.Run(ctx, id)
 		switch {
-		case errors.Is(err, gh.ErrBudget):
+		case leftOver(err):
 			spent.cost.Runs++
 			leave(id, created[id], err.Error())
 		case err != nil:
@@ -373,6 +387,7 @@ func collect(ctx context.Context, client *gh.Client, o collectOptions, now func(
 		file.Invocations = append(file.Invocations, r.invocations...)
 		file.Unread = append(file.Unread, r.unread...)
 		file.Foreign = append(file.Foreign, r.foreign...)
+		file.Skipped = append(file.Skipped, r.skipped...)
 	}
 	slices.SortFunc(file.Invocations, func(a, b invocationRows) int {
 		return cmp.Or(cmp.Compare(a.Run, b.Run), cmp.Compare(a.Artifact, b.Artifact), cmp.Compare(a.Directory, b.Directory))
@@ -391,17 +406,24 @@ func collect(ctx context.Context, client *gh.Client, o collectOptions, now func(
 }
 
 // readRun reads one completed run: whole where it tested a tree of main or is a rehearsal's, its
-// failed jobs' artifacts where it did not succeed. It stops at the API budget's first refusal.
+// failed jobs' artifacts where it did not succeed. It stops at the first call the API budget
+// refuses or GitHub never answers (leftOver). A pull-request run tested no commit of its own but
+// the merge of its head: for one it reads, it learns that commit from the commit its reusable
+// workflows were called at, and reads it whole where that commit's tree is main's. It reads a
+// pull-request run whose jobs all passed not at all, which spares one call for each, and
+// bindTested says from its invocations alone whether a run it read tested a tree of main.
 func readRun(ctx context.Context, client *gh.Client, tested *testedCommits, spent *meter, o collectOptions, commits []gh.Commit, run gh.Run) runRead {
 	r := runRead{facts: runFacts{ID: run.ID, Attempt: run.RunAttempt, Event: run.Event, HeadBranch: run.HeadBranch, HeadSHA: run.HeadSHA,
 		CreatedAt: run.CreatedAt, Conclusion: run.Conclusion, Read: "none"}}
 	if run.HeadCommit != nil {
 		r.facts.HeadTree = run.HeadCommit.TreeID
 	}
-	r.facts.MainCommit, r.facts.MainBy = onMain(commits, r.facts.HeadSHA, r.facts.HeadTree)
-	// failed names the source a call could not read, unless the budget refused the call.
+	if run.Event != "pull_request" {
+		r.facts.MainCommit, r.facts.MainBy = onMain(commits, r.facts.HeadSHA, r.facts.HeadTree)
+	}
+	// failed names the source a call could not read, unless the call is left to the next reading.
 	failed := func(source string, err error) {
-		if errors.Is(err, gh.ErrBudget) {
+		if leftOver(err) {
 			r.left = err.Error()
 			return
 		}
@@ -431,6 +453,21 @@ func readRun(ctx context.Context, client *gh.Client, tested *testedCommits, spen
 	if r.facts.Read == "none" {
 		return r
 	}
+	if sha := run.CheckedOut(); run.Event == "pull_request" && r.facts.Read == "failed-jobs" && sha != "" {
+		// check keeps its answer, which then binds the run's invocations; a commit it refuses
+		// is named unread when an invocation names it.
+		tree, err := tested.check(ctx, r.facts, sha)
+		if leftOver(err) {
+			r.left = err.Error()
+			return r
+		}
+		if err == nil {
+			if main, by := onMain(commits, sha, tree); main != "" {
+				r.facts.Read = "whole"
+				r.facts.MainCommit, r.facts.MainBy = main, by
+			}
+		}
+	}
 	artifacts, err := client.Artifacts(ctx, run.ID)
 	if err != nil {
 		failed("its artifacts", err)
@@ -450,15 +487,22 @@ func readRun(ctx context.Context, client *gh.Client, tested *testedCommits, spen
 			continue
 		}
 		read := readArtifact(ctx, client, tested, spent, o.scratch, r.facts, a)
-		if read.refused != "" {
-			r.left = read.refused
+		if read.left != "" {
+			r.left = read.left
 			return r
 		}
 		r.invocations = append(r.invocations, read.invocations...)
 		r.unread = append(r.unread, read.unread...)
 		r.foreign = append(r.foreign, read.foreign...)
+		r.skipped = append(r.skipped, read.skipped...)
 	}
 	return r
+}
+
+// leftOver says an error leaves its run to the next reading, which reads it again: the API budget
+// refused the call, or GitHub answered none of its tries. Neither says anything about the run.
+func leftOver(err error) bool {
+	return errors.Is(err, gh.ErrBudget) || errors.Is(err, gh.ErrTransient)
 }
 
 // previousReading is the newest rows file a daily reading on main of this repository wrote, the
@@ -502,11 +546,13 @@ func previousReading(ctx context.Context, client *gh.Client, scratch string) (*r
 	return best, bestID, nil
 }
 
-// bindTested sets, for each pull-request run whose invocations tested a merge commit, that commit
-// and its tree, and the commit of main that tree is, if any: GitHub runs a pull request's checks on
-// the merge of its head into its base, so that tree, not the head's, is the tree the run tested.
-// All invocations of one run share it, as all attempts of a run check out one commit; an
-// invocation that names another is dropped and unread.
+// bindTested sets, for each pull-request run, the commit its invocations tested and that commit's
+// tree, and from them alone whether the run tested a tree of main: GitHub runs a pull request's
+// checks on the merge of its head into its base, so that tree, not the head's, is the tree the run
+// tested, and a run none of whose invocations was read tested no tree this reading knows. All
+// invocations of one run name one commit, as all attempts of a run check out one; an invocation
+// that names another is dropped and unread. readInvocation held every other run's invocations to
+// the run's head.
 func bindTested(ctx context.Context, file *rowsFile, tested *testedCommits, commits []gh.Commit) []unread {
 	runs := map[int64]*runFacts{}
 	for i := range file.Runs {
@@ -516,27 +562,30 @@ func bindTested(ctx context.Context, file *rowsFile, tested *testedCommits, comm
 	kept := file.Invocations[:0]
 	for _, inv := range file.Invocations {
 		r := runs[inv.Run]
-		if inv.Commit != r.HeadSHA {
-			if r.TestedCommit == "" {
-				// check answers from its cache: readInvocation already bound this commit.
-				tree, err := tested.check(ctx, *r, inv.Commit)
-				if err != nil {
-					missing = append(missing, unread{Run: inv.Run, Artifact: inv.Artifact, Name: inv.ArtifactName, Reason: err.Error()})
-					continue
-				}
-				r.TestedCommit, r.TestedTree = inv.Commit, tree
-			} else if inv.Commit != r.TestedCommit {
-				missing = append(missing, unread{Run: inv.Run, Artifact: inv.Artifact, Name: inv.ArtifactName,
-					Reason: fmt.Sprintf("its invocation %q tested %s, and another invocation of the run tested %s", inv.Directory, inv.Commit, r.TestedCommit)})
+		switch {
+		case r.Event != "pull_request":
+		case r.TestedCommit == "":
+			// check answers from its cache: readInvocation already bound this commit.
+			tree, err := tested.check(ctx, *r, inv.Commit)
+			if err != nil {
+				missing = append(missing, unread{Run: inv.Run, Artifact: inv.Artifact, Name: inv.ArtifactName, Reason: err.Error()})
 				continue
 			}
+			r.TestedCommit, r.TestedTree = inv.Commit, tree
+		case inv.Commit != r.TestedCommit:
+			missing = append(missing, unread{Run: inv.Run, Artifact: inv.Artifact, Name: inv.ArtifactName,
+				Reason: fmt.Sprintf("its invocation %q tested %s, and another invocation of the run tested %s", inv.Directory, inv.Commit, r.TestedCommit)})
+			continue
 		}
 		kept = append(kept, inv)
 	}
 	file.Invocations = kept
 	for i := range file.Runs {
-		if r := &file.Runs[i]; r.TestedCommit != "" && r.MainCommit == "" {
-			r.MainCommit, r.MainBy = onMain(commits, r.TestedCommit, r.TestedTree)
+		if r := &file.Runs[i]; r.Event == "pull_request" {
+			r.MainCommit, r.MainBy = "", ""
+			if r.TestedCommit != "" {
+				r.MainCommit, r.MainBy = onMain(commits, r.TestedCommit, r.TestedTree)
+			}
 		}
 	}
 	return missing
@@ -581,8 +630,8 @@ func (t *testedCommits) check(ctx context.Context, run runFacts, commit string) 
 		a.tree = c.Tree
 	}
 	t.mu.Lock()
-	// A refusal of the budget is no answer about the commit: the next reading asks again.
-	if !errors.Is(a.err, gh.ErrBudget) {
+	// A call left to the next reading is no answer about the commit: the next reading asks again.
+	if !leftOver(a.err) {
 		t.done[key] = a
 	}
 	t.mu.Unlock()
@@ -619,21 +668,31 @@ type identity struct {
 type artifactRead struct {
 	invocations []invocationRows
 	unread      []unread
-	// foreign names each directory of build events that no bazel-shards invocation wrote: it
-	// holds no invocation.json, which bazel-shards writes before Bazel starts, so nothing binds
-	// it to the run.
+	// foreign names each directory of build events that no bazel-shards invocation wrote: neither
+	// it nor a directory above it holds an invocation.json, which bazel-shards writes before Bazel
+	// starts, so nothing binds it to the run.
 	foreign []unread
-	// refused is the API budget's refusal of a call it needed, "" where none was refused; the
-	// read then holds nothing else.
-	refused string
+	// skipped names each invocation of a cancelled run that Bazel did not finish writing.
+	skipped []unread
+	// left is why the run is left to the next reading (leftOver), "" where it is not; the read
+	// then holds nothing else.
+	left string
 }
 
-// readArtifact downloads one artifact and reads each invocation directory in it: a directory
-// holding invocation.json, or a targets.txt that requests a target, both of which bazel-shards run
-// writes before Bazel starts. Such a directory needs bep.json and execution-log.binpb.zst beside
-// them; one without build events, as when the test process ended before Bazel wrote them, is
-// unread. A directory of build events with neither is foreign, and a directory with none of the
-// three, such as an upload of diagnostics before Bazel started, holds no invocation.
+// errCut is an invocation whose native files Bazel did not finish: no build events, no compact
+// log beside them, or files that stop short or name no invocation.
+var errCut = errors.New("Bazel did not finish this invocation's files")
+
+// readArtifact downloads one artifact and reads each invocation in it. bazel-shards run writes,
+// before Bazel starts, an invocation.json for each invocation it runs: the leg's, at the archive's
+// root with its targets.txt, and the evidence attempt's, in evidence/. Such a directory, or the root
+// with bep.json or a targets.txt that requests a target, is an invocation, and needs bep.json and
+// execution-log.binpb.zst: one Bazel did not finish is unread, unless its run was cancelled, which
+// stopped it, and then it is skipped. A subdirectory with build events and no invocation.json of
+// its own is another tool's further invocation of the leg, such as uncached/: it ran in the same
+// checkout and run attempt, so it is read under the nearest invocation.json above it where it holds
+// the compact log too, and is foreign otherwise. A directory with none of these, such as an upload
+// of diagnostics before Bazel started, holds no invocation.
 func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits, spent *meter, scratch string, run runFacts, a gh.Artifact) artifactRead {
 	miss := func(reason string) artifactRead {
 		return artifactRead{unread: []unread{{Run: run.ID, Artifact: a.ID, Name: a.Name, Reason: reason}}}
@@ -647,8 +706,8 @@ func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits,
 	defer os.Remove(name)
 	started := time.Now()
 	if err := client.Download(ctx, a, name); err != nil {
-		if errors.Is(err, gh.ErrBudget) {
-			return artifactRead{refused: err.Error()}
+		if leftOver(err) {
+			return artifactRead{left: err.Error()}
 		}
 		return miss(err.Error())
 	}
@@ -664,7 +723,7 @@ func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits,
 	}
 	defer z.Close()
 	members := map[string]*zip.File{}
-	invocations, events := map[string]bool{}, map[string]bool{}
+	identities, requests, events := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, m := range z.File {
 		if members[m.Name] != nil {
 			return miss(fmt.Sprintf("its archive holds %q twice", m.Name))
@@ -678,39 +737,72 @@ func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits,
 		case "bep.json":
 			events[dir] = true
 		case "invocation.json":
-			invocations[dir] = true
+			identities[dir] = true
 		case "targets.txt":
 			raw, err := readMember(m, 64<<20)
 			if err != nil {
 				return miss(err.Error())
 			}
 			if strings.TrimSpace(string(raw)) != "" {
-				invocations[dir] = true
+				requests[dir] = true
+			}
+		}
+	}
+	// identityOf is the directory whose invocation.json names dir's invocation, and false where
+	// neither dir nor a directory above it holds one.
+	identityOf := func(dir string) (string, bool) {
+		for {
+			if identities[dir] {
+				return dir, true
+			}
+			if dir == "" {
+				return "", false
+			}
+			if dir = path.Dir(dir); dir == "." {
+				dir = ""
 			}
 		}
 	}
 	var read artifactRead
+	invocations := maps.Clone(identities)
+	if events[""] || requests[""] {
+		invocations[""] = true
+	}
 	for _, dir := range slices.Sorted(maps.Keys(events)) {
-		if !invocations[dir] {
-			read.foreign = append(read.foreign, unread{Run: run.ID, Artifact: a.ID, Name: a.Name,
-				Reason: fmt.Sprintf("its directory %q holds build events with no invocation.json: no bazel-shards invocation wrote them", dir)})
+		if invocations[dir] {
+			continue
 		}
+		if _, bound := identityOf(dir); bound && members[dir+"/execution-log.binpb.zst"] != nil {
+			invocations[dir] = true
+			continue
+		}
+		read.foreign = append(read.foreign, unread{Run: run.ID, Artifact: a.ID, Name: a.Name,
+			Reason: fmt.Sprintf("its directory %q holds build events another tool wrote with no invocation.json above it or no compact log beside them, so nothing keys them to the run", dir)})
+	}
+	member := func(dir, base string) *zip.File {
+		if dir == "" {
+			return members[base]
+		}
+		return members[dir+"/"+base]
 	}
 	for _, dir := range slices.Sorted(maps.Keys(invocations)) {
-		member := func(base string) *zip.File {
-			if dir == "" {
-				return members[base]
-			}
-			return members[dir+"/"+base]
+		var ident *zip.File
+		if at, bound := identityOf(dir); bound {
+			ident = member(at, "invocation.json")
 		}
-		inv, err := readInvocation(ctx, tested, member("bep.json"), member("execution-log.binpb.zst"), member("invocation.json"), run)
-		if errors.Is(err, gh.ErrBudget) {
-			return artifactRead{refused: err.Error()}
+		inv, err := readInvocation(ctx, tested, member(dir, "bep.json"), member(dir, "execution-log.binpb.zst"), ident, run)
+		if leftOver(err) {
+			return artifactRead{left: err.Error()}
 		}
 		if err != nil {
 			where := "its invocation"
 			if dir != "" {
 				where = "its invocation " + dir
+			}
+			if errors.Is(err, errCut) && run.Conclusion == "cancelled" {
+				read.skipped = append(read.skipped, unread{Run: run.ID, Artifact: a.ID, Name: a.Name,
+					Reason: fmt.Sprintf("%s: run %d was cancelled, which stopped it, so it is no evidence: %v", where, run.ID, err)})
+				continue
 			}
 			read.unread = append(read.unread, unread{Run: run.ID, Artifact: a.ID, Name: a.Name, Reason: where + ": " + err.Error()})
 			continue
@@ -721,14 +813,15 @@ func readArtifact(ctx context.Context, client *gh.Client, tested *testedCommits,
 	return read
 }
 
-// readInvocation reads one invocation's three files from the archive, and holds its identity to
-// the run GitHub gives: the run and an attempt of it, and the commit tested (testedCommits).
+// readInvocation reads one invocation's native files and the identity that names it, and holds the
+// identity to the run GitHub gives: the run and an attempt of it, and the commit tested
+// (testedCommits). Files Bazel did not finish are errCut.
 func readInvocation(ctx context.Context, tested *testedCommits, events, compact, ident *zip.File, run runFacts) (*invocationRows, error) {
 	if events == nil {
-		return nil, errors.New("no bep.json: Bazel wrote no build events for it, so none of its results was read")
+		return nil, fmt.Errorf("%w: no bep.json, so none of its results was read", errCut)
 	}
-	if compact == nil || ident == nil {
-		return nil, errors.New("bep.json without execution-log.binpb.zst and invocation.json beside it")
+	if ident == nil {
+		return nil, errors.New("no invocation.json in it or above it binds it to the run")
 	}
 	raw, err := readMember(ident, 1<<20)
 	if err != nil {
@@ -745,6 +838,9 @@ func readInvocation(ctx context.Context, tested *testedCommits, events, compact,
 	if _, err := tested.check(ctx, run, id.Head); err != nil {
 		return nil, err
 	}
+	if compact == nil {
+		return nil, fmt.Errorf("%w: bep.json without execution-log.binpb.zst beside it", errCut)
+	}
 	e, err := events.Open()
 	if err != nil {
 		return nil, err
@@ -757,7 +853,7 @@ func readInvocation(ctx context.Context, tested *testedCommits, events, compact,
 	defer c.Close()
 	inv, err := results.Read(e, c)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errCut, err)
 	}
 	return &invocationRows{Run: run.ID, RunAttempt: attempt, Commit: id.Head, Invocation: *inv}, nil
 }

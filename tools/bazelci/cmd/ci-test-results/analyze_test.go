@@ -60,7 +60,10 @@ type fakeRun struct {
 	id          int64
 	onMain      bool
 	hoursBefore int
-	invocations []results.Invocation
+	// startsHoursBefore places the run's attempts that many hours before the window's end, where it
+	// is not zero; they start a minute after the run's creation otherwise.
+	startsHoursBefore int
+	invocations       []results.Invocation
 }
 
 func window(runs ...fakeRun) *rowsFile {
@@ -70,8 +73,20 @@ func window(runs ...fakeRun) *rowsFile {
 		if r.onMain {
 			facts.Event, facts.HeadSHA, facts.MainCommit, facts.MainBy, facts.Read = "schedule", mainSHA, mainSHA, "head", "whole"
 		}
+		starts := facts.CreatedAt.Add(time.Minute)
+		if r.startsHoursBefore != 0 {
+			starts = windowEnd.Add(-time.Duration(r.startsHoursBefore) * time.Hour)
+		}
 		f.Runs = append(f.Runs, facts)
 		for i, inv := range r.invocations {
+			// The captured shapes' attempts keep their order and spacing, moved to starts.
+			inv.Rows = slices.Clone(inv.Rows)
+			if len(inv.Rows) > 0 {
+				first := slices.MinFunc(inv.Rows, func(a, b results.Row) int { return a.Start.Compare(b.Start) }).Start
+				for j := range inv.Rows {
+					inv.Rows[j].Start = starts.Add(inv.Rows[j].Start.Sub(first))
+				}
+			}
 			f.Invocations = append(f.Invocations, invocationRows{Run: r.id, RunAttempt: 1, Artifact: r.id*100 + int64(i), ArtifactName: "bazel-bep-x-y-1", Invocation: inv})
 		}
 	}
@@ -268,6 +283,56 @@ func TestTheKeyRowsRunIsExcluded(t *testing.T) {
 	}
 	if e := ev.Entries[0]; !slices.Equal(e.ExcludedRuns, []int64{1, 2, 3}) || e.KeyRow.Run != 1 || e.Failed.Run != 2 || e.Passed.Run != 3 {
 		t.Errorf("entry %+v, want the key row's run 1 excluded beside the witnesses' runs 2 and 3", e)
+	}
+}
+
+func TestSkippedAndForeignSourcesAreNamedAndLeaveTheEvidenceComplete(t *testing.T) {
+	t.Parallel()
+	f := window()
+	f.Skipped = []unread{{Run: 5, Artifact: 51, Name: "bazel-bep-x-y-1", Reason: "its invocation: run 5 was cancelled, which stopped it, so it is no evidence"}}
+	f.Foreign = []unread{{Run: 6, Artifact: 61, Name: "bazel-bep-x-y-2", Reason: `its directory "uncached" holds build events another tool wrote`}}
+	ev := run(t, f)
+	if !ev.Complete || len(ev.Unread) != 0 || len(ev.Skipped) != 1 || ev.Skipped[0].Artifact != 51 || len(ev.Foreign) != 1 || ev.Foreign[0].Artifact != 61 {
+		t.Errorf("complete %v, unread %+v, skipped %+v, foreign %+v; want both named and the evidence complete", ev.Complete, ev.Unread, ev.Skipped, ev.Foreign)
+	}
+}
+
+func TestTheFailureWindowIsTheFailedAttemptsOwn(t *testing.T) {
+	t.Parallel()
+	// A run created 30 hours before the end, which the reading before left pending, whose attempts
+	// ran 2 hours before the end: its failure and the evidence attempt's pass confirm.
+	carried := run(t, window(fakeRun{id: 7, onMain: true, hoursBefore: 30, startsHoursBefore: 2, invocations: []results.Invocation{shape(t, "flaky")}}))
+	if len(carried.Entries) != 1 || len(carried.Diagnosis) != 1 || !carried.Diagnosis[0].Confirmed {
+		t.Errorf("entries %+v, diagnosis %+v; want the carried run's failure confirmed", carried.Entries, carried.Diagnosis)
+	}
+	// The control: the same run with its attempts 30 hours before the end confirms nothing.
+	if early := run(t, window(fakeRun{id: 7, onMain: true, hoursBefore: 30, startsHoursBefore: 30, invocations: []results.Invocation{shape(t, "flaky")}})); len(early.Diagnosis) != 0 {
+		t.Errorf("diagnosis %+v, want none for attempts before the last day", early.Diagnosis)
+	}
+}
+
+func TestAnAttemptBeforeTheWindowGivesNoObservation(t *testing.T) {
+	t.Parallel()
+	// The earliest reading starts before the window: it covers the window's start, and its runs
+	// created before the window are no part of the evidence.
+	files := func(passHours int) *rowsFile {
+		f := window(
+			fakeRun{id: 1, onMain: true, hoursBefore: 100, invocations: []results.Invocation{relabel(shape(t, "remote-hit"), "//:fail_test", failKey, "")}},
+			fakeRun{id: 2, onMain: true, hoursBefore: passHours, invocations: []results.Invocation{relabel(shape(t, "cold"), "//:fail_test", failKey, "")}},
+			fakeRun{id: 3, hoursBefore: 3, invocations: []results.Invocation{shape(t, "failure")}},
+			fakeRun{id: 4, onMain: true, hoursBefore: 180, invocations: []results.Invocation{relabel(shape(t, "failure"), "//:old_test", failKey, "")}},
+		)
+		f.From = windowEnd.Add(-200 * time.Hour)
+		return f
+	}
+	old := run(t, files(180))
+	if len(old.Entries) != 0 || len(failing(old, "//:old_test")) != 0 || !old.Complete {
+		t.Errorf("entries %+v, failing %+v, complete %v; want no confirmation from a pass 180 hours old, no failure 180 hours old on main, and the window covered",
+			old.Entries, old.FailingOnMain, old.Complete)
+	}
+	// The control: the same pass 160 hours before the end, inside the window, confirms.
+	if inside := run(t, files(160)); len(inside.Entries) != 1 || inside.Entries[0].Passed.Run != 2 {
+		t.Errorf("entries %+v, want the confirmation run 2's pass makes", inside.Entries)
 	}
 }
 

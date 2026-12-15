@@ -27,6 +27,8 @@ func TestTheRecordPublishesFailuresOnMainAndPermitsNoRetry(t *testing.T) {
 	if len(ev.Entries) != 1 {
 		t.Fatalf("evidence entries %+v, want the confirmation of //:flaky_test", ev.Entries)
 	}
+	ev.Skipped = []unread{{Run: 5, Reason: "cancelled"}, {Run: 6, Reason: "cancelled"}}
+	ev.Foreign = []unread{{Run: 7, Reason: "uncached"}}
 	r := project(ev, recordSource{Artifact: 90, CreatedAt: windowEnd.Add(3 * time.Hour), Run: 91, Attempt: 2})
 	raw, err := json.Marshal(r)
 	if err != nil {
@@ -39,6 +41,10 @@ func TestTheRecordPublishesFailuresOnMainAndPermitsNoRetry(t *testing.T) {
 	// A confirmation the evidence holds permits no retry: no owner is named for it.
 	if string(generic["confirmed_flaky"]) != "[]" || string(generic["confirmed_cases"]) != "[]" || string(generic["version"]) != "1" {
 		t.Errorf("confirmed_flaky %s, confirmed_cases %s and version %s, want [], [] and 1", generic["confirmed_flaky"], generic["confirmed_cases"], generic["version"])
+	}
+	// The record shows what complete did not wait for, beside what was read.
+	if string(generic["invocations"]) != "4" || string(generic["skipped"]) != "2" || string(generic["foreign"]) != "1" {
+		t.Errorf("invocations %s, skipped %s, foreign %s; want 4, 2 and 1", generic["invocations"], generic["skipped"], generic["foreign"])
 	}
 	want := []recordFailure{{Target: "//:fail_test", InputKey: failKey, SinceRun: 4}, {Target: "//:flaky_test", InputKey: flakyKey, SinceRun: 2}}
 	if !slices.Equal(r.FailingOnMain, want) {
@@ -152,42 +158,47 @@ func TestThePublisherRefusesARunOffMainAndADryRunTakesARehearsal(t *testing.T) {
 	}
 }
 
-func TestPreviousRowsChainTheReadingsOfTheDailyRunOnMainBackOverTheWindow(t *testing.T) {
+func TestPreviousRowsFollowTheReadingsEachContinuedBackOverTheWindow(t *testing.T) {
 	t.Parallel()
-	f := newFakeGitHub()
 	at := func(hours int) time.Time { return windowEnd.Add(time.Duration(hours) * time.Hour) }
-	rows := func(from, through int, complete bool) rowsFile {
-		return rowsFile{Version: rowsVersion, Repository: "o/r", From: at(from), Through: at(through), Complete: complete}
+	rows := func(from, through int, continues int64) rowsFile {
+		return rowsFile{Version: rowsVersion, Repository: "o/r", From: at(from), Through: at(through), Complete: true, ContinuesFrom: continues}
 	}
-	// The reading before the caller's: the complete one of two with one end wins, though older.
-	f.publish(t, 1, 11, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-19), rows(-44, -20, true))
-	f.publish(t, 2, 12, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-18), rows(-44, -20, false))
-	// The one before it, incomplete but alone, and the one before that, which starts before the
-	// window's start, where the chain ends.
-	f.publish(t, 3, 13, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-43), rows(-70, -44, false))
-	f.publish(t, 4, 14, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-69), rows(-200, -70, true))
-	// A branch's reading with the chain's end, and a reading of main off the chain: none is taken.
-	f.publish(t, 5, 15, dailyWorkflow, "scratch", "success", rowsArtifact, rowsMember, at(-1), rows(-44, -20, true))
-	f.publish(t, 6, 16, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-24), rows(-30, -25, true))
+	chainOf := func(got []*rowsFile) []string {
+		var chain []string
+		for _, r := range got {
+			chain = append(chain, fmt.Sprintf("%v..%v", r.From.Sub(windowEnd).Hours(), r.Through.Sub(windowEnd).Hours()))
+		}
+		return chain
+	}
+	f := newFakeGitHub()
+	// The chain: each reading names the one it continued; the earliest starts before the window.
+	f.publish(t, 4, 14, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-69), rows(-200, -70, 0))
+	f.publish(t, 3, 13, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-43), rows(-70, -44, 14))
+	f.publish(t, 1, 11, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-19), rows(-44, -20, 13))
+	// A later reading of main with the chain's end, which no reading continued, is not taken.
+	f.publish(t, 2, 12, dailyWorkflow, "main", "success", rowsArtifact, rowsMember, at(-18), rows(-30, -20, 0))
 	client := f.serve(t)
-	have := rows(-20, 0, true)
+	have := rows(-20, 0, 11)
 	got, missing := previousRows(context.Background(), client, t.TempDir(), at(-168), windowEnd, []*rowsFile{&have})
-	var chain []string
-	for _, r := range got {
-		chain = append(chain, fmt.Sprintf("%v..%v %v", r.From.Sub(windowEnd).Hours(), r.Through.Sub(windowEnd).Hours(), r.Complete))
+	if want := []string{"-44..-20", "-70..-44", "-200..-70"}; !slices.Equal(chainOf(got), want) || len(missing) != 0 {
+		t.Errorf("chain %v, unread %+v; want %v and nothing unread", chainOf(got), missing, want)
 	}
-	if want := []string{"-44..-20 true", "-70..-44 false", "-200..-70 true"}; !slices.Equal(chain, want) || len(missing) != 0 {
-		t.Errorf("chain %v, unread %+v; want %v and nothing unread", chain, missing, want)
-	}
-	// analyze takes the chain whole: the reading that starts before the window is read, and the
-	// window is covered with no gap.
+	// analyze takes the chain for coverage: the window is covered with no gap.
 	files := append([]*rowsFile{&have}, got...)
 	ev, err := analyze(files, analyzeOptions{repository: "o/r", from: at(-168), through: windowEnd, failure: at(-24), join: joinKey})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ev.Intervals) != 4 || slices.ContainsFunc(ev.Unread, func(u unread) bool { return strings.HasPrefix(u.Reason, "no rows") }) {
+	if len(ev.Intervals) != 4 || !ev.Complete {
 		t.Errorf("intervals %+v, unread %+v; want all four readings and no gap", ev.Intervals, ev.Unread)
+	}
+	// A link to a branch's reading breaks the chain, and the break is named.
+	f.publish(t, 5, 15, dailyWorkflow, "scratch", "success", rowsArtifact, rowsMember, at(-1), rows(-44, -20, 13))
+	broken := rows(-20, 0, 15)
+	got, missing = previousRows(context.Background(), client, t.TempDir(), at(-168), windowEnd, []*rowsFile{&broken})
+	if len(got) != 0 || len(missing) != 1 || missing[0].Artifact != 15 || !strings.Contains(missing[0].Reason, `branch "scratch"`) {
+		t.Errorf("chain %v, unread %+v; want the branch's reading refused and named", chainOf(got), missing)
 	}
 }
 

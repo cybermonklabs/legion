@@ -18,8 +18,8 @@ The native verdict (`tools/bazelci/cmd/bazel-cache`) reads test results its own 
 
 ## The evidence attempt
 
-`.github/ci/configurations.json` names, in `evidence_attempt`, the flags `--nocache_test_results` and `--noremote_upload_local_results`.
-The planner (`tools/bazelci/cmd/bazel-shards`) gives them to each Bazel test group of these runs alone:
+`.github/ci/configurations.json` names, in `evidence_attempt`, the flags `--nocache_test_results` and `--noremote_upload_local_results`, and in `except` the Playwright suites, which take no attempt: a whole-target confirmation confirms no browser case, and their step limits leave no time for a second run.
+The planner (`tools/bazelci/cmd/bazel-shards`) gives them to each other Bazel test group of these runs alone:
 
 - a merge-group run;
 
@@ -34,7 +34,7 @@ The flags change no argument, environment or input of a test's spawn, so the sec
 They keep every result of the second invocation out of every cache: no later run is served a pass of a test that failed at its key.
 The first invocation's results are cached as in any other run; Bazel uploads no failed action.
 The native verdict is the first invocation's: a failed test fails the group and the run, whatever the second invocation does.
-The second invocation writes into the leg's `evidence/` directory, which the leg's `bazel-bep-*` artifact holds; before it starts, the first invocation's test logs of each test it runs again are kept in the leg's `testlogs/`.
+The second invocation writes into the leg's `evidence/` directory, which the leg's `bazel-bep-*` artifact holds; before it starts, the first invocation's test logs of each test it runs again are kept in the leg's `testlogs/`, and after it ends, its own in `evidence/testlogs/`.
 A pull request's run and the daily run take no evidence attempt.
 The attempt lengthens a failing group by the time its failed tests take once more.
 
@@ -48,11 +48,14 @@ Each reading continues the last one on `main` (`collect --continue`): it lists t
 
 - of every other run that did not succeed, the artifacts of each job that failed.
 
-A run of a pull request tests the merge of its head into its base, which GitHub checks out, not its head: collect holds such a run's invocations to that merge commit, whose second parent is the run's head, and the merge commit's tree is the tree the run tested.
+A run of a pull request tests the merge of its head into its base, which GitHub checks out, not its head: collect learns that merge commit from the commit the run's reusable workflows were called at, holds the run's invocations to it, and reads its tree alone to say whether the run tested a tree of `main` and so is read whole.
+A pull-request run whose jobs all passed is read not at all, which spares one call for each, and contributes no witness either way.
 It reads no run of a fork.
-An artifact's invocation is a directory that holds `invocation.json` or a `targets.txt` that requests a target, which `bazel-shards run` writes before Bazel starts; one without build events, as when the test process ended before Bazel wrote them, is unread.
-Build events in a directory with neither, which another tool wrote, are named in the rows' `foreign` list: nothing binds them to the run, so they are no source of the reading.
+An artifact's invocation is the leg's, at the archive's root, or a directory with an `invocation.json` of its own, such as `evidence/`, which `bazel-shards run` writes before Bazel starts; each needs `bep.json` and the compact log.
+One Bazel did not finish is unread, unless its run was cancelled, which stopped it: then it is no evidence, and is named in the rows' `skipped` list.
+Build events in a subdirectory with no `invocation.json` of its own were written by another tool in the same job, such as the uncached pass's `uncached/`: they are read under the leg's `invocation.json` where the compact log is beside them, and are named in the rows' `foreign` list otherwise.
 It never waits.
+A read that GitHub answers with a 5xx or a network error is tried three times; when the last try fails, the run is left to the next reading.
 When the hourly API budget, which every run of the repository shares, is under the smaller of 5,000 calls and half its limit, it makes no more calls; after 50 minutes it starts no more runs.
 Each run it leaves so is pending and unread, and it prints why, how many runs it read of how many, and that the rest is the next reading's.
 A run that had not completed by the cutoff is pending, but not unread: it is the next reading's.
@@ -60,7 +63,8 @@ It names each other source it could not read, and the reading's rows are then in
 The rows say what the reading spent (`cost`): its API calls, and the bytes and time of its downloads and reads.
 The artifact `ci-test-rows` keeps the reading's rows for 30 days.
 
-`ci-test-results analyze` joins that reading's rows with the readings before it over a week, from the earlier runs' `ci-test-rows` artifacts, each the one whose end is the next one's start, and writes the artifact `main-confirmed` (`main-confirmed.json`).
+`ci-test-results analyze` joins that reading's rows with the readings before it over a week, following the reading each one continued (`continues_from`) back from the earlier runs' `ci-test-rows` artifacts, and writes the artifact `main-confirmed` (`main-confirmed.json`).
+It observes only attempts that started in the week; the earliest reading can start before it, and counts only for coverage.
 A key is `main`'s key where a row of the target, executed or served by a remote or disk cache, holds it in a run on `main`.
 A failure is a `FAILED` or `TIMEOUT` of a whole test action that its invocation executed.
 A failure is no witness when its key is unknown, when its invocation's build events stop before `BuildFinished`, or when its invocation executed at least 10 test actions and more than 80% of them did not pass; nor is a pass of an invocation cut before `BuildFinished`.
@@ -68,16 +72,16 @@ An entry is a target and a key where:
 
 - the key is `main`'s key;
 
-- a failure at the key is in a run of the last 24 hours;
+- a failed attempt at the key started in the last 24 hours, whenever its run was created;
 
 - an executed pass at the key is in the week.
 
 `failing_on_main` lists each target and key with a failure at `main`'s key in the week, with the earliest run that shows it.
 The diagnosis lists each failure of the last 24 hours, with whether it is confirmed and the rule that kept it from a confirmation.
-A week with a gap between readings or a source unread is incomplete.
+A week with a gap between readings or a source unread is incomplete; the `skipped` and `foreign` lists, which hold no test result to read, are named in the evidence and leave it complete.
 
-A dispatch of the workflow on `main` continues the last reading, as the schedule does.
-A dispatch with `days` and `failure-hours` is a reading to diagnose with, which continues no reading: `days` up to 7 reads that many days before `through` at once, and `failure-hours` widens the window in which a failure can confirm a test.
+Every reading on `main` continues the last one, a dispatch as the schedule does; `days` sets only the length of the first, which no reading came before.
+A dispatch of another branch with `days` and `failure-hours` is a reading to diagnose with, which continues no reading: `days` up to 7 reads that many days before `through` at once, and `failure-hours` widens the window in which a failure can confirm a test.
 Only the readings on `main` feed a later reading and the record.
 
 ```sh
@@ -97,16 +101,17 @@ It passes over evidence a record cannot be made from: a rehearsal's or a control
 
 - `failing_on_main` holds the evidence's failures at `main`'s key.
 
-- `complete` is the evidence's.
+- `complete` is the evidence's, and `invocations`, `skipped` and `foreign` count what its readings read and the sources complete did not wait for.
 
 ## The drill
 
 `tools/bazelci/testdata/flakedrill` holds two `manual` test targets, which no wildcard pattern selects.
 `flaky_test` fails on an attempt that finds no marker, after leaving one, and passes on the next.
 `broken_test` passes, unless `FLAKE_DRILL_BREAK` is 1: then it fails on every attempt.
+It is tagged `external`, so each drill executes it and the target-only control has its pass.
 The `ci.yaml` dispatch input `flake-drill` runs these two targets and the drill job's own step check alone, through the same `bazel-test` action as every other leg and the same evidence attempt as a merge group: `run` runs them, and `break` sets `FLAKE_DRILL_BREAK` to 1.
-Its first invocation reads and writes the cache like any other, so the drill also shows that the evidence attempt's pass is never served: a second drill at the same commit runs `flaky_test` again, and it fails again.
-The drill runs on a branch alone: not on `main`, a `force-march/` or `automation/merge-bot/` branch, whose concurrency group it would share, or a tag; a branch at `main`'s head tests `main`'s tree, so its keys are `main`'s keys.
+`flaky_test`'s first invocation reads and writes the cache like any other, so the drill also shows that the evidence attempt's pass is never served: a second drill at the same commit runs `flaky_test` again, and it fails again.
+The drill runs on a branch alone, in a concurrency group of its own: not on `main`, a `force-march/` or `automation/merge-bot/` branch, or a tag; a branch at `main`'s head tests `main`'s tree, so its keys are `main`'s keys.
 `main-bypass-check.sh` counts no run dispatched with it.
 
 ```sh

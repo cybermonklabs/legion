@@ -14,8 +14,10 @@ name: CI test daily
 # it leaves is named unread and pending, and the next reading reads it.
 #
 # Only a run on main feeds a later reading and the record: collect --continue, analyze --previous
-# and main-record take artifacts of this workflow's runs on main alone. A dispatch with `days` is a
-# reading to diagnose with, of up to seven days at once, which continues no reading.
+# and main-record take artifacts of this workflow's runs on main alone. Every reading on main
+# continues the last one; `days` sets only the length of the first, which no reading came before. A
+# dispatch of another branch with `days` is a reading to diagnose with, of up to seven days at
+# once, which continues no reading.
 on:
   schedule:
     # 06:17 UTC: no other daily schedule starts at that minute.
@@ -28,8 +30,9 @@ on:
         required: false
       days:
         description: >-
-          Empty to continue the last reading on main; 1 to 7 to read that many days before
-          `through` instead, as a diagnosis.
+          On main, the days the first reading reads, where no reading came before; every later
+          reading on main continues the last one. On another branch, 1 to 7 to read that many days
+          before `through` as a diagnosis, or empty to continue the last reading on main.
         type: string
         required: false
       failure-hours:
@@ -82,10 +85,12 @@ jobs:
         run: |
           set -euo pipefail
           case "$DAYS" in
-            "") interval=(--continue) ;;
-            [1-7]) interval=(--hours "$((24 * DAYS))") ;;
+            "") hours=24 ;;
+            [1-7]) hours=$((24 * DAYS)) ;;
             *) echo "::error::days must be empty or 1 to 7, not $DAYS" >&2; exit 2 ;;
           esac
+          interval=(--continue --hours "$hours")
+          if [ "$GITHUB_REF" != refs/heads/main ] && [ -n "$DAYS" ]; then interval=(--hours "$hours"); fi
           mkdir -p "$RUNNER_TEMP/rows"
           "$RUNNER_TEMP/ci-test-results" collect --through "$THROUGH" "${interval[@]}" --workers 8 --stop-after 50m \
             --out "$RUNNER_TEMP/rows/rows.json"
