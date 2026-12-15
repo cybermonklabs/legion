@@ -9,7 +9,7 @@ import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { startChannelSession } from "../src/envoy-channel-server"
-import { createInboxNotifier, INBOX_CAPABILITIES } from "../src/legion-inbox"
+import { createInboxNotifier, INBOX_CAPABILITIES, type InboxHold } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TakenMessage } from "../src/taken-messages"
@@ -129,12 +129,14 @@ async function bridge(path: string, code: string | undefined, answered?: Promise
   servers.push(server)
   server.listen(path)
   await once(server, "listening")
-  /** Writes a receipts line about the Send's line on the latest receipts connection, and on each
-   *  later one until the line is acknowledged. */
-  const receipt = async (fields: Record<string, unknown>) => {
+  /** Writes a receipts line about `about`, the Send's line by default, on the latest receipts
+   *  connection, and on each later one until the line is acknowledged. */
+  const receipt = async (
+    fields: Record<string, unknown>,
+    about = lines.find((line) => line.message === MESSAGE),
+  ) => {
     const socket = await until("the receipts connection", () => receipts.at(-1))
-    const sent = lines.find((line) => line.message === MESSAGE)
-    const line = { ...fields, id: sent?.id ?? "evt-saved", uuid: sent?.uuid ?? "uuid-saved" }
+    const line = { ...fields, id: about?.id ?? "evt-saved", uuid: about?.uuid ?? "uuid-saved" }
     owed.push(line)
     socket.write(`${JSON.stringify(line)}\n`)
   }
@@ -151,7 +153,7 @@ async function bridge(path: string, code: string | undefined, answered?: Promise
       answering = next
       gate = after
     },
-    settle: () => receipt({ kind: "settled" }),
+    settle: (about?: Line) => receipt({ kind: "settled" }, about),
     refuse: (count: number, error = "the bridge proved the Send not taken") =>
       receipt({ kind: "refused", count, error }),
     /** A refused line that says a Stop withdrew the Send, with the Stop's words. */
@@ -160,10 +162,10 @@ async function bridge(path: string, code: string | undefined, answered?: Promise
   }
 }
 
-/** Holds the turn state's saves of a bridge's take (`saveLateWrites`, `confirmTake`) of the pane it
- *  is given to once its mode is set: `hang` never makes the save, and `save, then hang` makes it
- *  and never answers, as a process that dies there does. */
-class TakeSaves {
+/** Holds the turn state's saves it gates in the pane it is given to, once its mode is set: `hang`
+ *  never makes the save, and `save, then hang` makes it and never answers, as a process that dies
+ *  there does. */
+class SaveGate {
   mode: "pass" | "hang" | "save, then hang" = "pass"
   held = 0
 
@@ -197,10 +199,14 @@ async function pane(
   {
     stops = false,
     takeSaves,
+    holdSaves,
     replyPosts,
   }: {
     readonly stops?: boolean
-    readonly takeSaves?: TakeSaves
+    /** Gates the saves of a bridge's take (`saveLateWrites`, `confirmTake`). */
+    readonly takeSaves?: SaveGate
+    /** Gates the saves of the inbox's held deliveries (`saveInboxHolds`). */
+    readonly holdSaves?: SaveGate
     readonly replyPosts?: ReplyPosts
   } = {},
 ) {
@@ -261,12 +267,15 @@ async function pane(
       router: (state, _reply, taken) => {
         router = createUserTurnRouter({
           state:
-            takeSaves === undefined
+            takeSaves === undefined && holdSaves === undefined
               ? state
               : Object.assign(Object.create(state) as UserTurnState, {
                   saveLateWrites: (watches: readonly LateWrite[]) =>
-                    takeSaves.run(() => state.saveLateWrites(watches)),
-                  confirmTake: (key: string) => takeSaves.run(() => state.confirmTake(key)),
+                    (takeSaves ?? new SaveGate()).run(() => state.saveLateWrites(watches)),
+                  confirmTake: (key: string) =>
+                    (takeSaves ?? new SaveGate()).run(() => state.confirmTake(key)),
+                  saveInboxHolds: (holds: readonly InboxHold[]) =>
+                    (holdSaves ?? new SaveGate()).run(() => state.saveInboxHolds(holds)),
                 }),
           reply: async (target, result) => {
             if (replyPosts !== undefined && replyPosts.mode !== "pass" && "error" in result) {
@@ -771,7 +780,7 @@ for (const kind of ["a watched Send answered transcript_unread", "a held Send"] 
         join(directory, "inbox.sock"),
         watched ? "transcript_unread" : "undecided",
       )
-      const takeSaves = new TakeSaves()
+      const takeSaves = new SaveGate()
       const first = await pane(directory, undefined, { takeSaves })
       let sent: Line
       try {
@@ -869,6 +878,133 @@ for (const withdrawn of [true, false] as const) {
     })
   }
 }
+
+// A Stop withdraws a held person's Send: the bridge sends its refused line, with the Stop's words,
+// to the hold this process's frame keeps, or to the hold a restarted plugin restored. A plugin that
+// dies while it saves the hold's end has acknowledged nothing: the restarted plugin gets the line
+// again, ends the hold, and acknowledges the line once.
+for (const where of [
+  "a hold of this process's frame",
+  "a hold restored after a plugin restart",
+] as const) {
+  test(`a Stop's refused line of a held person's Send whose plugin dies while the hold's end is saved comes again after the restart, which ends the hold (${where})`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+    if (where === "a hold restored after a plugin restart")
+      await heldThenClosed(directory, inbox.send)
+    const holdSaves = new SaveGate()
+    let opened = inbox.receipts.length
+    const first = await pane(directory, undefined, { holdSaves })
+    try {
+      if (where === "a hold of this process's frame") {
+        first.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+        await until("the saved hold", async () => (await first.savedHolds()) !== undefined)
+      } else {
+        await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+      }
+      holdSaves.mode = "hang"
+      await inbox.withdraw(1, STOP_WORDS)
+      await until("the save of the hold's end", () => holdSaves.held === 1)
+    } finally {
+      await first.close()
+      resetUserTurnAcceptsForTests()
+    }
+    opened = inbox.receipts.length
+    const second = await pane(directory)
+    try {
+      await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+      await until("the acknowledgement", () => inbox.lines.some((line) => line.kind === "ack"))
+      await until("the hold's end saved", async () => (await second.savedHolds()) === undefined)
+      expect(inbox.lines.filter((line) => line.kind === "ack")).toHaveLength(1)
+      expect(second.replies).toEqual([])
+      expect(second.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+    } finally {
+      await second.close()
+    }
+  })
+}
+
+// The Stop-owed refused line of a watched Send comes after a plugin restart, to the watch that
+// restart restored. A plugin that dies again while the reply's post runs gets the line once more
+// after its next restart, and the reply is posted once.
+test("a late refused line that says a Stop withdrew a Send answered transcript_unread, which comes after a plugin restart whose plugin then dies while the reply's post runs, gets its reply posted once after the next restart", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+  const first = await pane(directory)
+  try {
+    await answeredUnread(first, inbox)
+  } finally {
+    await first.close()
+    resetUserTurnAcceptsForTests()
+  }
+  const replyPosts = new ReplyPosts()
+  let opened = inbox.receipts.length
+  const second = await pane(directory, undefined, { replyPosts })
+  try {
+    await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+    replyPosts.mode = "hang"
+    await inbox.withdraw(1, STOP_WORDS)
+    await until("the reply's post", () => replyPosts.held === 1)
+  } finally {
+    await second.close()
+    resetUserTurnAcceptsForTests()
+  }
+  opened = inbox.receipts.length
+  const third = await pane(directory)
+  try {
+    await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+    await until("the acknowledgement", () => inbox.lines.some((line) => line.kind === "ack"))
+    expect(await third.savedLateWrites()).toBeUndefined()
+    await third.router().recover()
+    expect([...first.replies.slice(1), ...second.replies, ...third.replies]).toEqual([WITHDREW])
+    expect(third.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+  } finally {
+    await third.close()
+  }
+})
+
+// The plugin keeps every watch until its settled or refused line ends it: the watches are as many
+// as the Sends whose owed mark the bridge holds, and none is dropped for a newer one.
+test("65 Sends the bridge answered transcript_unread are all watched, and each gets its write receipt once its row and the bridge's settled line are in", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+  const session = await pane(directory)
+  const messages = Array.from(
+    { length: 65 },
+    (_, index) => `33333333-3333-4333-8333-${String(index + 1).padStart(12, "0")}`,
+  )
+  try {
+    for (const [index, message] of messages.entries()) {
+      const reply = `_INBOX.send-${index}`
+      session.nats.emitRelay(SESSION, {
+        ...personSend(message, 1),
+        seq: index + 1,
+        reply,
+        delivered: 1,
+      })
+      expect(await session.nats.settled(reply)).toBe("nak")
+      await session.router().recover()
+    }
+    expect(session.replies).toHaveLength(65)
+    expect(await session.savedLateWrites()).toHaveLength(65)
+    for (const message of messages) {
+      const sent = inbox.lines.find((line) => line.message === message)
+      if (sent === undefined) throw new Error(`the bridge has no line of ${message}`)
+      await inbox.settle(sent)
+      session.router().observe(liveRow(sent.uuid))
+    }
+    await until(
+      "65 write receipts",
+      () => session.dispatchCalls.filter(([call]) => call === "written").length === 65,
+    )
+    await until(
+      "the watches' end saved",
+      async () => (await session.savedLateWrites()) === undefined,
+    )
+  } finally {
+    await session.close()
+  }
+})
 
 // A row Claude Code wrote while no process of this plugin watched its transcript reaches no live
 // event: the restarted plugin finds the watched Send's row in the restore's read of the

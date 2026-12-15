@@ -24,7 +24,7 @@ import {
   createChannelDelivery,
   startChannelSession,
 } from "../src/envoy-channel-server"
-import { inboxUserUUID } from "../src/inbox-uuid"
+import { inboxAttemptUUID, inboxUserUUID } from "../src/inbox-uuid"
 import { createInboxNotifier, InboxLegacyConflictError, type InboxRows } from "../src/legion-inbox"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
@@ -392,10 +392,13 @@ async function paneProcess(input: {
 }
 
 /** A pane restarted over the turn file `restored` and a transcript holding the user rows `rows`,
- *  which a bridge wrote before the restart, its inbox and router made for `inboxRows`. */
+ *  which a bridge wrote before the restart, then each of `folds`: a user row under `uuid` into
+ *  which a fold took the input frames `merged` (`mergedSendUuids`). Its inbox and router are made
+ *  for `inboxRows`. */
 async function restoredPane(input: {
   readonly restored: Record<string, unknown>
   readonly rows: readonly string[]
+  readonly folds?: readonly { readonly uuid: string; readonly merged: readonly string[] }[]
   readonly fake: DispatchFake
   readonly inboxRows: InboxRows
   readonly bridge?: (transcript: string) => Promise<Bridge>
@@ -406,7 +409,11 @@ async function restoredPane(input: {
   await writeFile(file, JSON.stringify(input.restored))
   const transcript = transcriptOf(directory)
   await mkdir(dirname(transcript), { recursive: true })
-  await writeFile(transcript, input.rows.map(bridgeRow).join(""))
+  const folds = (input.folds ?? []).map(
+    ({ uuid, merged }) =>
+      `${JSON.stringify({ type: "user", uuid, mergedSendUuids: merged, message: { role: "user" } })}\n`,
+  )
+  await writeFile(transcript, [...input.rows.map(bridgeRow), ...folds].join(""))
   const bridge = await input.bridge?.(transcript)
   const pane = await paneProcess({
     directory,
@@ -779,6 +786,38 @@ test("an earlier release's row of a message whose thread holds one attempt is th
     expect(pane.bridge?.lines).toEqual([])
     expect(fake.replies).toEqual([])
     expect(pane.takes).toEqual([{ sessionId: SESSION, messageId: Z }])
+  } finally {
+    await pane.close()
+  }
+})
+
+// A fold took Z/1's Send into a later prompt submission: the row it wrote has the later frame's
+// uuid, and Z/1's own row id only in its `mergedSendUuids`. The bridge counts such a merged frame
+// written (`addUserInputs`, native_writes.go), and the restore's read does too: Z/1 counts written,
+// recovery confirms its write once, and a frame of it hands nothing over.
+test("a restored Send a fold took into a later row, its own row id only in that row's mergedSendUuids, counts written: recovery confirms its write once, and nothing is handed over", async () => {
+  const fake = dispatchFake({ accepted: [[Z, 1]], threads: [[Z, [1]]] })
+  const pane = await restoredPane({
+    restored: { handled: [Z1], receipt_states: [[Z1, "reserved"]] },
+    rows: [],
+    folds: [
+      {
+        uuid: inboxAttemptUUID({ messageId: Y, attempt: 1 }),
+        merged: [inboxAttemptUUID({ messageId: Z, attempt: 1 })],
+      },
+    ],
+    fake,
+    inboxRows: "attempt",
+    bridge: (transcript) => bridgeStandIn(transcript, true),
+  })
+  try {
+    const { state, router } = pane.routing()
+    await router.recover()
+    expect(state.receiptConfirmed(Z1)).toBe(true)
+    expect(fake.requests.filter((request) => request === `written ${Z1}`)).toHaveLength(1)
+    expect(await pane.channel.enqueue(personSend(Z, 1), openDelivery)).toBe(true)
+    expect(pane.bridge?.lines).toEqual([])
+    expect(fake.replies).toEqual([])
   } finally {
     await pane.close()
   }
@@ -1264,12 +1303,11 @@ test("a legacy_unknown answer to a Send's line gets recovery's error reply with 
   }
 })
 
-// A Dispatch older than reply reasons ignores the reason and settles the attempt failed: its
-// answer carries no `reply_reason`, the session saves the reply's record as it always has, and
-// stderr says the reason was not acknowledged.
-test("an answer that does not acknowledge the reply's reason is taken as today's failed settlement and logged", async () => {
+/** Runs a Send the bridge answers `transcript_unread`, whose recovery posts the cannot-tell reply
+ *  with its reason to a Dispatch that answers it `answer`; answers the pane, after that reply. */
+async function cannotTellAnswered(answer: (result: DeliveryReplyArgs) => DeliveryReplyAnswer) {
   const fake = dispatchFake({ threads: [[Z, [1]]] })
-  fake.replyAnswer = () => ({})
+  fake.replyAnswer = answer
   const pane = await restoredPane({
     restored: { handled: [], receipt_states: [] },
     rows: [],
@@ -1278,7 +1316,7 @@ test("an answer that does not acknowledge the reply's reason is taken as today's
     bridge: (transcript) => bridgeStandIn(transcript, true),
   })
   try {
-    const { state, router } = pane.routing()
+    const { router } = pane.routing()
     const bridge = pane.bridge
     if (bridge === undefined) throw new Error("the pane has no bridge")
     bridge.answer = () => "unread"
@@ -1292,12 +1330,53 @@ test("an answer that does not acknowledge the reply's reason is taken as today's
         followUp: false,
       },
     ])
+    return pane
+  } catch (error) {
+    await pane.close()
+    throw error
+  }
+}
+
+// A Dispatch older than reply reasons ignores the reason and settles the attempt failed with the
+// reply's error: its answer, that attempt, carries no `reply_reason`, the session saves the
+// reply's record as it always has, and stderr says the reason was not acknowledged.
+test("an answer that does not acknowledge the reply's reason is taken as today's failed settlement and logged", async () => {
+  const pane = await cannotTellAnswered((result) => ({
+    state: "failed",
+    error: result.error ?? null,
+    reply_id: null,
+  }))
+  try {
     expect(pane.warnings).toEqual([replyReasonUnacknowledged(Z1, "transcript_unread")])
-    expect(state.receiptConfirmed(Z1)).toBe(true)
+    expect(pane.routing().state.receiptConfirmed(Z1)).toBe(true)
   } finally {
     await pane.close()
   }
 })
+
+// A reply that reaches an attempt Dispatch already holds settled stores nothing, its reason among
+// it, and Dispatch answers the attempt as it stands, or the reply message that settled it: no
+// `reply_reason`, whatever Dispatch's release. That is no older Dispatch, so nothing is logged,
+// and the reply's record is saved as for any other answer.
+for (const [settled, answer] of [
+  ["by the session's reply", {}],
+  ["by a reply, as the attempt", { state: "sent", error: null, reply_id: "reply-1" }],
+  [
+    "by a Stop's withdrawal",
+    { state: "accepted", error: null, withdrawn_at: "2026-12-15T00:00:00Z" },
+  ],
+  ["failed by an earlier error", { state: "failed", error: "the host could not deliver it" }],
+] as const) {
+  test(`an answer of an attempt Dispatch held settled before the reason-coded reply (${settled}) is not logged as an older Dispatch's`, async () => {
+    const pane = await cannotTellAnswered(() => answer)
+    try {
+      expect(pane.warnings).toEqual([])
+      expect(pane.routing().state.receiptConfirmed(Z1)).toBe(true)
+    } finally {
+      await pane.close()
+    }
+  })
+}
 
 // The bridge holds Z/1's answer while a row of Z/2's card arrives, saying exactly the words Z/1
 // was handed as. Only the bridge row id, not those words, proves which attempt was written.

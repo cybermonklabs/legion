@@ -916,7 +916,10 @@ export async function pruneClaudeTranscriptAnnotations(configDir: string): Promi
   }
 }
 
-/** Native user UUIDs across every project copy of this session's transcript. Reuse the JSONL
+/** Native user UUIDs across every project copy of this session's transcript: each user row's own,
+ *  and each one a fold merged into it (`mergedSendUuids`, the earlier input frames of a prompt
+ *  submission; `submissionRow`), as the Legion bridge counts a fold's merged frames written
+ *  (`addUserInputs` in `packages/daemon/internal/claudebridge/native_writes.go`). Reuse the JSONL
  *  reader's complete-row cutoff and file-change checks, without applying the display's branch
  *  or visibility filters. A missing transcript or a failed read rejects: neither can prove a
  *  reserved Send unwritten. */
@@ -935,16 +938,19 @@ export async function readClaudeNativeUserRows(
       const index = await refreshIndex(
         join(project, `${sessionId}.jsonl`),
         undefined,
-        (data): readonly [string, true] | undefined => {
+        (data): readonly [string, readonly string[]] | undefined => {
           const message = data["message"]
           const uuid = data["uuid"]
-          return data["type"] === "user" &&
-            isObject(message) &&
-            message["role"] === "user" &&
-            typeof uuid === "string" &&
-            uuid !== ""
-            ? [uuid, true]
-            : undefined
+          if (
+            data["type"] !== "user" ||
+            !isObject(message) ||
+            message["role"] !== "user" ||
+            typeof uuid !== "string" ||
+            uuid === ""
+          ) {
+            return undefined
+          }
+          return [uuid, mergedSendUuids(data)]
         },
         true,
       )
@@ -955,7 +961,10 @@ export async function readClaudeNativeUserRows(
       const rows = await reading
       if (rows !== undefined) {
         found = true
-        for (const uuid of rows.keys()) written.add(uuid)
+        for (const [uuid, merged] of rows) {
+          written.add(uuid)
+          for (const each of merged) written.add(each)
+        }
       }
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT")) throw error
@@ -997,11 +1006,16 @@ function submissionRow(data: JsonObject): readonly [string, SubmissionRow] | und
   ) {
     return undefined
   }
+  return [uuid, { promptId, frames: [...mergedSendUuids(data), uuid] }]
+}
+
+/** The earlier input frames a fold took into a user row (`mergedSendUuids`); the row's own `uuid`
+ *  is its last frame's. */
+function mergedSendUuids(data: JsonObject): readonly string[] {
   const merged = data["mergedSendUuids"]
-  const earlier = Array.isArray(merged)
+  return Array.isArray(merged)
     ? merged.filter((each): each is string => typeof each === "string" && each !== "")
     : []
-  return [uuid, { promptId, frames: [...earlier, uuid] }]
 }
 
 /** What a prompt frames reader (`createClaudePromptFrames`) answers for one session: the input

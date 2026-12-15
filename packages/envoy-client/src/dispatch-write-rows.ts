@@ -473,10 +473,18 @@ export const WRITE_ROWS = {
       withdrawn_at: messageDeliveryFields.withdrawn_at,
     }),
   ]),
-  /** `postDeliveryReply`'s caller reads one member of the answer, behind a guard of its own: the
-   *  `reply_reason` that acknowledges a reply's `reason`, which a Dispatch older than the member
-   *  answers without. So any object Dispatch answers is the row. */
-  deliveryReply: writeObject({ reply_reason: z.string().optional() }),
+  /** `postDeliveryReply`'s caller reads the answer behind guards of its own: the `reply_reason`
+   *  that acknowledges a reply's `reason`, which a Dispatch older than the member answers without,
+   *  and the attempt's settlement members, which an answer that is the session's first reply
+   *  carries none of. So any object Dispatch answers is the row. */
+  deliveryReply: writeObject({
+    reply_reason: z.string().optional(),
+    state: z.string().optional(),
+    error: messageDeliveryFields.error.optional(),
+    reply_id: messageDeliveryFields.reply_id.optional(),
+    withdrawn_at: messageDeliveryFields.withdrawn_at,
+    write_receipt_expired_at: messageDeliveryFields.write_receipt_expired_at,
+  }),
   acceptMessageDelivery: acceptedDelivery,
   recoverMessageDelivery: acceptedDelivery,
   confirmMessageDeliveryWritten: acceptedDelivery,

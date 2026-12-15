@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  postDeliveryReply's answer (DeliveryReplyAnswer) now also carries the attempt's state, error,
+  reply_id, withdrawn_at and write_receipt_expired_at where Dispatch answers the attempt, so a
+  caller can tell an attempt Dispatch held settled before the reply from one the reply settled.
+time: 2026-12-15T03:00:00Z
+custom:
+  Issue: pr7226

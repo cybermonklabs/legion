@@ -181,9 +181,17 @@ export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcom
 
 /** What a caller reads of Dispatch's answer to a reply (`postDeliveryReply`): `reply_reason`, the
  *  reason of an error reply that Dispatch stored, which a Dispatch older than the member never
- *  answers. */
+ *  answers, and the attempt's own members where the answer is the attempt (an error reply's, or
+ *  any reply to an attempt Dispatch already holds settled): its `state`, `error`, `reply_id`,
+ *  `withdrawn_at` and `write_receipt_expired_at`. An answer that is the reply message that settled
+ *  the attempt carries none of them. */
 export interface DeliveryReplyAnswer {
   readonly reply_reason?: string;
+  readonly state?: string;
+  readonly error?: string | null;
+  readonly reply_id?: string | null;
+  readonly withdrawn_at?: string | null;
+  readonly write_receipt_expired_at?: string | null;
 }
 
 /**

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  After a restart, the plugin now counts a person's Send written when Claude Code folded it into a later prompt: the Send's own row id is in that later row's mergedSendUuids, which the restore's read of the transcript now reads as the Legion bridge does, so recovery posts its write receipt and a later frame of it hands nothing over. Before, the restore read only each row's own id, so such a Send counted as unwritten and a later frame of it handed it to the bridge again. The plugin also no longer logs that an older Dispatch ignored an error reply's reason where Dispatch's answer is of an attempt it held settled before the reply (answered by a reply, withdrawn by a Stop, or failed by an earlier error), since Dispatch stores no reason on such an attempt whatever its release.
+time: 2026-12-15T03:00:00Z
+custom:
+  Issue: pr7226

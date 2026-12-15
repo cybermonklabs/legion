@@ -65,7 +65,7 @@ import type { ContentBlock } from "@legion/pi-shared/pi-types"
 import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol"
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
-import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import { rememberBounded } from "./bounded-set"
 import type { ChannelNotificationOutcome } from "./envoy-channel-server"
 import {
   type InboxHold,
@@ -250,11 +250,27 @@ export function bridgeWithdrewReply(reason: string): string {
 }
 
 /** What stderr says where Dispatch's answer to an error reply carries no `reply_reason` for its
- *  `reason`: a Dispatch older than reply reasons ignored the reason and settled the attempt failed,
- *  as it settles every error reply, which the session takes as it always has
- *  (packages/envoy/cmd/dispatch/README.md, "Two builds at once"). */
+ *  `reason` and is not of an attempt settled before the reply (`settledBefore`): a Dispatch older
+ *  than reply reasons ignored the reason and settled the attempt failed, as it settles every error
+ *  reply, which the session takes as it always has (packages/envoy/cmd/dispatch/README.md, "Two
+ *  builds at once"). */
 export function replyReasonUnacknowledged(key: string, reason: string): string {
   return `Dispatch's answer to the error reply of attempt ${key} does not acknowledge its reason ${reason}: that Dispatch settled the attempt failed, as it settles every error reply`
+}
+
+/** Whether Dispatch's answer to the error reply `error` is of an attempt it held settled before
+ *  that reply, where it stores no reason whatever its release (`messageDeliverySettled` and the
+ *  reply route in packages/envoy/internal/dispatch/api/message_delivery.go): the reply message
+ *  that settled it, which carries no `state`; an attempt a reply or a Stop's withdrawal settled;
+ *  or one failed by an error other than this reply's. A Dispatch older than reply reasons answers
+ *  the attempt this very reply failed, with its error. */
+function settledBefore(answer: DeliveryReplyAnswer, error: string): boolean {
+  return (
+    answer.state === undefined ||
+    answer.reply_id != null ||
+    answer.withdrawn_at != null ||
+    (answer.state === "failed" && answer.write_receipt_expired_at == null && answer.error !== error)
+  )
 }
 
 /** What stderr says when a recovery pass's step for an attempt waits behind another action on
@@ -726,7 +742,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  receipt once both are in, and a refused line posts its error reply (`lateRefusal`). The turn
    *  state saves each with what has come (`UserTurnState.lateWrites`), so a restarted server
    *  keeps watching and posts once both are in, in either order; `restored` marks one a restart
-   *  read back. At most `ANSWERED_DELIVERIES_MAX` are kept, the oldest dropped. */
+   *  read back. None is dropped unanswered: the watches are as many as the Sends whose owed mark
+   *  the bridge holds, each of which its settled or refused line ends. */
   interface LateWatch {
     readonly key: string
     readonly messageId: string
@@ -746,11 +763,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     void persistLateWrites().catch((error: unknown) => {
       warn(`could not save the watched Sends answered transcript_unread: ${messageFor(error)}`)
     })
-  }
-
-  const watchLate = (uuid: string, late: LateWatch): void => {
-    rememberBoundedEntry(lateWrites, uuid, late, ANSWERED_DELIVERIES_MAX)
-    saveLateWrites()
   }
 
   const lateWrite = ([id, uuid]: InboxHold): LateWatch | undefined => {
@@ -1173,7 +1185,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               confirm !== undefined &&
               !state.nativeWritten(key)
             ) {
-              watchLate(uuid, {
+              lateWrites.set(uuid, {
                 key,
                 messageId: turn.messageId,
                 confirm,
@@ -1181,6 +1193,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                 row: false,
                 take: false,
               })
+              saveLateWrites()
             }
           }
           forgetRow(started.expected)
@@ -1353,7 +1366,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** Posts the error reply `error` on the attempt `target` names, with its `reason` where it has
    *  one, then saves its outcome through `record`, once in this process (`replyRecorded`), as the
    *  attempt's action its caller holds. An answer that does not acknowledge the reason is saved
-   *  all the same, and stderr says so (`replyReasonUnacknowledged`). */
+   *  all the same, and stderr says so where it is not of an attempt settled before the reply
+   *  (`replyReasonUnacknowledged`, `settledBefore`). */
   const errorReplyRecorded = (
     target: DeliveryReplyTarget,
     error: string,
@@ -1366,7 +1380,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       target.id,
       async () => {
         const answer = await postHeld(target, reason === undefined ? { error } : { error, reason })
-        if (reason !== undefined && answer !== undefined && answer.reply_reason !== reason) {
+        if (
+          reason !== undefined &&
+          answer !== undefined &&
+          answer.reply_reason !== reason &&
+          !settledBefore(answer, error)
+        ) {
           warn(replyReasonUnacknowledged(key, reason))
         }
         return "posted"
