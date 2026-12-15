@@ -300,6 +300,16 @@ func TestLean_Faults_SilentAnswers_unchanged(t *testing.T) {
 	silentAnswers.Check(t, "Workflow.Faults.SilentAnswers.unchanged")
 }
 
+var deliveredDiscards = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.DeliveredDiscards",
+	"Workflow.Faults.DeliveredDiscards.refutes", "Workflow.Faults.DeliveredDiscards.unchanged")
+
+func TestLean_Faults_DeliveredDiscards_refutes(t *testing.T) {
+	deliveredDiscards.Check(t, "Workflow.Faults.DeliveredDiscards.refutes")
+}
+func TestLean_Faults_DeliveredDiscards_unchanged(t *testing.T) {
+	deliveredDiscards.Check(t, "Workflow.Faults.DeliveredDiscards.unchanged")
+}
+
 var awaitDropsOwed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AwaitDropsOwed",
 	"Workflow.Faults.AwaitDropsOwed.refutes", "Workflow.Faults.AwaitDropsOwed.unchanged")
 
@@ -510,10 +520,13 @@ func TestLean_Faults_CloseEarly_refutes(t *testing.T) {
 }
 
 var mootAnyBy = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.MootAnyBy",
-	Names: []string{"Workflow.Faults.MootAnyBy.refutes"}}
+	Names: []string{"Workflow.Faults.MootAnyBy.refutes", "Workflow.Faults.MootAnyBy.unchanged"}}
 
 func TestLean_Faults_MootAnyBy_refutes(t *testing.T) {
 	mootAnyBy.Check(t, "Workflow.Faults.MootAnyBy.refutes")
+}
+func TestLean_Faults_MootAnyBy_unchanged(t *testing.T) {
+	mootAnyBy.Check(t, "Workflow.Faults.MootAnyBy.unchanged")
 }
 
 var workPointCloses = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Faults.WorkPointCloses",
