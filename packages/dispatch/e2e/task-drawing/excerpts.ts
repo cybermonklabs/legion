@@ -582,7 +582,7 @@ export async function expectDrawnUnderEmptyCut(
 
 /** The start of the answered ask's answer as the palette draws it under the ask's hit
  *  (`AskHitStatus`): the hit's second preview, the first being its snippet, once it has finished
- *  drawing from its tree. The palette searches once the keyword search answers the ask. */
+ *  drawing from its tree. */
 export async function answerPreview(page: Page, askId: string): Promise<Locator> {
   await searchable(ANSWER_QUERY, "ask", askId);
   const dialog = await openSearch(page, ANSWER_QUERY);
