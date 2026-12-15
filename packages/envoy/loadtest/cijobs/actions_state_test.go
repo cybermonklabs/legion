@@ -1,6 +1,7 @@
 package cijobs
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -309,6 +311,58 @@ func TestActionsStateLeavesEveryReadItDoesNotHoldToGitHub(t *testing.T) {
 		stored := actionsStateCollection(t, world, "owner-b", openActionsState(t, actionsStateFixture))
 		assertServed(t, github, stored, nil)
 	})
+}
+
+// The charge ledger holds each GitHub answer's sequence and rate-limit reading before the cursor
+// checkpoint after it, so a checkpoint that fails loses neither. An answer from the store is no
+// charge, and the ledger stays as it was.
+func TestCollectSavesTheChargeLedgerWithEachGitHubAnswerAndNotWithAStoreAnswer(t *testing.T) {
+	t.Parallel()
+	world := []synthRepo{{name: "owner-a/repo-0001", runs: actionsStateRunsByID(101, 102)}, {name: "owner-a/repo-0003"}}
+	r := newSynthRig(t, world)
+	if _, err := r.engine.Population(t.Context(), r.dir, synthInstallation, synthSnapshot(synthInstallation, "owner-a"), "0000000001", nil); err != nil {
+		t.Fatal(err)
+	}
+	r.engine.ActionsState = openActionsState(t, actionsStateFixture)
+	github, remaining := r.engine.Transport, 12000
+	r.engine.Transport = transportFunc(func(ctx context.Context, call string) (Answer, error) {
+		a, err := github.Get(ctx, call)
+		remaining--
+		a.Header.Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
+		return a, err
+	})
+	var seq uint64
+	var githubAnswers, storeAnswers int
+	r.engine.Save = func(path string, v any) error {
+		if s, ok := v.(*State); ok && s.Seq > seq {
+			seq = s.Seq
+			var ledger requestCharges
+			raw, err := os.ReadFile(filepath.Join(r.dir, "ci-request-charges-"+synthInstallation+".json"))
+			if err == nil {
+				err = json.Unmarshal(raw, &ledger)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case sumCounts(s.RequestCounts) > githubAnswers:
+				githubAnswers++
+				if ledger.Seq != s.Seq || ledger.Pace.Remaining != remaining {
+					t.Errorf("at the checkpoint after GitHub answer %d, which read %d remaining, the ledger holds answer %d and %d remaining", s.Seq, remaining, ledger.Seq, ledger.Pace.Remaining)
+				}
+			case sumCounts(s.ActionsStateCounts) > storeAnswers:
+				storeAnswers++
+				if ledger.Seq >= s.Seq {
+					t.Errorf("at the checkpoint after store answer %d, the ledger holds answer %d", s.Seq, ledger.Seq)
+				}
+			}
+		}
+		return atomicJSON(path, v)
+	}
+	r.finish()
+	if githubAnswers == 0 || storeAnswers == 0 {
+		t.Fatalf("the collection checked %d GitHub answers and %d store answers; each kind needs at least one", githubAnswers, storeAnswers)
+	}
 }
 
 // writeActionsState writes an Actions-history directory of owner-a whose files hold texts, keyed
