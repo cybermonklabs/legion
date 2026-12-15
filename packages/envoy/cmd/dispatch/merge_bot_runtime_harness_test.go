@@ -144,10 +144,6 @@ type mergeBotRuntime struct {
 	ready                                                                  chan struct{}
 	commands                                                               []map[string]any
 	assertions                                                             []runtimeAssertion
-	// client sends the test process's own requests (the worker proxy's, the inactive cases') on a
-	// transport of its own, which no other test's httptest.Server.Close reaches
-	// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
-	client *http.Client
 }
 type runtimeAssertion struct {
 	Name     string   `json:"name"`
@@ -205,9 +201,6 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 	if h.visible == 0 {
 		h.visible = 3
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	t.Cleanup(transport.CloseIdleConnections)
-	h.client = &http.Client{Transport: transport}
 	jobBytes, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +315,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 			return
 		}
 		request.Header = r.Header.Clone()
-		response, err := h.client.Do(request)
+		response, err := dispatchTestClient.Do(request)
 		if err != nil {
 			record.Status, record.Answer = http.StatusBadGateway, err.Error()+"\n"
 			h.workerRecorder.add(record)
