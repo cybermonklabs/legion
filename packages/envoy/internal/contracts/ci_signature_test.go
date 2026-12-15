@@ -199,6 +199,33 @@ func TestTheSignerSignsOnlyACISubjectAndAOneLineDelivery(t *testing.T) {
 	}
 }
 
+// The message id a CI-lane delivery is stored under is the same for every send of one delivery on
+// one subject under one key, so the stream's duplicate check keeps one copy, and no one without the
+// key computes it: another key, subject or delivery gives another id, and it names neither the
+// delivery nor the envelope's dedupe key (github.<delivery>), which anyone can compute.
+func TestTheCIMessageIDIsStableAndNeedsTheKey(t *testing.T) {
+	t.Parallel()
+	signer, other := newTestCISigner(t), newTestCISigner(t)
+	subject := GithubCISubject("acme", "widgets", GithubWorkflowJob)
+	const delivery = "72d3162e-cc78-11e3-81ab-4c9367dc0958"
+	id := signer.MessageID(subject, delivery)
+	if again := signer.MessageID(subject, delivery); again != id {
+		t.Fatalf("one delivery's id is %q, then %q; want the same", id, again)
+	}
+	if strings.Contains(id, delivery) || id == "github."+delivery || len(id) < 40 {
+		t.Fatalf("the id %q names the delivery or is short enough to guess", id)
+	}
+	for name, got := range map[string]string{
+		"another key":      other.MessageID(subject, delivery),
+		"another subject":  signer.MessageID(GithubCISubject("acme", "widgets", "check_run"), delivery),
+		"another delivery": signer.MessageID(subject, delivery+"0"),
+	} {
+		if got == id {
+			t.Errorf("%s gives the same id %q", name, id)
+		}
+	}
+}
+
 // A reader's refusal is one ERROR line whose message is the marker the deployment's alert matches,
 // naming the subject, the stream sequence and why.
 func TestARefusalIsLoggedAtErrorUnderItsMarker(t *testing.T) {

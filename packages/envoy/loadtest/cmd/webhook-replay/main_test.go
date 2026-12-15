@@ -11,15 +11,17 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
 // receiver is a test listener: it answers each delivery whose signature holds under secret with
-// status, every other 401, and keeps the delivery ids by event.
+// status after delay, every other 401, and keeps the delivery ids by event.
 type receiver struct {
 	secret string
 	status int
+	delay  time.Duration
 	mu     sync.Mutex
 	ids    map[string][]string
 }
@@ -30,6 +32,7 @@ func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "invalid signature", http.StatusUnauthorized)
 		return
 	}
+	time.Sleep(r.delay)
 	r.mu.Lock()
 	r.ids[req.Header.Get("X-GitHub-Event")] = append(r.ids[req.Header.Get("X-GitHub-Event")], req.Header.Get("X-GitHub-Delivery"))
 	r.mu.Unlock()
@@ -131,5 +134,45 @@ func TestTheReplayExitsOneOnANon2xxAnswerAndTwoOnAUsageError(t *testing.T) {
 	if code := run(context.Background(), []string{"-url", server.URL, "-secret-file", secretFile, "-duration", "1s"},
 		io.Discard, &stderr, server.Client()); code != 2 || !strings.Contains(stderr.String(), "name -corpus, -jobs or both") {
 		t.Fatalf("exit %d, stderr %q; want 2 naming the missing input", code, stderr.String())
+	}
+}
+
+// A run that sends nothing proves no load, whatever its answers: a run too short for one arrival
+// at its rate exits 1 and says the class sent nothing.
+func TestAReplayThatSendsNothingFails(t *testing.T) {
+	t.Parallel()
+	listener := &receiver{secret: "listener-secret", status: http.StatusOK, ids: map[string][]string{}}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	secretFile, jobs, _ := replayInputs(t, "listener-secret")
+	var stdout bytes.Buffer
+	code := run(context.Background(), []string{"-url", server.URL, "-secret-file", secretFile, "-duration", "50ms", "-jobs", jobs, "-job-rate", "1"},
+		&stdout, io.Discard, server.Client())
+	if code != 1 || !strings.Contains(stdout.String(), "incomplete: workflow_job sent nothing") {
+		t.Fatalf("exit %d with report\n%s\nwant 1 and the class named as sending nothing", code, stdout.String())
+	}
+}
+
+// Each class is held to its rate: an arrival its schedule asks for that finds every send slot taken
+// is counted missed rather than waited for, and a run whose classes issued fewer sends than their
+// schedules asked for exits 1, naming the class, the counts and both rates, even when every send
+// it made was answered 2xx. Here one slot and a listener that takes 100 ms an answer hold the
+// workflow_jobs well below 50 a second.
+func TestAReplayBelowItsRateFails(t *testing.T) {
+	t.Parallel()
+	listener := &receiver{secret: "listener-secret", status: http.StatusOK, delay: 100 * time.Millisecond, ids: map[string][]string{}}
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	secretFile, jobs, _ := replayInputs(t, "listener-secret")
+	var stdout bytes.Buffer
+	code := run(context.Background(), []string{"-url", server.URL, "-secret-file", secretFile, "-duration", "300ms", "-jobs", jobs, "-job-rate", "50", "-concurrency", "1"},
+		&stdout, io.Discard, server.Client())
+	if code != 1 || !strings.Contains(stdout.String(), "incomplete: workflow_job issued ") || !strings.Contains(stdout.String(), "of 15 scheduled") {
+		t.Fatalf("exit %d with report\n%s\nwant 1 and the workflow_jobs named as below their 15 scheduled sends", code, stdout.String())
+	}
+	listener.mu.Lock()
+	defer listener.mu.Unlock()
+	if taken := len(listener.ids["workflow_job"]); taken == 0 || taken >= 15 {
+		t.Fatalf("the listener took %d workflow_jobs, want some and fewer than the 15 scheduled", taken)
 	}
 }

@@ -103,8 +103,8 @@ func TestTheListenerSignsEachWorkflowJobWithItsKeyAndStoresNoneWithout(t *testin
 				t.Fatalf("read the stored workflow_job: %v", err)
 			}
 			verified, err := contracts.VerifyCIMessage(keys, stored.Subject, stored.Header, stored.Data)
-			if err != nil || verified.Delivery != "d-signing" || stored.Header.Get(nats.MsgIdHdr) != "github.d-signing" {
-				t.Fatalf("the stored workflow_job verifies as %+v, %v under id %q; want delivery d-signing under github.d-signing", verified, err, stored.Header.Get(nats.MsgIdHdr))
+			if id := signer.MessageID(stored.Subject, "d-signing"); err != nil || verified.Delivery != "d-signing" || stored.Header.Get(nats.MsgIdHdr) != id {
+				t.Fatalf("the stored workflow_job verifies as %+v, %v under id %q; want delivery d-signing under %s", verified, err, stored.Header.Get(nats.MsgIdHdr), id)
 			}
 		})
 	}

@@ -64,10 +64,11 @@ func scraped(registry *metrics.Registry) string {
 // answered 2xx only when the CI events stream holds it at a positive sequence: stored, or a
 // duplicate of a copy the stream holds. A full stream is 503 with Retry-After and the full-stream
 // text; a refusal is 422; an acknowledgement with no sequence, a storage error, a timeout and no
-// stream answering are 503. Each of these deliveries answered non-2xx logs a line naming its
-// delivery id; the listener's starting gate, ahead of the route, is not tested here. The
-// GitHub lane and the CI record see nothing of any of them. Not parallel: it reads the package
-// log's output, which it redirects while it runs.
+// stream answering are 503; and a route with no CI lane (a listener with no CI signing key) is 503,
+// counted unconfigured. Every result's series is declared at 0 before the first delivery. Each of
+// these deliveries answered non-2xx logs a line naming its delivery id; the listener's starting
+// gate, ahead of the route, is not tested here. The GitHub lane and the CI record see nothing of
+// any of them. Not parallel: it reads the package log's output, which it redirects while it runs.
 func TestAWorkflowJobIs2xxOnlyWhenTheCIStreamHoldsItAtASequence(t *testing.T) {
 	var logged bytes.Buffer
 	previous := log.Writer()
@@ -79,24 +80,30 @@ func TestAWorkflowJobIs2xxOnlyWhenTheCIStreamHoldsItAtASequence(t *testing.T) {
 		ack          bus.StoredAck
 		err          error
 		status       int
+		noLane       bool
 	}{
-		{"stored", "stored", bus.StoredAck{Sequence: 1}, nil, http.StatusOK},
-		{"duplicate", "duplicate", bus.StoredAck{Sequence: 1, Duplicate: true}, nil, http.StatusOK},
-		{"resent", "stored", bus.StoredAck{Sequence: 1, Duplicate: true, Resent: true}, nil, http.StatusOK},
-		{"no-sequence", "failed", bus.StoredAck{}, nil, http.StatusServiceUnavailable},
-		{"full", "full", bus.StoredAck{}, fmt.Errorf("%w: maximum bytes exceeded", bus.ErrCIStreamFull), http.StatusServiceUnavailable},
-		{"too-large", "refused", bus.StoredAck{}, fmt.Errorf("%w: 2 MiB past 1 MiB", bus.ErrTooLarge), http.StatusUnprocessableEntity},
-		{"timeout", "failed", bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged, context.DeadlineExceeded), http.StatusServiceUnavailable},
-		{"storage-error", "failed", bus.StoredAck{}, closedStore, http.StatusServiceUnavailable},
-		{"no-stream", "failed", bus.StoredAck{}, nats.ErrNoStreamResponse, http.StatusServiceUnavailable},
-		{"in-process", "duplicate", bus.StoredAck{}, fmt.Errorf("%w: in process", bus.ErrDuplicateInProcess), http.StatusServiceUnavailable},
+		{"stored", "stored", bus.StoredAck{Sequence: 1}, nil, http.StatusOK, false},
+		{"duplicate", "duplicate", bus.StoredAck{Sequence: 1, Duplicate: true}, nil, http.StatusOK, false},
+		{"resent", "stored", bus.StoredAck{Sequence: 1, Duplicate: true, Resent: true}, nil, http.StatusOK, false},
+		{"no-sequence", "failed", bus.StoredAck{}, nil, http.StatusServiceUnavailable, false},
+		{"full", "full", bus.StoredAck{}, fmt.Errorf("%w: maximum bytes exceeded", bus.ErrCIStreamFull), http.StatusServiceUnavailable, false},
+		{"too-large", "refused", bus.StoredAck{}, fmt.Errorf("%w: 2 MiB past 1 MiB", bus.ErrTooLarge), http.StatusUnprocessableEntity, false},
+		{"timeout", "failed", bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged, context.DeadlineExceeded), http.StatusServiceUnavailable, false},
+		{"storage-error", "failed", bus.StoredAck{}, closedStore, http.StatusServiceUnavailable, false},
+		{"no-stream", "failed", bus.StoredAck{}, nats.ErrNoStreamResponse, http.StatusServiceUnavailable, false},
+		{"in-process", "duplicate", bus.StoredAck{}, fmt.Errorf("%w: in process", bus.ErrDuplicateInProcess), http.StatusServiceUnavailable, false},
+		{"no-lane", "unconfigured", bus.StoredAck{}, nil, http.StatusServiceUnavailable, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			registry := metrics.New()
 			counted := registry.NewCounter("ci_lane", "test")
 			lane := &fakeLane{ack: row.ack, err: row.err}
+			option := WithCILane(lane, counted)
+			if row.noLane {
+				option = WithCILane(nil, counted)
+			}
 			publisher, recorder := &mockPublisher{}, &mockRecorder{}
-			handler := GitHubHandler("s", "@legion", "", publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil), WithCILane(lane, counted))
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, NewBodyBudget(DefaultBodyBudget, nil), option)
 			body := workflowJobBody("completed")
 			rec := postWorkflowJob(handler, "d-"+row.name, body)
 			if rec.Code != row.status {
@@ -108,14 +115,14 @@ func TestAWorkflowJobIs2xxOnlyWhenTheCIStreamHoldsItAtASequence(t *testing.T) {
 			if row.result == "full" && !strings.HasPrefix(rec.Body.String(), StreamFullPrefix) {
 				t.Errorf("a full stream's answer reads %q, want it to open with %q", rec.Body.String(), StreamFullPrefix)
 			}
-			if len(lane.handed) != 1 || lane.handed[0].Payload != string(body) || lane.handed[0].DedupeKey != "github.d-"+row.name {
-				t.Fatalf("the lane was handed %+v, want one envelope carrying the body under github.d-%s", lane.handed, row.name)
+			if handed := len(lane.handed); (row.noLane && handed != 0) || (!row.noLane && (handed != 1 || lane.handed[0].Payload != string(body) || lane.handed[0].DedupeKey != "github.d-"+row.name)) {
+				t.Fatalf("the lane was handed %+v, want one envelope carrying the body under github.d-%s, or none with no lane", lane.handed, row.name)
 			}
 			if len(publisher.published) != 0 || len(recorder.calls) != 0 || len(recorder.suiteCalls) != 0 {
 				t.Fatalf("the GitHub lane published %d and the CI record took %d runs and %d suites, want none", len(publisher.published), len(recorder.calls), len(recorder.suiteCalls))
 			}
 			text := scraped(registry)
-			for _, result := range CILaneResults {
+			for _, result := range []string{"stored", "duplicate", "full", "refused", "failed", "unconfigured"} {
 				want := 0
 				if result == row.result {
 					want = 1
@@ -174,8 +181,9 @@ func ciEventsStream(t *testing.T, js nats.JetStreamContext, limit int64) {
 }
 
 // On a real server holding the notification stream and the table's CI events stream: a
-// workflow_job is stored on the CI stream once, under github.<delivery>, raw, signed by the
-// listener's key for its delivery, and a resend of the same delivery is a duplicate; once the CI
+// workflow_job is stored on the CI stream once, raw, under the message id the listener's key derives
+// for its subject and delivery and signed by that key, and a resend of the same delivery is a
+// duplicate; once the CI
 // stream is full (the negative control of c-ci-queue) the route answers each workflow_job 503 with
 // Retry-After and counts it full, the CI stream keeps every message it held, and the notification
 // stream still stores a push. With no CI stream at all a workflow_job is answered 503 and counted
@@ -205,8 +213,8 @@ func TestTheCILaneStoresEachWorkflowJobOnItsOwnStreamAndAFullOneRefusesNothingEl
 	if err := json.Unmarshal(msg.Data, &held); err != nil {
 		t.Fatalf("decode the stored message: %v", err)
 	}
-	if held.Payload != string(body) || msg.Header.Get(nats.MsgIdHdr) != "github.d-stored" {
-		t.Fatalf("stored payload %q under id %q, want the body under github.d-stored", held.Payload, msg.Header.Get(nats.MsgIdHdr))
+	if id := testCISigner.MessageID(msg.Subject, "d-stored"); held.Payload != string(body) || msg.Header.Get(nats.MsgIdHdr) != id {
+		t.Fatalf("stored payload %q under id %q, want the body under %s", held.Payload, msg.Header.Get(nats.MsgIdHdr), id)
 	}
 	keys, err := contracts.ParseCIVerifyKeys(testCISigner.KeyID())
 	if err != nil {

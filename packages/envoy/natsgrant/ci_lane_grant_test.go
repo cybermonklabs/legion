@@ -28,9 +28,11 @@ import (
 // notifications.ci. and a JetStream answer on a CI reply subject still reach the stream (the
 // comment on natsgrant's dispatchLane). The host's user, subscribed to notifications.> before the
 // publishes, takes the webhook listener's next notification and none of its CI messages, and its
-// own subscription to notifications.ci.> is refused by name, so no session on a host reads a raw
-// workflow_job body or answers a CI publish.
-func TestOnlyTheWebhookListenersUserPublishesOnTheCILaneAndAHostReadsNoneOfIt(t *testing.T) {
+// own subscription to notifications.ci.> is refused by name, so no session on a host receives a
+// workflow_job through a subscription or answers a CI publish. The deny covers subscriptions alone:
+// a host can still copy the stream's stored bodies into the notification stream through a source
+// and read them there (the comment on natsgrant's dispatchLane).
+func TestOnlyTheWebhookListenersUserPublishesOnTheCILaneAndAHostSubscribesToNoneOfIt(t *testing.T) {
 	t.Parallel()
 	subject := contracts.GithubCISubject("acme", "widgets", contracts.GithubWorkflowJob)
 	session, err := natsgrant.Session("ses_ci_lane")

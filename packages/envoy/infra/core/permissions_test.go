@@ -344,11 +344,12 @@ func admitsInbox(entry string) bool {
 // the set's own, and it admits the session's relay subject, which is why the union adds no entry
 // for it. It keeps the base grant's publish deny, so no session on the host publishes directly on
 // Dispatch's lane, GitHub's or the CI lane, and its subscribe denies the CI lane, so no session on
-// the host reads a workflow_job or answers a CI publish. A session on the host can still have a
-// message stored under any of the three lanes, by a stream update that adds a subject transform or
-// a republish, until the host's sessions connect through the auth service; on the CI lane every
-// reader refuses it, since it carries no signature of the webhook listener's key. This test checks
-// the denies alone.
+// the host receives a workflow_job through a subscription or answers a CI publish; it can still
+// copy the stored bodies into the notification stream through a source. A session on the host can
+// still have a message stored under any of the three lanes, by a stream update that adds a subject
+// transform or a republish, until the host's sessions connect through the auth service; on the CI
+// lane every reader refuses it, since it carries no signature of the webhook listener's key. This
+// test checks the denies alone.
 func TestHostPermissionsAreTheListenersThenTheSessions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{

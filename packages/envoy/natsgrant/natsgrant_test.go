@@ -915,8 +915,7 @@ func edge(t *testing.T, machineID string, projects ...string) natsgrant.Permissi
 }
 
 // The edge listener's grant is the golden, element for element and in order. Its publish deny is
-// the listener's, Dispatch's lane, GitHub's lane and the CI lane (check l5 of
-// dispatch://INFRA-3589), and it has no subscribe deny.
+// the listener's, Dispatch's lane, GitHub's lane and the CI lane, and it has no subscribe deny.
 func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 	var golden edgeGolden
 	readJSON(t, "testdata/edge.golden.json", &golden)

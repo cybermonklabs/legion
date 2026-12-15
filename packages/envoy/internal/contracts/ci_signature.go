@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -50,11 +51,30 @@ const ciSubjectTokens = 5
 type CISigner struct {
 	key   ed25519.PrivateKey
 	keyID string
+	// idKey keys MessageID: an HMAC key derived from the seed under ciMessageIDLabel.
+	idKey []byte
 }
+
+// ciMessageIDLabel derives CISigner.idKey from the seed.
+const ciMessageIDLabel = "envoy-ci-message-id-v1"
 
 // NewCISigner signs with key.
 func NewCISigner(key ed25519.PrivateKey) *CISigner {
-	return &CISigner{key: key, keyID: base64.RawURLEncoding.EncodeToString(key.Public().(ed25519.PublicKey))}
+	derive := hmac.New(sha256.New, key.Seed())
+	derive.Write([]byte(ciMessageIDLabel))
+	return &CISigner{key: key, keyID: base64.RawURLEncoding.EncodeToString(key.Public().(ed25519.PublicKey)), idKey: derive.Sum(nil)}
+}
+
+// MessageID is the Nats-Msg-Id the listener stores a CI-lane message for GitHub's delivery on
+// subject under: an HMAC of the subject and the delivery under a key derived from the signing key.
+// The stream's duplicate check keeps one copy of each delivery under it, as it would under the
+// envelope's dedupe key, but another client of the hub cannot compute it, so a record it stores
+// first cannot take the place of the listener's copy: the stream answers a later publish under a
+// message id it holds as a duplicate of the record it holds, whatever that record's bytes.
+func (s *CISigner) MessageID(subject, delivery string) string {
+	mac := hmac.New(sha256.New, s.idKey)
+	mac.Write([]byte(subject + "\n" + delivery))
+	return "ci." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 // ParseCISigningKey reads the listener's signing key from text, the 32-byte Ed25519 seed as

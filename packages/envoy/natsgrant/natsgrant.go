@@ -670,10 +670,11 @@ func DispatchDurables() []string {
 // grant is the grant the Dispatch releases before the CI lane hold: the deployment holds the auth
 // service to releases whose Dispatch grant contains the grant of every Dispatch build that may
 // serve. A CI-lane message this user stores carries no signature of the webhook listener's key, so
-// every reader refuses it (contracts.VerifyCIMessage), and its reach there is the stream's room,
-// as through a reply subject. It still denies GitHub's lane, which Dispatch never publishes: its
-// redelivery sweep asks GitHub to send a missed delivery to the webhook listener again. It also
-// denies the listener's resume lane (resumeLane).
+// every reader refuses it (contracts.VerifyCIMessage), and it cannot take the message id the
+// listener stores a delivery under (contracts.CISigner.MessageID): it takes the stream's room, as
+// one stored through a reply subject does. It still denies GitHub's lane, which Dispatch never
+// publishes: its redelivery sweep asks GitHub to send a missed delivery to the webhook listener
+// again. It also denies the listener's resume lane (resumeLane).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
 // takeover lane (bus.TakeoverSubjectPrefix), and every wake subject (bus.IsLegionWakeSubject),
@@ -867,7 +868,9 @@ func Daemon() Permissions {
 // session on a host each raw workflow_job body, and a session could answer a CI publish that no
 // stream took, as during a leader change of the CI events stream, with an acknowledgement the
 // webhook route would read as stored. nats-server admits the subscription to notifications.> and
-// withholds each message under the deny from it.
+// withholds each message under the deny from it. The deny covers a subscription alone: this set
+// keeps the notification stream's update and its stored-message read, so a session on a host can
+// add ENVOY_CI_EVENTS as a source of the notification stream and read the copied bodies there.
 func Host(machineID string) Permissions {
 	listener, agent := listenerGrant(machineID), SessionPattern()
 	// notifications.> admits every notification subject the session's set names, its relay subject

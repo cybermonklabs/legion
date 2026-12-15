@@ -50,8 +50,11 @@ import (
 // the gap stays open until each session of a host connects through the auth service with its own
 // broker token, holding Session in place of the host user it shares with the listener. On the CI
 // lane every reader refuses such a message, which carries no signature of the webhook listener's
-// key, so there the reach is the stream's capacity: a stream such messages fill refuses the
-// listener's own publishes, each answered 503.
+// key, and none can take the message id the listener stores a delivery under
+// (contracts.CISigner.MessageID); such messages still take the stream's room, and a stream they
+// fill refuses the listener's own publishes, each answered 503. The same update reads the CI lane:
+// a Sources entry naming ENVOY_CI_EVENTS copies its stored messages, raw workflow_job bodies
+// included, into the notification stream, which these grants may read.
 const (
 	dispatchLane = bus.DispatchTopicPrefix + ">"
 	githubLane   = contracts.GithubTopicPrefix + ">"

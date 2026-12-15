@@ -20,8 +20,13 @@ under the same delivery id, as a redelivery is. Each send waits at most GitHub's
 answer.
 
 It prints, for each event and answer status, the count and the p50, p99 and largest answer time,
-then each send that failed. It exits 0 when every delivery was answered 2xx, 1 when one was not or
-a send failed, and 2 on a usage error or an input it cannot read.
+then each send that failed, then for each class (`corpus`, `workflow_job`) its requested rate, the
+sends its schedule asked for over `-duration`, those it issued, those it missed and the rate it
+achieved. An arrival that finds all `-concurrency` slots taken is missed, not waited for, so a slow
+listener shows as missed load. It exits 0 only when every class issued its whole schedule and
+every delivery was answered 2xx; 1 when a class sent nothing or fell short of its schedule (an
+interrupt included), when a delivery was not answered 2xx, or when a send failed; and 2 on a usage
+error or an input it cannot read. Size `-concurrency` above the rate times the answer time.
 
 ## The staging run
 

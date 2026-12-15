@@ -5069,9 +5069,13 @@ It captures `notifications.ci.>` alone, keeps limits retention, file storage and
 and discards new, so a full CI stream refuses CI events and nothing else.
 Other clients of the hub's account can still have bytes stored on it, through a reply subject or
 a republish (below); every reader refuses those, since they carry no signature of the listener's
-key (`contracts.VerifyCIMessage`), but they take its room. A stream they fill refuses the
-listener's deliveries, each answered 503, which a redelivery asked of GitHub and the recovery
-sweep then cover, and the deployment's alert on the stream's stored bytes reports it filling.
+key (`contracts.VerifyCIMessage`), but they take its room. None can take the place of a delivery
+in the stream's duplicate check: the listener stores each one under a message id that its key
+derives from the subject and the delivery (`contracts.CISigner.MessageID`). A stream they fill
+refuses the listener's deliveries, each answered 503, which a redelivery asked of GitHub and the
+recovery sweep then cover, and the deployment's alert on the stream's stored bytes reports it
+filling. The stored bodies are not confidential from a set that may update a stream and read it:
+a source of `ENVOY_CI_EVENTS` added to the notification stream copies them there (below).
 Its age is 72 hours, so a restore of the event store from its nightly backup, a missed night
 included, replays from it, and its duplicate window is 2 minutes. Its byte limit, 75,504 MiB, is
 a stand-in: the combined load proof (INFRA-3663's plan, "GitHub events and recovery", items 4 and
@@ -6134,7 +6138,10 @@ shared session user, and `natsgrant.Session`, the grant of a session the auth se
 no stream call and no JetStream API request. On Dispatch's lane and GitHub's the gap stays open
 for a host's sessions until they connect through the auth service in place of the shared host
 user. On the CI lane every reader refuses such a message, which carries no signature of the
-webhook listener's key, so there the reach is the stream's room (`ENVOY_CI_EVENTS`, above).
+webhook listener's key, and none takes a delivery's message id, so there such messages take the
+stream's room (`ENVOY_CI_EVENTS`, above). The same update reads the CI lane: a source of
+`ENVOY_CI_EVENTS` added to the notification stream copies its stored `workflow_job` bodies where
+these sets may read them.
 
 It subscribes to `_INBOX.>`, and to the role lanes in the queue group every listener shares,
 `notifications.role.> envoy-roles`, so each role message is forwarded once whichever machine's
@@ -6215,8 +6222,9 @@ session on the host share: in each direction the listener's base entries, the se
 left out, then each of the session's the base lacks, and `notifications.>`
 itself, which keeps a shared host user's sessions at today's reach until the auth service's
 per-session credentials, but for the CI lane: its subscribe denies `notifications.ci.>`, so
-nats-server withholds each CI message from that subscription, and no session on the host reads a
-raw `workflow_job` body or answers a CI publish no stream took;
+nats-server withholds each CI message from that subscription, and no session on the host receives
+a `workflow_job` through a subscription or answers a CI publish no stream took (a session on the
+host can still copy the stored bodies by adding a source to the notification stream, above);
 a listener connecting as this user can give its sessions no consumer, so it refuses their
 registrations `no_grant`. Its publish direction keeps the base entries' deny of Dispatch's lane,
 GitHub's lane and the CI lane, so no session on the host publishes directly on any of them. A
@@ -6521,10 +6529,10 @@ CI lane, `notifications.ci.>`, off as well, though Dispatch publishes nothing th
 grant stays the grant of the Dispatch releases before the CI lane, which the deployment's hold of
 the auth service to releases whose Dispatch grant contains every serving Dispatch build's
 requires. A CI-lane message this user stores carries no signature of the webhook listener's key,
-so every reader refuses it (`contracts.VerifyCIMessage`), and its reach there is the stream's
-room (`ENVOY_CI_EVENTS`, above). It still denies GitHub's lane: its redelivery sweep asks GitHub
-to send a missed delivery to the webhook listener again. It also denies the listener's resume
-lane,
+so every reader refuses it (`contracts.VerifyCIMessage`), and it takes no delivery's message id,
+only the stream's room (`ENVOY_CI_EVENTS`, above). It still denies GitHub's lane: its redelivery
+sweep asks GitHub to send a missed delivery to the webhook listener again. It also denies the
+listener's resume lane,
 `notifications.envoy.resume.>`, which holds each session's resume record: the floor its consumer
 starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A

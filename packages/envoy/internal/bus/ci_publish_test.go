@@ -88,6 +88,46 @@ func TestACIPublishWithNoSigningKeySendsNothing(t *testing.T) {
 	}
 }
 
+// A record another client stored first, under the message id that names the delivery in the
+// envelope (github.<delivery>), does not stand in for the listener's write: the stream's duplicate
+// check would answer such a record in place of the listener's copy, every reader refuses it, and the
+// delivery would be answered 2xx with no signed copy stored. The CI publish stores a copy of its own,
+// signed for the delivery, and a resend of the same delivery is still the stream's duplicate of that
+// copy.
+func TestAnUnsignedRecordUnderTheDeliverysIDDoesNotSuppressTheCIPublish(t *testing.T) {
+	t.Parallel()
+	client, _ := countedClient(t)
+	if _, err := client.JS().AddStream(&nats.StreamConfig{
+		Name: CIEventsStream, Subjects: []string{contracts.CITopicPrefix + ">"}, Storage: nats.MemoryStorage, Duplicates: 2 * time.Minute,
+	}, nats.Context(rowWait(t))); err != nil {
+		t.Fatalf("make %s: %v", CIEventsStream, err)
+	}
+	item := ciItem("d-pre-stored")
+	forged := &nats.Msg{Subject: item.Topic, Data: []byte(`{"forged":true}`), Header: nats.Header{nats.MsgIdHdr: []string{item.DedupeKey}}}
+	if ack, err := client.JS().PublishMsg(forged, nats.Context(rowWait(t))); err != nil || ack.Duplicate {
+		t.Fatalf("pre-store the unsigned record: %+v, %v", ack, err)
+	}
+	keys, err := contracts.ParseCIVerifyKeys(testCISigner.KeyID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err := client.PublishCI(rowWait(t), item)
+	if err != nil || ack.Duplicate || ack.Sequence < 2 {
+		t.Fatalf("the CI publish after an unsigned record under %s = %+v, %v; want a copy of its own", item.DedupeKey, ack, err)
+	}
+	stored, err := client.JS().GetMsg(CIEventsStream, ack.Sequence, nats.Context(rowWait(t)))
+	if err != nil {
+		t.Fatalf("read %s at %d: %v", CIEventsStream, ack.Sequence, err)
+	}
+	if verified, err := contracts.VerifyCIMessage(keys, stored.Subject, stored.Header, stored.Data); err != nil || verified.Delivery != "d-pre-stored" {
+		t.Fatalf("the copy at %d verifies as %+v, %v; want the delivery d-pre-stored", ack.Sequence, verified, err)
+	}
+	again, err := client.PublishCI(rowWait(t), item)
+	if err != nil || !again.Duplicate || again.Sequence != ack.Sequence {
+		t.Fatalf("a resend of d-pre-stored = %+v, %v; want the stream's duplicate of sequence %d", again, err, ack.Sequence)
+	}
+}
+
 // An acknowledgement that names another stream, or CIEventsStream at no sequence, names no copy
 // CIEventsStream holds, whatever sent it: here a core subscriber on the CI subject, with no CI
 // stream on the server. The publish fails wrapping ErrCINotStored, so the webhook route answers

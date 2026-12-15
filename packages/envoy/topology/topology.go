@@ -84,21 +84,21 @@ const revisionsMaxBytes = 48_424 << 20
 // require a limit.
 const measureMaxBytes = 1 << 20
 
-// ciEventsMaxAge is CIEventsStream's age, 72 hours (dispatch://INFRA-3663/artifact/plan-md, "GitHub
-// events and recovery", item 3): the event store's writer acknowledges a message once it holds
-// it, and a restore from its nightly backup, a missed night included, replays from this stream,
-// so an acknowledged message must outlive two backup nights. Interest retention would remove it at
-// the acknowledgement, and discarding old would erase the writer's only replay source with no
-// failure GitHub sees; the stream keeps limits retention and discards new.
+// ciEventsMaxAge is CIEventsStream's age, 72 hours: the event store's writer acknowledges a
+// message once it holds it, and a restore from its nightly backup, a missed night included,
+// replays from this stream, so an acknowledged message must outlive two backup nights. Interest
+// retention would remove it at the acknowledgement, and discarding old would erase the writer's
+// only replay source with no failure GitHub sees; the stream keeps limits retention and discards
+// new.
 const ciEventsMaxAge = 72 * time.Hour
 
 // ciEventsDuplicates is CIEventsStream's duplicate window, 2 minutes: the one repeat of a delivery
 // the stream sees within it is the listener's own resend after a lost acknowledgement, seconds
 // later. GitHub sends a delivery again only when asked, and the stream stores such a later repeat
 // again. The event store's writer stores every message it reads; the store's views keep one item
-// per delivery GUID, and one job fact per repository, job, attempt and action, whatever the App
-// (INFRA-979). Each message id in the window costs each server about 147 bytes of heap, so a
-// 72-hour window at ten times would hold 75 million of them.
+// per delivery GUID, and one job fact per repository, job, attempt and action, whatever the App.
+// Each message id in the window costs each server about 147 bytes of heap, so a 72-hour window at
+// ten times would hold 75 million of them.
 const ciEventsDuplicates = 2 * time.Minute
 
 // ciEventsIdentity is the metadata key under which CIEventsStream carries its identity
@@ -109,17 +109,17 @@ const ciEventsDuplicates = 2 * time.Minute
 // counts no sequence of the lost stream on the new one.
 const ciEventsIdentity = "envoy_stream_id"
 
-// ciEventsMaxBytes is CIEventsStream's byte limit as it stands until the combined load proof
-// (dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", items 4 and 7, with the
-// event store's writer) measures the stored bytes per replica of the combined CI workload over
-// ciEventsMaxAge at ten times today's demand; the limit is then ten times the measured stored
-// bytes with 30% free. No apply provisions the stream before that proof. The value here is 75,504
-// MiB (73.73 GiB), ten times INFRA-8514's census model of workflow_job alone over 6 hours as the CI
-// lane stores the four recorded examples, signed (their stored size, signature headers included,
-// is TestTheCIEventsLimitAwaitsTheLoadProofAndHoldsTodaysAge's), filling 72%: today's modelled
-// 72 hours fill about 87% of it, and it holds 8.3 hours at ten times, so a full stream at the
-// 72-hour age refuses new messages well before ten times demand. The plan's estimate for
-// workflow_job alone at ten times over 72 hours with 30% free is about 950 GB per replica.
+// ciEventsMaxBytes is CIEventsStream's byte limit as it stands until the combined load proof (the
+// CI lane's design, with the event store's writer) measures the stored bytes per replica of the
+// combined CI workload over ciEventsMaxAge at ten times today's demand; the limit is then ten
+// times the measured stored bytes with 30% free. No apply provisions the stream before that
+// proof. The value here is 75,504 MiB (73.73 GiB), ten times the census model of workflow_job
+// alone over 6 hours as the CI lane stores the four recorded examples, signed (their stored size,
+// signature headers included, is TestTheCIEventsLimitAwaitsTheLoadProofAndHoldsTodaysAge's),
+// filling 72%: today's modelled 72 hours fill about 87% of it, and it holds 8.3 hours at ten
+// times, so a full stream at the 72-hour age refuses new messages well before ten times demand.
+// The design's estimate for workflow_job alone at ten times over 72 hours with 30% free is about
+// 950 GB per replica.
 const ciEventsMaxBytes = 75_504 << 20
 
 // ciEventsLimitSource is where ciEventsMaxBytes comes from: the load proof that sets it.

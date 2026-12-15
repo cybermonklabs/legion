@@ -14,8 +14,12 @@
 // right after its first answer, under the same delivery id, as a redelivery is.
 //
 // It prints, for each event and answer status, the count and the p50, p99 and largest answer time,
-// then one line per send that failed. It exits 0 when every delivery was answered 2xx, 1 when one
-// was not or a send failed, and 2 on a usage error or an input it cannot read.
+// then one line per send that failed, then for each class (corpus, workflow_job) its requested
+// rate, the sends its schedule asked for over -duration, those it issued, those it missed because
+// every slot of -concurrency was taken, and the rate it achieved. It exits 0 when every class
+// issued every scheduled send and every delivery was answered 2xx; 1 when a class sent nothing or
+// fell short of its schedule (early cancellation included), when one was not answered 2xx or a
+// send failed; and 2 on a usage error or an input it cannot read.
 package main
 
 import (
@@ -39,6 +43,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
@@ -101,15 +106,22 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, client *h
 	ctx, cancel := context.WithTimeout(ctx, o.duration)
 	defer cancel()
 	var wg sync.WaitGroup
+	var corpusCount, jobCount classCount
 	if len(corpus) > 0 {
-		wg.Go(func() { r.send(ctx, corpus, o.corpusRate, 0) })
+		wg.Go(func() { corpusCount = r.send(ctx, "corpus", corpus, o.corpusRate, 0, o.duration) })
 	}
 	if len(jobs) > 0 {
-		wg.Go(func() { r.send(ctx, jobs, o.jobRate, o.redeliverEvery) })
+		wg.Go(func() { jobCount = r.send(ctx, contracts.GithubWorkflowJob, jobs, o.jobRate, o.redeliverEvery, o.duration) })
 	}
 	wg.Wait()
 	r.inflight.Wait()
-	return report(stdout, r.answers)
+	var classes []classCount
+	for _, count := range []classCount{corpusCount, jobCount} {
+		if count.name != "" {
+			classes = append(classes, count)
+		}
+	}
+	return report(stdout, r.answers, classes, o.duration)
 }
 
 func parse(args []string, stderr io.Writer) (options, error) {
@@ -234,23 +246,33 @@ type replay struct {
 	answers     []answer
 }
 
-// send sends deliveries in turn at rate a second until ctx ends, each under a new delivery id, and
+// classCount is what one class's schedule asked for and what it sent: scheduled is the arrivals
+// its rate makes over the run's duration, issued those sent, and missed those that found every
+// send slot taken or that the run did not reach because it ended early.
+type classCount struct {
+	name                      string
+	rate                      float64
+	scheduled, issued, missed int
+}
+
+// send sends deliveries in turn at rate a second over duration, each under a new delivery id, and
 // with redeliverEvery above 0 every redeliverEvery-th one again under its id once it is answered.
-// A send that cannot get a slot before ctx ends is not made.
-func (r *replay) send(ctx context.Context, deliveries []delivery, rate float64, redeliverEvery int) {
-	ticker := time.NewTicker(time.Duration(float64(time.Second) / rate))
-	defer ticker.Stop()
-	for n := 0; ; n++ {
+// Counting from 1, the k-th arrival is due k/rate seconds after the run's start, ctx's deadline
+// less duration. An arrival that finds every slot taken is missed, not waited for, so a slow
+// listener shows as missed load rather than a lower rate that looks like success. An arrival due
+// before ctx ended is still sent; the arrivals that an early end of ctx left unreached are missed.
+func (r *replay) send(ctx context.Context, name string, deliveries []delivery, rate float64, redeliverEvery int, duration time.Duration) classCount {
+	count := classCount{name: name, rate: rate, scheduled: int(rate * duration.Seconds())}
+	deadline, _ := ctx.Deadline()
+	start := deadline.Add(-duration)
+	issue := func(n int) {
 		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		select {
-		case <-ctx.Done():
-			return
 		case r.slots <- struct{}{}:
+		default:
+			count.missed++
+			return
 		}
+		count.issued++
 		d := deliveries[n%len(deliveries)]
 		again := redeliverEvery > 0 && (n+1)%redeliverEvery == 0
 		r.inflight.Go(func() {
@@ -262,6 +284,25 @@ func (r *replay) send(ctx context.Context, deliveries []delivery, rate float64, 
 			}
 		})
 	}
+	due := func() int { return min(count.scheduled, int(rate*time.Since(start).Seconds())) }
+	timer := time.NewTimer(time.Duration(float64(time.Second) / rate))
+	defer timer.Stop()
+	for n := 0; n < count.scheduled; {
+		select {
+		case <-ctx.Done():
+			for ; n < due(); n++ {
+				issue(n)
+			}
+			count.missed += count.scheduled - n
+			return count
+		case <-timer.C:
+		}
+		for ; n < due(); n++ {
+			issue(n)
+		}
+		timer.Reset(time.Until(start.Add(time.Duration(float64(n+1) / rate * float64(time.Second)))))
+	}
+	return count
 }
 
 func (r *replay) keep(a answer) {
@@ -306,8 +347,9 @@ func newDeliveryID() string {
 }
 
 // report prints the answers by event and status with their answer times, then each failed send,
-// and returns the exit code: 0 when every answer was 2xx, 1 otherwise.
-func report(w io.Writer, answers []answer) int {
+// then each class's schedule against what it sent, and returns the exit code: 0 when every class
+// issued its whole schedule and every answer was 2xx, 1 otherwise.
+func report(w io.Writer, answers []answer, classes []classCount, duration time.Duration) int {
 	type key struct {
 		event  string
 		status int
@@ -336,6 +378,21 @@ func report(w io.Writer, answers []answer) int {
 	for _, a := range answers {
 		if a.err != nil {
 			fmt.Fprintf(w, "failed %s: %v\n", a.event, a.err)
+		}
+	}
+	fmt.Fprintln(w, "class\trequested/s\tscheduled\tissued\tmissed\tachieved/s")
+	for _, c := range classes {
+		achieved := float64(c.issued) / duration.Seconds()
+		fmt.Fprintf(w, "%s\t%.2f\t%d\t%d\t%d\t%.2f\n", c.name, c.rate, c.scheduled, c.issued, c.missed, achieved)
+	}
+	for _, c := range classes {
+		switch {
+		case c.issued == 0:
+			fmt.Fprintf(w, "incomplete: %s sent nothing (%d scheduled)\n", c.name, c.scheduled)
+			code = 1
+		case c.issued < c.scheduled:
+			fmt.Fprintf(w, "incomplete: %s issued %d of %d scheduled (%.2f/s of %.2f/s)\n", c.name, c.issued, c.scheduled, float64(c.issued)/duration.Seconds(), c.rate)
+			code = 1
 		}
 	}
 	fmt.Fprintf(w, "sent %d\n", len(answers))

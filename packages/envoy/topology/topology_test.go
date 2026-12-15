@@ -288,8 +288,7 @@ func TestTheCIEventsSubjectsAreTheCILaneAloneAndNoOtherStreams(t *testing.T) {
 }
 
 // modelledWorkflowJobBytes72h is the raw bytes of workflow_job deliveries per 72 hours at today's
-// demand in INFRA-8514's census model, as dispatch://INFRA-7052/comment/6f32fb7a-38f8-4b67-b5c8-f10d91175e6e
-// states it.
+// demand in the census model of the CI lane's design (ciEventsLimitSource names it).
 const modelledWorkflowJobBytes72h = 58_201_874_522
 
 // storedPerRawByte is what the CI lane stores of the four recorded workflow_job examples, each
@@ -318,11 +317,12 @@ func storedPerRawByte(t *testing.T) *big.Rat {
 		if err != nil {
 			t.Fatal(err)
 		}
-		signature, err := contracts.NewCISigner(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))).Sign(item.Topic, delivery, encoded, time.Now())
+		signer := contracts.NewCISigner(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)))
+		signature, err := signer.Sign(item.Topic, delivery, encoded, time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
-		headers := len(nats.MsgIdHdr+": "+item.DedupeKey) + len(nats.ExpectedStreamHdr+": "+topology.CIEventsStream)
+		headers := len(nats.MsgIdHdr+": "+signer.MessageID(item.Topic, delivery)) + len(nats.ExpectedStreamHdr+": "+topology.CIEventsStream)
 		for name, value := range signature {
 			headers += len(name + ": " + value)
 		}
@@ -335,12 +335,11 @@ func storedPerRawByte(t *testing.T) *big.Rat {
 	return big.NewRat(storedTotal, rawTotal)
 }
 
-// The CI events stream's byte limit waits for the combined load proof (INFRA-3663's plan, "GitHub
-// events and recovery", items 4 and 7), which sets it at ten times the measured stored bytes with
-// 30% free, and the row names that proof as its source. Until then the limit must still hold
-// today's modelled 72 hours of workflow_job as the CI lane stores them, so the stream does not
-// refuse at today's rate within its age. The test logs the model's ten-times estimate per replica,
-// the figure the proof's measurement replaces.
+// The CI events stream's byte limit waits for the combined load proof, which sets it at ten times
+// the measured stored bytes with 30% free, and the row names that proof as its source. Until then
+// the limit must still hold today's modelled 72 hours of workflow_job as the CI lane stores them,
+// so the stream does not refuse at today's rate within its age. The test logs the model's
+// ten-times estimate per replica, the figure the proof's measurement replaces.
 func TestTheCIEventsLimitAwaitsTheLoadProofAndHoldsTodaysAge(t *testing.T) {
 	t.Parallel()
 	store := rowNamed(t, topology.CIEventsStream)

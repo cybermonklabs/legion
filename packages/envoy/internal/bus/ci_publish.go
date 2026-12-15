@@ -19,11 +19,10 @@ const CIEventsStream = topology.CIEventsStream
 
 // ErrCIStreamFull is wrapped by the error of a CI-lane publish that CIEventsStream did not store
 // because it holds its byte limit: the stream discards new, so it refuses the new message and
-// keeps every one it holds (dispatch://INFRA-7052/spec#b-storage-full-refuses). It is not
-// ErrStreamFull, whose stream is the notification stream, and not an ErrRefused, since the stream
-// would store the same publish once age has made room. The webhook route answers it 503 with
-// Retry-After, counts it and logs its delivery. The error still matches nats-server's
-// *nats.APIError.
+// keeps every one it holds. It is not ErrStreamFull, whose stream is the notification stream, and
+// not an ErrRefused, since the stream would store the same publish once age has made room. The
+// webhook route answers it 503 with Retry-After, counts it and logs its delivery. The error still
+// matches nats-server's *nats.APIError.
 var ErrCIStreamFull = errors.New("stream " + CIEventsStream + " is full")
 
 // ErrCIUnsigned is the error of a CI-lane publish on a client that holds no signing key
@@ -35,11 +34,14 @@ var ErrCIUnsigned = errors.New("this client holds no CI signing key")
 var ErrCINotStored = errors.New("the acknowledgement names no copy " + CIEventsStream + " holds")
 
 // PublishCI publishes item, a CI-lane envelope (contracts.GithubWorkflowJobEnvelope), on its own
-// topic to CIEventsStream, under its dedupe key as its message id, signed by the client's key
-// (WithCISigner) for item's delivery (its SourceEventID), and returns the stream's
-// acknowledgement. Every CI-lane reader trusts a message only through that signature
-// (contracts.VerifyCIMessage), since a client of the hub's account can have the server store bytes
-// of its own on a CI subject. The publish expects that stream (nats.go's expected-stream header),
+// topic to CIEventsStream, signed by the client's key (WithCISigner) for item's delivery (its
+// SourceEventID), under the message id the key derives for that subject and delivery
+// (contracts.CISigner.MessageID), and returns the stream's acknowledgement. Every CI-lane reader
+// trusts a message only through that signature (contracts.VerifyCIMessage), since a client of the
+// hub's account can have the server store bytes of its own on a CI subject; and no such client can
+// compute the message id, so no record it stores first is answered as a duplicate in place of this
+// copy, as one under the envelope's dedupe key would be.
+// The publish expects that stream (nats.go's expected-stream header),
 // so no other stream stores it, and a publish no stream answers fails rather than reaching a core
 // subscriber alone. An acknowledgement that still names another stream, or no sequence, fails
 // wrapping ErrCINotStored: such an answer comes from no copy on CIEventsStream. Its bound is the
@@ -79,7 +81,7 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 	for name, value := range signature {
 		header.Set(name, value)
 	}
-	ack, err := c.publishStoredData(ctx, item.Topic, data, item.DedupeKey, header)
+	ack, err := c.publishStoredData(ctx, item.Topic, data, c.ciSigner.MessageID(item.Topic, item.SourceEventID), header)
 	if err != nil {
 		return StoredAck{}, ciRefusal(err)
 	}

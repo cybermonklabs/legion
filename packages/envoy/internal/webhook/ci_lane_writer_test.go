@@ -91,8 +91,8 @@ func TestTheWriterReceivesEachJobAndAStoppedWriterLosesNoneAndHoldsBackNoNotific
 	firstStored := time.Now()
 	body := post("d-receipt", "queued")
 	got := fetchJobs(t, writer, 1, 5*time.Second)
-	if len(got) != 1 || sourceEventID(t, got[0]) != "d-receipt" || got[0].Header.Get(nats.MsgIdHdr) != "github.d-receipt" {
-		t.Fatalf("the writer received %d messages, want the one of d-receipt under github.d-receipt", len(got))
+	if len(got) != 1 || sourceEventID(t, got[0]) != "d-receipt" || got[0].Header.Get(nats.MsgIdHdr) != testCISigner.MessageID(got[0].Subject, "d-receipt") {
+		t.Fatalf("the writer received %d messages, want the one of d-receipt under its CI message id", len(got))
 	}
 	var held contracts.Envelope
 	if err := json.Unmarshal(got[0].Data, &held); err != nil || held.Payload != string(body) {
