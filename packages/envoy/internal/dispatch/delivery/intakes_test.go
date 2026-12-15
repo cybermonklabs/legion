@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -768,6 +769,96 @@ func TestTheCILaneTakesOverTheReadsOfWhatItCarries(t *testing.T) {
 				if !client.Conn.IsClosed() {
 					t.Errorf("the %s client is open after stop", names[i])
 				}
+			}
+		})
+	}
+}
+
+// TestTheRepairReadsAReRunOnlyWhereTheCILaneLostItsRunDelivery: run 900, created months before any
+// window of the reconcile's listings, ended at attempt 1 and stands with that attempt's final
+// listing. It is re-run, and attempt 2's completed workflow_run reaches GitHub's lane as the webhook
+// listener publishes it. With the CI lane on, the GitHub intake reads nothing for it: it owes the
+// run's read to the delivery reconcile's repair, due ciLaneReadGrace later, and a repair before then
+// reads nothing. Where the CI lane withholds the same delivery, the repair once that time has passed
+// reads the run once and lists its jobs once, and stores attempt 2 ended with its final listing. So
+// it does for an envelope that names no attempt, as an older listener's does: the stored row, ended
+// and proved at attempt 1, cannot say which attempt that envelope reported. Where the lane carries
+// the delivery, the control, the CI intake stores attempt 2 and makes its one listing, and the
+// repair settles the owe from the stored run and asks GitHub nothing.
+// Negative control: a GitHub intake that acknowledges the envelope with nothing owed leaves the
+// withheld re-run unread by the repair, at attempt 1.
+func TestTheRepairReadsAReRunOnlyWhereTheCILaneLostItsRunDelivery(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// carried is whether the CI lane carries the re-run's workflow_run, and unnamed whether
+		// GitHub's lane's envelope of it names no attempt.
+		carried, unnamed bool
+		// runReads and listings are what the repair asks GitHub once ciLaneReadGrace has passed.
+		runReads, listings int64
+	}{
+		{name: "the CI lane withholds the re-run's workflow_run", runReads: 1, listings: 1},
+		{name: "an envelope that names no attempt, withheld from the CI lane", unnamed: true, runReads: 1, listings: 1},
+		{name: "the CI lane carries it, the control", carried: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			lane := newCILane(t)
+			settings := seedDeliverySettings(t, lane.ctx, lane.pool)
+			github := newCIGitHub(t)
+			github.answerJobs(900, []map[string]any{ciJob(900, 1, "build", "success", nil), ciJob(900, 1, ciProductionJob, "success", nil)})
+			startLaneIntakes(t, lane, github.newTestClient(), nil, WithCIEvents())
+			awaitBoundDurable(t, lane.client)
+			lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("completed", ciRun(900, 1, "completed", "success")))
+			lane.drained()
+			if attempt := lane.finalAttempt(900); attempt == nil || *attempt != 1 {
+				t.Fatalf("control: run 900's first attempt stands with a final listing of attempt %v, want attempt 1", attempt)
+			}
+
+			rerun := ciRun(900, 2, "completed", "success")
+			github.answerRun(900, rerun)
+			github.answerJobs(900, []map[string]any{ciJob(900, 2, "build", "success", nil), ciJob(900, 2, ciProductionJob, "success", nil)})
+			asked := func() (listings, runReads int64) { return github.listings.Load(), github.runReads.Load() }
+			listings, runReads := asked()
+			guid := testID(t)
+			if row.carried {
+				lane.deliver(guid, ciWorkflowRun, ciRunDelivery("completed", rerun))
+			}
+			published := rerun
+			if row.unnamed {
+				published = maps.Clone(rerun)
+				delete(published, "run_attempt")
+			}
+			publishListenerEnvelope(t, lane.client, ciWorkflowRun, guid, ciRunDelivery("completed", published))
+			awaitAcknowledged(t, lane.client)
+			lane.drained()
+			laneListings := int64(0)
+			if row.carried {
+				laneListings = 1
+			}
+			if got, reads := github.listings.Load()-listings, github.runReads.Load()-runReads; got != laneListings || reads != 0 {
+				t.Fatalf("the re-run's delivery made %d listings and %d run reads before any repair, want %d and none (%s)", got, reads, laneListings, github.calls())
+			}
+
+			repair := NewReconcile(lane.pool, github.newTestClient(), events.NewBroker(), NewAttributor())
+			listings, runReads = asked()
+			repair.repairOwedReads(lane.ctx, settings, time.Now())
+			if got, reads := github.listings.Load()-listings, github.runReads.Load()-runReads; got != 0 || reads != 0 {
+				t.Fatalf("a repair before ciLaneReadGrace passed made %d listings and %d run reads, want none (%s)", got, reads, github.calls())
+			}
+			repair.repairOwedReads(lane.ctx, settings, time.Now().Add(ciLaneReadGrace))
+			if got, reads := github.listings.Load()-listings, github.runReads.Load()-runReads; got != row.listings || reads != row.runReads {
+				t.Fatalf("the repair once ciLaneReadGrace passed made %d listings and %d run reads, want %d and %d (%s)",
+					got, reads, row.listings, row.runReads, github.calls())
+			}
+			if run := lane.run(900); run.RunAttempt == nil || *run.RunAttempt != 2 || run.CompletedAt == nil {
+				t.Fatalf("run 900 = %+v, want its re-run's attempt 2 ended", run)
+			}
+			if attempt := lane.finalAttempt(900); attempt == nil || *attempt != 2 {
+				t.Fatalf("the final listing of run 900 is of attempt %v, want attempt 2", attempt)
+			}
+			if owes := count(t, lane.ctx, lane.pool, `select count(*) from delivery_reads_owed where repo = 'acme/widgets' and number = 900`); owes != 0 {
+				t.Fatalf("run 900's read is owed %d times after the repair, want none", owes)
 			}
 		})
 	}

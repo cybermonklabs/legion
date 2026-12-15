@@ -159,7 +159,8 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // of its own (dispatch-ci-intake): it stores each job of the deploy repository's runs from the CI
 // lane's delivery of it, so JobIntake's listing of the same run would read again what the lane
 // carries, and no job intake connects or takes its durable's hold. Intake leaves the deploy
-// repository's deploy and PR-checks runs to it too (Intake.ciEvents), and keeps the rest of its
+// repository's deploy and PR-checks runs to it too, owing each one's read to the repair, which reads
+// only a run the lane did not store (Intake.ciEvents), and keeps the rest of its
 // workflow work. The CI intake routes by the same SettingsCache and takes no hold and no lease: it
 // pulls from a durable the hub's provisioning made, which every process may pull from at once.
 // stop closes its client once its Run has returned.

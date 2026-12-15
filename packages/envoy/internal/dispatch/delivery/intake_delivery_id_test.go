@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -385,7 +386,7 @@ func TestAnOweMadeDuringAReadOutlivesThatRead(t *testing.T) {
 			need:        need,
 			reason:      OwedReadFailure,
 			deliveryID:  delivery,
-		}, at); err != nil {
+		}, at, at); err != nil {
 			t.Fatalf("owe the read for %s: %v", delivery, err)
 		}
 	}
@@ -438,6 +439,55 @@ func TestAnOweMadeDuringAReadOutlivesThatRead(t *testing.T) {
 	}
 	if _, owed, err := owedStateOf(ctx, pool, key); err != nil || owed {
 		t.Fatalf("run 78's read is owed %t (%v) after the read that took its newest state finished, want not", owed, err)
+	}
+}
+
+// TestAnOweDueLaterLeavesAnOwedRowDueAtItsEarlierTime: a read the CI intake owed is due at once.
+// The GitHub intake's owe of the same run, due ciLaneReadGrace later, merges into the row and
+// leaves it due at once, so the grace never delays a read already due. Owed first, the GitHub
+// intake's owe is due at its own later time, and an owe due at once then makes the row due at once.
+// Negative control: an owe that sets the row's due time to its own moves the read that was due at
+// once past the grace, and the first read of the due rows finds none.
+func TestAnOweDueLaterLeavesAnOwedRowDueAtItsEarlierTime(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	first := time.Date(2026, 12, 15, 5, 0, 0, 0, time.UTC)
+	owe := func(number int64, at, due time.Time) {
+		t.Helper()
+		if err := writeOwedRead(ctx, pool, owedRead{
+			owedReadKey: owedReadKey{repo: "acme/widgets", subject: OwedReadRun, number: number},
+			runKind:     DeliveryRunKindDeploy,
+			need:        runObligation{attempt: new(int64(1)), completed: true},
+			reason:      OwedReadFailure,
+			deliveryID:  fmt.Sprintf("delivery-%d-%s", number, at.Format(time.TimeOnly)),
+		}, at, due); err != nil {
+			t.Fatalf("owe the read of run %d at %s, due %s: %v", number, at, due, err)
+		}
+	}
+	due := func(at time.Time) []int64 {
+		t.Helper()
+		rows, err := dueOwedReads(ctx, pool, at, 10)
+		if err != nil {
+			t.Fatalf("the owed reads due at %s: %v", at, err)
+		}
+		numbers := make([]int64, 0, len(rows))
+		for _, row := range rows {
+			numbers = append(numbers, row.number)
+		}
+		return numbers
+	}
+
+	owe(78, first, first)
+	later := first.Add(time.Second)
+	owe(78, later, later.Add(ciLaneReadGrace))
+	owe(79, first, first.Add(ciLaneReadGrace))
+	if got := due(later); !slices.Equal(got, []int64{78}) {
+		t.Fatalf("the reads due once run 78's later owe merged = runs %v, want run 78's alone: its read owed at once waits for the grace, or run 79's grace did not hold", got)
+	}
+	now := first.Add(time.Minute)
+	owe(79, now, now)
+	if got := due(now); !slices.Equal(got, []int64{78, 79}) {
+		t.Fatalf("the reads due once run 79 was owed at once = runs %v, want runs 78 and 79", got)
 	}
 }
 

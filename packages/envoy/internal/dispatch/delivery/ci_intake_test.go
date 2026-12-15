@@ -510,10 +510,10 @@ func TestTheCIIntakeListsEachCompletedAttemptsJobsOnceAndDeploysTheAttemptThatPa
 	}
 }
 
-// A production job that finished with success but whose steps hold no configured apply step stood
-// down: it is stored skipped by the production rule, and no deploy is recorded of its run, while a
-// production job whose apply step succeeded is deployed.
-func TestTheCIIntakeRecordsNoDeployForAProductionJobWhoseApplyStepIsMissing(t *testing.T) {
+// A production job that finished with success but whose steps hold no configured apply step, or
+// hold it failed, stood down: it is stored skipped by the production rule, and no deploy is recorded
+// of its run, while a production job whose apply step succeeded is deployed.
+func TestTheCIIntakeRecordsNoDeployForAProductionJobWhoseApplyStepIsMissingOrFailed(t *testing.T) {
 	t.Parallel()
 	lane := newCILane(t)
 	seedApplyStep(t, lane.ctx, lane.pool)
@@ -522,20 +522,32 @@ func TestTheCIIntakeRecordsNoDeployForAProductionJobWhoseApplyStepIsMissing(t *t
 
 	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("in_progress", ciRun(503, 1, "in_progress", nil)))
 	lane.deliver(testID(t), ciWorkflowJob, ciJobDelivery(ciJob(503, 1, ciProductionJob, "success", ciApplied("success")[:1])))
+	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("in_progress", ciRun(507, 1, "in_progress", nil)))
+	lane.deliver(testID(t), ciWorkflowJob, ciJobDelivery(ciJob(507, 1, ciProductionJob, "success", ciApplied("failure"))))
 	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("in_progress", ciRun(504, 1, "in_progress", nil)))
 	lane.deliver(testID(t), ciWorkflowJob, ciJobDelivery(ciJob(504, 1, ciProductionJob, "success", ciApplied("success"))))
 	lane.drained()
 
-	job := lane.job(503, ciProductionJob)
-	if job.ApplyStep == nil || *job.ApplyStep != ciApplyStep || job.ApplyStepConclusion != nil {
-		t.Fatalf("the production job without its apply step = %+v, want apply step %q with no conclusion", job, ciApplyStep)
-	}
 	production := Production{JobNames: []string{ciProductionJob}, ApplyStep: new(ciApplyStep)}
-	if conclusion := production.Conclusion(job); conclusion == nil || *conclusion != DeliveryJobConclusionSkipped {
-		t.Fatalf("the production rule reads that job %v, want skipped", conclusion)
-	}
-	if attempt := lane.deployedAttempt(503); attempt != nil {
-		t.Fatalf("a production job without its apply step was deployed at attempt %d", *attempt)
+	for _, row := range []struct {
+		runID int64
+		what  string
+		step  *DeliveryJobConclusion
+	}{
+		{runID: 503, what: "without its apply step"},
+		{runID: 507, what: "whose apply step failed", step: new(DeliveryJobConclusionFailure)},
+	} {
+		job := lane.job(row.runID, ciProductionJob)
+		if job.ApplyStep == nil || *job.ApplyStep != ciApplyStep || (job.ApplyStepConclusion == nil) != (row.step == nil) ||
+			(row.step != nil && *job.ApplyStepConclusion != *row.step) {
+			t.Fatalf("the production job %s = %+v, want apply step %q concluded %v", row.what, job, ciApplyStep, row.step)
+		}
+		if conclusion := production.Conclusion(job); conclusion == nil || *conclusion != DeliveryJobConclusionSkipped {
+			t.Fatalf("the production rule reads the production job %s %v, want skipped", row.what, conclusion)
+		}
+		if attempt := lane.deployedAttempt(row.runID); attempt != nil {
+			t.Fatalf("a production job %s was deployed at attempt %d", row.what, *attempt)
+		}
 	}
 	if attempt := lane.deployedAttempt(504); attempt == nil || *attempt != 1 {
 		t.Fatalf("the deploy of run 504, whose apply step succeeded, names attempt %v, want attempt 1", attempt)
@@ -624,7 +636,8 @@ func TestTheCIIntakeShowsAReRunsStartedJobInPlaceOfTheEarlierAttemptsFinishedOne
 }
 
 // A completed attempt's listing of its jobs that GitHub fails is acknowledged and owed to the
-// delivery reconcile's repair, with no final listing recorded. The repair, once GitHub answers,
+// delivery reconcile's repair, with no final listing recorded. The run's row, stored completed at
+// that attempt, does not meet the owe without that listing, so the repair, once GitHub answers,
 // reads the run once, lists its jobs, stores them with the final listing of the attempt, and ends
 // the owe.
 func TestTheCIIntakeOwesTheRepairAFailedListingOfACompletedRunsJobs(t *testing.T) {
@@ -662,6 +675,65 @@ func TestTheCIIntakeOwesTheRepairAFailedListingOfACompletedRunsJobs(t *testing.T
 	}
 	if job := lane.job(521, "test / unit"); job.Conclusion == nil || *job.Conclusion != DeliveryJobConclusionFailure {
 		t.Fatalf("the checks run's job after the repair = %+v, want its failure", job)
+	}
+}
+
+// A delivery whose write fails at every delivery with an error Postgres would not refuse again for
+// what it holds (here a trigger raising SQLSTATE 55000 on the run's row, or on the job's) is handed
+// back until the cap, two deliveries here, and then acknowledged with the read of its run owed to
+// the repair: a run's delivery owes the attempt and the completion it reported, and a job's the
+// end of its attempt, whose final listing holds the job. The lane then goes on to the delivery
+// behind it, and GitHub is asked nothing.
+// Negative control: an intake that hands such a write back under no cap never acknowledges it, and
+// the run behind it is never stored.
+func TestTheCIIntakeOwesTheRunOfADeliveryWhoseWriteFailsAtEveryDeliveryAllowed(t *testing.T) {
+	t.Parallel()
+	lane := newCILane(t)
+	seedDeliverySettings(t, lane.ctx, lane.pool)
+	capHeadWriteDeliveriesAt(t, 2)
+	redeliverHeadWritesSoon(t)
+	github := newCIGitHub(t)
+	lane.start(github)
+	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("in_progress", ciRun(531, 1, "in_progress", nil)))
+	lane.drained()
+	for _, statement := range []string{
+		`create function delivery_test_refuse() returns trigger language plpgsql as $$
+			begin raise exception 'the test refuses run %', new.run_id using errcode = '55000'; end $$`,
+		`create trigger delivery_test_refuse_run before insert or update on delivery_runs for each row
+			when (new.run_id = 530) execute function delivery_test_refuse()`,
+		`create trigger delivery_test_refuse_jobs before insert or update on delivery_run_jobs for each row
+			when (new.run_id = 531) execute function delivery_test_refuse()`,
+	} {
+		if _, err := lane.pool.Exec(lane.ctx, statement); err != nil {
+			t.Fatalf("make the writes of run 530 and of run 531's jobs fail: %v", err)
+		}
+	}
+
+	runGUID, jobGUID := testID(t), testID(t)
+	lane.deliver(runGUID, ciWorkflowRun, ciRunDelivery("completed", ciRun(530, 1, "completed", "failure")))
+	lane.deliver(jobGUID, ciWorkflowJob, ciJobDelivery(ciJob(531, 1, ciProductionJob, "success", nil)))
+	lane.deliver(testID(t), ciWorkflowRun, ciRunDelivery("in_progress", ciRun(532, 1, "in_progress", nil)))
+	lane.drained()
+
+	if run := lane.run(532); run.RunAttempt == nil || *run.RunAttempt != 1 {
+		t.Fatalf("run 532, delivered behind the writes that failed, = %+v, want it stored at attempt 1", run)
+	}
+	for _, owe := range []struct {
+		what  string
+		runID int64
+		guid  string
+	}{
+		{what: "the run's delivery", runID: 530, guid: runGUID},
+		{what: "the job's delivery", runID: 531, guid: jobGUID},
+	} {
+		if got := count(t, lane.ctx, lane.pool, `select count(*) from delivery_reads_owed where repo = 'acme/widgets' and subject = 'run'
+			and number = $1 and run_kind = 'deploy' and run_attempt = 1 and completed and reason = 'failure' and delivery_id = $2`,
+			owe.runID, "github."+owe.guid); got != 1 {
+			t.Errorf("%s, whose write failed at every delivery, owes %d reads of run %d's attempt 1 ended, want 1", owe.what, got, owe.runID)
+		}
+	}
+	if github.listings.Load() != 0 || github.runReads.Load() != 0 {
+		t.Errorf("GitHub was asked %s, want nothing: the repair makes the owed reads", github.calls())
 	}
 }
 

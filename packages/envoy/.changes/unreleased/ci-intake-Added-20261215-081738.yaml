@@ -10,14 +10,20 @@ body: |-
   while the run's row holds that job's attempt and commit, so a burst of jobs costs no GitHub call.
   A completed run's delivery makes the one listing of its jobs that proves them, unless a final
   listing of that attempt still stands; a listing that does not finish is owed to the reconcile's
-  repair. Dispatch never creates or changes the stream or the durable, and its NATS user needs the
-  durable's pull (`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery`) and
+  repair. A write the database does not take is handed back for up to 30 deliveries; at the last,
+  the read of its run is owed to the repair and the message acknowledged, so one message cannot
+  hold the lane. Dispatch never creates or changes the stream or the durable, and its NATS user
+  needs the durable's pull (`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery`) and
   acknowledgements (`$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`) and the private reply
   prefix `_INBOX_envoy._dispatch_ci.>`. The CI intake runs in the job intake's place on `dispatch-ci-intake`,
   and the GitHub intake reads none of the deploy repository's deploy and PR-checks runs, so the
-  normalized copies of the same deliveries cost no second read; it still reads CI-results runs and
-  records merge-group run hints. The server README's "The CI intake" gives the durable's
-  configuration and the turn-on and turn-off order.
+  normalized copies of the same deliveries cost no second read: it owes each such run's read to
+  the repair, due 2 minutes later (reason `lane`, migration `20261215183812`), which settles the owe
+  with no call where the stored run holds what the envelope reported, and reads the run from GitHub
+  where the lane lost it, a re-run of a run older than the reconcile's listing window among them.
+  An owe due later never delays one already due. It still reads CI-results runs and records
+  merge-group run hints. The server README's "The CI intake" gives the durable's configuration and
+  the turn-on and turn-off order.
 time: 2026-12-15T08:17:38Z
 custom:
     Issue: INFRA-3663

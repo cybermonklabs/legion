@@ -78,7 +78,8 @@ type Intake struct {
 	settings *SettingsCache
 	// ciEvents is set where the CI intake runs beside this one (WithCIEvents), which stores the
 	// deploy repository's deploy and PR-checks runs from the CI lane's deliveries of them, so route
-	// reads none of those runs (routeWorkflowEnvelope). StartIntakes sets it.
+	// reads none of those runs and owes each one's read to the repair instead
+	// (routeWorkflowEnvelope, oweLaneRun). StartIntakes sets it.
 	ciEvents bool
 	// attributor attributes each pull request an envelope reports and keys its head row.
 	attributor *Attributor
@@ -339,29 +340,56 @@ func recordDeployed(ctx context.Context, pool *store.Pool, broker *events.Broker
 // file is configured as. The runs the delivery timeline records are the deploy repository's own:
 // another repository's run of a file with the same path is not one of them, and routing it would
 // fetch a run this slice never stores. A run of a file neither setting names is not fetched
-// either, and with no settings (nil) no run is. With the CI intake beside it (ciEvents) none is: the
-// CI intake stores the deploy repository's runs from the CI lane's deliveries of them, so a read
-// here would read again what the lane carries, while route still offers the envelope to the
-// merge-group cancel's hint and the merge window. A CI-results run writes no fact of the delivery
-// timeline, so it ends with no deployed pass.
+// either, and with no settings (nil) no run is. With the CI intake beside it (ciEvents) none is
+// read: the CI intake stores the deploy repository's runs from the CI lane's deliveries of them, so
+// a read here would read again what the lane carries, and the envelope owes its run's read to the
+// repair instead (oweLaneRun), which reads GitHub only where the lane lost the delivery; route still
+// offers the envelope to the merge-group cancel's hint and the merge window. A CI-results run
+// writes no fact of the delivery timeline, so it ends with no deployed pass, and so does a pr_checks
+// run, since RecordProductionDeploys reads deploy runs alone.
 func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
 	if taken, err := in.readCIResultsRun(ctx, payload); taken {
 		return false, err
 	}
-	if settings == nil || payload["repo"] != settings.DeployRepo || in.ciEvents {
+	if settings == nil || payload["repo"] != settings.DeployRepo {
 		return false, nil
 	}
-	switch payload["path"] {
-	case settings.DeployWorkflowPath:
-		return in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindDeploy, payload)
-	case settings.PRChecksWorkflowPath:
-		// A pr_checks run records no deploy (RecordProductionDeploys reads deploy runs alone), so
-		// storing one can ship nothing: the envelope ends with no deployed pass.
-		_, err := in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindPRChecks, payload)
-		return false, err
-	default:
+	kind, named := settings.runKind(payload["path"])
+	if !named {
 		return false, nil
 	}
+	if in.ciEvents {
+		return false, in.oweLaneRun(ctx, kind, payload)
+	}
+	wrote, err := in.handleWorkflowEnvelope(ctx, *settings, kind, payload)
+	return wrote && kind == DeliveryRunKindDeploy, err
+}
+
+// oweLaneRun owes the read of the run a workflow envelope names, a run of kind, and reads nothing,
+// where the CI intake runs beside this one (ciEvents): the CI lane carries the same delivery, which
+// the CI intake applies from GitHub's own body. The owe holds what the envelope reported, its
+// attempt (runAttemptOf, none for an older listener's envelope), whether it reported that attempt
+// completed, and its delivery, under the reason OwedReadLane, due ciLaneReadGrace after the
+// intake's present. The repair then settles it with no read where the stored run meets it
+// (storedRunMeets), and reads the run from GitHub where the lane lost the delivery. An owe the
+// database did not take is the same error a read's owe answers (owedReadNotWritten), which deliver
+// hands back.
+func (in *Intake) oweLaneRun(ctx context.Context, kind DeliveryRunKind, payload map[string]string) error {
+	runID, err := workflowRunID(payload)
+	if err != nil {
+		return err
+	}
+	now := in.clock.Now()
+	if err := writeOwedRead(ctx, in.pool, owedRead{
+		owedReadKey: owedReadKey{repo: payload["repo"], subject: OwedReadRun, number: runID},
+		runKind:     kind,
+		need:        runObligation{attempt: runAttemptOf(payload), completed: payload["action"] == "completed"},
+		reason:      OwedReadLane,
+		deliveryID:  deliveryIDOf(ctx),
+	}, now, now.Add(ciLaneReadGrace)); err != nil {
+		return owedReadNotWritten(err)
+	}
+	return nil
 }
 
 // readCIResultsRun reads the run a workflow envelope names with the reader of CI-results runs
@@ -591,7 +619,8 @@ func consumerGenerationMetadata() map[string]string {
 // it again, which clears what it cleared and starts one more import.
 //
 // A read of a merged pull request or of a run that did not finish and whose owe the database did
-// not take (errDeliveryReadNotOwed, readOwing) is handed back too, logged with its delivery GUID,
+// not take (errDeliveryReadNotOwed, readOwing), and a run's owe with the CI intake on that the
+// database did not take (oweLaneRun), is handed back too, logged with its delivery GUID,
 // but under no cap: the listener has answered GitHub for that delivery, so an acknowledged
 // envelope loses the fact its read was for, and a database away, however long, is no reason to
 // lose it. Its delay doubles from headWriteRedeliverAfter at each delivery, to at most
@@ -926,6 +955,16 @@ func owedWriteRefused(err error) bool {
 	return errors.As(err, &pgError) && (strings.HasPrefix(pgError.Code, "22") || strings.HasPrefix(pgError.Code, "23"))
 }
 
+// owedReadNotWritten is the answer to err, an owe's write that failed: errOwedReadRefused where
+// Postgres refused the row for what it holds (owedWriteRefused), and errDeliveryReadNotOwed
+// otherwise, each beside err.
+func owedReadNotWritten(err error) error {
+	if owedWriteRefused(err) {
+		return fmt.Errorf("%w: %w", errOwedReadRefused, err)
+	}
+	return fmt.Errorf("%w: %w", errDeliveryReadNotOwed, err)
+}
+
 // owedReadWriteTimeout bounds the write of an owe (readOwing), which runs on a context of its own:
 // one row, which Postgres answers in milliseconds, and within the intake's stop budget
 // (intakeStopBudget), so a stop waits no longer for it than for the handler it ends.
@@ -947,9 +986,9 @@ func (in *Intake) readOwing(ctx context.Context, owe owedRead, onlyOwed bool, re
 // not finish owes the read at clock's present, with the reason read gave, the delivery and the
 // obligation read was given (writeOwedRead), on a context that ctx's end does not end, since a read
 // that ran out of the message's time is the one most in need of its owe. Where that write fails it
-// answers the read's error joined with errDeliveryReadNotOwed, or with errOwedReadRefused where
-// Postgres refused the row itself, which the intake hands back. It answers whether read stored the
-// fact, and read's error, which the intake logs at WARN once the read is owed.
+// answers the read's error joined with owedReadNotWritten's answer, which the intake hands back. It
+// answers whether read stored the fact, and read's error, which the intake logs at WARN once the
+// read is owed.
 //
 // A failed read of the owed row's state is logged and the read goes on, for owe's obligation
 // alone: a read that finishes then deletes no row, which the repair reads again for the row's own,
@@ -982,12 +1021,9 @@ func readOwing(ctx context.Context, pool *store.Pool, log *slog.Logger, clock in
 	owe.reason = again
 	oweCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), owedReadWriteTimeout)
 	defer cancel()
-	if err := writeOwedRead(oweCtx, pool, owe, clock.Now()); err != nil {
-		notOwed := errDeliveryReadNotOwed
-		if owedWriteRefused(err) {
-			notOwed = errOwedReadRefused
-		}
-		return wrote, errors.Join(readErr, fmt.Errorf("%w: %w", notOwed, err))
+	now := clock.Now()
+	if err := writeOwedRead(oweCtx, pool, owe, now, now); err != nil {
+		return wrote, errors.Join(readErr, owedReadNotWritten(err))
 	}
 	log.Info("dispatch delivery: owed a read the delivery timeline's repair makes",
 		"repo", owe.repo, "subject", owe.subject, "number", owe.number, "reason", again, "delivery_guid", owe.deliveryID,
@@ -1071,12 +1107,9 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	if err != nil {
 		return false, err
 	}
-	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
+	runID, err := workflowRunID(payload)
 	if err != nil {
-		return false, fmt.Errorf("workflow envelope: malformed run_id %q: %w", payload["run_id"], err)
-	}
-	if runID <= 0 {
-		return false, fmt.Errorf("workflow envelope: malformed run_id %q: no run has it", payload["run_id"])
+		return false, err
 	}
 	owe := owedRead{
 		owedReadKey: owedReadKey{repo: repoFull, subject: OwedReadRun, number: runID},
@@ -1087,6 +1120,18 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	return in.readOwing(ctx, owe, false, func(need runObligation) (bool, OwedReadReason, error) {
 		return readDeliveryRun(ctx, in.clock, in.pool, in.github, owner, repo, repoFull, kind, settings.Production(), runID, need)
 	})
+}
+
+// workflowRunID is the run a workflow envelope's run_id names, and an error where it names none.
+func workflowRunID(payload map[string]string) (int64, error) {
+	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("workflow envelope: malformed run_id %q: %w", payload["run_id"], err)
+	}
+	if runID <= 0 {
+		return 0, fmt.Errorf("workflow envelope: malformed run_id %q: no run has it", payload["run_id"])
+	}
+	return runID, nil
 }
 
 type commitMessagePayload struct {

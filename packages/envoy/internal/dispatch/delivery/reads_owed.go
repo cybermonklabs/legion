@@ -3,10 +3,13 @@ package delivery
 // reads_owed.go holds the reads of GitHub the delivery timeline is owed (delivery_reads_owed,
 // migration 20261215051201): the GitHub intake owes one where it would otherwise acknowledge a
 // merged pull request's or a deploy repository's run's envelope whose read it could not finish
-// (Intake.readOwing), the CI intake one where a run's or a job's delivery asks for a read of the
-// run or its jobs it could not finish (readOwing), and the delivery reconcile's repair reads each
-// row that is due (Reconcile.repairOwedReads). The repair and the GitHub intake make the read
-// through the same two functions, Attributor.readMerge and readDeliveryRun.
+// (Intake.readOwing), and, with the CI intake on, one for each envelope of a deploy or PR-checks run
+// (Intake.oweLaneRun); the CI intake owes one where a run's or a job's delivery asks for a read of
+// the run or its jobs it could not finish (readOwing), or a write that failed at every delivery the
+// cap allows (ciIntake.oweSpent); and the delivery reconcile's repair reads each row that is due
+// (Reconcile.repairOwedReads), unless the stored run already meets it (storedRunMeets). The repair
+// and the GitHub intake make the read through the same two functions, Attributor.readMerge and
+// readDeliveryRun.
 
 import (
 	"context"
@@ -55,10 +58,15 @@ const (
 	// (runObligation.metBy): an earlier attempt than the envelope named, or the run still running
 	// after an envelope reported its attempt completed.
 	OwedReadBehind OwedReadReason = "behind"
+	// OwedReadLane: no read was made. With the CI intake on, the GitHub intake owes the read of a
+	// deploy or PR-checks run for each envelope of it, due ciLaneReadGrace later (Intake.oweLaneRun),
+	// and the repair reads GitHub only where the CI lane has not stored what the envelope reported
+	// (storedRunMeets).
+	OwedReadLane OwedReadReason = "lane"
 )
 
 // OwedReadReasons are the reasons delivery_reads_owed holds.
-var OwedReadReasons = []OwedReadReason{OwedReadFailure, OwedReadRefusal, OwedReadUnmerged, OwedReadUnlabeled, OwedReadBehind}
+var OwedReadReasons = []OwedReadReason{OwedReadFailure, OwedReadRefusal, OwedReadUnmerged, OwedReadUnlabeled, OwedReadBehind, OwedReadLane}
 
 // owedReadBackoffLimit is the longest the repair waits to read an owed row again
 // (owedReadBackoff).
@@ -66,9 +74,10 @@ const owedReadBackoffLimit = 6 * time.Hour
 
 // owedReadBackoff is how long after a repair read that left a row owed the repair reads it next,
 // where that read was the row's reads-th: ReconcileInterval doubled for each, from 10 minutes, to
-// at most owedReadBackoffLimit. An owe is due at once, since most of what leaves a read owed (a
-// 5xx, a label the classifier adds a minute after the merge) lasts minutes; a cause that lasts
-// costs a few reads in its first hours and at most four a day after that.
+// at most owedReadBackoffLimit. An owe of a read that did not finish is due at once, since most of
+// what leaves a read owed (a 5xx, a label the classifier adds a minute after the merge) lasts
+// minutes; a cause that lasts costs a few reads in its first hours and at most four a day after
+// that.
 func owedReadBackoff(reads int64) time.Duration {
 	// Saturate before converting or adding one. Even a one-nanosecond
 	// initial delay would reach the cap within 63 doublings.
@@ -176,12 +185,13 @@ func scanOwedRead(row pgx.CollectableRow) (owedReadRow, error) {
 	return owed, err
 }
 
-// writeOwedRead owes the read owe names, at at. An owe of a row already owed makes it due at at,
-// takes owe's reason, run kind and delivery, merges owe's obligation into the row's as
-// runObligation.with does, and gives the row a new revision, so a reader that took the row's state
-// before this owe deletes nothing and moves nothing (settleOwedRead). It keeps the row's owed_at
-// and reads.
-func writeOwedRead(ctx context.Context, pool *store.Pool, owe owedRead, at time.Time) error {
+// writeOwedRead owes the read owe names, at at, due at due. An owe of a row already owed keeps the
+// earlier of the row's due time and due, so an owe due later (Intake.oweLaneRun) never delays a
+// read already due; it takes owe's reason, run kind and delivery, merges owe's obligation into the
+// row's as runObligation.with does, and gives the row a new revision, so a reader that took the
+// row's state before this owe deletes nothing and moves nothing (settleOwedRead). It keeps the
+// row's owed_at and reads.
+func writeOwedRead(ctx context.Context, pool *store.Pool, owe owedRead, at, due time.Time) error {
 	var runKind *string
 	if owe.subject == OwedReadRun {
 		kind := string(owe.runKind)
@@ -191,7 +201,7 @@ func writeOwedRead(ctx context.Context, pool *store.Pool, owe owedRead, at time.
 	_, err := pool.Exec(ctx, `
 		insert into delivery_reads_owed as o (repo, subject, number, run_kind, run_attempt, completed, reason, delivery_id,
 			owed_at, last_owed_at, next_read_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $9)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)
 		on conflict (repo, subject, number) do update set
 			run_kind = excluded.run_kind,
 			completed = case
@@ -200,8 +210,8 @@ func writeOwedRead(ctx context.Context, pool *store.Pool, owe owedRead, at time.
 				else o.completed or excluded.completed end,
 			run_attempt = greatest(o.run_attempt, excluded.run_attempt),
 			reason = excluded.reason, delivery_id = excluded.delivery_id,
-			last_owed_at = excluded.last_owed_at, next_read_at = excluded.next_read_at, revision = excluded.revision`,
-		owe.repo, string(owe.subject), owe.number, runKind, owe.need.attempt, owe.need.completed, string(owe.reason), owe.deliveryID, at)
+			last_owed_at = excluded.last_owed_at, next_read_at = least(o.next_read_at, excluded.next_read_at), revision = excluded.revision`,
+		owe.repo, string(owe.subject), owe.number, runKind, owe.need.attempt, owe.need.completed, string(owe.reason), owe.deliveryID, at, due)
 	return err
 }
 
@@ -217,6 +227,28 @@ func owedStateOf(ctx context.Context, q store.Queryer, key owedReadKey) (owedRea
 		return owedReadState{}, false, err
 	}
 	return state, true, nil
+}
+
+// storedRunMeets reports whether the run delivery_runs holds already meets what row owes, so the
+// repair settles the owe with no read of GitHub: the stored run holds an attempt that meets the
+// obligation (runObligation.metBy), and where the obligation is the end of the very attempt the
+// stored run holds, a final listing of that attempt's jobs stands under production's rule
+// (runJobsProved), since a completed run's row is written before its listing, and a listing that
+// did not finish is owed under the same row. An obligation that names no attempt is met by no
+// stored row, since an earlier attempt's ended row would meet it while the envelope may have
+// reported a later one; nor is a merge.
+func storedRunMeets(ctx context.Context, pool *store.Pool, production Production, row owedReadRow) (bool, error) {
+	if row.subject != OwedReadRun || row.need.attempt == nil {
+		return false, nil
+	}
+	stored, found, err := storedRun(ctx, pool, row.repo, row.number)
+	if err != nil || !found || stored.RunAttempt == nil || !row.need.metBy(stored.RunAttempt, stored.CompletedAt != nil) {
+		return false, err
+	}
+	if !row.need.completed || int64(*stored.RunAttempt) != *row.need.attempt {
+		return true, nil
+	}
+	return runJobsProved(ctx, pool, row.repo, FetchedRun{RunID: row.number, RunAttempt: stored.RunAttempt, CompletedAt: stored.CompletedAt}, production)
 }
 
 // settleOwedRead settles the read of key that a reader made after it took state, the row's state

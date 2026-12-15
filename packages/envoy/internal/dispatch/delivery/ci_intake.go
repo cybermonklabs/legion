@@ -37,6 +37,14 @@ const (
 	ciWorkflowJob   = "workflow_job"
 )
 
+// ciLaneReadGrace is how long the read the GitHub intake owes for each envelope of a deploy or
+// PR-checks run of the deploy repository waits (Intake.oweLaneRun), so that the repair finds stored
+// what the CI lane brought of the same delivery and settles the owe with no read
+// (storedRunMeets). The CI intake answers a delivery it pulled within its one-minute bound on a
+// message's handling (intakeMessageTimeout), and the durable hands one it does not answer out
+// again at its two-minute ack wait, so a working lane has applied the delivery by then.
+const ciLaneReadGrace = 2 * time.Minute
+
 // ciIntake applies the CI lane's workflow_run and workflow_job deliveries to the delivery
 // timeline, through the writes the GitHub intake and the reconcile make, for the deploy
 // repository's deploy and PR-checks workflows alone, whatever pull requests a run names. A body on
@@ -58,10 +66,13 @@ const (
 //
 // A message is acknowledged once what it asks for is stored, so each result stands after a restart,
 // and a message delivered again writes what it wrote before. One whose write the database did not
-// take is handed back, later at each delivery (owedWriteRedeliverAfter); one that is not GitHub's
-// delivery as the listener stores it, or whose write Postgres refused for what it holds, is
-// terminated. It takes no hold: every process may pull from the durable at once, since each write
-// holds the run's row to what its delivery reported.
+// take is handed back, later at each delivery (owedWriteRedeliverAfter), for as many deliveries as
+// the cap allows (headWriteMaxDeliveries); at the last, the read of its run is owed to the repair
+// and it is acknowledged (oweSpent), so one message the database never takes does not hold the
+// durable's one outstanding message for ever. One that is not GitHub's delivery as the listener
+// stores it, or whose write Postgres refused for what it holds, is terminated. It takes no hold:
+// every process may pull from the durable at once, since each write holds the run's row to what its
+// delivery reported.
 type ciIntake struct {
 	pool     *store.Pool
 	github   *githubapp.Client
@@ -153,13 +164,36 @@ const (
 // handle applies msg under the intake's messageTimeout on its clock, its GitHub calls counted as
 // the intakes' (intakeCaller), and answers the durable: an acknowledgement, a termination, or a
 // hand-back, at once where the stop gave the handling up and otherwise after
-// owedWriteRedeliverAfter for the delivery the server counts. Each answer waits for NATS at most
-// the intake's callWait (callNATS).
+// owedWriteRedeliverAfter for the delivery the server counts. At the last delivery the cap allows
+// (headWriteDeliveriesSpent), a message whose writes were not stored is acknowledged once the read
+// of its run is owed (oweSpent), and terminated where Postgres refused that owe for what it holds;
+// one whose owe the database did not take either is handed back still, since nothing else would
+// bring its fact. Each answer waits for NATS at most the intake's callWait (callNATS).
 func (c *ciIntake) handle(handling context.Context, msg *natsgo.Msg) {
 	ctx, cancel := c.clock.WithTimeout(githubrate.WithCaller(handling, intakeCaller), c.tuning.messageTimeout)
 	defer cancel()
 	answer := c.apply(ctx, msg)
 	attrs := []any{"subject", msg.Subject}
+	var delivered uint64
+	if answer == ciAgain && handling.Err() == nil {
+		var spent bool
+		if delivered, spent = headWriteDeliveriesSpent(c.tuning.log, msg, c.tuning.headWriteMaxDeliveries); spent {
+			err := c.oweSpent(ctx, msg)
+			switch {
+			case err == nil:
+				answer = ciDone
+				c.tuning.log.Error("dispatch delivery: a CI event's writes were not stored in the deliveries allowed; acknowledging it, and the delivery timeline's repair reads its run",
+					append(attrs, "deliveries", delivered)...)
+			case owedWriteRefused(err):
+				answer = ciRefused
+				c.tuning.log.Error("dispatch delivery: a CI event's writes were not stored in the deliveries allowed, and Postgres refused the owe of its run; terminating it",
+					append(attrs, "deliveries", delivered, "error", err)...)
+			default:
+				c.tuning.log.Warn("dispatch delivery: a CI event's writes were not stored in the deliveries allowed, nor the owe of its run; handing it back",
+					append(attrs, "deliveries", delivered, "error", err)...)
+			}
+		}
+	}
 	switch {
 	case answer == ciDone:
 		callNATS(c.tuning, "acknowledge CI event", func() (struct{}, error) { return struct{}{}, msg.Ack() }, attrs...)
@@ -169,11 +203,57 @@ func (c *ciIntake) handle(handling context.Context, msg *natsgo.Msg) {
 		c.tuning.log.Warn("dispatch delivery: the CI intake stopped before an event's writes were stored; handing it back", attrs...)
 		callNATS(c.tuning, "hand back CI event", func() (struct{}, error) { return struct{}{}, msg.Nak() }, attrs...)
 	default:
-		delivered, _ := headWriteDeliveriesSpent(c.tuning.log, msg, c.tuning.headWriteMaxDeliveries)
 		after := owedWriteRedeliverAfter(c.tuning.headWriteRedeliverAfter, delivered)
 		callNATS(c.tuning, "hand back CI event", func() (struct{}, error) { return struct{}{}, msg.NakWithDelay(after) },
 			append(attrs, "redeliver_after", after)...)
 	}
+}
+
+// oweSpent owes the repair the read of the run of msg, a delivery whose writes were not stored at
+// any delivery the cap allows, at the intake's present, for the delivery's key, under
+// OwedReadFailure: a run's delivery owes the attempt and the completion it reported, and a job's
+// the end of its attempt, whose final listing holds the job (readDeliveryRun), as a run of the kind
+// the run's row holds. A delivery that asks for nothing any more owes nothing: settings that no
+// longer route it, or a job of a run no longer stored. It answers the error of a read or a write
+// the database did not take, on a context of its own, as readOwing writes an owe.
+func (c *ciIntake) oweSpent(ctx context.Context, msg *natsgo.Msg) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), owedReadWriteTimeout)
+	defer cancel()
+	event, _ := ciEventName(msg.Subject)
+	envelope, err := ciEnvelope(msg)
+	if err != nil {
+		return err
+	}
+	reported, err := decodeCIEvent(msg.Subject, event, envelope.Payload)
+	if err != nil {
+		return err
+	}
+	settings := c.settings.Load()
+	if settings == nil || reported.repo != settings.DeployRepo {
+		return nil
+	}
+	owe := owedRead{
+		owedReadKey: owedReadKey{repo: reported.repo, subject: OwedReadRun, number: reported.runID},
+		reason:      OwedReadFailure,
+		deliveryID:  envelope.DedupeKey,
+	}
+	if event == ciWorkflowRun {
+		kind, named := settings.runKind(reported.run.Path)
+		if !named {
+			return nil
+		}
+		attempt := int64(*reported.run.RunAttempt)
+		owe.runKind, owe.need = kind, runObligation{attempt: &attempt, completed: reported.run.CompletedAt != nil}
+	} else {
+		stored, found, err := storedRun(ctx, c.pool, reported.repo, reported.runID)
+		if err != nil || !found {
+			return err
+		}
+		attempt := int64(*reported.job.RunAttempt)
+		owe.runKind, owe.need = stored.Kind, runObligation{attempt: &attempt, completed: true}
+	}
+	now := c.clock.Now()
+	return writeOwedRead(ctx, c.pool, owe, now, now)
 }
 
 // apply handles one message of the durable. A subject of no workflow_run or workflow_job, a
@@ -216,13 +296,8 @@ func (c *ciIntake) apply(ctx context.Context, msg *natsgo.Msg) ciAnswer {
 // a run of either workflow moves the Delivery page's event freshness (RecordEventAt), as the GitHub
 // intake's run does. A run of any other workflow asks for nothing.
 func (c *ciIntake) applyRun(ctx context.Context, settings DeliverySettings, reported ciEvent) ciAnswer {
-	var kind DeliveryRunKind
-	switch reported.run.Path {
-	case settings.DeployWorkflowPath:
-		kind = DeliveryRunKindDeploy
-	case settings.PRChecksWorkflowPath:
-		kind = DeliveryRunKindPRChecks
-	default:
+	kind, named := settings.runKind(reported.run.Path)
+	if !named {
 		return ciDone
 	}
 	if err := upsertRun(ctx, c.pool, StoredRun(reported.repo, kind, reported.run), true); err != nil {

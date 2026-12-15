@@ -52,6 +52,18 @@ func (s DeliverySettings) Production() Production {
 	return Production{JobNames: s.ProductionJobNames, ApplyStep: s.ProductionApplyStepName}
 }
 
+// runKind is the kind of run the settings name a run of the workflow file path, and whether they
+// name it at all: the deploy workflow's or the PR-checks workflow's.
+func (s DeliverySettings) runKind(path string) (DeliveryRunKind, bool) {
+	switch path {
+	case s.DeployWorkflowPath:
+		return DeliveryRunKindDeploy, true
+	case s.PRChecksWorkflowPath:
+		return DeliveryRunKindPRChecks, true
+	}
+	return "", false
+}
+
 // Job is the run's production job: among listed jobs, the earliest-completing one whose conclusion
 // as a production deploy passed (passed), the first by name among those completing together. When no
 // listed job qualifies, it falls back to the first listed job in compareRunJobs' order, so callers

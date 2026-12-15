@@ -1,6 +1,6 @@
 package delivery
 
-// reconcile_reads_owed.go is the delivery reconcile's repair of the reads the GitHub intake owed
+// reconcile_reads_owed.go is the delivery reconcile's repair of the reads the intakes owed
 // (repairOwedReads, reads_owed.go), and its count of what the pass's fallback scans, the merged-PR
 // search and the two run listings, store that neither an event nor an owed read brought
 // (scanRecoveries): the comparison a scan is removed on.
@@ -32,14 +32,16 @@ const owedReadRepairCaller = "delivery_read_repair"
 // rows it read; of those, stored the rows whose read stored the fact, settled those whose read
 // finished and stored none (a pull request outside the population), again those left owed for a
 // later read, superseded those an owe made during the read kept as that owe wrote them, and failed
-// those whose settle Postgres did not take. unowned counts the runs of a repository the settings
-// no longer name the deploy repository, which it deletes unread, and expired the rows it dropped
-// past BackfillWindow.
+// those whose settle Postgres did not take. met counts the runs it settled unread because the
+// stored run already met the owe (storedRunMeets), and failed those whose comparison Postgres did
+// not answer too, which stay due. unowned counts the runs of a repository the settings no longer
+// name the deploy repository, which it deletes unread, and expired the rows it dropped past
+// BackfillWindow.
 type owedReadCounts struct {
-	read, stored, settled, again, superseded, failed, unowned, expired int
+	read, stored, settled, met, again, superseded, failed, unowned, expired int
 }
 
-// repairOwedReads reads the delivery facts failed reads of the intake left owed, as of now, by
+// repairOwedReads reads the delivery facts the intakes left owed, as of now, by
 // settings, and logs one INFO line of what it did: how many rows were owed as it began and how many
 // remain as it ends, and its counts (owedReadCounts), with whether a rate limit ended it.
 //
@@ -57,7 +59,7 @@ func (r *Reconcile) repairOwedReads(ctx context.Context, settings DeliverySettin
 	limited := r.readOwedRows(ctx, settings, &c, now)
 	slog.Info("dispatch delivery: read the delivery facts failed reads left owed",
 		"owed", owed, "remain", countOwedReads(ctx, r.pool), "expired", c.expired, "read", c.read, "stored", c.stored,
-		"settled", c.settled, "again", c.again, "superseded", c.superseded, "failed", c.failed, "unowned", c.unowned,
+		"settled", c.settled, "met", c.met, "again", c.again, "superseded", c.superseded, "failed", c.failed, "unowned", c.unowned,
 		"rate_limited", limited != nil)
 }
 
@@ -81,11 +83,12 @@ func (r *Reconcile) dropExpiredOwedReads(ctx context.Context, c *owedReadCounts,
 // readOwedRows reads each row due at now, at most owedReadsPerPass of them, the longest due first
 // (readOwedRow), and settles each by what its read found (settleOwedRead): a read that finished
 // deletes the row, and one that did not keeps it for a read owedReadBackoff later with the reason
-// it found. A row an owe changed while it was read is left as that owe wrote it. A run of a
-// repository the settings no longer name the deploy repository is no fact of the timeline, and its
-// row is deleted unread. A rate limit, one GitHub answers or one the shared ledger holds, ends the
-// repair at the row it reached, which stays due, and it answers that limit; the end of ctx ends it
-// where it stands.
+// it found. A run the stored run already meets (storedRunMeets) is settled with no read, as a read
+// that finished is, and one whose comparison Postgres did not answer stays due as it is. A row an
+// owe changed while it was read is left as that owe wrote it. A run of a repository the settings no
+// longer name the deploy repository is no fact of the timeline, and its row is deleted unread. A
+// rate limit, one GitHub answers or one the shared ledger holds, ends the repair at the row it
+// reached, which stays due, and it answers that limit; the end of ctx ends it where it stands.
 func (r *Reconcile) readOwedRows(ctx context.Context, settings DeliverySettings, c *owedReadCounts, now time.Time) *githubapp.RateLimitError {
 	rows, err := dueOwedReads(ctx, r.pool, now, owedReadsPerPass)
 	if err != nil {
@@ -100,14 +103,22 @@ func (r *Reconcile) readOwedRows(ctx context.Context, settings DeliverySettings,
 			return nil
 		}
 		var (
-			stored bool
-			again  OwedReadReason
+			stored, met bool
+			again       OwedReadReason
+			err         error
 		)
 		unowned := row.subject == OwedReadRun && row.repo != settings.DeployRepo
 		if unowned {
 			c.unowned++
-		} else {
-			var err error
+		} else if met, err = storedRunMeets(ctx, r.pool, settings.Production(), row); err != nil {
+			c.failed++
+			if ctx.Err() == nil {
+				slog.Warn("dispatch delivery: compared no stored run with an owed read; a later pass compares it again",
+					"repo", row.repo, "number", row.number, "error", err)
+				githubreads.NoteFailuref(ctx, "compare the stored run %s #%d with its owed read: %w", row.repo, row.number, err)
+			}
+			continue
+		} else if !met {
 			stored, again, err = r.readOwedRow(ctx, settings, row)
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				slog.Warn("dispatch delivery: stopped reading owed delivery reads: rate limit",
@@ -142,6 +153,8 @@ func (r *Reconcile) readOwedRows(ctx context.Context, settings DeliverySettings,
 			c.again++
 		case stored:
 			c.stored++
+		case met:
+			c.met++
 		case !unowned:
 			c.settled++
 		}
