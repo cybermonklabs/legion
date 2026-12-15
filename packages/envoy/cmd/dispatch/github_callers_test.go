@@ -54,7 +54,8 @@ import (
 //
 //	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CancelWorkflowRun|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|DispatchStagingWorkflow|DispatchWorkflow|File|ForceCancel|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergeBase|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryActionsWriteToken|RepositoryChecksToken|RepositoryContentsToken|RepositoryContentsWriteToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
-// finds them, and a path of the server reaches every call site it finds.
+// finds them, and a path of the server reaches every call site it finds but one: the token mint
+// of delivery.SearchMergedPullRequests (github_prs.go), which only tests call.
 // Four of the call sites are method values: the token mints the merge window evaluator hands its
 // token cache (mergewindow/evaluator.go), and the cancel client's ReadToken and WriteToken, which
 // the cancel worker's pass hands takeToken (mergewindow/cancel/modes.go, readToken and
