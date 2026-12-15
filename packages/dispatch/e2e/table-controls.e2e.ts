@@ -4228,6 +4228,7 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
     // `settledScrollTop` waits until the box held still for three frames, by which every hand-off
     // of a loss has run (`WHEEL_STILL_FRAMES`): that is where the steps left the box and the focus.
     const end = await settledScrollTop(box, WHEEL_STILL_FRAMES);
+    // The box held still above, so the page's record already holds every step and focus entry.
     const { entered, places } = await page.evaluate(() => {
       const kept = window.__wheelRecord;
       if (kept === undefined) throw new Error("the page kept no record of the wheel steps");
@@ -4248,6 +4249,7 @@ test("a table that holds the keyboard focus scrolls freely, and the focus moves 
         wrong.push(`after wheel step ${steps} the focus went into ${row}`);
       }
     }
+    // The box held still for three frames above, so the focus no longer moves on its own.
     const focused = await focusedRowOf(page, rowAttribute);
     if (focused !== null && focused !== picked) wrong.push(`the focus ends in ${focused}`);
     const moved = end - start;
@@ -5518,7 +5520,9 @@ test("offline, Take out of epic hands the focus to the marked row's checkbox in 
         page.getByRole("status").filter({ hasText: "Took 2 issues out of their epics." }),
         `${where}: the List never said what Take out of epic did`
       ).toBeVisible();
-      if ((await bar.count()) > 0) await page.clock.fastForward(REQUEST_DEADLINE_MS);
+      // One instant on purpose: a bar already gone went when the List's read settled, owing no deadline.
+      const barStands = (await bar.count()) > 0;
+      if (barStands) await page.clock.fastForward(REQUEST_DEADLINE_MS);
       await expect(bar)
         .toHaveCount(0)
         .catch(() => undefined);

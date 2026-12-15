@@ -1211,7 +1211,9 @@ test("the Verification view says nothing of a check's statements before the Veri
           probe.observe(document.documentElement);
           return update.promise;
         });
-        for (const one of contradictions(truth, await readServed(page, ids))) seen.add(one);
+        // One instant on purpose: the row keeps every contradiction any reading of the window shows.
+        const served = await readServed(page, ids);
+        for (const one of contradictions(truth, served)) seen.add(one);
         await page.clock.runFor(100);
       }
       // The date goes back to the wall clock's, as `spendPageClock` (`round-trips.ts`) says why.
