@@ -432,14 +432,16 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 			run.report.Complete = false
 		}
 	}
-	// The deliveries the listing may not name are read before it, so every bucket read the sweep
-	// makes comes before the head's first write: a write the head loses with its connection leaves
-	// the sweep incomplete and nothing more to read through that connection, and the next sweep
-	// decides the delivery again. The running sweep reads the records the index says are due in
-	// its window; a sweep given a window of its own reads every record of its hook, since an
-	// operator asking what the sweep would do with a delivery must be answered for one not due for
-	// an hour too. They are acted on after the head, which decides the newest deliveries first,
-	// less those it decided.
+	// The deliveries the listing may not name are read before it, so no read of them follows the
+	// head's writes. Deciding still reads (decide, openRedelivered), in the head and for each due
+	// delivery after it: a write lost with its connection leaves the sweep incomplete when it is
+	// the sweep's last decision, and otherwise the next read through the dropped connection fails
+	// the sweep. Neither loses or repeats a request: the next sweep decides each delivery again and
+	// asks for it once. The running sweep reads the records the index says are due in its window;
+	// a sweep given a window of its own reads every record of its hook, since an operator asking
+	// what the sweep would do with a delivery must be answered for one not due for an hour too.
+	// They are acted on after the head, which decides the newest deliveries first, less those it
+	// decided.
 	var unlisted []openRecord
 	if run.continuous {
 		unlisted, run.report.IndexEntries, err = s.openDue(floor, now, opts.DryRun)
