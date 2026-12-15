@@ -17,6 +17,7 @@ import {
   keptEditEntry,
   keptEditsPanel,
   missingRows,
+  openedOffline,
   openKeptEditsFromInbox,
   rowName,
   rowsStay,
@@ -86,8 +87,12 @@ test("edits saved against a history the document was rebuilt from are kept unsen
     permissions: ["clipboard-read", "clipboard-write"],
   });
   try {
-    const first = await typedOffline(alice, document, firstText);
-    const second = await typedOffline(alice, document, secondText);
+    // Both tabs open, and go offline, before either types: a tab's writable admission restores
+    // and sends the rows of every tab before it, which would store the first tab's typing.
+    const firstTab = await openedOffline(alice, document);
+    const secondTab = await openedOffline(alice, document);
+    const first = { page: firstTab.page, rows: await firstTab.type(firstText) };
+    const second = { page: secondTab.page, rows: await secondTab.type(secondText) };
     await first.page.close();
     await second.page.close();
 
