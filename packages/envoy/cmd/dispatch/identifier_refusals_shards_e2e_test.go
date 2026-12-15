@@ -258,16 +258,12 @@ func identifierShardUnitsSHA256(units []identifierShardUnit) string {
 // of TestIdentifierRefusalsLive registered before every cleanup that can fail, so it runs after
 // them and the record holds the test's whole verdict.
 func writeIdentifierShardRecord(t *testing.T, in identifierRefusalsInputs, inventorySHA256 string, rule *identifierEntryRule, coverage *identifierCoverageTracker) {
-	warningCommit := in.Warning.DispatchCommit
-	if warningCommit == "" {
-		warningCommit = in.WarningSeedAPIHost.Commit
-	}
 	rec := identifierShardRecord{
 		Schema:          identifierShardRecordSchema,
 		Shard:           in.Shard,
 		Mode:            in.Mode,
 		TestedMain:      in.Base.DispatchCommit,
-		WarningCommit:   warningCommit,
+		WarningCommit:   in.Warning.DispatchCommit,
 		InventorySHA256: inventorySHA256,
 		Manifest:        map[string]string{},
 		Routes:          map[string]identifierShardRoute{},
