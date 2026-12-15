@@ -48,9 +48,10 @@ Each reading continues the last one on `main` (`collect --continue`): it lists t
 
 - of every other run that did not succeed, the artifacts of each job that failed.
 
-A run of a pull request tests the merge of its head into `main`, which GitHub checks out, not its head: collect holds such a run's invocations to that merge commit, whose first parent is a commit of `main` and whose second is the run's head, and the merge commit's tree is the tree the run tested.
+A run of a pull request tests the merge of its head into its base, which GitHub checks out, not its head: collect holds such a run's invocations to that merge commit, whose second parent is the run's head, and the merge commit's tree is the tree the run tested.
 It reads no run of a fork.
-An artifact's invocation is a directory that holds `bep.json`, `invocation.json` or a `targets.txt` that requests a target; one without build events, as when the test process ended before Bazel wrote them, is unread.
+An artifact's invocation is a directory that holds `invocation.json` or a `targets.txt` that requests a target, which `bazel-shards run` writes before Bazel starts; one without build events, as when the test process ended before Bazel wrote them, is unread.
+Build events in a directory with neither, which another tool wrote, are named in the rows' `foreign` list: nothing binds them to the run, so they are no source of the reading.
 It never waits.
 When the hourly API budget, which every run of the repository shares, is under the smaller of 5,000 calls and half its limit, it makes no more calls; after 50 minutes it starts no more runs.
 Each run it leaves so is pending and unread, and it prints why, how many runs it read of how many, and that the rest is the next reading's.

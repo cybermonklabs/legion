@@ -341,7 +341,8 @@ func TestAPullRequestRunIsHeldToTheMergeCommitItTested(t *testing.T) {
 	head2, merge2 := strings.Repeat("3", 40), strings.Repeat("4", 40)
 	f.gitCommit(merge2, strings.Repeat("5", 40), main1, strings.Repeat("6", 40))
 	pr(102, head2, merge2, 1021)
-	// Unread: a merge of the head into a commit off main.
+	// Read too: a merge of the head into a base off main, as a pull request on another branch is
+	// tested.
 	head3, merge3 := strings.Repeat("7", 40), strings.Repeat("8", 40)
 	f.gitCommit(merge3, strings.Repeat("5", 40), strings.Repeat("9", 40), head3)
 	pr(103, head3, merge3, 1031)
@@ -355,8 +356,8 @@ func TestAPullRequestRunIsHeldToTheMergeCommitItTested(t *testing.T) {
 	client := f.serve(t)
 	file := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2})
 
-	if len(file.Invocations) != 1 || file.Invocations[0].Artifact != 1011 || file.Invocations[0].Commit != merge1 {
-		t.Errorf("invocations %+v, want artifact 1011 alone, which tested %s", file.Invocations, merge1)
+	if len(file.Invocations) != 2 || file.Invocations[0].Artifact != 1011 || file.Invocations[0].Commit != merge1 || file.Invocations[1].Artifact != 1031 || file.Invocations[1].Commit != merge3 {
+		t.Errorf("invocations %+v, want artifacts 1011 and 1031, which tested %s and %s", file.Invocations, merge1, merge3)
 	}
 	if r := file.Runs[0]; r.ID != 101 || r.TestedCommit != merge1 || r.TestedTree != tree2 || r.MainCommit != main2 || r.MainBy != "tree" {
 		t.Errorf("run 101 %+v: want it bound to %s, whose tree is main %s's", r, merge1, main2)
@@ -365,14 +366,14 @@ func TestAPullRequestRunIsHeldToTheMergeCommitItTested(t *testing.T) {
 	for _, u := range file.Unread {
 		reasons[u.Artifact] = u.Reason
 	}
-	for artifact, want := range map[int64]string{1021: "are not a listed commit of main and run 102's head", 1031: "are not a listed commit of main and run 103's head",
+	for artifact, want := range map[int64]string{1021: "are no merge of run 102's head",
 		1041: "could not be read", 1051: "GitHub gives run 105 of event workflow_dispatch"} {
 		if !strings.Contains(reasons[artifact], want) {
 			t.Errorf("artifact %d: unread for %q, want %q", artifact, reasons[artifact], want)
 		}
 	}
-	if len(file.Unread) != 4 || file.Complete {
-		t.Errorf("unread %+v, complete %v; want four unread and the reading incomplete", file.Unread, file.Complete)
+	if len(file.Unread) != 3 || file.Complete {
+		t.Errorf("unread %+v, complete %v; want three unread and the reading incomplete", file.Unread, file.Complete)
 	}
 }
 
@@ -391,6 +392,12 @@ func TestAnInvocationWithNoBuildEventsIsUnreadAndDiagnosticsAloneAreNoInvocation
 	f.store(t, 1013, 101, "bazel-bep-daemon-go-1", map[string][]byte{"daemon/targets.txt": []byte("//:d_test\n")})
 	// Diagnostics alone, and an empty request: no invocation, and nothing unread.
 	f.store(t, 1014, 101, "bazel-bep-pi-envoy-1", map[string][]byte{"setup.log": []byte("bazelisk download failed\n"), "x/targets.txt": []byte("\n")})
+	// Build events another tool wrote beside the invocation, with no identity: foreign.
+	content, err := os.ReadFile(filepath.Join("..", "..", "testdata", "bazel", "cold", "bep.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.store(t, 1015, 101, "bazel-bep-envoy-go-race-packages-2", map[string][]byte{"uncached/bep.json": content})
 	client := f.serve(t)
 	file := collected(t, client, collectOptions{from: windowEnd.Add(-24 * time.Hour), through: windowEnd, workers: 2})
 	if len(file.Invocations) != 1 || file.Invocations[0].Artifact != 1011 {
@@ -405,5 +412,8 @@ func TestAnInvocationWithNoBuildEventsIsUnreadAndDiagnosticsAloneAreNoInvocation
 	}
 	if !slices.Equal(unreadArtifacts, []int64{1012, 1013}) || file.Complete {
 		t.Errorf("unread artifacts %v, complete %v; want 1012 and 1013 unread and the reading incomplete", unreadArtifacts, file.Complete)
+	}
+	if len(file.Foreign) != 1 || file.Foreign[0].Artifact != 1015 || !strings.Contains(file.Foreign[0].Reason, `"uncached"`) {
+		t.Errorf("foreign %+v, want artifact 1015's directory uncached", file.Foreign)
 	}
 }
