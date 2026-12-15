@@ -1160,11 +1160,14 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				}
 				return strings.ReplaceAll(bVal, tc.rawReason, tc.wantProj), nil
 			}
+			var sources []r4EffectCopySource
 			for _, c := range r4WindowCopies(lObs, hObs, []string{"message_deliveries", "events"}, "error", "payload.error") {
 				if value, _ := c.value.(string); strings.Contains(value, tc.rawReason) {
 					bh.TablePermissions = append(bh.TablePermissions, r4TablePermission{RuleID: "D27", Location: c.location(), Check: r4NativeExactStringPerm("D27", "", project).Check})
+					sources = append(sources, r4EffectCopySource{RuleID: "D27", Stored: c.location(), Transform: project})
 				}
 			}
+			r4AddEffectCopies(t, &bh, lObs, hObs, sources)
 		}
 		caseID := "r4/listener-reason/" + tc.name + "/writeEnvoyError"
 		r4NativeAssertCompareTriple(t, caseID, &wObs, bObs, hObs, wb, bh)
@@ -1335,7 +1338,9 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			{RuleID: "D27", Location: r4TableLocation("message_deliveries", "route=rnk-pref", "error"), Kind: r4TransformWholeIdentifier, Slot: prefSlot},
 			{RuleID: "D27", Location: r4TableLocation("message_deliveries", "route=rnk-bare", "error"), Kind: r4TransformWholeIdentifier, Slot: bareSlot},
 		}
-		cfg.Permitted = append(cfg.Permitted, roleNotKeptCopies(agedObs("left", l), agedObs("right", r), map[string]string{"rnk_pref_retry": prefSlot, "rnk_bare_retry": bareSlot})...)
+		copies := roleNotKeptCopies(agedObs("left", l), agedObs("right", r), map[string]string{"rnk_pref_retry": prefSlot, "rnk_bare_retry": bareSlot})
+		cfg.Permitted = append(cfg.Permitted, copies...)
+		r4AddEffectCopies(t, &cfg, agedObs("left", l), agedObs("right", r), r4PermitSources(copies))
 		r4OutputsRequestLogConfig(&cfg, agedLogs(l), agedLogs(r), true)
 		return cfg
 	}
@@ -1383,6 +1388,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		cfg.Permitted = roleNotKeptCopies(l.windows, r.windows, map[string]string{
 			"window:d27-rnk-pref": rnkPrefL + "\r" + rnkPrefR, "window:d27-rnk-bare": rnkBareL + "\r" + rnkBareR,
 		})
+		r4AddEffectCopies(t, &cfg, l.windows, r.windows, r4PermitSources(cfg.Permitted))
 		return cfg
 	}
 	var bWindows *r4Observation

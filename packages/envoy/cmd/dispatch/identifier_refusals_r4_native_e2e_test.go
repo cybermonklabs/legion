@@ -179,6 +179,7 @@ func r4NativeAttemptComparison(t *testing.T, left, right r4NativeAttemptSet, rul
 		for _, c := range r4WindowCopies(left.obs, right.obs, []string{"comment_deliveries", "message_deliveries", "events"}, "error", "resolve_error", "payload.error", "payload.title") {
 			permit(c.location(), c.value)
 		}
+		r4AddEffectCopies(t, &cfg, left.obs, right.obs, r4PermitSources(cfg.Permitted))
 	}
 	return cfg
 }

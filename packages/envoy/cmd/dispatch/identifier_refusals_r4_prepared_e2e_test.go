@@ -444,6 +444,42 @@ func r4PermitStoredErrors(cfg *r4ComparisonConfig, left, right r4Observation, an
 	}
 }
 
+// r4AddEffectCopies adds to cfg, for each answer whose window copies one of sources names, the
+// effect-call permissions of the notifications that answer's window published whose event carries
+// that stored text as its payload's error (r4EffectCopiesOf at $.payload.error, the event the
+// outbox publishes, outbox/publisher.go envelope). A count of such notifications that differs
+// between the sides fails t, naming the answer, and adds none of that answer's.
+func r4AddEffectCopies(t *testing.T, cfg *r4ComparisonConfig, left, right r4Observation, sources []r4EffectCopySource) {
+	t.Helper()
+	byAnswer := map[string][]r4EffectCopySource{}
+	for _, source := range sources {
+		byAnswer[source.Stored.Answer] = append(byAnswer[source.Stored.Answer], source)
+	}
+	for _, answer := range slices.Sorted(maps.Keys(byAnswer)) {
+		if answer == "" {
+			continue
+		}
+		copies, err := r4EffectCopiesOf(left, right, answer, byAnswer[answer], "$.payload.error")
+		if err != nil {
+			t.Errorf("effect-call copies of answer %s: %v", answer, err)
+			continue
+		}
+		cfg.EffectCopies = append(cfg.EffectCopies, copies...)
+	}
+}
+
+// r4PermitSources is each window-scoped permit of permits as the source of its stored text's copies
+// (r4AddEffectCopies), under the permit's own kind and slot.
+func r4PermitSources(permits []r4PermittedTransform) []r4EffectCopySource {
+	var sources []r4EffectCopySource
+	for _, permit := range permits {
+		if permit.Location.Kind == r4LocTableColumn && permit.Location.Answer != "" {
+			sources = append(sources, r4EffectCopySource{RuleID: permit.RuleID, Stored: permit.Location, Transform: r4FixedTransform(permit)})
+		}
+	}
+	return sources
+}
+
 // r4FixedTransform is the value an approved fixed transform makes of a B value (computeR4Expected).
 func r4FixedTransform(transform r4PermittedTransform) func(bVal string) (string, error) {
 	return func(bVal string) (string, error) { return computeR4Expected(transform, bVal) }
