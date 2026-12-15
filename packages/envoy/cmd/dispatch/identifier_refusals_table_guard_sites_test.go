@@ -60,11 +60,12 @@ func (w *identifierGuardWindow) endTableGuard(t testing.TB, label string) {
 func (w *identifierGuardWindow) fingerprint(t testing.TB) identifierEffectSnapshot {
 	t.Helper()
 	identifierInventoryPhase(t, "snapshot")
+	at := time.Now()
 	unlisted, err := readUnlistedTableFingerprints(context.Background(), w.pool, w.compared)
 	if err != nil {
 		t.Fatalf("table guard: %v", err)
 	}
-	return identifierEffectSnapshot{Tables: map[string]string{}, Unlisted: unlisted}
+	return identifierEffectSnapshot{Tables: map[string]string{}, Unlisted: unlisted, At: at}
 }
 
 // identifierDeclaredTables is the set the core snapshots for a built request: the default tables
@@ -79,11 +80,15 @@ func identifierDeclaredTables(req identifierBuiltRequest) []string {
 // request's observed answer (identifierObservedAnswer.RequestEffects) under its W-to-B and B-to-H
 // comparisons, with the effect bindings every request delta takes (compareIdentifierRequestEffects).
 // No table is left out, and no whole table is compared across stacks: only the rows the window
-// changed.
+// changed. The tables the rulings hold to their own side alone are judged there and leave the
+// delta once they pass (identifierJudgeR4Window), for which the window keeps the event_horizon
+// image and the count of credentials presented to its database as it opened.
 type identifierR4Window struct {
-	pool   *pgxpool.Pool
-	label  string
-	before identifierEffectSnapshot
+	pool        *pgxpool.Pool
+	label       string
+	before      identifierEffectSnapshot
+	horizon     *identifierTableImage
+	presentedAt int
 }
 
 // beginR4Window opens a request's window on the database at pool just before the request, after
@@ -92,6 +97,11 @@ func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4
 	t.Helper()
 	w := &identifierR4Window{pool: pool, label: label}
 	w.before = w.snapshot(t)
+	horizon, err := identifierWindowHorizonImage(pool.Config().ConnString(), w.before)
+	if err != nil {
+		t.Fatalf("%s R4 window event_horizon image: %v", label, err)
+	}
+	w.horizon, w.presentedAt = horizon, identifierPresentedCount(pool.Config().ConnString())
 	return w
 }
 
@@ -103,10 +113,11 @@ const r4WindowSettleBound = r4PreparedWait
 // state it settles in (r4SettleRules), save the effects the stack holds on purpose as the window
 // ends (r4HoldEffects), whose held state is what is compared. It answers the window's delta: each
 // table that holds a row the window inserted, updated or deleted, and no other, so a table one
-// side's schema lacks is no difference unless a row of it changed. A row that does not settle
-// within r4WindowSettleBound fails the case, named by its table and a digest of its key. Every row
-// a window's comparison or single-build oracle (identifierOwnWriteProblems) reads passes through
-// here.
+// side's schema lacks is no difference unless a row of it changed, less each table whose rows its
+// side alone answers for and whose judgment passed (identifierJudgeR4Window); a judgment that fails
+// fails the case. A row that does not settle within r4WindowSettleBound fails the case, named by
+// its table and a digest of its key. Every row a window's comparison or single-build oracle
+// (identifierOwnWriteProblems) reads passes through here.
 func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 	t.Helper()
 	deadline := time.Now().Add(r4WindowSettleBound)
@@ -123,6 +134,14 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 		}
 		waits := r4UnsettledRows(delta, after, r4HeldOf(w.pool))
 		if len(waits) == 0 {
+			database := w.pool.Config().ConnString()
+			violations, drop := identifierJudgeR4Window(database, w.before, after, w.horizon, identifierPresentedSince(database, w.presentedAt), time.Now())
+			for _, violation := range violations {
+				t.Errorf("%s R4 window: %s", w.label, violation)
+			}
+			for _, table := range drop {
+				delete(delta.Tables, table)
+			}
 			return delta
 		}
 		r4PreparedPoll(t, w.label+" R4 window's own rows settling", time.Until(deadline), func() (string, bool) {
@@ -522,7 +541,9 @@ func identifierMayChange(req identifierBuiltRequest, ans httpAnswer, storesRefus
 // (the clock rule), or, in a row the request added, exactly the column's constant default where
 // defaulted answers one (identifierDefaulted): a column the build itself writes, even with a
 // constant, is the handler's and not the default. A problem names its table and column and the row
-// by a digest of its key, never a value.
+// by a digest of its key, never a value. What the request's own credential wrote, whatever its
+// answer (identifierOwnRequestTables: the proof it spent, its token's last use), is held to that
+// credential at the window's end (identifierJudgeR4Window) and not judged again here.
 func identifierOwnWriteProblems(req identifierBuiltRequest, credential []string, ans httpAnswer, delta *identifierRequestEffectDelta, may []string, defaulted func(table, column string) (string, bool)) []string {
 	var problems []string
 	target, err := url.Parse(req.Path)
@@ -608,6 +629,9 @@ func identifierOwnWriteProblems(req identifierBuiltRequest, credential []string,
 		allowed[table] = true
 	}
 	for _, table := range slices.Sorted(maps.Keys(delta.Tables)) {
+		if identifierOwnRequestTables[table] {
+			continue
+		}
 		if !allowed[table] {
 			problems = append(problems, fmt.Sprintf("table %s: %d rows changed outside the tables this request may change (status %d)", table, len(delta.Tables[table]), ans.status))
 			continue
