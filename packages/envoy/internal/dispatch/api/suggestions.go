@@ -554,7 +554,7 @@ func (s *server) runRelatedCheck(
 			read, crossErr := poolguard.ForConcurrentRead(meaningCtx)
 			if crossErr != nil {
 				// The leg is dropped, and the check's own record names no reason, because a
-				// contained failure of the leg records none (INFRA-2337, R3). The guard logs
+				// contained failure of the leg records none. The guard logs
 				// its own error, with a stack, only the first time a caller is refused
 				// (poolguard.ForConcurrentRead), so this line is what says, at every refusal,
 				// that a check offered nothing of another project because the store refused

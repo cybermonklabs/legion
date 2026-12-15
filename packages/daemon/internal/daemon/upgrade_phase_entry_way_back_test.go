@@ -378,7 +378,7 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	}
 	before := elsewhere()
 	// On a hold mark of its own, as workflowRuntime.run starts the sweep
-	// (pg.Worker(running, pg.ClassSupervise)), so the pool's guard sees it as in production (INFRA-3169).
+	// (pg.Worker(running, pg.ClassSupervise)), so the pool's guard sees it as in production.
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Hour))
 	starts := sweptStarts(t, pool, key)
 	if len(starts) != 1 {
