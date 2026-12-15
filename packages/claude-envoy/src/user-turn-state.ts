@@ -58,7 +58,8 @@
 //   - the deliveries the Legion bridge holds for this session whose `settled` or `refused` line a
 //     receipts connection still waits for (`InboxHold`, `./legion-inbox`), so a restarted server
 //     opens that connection again by itself.
-//   - the reservations accepted on a Legion bridge that takes receipts, whose bridge has not yet
+//   - the reservations accepted on a Legion bridge that takes receipts, or restored beside one
+//     (`leaveRowSyncToBridge`), whose bridge has not yet
 //     reported its durable take of their line (`take_pending`): their native write is recorded as
 //     any other, and only its receipt waits for that take, also across a restart. A refusal or a
 //     withdrawal of the line leaves the take pending, so the receipt never posts on the write
@@ -67,16 +68,17 @@
 //     back, the router hands the bridge once more marked `row_seen`: the bridge answers it from
 //     its journal or a read of the transcript and never hands it to Claude Code, and its take
 //     posts the receipt (`./user-turn-router`, `handSeenAgain`).
-//   - the person's Sends whose line the Legion bridge answered `transcript_unread`, which the
-//     router watches for the Send's own row and the bridge's later `settled` line (`LateWrite`),
-//     with whether each has come, so a restarted server posts the write receipt once both have,
-//     in either order and across the restart.
+//   - the person's Sends whose line the Legion bridge answered `transcript_unread`, or named in its
+//     `transcript_unread` receipts line, which the router watches for the Send's own row and the
+//     bridge's later `settled` line (`LateWrite`), with whether each has come, so a restarted
+//     server posts the write receipt once both have, in either order and across the restart.
 //   - the reservations whose transcript row a failed fsync may have dropped (`sync_failed`,
 //     `NativeRowSync`): their write stays unknown and their receipt unposted, also across a
 //     restart, since a later fsync can succeed though the row's pages were dropped.
 //   - the transcript files whose fsync failed (`row_sync_failures`, `RowSyncFailure`): a
 //     restarted server holds by them the rows such a failure may have dropped that no sync had
-//     asked for yet.
+//     asked for yet, also beside a Legion bridge that syncs the rows, whose own handle cannot see
+//     that failure.
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:

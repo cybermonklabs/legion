@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Claude Code session that first ran beside no Legion bridge that takes receipts, and then runs beside one (a plugin newer than the daemon, or a terminal session resumed under the bridge), no longer posts a write receipt the bridge never covered: each reservation it restored waits for the bridge's take of its line, and each Send whose row a saved failed fsync holds gets the reply that says its write cannot be told, coded transcript_unread, rather than a written receipt. The plugin's opening line of its receipts connection now lists that it reads the bridge's transcript_unread line, which a bridge sends for a held Send whose take is durable and whose row no sync has covered: the plugin posts the cannot-tell reply once, counts no refusal, writes the Send no more, and posts the write receipt once if the bridge's settled line for the Send comes later and the Send's own row is in. Reading a transcript row longer than one read's chunk no longer copies it again for each chunk.
+time: 2026-12-15T08:50:00Z
+custom:
+  Issue: pr7226
