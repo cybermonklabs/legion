@@ -52,7 +52,8 @@ type evidenceValue struct {
 	// owes none. While it is set, each source write of the head renews its read request of the
 	// contract, changed or not (changeEvidence), so a write whose renewal failed renews it when its
 	// input is given again; a reason statusesAlone prefixes is owed and asked for by no request
-	// until a write of another kind drops the prefix.
+	// until a write that names a pull request, or finds a pull request's record of the head, drops
+	// the prefix.
 	AskReason string `json:"ask_reason,omitempty"`
 	// AnswersRead says a change the current revision carries was a read answer's (RecordAnswer,
 	// RecordPartialAnswer, RecordUnreadable).
@@ -430,7 +431,7 @@ func (s *Store) recordAnswer(ctx context.Context, answer cievidence.ReadAnswer, 
 			value.clearGuard(run.ID, answer.Read.Boundary)
 		}
 		for _, status := range answer.Statuses {
-			value.takeStatus(status)
+			value.takeStatus(status, true)
 		}
 		if value.Read == nil || !answer.Read.ReadAt.Before(value.Read.ReadAt) {
 			point := answer.Read

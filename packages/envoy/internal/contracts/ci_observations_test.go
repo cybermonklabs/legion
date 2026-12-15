@@ -201,6 +201,45 @@ func TestGithubStatusObservationMapsEveryState(t *testing.T) {
 	}
 }
 
+// A `status` delivery names no creator, and GitHub names its sender as the user who triggered the
+// event, or the placeholder account ghost where it can resolve no user
+// (docs.github.com/en/webhooks/webhook-events-and-payloads, "The sender property"). A resolved
+// sender is taken as the status's creator; the ghost and a missing sender leave the creator empty,
+// as a statuses listing leaves a null creator.
+func TestGithubStatusEventObservationTakesNoPlaceholderSenderAsItsCreator(t *testing.T) {
+	t.Parallel()
+	const sha = "6113728f27ae82c7b1a177c8d03f9e96e0adf246"
+	delivery := func(sender map[string]any) map[string]any {
+		body := map[string]any{
+			"id": float64(6805126730), "sha": sha, "name": "acme/widgets", "context": "default", "state": "success",
+			"target_url": nil, "description": nil, "created_at": "2019-05-15T15:20:55+00:00", "updated_at": "2019-05-15T15:20:55+00:00",
+			"repository": map[string]any{"name": "widgets", "full_name": "acme/widgets", "owner": map[string]any{"login": "acme"}},
+		}
+		if sender != nil {
+			body["sender"] = sender
+		}
+		return body
+	}
+	unattributed := StatusObservation{Owner: "acme", Repo: "widgets", SHA: sha, ID: "6805126730", Context: "default", State: "success", CreatedAt: "2019-05-15T15:20:55+00:00"}
+	attributed := unattributed
+	attributed.CreatorLogin, attributed.CreatorID = "preview-bot[bot]", "41"
+	for _, row := range []struct {
+		name   string
+		sender map[string]any
+		want   StatusObservation
+	}{
+		{"a resolved sender", map[string]any{"login": "preview-bot[bot]", "id": float64(41), "type": "Bot"}, attributed},
+		{"the ghost placeholder", map[string]any{"login": "ghost", "id": float64(10137), "type": "User"}, unattributed},
+		{"no sender", nil, unattributed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got, ok := GithubStatusEventObservation(delivery(row.sender)); !ok || got != row.want {
+				t.Fatalf("observation = %+v, %v; want %+v", got, ok, row.want)
+			}
+		})
+	}
+}
+
 // What a status observation copies goes to the CI record, which goes to NATS whole, so each text is
 // capped as a check run's is. The record is keyed by context, so a context past the cap keeps a
 // digest of the whole context after its ellipsis: two contexts that share the kept text stay two

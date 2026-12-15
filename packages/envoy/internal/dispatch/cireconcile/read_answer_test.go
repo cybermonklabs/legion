@@ -211,7 +211,7 @@ func recordSeq(t *testing.T, line map[string]any) uint64 {
 
 // evidenceSource is what a test reads of a head's evidence record: the fields of its source
 // series (D3, at head.<owner>.<repository>.<sha>.src.<series> of the evidence bucket) that a read
-// answer sets, and its ledger's counts.
+// answer sets, the workflow event of each suite, and its ledger's counts.
 type evidenceSource struct {
 	Series      string                `json:"series"`
 	Seq         uint64                `json:"seq"`
@@ -220,12 +220,18 @@ type evidenceSource struct {
 	AnswersRead bool                  `json:"answers_read"`
 	Unreadable  string                `json:"unreadable"`
 	Record      cievidence.Record     `json:"record"`
+	Suites      map[string]suiteEvent `json:"suites"`
 	Read        *cievidence.ReadPoint `json:"read"`
 	Ledger      struct {
 		Changes uint64 `json:"changes"`
 		Joined  uint64 `json:"joined"`
 		Expired uint64 `json:"expired"`
 	} `json:"ledger"`
+}
+
+// suiteEvent is the workflow event a head's evidence record keeps of a suite.
+type suiteEvent struct {
+	WorkflowEvent string `json:"workflow_event"`
 }
 
 // evidenceOf is head's current source series as the evidence bucket's stream holds it, and false
@@ -638,12 +644,13 @@ func TestAReadOfAHeadWithNoRunIsAnsweredComplete(t *testing.T) {
 // service reports on, most of which no pull request names. Signed `status` deliveries of a head the
 // evidence store holds no record of -- a success, a newer pending status of the context, and an
 // older failure, which changes nothing -- make the head's record through the listener's real
-// webhook handler, and the verify loop, which reads whole from GitHub each head a read request of
-// the contract names, sends GitHub no request: a status alone asks no read. A check run that names
-// pull request 7 then asks the read a head's first record owes, and the next pass reads the head
-// whole and answers it complete, which is the control that the pass reads a head asked of it.
-// Pull request 7's record keeps the run, the context's newest terminal status and its newest status
-// in any state, with the creator the deliveries' sender named.
+// webhook handler, and a `workflow_run` delivery of a push's run of the head, which names no pull
+// request either, records its suite's event there. The verify loop, which reads whole from GitHub
+// each head a read request of the contract names, then sends GitHub no request: neither asks a
+// read. A check run that names pull request 7 then asks the read a head's first record owes, and
+// the next pass reads the head whole and answers it complete, which is the control that the pass
+// reads a head asked of it. Pull request 7's record keeps the run, the context's newest terminal
+// status and its newest status in any state, with the creator the deliveries' sender named.
 func TestAStatusAloneCostsNoGitHubReadUntilAPullRequestNamesItsHead(t *testing.T) {
 	t.Parallel()
 	h := newEvidenceHarness(t, evidenceBucket())
@@ -680,6 +687,21 @@ func TestAStatusAloneCostsNoGitHubReadUntilAPullRequestNamesItsHead(t *testing.T
 	h.post("status", delivered(older), "d-older")
 	if statuses := h.mustEvidenceOf(head).Record.Statuses; len(statuses) != 1 || statuses[0].ID != 4021 || statuses[0].CreatorID != 41 {
 		t.Fatalf("the head's record holds the statuses %+v, want the delivered pending status 4021 with its creator", statuses)
+	}
+	push := object{"id": 9001, "name": "push-ci", "head_branch": "feature", "head_sha": headSHA, "event": "push",
+		"status": "completed", "conclusion": "success", "check_suite_id": 9001, "pull_requests": []any{}}
+	unassociated, err := json.Marshal(object{
+		"action":       "completed",
+		"workflow_run": push,
+		"sender":       object{"login": "ci", "type": "Bot"},
+		"repository":   object{"name": gitHubName, "owner": object{"login": gitHubOwner}, "full_name": gitHubRepository, "default_branch": "main"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.post("workflow_run", string(unassociated), "d-workflow")
+	if suite := h.mustEvidenceOf(head).Suites["9001"]; suite.WorkflowEvent != "push" {
+		t.Fatalf("the head's record holds the suite %+v after the workflow run's delivery, want its event push", suite)
 	}
 	advance := h.clockAt(harnessStart)
 	sent := h.github.count()

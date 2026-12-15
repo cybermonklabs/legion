@@ -56,27 +56,33 @@ func evidenceHeadOf(o contracts.CIObservation) cievidence.Head {
 //     evidence record where the store holds none, never made or gone, then fold's observation,
 //     and then the concluded runs those records carry, met with the runs as fold left them
 //     (takeCarriedFrom); the change renews the head's read request where the head it leaves owes a
-//     read. Where statusAlone, fold is a commit status that names no pull request (recordStatus),
-//     and the bucket holds no pull request's record of the head, a series the change makes, or one
-//     that defers its read, defers it still (statusesAlone); any other change asks it.
+//     read. Where the write names no pull request (pull nil) and the bucket holds no pull request's
+//     record of the head, a series that defers its read defers it still (statusesAlone), and so
+//     does a series the change makes where statusAlone, fold being a commit status that names no
+//     pull request (recordStatus); any other change asks it.
 //  3. It writes, from the evidence record (settlementFrom), the record of pull, the one pull
 //     request the newest listing names, and makes it where there is none. Every other record of
 //     the head is read and bridged, never written: GitHub's pull_requests names each pull request
 //     that carries the head and the webhook makes one observation of each, so a pull request no
 //     observation names (closed, or moved on to another head) gets no new settlement, as the
-//     build before never writes a record its observation does not name. A write that names none
-//     (a workflow run's event: pull nil) writes no record. A read answer is written by writeAnswer.
-//  4. Where a change of this call committed and the record write it made of pull then committed,
-//     and the series knows pull's record from no bridge, it adds pull to the series' written key
-//     (recordWritten). A change that committed nothing, a record write that failed or lost its race,
-//     and a process that stops between the two add nothing, so a record of pull that a writer of the
-//     build before then makes is first bridged, and Option X guards it (bridgeRecord).
+//     build before never writes a record its observation does not name. Where statusAlone, no
+//     observation of the status names a pull request, so it writes each record of the head the
+//     first step read, by the listing and the webhook mark that record keeps: a status settles
+//     again each pull request a listing named for that commit, and no other. Any other write that
+//     names none (a workflow run's event: pull nil) writes no record. A read answer is written by
+//     writeAnswer.
+//  4. Where a change of this call committed and a record write it made then committed, and the
+//     series knows that record's pull request from no bridge, it adds the pull request to the
+//     series' written key (recordWritten). A change that committed nothing, a record write that
+//     failed or lost its race, and a process that stops between the two add nothing, so a record
+//     of that pull request that a writer of the build before then makes is first bridged, and
+//     Option X guards it (bridgeRecord).
 //
 // A pull request's record that another writer wrote between the first step and the last with what
 // the evidence record lacks is not written over (settlementFrom): the steps run again, with no fold
 // since the evidence record has taken it, so its runs reach the evidence record before this build
 // writes the record. It answers the evidence record as it stands and whether the write changed it
-// or the pull request's record. With no evidence bucket it writes nothing.
+// or a pull request's record. With no evidence bucket it writes nothing.
 func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *listedPull, fold func(*evidenceValue, uint64) bool, statusAlone bool) (evidenceValue, bool, error) {
 	if !s.evidence.Opened() {
 		return evidenceValue{}, false, nil
@@ -94,7 +100,7 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 		}
 		take := fold
 		value, took, err := s.changeEvidence(ctx, head, func(value *evidenceValue, seq uint64) bool {
-			deferring := statusAlone && len(records) == 0 && value.defersRead()
+			deferring := pull == nil && len(records) == 0 && value.defersRead(statusAlone)
 			bridged := value.bridge(records, seq)
 			folded := take != nil && take(value, seq)
 			carried := value.takeCarriedFrom(records, seq)
@@ -106,20 +112,35 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 		}
 		changed, committed = changed || took, committed || took
 		fold = nil
-		stale := false
-		if pull != nil {
-			wrote, err := s.update(ctx, head.Owner, head.Repo, pull.number, head.SHA, "", s.marked(pull.source, s.settlementFrom(value, pull.listing, &stale)))
+		again := false
+		write := func(target *listedPull) error {
+			stale := false
+			wrote, err := s.update(ctx, head.Owner, head.Repo, target.number, head.SHA, "", s.marked(target.source, s.settlementFrom(value, target.listing, &stale)))
 			if err != nil {
-				return value, changed, err
+				return err
 			}
-			changed = changed || wrote
-			if committed && wrote && !stale && !value.knowsPull(pull.number) {
-				if err := s.recordWritten(ctx, head, value.Series, pull.number); err != nil {
-					s.logger.Slog().Warn("ci written key not recorded", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "number", pull.number, "series", value.Series, "error", err.Error())
+			changed, again = changed || wrote, again || stale
+			if committed && wrote && !stale && !value.knowsPull(target.number) {
+				if err := s.recordWritten(ctx, head, value.Series, target.number); err != nil {
+					s.logger.Slog().Warn("ci written key not recorded", "repo", head.Owner+"/"+head.Repo, "sha", head.SHA, "number", target.number, "series", value.Series, "error", err.Error())
+				}
+			}
+			return nil
+		}
+		switch {
+		case pull != nil:
+			err = write(pull)
+		case statusAlone:
+			for i := range records {
+				if err = write(&listedPull{number: records[i].Number, source: byRead}); err != nil {
+					break
 				}
 			}
 		}
-		if !stale {
+		if err != nil {
+			return value, changed, err
+		}
+		if !again {
 			return value, changed, nil
 		}
 	}
@@ -583,14 +604,14 @@ func (value *evidenceValue) bridgeStatus(status Status) bool {
 		return false
 	}
 	changed := false
-	if takeEvidenceStatus(&value.Record.Statuses, incoming) {
+	if takeEvidenceStatus(&value.Record.Statuses, incoming, false) {
 		changed = true
 		if !slices.Contains(value.HeldStatuses, incoming.Context) {
 			value.HeldStatuses = append(value.HeldStatuses, incoming.Context)
 			slices.Sort(value.HeldStatuses)
 		}
 	}
-	if contracts.TerminalStatusState(status.State) && takeEvidenceStatus(&value.TerminalStatuses, incoming) {
+	if contracts.TerminalStatusState(status.State) && takeEvidenceStatus(&value.TerminalStatuses, incoming, false) {
 		changed = true
 	}
 	return changed

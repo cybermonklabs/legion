@@ -174,7 +174,8 @@ func TestCompareRunOrdersBySourceAndReadAnswer(t *testing.T) {
 
 // TestCompareStatusOrdersByCreatedAt holds CompareStatus to GitHub's created_at of two statuses of
 // one context, so a newer pending replaces an older success, then to GitHub's status id at an
-// equal created_at, in either order.
+// equal created_at, in either order. A status's creator orders nothing, so a `status` webhook's
+// sender never displaces the creator a statuses read gave the same status.
 func TestCompareStatusOrdersByCreatedAt(t *testing.T) {
 	success := everyFieldStatus("legion/tester", 7301, cievidence.StateSuccess)
 	pending := success
@@ -183,6 +184,8 @@ func TestCompareStatusOrdersByCreatedAt(t *testing.T) {
 	sameTimeHigherID.ID, sameTimeHigherID.State = 7303, cievidence.StateFailure
 	otherFields := success
 	otherFields.Description, otherFields.TargetURL = "rerun", "https://example.test/rerun"
+	otherCreator := success
+	otherCreator.CreatorLogin, otherCreator.CreatorID = "status-sender[bot]", 41
 	otherState := success
 	otherState.State = cievidence.StateError
 	for _, tc := range []struct {
@@ -196,6 +199,8 @@ func TestCompareStatusOrdersByCreatedAt(t *testing.T) {
 		{"a lower id at the same created_at", sameTimeHigherID, success, cievidence.Older},
 		{"the same status", success, success, cievidence.Equal},
 		{"the same status, its other fields read again", success, otherFields, cievidence.Equal},
+		{"the same status under another creator", success, otherCreator, cievidence.Equal},
+		{"the same status under the first creator again", otherCreator, success, cievidence.Equal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := cievidence.CompareStatus(tc.held, tc.incoming); got != tc.want {

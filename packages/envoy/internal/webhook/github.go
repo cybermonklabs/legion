@@ -172,6 +172,20 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// Records and publishes end with the request and at its write deadline (extendDeadlines).
 		answer, cancelAnswer := context.WithDeadline(r.Context(), start.Add(githubBodyDeadline+githubHandleDeadline))
 		defer cancelAnswer()
+		logRecorded := func(sha, status, conclusion string) {
+			log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
+				delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
+				githubLogBodyField(sha), githubLogBodyField(status), githubLogBodyField(conclusion))
+		}
+		answerCI := func(recorded int) {
+			effect := "ignored"
+			if recorded > 0 {
+				effect = "ci-recorded"
+			}
+			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, recorded)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		}
 		if event == "workflow_run" {
 			owner, repo, sha, suiteID, workflowEvent, _, ok := contracts.GithubWorkflowRunSuiteEvent(payload)
 			if ok {
@@ -181,17 +195,25 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					failures.deliveryFailed(w, delivery, "github workflow suite event record", err)
 					return
 				}
+				// The store takes the run's suite and event alone, no status.
+				logRecorded(sha, "", "")
 			}
 		}
 		// A commit status names a commit and no pull request. It is recorded on its head before the
 		// delivery is answered, and published nowhere (contracts.GithubEnvelopes).
 		if event == "status" {
+			recorded := 0
 			if observation, ok := contracts.GithubStatusEventObservation(payload); ok {
 				if err := ci.RecordStatus(answer, observation); err != nil {
 					failures.deliveryFailed(w, delivery, "github ci status record", err)
 					return
 				}
+				// A commit status has one state and no conclusion.
+				logRecorded(observation.SHA, observation.State, "")
+				recorded = 1
 			}
+			answerCI(recorded)
+			return
 		}
 		// A pull request's CI events only update durable state. The summary loop publishes one
 		// settled checks envelope for each commit whose suites and check runs are done. A finished
@@ -199,18 +221,13 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// published below.
 		if obs := contracts.GithubCIObservations(event, payload, verdictAppID); len(obs) > 0 {
 			recorded := 0
-			logRecorded := func(o contracts.CIObservation) {
-				log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
-					delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
-					githubLogBodyField(o.SHA), githubLogBodyField(o.Status), githubLogBodyField(o.Conclusion))
-			}
 			for _, o := range obs {
 				if o.CheckName == "" {
 					if err := ci.RecordSuite(answer, o); err != nil {
 						failures.deliveryFailed(w, delivery, "github ci suite record", err)
 						return
 					}
-					logRecorded(o)
+					logRecorded(o.SHA, o.Status, o.Conclusion)
 					recorded++
 					continue
 				}
@@ -229,16 +246,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					failures.deliveryFailed(w, delivery, "github ci record", err)
 					return
 				}
-				logRecorded(o)
+				logRecorded(o.SHA, o.Status, o.Conclusion)
 				recorded++
 			}
-			effect := "ignored"
-			if recorded > 0 {
-				effect = "ci-recorded"
-			}
-			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, recorded)
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte("ok"))
+			answerCI(recorded)
 			return
 		}
 		trigger := mentionTrigger

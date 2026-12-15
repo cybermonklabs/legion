@@ -906,23 +906,26 @@ func (s *Store) changeSource(ctx context.Context, head cievidence.Head, apply fu
 const askUnknownHead = "a record made for an unknown head"
 
 // statusesAlone prefixes the read a series owes while commit statuses that name no pull request, a
-// `status` webhook's (recordStatus), alone made it and changed it since: most commits a CI service
-// reports on are no pull request's head, so a read asked for such a status would spend the GitHub
-// App's budget on a head nothing settles. renewAsk writes no request for a reason it prefixes, and
-// the head's first source write of any other kind drops it (settleDeferredRead), so the series asks
-// its read from then on.
+// `status` webhook's (recordStatus), made it and no pull request has been named since: most commits
+// a CI service reports on are no pull request's head, so a read asked for such a status would spend
+// the GitHub App's budget on a head nothing settles. renewAsk writes no request for a reason it
+// prefixes. A later write that names no pull request either, such as a workflow run's event
+// (recordSuite), keeps the prefix while the bucket holds no pull request's record of the head; the
+// head's first source write that names a pull request, or that finds such a record, drops it
+// (settleDeferredRead), so the series asks its read from then on.
 const statusesAlone = "statuses alone: "
 
-// defersRead reports whether a source change of value may defer its read (statusesAlone): the
-// change makes the series (Seq 0), or the series defers its read already.
-func (value *evidenceValue) defersRead() bool {
-	return value.Seq == 0 || strings.HasPrefix(value.AskReason, statusesAlone)
+// defersRead reports whether a source change of value, by a write that names no pull request and
+// finds no pull request's record of its head, keeps its read deferred (statusesAlone): the series
+// defers its read already, or the change makes it (Seq 0) where starts, the write being a commit
+// status that names no pull request.
+func (value *evidenceValue) defersRead(starts bool) bool {
+	return (starts && value.Seq == 0) || strings.HasPrefix(value.AskReason, statusesAlone)
 }
 
 // settleDeferredRead sets the read value owes after a source change of its head (writeHead):
-// prefixed with statusesAlone where alone, the change of a series that may defer its read made by
-// a commit status that names no pull request with no pull request's record of the head to bridge,
-// and unprefixed otherwise.
+// prefixed with statusesAlone where alone, a change that keeps its read deferred (defersRead), and
+// unprefixed otherwise.
 func (value *evidenceValue) settleDeferredRead(alone bool) {
 	reason := strings.TrimPrefix(value.AskReason, statusesAlone)
 	if alone && reason != "" {
@@ -937,8 +940,9 @@ func (value *evidenceValue) settleDeferredRead(alone bool) {
 // its expired series, which the new series names (headLedger.After) and whose history is gone
 // (askAfterExpiry). Only a read answer clears that reason (recordAnswer, and RecordUnreadable where
 // no cause newer than its boundary stands): every record an observation makes asks a read, though
-// one commit statuses that name no pull request alone made defers it (statusesAlone), and a
-// record an answer makes asks only for what the answer leaves held or unresolved (askForHeldRuns).
+// one a commit status that names no pull request makes defers it until a pull request is named
+// (statusesAlone), and a record an answer makes asks only for what the answer leaves held or
+// unresolved (askForHeldRuns).
 // Where the change goes depends on the head's slots (headSnapshot.slot): it starts the current
 // revision, joins it, or keeps the current revision's text in the kept slot first; with both slots
 // owed it waits (errSlotWait). The kept slot takes the text the current revision's first send

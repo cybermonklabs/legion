@@ -981,6 +981,219 @@ func TestAPullRequestNoListingNamesGetsNoNewSettlement(t *testing.T) {
 	})
 }
 
+// A commit status GitHub's `status` webhook gives names a commit and no pull request (Number
+// empty), and a change of its state after the pull requests whose records of that commit the bucket
+// holds settled settles each of them again. Before any pull request names the head the status makes
+// no record and asks no read; the check run that names pull request 2 asks it. Once pull requests 2
+// and 3 name the head, pull request 2 names another head too and all three records settled, a late
+// success of the context re-arms the records of pull requests 2 and 3 alone, each keeping its own
+// listing and webhook mark, and the next pass settles each naming the success; the record of the
+// other head is not written. A redelivery of that success changes nothing, and a newer success in
+// the same state writes its time and re-arms nothing, so no pass settles after either. A late
+// failure the head's evidence record took before the write of the CI bucket after it failed
+// answers an error and leaves both records holding the success; its redelivery changes no
+// evidence, re-arms both records, and the next pass settles each naming the failure.
+func TestALateStatusEventSettlesEachPullRequestOfItsHeadAgain(t *testing.T) {
+	r := newBridgeRig(t)
+	kv := &writeKV{KeyValue: r.store.watcher.KV().Legacy(), written: map[string][]writtenState{}}
+	useKV(t, r.store, kv)
+	pub := &recPub{}
+	logger := logging.New("test")
+	o := capturedEvidenceRun(t)
+	status := func(id, state, createdAt string) contracts.StatusObservation {
+		return contracts.StatusObservation{
+			Owner: o.Owner, Repo: o.Repo, SHA: o.SHA, ID: id, Context: "ci/preview", State: state, CreatedAt: createdAt,
+			URL: "https://ci.example.com/preview/" + id, Description: "The preview build is " + state,
+			CreatorLogin: "preview-bot[bot]", CreatorID: "41",
+		}
+	}
+	deliver := func(t *testing.T, what string, observation contracts.StatusObservation) bool {
+		t.Helper()
+		changed, err := recordStatus(t, r.store, observation)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return changed
+	}
+
+	if !deliver(t, "a pending status before any pull request names the head", status("4021", "pending", "2026-12-01T09:58:00Z")) {
+		t.Fatal("a pending status before any pull request names the head changed nothing")
+	}
+	if records, err := r.store.headRecords(t.Context(), evidenceHeadOf(o)); err != nil || len(records) != 0 {
+		t.Fatalf("a status that names no pull request made the records %+v (%v)", records, err)
+	}
+	assertEvidenceAsk(t, r.store, o, false)
+
+	other, moved := o, o
+	other.Number = "3"
+	moved.SHA = "0123456789abcdef0123456789abcdef01234567"
+	observeEvidence(t, r.store, o)
+	assertEvidenceAsk(t, r.store, o, true)
+	for _, observation := range []contracts.CIObservation{other, moved} {
+		observeEvidence(t, r.store, observation)
+	}
+	key2, key3, movedKey := Key(o.Owner, o.Repo, "2", o.SHA), Key(o.Owner, o.Repo, "3", o.SHA), Key(o.Owner, o.Repo, "2", moved.SHA)
+	if first := r.settleNow(t, pub, logger, key2, key3, movedKey); len(first) != 3 {
+		t.Fatalf("the three records settled %d times, want once each: %+v", len(first), first)
+	}
+	movedRaw, _, movedRevision := storedRaw(t, r.store, movedKey)
+	settled := map[string]State{}
+	keepSettled := func() {
+		for _, key := range []string{key2, key3} {
+			settled[key] = getRecord(t, r.store, key).state
+		}
+	}
+	keepSettled()
+	// requireRearmed fails unless the records of pull requests 2 and 3 are re-armed past the
+	// generation they settled at, hold want, and keep their own listing and webhook mark.
+	requireRearmed := func(t *testing.T, what string, want StatusRef) {
+		t.Helper()
+		for _, key := range []string{key2, key3} {
+			st, was := getRecord(t, r.store, key).state, settled[key]
+			if got := st.Statuses[want.Context]; st.SettledEmitted || st.Generation <= was.Generation || got.State != want.State || got.CreatedAt != want.CreatedAt {
+				t.Fatalf("%s left %s settled %v at generation %d holding %+v; want it re-armed past generation %d holding %+v",
+					what, key, st.SettledEmitted, st.Generation, got, was.Generation, want)
+			}
+			if st.Ext == nil || was.Ext == nil || !reflect.DeepEqual(st.Ext.Listing, was.Ext.Listing) || st.WebhookAt != was.WebhookAt {
+				t.Fatalf("%s wrote %s with the listing %+v and the webhook mark at %d; want its own, %+v at %d",
+					what, key, heldListing(st), st.WebhookAt, heldListing(was), was.WebhookAt)
+			}
+		}
+	}
+	// settleAgain runs the next pass and fails unless it settles pull requests 2 and 3 alone, once
+	// each, at the head, naming want.
+	settleAgain := func(t *testing.T, what string, want StatusRef) {
+		t.Helper()
+		var numbers []string
+		for _, sum := range r.settleNow(t, pub, logger, key2, key3) {
+			if sum.SHA != o.SHA || !slices.Equal(sum.Statuses, []StatusRef{want}) {
+				t.Fatalf("%s: pull request %s settled %s naming the statuses %+v, want %s naming %+v", what, sum.Number, sum.SHA, sum.Statuses, o.SHA, want)
+			}
+			numbers = append(numbers, sum.Number)
+		}
+		slices.Sort(numbers)
+		if !slices.Equal(numbers, []string{"2", "3"}) {
+			t.Fatalf("%s: the pass settled the pull requests %v, want 2 and 3 once each", what, numbers)
+		}
+	}
+
+	r.fake.Advance(time.Minute)
+	success := StatusRef{Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T10:05:00Z"}
+	late := status("4022", success.State, success.CreatedAt)
+	if !deliver(t, "the late success", late) {
+		t.Fatal("the late success changed nothing")
+	}
+	requireRearmed(t, "the late success", success)
+	if raw, _, revision := storedRaw(t, r.store, movedKey); revision != movedRevision || !bytes.Equal(raw, movedRaw) {
+		t.Fatalf("a status of %s wrote %s, the record of another head (revision %d to %d)", o.SHA, movedKey, movedRevision, revision)
+	}
+	settleAgain(t, "the late success", success)
+
+	keepSettled()
+	if deliver(t, "the late success given again", late) {
+		t.Fatal("the late success given again changed a record")
+	}
+	newer := status("4024", success.State, "2026-12-01T10:07:00Z")
+	newer.Description = "The preview build passed again"
+	if !deliver(t, "a newer success", newer) {
+		t.Fatal("a newer success changed nothing")
+	}
+	for _, key := range []string{key2, key3} {
+		st, was := getRecord(t, r.store, key).state, settled[key]
+		if got := st.Statuses["ci/preview"]; !st.SettledEmitted || st.Generation != was.Generation || st.Hash() != was.Hash() || got.CreatedAt != newer.CreatedAt {
+			t.Fatalf("a newer success left %s settled %v at generation %d, snapshot %s, holding %+v; want it settled at %d, %s, holding the newer success",
+				key, st.SettledEmitted, st.Generation, st.Hash(), got, was.Generation, was.Hash())
+		}
+	}
+	if again := r.settleNow(t, pub, logger, key2, key3); len(again) != 0 {
+		t.Fatalf("a redelivered success and a newer one in the same state settled %d times, want none: %+v", len(again), again)
+	}
+
+	keepSettled()
+	seq := evidenceOf(t, r.store, o).Seq
+	failure := StatusRef{Context: "ci/preview", State: "failure", CreatedAt: "2026-12-01T10:10:00Z"}
+	failed := status("4025", failure.State, failure.CreatedAt)
+	kv.onWrite(func(int) error { return natsgo.ErrPermissionViolation })
+	_, err := recordStatus(t, r.store, failed)
+	kv.onWrite(nil)
+	if err == nil {
+		t.Fatal("the late failure answered no error with every write of the CI bucket refused")
+	}
+	took := evidenceOf(t, r.store, o)
+	if took.Seq <= seq || !slices.ContainsFunc(took.Record.Statuses, func(s cievidence.Status) bool { return s.ID == 4025 }) {
+		t.Fatalf("the head's evidence record at %d (from %d) did not take the late failure before the write failed: %+v", took.Seq, seq, took.Record.Statuses)
+	}
+	for _, key := range []string{key2, key3} {
+		if got := getRecord(t, r.store, key).state.Statuses["ci/preview"]; got.State != success.State {
+			t.Fatalf("%s holds %+v after a write the CI bucket refused, want the success it held", key, got)
+		}
+	}
+	if !deliver(t, "the late failure given again", failed) {
+		t.Fatal("the late failure given again changed nothing")
+	}
+	if again := evidenceOf(t, r.store, o).Seq; again != took.Seq {
+		t.Fatalf("the late failure given again moved the evidence record from %d to %d, want no change", took.Seq, again)
+	}
+	requireRearmed(t, "the late failure given again", failure)
+	settleAgain(t, "the late failure given again", failure)
+}
+
+// A `status` webhook names its delivery's sender as the status's creator, which need not be the
+// creator GitHub's statuses list names, and names none where the sender was GitHub's placeholder.
+// Dispatch's read of the same status, whole, takes its creator into the head's evidence record and
+// pull request 2's record, and ends the hold of a status the webhook named no creator of; the
+// webhook's status given again after it changes nothing, so the read's creator stands, and the read
+// given again changes nothing either.
+func TestAReadCorrectsTheCreatorAStatusWebhookNamed(t *testing.T) {
+	r := newBridgeRig(t)
+	o := capturedEvidenceRun(t)
+	observeEvidence(t, r.store, o)
+	status := func(context, id, login, creatorID, number string) contracts.StatusObservation {
+		return contracts.StatusObservation{
+			Owner: o.Owner, Repo: o.Repo, Number: number, SHA: o.SHA, ID: id, Context: context, State: "success",
+			CreatedAt: "2026-12-01T09:58:00Z", URL: "https://ci.example.com/" + id, Description: context + " passed",
+			CreatorLogin: login, CreatorID: creatorID,
+		}
+	}
+	for _, step := range []struct {
+		what        string
+		observation contracts.StatusObservation
+		changes     bool
+		login       string
+		id          int64
+		held        bool
+	}{
+		{"a webhook's status naming its sender", status("ci/preview", "4021", "status-sender[bot]", "99", ""), true, "status-sender[bot]", 99, false},
+		{"Dispatch's read of the same status", status("ci/preview", "4021", "preview-bot[bot]", "41", o.Number), true, "preview-bot[bot]", 41, false},
+		{"the webhook's status given again", status("ci/preview", "4021", "status-sender[bot]", "99", ""), false, "preview-bot[bot]", 41, false},
+		{"Dispatch's read given again", status("ci/preview", "4021", "preview-bot[bot]", "41", o.Number), false, "preview-bot[bot]", 41, false},
+		{"a webhook's status whose sender was GitHub's placeholder", status("ci/ghost", "4022", "", "", ""), true, "", 0, true},
+		{"Dispatch's read of that status", status("ci/ghost", "4022", "ghost-bot[bot]", "42", o.Number), true, "ghost-bot[bot]", 42, false},
+	} {
+		changed, err := recordStatus(t, r.store, step.observation)
+		if err != nil || changed != step.changes {
+			t.Fatalf("%s: changed %t, %v; want changed %t", step.what, changed, err, step.changes)
+		}
+		name := step.observation.Context
+		value := evidenceOf(t, r.store, o)
+		i := slices.IndexFunc(value.Record.Statuses, func(s cievidence.Status) bool { return s.Context == name })
+		if i < 0 || value.Record.Statuses[i].CreatorLogin != step.login || value.Record.Statuses[i].CreatorID != step.id || slices.Contains(value.HeldStatuses, name) != step.held {
+			t.Fatalf("%s: the head's evidence record holds the statuses %+v, held for a read %v; want %s by %s (%d), held %t",
+				step.what, value.Record.Statuses, value.HeldStatuses, name, step.login, step.id, step.held)
+		}
+		if step.observation.Number == "" {
+			continue
+		}
+		st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
+		if st.Ext == nil {
+			t.Fatalf("%s: pull request 2's record keeps no Ext", step.what)
+		}
+		if newest := st.Ext.AllStatuses[name]; newest.CreatorLogin != step.login || newest.CreatorID != step.id {
+			t.Fatalf("%s: pull request 2's record keeps %+v as the newest status of %s, want it by %s (%d)", step.what, newest, name, step.login, step.id)
+		}
+	}
+}
+
 // A late old pass after the head's evidence record expired settles nothing over newer evidence: a
 // pull request's settled failure is seeded into the evidence record made again (the bridge), the
 // late success makes the run unresolved, which is projected running, so no settlement passes it and

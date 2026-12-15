@@ -3,21 +3,25 @@ package webhook
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
 func TestAWorkflowRunRecordsItsSuitesEvent(t *testing.T) {
 	for _, filename := range []string{"workflow_run-requested.json", "workflow_run-completed.json"} {
 		t.Run(filename, func(t *testing.T) {
+			logged := captureLog(t)
 			body, err := os.ReadFile(filepath.Join("testdata", "ci", filename))
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, refused := range []bool{false, true} {
+				logged.Reset()
 				rec := &mockRecorder{}
 				if refused {
 					rec.suiteErr = errors.New("evidence storage refused the write")
@@ -46,6 +50,14 @@ func TestAWorkflowRunRecordsItsSuitesEvent(t *testing.T) {
 				}
 				if refused && len(pub.published) != 0 {
 					t.Fatal("published before recording suite event")
+				}
+				var wantRecorded []string
+				if !refused {
+					wantRecorded = []string{fmt.Sprintf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q status=%q conclusion=%q",
+						"workflow-suite-event", "", "workflow_run", "octo-org/octo-repo", "5001", o.SHA, "", "")}
+				}
+				if recorded := linesStarting(logged.String(), "github recorded "); !slices.Equal(recorded, wantRecorded) {
+					t.Fatalf("refused=%t logged %q, want %q", refused, recorded, wantRecorded)
 				}
 			}
 		})

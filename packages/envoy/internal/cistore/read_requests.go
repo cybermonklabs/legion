@@ -178,11 +178,11 @@ func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revisio
 // The fold asks while the head's evidence record owes a whole read (evidenceValue.AskReason): a
 // record an observation made, a series made again after its head's expiry, a run or a status the
 // bridge holds, and a run whose completions differ (sourceTransition, askForHeldRuns), but not
-// while commit statuses that name no pull request alone made and changed the record
-// (statusesAlone). It renews the request after each source write of such a head, changed or not,
-// and after an answer that leaves such a head with a cause newer than the answer's boundary
-// (renewAsk), so a request Dispatch listed before that write or that cause is never the one its
-// answer deletes. Dispatch's CI verify loop lists them beside the read requests (Writer.Asks),
+// while a commit status that names no pull request made the record and no pull request has been
+// named since (statusesAlone). It renews the request after each source write of such a head,
+// changed or not, and after an answer that leaves such a head with a cause newer than the answer's
+// boundary (renewAsk), so a request Dispatch listed before that write or that cause is never the
+// one its answer deletes. Dispatch's CI verify loop lists them beside the read requests (Writer.Asks),
 // reads each head whole whatever Dispatch's rows say of it, records the answer through the
 // evidence record (Writer.RecordAnswer, Writer.RecordPartialAnswer, Writer.RecordUnreadable), and
 // deletes the request at the revision it listed (Writer.DoneAsking).

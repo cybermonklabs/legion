@@ -1231,7 +1231,7 @@ CI's own acts stay the fallback whether the cancel is on or off: `ci.yaml`'s `ca
 The Envoy listener records a check run and a check suite from the webhook GitHub sends it, and the Legion daemon reads the settlement those records produce.
 The redelivery sweep (Webhook redelivery, above) sends again each delivery the listener failed, for the 72 hours GitHub keeps one.
 Past that, a run whose end the listener missed holds the head for ever, a head no webhook reached has no record and never settles, and a fork's head has no record at all, since its webhooks name no pull request.
-A commit status reaches the head's evidence record through GitHub's `status` event, where the App's webhook is subscribed to it; the event carries a commit and no pull request, so a pull request's record takes the status only at that record's next write, from a webhook that names the pull request or from a read.
+A commit status reaches the head's evidence record through GitHub's `status` event, where the App's webhook is subscribed to it; the event carries a commit and no pull request, so the status reaches the record of each pull request the listener holds at that commit, and a pull request whose record is made later, from a webhook that names the pull request or from a read, takes it then.
 Dispatch reads one head from GitHub where an event or the listener says that head may be behind; no pass lists a repository's open pull requests.
 Two losses past the redelivery window are therefore not repaired.
 A run GitHub never delivered whole, on a head other webhooks recorded, is absent from the record, and the head settles without it; with `ENVOY_CI_VERIFY=on` the verify read before the settlement brings it only where GitHub created it before that read.
@@ -1375,7 +1375,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
 
 - **A head a reader of the CI evidence contract asks to read.**
   A reader asks for a head's whole read by writing a read request of the contract, the key `ci.ask.<owner>.<repository>.<head SHA>` of `envoy_ci_state` (`cievidence.AskKey`): the listener's fold writes one while the head's evidence record owes a whole read, and any other reader through `kvask.Ask`, which writes one where none waits.
-  A record that GitHub's `status` webhook deliveries alone made, which name no pull request, asks no read: the head's first write of another kind, such as a check run that names its pull request, asks it.
+  A record that a GitHub `status` webhook delivery made, which names no pull request, asks no read, nor does a later workflow run event that names none: the head's first write that names a pull request, such as a check run that names it, asks it.
   The verify loop (below) lists them beside the read requests, at most once a minute, and answers them after the verify requests and the read requests; a writer whose CI evidence bucket is not ready lists none (CI reconcile, above).
   Such a request may name a head of any age, open, closed or merged, or one GitHub alone knows, and nothing Dispatch's rows say gates it, where a read request is answered only while its pull request may still be open at that head.
   The answer reads the sequence of the head's evidence record, then the head from GitHub whole as a verify answer does (below), and then the head's state, and writes them as one read answer at that sequence (`cistore.Writer.RecordAnswer`).
@@ -1608,7 +1608,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   With `ENVOY_CI_VERIFY` off, the listener's default, a head that settles from its webhooks gets no extra GitHub read.
   Dispatch reads commit statuses only when the reconcile pass reads an unread head, the listener asks it to read a head that is still waiting for a check, or a reader of the CI evidence contract asks for a head's whole read (above).
   Use `ENVOY_CI_VERIFY=on` wherever the daemon or merge window must see required commit statuses before settlement.
-  A status that changes after its head has settled reaches the head's evidence record and its revision through the listener's `status` webhook, but no new settlement of a head webhooks write until a later write names its pull request, whatever the setting: the event names no pull request, and no read follows a settled head; the Legion daemon's `classify.ClassifySettlement` would merge such a status as `SettlementStatusesOnly` if a settlement carried it, and the merge window's failed checks keep the status the settlement named.
+  A status that changes after its head has settled reaches the head's evidence record and its revision through the listener's `status` webhook, whatever the setting, and re-arms the record of each pull request the listener holds at that head, so each settles again at a higher `generation`, naming the status.
   Deploy the listener first, then each Legion daemon, then Dispatch.
   A rollback of the listener below the release that records commit statuses goes with a rollback of Dispatch: an earlier listener drops the statuses of each record it writes, and nothing writes them back while GitHub's answer for that head stays the same.
 

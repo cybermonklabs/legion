@@ -512,20 +512,29 @@ func GithubStatusObservation(object map[string]any, owner, repo, number, sha str
 	}, true
 }
 
+// githubGhostLogin is the login of the placeholder account GitHub names as a delivery's sender
+// when it can resolve no user that triggered the event ("The sender property",
+// docs.github.com/en/webhooks/webhook-events-and-payloads).
+const githubGhostLogin = "ghost"
+
 // GithubStatusEventObservation maps the commit status a `status` webhook delivery carries, which
 // holds the status's own fields at the top of its body and its head's sha in sha, through
 // GithubStatusObservation. The delivery names no pull request, so Number is empty. It names no
-// creator either: its sender is the account whose call created the status, the account the
-// statuses listing names as its creator, so CreatorLogin and CreatorID are the sender's. ok is
-// false where GithubStatusObservation's is.
+// creator either, so CreatorLogin and CreatorID are its sender's: the user GitHub says triggered
+// the event, which GitHub documents as no promise of who caused it. A sender that is GitHub's ghost
+// placeholder, or none, leaves them empty, as a statuses listing leaves a null creator, so the CI
+// store holds the status for a read rather than name a placeholder as its creator. ok is false
+// where GithubStatusObservation's is.
 func GithubStatusEventObservation(body map[string]any) (StatusObservation, bool) {
 	owner, repo := githubRepo(body)
 	observation, ok := GithubStatusObservation(body, owner, repo, "", stringValue(body["sha"]))
 	if !ok {
 		return StatusObservation{}, false
 	}
-	observation.CreatorLogin = truncateWithEllipsis(nestedString(body, "sender", "login"), maxEnvelopeTextRunes)
-	observation.CreatorID = nestedNumberString(body, "sender", "id")
+	if login := nestedString(body, "sender", "login"); !strings.EqualFold(login, githubGhostLogin) {
+		observation.CreatorLogin = truncateWithEllipsis(login, maxEnvelopeTextRunes)
+		observation.CreatorID = nestedNumberString(body, "sender", "id")
+	}
 	return observation, true
 }
 

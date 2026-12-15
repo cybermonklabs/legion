@@ -252,10 +252,24 @@ func evidenceStatus(o contracts.StatusObservation) cievidence.Status {
 	return cievidence.Status{ID: evidenceNumber(o.ID), Context: o.Context, State: cievidence.StatusState(o.State), CreatedAt: parseEvidenceTime(o.CreatedAt), TargetURL: o.URL, Description: o.Description, CreatorLogin: o.CreatorLogin, CreatorID: evidenceNumber(o.CreatorID)}
 }
 
-func takeEvidenceStatus(statuses *[]cievidence.Status, incoming cievidence.Status) bool {
+// takeEvidenceStatus folds incoming into statuses, one status of each context in context order, and
+// reports whether it changed them: incoming replaces the status of its context where it is newer
+// (cievidence.CompareStatus), and, where read, where it is the same status with a whole creator
+// other than the one held. A creator orders nothing: a `status` webhook names its delivery's
+// sender as the creator, which GitHub does not promise is the creator its statuses list names
+// (contracts.GithubStatusEventObservation), so GitHub's read of the same status corrects that
+// attribution, and the same status from a webhook leaves the creator held, a read's included.
+func takeEvidenceStatus(statuses *[]cievidence.Status, incoming cievidence.Status, read bool) bool {
 	i := sort.Search(len(*statuses), func(i int) bool { return (*statuses)[i].Context >= incoming.Context })
 	if i < len(*statuses) && (*statuses)[i].Context == incoming.Context {
-		if cievidence.CompareStatus((*statuses)[i], incoming) != cievidence.Newer {
+		switch held := (*statuses)[i]; cievidence.CompareStatus(held, incoming) {
+		case cievidence.Newer:
+		case cievidence.Equal:
+			if !read || incoming.CreatorLogin == "" || incoming.CreatorID <= 0 ||
+				(incoming.CreatorLogin == held.CreatorLogin && incoming.CreatorID == held.CreatorID) {
+				return false
+			}
+		default:
 			return false
 		}
 		(*statuses)[i] = incoming
@@ -268,13 +282,14 @@ func takeEvidenceStatus(statuses *[]cievidence.Status, incoming cievidence.Statu
 }
 
 // takeStatus folds an observed status, or a read answer's, into the record: the context's newest
-// status in any state and its newest terminal one. A status GitHub gave whole replaces one the
-// bridge held from a pull request's record (bridgeStatus), and so ends that hold. A newest status
-// that lacks a field R2 requires of a status (its id, its created_at or its creator) is held as the
-// bridge's is: no revision carries it, the record is not complete, and a read is asked, whose answer
-// gives it whole.
-func (value *evidenceValue) takeStatus(status cievidence.Status) bool {
-	changed := takeEvidenceStatus(&value.Record.Statuses, status)
+// status in any state and its newest terminal one. read says GitHub's read of the head gave it,
+// whose creator corrects the one a `status` webhook named of the same status (takeEvidenceStatus).
+// A status GitHub gave whole replaces one the bridge held from a pull request's record
+// (bridgeStatus), and so ends that hold. A newest status that lacks a field R2 requires of a status
+// (its id, its created_at or its creator) is held as the bridge's is: no revision carries it, the
+// record is not complete, and a read is asked, whose answer gives it whole.
+func (value *evidenceValue) takeStatus(status cievidence.Status, read bool) bool {
+	changed := takeEvidenceStatus(&value.Record.Statuses, status, read)
 	if changed {
 		value.HeldStatuses = slices.DeleteFunc(value.HeldStatuses, func(context string) bool { return context == status.Context })
 		if statusNeedsRead(status) {
@@ -285,7 +300,7 @@ func (value *evidenceValue) takeStatus(status cievidence.Status) bool {
 			value.HeldStatuses = nil
 		}
 	}
-	if contracts.TerminalStatusState(string(status.State)) && takeEvidenceStatus(&value.TerminalStatuses, status) {
+	if contracts.TerminalStatusState(string(status.State)) && takeEvidenceStatus(&value.TerminalStatuses, status, read) {
 		changed = true
 	}
 	return changed
@@ -297,13 +312,15 @@ func statusNeedsRead(status cievidence.Status) bool {
 	return status.ID <= 0 || status.CreatedAt.IsZero() || status.CreatorLogin == "" || status.CreatorID <= 0
 }
 
-// foldStatus is the fold of one commit status observation into its head's evidence record. A
+// foldStatus is the fold of one commit status observation into its head's evidence record: one
+// that names a pull request is Dispatch's read of GitHub (Writer.RecordStatus), and one that names
+// none a `status` webhook's (Store.RecordStatus), whose creator a read corrects (takeStatus). A
 // status that lacks a field a revision's status carries is held (takeStatus), and the record asks
 // a read for it.
 func foldStatus(o contracts.StatusObservation) func(*evidenceValue, uint64) bool {
 	return func(value *evidenceValue, _ uint64) bool {
 		status := evidenceStatus(o)
-		changed := value.takeStatus(status)
+		changed := value.takeStatus(status, o.Number != "")
 		if changed && slices.Contains(value.HeldStatuses, status.Context) {
 			value.askForHeldRuns()
 		}
