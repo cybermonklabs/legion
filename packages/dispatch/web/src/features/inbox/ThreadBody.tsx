@@ -21,7 +21,7 @@ import {
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
 } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryObserverResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -376,6 +376,16 @@ function useThreadRead(thread: MyReplyThreadRow, owner: RepliesOwner | undefined
 
 /** The replies an Agent thread marks when nothing has dwelled yet. */
 const NO_REPLIES: readonly MessageWithTrees[] = [];
+
+/** What an Agent thread reads of its session's list answer: the props that answer notifies it of.
+ *  A query given `notifyOnChangeProps` tracks no reads of its own, so they are named here. */
+const LIST_PROPS_READ: (keyof QueryObserverResult)[] = [
+  "data",
+  "dataUpdatedAt",
+  "isError",
+  "isPending",
+  "isSuccess",
+];
 
 /**
  * An Agent row's read mark. Its replies are read by id (`useMarkShownRepliesRead`), never by
@@ -929,6 +939,22 @@ function AgentThreadBody({
   const focusedOptions = agentConversationQuery(sessionId, thread.thread_id);
   const listOrder = agentMessageReadOrder(client, options.queryKey).answered;
   const focusedOrder = agentMessageReadOrder(client, focusedOptions.queryKey);
+  // A list answer that leaves the root out, read before the read by root began, changes nothing
+  // this thread draws: it stays drawn by its root (`byRoot`) from the same answer (`since`), and no
+  // read by root is owed. So it renders nothing. That render, and the reads its commit starts, run
+  // ahead of the read by root's answer when it lands just after the list's, and its paint waits a
+  // frame behind them.
+  const rootId = thread.thread_id;
+  const listDrawsNothing = useCallback(() => {
+    const listKey = inboxAgentQuery(sessionId).queryKey;
+    const list = client.getQueryState<readonly MessageRead[]>(listKey);
+    return (
+      list?.status === "success" &&
+      list.data?.some((candidate) => candidate.message.id === rootId) === false &&
+      agentMessageReadOrder(client, agentConversationQuery(sessionId, rootId).queryKey).started >
+        agentMessageReadOrder(client, listKey).started
+    );
+  }, [client, rootId, sessionId]);
   const subscribe = useCallback(
     (onChange: () => void) =>
       client.getQueryCache().subscribe((event) => {
@@ -936,11 +962,12 @@ function AgentThreadBody({
         const key = event.query.queryKey;
         if (key[0] !== "agents" || key[1] !== sessionId || key[2] !== "messages") return;
         const action = event.action;
+        if (action.type === "success" && key.length === 3 && listDrawsNothing()) return;
         if (action.type === "error" || (action.type === "success" && action.manual !== true)) {
           onChange();
         }
       }),
-    [client, sessionId]
+    [client, listDrawsNothing, sessionId]
   );
   useSyncExternalStore(subscribe, () =>
     Math.max(
@@ -950,7 +977,10 @@ function AgentThreadBody({
     )
   );
   const timing = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.live);
-  const messages = useQuery(inboxAgentQuery(sessionId, timing.read));
+  const messages = useQuery({
+    ...inboxAgentQuery(sessionId, timing.read),
+    notifyOnChangeProps: () => (listDrawsNothing() ? [] : LIST_PROPS_READ),
+  });
   const live = useAgentStates({ sessions: [sessionId] });
   const listed = messages.data?.find((candidate) => candidate.message.id === thread.thread_id);
   // The list is a window of the newest fifty conversations and the unread ones, so marking this
