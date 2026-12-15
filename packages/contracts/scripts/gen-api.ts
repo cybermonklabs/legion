@@ -125,7 +125,11 @@ export async function buildApi(outputDir: string): Promise<string[]> {
     const input = resolve(import.meta.dir, "..", module.document);
     const aggregate = resolve(outputDir, module.document);
     mkdirSync(dirname(aggregate), { recursive: true });
-    const document = (await assembleOpenAPI(input, (file) => reads.push(file), aggregate)) as OpenAPI3;
+    const document = (await assembleOpenAPI(
+      input,
+      (file) => reads.push(file),
+      aggregate
+    )) as OpenAPI3;
     const source = await renderModuleSource(document, module);
     const output = resolve(outputDir, module.output);
     const outputFile = Bun.file(output);

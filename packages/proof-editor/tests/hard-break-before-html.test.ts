@@ -59,7 +59,7 @@
  * text keeps in the paragraph (`asHeld`), whose rows hold only each writer's writing.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
