@@ -193,8 +193,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				earlierState = record.TaskRunning
 			}
 			for generation := uint64(1); generation < tc.generation; generation++ {
-				previous[generation] = readPlan(generation)
-				if stored := previous[generation]; stored == nil || len(stored.Tasks) != 1 || stored.Tasks[0].Task != tc.task || stored.Tasks[0].State != earlierState {
+				if stored := readPlan(generation); stored == nil || len(stored.Tasks) != 1 || stored.Tasks[0].Task != tc.task || stored.Tasks[0].State != earlierState {
 					t.Fatalf("the earlier run's plan at generation %d = %+v, want its %s task %s", generation, stored, tc.task, earlierState)
 				}
 			}
@@ -217,6 +216,11 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				}
 			} else {
 				readmit(tc.generation)
+			}
+			// A todo's close ends a never-merged earlier task done, as every close does, so each stop is
+			// held to the earlier plans as the next generation's opening left them.
+			for generation := uint64(1); generation < tc.generation; generation++ {
+				previous[generation] = readPlan(generation)
 			}
 			if current := readPlan(tc.generation); current != nil {
 				t.Fatalf("generation %d already holds %+v before its first step, want no plan rows yet", tc.generation, current)
