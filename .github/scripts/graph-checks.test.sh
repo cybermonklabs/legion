@@ -74,7 +74,7 @@ check "it runs the image check, the inventory, then the audit's two programs" \
   "$(is "$(cut -d' ' -f1 "$work/pass/ran" | paste -sd ' ' -)" "check-image-trigger-paths.sh test-inventory.sh graph_inputs.py.sh go_name_lists.py.sh")"
 check "it hands the checker the --execution file" "$(is "$(grep '^graph_inputs.py.sh' "$work/pass/ran")" "graph_inputs.py.sh --execution $work/execution.json")"
 check "it prints each check's ceiling" \
-  "$(is "$(grep -o 'ceiling [0-9]* s' "$work/pass.out" | paste -sd ' ' -)" "ceiling 600 s ceiling 120 s ceiling 600 s")"
+  "$(is "$(grep -o 'ceiling [0-9]* s' "$work/pass.out" | paste -sd ' ' -)" "ceiling 600 s ceiling 360 s ceiling 600 s")"
 
 echo "one fails"
 echo 1 > "$(case_dir inventory)/test-inventory.sh"

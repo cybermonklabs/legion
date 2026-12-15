@@ -68,15 +68,14 @@ on:
         type: choice
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
-      # The merge bot's two inputs (seven inputs in all, of GitHub's 25). With either and no job,
-      # on a refs/heads/automation/merge-bot/ or refs/heads/gh-readonly-queue/main/ ref, the run is
-      # the bot's merge group: the group route, tested once (ci-route.sh).
+      # The merge bot's two inputs (seven inputs in all, of GitHub's 25). merge-bot-staging true,
+      # with migration-base and the intent and no job, on a refs/heads/automation/merge-bot/ or
+      # refs/heads/gh-readonly-queue/main/ ref, is the bot's merge group: the group route, tested
+      # once (ci-route.sh). The description's text is the one cmd/dispatch's merge bot runtime proof
+      # (merge_bot_runtime_test.go) renames to show a dispatch of an undeclared input is refused.
       # why: .github/ci-notes/ci-job-targets.md#routes-and-events
       merge-bot-staging:
-        description: >-
-          Set by the merge bot alone: test its staged group, measured from migration-base, as a
-          merge group. Only on a refs/heads/automation/merge-bot/ or
-          refs/heads/gh-readonly-queue/main/ ref, and not beside job or two-builds-previous.
+        description: Test the merge bot's staged group from migration-base.
         type: boolean
         default: false
       merge-bot-intent:
@@ -138,6 +137,7 @@ jobs:
           TWO_BUILDS_PREVIOUS: ${{ inputs.two-builds-previous }}
           MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
           MERGE_BOT_INTENT: ${{ inputs.merge-bot-intent }}
+          MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           mkdir -p "$RUNNER_TEMP/ci-targets"
           .github/scripts/ci-route.sh > "$RUNNER_TEMP/route"
@@ -167,19 +167,28 @@ jobs:
           HEAD_BRANCH: ${{ github.ref_name }}
           RUN_ID: ${{ github.run_id }}
         run: .github/scripts/cancel-started-act.sh
-      # why: .github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps
-      - name: Check this change against every approved or queued priority pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/priority-conflicts.sh
       # The one base of the run: bazel-diff's, and every history check's (LEGION_BASE_SHA in each
-      # leg, read from the selection's base.txt).
+      # leg, read from the selection's base.txt). A merge-bot staging dispatch's migration-base
+      # must be an ancestor of the staged tree (--require-ancestor), as ci-leg.sh validate requires.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit this run's change is measured against
         timeout-minutes: 3
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
-        run: .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/ci-targets/base.txt"
+          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$MERGE_BOT_STAGING" = true ]; then
+            .github/scripts/edited-migrations-base.sh --require-ancestor > "$RUNNER_TEMP/ci-targets/base.txt"
+          else
+            .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/ci-targets/base.txt"
+          fi
+      # A staging dispatch is checked like a merge group, from the run's base.
+      # why: .github/ci-notes/ci-job-targets.md#whole-graph-checks-and-other-targets-steps
+      - name: Check this change against every approved or queued priority pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_STAGING: ${{ inputs.merge-bot-staging }}
+        run: MIGRATION_BASE=$(cat "$RUNNER_TEMP/ci-targets/base.txt") .github/scripts/priority-conflicts.sh
       - name: Warn about added changelog fragments
         if: github.event_name == 'pull_request'
         continue-on-error: true
@@ -955,7 +964,9 @@ jobs:
   # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
   ci-ok:
     name: ${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}
-    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs]
+    # private-names too: the merge bot reads ci-ok alone, so a staging dispatch's verdict requires
+    # the public scan; every other run's verdict reads none of it (its own check run is required).
+    needs: [targets, pr-title, test-arm64, test-x86_64, test-browser, envoy-go-legs, envoy-go-race-docs, private-names]
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || ((inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
@@ -984,12 +995,21 @@ jobs:
         if: always()
         env:
           NEEDS: ${{ toJSON(needs) }}
+          MERGE_BOT_STAGING: ${{ inputs.merge-bot-staging }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          failed=$(jq -r '.targets.result as $targets | to_entries[]
+          # Exact values only, as ci-route.sh compares them, where GitHub's expressions ignore case.
+          staging=false
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${MERGE_BOT_STAGING:-}" = true ]; then staging=true; fi
+          failed=$(jq -r '.targets.result as $targets | to_entries[] | select(.key != "private-names")
             | select(.value.result != "success" and (.value.result != "skipped" or $targets != "success"))
             | .key' <<< "$NEEDS")
           if [ -n "$failed" ]; then
             echo "::error::ci-ok fails: $(echo "$failed" | paste -sd, -) did not succeed, and was not skipped by its own if: while targets succeeded"
             exit 1
           fi
+          scan=$(jq -r '."private-names".result // "absent"' <<< "$NEEDS")
+          [ "$staging" = false ] || [ "$scan" = success ] || {
+            echo "::error::ci-ok fails: private-names ended $scan; a merge-bot staging dispatch requires its public scan"
+            exit 1
+          }

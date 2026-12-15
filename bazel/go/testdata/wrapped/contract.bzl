@@ -82,6 +82,32 @@ def wrapper_contract_tests():
         deadline = 480,
         cacheable = True,
     )
+    # A part that is no test run of its own, as a rig's executable is: deadline = 0 drops the
+    # deadline its base carries, so the part is the Go test binary itself, which a runner calls
+    # with test flags, never deadline.sh, which would read the first flag as its deadline.
+    # Its base has a deadline and nothing else that wraps it (no check, no tools, no services). A
+    # part takes no check and no tools from its base, each being per target, and the rig's parts
+    # give services = [], so each part of a rig's api_test, daemon_test and workflow_test is the Go
+    # test binary alone, as this part is, though workflow_test has a check.
+    go_test(
+        name = "deadline_base_test",
+        srcs = ["pipeline_test.go"],
+        args = ["-test.run", "^TestNoTools$$"],
+        env = {"WRAPPER_USER_ENV": "kept"},
+        deadline = 65,
+        cacheable = True,
+    )
+    go_test_part(
+        name = "no_deadline_part_test",
+        of = "deadline_base_test",
+        args = ["-test.run", "^TestNoTools$$"],
+        deadline = 0,
+        cacheable = True,
+    )
+    no_deadline_part = native.existing_rule("no_deadline_part_test")
+    _require(no_deadline_part["kind"] == "go_test", "no_deadline_part_test is a %s, not the Go test binary" % no_deadline_part["kind"])
+    _require(not [tag for tag in no_deadline_part["tags"] if tag.startswith("deadline:")], "no_deadline_part_test kept a deadline tag: %r" % (no_deadline_part["tags"],))
+    _require("deadline:65" in native.existing_rule("deadline_base_test")["tags"], "deadline_base_test lost the deadline no_deadline_part_test drops")
     go_test(
         name = "plain_test",
         srcs = ["pipeline_test.go"],
