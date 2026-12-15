@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // vectorArmWorld is a searchAtCutWorld whose server walks the meaning vector graphs residency
@@ -671,7 +672,7 @@ func TestAColdPartitionLeavesTheWarmOnesUnreadUntilTheRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedExec(t, w.database, "make the prewarm's login", `create role `+role+` login password '`+password+`'`)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		for _, statement := range []string{
 			`alter table meaning_vectors_p_vwra owner to ` + owner,
 			`revoke all on all tables in schema public from ` + role,
