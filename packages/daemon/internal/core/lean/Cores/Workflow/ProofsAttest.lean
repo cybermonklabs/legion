@@ -124,11 +124,11 @@ theorem oweFailedFrom_prefix (effects : List Effect) (from_ : Nat) (id : String)
   simp only [Id.run_pure, Id.run_bind]
   have key : ∀ p : Option Nat × Nat, (p.1 = none ∨ ∃ i, p.1 = some i ∧ from_ ≤ i) →
       ((Id.run (forIn effects p fun e __s =>
-          if (decide (__s.2 ≥ from_) && e.kind == EffectOweTask && e.owe.task == id) = true then
+          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
             pure (ForInStep.yield (some __s.2, __s.2 + 1))
           else pure (ForInStep.yield (__s.1, __s.2 + 1))) : Option Nat × Nat).1 = none ∨
         ∃ i, (Id.run (forIn effects p fun e __s =>
-          if (decide (__s.2 ≥ from_) && e.kind == EffectOweTask && e.owe.task == id) = true then
+          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
             pure (ForInStep.yield (some __s.2, __s.2 + 1))
           else pure (ForInStep.yield (__s.1, __s.2 + 1))) : Option Nat × Nat).1 = some i ∧ from_ ≤ i) := by
     intro p hp
