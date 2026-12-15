@@ -35,7 +35,7 @@ try {
   env.GOCACHE = join(work, "go-cache");
 }
 
-afterAll(() => rmSync(work, { recursive: true, force: true }));
+afterAll(() => rmSync(work, { recursive: true, force: true }), TIMEOUT);
 
 function git(cwd: string, ...args: string[]) {
   const result = Bun.spawnSync(["git", ...args], { cwd, env });
@@ -203,6 +203,7 @@ test(
     const { status, output } = check(root);
     expect(status).toBe(0);
     expect(output).toContain("check-comment-citations: 0 of 0 added comment lines");
+    expect(output).toContain("(0 added lines read,");
   },
   TIMEOUT
 );
