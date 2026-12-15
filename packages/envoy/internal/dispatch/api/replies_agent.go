@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -264,8 +265,6 @@ var (
 	myAgentDismissedRootsEnd = `
 	)`
 	myAgentDismissedRoots = myAgentDismissedRootsHead + myAgentDismissedRootsEnd
-	myAgentDismissedPage  = myAgentDismissedRootsHead + myAgentDismissedPageCut
-	myAgentDismissedFrom  = myAgentDismissedRootsHead + myAgentDismissedCursor + myAgentDismissedPageCut
 )
 
 // myAgentRowColumns is what a list read answers for one row, and myAgentRowsOrder the order the
@@ -296,40 +295,94 @@ var (
 	myAgentCountedRowsSelect = myAgentCountedColumns + myAgentRootsWithFacts
 )
 
+// myAgentStatements is every statement the Agent half reads its rows through: the Inbox's own two
+// states, each also with the state's own total beside each row (counted), and the Dismissed view's
+// page, from its cursor, and read forward from an after, below a before where one is given too.
+type myAgentStatements struct {
+	unread, unreadCounted, inbox, inboxCounted                     string
+	dismissedPage, dismissedFrom, dismissedAfter, dismissedBetween string
+}
+
+// myAgentStatementsOf builds myAgentStatements with each root meeting a test before the page is
+// cut, given the parameter after the statement's own: rowsSeen ahead of the order and the limit of
+// the Inbox's own two states, whose total then counts the roots it keeps, and marksSeen in the
+// step that cuts the Dismissed view's marks. A forward read binds its after behind its other
+// parameters (dismissedAbove), and the viewer behind the after.
+func myAgentStatementsOf(rowsSeen, marksSeen func(param int) string) myAgentStatements {
+	return myAgentStatements{
+		unread:        myAgentUnreadRoots + myAgentRowsSelect + rowsSeen(5) + myAgentRowsOrder,
+		unreadCounted: myAgentUnreadRoots + myAgentCountedRowsSelect + rowsSeen(5) + myAgentRowsOrder,
+		inbox:         myAgentInboxRoots + myAgentRowsSelect + rowsSeen(5) + myAgentRowsOrder,
+		inboxCounted:  myAgentInboxRoots + myAgentCountedRowsSelect + rowsSeen(5) + myAgentRowsOrder,
+		dismissedPage: myAgentDismissedRootsHead + marksSeen(5) + myAgentDismissedPageCut + myAgentRowsSelect,
+		dismissedFrom: myAgentDismissedRootsHead + myAgentDismissedCursor + marksSeen(7) +
+			myAgentDismissedPageCut + myAgentRowsSelect,
+		dismissedAfter: myAgentDismissedRootsHead + dismissedAbove("d.dismissed_at", "d.message_id", 5) + marksSeen(7) +
+			myAgentDismissedForwardCut + myAgentRowsSelect,
+		dismissedBetween: myAgentDismissedRootsHead + myAgentDismissedCursor +
+			dismissedAbove("d.dismissed_at", "d.message_id", 7) + marksSeen(9) + myAgentDismissedForwardCut + myAgentRowsSelect,
+	}
+}
+
+// myAgentRowsSeenBy holds a root of the Inbox's own two states to the viewer bound at param
+// (myAgentRootSeenBy), and myAgentMarksSeenBy a mark of the Dismissed view.
+func myAgentRowsSeenBy(param int) string {
+	return `
+	where ` + myAgentRootSeenBy("r.root_id", "$"+strconv.Itoa(param))
+}
+
+func myAgentMarksSeenBy(param int) string {
+	return `
+		  and ` + myAgentRootSeenBy("d.message_id", "$"+strconv.Itoa(param))
+}
+
+// myAgentAll is what a caller that sees every row sends, and myAgentHeld what one that does not
+// sends (myAgentPageQuery).
 var (
-	// myAgentRowsQuery reads the one-off roots holding a reply the caller has not read, and
-	// myAgentCountedRowsQuery the same rows with the state's own total beside each.
-	myAgentRowsQuery        = myAgentUnreadRoots + myAgentRowsSelect + myAgentRowsOrder
-	myAgentCountedRowsQuery = myAgentUnreadRoots + myAgentCountedRowsSelect + myAgentRowsOrder
-	// myAgentInboxRowsQuery reads every undismissed one-off root holding a session reply, read or
-	// not, and myAgentDismissedRowsQuery the dismissed ones, newest dismissal first, from the
-	// cursor in myAgentDismissedFromQuery's case.
-	myAgentInboxRowsQuery        = myAgentInboxRoots + myAgentRowsSelect + myAgentRowsOrder
-	myAgentCountedInboxRowsQuery = myAgentInboxRoots + myAgentCountedRowsSelect + myAgentRowsOrder
-	myAgentDismissedRowsQuery    = myAgentDismissedPage + myAgentRowsSelect
-	myAgentDismissedFromQuery    = myAgentDismissedFrom + myAgentRowsSelect
+	myAgentAll  = myAgentStatementsOf(everyRowSeen, everyRowSeen)
+	myAgentHeld = myAgentStatementsOf(myAgentRowsSeenBy, myAgentMarksSeenBy)
 )
 
-// myAgentPageQuery is the statement one state reads its Agent rows through: the cursor's own query
-// when a Dismissed page resumes from one, and the form that answers the state's total beside each
-// row when the read is counted. The Dismissed view is never counted, so it has no counted form.
-func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string {
+// The statements of myAgentAll by the names the plan tests explain them under.
+var (
+	myAgentRowsQuery             = myAgentAll.unread
+	myAgentCountedRowsQuery      = myAgentAll.unreadCounted
+	myAgentInboxRowsQuery        = myAgentAll.inbox
+	myAgentCountedInboxRowsQuery = myAgentAll.inboxCounted
+	myAgentDismissedRowsQuery    = myAgentAll.dismissedPage
+	myAgentDismissedFromQuery    = myAgentAll.dismissedFrom
+)
+
+// myAgentPageQuery is the statement one Agent read sends, myAgentHeld's where held and myAgentAll's
+// where not: the cursor's own query when a Dismissed page resumes from one, the forward read where
+// forward, and the form that answers the state's total beside each row when the read is counted.
+// The Dismissed view is never counted, so it has no counted form.
+func myAgentPageQuery(state string, from *myRepliesCursor, forward, counted, held bool) string {
+	statements := &myAgentAll
+	if held {
+		statements = &myAgentHeld
+	}
 	switch state {
 	case myRepliesStateInbox:
 		if counted {
-			return myAgentCountedInboxRowsQuery
+			return statements.inboxCounted
 		}
-		return myAgentInboxRowsQuery
+		return statements.inbox
 	case myRepliesStateDismissed:
-		if from != nil {
-			return myAgentDismissedFromQuery
+		switch {
+		case forward && from != nil:
+			return statements.dismissedBetween
+		case forward:
+			return statements.dismissedAfter
+		case from != nil:
+			return statements.dismissedFrom
 		}
-		return myAgentDismissedRowsQuery
+		return statements.dismissedPage
 	default:
 		if counted {
-			return myAgentCountedRowsQuery
+			return statements.unreadCounted
 		}
-		return myAgentRowsQuery
+		return statements.unread
 	}
 }
 

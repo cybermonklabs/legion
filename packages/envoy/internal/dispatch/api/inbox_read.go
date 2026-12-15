@@ -3,7 +3,6 @@ package api
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -72,14 +71,10 @@ import (
 // few columns of a thousand rows out of a table one login owns is a scan of the whole table, which
 // at INFRA-450's a14 seed is 101,540 rows read to mark 1,300. The owners are a term of their own
 // (`owned`), so the walk's `subjects` and the answer read them once.
-func inboxReplyMatchQuery(source, mark string) string {
-	return inboxReplyMatchQueryResolving(source, mark, refs.IssuePriorityResolved)
-}
-
-// inboxReplyMatchQueryResolving is inboxReplyMatchQuery narrowing by resolved, the priority each
-// thread's issue resolves to over refs.IssuePriorityJoinOn: refs.IssuePriorityResolved, or the one
-// a caller that does not see every row sees it resolve to (inboxReplyMatchHeld).
-func inboxReplyMatchQueryResolving(source, mark, resolved string) string {
+//
+// resolved is the priority each thread's issue resolves to over refs.IssuePriorityJoinOn, as the
+// caller is shown it (inboxReplyMatchOf).
+func inboxReplyMatchQuery(source, mark, resolved string) string {
 	return `
 	with recursive matched as materialized (
 		select u.thread_id, u.` + mark + `
@@ -111,24 +106,33 @@ func inboxReplyMatchQueryResolving(source, mark, resolved string) string {
 	order by o.thread_id`
 }
 
-// inboxReadReplyThreads reads the Reply threads one request marks: the caller's unread rows
-// (myRepliesUnread, read through user_threads_unread) whose newest reply is at or before the read
-// mark.
-var inboxReadReplyThreads = inboxReplyMatchQuery(myRepliesUnread, "replied_at")
-
-// inboxReplyMatchHeld is the form of each read of the threads a filtered request matches that a
-// caller that does not see every row runs, keyed by the read every other caller runs: the
-// mark-all's (inboxReadReplyThreads), the dismissal's and the restore's (inboxDismissReplyThreads,
-// inboxRestoreReplyThreads, api/inbox_dismiss.go). Each narrows by the priority the caller sees
-// each thread's issue resolve to (issuePrioritySeenBy), none where it comes from an issue the
-// caller does not see, which is the priority the Inbox shows the caller the row at
+// inboxReplyMatch is one read of the Reply threads a filtered request matches
+// (inboxReplyMatchQuery) in its two forms: all, which a caller that sees every row sends, and held,
+// which a caller that does not sends (readInboxReadThreads). held narrows by the priority the
+// caller sees each thread's issue resolve to (issuePrioritySeenBy), none where it comes from an
+// issue the caller does not see, which is the priority the Inbox shows the caller the row at
 // (myRepliesHidePriorities), so a narrowing to a priority reaches the rows shown under it and no
-// other. The viewer is bound at inboxReplyMatchViewer, which inboxReplyRowsSeen appends.
-var inboxReplyMatchHeld = map[string]string{
-	inboxReadReplyThreads:    inboxReplyMatchQueryResolving(myRepliesUnread, "replied_at", inboxReplyMatchSeen),
-	inboxDismissReplyThreads: inboxReplyMatchQueryResolving(myRepliesInbox, "replied_at", inboxReplyMatchSeen),
-	inboxRestoreReplyThreads: inboxReplyMatchQueryResolving(myRepliesDismissed, "dismissed_at", inboxReplyMatchSeen),
+// other. Its viewer is bound at inboxReplyMatchViewer, which inboxReplyRowsSeen appends.
+type inboxReplyMatch struct {
+	all, held string
 }
+
+// inboxReplyMatchOf is the read of source's rows by mark in both forms.
+func inboxReplyMatchOf(source, mark string) inboxReplyMatch {
+	return inboxReplyMatch{
+		all:  inboxReplyMatchQuery(source, mark, refs.IssuePriorityResolved),
+		held: inboxReplyMatchQuery(source, mark, inboxReplyMatchSeen),
+	}
+}
+
+// inboxReadReplies reads the Reply threads one request marks: the caller's unread rows
+// (myRepliesUnread, read through user_threads_unread) whose newest reply is at or before the read
+// mark. inboxReadReplyThreads is its form for a caller that sees every row, by the name the plan
+// tests explain it under.
+var (
+	inboxReadReplies      = inboxReplyMatchOf(myRepliesUnread, "replied_at")
+	inboxReadReplyThreads = inboxReadReplies.all
+)
 
 // inboxReplyMatchViewer is the parameter inboxReplyRowsSeen binds the viewer at in a read
 // readInboxReadThreads makes: the one after its eight arguments. inboxReplyMatchSeen is the
@@ -578,7 +582,7 @@ func (s *server) markInboxReadThreads(
 		return 0, nil, err
 	}
 	read, err := readInboxReadThreads(ctx, tx, actor, login,
-		inboxReadReplyThreads, inboxReadAgentThreads, readThrough, scope)
+		inboxReadReplies, inboxReadAgentThreads, readThrough, scope)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -652,22 +656,19 @@ func (s *server) commitInboxMarks(
 // (readInboxDismissThreads, api/inbox_dismiss.go) - which is why the two statements and the mark
 // are given to it rather than named in it. The mark is bound rather than read here, so it is
 // whatever the caller binds its own text as: the mark-all's string, the dismissal's *string. A
-// caller that does not see every row reads the Reply threads by the statement's held form
-// (inboxReplyMatchHeld).
+// caller that does not see every row reads the Reply threads by the read's held form
+// (inboxReplyMatch).
 func readInboxReadThreads(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, login string,
-	replyThreads, agentThreads string, mark any, scope inboxReadScope,
+	replyThreads inboxReplyMatch, agentThreads string, mark any, scope inboxReadScope,
 ) (inboxReadThreads, error) {
 	read := newInboxReadThreads()
 	if scope.wantsReplyThreads() {
+		statement := replyThreads.all
 		if viewerHidesRows(ctx) {
-			held, known := inboxReplyMatchHeld[replyThreads]
-			if !known {
-				return read, errors.New("read the inbox's threads: the statement has no form for a caller that does not see every row")
-			}
-			replyThreads = held
+			statement = replyThreads.held
 		}
-		if err := readInboxReplyRows(ctx, tx, &read, replyThreads,
+		if err := readInboxReplyRows(ctx, tx, &read, statement,
 			login, scope.issue, scope.artifact, mark,
 			scope.priorities, scope.priorityNone, scope.projects, scope.types); err != nil {
 			return read, err
