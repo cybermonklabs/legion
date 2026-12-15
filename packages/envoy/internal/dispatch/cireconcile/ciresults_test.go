@@ -10,10 +10,13 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -756,6 +759,45 @@ func TestAPassReadsAtMostCIResultsReadsPerPassRuns(t *testing.T) {
 		if stored, found := h.readOf(9000 - k); !found || stored.Outcome != specresults.ReadRecorded {
 			t.Fatalf("the record of run %d's read = %+v, %v; want recorded", 9000-k, stored, found)
 		}
+	}
+}
+
+// A server another test closes breaks no download of the stand-in's client. httptest.Server.Close,
+// which each parallel test's stand-in and storage run at their end, closes every idle connection of
+// http.DefaultTransport, and GitHub's redirect of a download carries no body, so the transport puts
+// its connection back among the idle ones (httptrace's PutIdleConn) before the download's call has
+// the redirect. Another test's server is closed at that moment, and the download still reads
+// storage's report.
+func TestAServerAnotherTestClosesBreaksNoDownload(t *testing.T) {
+	// Not parallel: the hook holds the connection's reader until the download returns, or for a
+	// second (time.After) where it does not. A client on http.DefaultTransport has its call end on
+	// the closed connection in that span, and a load that delayed that end past the second would
+	// let the defect pass.
+	h := newHarness(t, verdictAppID)
+	newCIResultsRuns(t, h)
+	token, err := h.reconciler.GitHub.RepositoryToken(h.ctx, gitHubOwner, gitHubName)
+	if err != nil {
+		t.Fatalf("mint a token for the download: %v", err)
+	}
+	returned := make(chan struct{})
+	var closedOther atomic.Bool
+	ctx := httptrace.WithClientTrace(h.ctx, &httptrace.ClientTrace{PutIdleConn: func(err error) {
+		if err != nil || !closedOther.CompareAndSwap(false, true) {
+			return
+		}
+		httptest.NewServer(http.NotFoundHandler()).Close()
+		select {
+		case <-returned:
+		case <-time.After(time.Second):
+		}
+	}})
+	zipped, status, _, err := h.reconciler.GitHub.ArtifactZip(ctx, token, gitHubOwner, gitHubName, 100001, 1<<20)
+	close(returned)
+	if !closedOther.Load() {
+		t.Fatal("no connection of the download went back among its transport's idle ones, so no other server was closed")
+	}
+	if err != nil || status != http.StatusOK || !bytes.Equal(zipped, runsReport(t)) {
+		t.Fatalf("the download answered status %d and %d bytes, %v; want storage's report at 200", status, len(zipped), err)
 	}
 }
 

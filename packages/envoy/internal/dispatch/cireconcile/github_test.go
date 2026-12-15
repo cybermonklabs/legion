@@ -668,6 +668,9 @@ var appKeyPEM = sync.OnceValues(func() (string, error) {
 // stamped from, so the wait it reads and records is exactly the one the stand-in names. Each call
 // it sends ends at the test's give-up and not at githubapp.RequestTimeout's 20 s of the wall
 // clock, so only the test's own step or its give-up ends a call the stand-in holds (stall).
+// It sends through a transport of its own: httptest.Server.Close, which every test's stand-in runs
+// at its end, closes the idle connections of http.DefaultTransport, and an answer with no body is
+// idle there before its call has it, so a parallel test's end would break the call.
 func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
 	text, err := appKeyPEM()
@@ -675,7 +678,10 @@ func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option
 		f.t.Fatalf("generate App key: %v", err)
 	}
 	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
-	defaults := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock),
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	f.t.Cleanup(transport.CloseIdleConnections)
+	defaults := []githubapp.Option{githubapp.WithHTTPClient(&http.Client{Transport: transport}),
+		githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock),
 		githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(f.t))}
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append(defaults, options...)...)
 	if err != nil {
