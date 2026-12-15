@@ -288,8 +288,10 @@ var identifierRouteWriteTables = map[string][][]string{
 	// the person's state event to the issue's project.
 	"PATCH /api/v2/me/marks/{kind}/{id}":       {identifierProjectEventWrites, {"user_agent_pin"}},
 	"PUT /api/v1/me/agents/{session_id}/state": {{"user_agent_pin"}},
-	// A new project takes its place in the project order (api's createProjectFrom).
+	// A new project takes its place in the project order (api's createProjectFrom, which both
+	// versions' creates run).
 	"POST /api/v1/projects": {{"project_rank_orders"}},
+	"POST /api/v2/projects": {{"project_rank_orders"}},
 	// A Legion daemon's setting resets the project's cursor in its transaction (legion's
 	// resetCursor), and its notice reaches the Legion intake (legion's Intake.SettingsChanged), whose
 	// whole read records legion_reads (legion's recordRead) and wakes the facts consumer, which
