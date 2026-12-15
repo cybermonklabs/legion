@@ -20,9 +20,8 @@ import (
 // out sorted, so one pass reads the same set in the same order whatever order the records arrived
 // in.
 //
-// The open gate starts this wait before the architect can start a child. Before it opens, the
-// root's first phase is not offered a slot; after it opens, each recorded member can wait for its
-// open children.
+// The wait starts at the gate's opening: before then the root's first phase is not offered a
+// slot, while after it opens each recorded member can wait for its open children.
 func ChildrenFirstCandidates(issues []Issue, gates map[string]TreeGate) []string {
 	byKey := make(map[string]Issue, len(issues))
 	for _, issue := range issues {
