@@ -196,7 +196,6 @@ var (
 	testHookBootPattern = regexp.MustCompile(`^[a-z0-9-]{1,12}$`)
 )
 
-// CheckTestHookBoot refuses a boot id that is not 1 to TestHookBootMax of a-z, 0-9 and -.
 func CheckTestHookBoot(boot string) error {
 	if !testHookBootPattern.MatchString(boot) {
 		return fmt.Errorf("a test boot id is 1 to %d of a-z, 0-9 and -, not %q", TestHookBootMax, boot)
@@ -204,8 +203,6 @@ func CheckTestHookBoot(boot string) error {
 	return nil
 }
 
-// TestHookName is the name of one invocation of the test-hook writer prefix in a process whose
-// boot id is boot, or its pid where boot is "": each call takes the next seq.
 func TestHookName(prefix, boot string) string {
 	if boot == "" {
 		boot = strconv.Itoa(os.Getpid())

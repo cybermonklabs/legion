@@ -307,12 +307,14 @@ func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {
 const replyBlockSlice = 250
 
 // replyBlockItemLimit is the most blocks an item may hold for its named blocks to be read in one
-// statement by its key (refs.ReplyBlockBounds.ItemBlocks); an item that holds more is read in
-// slices between reads of its version. That statement reads every block the item holds. It is the
-// largest count measured to read in at most 1.5 s at 0.687 ms a page: among 400,000 other comments
-// and blocks, analyzed, with every buffer emptied first, 640 blocks whose excerpts are each 480
-// four-byte characters, which TOAST stores apart, touched 2,070 pages on a generic plan (1.42 s)
-// and 1,951 on a custom one, and 704 touched 2,274 (1.56 s; Job linux2878-cl7-limit-xrpv2).
+// statement by its key (refs.ReplyBlockBounds.ItemBlocks), which stops one block past the limit;
+// an item that holds more is read in slices between reads of its version. It is the largest count
+// measured to read in at most 1.5 s at 0.687 ms a page, whole or stopped: among 400,000 other
+// comments and blocks, analyzed, with every buffer emptied first, and excerpts each 480 four-byte
+// characters, which TOAST stores apart, that statement read 640 blocks in 2,068 pages on a generic
+// plan (1.42 s) and 1,951 on a custom one, and stopped at 641 of an item of 8,192 in 2,074 and
+// 2,047 (Job linux2878-cl8-shipped-7b7gr); with no row bound, 704 blocks touched 2,274 (1.56 s;
+// Job linux2878-cl7-limit-xrpv2).
 const replyBlockItemLimit = 640
 
 // hydrateCommentReplyBlocks sets each comment's ReplyBlock, the block of its parent it answers

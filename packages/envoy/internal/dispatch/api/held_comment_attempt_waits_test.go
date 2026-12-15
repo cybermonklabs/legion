@@ -490,11 +490,8 @@ var commentAttemptWriterNames = map[string]string{
 	"refreshMentionClaims":            CommentClaimRefreshApplicationName,
 }
 
-// namedBoot is the boot id the naming tests give their servers (Deps.TestBootID).
 const namedBoot = "boot-7a"
 
-// invocationName matches the name one invocation of the writer prefix shows on a server whose boot
-// id is boot: <prefix>:<boot>:<seq>.
 func invocationName(prefix, boot string) *regexp.Regexp {
 	return regexp.MustCompile(`^` + regexp.QuoteMeta(prefix) + `:` + regexp.QuoteMeta(boot) + `:[1-9][0-9]*$`)
 }
