@@ -124,6 +124,7 @@ The key also changes nothing where words typed at the caret it leaves would chan
 The one block they may change is a paragraph that the key already left in the caret's item and that the typed words begin, as `b` in `- a`, `- ` and `  b`.
 So Enter at the end of `- a` changes nothing before an empty line and `  ===`, which typed words would make a heading; Enter between `a` and ` b` in `- a b` changes nothing before an empty line and indented code, where typed words would narrow the new item's content column and give the code a leading space; and Enter on the empty sub-item of `- P`, `  - B`, `  -` and `para` changes nothing, as typed words would take `para` into the lifted item.
 On the empty last item of a sublist whose parent item has blocks after that sublist, the newline key changes nothing.
+On an empty item that holds a sublist, such as the outer item of `- - `, the newline key puts a new empty item right before it, and the item keeps its sublist; a textarea changes nothing where each way of writing that new item would change a block after the sublist or read the split item otherwise.
 Dispatch nests an item at the parent item's content column, which the parent's marker and the whitespace after it set; under an empty parent with no task box, that is one column past its marker, however many spaces or tabs follow it.
 A standard `- ` marker adds two spaces.
 Tab stops are four columns apart.

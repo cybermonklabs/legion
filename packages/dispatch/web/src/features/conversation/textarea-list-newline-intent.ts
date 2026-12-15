@@ -1216,9 +1216,14 @@ function formFailure(
  *  where Dispatch's reading of `plain`, the plain form (`raw`), still holds indented code open at
  *  `empty`, the empty marker's place; row X1 where `intent` changes an empty item or adds an item
  *  whose marker line holds no words, and every form changes a block that stood after the item it
- *  names, even where an earlier block supplied its first failure. Undefined for any other case. */
+ *  names, even where an earlier block supplied its first failure. For the split of an empty item
+ *  that holds a sublist (`sublistSplit`), X1 also takes a form that fails check 1 or 2, the
+ *  readings of the items the intent names, where some form changes such a later block: the new
+ *  empty item right before the split item can take in its holder's next block. Undefined for any
+ *  other case. */
 function refusal(
   intent: NewlineIntent,
+  sublistSplit: boolean,
   failed: readonly { readonly failure: Failure }[],
   plain: string,
   raw: readonly ReadBlock[],
@@ -1229,6 +1234,13 @@ function refusal(
   const emptyOrBare =
     intent.kind === "lift" || intent.kind === "remove" || (intent.kind === "split" && intent.bare);
   if (emptyOrBare && failed.every(({ failure }) => failure.later)) return "X1";
+  if (
+    sublistSplit &&
+    failed.every(({ failure }) => failure.later || failure.check <= 2) &&
+    failed.some(({ failure }) => failure.later)
+  ) {
+    return "X1";
+  }
   return undefined;
 }
 
@@ -1382,7 +1394,12 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
     if (ownRead === undefined) failed.push({ failure: unplaced, form: "the own-line form" });
   }
   const empty = emptyMarkerAt(intent, names.item, plan.edits, plain, plan.caret);
-  if (refusal(intent, failed, plain, first.raw, empty) !== undefined) {
+  const sublistSplit =
+    intent.kind === "split" &&
+    intent.start &&
+    intent.words === undefined &&
+    before.box.find((block) => block.holder === names.item)?.kind === "listItem";
+  if (refusal(intent, sublistSplit, failed, plain, first.raw, empty) !== undefined) {
     return { caret, end: caret, start: caret, text: "" };
   }
   throw unlisted(

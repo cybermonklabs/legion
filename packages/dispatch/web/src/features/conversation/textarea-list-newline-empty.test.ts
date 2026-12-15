@@ -1398,6 +1398,36 @@ for (const [before, carets] of [
   }
 }
 
+// The newline key splits an empty item that holds a sublist: a new empty item goes right before it.
+// Where the item's holder holds a block after that sublist, the new empty item can take that block
+// in or change it, and Dispatch can read the split item otherwise. Where no form keeps every later
+// block, the key changes nothing, with the caret before the item's marker or right after it. So it
+// is on a line of two markers, in a quote, before a sublist indented with a tab, and where the
+// split would leave a later item standing nowhere.
+for (const [before, carets] of [
+  [`- a\n${"  - - \n    - -\n  b\n".repeat(3)}- end 6e8fa488-7688-4771-8a75-3619e04f53a8`, [6, 8]],
+  [
+    `- - a\n${"  - - \n    - -\n  b\n".repeat(3)}- end fc883bbc-ce91-4af5-a68f-b83e94f8ac65`,
+    [27, 29],
+  ],
+  [
+    `- - a\n${"  - - \n    - -\n  a\n  a\n      -\n".repeat(3)}- end 8ae57144-c018-4a7c-af0e-454ec738a79b`,
+    [39, 41],
+  ],
+  [`- a\n${"  - - \n\t- 1.\n  b\n".repeat(3)}- end af65e8a2-2eae-4122-ab84-57f4761b1f0c`, [6, 8]],
+  [
+    `> - a\n${">   - - \n>     - -\n>   a\n>   +\n".repeat(3)}- end e560752f-a71a-4990-a968-fc2ba0a9e679`,
+    [10, 12],
+  ],
+  ["   - a\n      - 1.\n    -\n       code\n   1)\n\t- 1.\n   1. a\n  # h", [13, 15]],
+] as const) {
+  for (const at of carets) {
+    test(`the newline key on an empty item that holds a sublist changes nothing where no split keeps its holder's later blocks: ${JSON.stringify(before)} at ${at}`, () => {
+      expect(pressNewline(before, at)).toEqual({ caret: at, text: before });
+    });
+  }
+}
+
 // On an empty item of a sublist with an item after it, the newline key takes the marker away, a
 // task's box with it, and leaves the line in the parent item at the parent's content column, as
 // the editor's Enter makes the item a paragraph of the parent. A blank line goes between that line
