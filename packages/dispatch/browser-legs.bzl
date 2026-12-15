@@ -9,7 +9,7 @@ def browser_legs(seconds, names, legs):
     number sorts into that leg.
 
     Args:
-      seconds: measured seconds of each group in the pull-request lane. A group with no
+      seconds: measured seconds of each group's test in the full lane, cold (its longest shard for a sharded group). A group with no
         measurement counts as the mean of the measured ones.
       names: the groups' names.
       legs: how many legs the unit's job runs.

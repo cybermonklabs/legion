@@ -149,8 +149,7 @@ The shard unit expands the six lane suites into their group test targets. The
 planner sorts those labels and gives the six legs contiguous runs of equal count
 (`tools/bazelci/cmd/bazel-shards/plan.go`, `share`), then keeps the groups a
 change reaches. Each group's label starts with the leg that
-`packages/dispatch/browser-legs.bzl` places it on, longest measured
-pull-request-lane time first onto the least loaded leg with room, so the sorted
+`packages/dispatch/browser-legs.bzl` places it on, longest measured full-lane cold time first onto the least loaded leg with room, so the sorted
 split puts it there and a pull request that reaches every group has legs of
 about equal length. The workflow starts only the legs that hold a selected
 group. A direct call uses all six suites, which hold the same legs.
