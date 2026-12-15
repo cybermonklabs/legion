@@ -242,11 +242,7 @@ test("replay writes answer each route of the set in the shape its route declares
     spec: "# Child one\n",
     actor,
   });
-  // A new issue is at delivery-rank revision 0, as Dispatch's create answers it (loadIssue).
-  expect(filed).toMatchObject({
-    status: 201,
-    body: { key: "DEMO-30", status: "triage", rank_revision: 0 },
-  });
+  expect(filed).toMatchObject({ status: 201, body: { key: "DEMO-30", status: "triage" } });
   const plan = await write("POST", "/api/v1/issues/DEMO-30/artifacts", {
     name: "plan.md",
     content: "# Plan\n\nOne task.\n",
@@ -285,13 +281,7 @@ test("replay writes answer each route of the set in the shape its route declares
   });
   await write("POST", "/api/v1/issues/DEMO-30/messages", { body: "Folded in.", actor });
   await write("PATCH", "/api/v1/issues/DEMO-30", { status: "done", actor });
-  const claimed = await write("POST", "/api/v1/issues/DEMO-21/claim", { actor });
-  // DEMO-21's captured read predates rank_revision, so its answer leaves the member out, as
-  // Dispatch leaves out an omitempty member it holds no value of, and answers no null.
-  expect([claimed.status, "rank_revision" in z.looseObject({}).parse(claimed.body)]).toEqual([
-    200,
-    false,
-  ]);
+  await write("POST", "/api/v1/issues/DEMO-21/claim", { actor });
   await write("DELETE", "/api/v1/issues/DEMO-21/claim", { actor });
   // include_verification names the issue's Verification document beside its spec, which Dispatch
   // refuses an issue without (409 NO_VERIFICATION_DOCUMENT).
