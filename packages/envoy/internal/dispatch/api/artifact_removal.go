@@ -42,8 +42,8 @@ const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 // (restoreNotAvailable), a live document's and one a database already holds marked deleted alike.
 // A restore would bring a deleted document back for a page of legion-envoy-v36.7.0, which holds
 // no count of a document's deletes, to send it the edits typed before or during the delete. The
-// caller and the path are answered first, as the restore of #6573 answered them: the body's actor
-// and the credential (correctionActor: no credential, a read-only token, a session the body does
+// caller and the path are answered first, as the restore of the marked delete answered them: the
+// body's actor and the credential (correctionActor: no credential, a read-only token, a session the body does
 // not name), a token that does not cover the document's project and an id Dispatch does not hold
 // 404 ARTIFACT_NOT_FOUND (beginRemovalWrite), and a file, an image and a file of an agent's
 // conversation 400 ARTIFACT_KIND_MISMATCH (deletedNotDocumentRefusal). The transaction those

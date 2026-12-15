@@ -829,7 +829,7 @@ func TestRestoreAnswersRestoreNotAvailable(t *testing.T) {
 		values ($1, '{"kind":"user","id":"alice"}', 'Which way?', $2::uuid, 'q1', 'resolved',
 			'{"kind":"document_deleted","reason":"Withdrawn by the delete of Marked notes.","actor":{"kind":"user","id":"bob"},"at":"2026-12-10T00:00:00Z"}')
 	`, issue.Key, marked.ID)
-	// Everything a restore of #6573 wrote, read whole: the two documents' rows, their nodes' state,
+	// Everything an earlier build's restore wrote, read whole: the two documents' rows, their nodes' state,
 	// every row of artifact_deletions and of the issue's asks, and the database's count of
 	// versions, stored updates and events of any type. A refusal that wrote any of them, a version
 	// or an event of another type among them, changes this.
