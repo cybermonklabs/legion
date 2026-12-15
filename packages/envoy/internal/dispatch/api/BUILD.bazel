@@ -2041,7 +2041,6 @@ go_test(
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
-        "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/dispatch/graphstore",

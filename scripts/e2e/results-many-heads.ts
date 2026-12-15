@@ -1061,10 +1061,10 @@ async function owedPulls(): Promise<Set<string>> {
 }
 
 /** Whether the cell's faults keep a read owed on the head, past every pass of its reconcile: the
- *  commit-pulls read of each commit 5(a), 5(b), 5(c) and 5(g) fail, and of #404's head under 5(f),
- *  whose read may land with #404's attribution left incomplete or stay owed; each comparison of
- *  the own repository under 5(d); and every read of the own repository under 5(b2), whose
- *  installation the rate limit holds. */
+ *  commit-pulls read of each commit 5(a), 5(b), 5(c) and 5(g) fail, and of pull request 404's head
+ *  under 5(f), whose read may land with that pull request's attribution left incomplete or stay
+ *  owed; each comparison of the own repository under 5(d); and every read of the own repository
+ *  under 5(b2), whose installation the rate limit holds. */
 function keptOwed(fault: FaultName | undefined, manifest: Manifest): (row: OwedRow) => boolean {
   const t = manifest.targets;
   const pulls = (keys: readonly string[]) => (row: OwedRow) =>

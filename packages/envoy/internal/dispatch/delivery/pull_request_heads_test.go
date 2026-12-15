@@ -68,6 +68,7 @@ func (a *Attributor) refreshHeadOnRealClock(
 	_, err := a.refreshPullRequestHead(ctx, clock.Real(), pool, client, broker, repoFull, number, now, false)
 	return err
 }
+
 // storedHead is one stored row as a test reads it: the shape every writer fills in
 // (PullRequestHead), plus the attribution_rule column, which is no field of it —
 // UpsertPullRequestHead binds AttributionRuleVersion itself, so only the row says which rule
