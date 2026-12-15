@@ -39,8 +39,8 @@ step must emit and keep, and is proved for `stepWorkflow`:
 
 `Cores.Daemon.WorkflowRun` states R9's `deadline_met` over runs of the routed step.
 
-The delivery core, publish results and listener confirmations are not events of this composition,
-and no event carries a notice (`table.go:27-30`).
+Publish results and listener confirmations are not events of this composition, and no event
+carries a notice (`table.go:27-30`).
 
 Each statement is a `def` over a routed step function, so a planted fault refutes it (`Faults/`).
 The statements that follow an entry through a step assume the table's invariant `Inv` (each
@@ -1852,7 +1852,7 @@ theorem ended_event {s : WorkflowState} {e : WorkflowEvent} {id : ID} (h : Ended
       by simp [c5Event, hk, show Workflow.EffectClose ≠ Workflow.EffectOpen by decide],
       Or.inl ⟨rfl, hid, ?_⟩⟩
     have hopened : OpenedKind id.kind := by
-      rcases hout with ⟨h1, -⟩ | ⟨h1, -⟩ | ⟨h1, -⟩ | ⟨h1, -⟩ <;> rw [h1] <;> decide
+      rcases hout with ⟨h1, -⟩ | ⟨h1, -⟩ <;> rw [h1] <;> decide
     exact (validOutcome_iff_r7 _ _ hopened).2 hout
   · exact ⟨f, hf, mootEvent (answerAt e) f.moot,
       by simp [c5Event, hk, show Workflow.EffectMoot ≠ Workflow.EffectOpen by decide,
