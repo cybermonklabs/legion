@@ -24,6 +24,7 @@ cut
 dash
 date
 dd
+df
 diff
 dirname
 docker
@@ -31,6 +32,7 @@ du
 echo
 env
 false
+file
 find
 flock
 gcc
@@ -53,6 +55,7 @@ kill
 ld
 ldd
 ln
+locale
 ls
 lscpu
 mkdir
@@ -97,6 +100,7 @@ shasum
 sleep
 sort
 split
+ssh
 ssh-keygen
 stat
 strace
@@ -109,6 +113,7 @@ tee
 timeout
 tmux
 touch
+tput
 tr
 true
 uname
@@ -116,6 +121,10 @@ uniq
 unshare
 unzip
 wc
+weed
+wget
+whoami
 xargs
+yes
 yq
 zsh

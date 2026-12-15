@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Reads, in the background, the files that `runtime-inputs runner` reads for LEGION_RUNNER_TOOLS, so
 # that on a fresh runner its first read of each comes from memory rather than the disk. setup-bazel
-# starts it at its first step, while it installs Bazel and restores the caches, and waits for DONE
-# before it computes the identities. It is only a warm-up: runtime-inputs reads every byte itself,
-# so this changes no key, and a file it misses is read from the disk.
+# starts it once it has decided the job uses the remote cache, before it installs Bazel and restores
+# the caches, and does not wait for it: if the disk is slow it can still be reading when the
+# identities are computed, or after setup-bazel ends, and it stops after its one pass. It is only a
+# warm-up: runtime-inputs reads every byte itself, so this changes no key, and a file it misses is
+# read from the disk.
 # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
 #
 # warm-runner-inputs.sh LIST DONE
 #   LIST  the runner's tool list (tools/bazelci/runtimeinputs/runner_tools.txt), one name a line
-#   DONE  the file it creates when it ends, however it ends
+#   DONE  the file it creates when it ends, however it ends; setup-bazel reports from it whether
+#         the warm-up had finished
 set -uo pipefail
 list=$1 done=$2
 trap 'touch "$done"' EXIT
