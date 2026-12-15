@@ -21,6 +21,7 @@ The Go side, in `internal/core/sessions`:
 - `step_lean_test.go`: `TestStepAgreesWithLean` (40 fixed seeds of 400 events), `FuzzStepAgreesWithLean`, and `TestGeneratorReachesEveryInput`, which fails when the fixed seeds stop reaching an event kind, an effect kind, a process state, an operation phase, an operation that keeps a volume, or a `release_kept` that releases one.
 - `cases_lean_test.go`: the fixed cases (the stall rows L7, L8 and L12, v-live-n3, and the kept-volume and other-volume cases of B9), compared with the copy, and the Go planted faults.
 - `roundtrip_lean_test.go`: the round trip of every type through the copy, with a planted swap.
+- `leancopy/speed_faults_lean_test.go`: checks both the short and ready-worker L7 and L12 refutations and their unchanged-step controls.
 - The acceptance tests LEGION keeps beside its own tests: `late_admitted_lean_test.go`, `controller_want_lean_test.go`, `wait_subject_lean_test.go`, `other_volume_lean_test.go`, `older_manifest_lean_test.go`.
 
 `entries/step-sessions.json` names the modules, the archive, the theorems with their tests and the faults that `ci-job-lean-cores` checks.

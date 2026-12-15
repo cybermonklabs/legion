@@ -78,10 +78,11 @@
 //     as, its Role, the Claim its start runs under, Implements, whether its plan step's recorded
 //     type is implementation, the type a return reads (Walk.returnTarget reads the plan's steps,
 //     not a run's), and Attests, whether its step attests its task's inputs (record.AttestingStep:
-//     a testing or review step that is neither the acceptance nor an owner's), and Lost, why no
-//     role may start it, in the engine's words (Walk.lostWork: a role the deployment and the plan
-//     no longer define, or a plan role on a model the deployment does not list), "" where a role
-//     may. Steps stand first on a line; the retro and the merge, where a line holds them, stand
+//     a testing or review step that is neither the acceptance nor an owner's); Agent and ClaimAgent,
+//     the plan's logical agent and the agent of the claim that runs it (record.PlaceAgents); and
+//     Lost, why no role may start it (Walk.lostWork). AgentHeldByChildren says the issue's children
+//     wait holds the task's current start (record.StartHeldByChildren). Steps stand first on a line;
+//     the retro and the merge, where a line holds them, stand
 //     after its last step. A place whose phase is neither retro nor merging is a step place. An
 //     issue with no plan rows is one task, ID "", whose line is the default steps.
 //   - Runs, by (Task, Place, Role, Entry): each start of a step: its Claim, the Entry it raised, one
@@ -98,6 +99,17 @@
 //     runner may load only the entry of the event's key: Step reads no other.
 //   - Owed, by Effect: each task owed to a claim whose wait is open: the effect that owed it (also
 //     its obligation's episode), the Claim, and the Task, Place, Role and Entry of the run it is for.
+//   - AgentWaiters, by (Since, Task, Episode): the issue's agent waiters in the record's FIFO order
+//     (StepWaitSince, task), including legacy waiters whose Episode is 0. Each names Generation,
+//     Task, Place, Role, Claim, planned Agent and actual ClaimAgent, Since, whether children hold
+//     its start, and for a core-owned waiter its Episode (the await_agent effect's id) and Start
+//     (the Owe payload). The runner keeps a core-owned await_agent until its Close or Moot and loads
+//     it even if the record has already cleared StepWait, so withdrawal cannot orphan the wait.
+//   - RunningAgents, by Task, and RunningAgentsKnown: the current record's running-step snapshot,
+//     including held steps, with each step's planned Agent, actual ClaimAgent and ChildrenHeld
+//     (record.RunningSteps, record.StartHeldByChildren). Known distinguishes a read that found none
+//     from a pure caller that did not supply this snapshot; the latter derives reservations from
+//     Tasks. Each move updates this derived snapshot inside the step; the runner reloads it.
 //   - LastEffect.
 //   - PlanRoles: the roles the plan in force defines (record.StoredPlan.Roles), sorted.
 //   - RoundCap: review_round_cap (the engine's Config.ReviewRoundCap); 0 is no cap.
@@ -187,6 +199,11 @@
 //   - WorkPoint (NewWorkPoint): the composed step reached the work point of an obligation this core
 //     opened; Point names its Kind, Subject and Episode.
 //   - Restart (NewRestart): the runner started again.
+//   - AgentAvailable (NewAgentAvailable): after a run ends or a task changes, the runner loads the
+//     current issue, running steps and ordered waiters and asks the core to reconcile and hand on
+//     the agents. AgentGeneration is the fact's generation; a stale generation does nothing.
+//   - AgentWaitsWithdrawn (NewAgentWaitsWithdrawn): a lifecycle fact withdraws the retained waits
+//     of AgentGeneration, with AgentWithdrawal RunEnd, Backlog or ProjectPause.
 //   - PullRequest (NewPullRequest): an opened, a reopen or a synchronize of a pull request whose
 //     handler reaches the task's implementing step (workflow's pullRequestOpened and
 //     pullRequestSynchronized), applied after that handler's write of the record. Task, the task
@@ -225,10 +242,12 @@
 //     phase-finished; or "awaiting-children", the wait on open children (the architect, the phase
 //     left, the report's Summary and Verdict, Why), in place of the move's phase-finished. None opens
 //     an obligation.
-//   - await_agent: Owe names the start a step's busy agent holds in place of owing it (Claim, Role,
-//     Task, Place, Phase, MovedBack, Report and Reason, Entry 0): the runner keeps it on the task's
-//     row, as the engine's waitForAgent does (record.Store.KeepWaitedStart), and the engine starts
-//     it when the agent is free. It opens no wait.
+//   - await_agent: Owe names the start a step's busy agent holds (Claim, Role, Task, Place, Phase,
+//     MovedBack, Report and Reason, Entry 0). AgentWait keeps its Generation, Since, logical Agent
+//     and actual ClaimAgent even if the task row later disappears or clears its wait. The runner
+//     keeps the original start, including its pull selection and readmission, and the core opens a
+//     bounded start obligation. A later owe_task with FromAgentWait starts that same kept work, not
+//     a reconstruction of it.
 //   - await_children: Owe names the start a wait on open children holds in place of owing it: Claim,
 //     Role, Task, Place, Phase, MovedBack and Report, Entry 0, since no entry is raised. The runner
 //     writes the issue's wait (record.Issue.SetChildrenWait) from ChildrenWait, with the task that
@@ -244,15 +263,18 @@
 //     failed its attestation.
 //   - open: Open tells the composed step a wait began: Kind "step" for an owed task, Subject
 //     "<issue>/<task>/<place>/<role>/<entry>" of the run it is for, Episode the owe effect's id,
-//     Owner the issue's Owner, WorkLimit core.DeliverBound; or Kind "notice" for the notice of a stop
-//     that a failed step made, Subject "<issue>/<task>", Episode the stop effect's id, Owner the
-//     issue's Owner, WorkLimit core.NoticeBound. Until is 0. Each owe effect is followed by its open,
-//     but an owe_entry of a task Owed still holds (rule 8c), and that stop by its open.
+//     WorkLimit core.DeliverBound; Kind "start" for a busy agent's held start, Subject
+//     "<issue>/<task>/<place>/<role>/agent-wait", Episode the await_agent effect's id, WorkLimit
+//     core.StartBound; or Kind "notice" for the notice of a stop, Subject
+//     core.WorkflowNoticeSubject(issue, task), Episode the stop effect's id, WorkLimit
+//     core.NoticeBound. Owner is the issue's Owner; Until is 0. Each new owe and held start is
+//     followed by its open, but an owe_entry of a task Owed still holds (rule 8c); a stop is followed
+//     by its open.
 //   - close: Close tells the composed step an owed task's wait ended in its work: Outcome
-//     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first).
-//   - moot: Moot tells the composed step an owed task's wait was withdrawn, By one of the shared
-//     leaf's withdrawals: core.TaskStopped (a failed step stopped its task, "task stopped" below) or
-//     core.EntrySuperseded (its place was entered again, "entry superseded" below).
+//     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first); or a
+//     held start's wait ended in "started" when its agent became free and its entry was raised.
+//   - moot: Moot withdraws an obligation with the shared leaf's reason, including TaskStopped,
+//     EntrySuperseded, TaskWithdrawn, NoLongerWanted, RunEnd, Backlog and ProjectPause.
 //   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
 //     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
 //     technical review waits for.
@@ -308,12 +330,18 @@
 // Effect no owed task holds changes nothing. Restart changes nothing and emits nothing: no field
 // lives only in memory, and the runner carries the effects it committed.
 //
-// WorkPoint changes nothing and emits nothing, whatever obligation it names. A step's wait ends only
-// at its outcome (closed as delivered or advanced) or by a moot, never at its work point. Sending
-// the owed task again is the delivery core's, under the one delivery id of the task's entry, so a
-// second owe here would hand delivery the same task twice. A wait no longer open, and a stop's
-// notice, leave nothing for this core to do. The composed step applies this step first and then
-// tells the owner of a wait still open.
+// A WorkPoint of a step's delivery wait changes nothing: delivery resends under the entry's single
+// delivery id. A WorkPoint of an agent-wait start rechecks only that start against the current
+// agent and FIFO snapshot: if it can start, Close (started) ends its wait and owe_task opens its
+// step wait; otherwise it emits nothing, so the composed step tells the owner of the still-open
+// wait. An unknown or already ended work point changes nothing.
+//
+// AgentAvailable reconciles retained starts: a stopped, removed, superseded or changed-claim task
+// moots its old start; a prior generation moots it by RunEnd. If the tree does not linger, eligible
+// core-owned waiters start in Since/task order. A running step or an earlier eligible legacy or
+// core waiter sharing either the logical agent or claim agent blocks it; a start held by children
+// does not. AgentWaitsWithdrawn moots the named generation's core-owned starts on an actual run
+// end, backlog or project pause. Duplicate events cannot start or withdraw an ended wait again.
 //
 // A Report r at time t is judged by the first of these rules that answers. A refusal marked spent
 // adds (r.Key, r.Body) to Applied, so the same report again is already recorded; an unspent one does
@@ -513,10 +541,10 @@
 // place a return goes to (0 for a stop and a return of the inputs), and Commit row's Commit, or the
 // Head of row's review Decision where T left reviewing on a decision.
 // A step place, not the owner's and not the merge, of a task of a plan waits for its agent instead
-// of being entered where the step's claim is busy (the engine's waitForAgent): another task runs a
-// step under that claim with no wait, or already waits for it. T's Wait becomes "agent"; no row is
-// cleared, no entry rises and no task is owed; await_agent names the start; and the move's
-// phase-finished notice follows.
+// of being entered where another task runs under either the same logical agent or the same claim
+// agent, or already waits for one. Its old completion is cleared, T's Wait becomes "agent",
+// await_agent keeps the start and opens its bounded start obligation, and the move's phase-finished
+// notice follows; no entry rises and no task is owed until the agent is free.
 // To enter a place, where the move holds no start there: its role's row there loses its completion
 // (Commit, Verdict, Summary, Record, Version, Report, Session, Completed, FailedTasks, Decision,
 // Rating, Reason) and keeps its Claim, ReviewedHead and Reviews; where the issue's key is an issue

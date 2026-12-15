@@ -82,6 +82,11 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 			for _, o := range c.start.Owed {
 				opened[episodeOf(ObligationStep, subjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))] = true
 			}
+			for _, w := range c.start.AgentWaiters {
+				if w.Episode != 0 {
+					opened[episodeOf("start", fmt.Sprintf("%s/%s/%d/%s/agent-wait", c.start.Issue, w.Task, w.Place, w.Role), int64(w.Episode))] = true
+				}
+			}
 			s := c.start
 			for i, st := range c.steps {
 				next, effects := Step(s, st.event)
@@ -398,14 +403,51 @@ func waitsForReviewer(start State) State {
 		s.Rows = append(s.Rows, testedRow(200))
 		s.MovedAt = 200
 		s.Tasks[0].At, s.Tasks[0].Wait = 4, WaitAgent
-		s.LastEffect = 3
+		s.AgentWaiters = []AgentWaiter{{Generation: 3, Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer,
+			ClaimAgent: cReviewer, Since: 200, Episode: 1, Start: Owe{Claim: cReviewer, Role: Reviewer, Task: "a",
+				Place: 4, Phase: Reviewing, Report: testHandoff(VerdictPass, "tests pass", testBody)}}}
+		s.LastEffect = 4
 	})
 }
 
 func awaitReviewer() []Effect {
 	return []Effect{{ID: 1, Kind: EffectAwaitAgent, Owe: Owe{Claim: cReviewer, Role: Reviewer, Task: "a", Place: 4, Phase: Reviewing,
-		Report: testHandoff(VerdictPass, "tests pass", testBody)}},
-		finished(2, "a", 3, Tester, Testing, "tests pass", VerdictPass), testerEnd(3, 1, ResultPassed, 0)}
+		Report: testHandoff(VerdictPass, "tests pass", testBody)}, AgentWait: AgentWaitIdentity{Generation: 3, Since: 200, ClaimAgent: cReviewer}},
+		{ID: 2, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, Owner: owner, WorkLimit: core.StartBound}},
+		finished(3, "a", 3, Tester, Testing, "tests pass", VerdictPass), testerEnd(4, 1, ResultPassed, 0)}
+}
+
+// freedReviewer is the persisted wait after the other task has stopped occupying the agent.
+func freedReviewer() State {
+	return with(waitsForReviewer(busyReviewer("")), func(s *State) { s.Tasks[1].State = TaskDone })
+}
+
+func reviewerResumed(start State) State {
+	return with(start, func(s *State) {
+		s.Tasks[0].Wait = ""
+		s.AgentWaiters = nil
+		s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
+		s.Owed = []Owed{{Effect: 6, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
+		s.LastEffect = 7
+	})
+}
+
+func resumedReviewerEffects() []Effect {
+	owe := oweReviewer()
+	owe.ID = 6
+	owe.Owe.FromAgentWait = true
+	return []Effect{
+		{ID: 5, Kind: EffectClose, Close: core.Close{Kind: "start", Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, Outcome: core.Started}},
+		owe,
+		openStep(7, reviewerSubject, 6),
+	}
+}
+
+func olderLegacyReviewer() State {
+	return with(waitsForReviewer(busyReviewer(WaitAgent)), func(s *State) {
+		s.AgentWaiters = append([]AgentWaiter{{Generation: 3, Task: "m", Place: 1, Role: Reviewer,
+			Claim: cReviewer, ClaimAgent: cReviewer, Since: 100}}, s.AgentWaiters...)
+	})
 }
 
 // reviewerEnd is the end, with result, of task a's reviewer run of entry 1, its completion's record
@@ -995,6 +1037,254 @@ func sequences() []sequence {
 			control: "a task that waits for the agent does not hold it",
 			start:   busyReviewer(WaitAgent),
 			steps:   []step{{NewReport(200, testerPass()), waitsForReviewer(busyReviewer(WaitAgent)), awaitReviewer()}},
+		},
+		{
+			name:    "a busy agent that never becomes available leaves the bounded start obligation open at its work point",
+			control: "the busy wait has no bounded start open, or its work point ends it",
+			start:   busyReviewer(""),
+			steps: []step{
+				{NewReport(200, testerPass()), waitsForReviewer(busyReviewer("")), awaitReviewer()},
+				{NewWorkPoint(300, "start", "LEG-7/a/4/reviewer/agent-wait", 1), waitsForReviewer(busyReviewer("")), nil},
+				{NewAgentAvailable(400, 3), waitsForReviewer(busyReviewer("")), nil},
+			},
+		},
+		{
+			name:    "an agent becoming available starts its oldest core-owned waiter once and closes that waiting start",
+			control: "a freed agent starts no waiting task, closes no waiting start, or starts it twice",
+			start:   freedReviewer(),
+			steps: []step{
+				{NewAgentAvailable(500, 3), reviewerResumed(freedReviewer()), resumedReviewerEffects()},
+				{NewAgentAvailable(600, 3), reviewerResumed(freedReviewer()), nil},
+			},
+		},
+		{
+			name:    "a work point starts its freed agent waiter when the run-end event was missed",
+			control: "the free start stays waiting at its work point, or starts without closing its original obligation",
+			start:   freedReviewer(),
+			steps: []step{
+				{NewWorkPoint(500, "start", "LEG-7/a/4/reviewer/agent-wait", 1), reviewerResumed(freedReviewer()), resumedReviewerEffects()},
+				{NewAgentAvailable(600, 3), reviewerResumed(freedReviewer()), nil},
+			},
+		},
+		{
+			name:    "a stopped task whose record cleared its agent wait withdraws the retained start once",
+			control: "clearing the record's wait or stopping the task leaves its core-owned obligation open or restarts it",
+			start:   with(freedReviewer(), func(s *State) { s.Tasks[0].State, s.Tasks[0].Wait = TaskStopped, "" }),
+			steps: []step{
+				{NewAgentAvailable(500, 3), with(freedReviewer(), func(s *State) {
+					s.Tasks[0].State, s.Tasks[0].Wait = TaskStopped, ""
+					s.AgentWaiters = nil
+					s.LastEffect = 5
+				}), []Effect{{ID: 5, Kind: EffectMoot, Moot: core.Moot{Kind: "start",
+					Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, By: core.TaskStopped}}}},
+				{NewAgentAvailable(600, 3), with(freedReviewer(), func(s *State) {
+					s.Tasks[0].State, s.Tasks[0].Wait = TaskStopped, ""
+					s.AgentWaiters = nil
+					s.LastEffect = 5
+				}), nil},
+			},
+		},
+		{
+			name:    "a children-held task moved away from its agent wait withdraws the superseded start",
+			control: "the children hold hides the task's replacement and leaves the old start open",
+			start: with(freedReviewer(), func(s *State) {
+				s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].AgentHeldByChildren = 3, "", true
+				s.AgentWaiters[0].ChildrenHeld = true
+			}),
+			steps: []step{{NewAgentAvailable(500, 3), with(freedReviewer(), func(s *State) {
+				s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].AgentHeldByChildren = 3, "", true
+				s.AgentWaiters = nil
+				s.LastEffect = 5
+			}), []Effect{{ID: 5, Kind: EffectMoot, Moot: core.Moot{Kind: "start",
+				Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, By: core.EntrySuperseded}}}}},
+		},
+		{
+			name:    "a changed waiting claim withdraws the start rather than starting under the old claim",
+			control: "the hand-on starts an agent wait whose claim has changed",
+			start:   with(freedReviewer(), func(s *State) { s.Tasks[0].Line[3].Claim = "LEG-7/new-reviewer" }),
+			steps: []step{{NewAgentAvailable(500, 3), with(freedReviewer(), func(s *State) {
+				s.Tasks[0].Line[3].Claim = "LEG-7/new-reviewer"
+				s.AgentWaiters = nil
+				s.LastEffect = 5
+			}), []Effect{{ID: 5, Kind: EffectMoot, Moot: core.Moot{Kind: "start",
+				Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, By: core.NoLongerWanted}}}}},
+		},
+		{
+			name:    "an older legacy waiter prevents a core-owned waiter overtaking it",
+			control: "the hand-on ignores an earlier legacy waiter",
+			start:   olderLegacyReviewer(),
+			steps:   []step{{NewAgentAvailable(500, 3), olderLegacyReviewer(), nil}},
+		},
+		{
+			name:    "an older legacy waiter on the same planned agent blocks a different claim",
+			control: "the hand-on matches only the claim and ignores the shared planned agent",
+			start: with(olderLegacyReviewer(), func(s *State) {
+				s.AgentWaiters[0].Claim, s.AgentWaiters[0].ClaimAgent = "LEG-7/other", "other"
+				s.AgentWaiters[0].Agent, s.AgentWaiters[1].Agent = "shared", "shared"
+				s.AgentWaiters[1].ClaimAgent = "reviewer"
+				s.Tasks[0].Line[3].Agent, s.Tasks[0].Line[3].ClaimAgent = "shared", "reviewer"
+				s.Tasks[1].Line[0].Agent, s.Tasks[1].Line[0].ClaimAgent, s.Tasks[1].Line[0].Claim = "shared", "other", "LEG-7/other"
+			}),
+			steps: []step{{NewAgentAvailable(500, 3), with(olderLegacyReviewer(), func(s *State) {
+				s.AgentWaiters[0].Claim, s.AgentWaiters[0].ClaimAgent = "LEG-7/other", "other"
+				s.AgentWaiters[0].Agent, s.AgentWaiters[1].Agent = "shared", "shared"
+				s.AgentWaiters[1].ClaimAgent = "reviewer"
+				s.Tasks[0].Line[3].Agent, s.Tasks[0].Line[3].ClaimAgent = "shared", "reviewer"
+				s.Tasks[1].Line[0].Agent, s.Tasks[1].Line[0].ClaimAgent, s.Tasks[1].Line[0].Claim = "shared", "other", "LEG-7/other"
+			}), nil}},
+		},
+		{
+			name:    "the authoritative running-step snapshot can hold an agent whose task is not otherwise running",
+			control: "the hand-on ignores a held running step in the record's snapshot",
+			start: with(freedReviewer(), func(s *State) {
+				s.RunningAgentsKnown = true
+				s.RunningAgents = []AgentOccupant{{Task: "m", ClaimAgent: cReviewer}}
+			}),
+			steps: []step{{NewAgentAvailable(500, 3), with(freedReviewer(), func(s *State) {
+				s.RunningAgentsKnown = true
+				s.RunningAgents = []AgentOccupant{{Task: "m", ClaimAgent: cReviewer}}
+			}), nil}},
+		},
+		{
+			name:    "an empty authoritative running-step snapshot frees the agent even if a task's stale standing looks running",
+			control: "the hand-on treats task standing as a running step after the record says none",
+			start: with(freedReviewer(), func(s *State) {
+				s.RunningAgentsKnown = true
+				s.Tasks[1].State = TaskRunning
+			}),
+			steps: []step{{NewAgentAvailable(500, 3), with(reviewerResumed(freedReviewer()), func(s *State) {
+				s.RunningAgentsKnown = true
+				s.Tasks[1].State = TaskRunning
+				s.RunningAgents = []AgentOccupant{{Task: "a", ClaimAgent: cReviewer}}
+			}), resumedReviewerEffects()}},
+		},
+		{
+			name:    "a parent held before a retro beside its merge still reserves its implementation agent",
+			control: "the fallback running-step read ignores the held retro beside the merge",
+			start: with(freedReviewer(), func(s *State) {
+				s.Tasks[0].Line[3].Agent = "shared"
+				s.AgentWaiters[0].Agent = "shared"
+				s.Tasks[1] = Task{ID: "m", At: 2, State: TaskHeldForChildren, Line: []LineStep{
+					{Phase: Implementing, Role: Implementer, Claim: "LEG-7/other", Agent: "shared", Implements: true},
+					{Phase: Merging, Role: Merger, Claim: cMerger},
+				}}
+			}),
+			steps: []step{{NewAgentAvailable(500, 3), with(freedReviewer(), func(s *State) {
+				s.Tasks[0].Line[3].Agent = "shared"
+				s.AgentWaiters[0].Agent = "shared"
+				s.Tasks[1] = Task{ID: "m", At: 2, State: TaskHeldForChildren, Line: []LineStep{
+					{Phase: Implementing, Role: Implementer, Claim: "LEG-7/other", Agent: "shared", Implements: true},
+					{Phase: Merging, Role: Merger, Claim: cMerger},
+				}}
+			}), nil}},
+		},
+		{
+			name:    "the oldest core-owned waiter starts first and holds the shared agent against the next waiter",
+			control: "a hand-on starts both waiters for one agent, or starts the later waiter first",
+			start: with(freedReviewer(), func(s *State) {
+				s.Tasks = append(s.Tasks, Task{ID: "n", At: 1, State: TaskRunning, Wait: WaitAgent,
+					Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}})
+				s.AgentWaiters = append(s.AgentWaiters, AgentWaiter{Generation: 3, Task: "n", Place: 1, Role: Reviewer,
+					Claim: cReviewer, ClaimAgent: cReviewer, Since: 250, Episode: 5,
+					Start: Owe{Claim: cReviewer, Task: "n", Place: 1, Role: Reviewer, Phase: Reviewing}})
+				s.LastEffect = 6
+			}),
+			steps: []step{{NewAgentAvailable(500, 3), with(freedReviewer(), func(s *State) {
+				s.Tasks[0].Wait = ""
+				s.Tasks = append(s.Tasks, Task{ID: "n", At: 1, State: TaskRunning, Wait: WaitAgent,
+					Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}})
+				s.AgentWaiters = []AgentWaiter{{Generation: 3, Task: "n", Place: 1, Role: Reviewer,
+					Claim: cReviewer, ClaimAgent: cReviewer, Since: 250, Episode: 5,
+					Start: Owe{Claim: cReviewer, Task: "n", Place: 1, Role: Reviewer, Phase: Reviewing}}}
+				s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
+				s.Owed = []Owed{{Effect: 8, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
+				s.LastEffect = 9
+			}), []Effect{
+				{ID: 7, Kind: EffectClose, Close: core.Close{Kind: "start", Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, Outcome: core.Started}},
+				{ID: 8, Kind: EffectOweTask, Owe: Owe{Claim: cReviewer, Role: Reviewer, Task: "a", Place: 4, Phase: Reviewing,
+					Entry: 1, Report: testHandoff(VerdictPass, "tests pass", testBody), FromAgentWait: true}},
+				openStep(9, reviewerSubject, 8),
+			}}},
+		},
+		{
+			name:    "a work point for another start cannot release this agent wait",
+			control: "the core ignores the work point's complete obligation identity",
+			start:   freedReviewer(),
+			steps:   []step{{NewWorkPoint(500, "start", "LEG-7/other/4/reviewer/agent-wait", 1), freedReviewer(), nil}},
+		},
+		{
+			name:    "a legacy waiter held by children does not block a later core-owned waiter",
+			control: "the hand-on treats a children-held waiter as occupying the agent",
+			start: with(olderLegacyReviewer(), func(s *State) {
+				s.Tasks[1].AgentHeldByChildren = true
+				s.AgentWaiters[0].ChildrenHeld = true
+			}),
+			steps: []step{{NewAgentAvailable(500, 3), with(olderLegacyReviewer(), func(s *State) {
+				s.Tasks[1].AgentHeldByChildren = true
+				s.AgentWaiters = []AgentWaiter{{Generation: 3, Task: "m", Place: 1, Role: Reviewer,
+					Claim: cReviewer, ClaimAgent: cReviewer, Since: 100, ChildrenHeld: true}}
+				s.Tasks[0].Wait = ""
+				s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
+				s.Owed = []Owed{{Effect: 6, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}
+				s.LastEffect = 7
+			}), resumedReviewerEffects()}},
+		},
+		{
+			name:    "a project pause withdraws the retained start of an agent wait without starting it",
+			control: "a project pause leaves the waiting start open",
+			start:   freedReviewer(),
+			steps: []step{{NewAgentWaitsWithdrawn(500, 3, core.ProjectPause), with(freedReviewer(), func(s *State) {
+				s.AgentWaiters = nil
+				s.LastEffect = 5
+			}), []Effect{{ID: 5, Kind: EffectMoot, Moot: core.Moot{Kind: "start",
+				Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, By: core.ProjectPause}}}}},
+		},
+		{
+			name:    "a wait left by an earlier generation is withdrawn and never started in the new generation",
+			control: "the reconciliation starts an old generation's wait or forgets its withdrawal",
+			start:   with(freedReviewer(), func(s *State) { s.Generation = 4 }),
+			steps: []step{
+				{NewAgentAvailable(500, 4), with(freedReviewer(), func(s *State) {
+					s.Generation = 4
+					s.AgentWaiters = nil
+					s.LastEffect = 5
+				}), []Effect{{ID: 5, Kind: EffectMoot, Moot: core.Moot{Kind: "start",
+					Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, By: core.RunEnd}}}},
+				{NewAgentAvailable(600, 4), with(freedReviewer(), func(s *State) {
+					s.Generation = 4
+					s.AgentWaiters = nil
+					s.LastEffect = 5
+				}), nil},
+			},
+		},
+		{
+			name:    "a stale generation's run-end event cannot start the current generation's waiter",
+			control: "the hand-on ignores the event's generation",
+			start:   freedReviewer(),
+			steps:   []step{{NewAgentAvailable(500, 2), freedReviewer(), nil}},
+		},
+		{
+			name:    "a person's review decision made while its agent was busy survives the eventual start",
+			control: "starting a waited reviewer clears a person's decision",
+			start: with(freedReviewer(), func(s *State) {
+				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer,
+					Decision: ReviewDecision{State: DecisionApproved, Head: "h2", Person: true}})
+			}),
+			steps: []step{{NewAgentAvailable(500, 3), with(reviewerResumed(freedReviewer()), func(s *State) {
+				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer,
+					Decision: ReviewDecision{State: DecisionApproved, Head: "h2", Person: true}})
+			}), resumedReviewerEffects()}},
+		},
+		{
+			name:    "a review App decision made while its agent was busy is not a decision of the start",
+			control: "starting a waited reviewer keeps a review App decision",
+			start: with(freedReviewer(), func(s *State) {
+				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer,
+					Decision: ReviewDecision{State: DecisionApproved, Head: "h2"}})
+			}),
+			steps: []step{{NewAgentAvailable(500, 3), with(reviewerResumed(freedReviewer()), func(s *State) {
+				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer})
+			}), resumedReviewerEffects()}},
 		},
 		{
 			name:    "a restart between events keeps every record and owed task",

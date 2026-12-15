@@ -3,7 +3,7 @@ body: |-
   The wake pacing is off unless `worker_wakes_per_minute` is set. A positive rate bounds the
   wakes the daemon causes a minute. A project pause and resume work with no rate set, and the
   resume releases held work at once. A deployment can set a rate before it resumes a large
-  project. Contract entry 20261212154642 (`pause-without-pacing`) records that change.
+  project. Contract entry 20261215012627 (`pause-without-pacing`) records that change.
 
   At a new plugin contract the daemon relaunches only its managed controller at once. A session
   in a turn is relaunched when that turn ends, and an idle session moves to the current plugin
@@ -20,7 +20,7 @@ body: |-
   contract <got>; this daemon requires <want>: the daemon relaunches this process onto the
   current plugin now; a session on another plugin contract that does not register again is
   served until the daemon's next task to it, which relaunches it". Contract entry
-  20261212205340 (`lazy-plugin-relaunch`) records the relaunch rule and that answer.
+  20261215013210 (`lazy-plugin-relaunch`) records the relaunch rule and that answer.
 
   At its start the daemon logs each held catch-up row it restores, with `row`, `issue` and
   `heldFrom`, before `legion daemon started`. A catch-up's `supervise: wake ran` line names its
