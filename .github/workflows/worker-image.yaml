@@ -1,4 +1,7 @@
 name: Worker Image
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 on:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-workflow-has-build-only-and-attest-only-calls
@@ -68,6 +71,11 @@ on:
         default: ""
       pi_envoy_version:
         description: Optional resolved @sjawhar/pi-envoy version to link into the smoke-tested binary and to set as /opt/legion/pi-envoy's manifest version in the image; a dispatch whose commit's sha- tag already names an image keeps that image and links nothing it passed
+        type: string
+        required: false
+        default: ""
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
         type: string
         required: false
         default: ""

@@ -204,6 +204,8 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 //     LiveClaimsTx, TreeLiveClaims, IssueClaimsTx, IssuesClaimsTx, RecordClaimsTx, ClaimOfProjectTx,
 //     GrantClaim, ClaimsPage, ClaimIssue, ClaimRole, ReadClaim and ClaimByBootTokenHash;
 //   - record.holderClaims is HolderClaims' and HolderClaimsOfIssue's sender;
+//   - record.queryIssues is the sender of Issues, LiveIssues, IssuesOf, IssuesByKey, AncestorsOf,
+//     QueuedRootsUnder, UnfilledIssues and UnnamedIssues;
 //   - store.(*PodRecords).listenerClaim is ClaimByToken's and ClaimBySession's;
 //   - store.claimInRelease is ClaimInReleaseByToken's and ClaimInReleaseBySession's.
 //
@@ -217,7 +219,7 @@ var claimsPlumbingFrames = []string{
 	"/store.TransactWith", "/store.Transact", "/store.ReadOnly", "/store.runWrite",
 	"/store.queryClaims", "/store.readClaims", "/store.liveRead",
 	"/store.(*Store).readClaimsOnly", "/store.(*Store).claimColumn", "/store.(*Store).claimWhere",
-	"/record.holderClaims",
+	"/record.holderClaims", "/record.queryIssues",
 	"/store.(*PodRecords).listenerClaim",
 	"/store.claimInRelease",
 }
