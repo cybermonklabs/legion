@@ -514,16 +514,22 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 	}
 	jobs := make([]FetchedJob, len(payload.Jobs))
 	for i, j := range payload.Jobs {
-		steps := make([]FetchedStep, len(j.Steps))
-		for n, step := range j.Steps {
-			steps[n] = FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion}
-		}
-		jobs[i] = FetchedJob{
-			CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status, RunAttempt: j.RunAttempt,
-			StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
-		}
+		jobs[i] = fetchedJobOf(j)
 	}
 	return jobs, payload.TotalCount, nil
+}
+
+// fetchedJobOf is one job as GitHub names it, in a listing of a run's jobs or in a workflow_job
+// delivery, which carry a job in the same shape.
+func fetchedJobOf(j jobItem) FetchedJob {
+	steps := make([]FetchedStep, len(j.Steps))
+	for n, step := range j.Steps {
+		steps[n] = FetchedStep{Name: step.Name, Status: step.Status, Conclusion: step.Conclusion}
+	}
+	return FetchedJob{
+		CheckRunID: checkRunOf(j.CheckRunURL), Name: j.Name, HeadSHA: j.HeadSHA, Status: j.Status, RunAttempt: j.RunAttempt,
+		StartedAt: j.StartedAt, CompletedAt: j.CompletedAt, Conclusion: j.Conclusion, Steps: steps,
+	}
 }
 
 // checkRunOf is the id a job's check_run_url ends in (`…/check-runs/<id>`), and zero for a URL

@@ -3,9 +3,10 @@ package delivery
 // reads_owed.go holds the reads of GitHub the delivery timeline is owed (delivery_reads_owed,
 // migration 20261215051201): the GitHub intake owes one where it would otherwise acknowledge a
 // merged pull request's or a deploy repository's run's envelope whose read it could not finish
-// (Intake.readOwing), and the delivery reconcile's repair reads each row that is due
-// (Reconcile.repairOwedReads). Both make the read through the same two functions,
-// Attributor.readMerge and readDeliveryRun.
+// (Intake.readOwing), the CI intake one where a run's or a job's delivery asks for a read of the
+// run or its jobs it could not finish (readOwing), and the delivery reconcile's repair reads each
+// row that is due (Reconcile.repairOwedReads). The repair and the GitHub intake make the read
+// through the same two functions, Attributor.readMerge and readDeliveryRun.
 
 import (
 	"context"
@@ -363,15 +364,24 @@ func readDeliveryRun(ctx context.Context, waits pageClock, pool *store.Pool, git
 	if fetched.CompletedAt == nil {
 		return true, "", nil
 	}
-	fetchedJobs, whole, err := listWorkflowRunJobs(ctx, waits, github, owner, repo, runID)
+	reason, err := readEndedRunJobs(ctx, waits, pool, github, owner, repo, repoFull, production, fetched)
+	return true, reason, err
+}
+
+// readEndedRunJobs lists the jobs of run, which has ended, of repoFull (owner/repo) from GitHub and
+// stores them under production's rule, recording the final listing of the run's attempt where the
+// listing is one (finalListingAttempt). It answers, where the read did not finish, the reason it
+// stays owed, with the read's error.
+func readEndedRunJobs(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, production Production, run FetchedRun) (OwedReadReason, error) {
+	fetchedJobs, whole, err := listWorkflowRunJobs(ctx, waits, github, owner, repo, run.RunID)
 	if err != nil {
-		return true, owedReasonOf(err), fmt.Errorf("fetch jobs of run %d: %w", runID, err)
+		return owedReasonOf(err), fmt.Errorf("fetch jobs of run %d: %w", run.RunID, err)
 	}
-	jobs := RunJobs(repoFull, runID, fetchedJobs, production)
-	if err := upsertRunJobs(ctx, pool, repoFull, runID, jobs, JobsComplete(jobs), finalListingAttempt(fetched, fetchedJobs, whole), jobsRule(production)); err != nil {
-		return true, OwedReadFailure, fmt.Errorf("upsert jobs of run %d: %w", runID, err)
+	jobs := RunJobs(repoFull, run.RunID, fetchedJobs, production)
+	if err := upsertRunJobs(ctx, pool, repoFull, run.RunID, jobs, JobsComplete(jobs), finalListingAttempt(run, fetchedJobs, whole), jobsRule(production), nil); err != nil {
+		return OwedReadFailure, fmt.Errorf("upsert jobs of run %d: %w", run.RunID, err)
 	}
-	return true, "", nil
+	return "", nil
 }
 
 // attemptText is attempt for a log line or an error, "none" where it is nil.

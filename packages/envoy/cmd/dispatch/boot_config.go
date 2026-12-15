@@ -48,6 +48,10 @@ type bootConfig struct {
 	VerdictAppID string
 	// ClosePullRequests is true only when DISPATCH_CLOSE_PULL_REQUESTS is set to on.
 	ClosePullRequests bool
+	// CIEventsIntake is DISPATCH_CI_EVENTS_INTAKE=on: the CI intake, which reads the CI lane's stream
+	// through its pre-provisioned durable, runs in the job intake's place, and the GitHub intake reads
+	// none of the runs the lane carries (delivery.WithCIEvents). Unset or off is false.
+	CIEventsIntake bool
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
 	// the intake records, the merge window reconcile reads and the window's evaluator judges
 	// (mergeWindowRepos); empty turns the window off.

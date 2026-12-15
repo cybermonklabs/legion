@@ -648,6 +648,13 @@ func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
 
+// DispatchCIInbox is the inbox prefix (nats.CustomInboxPrefix) of the connection Dispatch's CI
+// intake pulls from its CI durable on (topology.DispatchCIDeliveryDurable), under ReplyRoot. Each
+// pulled message is a raw GitHub delivery published on that connection's inbox, and every listener,
+// host and daemon user subscribes nats.go's _INBOX.>, the host user that a host's sessions share
+// among them, so a pull answered under _INBOX would hand every such user the delivery.
+const DispatchCIInbox = ReplyRoot + "._dispatch_ci"
+
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
 // beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener

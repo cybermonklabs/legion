@@ -55,7 +55,7 @@ func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 		t.Fatalf("UpsertRun once ended: %v", err)
 	}
 	build.CompletedAt, build.Conclusion = &finished, &success
-	if err := upsertRunJobs(ctx, pool, "acme/widgets", 800, []DeliveryRunJob{build}, true, new(1), ""); err != nil {
+	if err := upsertRunJobs(ctx, pool, "acme/widgets", 800, []DeliveryRunJob{build}, true, new(1), "", nil); err != nil {
 		t.Fatalf("upsertRunJobs once ended: %v", err)
 	}
 	jobs, err = ListRunJobs(ctx, pool, "acme/widgets", 800)

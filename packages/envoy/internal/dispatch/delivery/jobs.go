@@ -22,7 +22,9 @@ import (
 // job events Envoy publishes for a run with no pull request, so a deploy shows once its production
 // job finishes rather than when its run ends (LEGION-690). It reads a run's jobs from GitHub, never
 // from the event, once per burst: a run's events within jobQuiet of each other are one read, and a
-// burst never waits longer than jobMaxWait. A run it does not track costs no GitHub call.
+// burst never waits longer than jobMaxWait. A run it does not track costs no GitHub call. With the
+// CI lane on, StartIntakes runs the CI intake in its place, which stores each job from the job's own
+// delivery (WithCIEvents).
 //
 // It has a durable consumer of its own rather than a kind in Intake's route: Intake handles at most
 // intakeMaxAckPending messages at once with their GitHub calls inline, and a deploy run's thirty

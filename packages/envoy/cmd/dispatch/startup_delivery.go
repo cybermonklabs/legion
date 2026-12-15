@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func (state *startupState) startDelivery() (waitIntakes func()) {
@@ -49,11 +50,12 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// Every process announces the recorded deploys on their open issues, in batches after each
 	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
 	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
-	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
-	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
-	// stop as a function a second call of which returns once the first has, so a second call of
-	// waitIntakes does too. The shutdown runs it before it closes the database pool: each stop
-	// closes its intakes' NATS clients after their Runs return, then waits for any hand-back
+	// waitIntakes waits for the intakes to stop once ctx is cancelled: the two delivery intakes,
+	// the GitHub intake and the job intake or, where DISPATCH_CI_EVENTS_INTAKE is on, the CI intake
+	// in the job intake's place, and the Legion state intake. StartIntakes and legion.StartIntake
+	// each return their stop as a function a second call of which returns once the first has, so a
+	// second call of waitIntakes does too. The shutdown runs it before it closes the database pool:
+	// each stop closes its intakes' NATS clients after their Runs return, then waits for any hand-back
 	// finalizer to release its duty.Hold through that pool. A hold left in place for its TTL
 	// names the stopped process's deliver subject, which a process of the build before holds,
 	// binding by lookup, goes on delivering at, so the next holder would read that binding as a dead
@@ -62,14 +64,15 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// hold its durable before this process serves anything. With no NATS client there is nothing
 	// to wait for.
 	if natsClient != nil {
-		// The intake and the job intake (LEGION-690) each bind a durable, and the Legion state
-		// intake a third, so each takes a client of its own (delivery.StartIntakes,
-		// legion.StartIntake). Their Runs begin stopping at the signal beside the HTTP drain and
-		// document shutdown, and return once a message in a handler has been acknowledged or given
-		// up at its stop budget and handed back. StartIntakes and legion.StartIntake then close
-		// their clients, wait for each pending hand-back's finalizer to release the hold through
-		// the pool, and return. Each connects in the background as the publisher does, and its poll
-		// takes the durable's hold once it has, whether or not delivery settings are saved. The
+		// The intake and the job intake (LEGION-690) each bind a durable, the CI intake in the job
+		// intake's place pulls from one, and the Legion state intake binds a third, so each takes a
+		// client of its own (delivery.StartIntakes, legion.StartIntake). Their Runs begin stopping
+		// at the signal beside the HTTP drain and document shutdown, and return once a message in a
+		// handler has been acknowledged or given up at its stop budget and handed back. StartIntakes
+		// and legion.StartIntake then close their clients, wait for each pending hand-back's
+		// finalizer to release the hold through the pool, and return. Each connects in the
+		// background as the publisher does, and each that binds a durable takes its hold once it
+		// has, whether or not delivery settings are saved. The
 		// intake hands each push of a branch to the architecture importer the ticker and the routes
 		// share, which imports the enabled sources on that repository and branch at once; a push it
 		// hands over once the importer's Close has begun starts nothing
@@ -79,13 +82,23 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// takes that deadline, since the publisher and the agent stream relay publish payloads a
 		// slow link can take longer than that to accept.
 		connectIntake := func(name string) (*bus.Client, error) {
-			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
-				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
+			opts := serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name), bus.WithWriteDeadline(delivery.IntakeWriteDeadline))
+			if name == delivery.CIIntakeConnectionName {
+				// The pull replies contain whole webhook bodies. Keep them off the shared inbox.
+				opts = append(opts, bus.WithInboxPrefix(natsgrant.DispatchCIInbox))
+			}
+			return bus.Connect(envoyConfig.Envoy.NatsURLs, opts...)
 		}
 		// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 		// lists, apart from the merge window's list, before it acknowledges the message, for the
-		// merge-group cancel (mergecancel.RecordEvent).
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels)
+		// merge-group cancel (mergecancel.RecordEvent). With DISPATCH_CI_EVENTS_INTAKE on, the CI
+		// intake runs in the job intake's place, and the intake reads none of the runs the CI lane
+		// carries (delivery.WithCIEvents).
+		var intakeOptions []delivery.IntakeOption
+		if boot.CIEventsIntake {
+			intakeOptions = append(intakeOptions, delivery.WithCIEvents())
+		}
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels, intakeOptions...)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)

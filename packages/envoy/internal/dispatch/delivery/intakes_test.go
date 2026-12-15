@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,7 +16,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -413,35 +418,54 @@ func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 	testwait.Returns(t, "the stop of intakes with no GitHub App to return", stop)
 }
 
-// TestIntakesWhoseSecondConnectFailsStartNeither: the job intake's connect failing returns its
-// error with neither intake started and the intake's client closed, so no durable is bound.
+// TestIntakesWhoseSecondConnectFailsStartNeither: the second intake's connect failing, the job
+// intake's or, with the CI lane on (WithCIEvents), the CI intake's in its place, returns its error
+// with neither intake started and the intake's client closed, so no durable is bound. With the CI
+// lane on, no job intake is connected at all.
 func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 	t.Parallel()
-	// A real pool rather than none: the intakes' settings cache reads delivery_settings through
-	// it, and their reservations of its lease pool are what they take their holds on.
-	pool, _ := deliveryTestPool(t)
-	publisher := intakeTestClient(t)
-	natsURL := testnats.URL(t)
-	var first *bus.Client
-	refused := errors.New("refused")
-	_, err := StartIntakes(t.Context(), func(string) (*bus.Client, error) {
-		if first != nil {
-			return nil, refused
-		}
-		var err error
-		first, err = bus.Connect([]string{natsURL})
-		return first, err
-	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
-	if !errors.Is(err, refused) {
-		t.Fatalf("start the intakes = %v, want the job intake's connect error", err)
-	}
-	if first == nil || !first.Conn.IsClosed() {
-		t.Fatal("the intake's client was left open when the job intake's connect failed")
-	}
-	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
-		if _, err := publisher.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
-			t.Errorf("%s after a failed start: %v, want no such durable", durable, err)
-		}
+	for _, row := range []struct {
+		name    string
+		options []IntakeOption
+		names   []string
+	}{
+		{name: "the job intake's", names: []string{"dispatch-intake", "dispatch-job-intake"}},
+		{name: "the CI intake's, with the CI lane on", options: []IntakeOption{WithCIEvents()}, names: []string{"dispatch-intake", "dispatch-ci-intake"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			// A real pool rather than none: the intakes' settings cache reads delivery_settings
+			// through it, and their reservations of its lease pool are what they take their holds on.
+			pool, _ := deliveryTestPool(t)
+			publisher := intakeTestClient(t)
+			natsURL := testnats.URL(t)
+			var first *bus.Client
+			var names []string
+			refused := errors.New("refused")
+			_, err := StartIntakes(t.Context(), func(name string) (*bus.Client, error) {
+				names = append(names, name)
+				if first != nil {
+					return nil, refused
+				}
+				var err error
+				first, err = bus.Connect([]string{natsURL})
+				return first, err
+			}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil, row.options...)
+			if !errors.Is(err, refused) {
+				t.Fatalf("start the intakes = %v, want the second connect's error", err)
+			}
+			if !slices.Equal(names, row.names) {
+				t.Errorf("StartIntakes connected as %q, want %q", names, row.names)
+			}
+			if first == nil || !first.Conn.IsClosed() {
+				t.Fatal("the intake's client was left open when the second connect failed")
+			}
+			for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
+				if _, err := publisher.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+					t.Errorf("%s after a failed start: %v, want no such durable", durable, err)
+				}
+			}
+		})
 	}
 }
 
@@ -550,5 +574,214 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 				t.Fatalf("the delivery intake's durable is bound on a client that holds the job intake's: %v", subs)
 			}
 		}
+	}
+}
+
+// startLaneIntakes starts the intakes as StartIntakes does (startIntakes, by the test's tuning) on
+// lane's database and NATS account, asking github and recording cancels' merge groups, with options,
+// and answers the names they connected under, every client they opened, and a stop that ends their
+// context and waits for their stop to return, which the test's cleanup calls too.
+func startLaneIntakes(t *testing.T, lane *ciLane, github *githubapp.Client, cancels []cancel.Entry, options ...IntakeOption) (names []string, clients []*bus.Client, stop func()) {
+	t.Helper()
+	natsURL := testnats.URL(t)
+	runCtx, cancelRun := context.WithCancel(lane.ctx)
+	stopIntakes, err := startIntakes(runCtx, tuningFor(t), func(name string) (*bus.Client, error) {
+		names = append(names, name)
+		client, err := bus.Connect([]string{natsURL}, bus.WithName(name))
+		if err == nil {
+			clients = append(clients, client)
+		}
+		return client, err
+	}, lane.pool, deliveryTestIntakeLeases(t, lane.pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, cancels, options...)
+	if err != nil {
+		cancelRun()
+		t.Fatalf("start the intakes: %v", err)
+	}
+	stop = func() {
+		cancelRun()
+		testwait.Returns(t, "the intakes' stop to return once ctx ended", stopIntakes)
+	}
+	t.Cleanup(stop)
+	return names, clients, stop
+}
+
+// publishListenerEnvelope publishes on GitHub's lane what the webhook listener publishes of GitHub's
+// delivery guid of event carrying body (contracts.GithubEnvelopes), body read as GitHub's JSON
+// decodes; the test fails where the listener makes other than one envelope of it.
+func publishListenerEnvelope(t *testing.T, natsClient *bus.Client, event, guid string, body map[string]any) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode the %s body of %s: %v", event, guid, err)
+	}
+	var sent map[string]any
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		t.Fatalf("decode the %s body of %s: %v", event, guid, err)
+	}
+	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		Event: event, Delivery: guid, EventID: "event-" + guid, TraceID: "trace-" + guid, Body: sent,
+	}, "@legion")
+	if len(envelopes) != 1 {
+		t.Fatalf("the listener made %d envelopes of %s delivery %s, want one: %+v", len(envelopes), event, guid, envelopes)
+	}
+	if err := natsClient.Publish(envelopes[0]); err != nil {
+		t.Fatalf("publish %s: %v", envelopes[0].Topic, err)
+	}
+}
+
+// ciJobCheckRun is the body of the check_run delivery GitHub sends as job, a finished job of a run
+// on acme/widgets's default branch that names no pull request, ends: GitHub Actions' check run of
+// the job, whose details name the run and the job, which the listener publishes as a job envelope.
+func ciJobCheckRun(job map[string]any) map[string]any {
+	details := fmt.Sprintf("https://github.com/acme/widgets/actions/runs/%v/job/%v", job["run_id"], job["id"])
+	repository := ciRepository()
+	repository["default_branch"] = "main"
+	return map[string]any{"action": "completed", "repository": repository, "check_run": map[string]any{
+		"id": job["id"], "name": job["name"], "status": job["status"], "conclusion": job["conclusion"],
+		"started_at": job["started_at"], "completed_at": job["completed_at"], "head_sha": job["head_sha"],
+		"html_url": details, "details_url": details, "app": map[string]any{"slug": "github-actions"},
+		"check_suite": map[string]any{"head_branch": "main", "head_sha": job["head_sha"]}, "pull_requests": []any{},
+	}}
+}
+
+// TestTheCILaneTakesOverTheReadsOfWhatItCarries: a deploy run's in_progress workflow_run delivery
+// and the thirty finished workflow_job deliveries of its jobs reach Dispatch twice, as the webhook
+// listener publishes them: raw on the CI lane, and as its normalized envelopes on GitHub's lane, the
+// run's workflow envelope of the same delivery and each job's check_run job envelope. With the CI
+// lane on (WithCIEvents), the CI intake stores the run, every job and the production job's deploy
+// from the lane alone, the GitHub intake acknowledges the run's envelope without reading the run, and
+// no job intake connects or makes its durable, so GitHub is asked nothing. Off, the control, with
+// the same deliveries: nothing reads the lane, the GitHub intake reads the run once, and the job
+// intake lists its jobs. Each row waits for the durables' acknowledgements, which the GitHub intake
+// and the CI intake make once a message's handling is done, and for the job intake's listing, which
+// it makes once its burst goes quiet.
+func TestTheCILaneTakesOverTheReadsOfWhatItCarries(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		options  []IntakeOption
+		names    []string
+		runReads int64
+	}{
+		{name: "the CI lane on", options: []IntakeOption{WithCIEvents()}, names: []string{"dispatch-intake", "dispatch-ci-intake"}},
+		{name: "the CI lane off, the control", names: []string{"dispatch-intake", "dispatch-job-intake"}, runReads: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			laneOn := len(row.options) != 0
+			lane := newCILane(t)
+			seedApplyStep(t, lane.ctx, lane.pool)
+			github := newCIGitHub(t)
+			run := ciRun(500, 1, "in_progress", nil)
+			jobs := make([]map[string]any, 0, 30)
+			for i := range 29 {
+				jobs = append(jobs, ciJob(500, 1, fmt.Sprintf("build (%d)", i), "success", nil))
+			}
+			jobs = append(jobs, ciJob(500, 1, ciProductionJob, "success", ciApplied("success")))
+			github.answerRun(500, run)
+			github.answerJobs(500, jobs)
+
+			names, clients, stop := startLaneIntakes(t, lane, github.newTestClient(), nil, row.options...)
+			if !slices.Equal(names, row.names) {
+				t.Errorf("startIntakes connected as %q, want %q", names, row.names)
+			}
+			awaitBoundDurable(t, lane.client)
+			if !laneOn {
+				// The job durable starts at the stream's next message, so the control publishes
+				// once it is bound.
+				waitFor(t, func() bool {
+					info, err := lane.client.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable)
+					return err == nil && info.PushBound
+				}, func() string { return "the job intake never bound its durable" })
+			}
+			handled := func() {
+				t.Helper()
+				if laneOn {
+					lane.drained()
+				}
+				awaitAcknowledged(t, lane.client)
+			}
+
+			guid := testID(t)
+			delivery := ciRunDelivery("in_progress", run)
+			lane.deliver(guid, ciWorkflowRun, delivery)
+			publishListenerEnvelope(t, lane.client, ciWorkflowRun, guid, delivery)
+			handled()
+			if reads := github.runReads.Load(); reads != row.runReads {
+				t.Fatalf("the intakes read run 500 %d times for its delivery, want %d: GitHub was asked %s", reads, row.runReads, github.calls())
+			}
+			for _, job := range jobs {
+				lane.deliver(testID(t), ciWorkflowJob, ciJobDelivery(job))
+				publishListenerEnvelope(t, lane.client, "check_run", testID(t), ciJobCheckRun(job))
+			}
+			handled()
+
+			if laneOn {
+				if github.listings.Load() != 0 || github.runReads.Load() != 0 || github.tokenMints.Load() != 0 {
+					t.Fatalf("GitHub was asked %s with the CI lane on, want nothing: the lane carries the run and every job", github.calls())
+				}
+				if stored, err := ListRunJobs(lane.ctx, lane.pool, "acme/widgets", 500); err != nil || len(stored) != 30 {
+					t.Fatalf("the jobs of run 500 = %d jobs, %v; want the 30 the lane delivered", len(stored), err)
+				}
+				if attempt := lane.deployedAttempt(500); attempt == nil || *attempt != 1 {
+					t.Fatalf("the deploy of run 500 names attempt %v, want attempt 1", attempt)
+				}
+				if _, err := lane.client.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+					t.Errorf("%s with the CI lane on: %v, want no such durable: no job intake runs", bus.DispatchJobDurable, err)
+				}
+			} else {
+				waitFor(t, func() bool { return github.listings.Load() >= 1 }, func() string {
+					return "the job intake never listed run 500's jobs with the CI lane off: GitHub was asked " + github.calls()
+				})
+				info, err := lane.client.JS().ConsumerInfo(ciEventsStream, ciEventsDurable)
+				if err != nil || info.Delivered.Consumer != 0 || info.NumPending != 31 {
+					t.Errorf("the CI lane's durable with the lane off = %+v, %v; want its 31 deliveries pending and none delivered", info, err)
+				}
+			}
+
+			stop()
+			for i, client := range clients {
+				if !client.Conn.IsClosed() {
+					t.Errorf("the %s client is open after stop", names[i])
+				}
+			}
+		})
+	}
+}
+
+// TestWithTheCILaneOnTheGitHubIntakeStillReadsCIResultsAndHintsMergeGroupRuns: the CI lane takes
+// from the GitHub intake the deploy repository's deploy and PR-checks runs alone. With it on, the
+// GitHub intake still hands a completed CI-results run of the deploy repository to its reader,
+// which records the run's results, and records a merge group's run of the cancel's workflow as a
+// hint of its asking run (recordMergeGroupRunHint), each before it acknowledges the envelope.
+func TestWithTheCILaneOnTheGitHubIntakeStillReadsCIResultsAndHintsMergeGroupRuns(t *testing.T) {
+	t.Parallel()
+	lane := newCILane(t)
+	seedDeliverySettings(t, lane.ctx, lane.pool)
+	seedProjectRepository(t, lane.ctx, lane.pool, ciResultsProject, "CI results", deliveryRepo)
+	github := newCIResultsGitHub(t)
+	startLaneIntakes(t, lane, github.client, cancelTestEntries, WithCIEvents())
+	awaitBoundDurable(t, lane.client)
+
+	publishGitHubEnvelope(t, lane.client, ciResultsSubject(contracts.CIResultsPushPath, "completed"),
+		ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "1"))
+	branch := strings.TrimPrefix(cancel.QueueRefPrefix, "refs/heads/") + "main/pr-7-h1"
+	publishListenerEnvelope(t, lane.client, ciWorkflowRun, testID(t), map[string]any{
+		"action": "requested", "repository": ciRepository(), "workflow_run": map[string]any{
+			"id": 4101, "name": "CI", "path": ".github/workflows/ci.yaml", "event": "merge_group", "head_branch": branch,
+			"head_sha": "h1", "status": "queued", "run_attempt": 1, "pull_requests": []any{},
+		},
+	})
+	awaitAcknowledged(t, lane.client)
+
+	if stored, found := storedReadOf(t, lane.pool, deliveryRepo); !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 2 {
+		t.Errorf("the read of CI-results run %d = %+v, %t; want recorded with its 2 results", ciResultsRunID, stored, found)
+	}
+	var hinted []int64
+	if err := lane.pool.QueryRow(lane.ctx, `select coalesce(array_agg(run_id order by run_id), '{}') from merge_group_cancel_run_hints`).Scan(&hinted); err != nil {
+		t.Fatalf("read the merge-group cancel's run hints: %v", err)
+	}
+	if !slices.Equal(hinted, []int64{4101}) {
+		t.Errorf("the merge-group cancel's run hints = %v, want run 4101", hinted)
 	}
 }

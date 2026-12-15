@@ -3463,6 +3463,69 @@ its own bounds (`takeOverFinishWithin`, 10 s, and the hold's deadline) end it in
 The server's shutdown waits for `Run`'s stop, which begins at the signal and gives handlers 15 s from it, then closes the intake client and waits each pending hand-back finalizer before it deregisters the process and closes the database pool.
 That wait can outlive the usual shutdown reserve only while `Client.Close` waits for nats.go's lock, behind the writes queued on it, each until the 5 s write deadline (above), or behind a reconnect attempt's dial and handshake; a kubelet kill then ends the client and renewal, and the hold lapses.
 
+### The CI intake
+
+With `DISPATCH_CI_EVENTS_INTAKE=on` and the GitHub App key, the CI intake (`delivery.ciIntake`, `internal/dispatch/delivery/ci_intake.go`) reads the CI lane's stream, `ENVOY_CI_EVENTS`, through the pull durable `dispatch-ci-delivery`, on a NATS connection of its own, `dispatch-ci-intake`, in the job intake's place.
+Unset or `off`, the CI intake does not start, and the job intake and the GitHub intake run as they do without it.
+The webhook listener stores each GitHub delivery there as GitHub sent it: its verified body whole, in an envelope of source `github` keyed `github.<delivery GUID>`, on `notifications.ci.<owner>.<repo>.<event>`, under that key as its message id.
+The intake applies the `workflow_run` and `workflow_job` deliveries of the deploy repository's deploy and PR-checks workflows to the delivery timeline, through the writes the GitHub intake and the reconcile make, whatever pull requests a run names, and answers every other message done, a `check_run` with no decode.
+It terminates, with an ERROR line, a message that is not such a delivery: an envelope of another source or topic than the message's own subject, a dedupe key that is not `github.<its source_event_id>` or is not the message id it is stored under, a `Nats-Stream` header, which a republish from another stream adds, or a body that does not decode as GitHub's, names another repository than its subject, or lacks an id, an attempt, a commit, or the completion and conclusion GitHub's delivery of a completed run or job carries.
+
+- A run's delivery writes the run as it reports it, and never over a row of another commit, of a later attempt, or of the same attempt completed, so a late or repeated delivery moves no row back.
+
+- A started or finished job of a run the timeline stores writes that job: its times, its conclusion and, for a production job, the configured apply step's conclusion from the job's own steps, by the rule a listing is stored by.
+  It writes only while the run's row holds the job's attempt and commit, a check made under the run's row lock, so a job of an earlier attempt writes nothing.
+  A job of a run the timeline does not store writes nothing and asks GitHub nothing; the run's own deliveries or the reconcile store the run, and its final read lists the job.
+  A job of a later attempt than the row's has the run read from GitHub first, owed to the repair where that read does not finish; no other job asks GitHub anything.
+  A finished production job of a deploy run records the deploy at once (`RecordProductionDeploys`).
+  No job's delivery records the run's jobs complete or a final listing, since one job says nothing of the jobs GitHub has yet to create.
+
+- A completed run's delivery makes the one listing of that attempt's jobs that proves them, unless a final listing of the same attempt under the same production rule still stands, so a repeated delivery lists nothing.
+  A listing that does not finish is owed to the delivery reconcile's repair (`delivery_reads_owed`), as the GitHub intake's is, and the reconcile's passes list what they always listed.
+
+A message is acknowledged once what it asks for is stored, so one delivered again, after a restart or a lost acknowledgement, writes what it wrote before; each write is recorded once for its delivery key (`applied_deliveries`).
+A write the database did not take hands the message back, after 10 s and twice as long at each later delivery up to a minute, with no cap; a write Postgres refused for what it holds (SQLSTATE class 22 or 23) terminates it.
+A message in hand when the process stops gets the intakes' 15 s from the signal to finish, and is handed back at once where it does not.
+The intake takes no hold and no lease: every process may pull at once, since each write holds the run's row to what its delivery reported.
+A bind or a pull that fails is logged at WARN, once each 30 s for the same failure, and tried again every 2 s.
+
+With it on, no other intake reads from GitHub what the lane carries: the job intake, whose listing of a run would read again each job the lane delivers, does not start, and the GitHub intake acknowledges the workflow envelope of each deploy or PR-checks run of the deploy repository with no read (`Intake.routeWorkflowEnvelope`).
+The GitHub intake still reads completed CI-results runs, records merge-group run hints and the merge window's facts, and handles pull requests, reviews and pushes as it does without the lane.
+
+The hub's provisioning makes the durable.
+Dispatch never creates, changes or deletes it or the stream, and reads none of its configuration:
+
+- `dispatch-ci-delivery` on `ENVOY_CI_EVENTS`, a pull consumer (no deliver subject), at the stream's replicas;
+
+- filter subjects `notifications.ci.*.*.workflow_run` and `notifications.ci.*.*.workflow_job`;
+
+- explicit acknowledgement, an ack wait of 2 minutes, above the intake's one-minute bound on a message's handling, and no limit on deliveries (`max_deliver` -1);
+
+- at most one message outstanding (`max_ack_pending` 1), so the processes take the stream's messages in its order;
+
+- deliver policy `new`, so it starts at the stream's next message rather than at the 72 hours the stream keeps.
+
+The durable is Dispatch's operational reader alone: any other reader of the stream, such as an event store, reads through a durable of its own.
+Dispatch's NATS grant allows pulls on `$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery` and acknowledgements on `$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`.
+The replies carry whole webhook bodies, so this client receives them under `_INBOX_envoy._dispatch_ci.>` (`natsgrant.DispatchCIInbox`) instead of the shared `_INBOX.>`.
+It needs no permission to create, inspect or delete the consumer.
+With the setting on, the CI intake's connection takes the job intake's, so Dispatch holds as many NATS connections as without it.
+
+Turn the setting on in this order, since with it on only the lane brings those runs and jobs at once:
+
+1. the webhook listener keeps the deploy repository's `workflow_run` and `workflow_job` deliveries on the lane;
+
+2. the hub's provisioning makes the durable;
+
+3. Dispatch's NATS user holds the durable's pull and acknowledgements;
+
+4. the setting is turned on.
+
+A run whose `workflow_run` the lane does not carry, or a durable Dispatch cannot pull from, leaves the run to the delivery reconcile's passes, and a bind or a pull the intake cannot make is logged at WARN as above.
+In a rolling release that turns the setting on, a process still off reads as it did, so the reads the lane replaces end once every process runs with it on.
+To turn the intake off, unset the setting: the job intake starts again and the GitHub intake reads the deploy repository's runs again; the durable keeps what it has not delivered, and the reconcile repairs what no event brought.
+The job intake takes its durable over after its ack floor, so it is handed the job events the stream still holds from while the setting was on, and reads the jobs of each run Dispatch stores among them.
+
 ### The Legion state intake
 
 The Legion state intake (`legion.Intake`, `internal/dispatch/legion/intake.go`) takes every Legion daemon's state events from the durable `legion-state-events` on `notifications.legion.*.state`, under a hold as the GitHub intake's is (`delivery.NewHeldDurable`), and runs whenever the process has NATS, with or without the GitHub App.

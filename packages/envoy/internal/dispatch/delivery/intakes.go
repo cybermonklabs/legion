@@ -18,7 +18,22 @@ import (
 const (
 	intakeConnectionName    = "dispatch-intake"
 	jobIntakeConnectionName = "dispatch-job-intake"
+	// CIIntakeConnectionName identifies the one client whose inbox receives raw CI deliveries.
+	CIIntakeConnectionName = "dispatch-ci-intake"
 )
+
+// IntakeOption turns on a part of StartIntakes that is off unless the caller asks for it.
+type IntakeOption func(*intakeOptions)
+
+type intakeOptions struct {
+	ciEvents bool
+}
+
+// WithCIEvents has StartIntakes run the CI intake (ciIntake) in the job intake's place, and the
+// GitHub intake leave to it the runs the CI lane carries.
+func WithCIEvents() IntakeOption {
+	return func(o *intakeOptions) { o.ciEvents = true }
+}
 
 // IntakeWriteDeadline is the write deadline of every NATS connection of an intake's client
 // (bus.WithWriteDeadline): the GitHub intakes' and the Legion state intake's, which cmd/dispatch
@@ -85,8 +100,9 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 	return leases, nil
 }
 
-// StartIntakes runs Intake and JobIntake until ctx is cancelled, each on a bus client of its own
-// that connect opens under the name it is given (dispatch-intake, dispatch-job-intake). It connects
+// StartIntakes runs Intake and JobIntake, or the CI intake in JobIntake's place (WithCIEvents,
+// below), until ctx is cancelled, each on a bus client of its own that connect opens under the name
+// it is given (dispatch-intake, dispatch-job-intake or dispatch-ci-intake). It connects
 // both before it returns, and returns the error of a connect that fails with neither intake
 // started. Without the GitHub App neither intake reads anything, so neither connects. broker is the
 // server's event broker, through which Intake appends issue.deployed (RecordDeployedEvents).
@@ -136,8 +152,17 @@ func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableL
 // and a workflow file, whose repositories' merge group events the event intake records for the
 // cancel before it acknowledges each (cancel.RecordEvent); empty records none. Either list alone
 // has the intake take its repositories' merge group events.
-func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, cancels []cancel.Entry) (stop func(), err error) {
-	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, cancels)
+//
+// With WithCIEvents among options, the CI intake (ciIntake) runs in JobIntake's place, on a client
+// of its own (dispatch-ci-intake): it stores each job of the deploy repository's runs from the CI
+// lane's delivery of it, so JobIntake's listing of the same run would read again what the lane
+// carries, and no job intake connects or takes its durable's hold. Intake leaves the deploy
+// repository's deploy and PR-checks runs to it too (Intake.ciEvents), and keeps the rest of its
+// workflow work. The CI intake routes by the same SettingsCache and takes no hold and no lease: it
+// pulls from a durable the hub's provisioning made, which every process may pull from at once.
+// stop closes its client once its Run has returned.
+func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, cancels []cancel.Entry, options ...IntakeOption) (stop func(), err error) {
+	return startIntakes(ctx, newIntakeTuning(), connect, pool, leases, github, broker, settingsWake, pushes, attributor, windowRepos, cancels, options...)
 }
 
 // startIntakes is StartIntakes with both intakes, and the settings cache they route by, timed by
@@ -148,7 +173,11 @@ func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, e
 // a test's tuning, whose clock may be a clocktest.Fake, on which the intakes' stops, handlers, job
 // reads and page retries, and the cache's retry of a read that failed, end only where the test
 // moves it.
-func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, cancels []cancel.Entry) (stop func(), err error) {
+func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, cancels []cancel.Entry, options ...IntakeOption) (stop func(), err error) {
+	var chosen intakeOptions
+	for _, option := range options {
+		option(&chosen)
+	}
 	if github == nil {
 		tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
 		return func() {}, nil
@@ -157,20 +186,34 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name s
 	if err != nil {
 		return nil, fmt.Errorf("connect the intake: %w", err)
 	}
-	jobClient, err := connect(jobIntakeConnectionName)
+	jobsName, jobsIntake := jobIntakeConnectionName, "job intake"
+	if chosen.ciEvents {
+		jobsName, jobsIntake = CIIntakeConnectionName, "CI intake"
+	}
+	jobsClient, err := connect(jobsName)
 	if err != nil {
 		intakeClient.Close()
-		return nil, fmt.Errorf("connect the job intake: %w", err)
+		return nil, fmt.Errorf("connect the %s: %w", jobsIntake, err)
 	}
 	settings := newSettingsCache(pool, settingsWake, tuning)
 	intake := newIntake(tuning, intakeClient, pool, leases.events, github, broker, settings, attributor)
 	intake.pushes = pushes
 	intake.windowRepos = windowRepos
 	intake.cancels = cancels
-	job := newJobIntake(tuning, jobClient, pool, leases.jobs, github, tuning.clock, settings)
+	intake.ciEvents = chosen.ciEvents
 	var running sync.WaitGroup
 	running.Go(func() { settings.Run(ctx) })
 	running.Go(func() { intake.Run(ctx) })
+	if chosen.ciEvents {
+		ci := newCIIntake(tuning, jobsClient, pool, github, broker, settings)
+		tuning.log.Info("dispatch delivery: the CI intake pulls from its durable in the job intake's place", "stream", ciEventsStream, "durable", ciEventsDurable)
+		running.Go(func() { ci.Run(ctx) })
+		return sync.OnceFunc(func() {
+			stopIntakes(&running, &intake.heldDurable)
+			jobsClient.Close()
+		}), nil
+	}
+	job := newJobIntake(tuning, jobsClient, pool, leases.jobs, github, tuning.clock, settings)
 	running.Go(func() { job.Run(ctx) })
 	return sync.OnceFunc(func() {
 		stopIntakes(&running, &intake.heldDurable, &job.heldDurable)

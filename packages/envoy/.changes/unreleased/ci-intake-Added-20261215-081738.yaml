@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  Dispatch can read the CI lane's stream, `ENVOY_CI_EVENTS`, through a pull durable the hub's
+  provisioning makes, `dispatch-ci-delivery`, with `DISPATCH_CI_EVENTS_INTAKE=on`; it is off by
+  default, and off the job intake and the GitHub intake read runs as before. The CI intake
+  applies the deploy repository's deploy and
+  PR-checks `workflow_run` and `workflow_job` deliveries to the delivery timeline from GitHub's
+  verified bodies, pull-request runs included: a run as it reports it, never over a later attempt
+  or a completed one, and each started or finished job, its times, conclusion and apply step, only
+  while the run's row holds that job's attempt and commit, so a burst of jobs costs no GitHub call.
+  A completed run's delivery makes the one listing of its jobs that proves them, unless a final
+  listing of that attempt still stands; a listing that does not finish is owed to the reconcile's
+  repair. Dispatch never creates or changes the stream or the durable, and its NATS user needs the
+  durable's pull (`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery`) and
+  acknowledgements (`$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`), which no grant here holds
+  yet. On, the CI intake runs in the job intake's place, on the connection `dispatch-ci-intake`,
+  and the GitHub intake reads none of the deploy repository's deploy and PR-checks runs, so the
+  normalized copies of the same deliveries cost no second read; it still reads CI-results runs and
+  records merge-group run hints. The server README's "The CI intake" gives the durable's
+  configuration and the turn-on and turn-off order.
+time: 2026-12-15T08:17:38Z
+custom:
+    Issue: INFRA-3663

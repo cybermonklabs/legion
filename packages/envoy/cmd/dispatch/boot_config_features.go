@@ -60,6 +60,12 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		}
 		boot.ClosePullRequests = true
 	}
+	if boot.CIEventsIntake, err = strictOnOffSetting(env, "DISPATCH_CI_EVENTS_INTAKE"); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.CIEventsIntake && boot.NATSDisabled {
+		return bootConfig{}, errors.New("DISPATCH_CI_EVENTS_INTAKE=on requires NATS; unset DISPATCH_NATS_DISABLED")
+	}
 	for _, setting := range []struct {
 		name   string
 		target *bool

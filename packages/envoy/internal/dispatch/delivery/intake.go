@@ -49,9 +49,10 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 // both are unexported in their own packages and this package does not depend on either.
 var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
 
-// intakeCaller is the caller kind of every call to GitHub the two intakes make for a webhook
-// event (githubrate.WithCaller), which the rate reading counts the process's own calls by: the
-// GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
+// intakeCaller is the caller kind of every call to GitHub the intakes make for a webhook event
+// (githubrate.WithCaller), which the rate reading counts the process's own calls by: the GitHub
+// intake's handler (Intake.deliver), the job intake's reads (JobIntake.Run) and the CI intake's
+// handler (ciIntake.handle).
 const intakeCaller = "webhook_intake"
 
 // Intake wires the NATS consumer to the database, the GitHub App client, the event broker the
@@ -72,9 +73,13 @@ type Intake struct {
 	// importer in the server, which StartIntakes sets. nil hands pushes nowhere. A field, and not
 	// a parameter of newIntake, so a test that needs pushes sets it on the intake it builds.
 	pushes PushImports
-	// settings is the delivery settings every message is routed by, shared with the job intake
-	// (StartIntakes).
+	// settings is the delivery settings every message is routed by, shared with the job intake or
+	// the CI intake (StartIntakes).
 	settings *SettingsCache
+	// ciEvents is set where the CI intake runs beside this one (WithCIEvents), which stores the
+	// deploy repository's deploy and PR-checks runs from the CI lane's deliveries of them, so route
+	// reads none of those runs (routeWorkflowEnvelope). StartIntakes sets it.
+	ciEvents bool
 	// attributor attributes each pull request an envelope reports and keys its head row.
 	attributor *Attributor
 	// ciResults is the reader of CI-results runs a completed run of either CI-results workflow is
@@ -256,7 +261,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		var wrote bool
 		wrote, err = handle(ctx, settings, payload)
 		if wrote {
-			in.recordDeployed(ctx, *settings)
+			recordDeployed(ctx, in.pool, in.events, in.tuning.log, *settings)
 		}
 		handled = settings != nil
 	}
@@ -310,20 +315,21 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	return nil
 }
 
-// recordDeployed writes the issue.deployed of every pull request the envelope just handled may have
-// shipped or completed (RecordDeployedEvents). A failure is logged and does not fail the envelope,
-// which is acknowledged as every handled envelope is: the reconcile records at the end of every
-// pass too, so a row this call could not write gets its event within five minutes.
-func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings) {
-	written, err := RecordDeployedEvents(ctx, in.pool, settings, in.events)
+// recordDeployed writes the issue.deployed of every pull request the delivery just handled may have
+// shipped or completed (RecordDeployedEvents), and the production deploys it may have made
+// (RecordProductionDeploys), logging to log, the intake's. A failure is logged and does not fail
+// the delivery, which is acknowledged as every handled one is: the reconcile records at the end of
+// every pass too, so a row this call could not write gets its event within five minutes.
+func recordDeployed(ctx context.Context, pool *store.Pool, broker *events.Broker, log *slog.Logger, settings DeliverySettings) {
+	written, err := RecordDeployedEvents(ctx, pool, settings, broker)
 	if err != nil {
-		in.tuning.log.Error("dispatch delivery: record issue.deployed after an envelope", "error", err)
+		log.Error("dispatch delivery: record issue.deployed after an envelope", "error", err)
 	}
 	if written > 0 {
-		in.tuning.log.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "intake")
+		log.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "intake")
 	}
-	if _, err := RecordProductionDeploys(ctx, in.pool, settings); err != nil {
-		in.tuning.log.Error("dispatch delivery: record production deploys after an envelope", "error", err)
+	if _, err := RecordProductionDeploys(ctx, pool, settings); err != nil {
+		log.Error("dispatch delivery: record production deploys after an envelope", "error", err)
 	}
 }
 
@@ -333,13 +339,16 @@ func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings)
 // file is configured as. The runs the delivery timeline records are the deploy repository's own:
 // another repository's run of a file with the same path is not one of them, and routing it would
 // fetch a run this slice never stores. A run of a file neither setting names is not fetched
-// either, and with no settings (nil) no run is. A CI-results run writes no fact of the delivery
+// either, and with no settings (nil) no run is. With the CI intake beside it (ciEvents) none is: the
+// CI intake stores the deploy repository's runs from the CI lane's deliveries of them, so a read
+// here would read again what the lane carries, while route still offers the envelope to the
+// merge-group cancel's hint and the merge window. A CI-results run writes no fact of the delivery
 // timeline, so it ends with no deployed pass.
 func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
 	if taken, err := in.readCIResultsRun(ctx, payload); taken {
 		return false, err
 	}
-	if settings == nil || payload["repo"] != settings.DeployRepo {
+	if settings == nil || payload["repo"] != settings.DeployRepo || in.ciEvents {
 		return false, nil
 	}
 	switch payload["path"] {
@@ -922,31 +931,36 @@ func owedWriteRefused(err error) bool {
 // (intakeStopBudget), so a stop waits no longer for it than for the handler it ends.
 const owedReadWriteTimeout = 5 * time.Second
 
-// readOwing makes read, the read of GitHub an envelope asks for of owe's pull request or run, and
-// keeps what it leaves owed. It takes the state of the row owed for that key before the read begins
-// (owedStateOf), and read gets the obligation of owe and that row together (runObligation.with), so
-// a read made for an envelope that reported less of a run than the row was owed for, a `requested`
-// one after a `completed` one or an earlier attempt's, finishes only where GitHub meets the row's
-// obligation too. Where onlyOwed is set and no read is owed, it reads nothing. A read that finishes
-// deletes the row, only while the row still holds that state, so an owe a concurrent read or repair
-// made since stands (settleOwedRead). A read that does not finish owes the read, with the reason
-// read gave, the delivery and the obligation read was given (writeOwedRead), on a context that
-// ctx's end does not end, since a read that ran out of the message's time is the one most in need of
-// its owe. Where that write fails it answers the read's error joined with errDeliveryReadNotOwed,
-// or with errOwedReadRefused where Postgres refused the row itself, which deliver hands back. It
-// answers whether read stored the fact, and read's error, which deliver logs at WARN (`process
-// event`) once the read is owed.
+// readOwing is readOwing on the intake's pool, logger and clock.
+func (in *Intake) readOwing(ctx context.Context, owe owedRead, onlyOwed bool, read func(need runObligation) (bool, OwedReadReason, error)) (bool, error) {
+	return readOwing(ctx, in.pool, in.tuning.log, in.clock, owe, onlyOwed, read)
+}
+
+// readOwing makes read, the read of GitHub a delivery asks for of owe's pull request or run, and
+// keeps what it leaves owed in pool, logging to log, the intake's. It takes the state of the row
+// owed for that key before the read begins (owedStateOf), and read gets the obligation of owe and
+// that row together (runObligation.with), so a read made for an envelope that reported less of a
+// run than the row was owed for, a `requested` one after a `completed` one or an earlier attempt's,
+// finishes only where GitHub meets the row's obligation too. Where onlyOwed is set and no read is
+// owed, it reads nothing. A read that finishes deletes the row, only while the row still holds that
+// state, so an owe a concurrent read or repair made since stands (settleOwedRead). A read that does
+// not finish owes the read at clock's present, with the reason read gave, the delivery and the
+// obligation read was given (writeOwedRead), on a context that ctx's end does not end, since a read
+// that ran out of the message's time is the one most in need of its owe. Where that write fails it
+// answers the read's error joined with errDeliveryReadNotOwed, or with errOwedReadRefused where
+// Postgres refused the row itself, which the intake hands back. It answers whether read stored the
+// fact, and read's error, which the intake logs at WARN once the read is owed.
 //
 // A failed read of the owed row's state is logged and the read goes on, for owe's obligation
 // alone: a read that finishes then deletes no row, which the repair reads again for the row's own,
 // and one that does not still owes it. With onlyOwed set it reads nothing and answers that failure.
-func (in *Intake) readOwing(ctx context.Context, owe owedRead, onlyOwed bool, read func(need runObligation) (bool, OwedReadReason, error)) (bool, error) {
-	state, owed, err := owedStateOf(ctx, in.pool, owe.owedReadKey)
+func readOwing(ctx context.Context, pool *store.Pool, log *slog.Logger, clock intakeClock, owe owedRead, onlyOwed bool, read func(need runObligation) (bool, OwedReadReason, error)) (bool, error) {
+	state, owed, err := owedStateOf(ctx, pool, owe.owedReadKey)
 	if err != nil {
 		if onlyOwed {
 			return false, fmt.Errorf("read whether a read of %s %s #%d is owed: %w", owe.subject, owe.repo, owe.number, err)
 		}
-		in.tuning.log.Warn("dispatch delivery: read no owed read's state; reading GitHub all the same",
+		log.Warn("dispatch delivery: read no owed read's state; reading GitHub all the same",
 			"repo", owe.repo, "subject", owe.subject, "number", owe.number, "error", err)
 	}
 	if onlyOwed && !owed {
@@ -958,8 +972,8 @@ func (in *Intake) readOwing(ctx context.Context, owe owedRead, onlyOwed bool, re
 	wrote, again, readErr := read(owe.need)
 	if again == "" {
 		if owed {
-			if _, err := settleOwedRead(ctx, in.pool, owe.owedReadKey, state, "", 0, time.Time{}); err != nil {
-				in.tuning.log.Warn("dispatch delivery: a finished read did not end its owed row; the repair reads it again",
+			if _, err := settleOwedRead(ctx, pool, owe.owedReadKey, state, "", 0, time.Time{}); err != nil {
+				log.Warn("dispatch delivery: a finished read did not end its owed row; the repair reads it again",
 					"repo", owe.repo, "subject", owe.subject, "number", owe.number, "error", err)
 			}
 		}
@@ -968,14 +982,14 @@ func (in *Intake) readOwing(ctx context.Context, owe owedRead, onlyOwed bool, re
 	owe.reason = again
 	oweCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), owedReadWriteTimeout)
 	defer cancel()
-	if err := writeOwedRead(oweCtx, in.pool, owe, in.clock.Now()); err != nil {
+	if err := writeOwedRead(oweCtx, pool, owe, clock.Now()); err != nil {
 		notOwed := errDeliveryReadNotOwed
 		if owedWriteRefused(err) {
 			notOwed = errOwedReadRefused
 		}
 		return wrote, errors.Join(readErr, fmt.Errorf("%w: %w", notOwed, err))
 	}
-	in.tuning.log.Info("dispatch delivery: owed a read the delivery timeline's repair makes",
+	log.Info("dispatch delivery: owed a read the delivery timeline's repair makes",
 		"repo", owe.repo, "subject", owe.subject, "number", owe.number, "reason", again, "delivery_guid", owe.deliveryID,
 		"run_attempt", attemptText(owe.need.attempt), "completed", owe.need.completed)
 	return wrote, readErr
