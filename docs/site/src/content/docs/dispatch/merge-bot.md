@@ -58,6 +58,15 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   on that App's run, so the bot's App is the App such a ruleset names. The
   `dispatch: merge window on` line names the App the bot writes as in `merge_bot_app_id`.
 
+  Set, change or unset the three settings only while each of the bot's repositories is in `off`
+  or `print` mode and nothing is in flight: no unfinished tree check
+  (`GET /api/v2/merge-bot/tree-checks`) and no unconfirmed queue intent
+  (`GET /api/v2/merge-bot/journal`). The bot stores no App beside a tree check or a queue intent,
+  and GitHub refuses an App's update of a check run another App created. So work in flight across
+  a switch fails at every step, and the bot's reads take the old App's runs and queue events for
+  another actor's. To move back to Dispatch's own App, first change each ruleset that requires
+  `merge-bot` from the bot's App: the bot can no longer complete or revoke that App's runs.
+
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
 [ParseModes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/modes.go),
