@@ -1125,6 +1125,55 @@ func TestADispatchOfAWorkflowWhoseTitleCarriesNoRequestIDIsSentAsItIs(t *testing
 	}
 }
 
+// Two identical dispatches of one session that run at the same moment are two dispatches: the
+// relay holds a lock on an attempt while it is being sent, so the second, finding the first's
+// attempt held, gets a request_id of its own and goes out at once, and GitHub starts two runs. A
+// relay that took the first's attempt in flight for a lost one would hold the second and answer it
+// with the first's run, so an agent asking for two runs would get one.
+func TestTwoIdenticalDispatchesAtOnceStartTwoRuns(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	ghRelayWorkflowAt(proxy, true)
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "POST", URI: ghRelayDispatchPath, Body: `{"ref":"main","inputs":{"script":"child-adoption"},"return_run_details":true}`})
+	first, second, release := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
+	proxy.relayReplies("api.github.com", "POST", ghRelayDispatchPath,
+		ghRelayReply{Status: 200, Body: `{"workflow_run_id":911}`, Arrived: first, After: release},
+		ghRelayReply{Status: 200, Body: `{"workflow_run_id":912}`, Arrived: second})
+	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/actions/workflows/4242/runs?*",
+		ghRelayReply{Status: 200, Body: `{"total_count":0,"workflow_runs":[]}`})
+	args := []string{"api", "--method", "POST", ghRelayDispatchPath[1:]}
+	runs := make(chan ghShimRun, 2)
+	go func() { runs <- ghRelayRun(t, env, args...) }()
+	select {
+	case <-first:
+	case <-time.After(time.Minute):
+	}
+	go func() { runs <- ghRelayRun(t, env, args...) }()
+	arrived := false
+	select {
+	case <-second:
+		arrived = true
+	case <-time.After(10 * time.Second):
+	}
+	close(release)
+	a, b := <-runs, <-runs
+
+	if !arrived {
+		t.Fatalf("the second dispatch did not reach GitHub while the first's answer was pending: the second run = exit %d, stderr %q",
+			b.code, b.stderr)
+	}
+	posts := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath)
+	if len(posts) != 2 || a.code != 0 || b.code != 0 {
+		t.Fatalf("the two dispatches sent %d dispatches and exited %d and %d; want two dispatches and two exits 0", len(posts), a.code, b.code)
+	}
+	if one, two := ghRelayDispatchInputs(t, posts[0])["request_id"], ghRelayDispatchInputs(t, posts[1])["request_id"]; one == "" || one == two {
+		t.Fatalf("the two dispatches' request_ids = %q and %q, want two of their own", one, two)
+	}
+	if !strings.Contains(a.stdout+b.stdout, `"workflow_run_id":911`) || !strings.Contains(a.stdout+b.stdout, `"workflow_run_id":912`) {
+		t.Fatalf("the two runs answered %q and %q, want GitHub's two runs, 911 and 912", a.stdout, b.stdout)
+	}
+}
+
 // GitHub's run list lags a dispatch it has taken, so a run of a dispatch again whose run the
 // first list does not name waits and lists again before it dispatches. A run that dispatched on
 // the first list that named no run would start the workflow twice.
