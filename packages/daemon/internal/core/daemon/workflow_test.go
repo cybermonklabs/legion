@@ -201,10 +201,10 @@ func TestStepWorkflow(t *testing.T) {
 		}
 	})
 
-	// A stop's notice is told by today's notice path, not by the table, in this slice (INFRA-6532,
-	// decided with LEGION on 2026-12-15): its Open makes no entry, so no work point, owner check,
-	// controller point or outage point ever names it.
-	t.Run("a fail with no step to return to stops its task and withdraws its obligation, and its notice escalates nowhere", func(t *testing.T) {
+	// A fail with no step of the type implementation before it runs its own step again (INFRA-6532:
+	// no task stops, and the core opens no notice obligation): the obligation of the failed entry
+	// leaves the table, and the step obligation of the entry that runs again takes its place.
+	t.Run("a fail with no step to return to runs its step again, its new entry's obligation in the table in place of the old", func(t *testing.T) {
 		t.Parallel()
 		line := []workflow.LineStep{{Phase: workflow.StepPhase, Role: "auditor", Claim: wfClaim("auditor")},
 			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: wfClaim(workflow.Implementer),
@@ -213,31 +213,20 @@ func TestStepWorkflow(t *testing.T) {
 		s := wfOpened(l, issue)
 		next, effects := daemon.StepWorkflow(l, s, daemon.WorkflowCoreEvent(wfIssue, workflow.NewReport(5_000,
 			wfReport("auditor", workflow.VerdictFail, ""))))
-		if got, want := wfKinds(effects), []string{"workflow stop", "workflow end_step"}; !slices.Equal(got, want) {
-			t.Fatalf("the fail answered %v, want %v: the stop passes on and its notice asks for no point", got, want)
-		}
-		if slices.ContainsFunc(next.Table.Entries, func(e daemon.Entry) bool { return e.ID.Kind == workflow.ObligationNotice }) {
-			t.Fatalf("the table holds a notice entry after the stop: %+v", next.Table.Entries)
+		if got, want := wfKinds(effects), []string{"workflow owe_task", "table ask_point", "table ask_point", "table ask_point",
+			"workflow notice", "workflow end_step"}; !slices.Equal(got, want) {
+			t.Fatalf("the fail answered %v, want %v: the step runs again, its new obligation asks for its three points, the owner is told it finished, and its run ends", got, want)
 		}
 		if _, held := wfFind(next.Table, wfOwedID(issue)); held {
-			t.Fatalf("the auditor's obligation is still in the table after the core withdrew it as stopped")
+			t.Fatalf("the auditor's obligation of the failed entry is still in the table after the run again superseded it")
 		}
-		notice := daemon.ID{Kind: workflow.ObligationNotice, Subject: core.WorkflowNoticeSubject(wfIssue, "a"),
+		again := daemon.ID{Kind: workflow.ObligationStep, Subject: wfSubject(wfIssue, "a", 1, "auditor", 2),
 			Episode: int64(effects[0].Workflow.ID)}
-		work := core.Time(5_000) + l.WorkNotice
-		deadline := work + l.Budget()
-		for _, p := range []struct {
-			point daemon.Point
-			at    core.Time
-		}{
-			{daemon.PointWork, work},
-			{daemon.PointController, deadline - (l.Start/2 + l.Turn + 3*l.Runner)},
-			{daemon.PointOutage, deadline - l.Runner},
-		} {
-			after, told := daemon.StepWorkflow(l, next, daemon.WorkflowTableEvent(daemon.PointEvent(p.at+l.Runner, notice, p.point)))
-			if told != nil || !reflect.DeepEqual(after, next) {
-				t.Fatalf("the %s point of the stop's notice answered %v and changed the state; want nothing", p.point, wfKinds(told))
-			}
+		if _, held := wfFind(next.Table, again); !held {
+			t.Fatalf("the table holds no obligation of the entry that runs again, %+v: %+v", again, next.Table.Entries)
+		}
+		if slices.ContainsFunc(next.Table.Entries, func(e daemon.Entry) bool { return e.ID.Kind != workflow.ObligationStep }) {
+			t.Fatalf("the table holds an entry of a kind other than step after the fail: %+v", next.Table.Entries)
 		}
 	})
 
