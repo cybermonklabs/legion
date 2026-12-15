@@ -54,14 +54,15 @@ type WorkflowEffect struct {
 //
 //   - An event of the workflow core goes to workflow.Step of its issue; an issue s does not hold
 //     changes nothing. Each Open, Close and Moot the core answers becomes the table's input in the
-//     same step, at the event's time and in the order the core emitted them (C5); every other effect
-//     of the core is an effect of the step.
+//     same step, at the event's time and in the order the core emitted them (C5), but the Open of a
+//     stop's notice, which makes no entry: in this slice today's notice path tells a stop's notice,
+//     and the stop passes on as an effect. Every other effect of the core is an effect of the step.
 //   - The runner gives the table only point events, carried notices and restarts: an obligation is
 //     opened, closed or withdrawn only by its core's effect, and its owner is checked only after its
 //     core's step. Every effect of the table is an effect of the step, but AtWorkPoint.
-//   - At the work point of an obligation the workflow core opened, the core of that issue gets
-//     workflow.NewWorkPoint first, and its Open, Close and Moot go to the table; then the table gets
-//     the owner check, so a wait the core ends at its work point tells no one.
+//   - At the work point of a step or held start the workflow core opened, the core of that issue
+//     gets workflow.NewWorkPoint first, and its Open, Close and Moot go to the table; then the table
+//     gets the owner check, so a wait the core ends at its work point tells no one.
 //     The owner check follows every work point, of every kind.
 //
 // StepWorkflow returns nil for no effects.
@@ -102,6 +103,9 @@ func (st *workflowRouting) core(issue string, e workflow.Event) {
 func (st *workflowRouting) coreEffect(issue string, at core.Time, f workflow.Effect) {
 	switch f.Kind {
 	case workflow.EffectOpen:
+		if f.Open.Kind == workflow.ObligationNotice {
+			return
+		}
 		st.give(OpenEvent(at, f.Open))
 	case workflow.EffectClose:
 		st.give(CloseEvent(at, f.Close))
@@ -143,12 +147,8 @@ func (st *workflowRouting) tableEffect(at core.Time, f TableEffect) {
 }
 
 func (st *workflowRouting) workPoint(at core.Time, ref ID) {
-	if ref.Kind == workflow.ObligationStep || ref.Kind == workflow.ObligationNotice || ref.Kind == "start" {
-		subject := ref.Subject
-		if ref.Kind == workflow.ObligationNotice {
-			subject = strings.TrimPrefix(subject, "workflow:")
-		}
-		if issue, _, cut := strings.Cut(subject, "/"); cut {
+	if ref.Kind == workflow.ObligationStep || ref.Kind == "start" {
+		if issue, _, cut := strings.Cut(ref.Subject, "/"); cut {
 			st.core(issue, workflow.NewWorkPoint(at, ref.Kind, ref.Subject, ref.Episode))
 		}
 	}
