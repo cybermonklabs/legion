@@ -23,6 +23,8 @@
  * (`clear`, `clearThrough`) and a row a writable restore applied (`drop`) are the only deletes.
  */
 
+import { committed, settled } from "./indexed-db";
+
 const DATABASE = "dispatch-pending-edits";
 const STORE = "edits";
 
@@ -122,21 +124,6 @@ export interface PendingEdits {
   /** The rows this document holds for this store's reader, from every client (`PendingTally`). */
   tally(): Promise<PendingTally>;
   close(): void;
-}
-
-function settled<T>(request: IDBRequest<T>): Promise<T> {
-  const { promise, resolve, reject } = Promise.withResolvers<T>();
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error);
-  return promise;
-}
-
-function committed(transaction: IDBTransaction): Promise<void> {
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  transaction.oncomplete = () => resolve();
-  transaction.onerror = () => reject(transaction.error);
-  transaction.onabort = () => reject(transaction.error ?? new Error("IndexedDB aborted a write"));
-  return promise;
 }
 
 /** The ranges of one document's rows, this build's form first, then v36.7.0's. An array key sorts

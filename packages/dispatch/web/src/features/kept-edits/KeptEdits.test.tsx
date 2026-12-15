@@ -123,13 +123,21 @@ test("the name query of a live document Dispatch will not name settles with no n
     new ApiError(500, { code: "INTERNAL", error: "the read failed" })
   );
   try {
-    const { queryClient } = renderSignedIn(
+    const { queryClient, view } = renderSignedIn(
       "alice",
       <KeptEditsPanel answer={{ deleteCount: 0, kind: "live" }} artifactId={artifactId} />
     );
     const key = ["kept-edits", "name", artifactId];
-    await waitFor(() => expect(getArtifact).toHaveBeenCalled());
-    await waitFor(() => expect(queryClient.getQueryState(key)?.fetchStatus).toBe("idle"));
+    // The panel draws nothing for this document, so the row waits on the queries themselves: every
+    // query of the panel has settled once none fetches and the name query has been asked.
+    await waitFor(() => {
+      expect(getArtifact).toHaveBeenCalled();
+      expect(queryClient.isFetching({ queryKey: ["kept-edits"] })).toBe(0);
+    });
+    // TanStack tells the panel of a settled query on a later task, after the wait above has
+    // returned, and that would reach the panel outside act. Unmounted before the next await, the
+    // panel hears nothing more; the cache keeps the answers read below.
+    view.unmount();
     expect(queryClient.getQueryState(key)?.status).toBe("success");
     expect(queryClient.getQueryData(key)).toBeNull();
   } finally {

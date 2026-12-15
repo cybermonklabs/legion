@@ -73,6 +73,11 @@
       "bun": "./src/pending-edits.ts",
       "default": "./src/pending-edits.ts"
     },
+    "./indexed-db": {
+      "types": "./src/indexed-db.ts",
+      "bun": "./src/indexed-db.ts",
+      "default": "./src/indexed-db.ts"
+    },
     "./transport": {
       "types": "./src/transport.ts",
       "bun": "./src/transport.ts",

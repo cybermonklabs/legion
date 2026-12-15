@@ -49,6 +49,7 @@ const REQUIRED_ENTRIES = [
   "./testing",
   "./transport",
   "./pending-store",
+  "./indexed-db",
 ];
 
 /** The collaboration stack the display entry must not load: a package name, or a scope. */
