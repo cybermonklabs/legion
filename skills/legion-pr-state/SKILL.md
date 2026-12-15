@@ -32,8 +32,9 @@ Read in one GraphQL query: `state`, `headRefOid`, `baseRefName`, `mergeable`, `m
    - the branch protection, `repos/<o>/<r>/branches/<base>`: `protection.required_status_checks.checks`
 
    URL-encode each part of the base name between its slashes. When GitHub refuses either read, the required set is unknown: tell the architect.
-2. **Read what the head has.** A CI settlement wake's task lists each check's newest run with its word and App, the run id of each failed or cancelled check, and the commit statuses the daemon recorded; any other status is unread.
+2. **Read what the head has.** A CI settlement wake's task lists each check's newest run with its word and App, the run id of each failed or cancelled check, and each commit status's last ended state the daemon recorded.
    The CI message to a role that was not woken lists the same.
+   Read each required commit status from GitHub: no pending one is recorded.
 
    Read `skill://legion-pr-state/references/head-checks-from-github.md` only when that list does not answer:
    - it names another head than `headRefOid`, or none reached you

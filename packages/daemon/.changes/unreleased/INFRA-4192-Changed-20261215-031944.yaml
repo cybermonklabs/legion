@@ -1,9 +1,11 @@
 kind: Changed
 body: |-
   The task of a role a CI settlement wakes lists the head's check runs: each check's word, the App
-  that posted its run and, for a failed or cancelled check, its run id, failed and cancelled checks
-  first, then the commit statuses the record keeps, and says that any other status is unread. The
-  list stops at 8 KiB and says how many entries it left out. The CI message a live role is told
+  that posted its run and, for a failed or cancelled check, the id of the run that failed, failed
+  and cancelled checks first. Then it lists each commit status's last ended state the daemon
+  recorded, says when this settlement's statuses were unread, and says that a status's current
+  state is on GitHub. The list stops at 8 KiB and says how many entries it left out. The CI message
+  a live role is told
   carries the same list. The task no longer tells the role to read the checks before it decides.
   The daemon keeps each run's App from the settlement's `check_runs[].app_id`. A role message to a
   role a wake is bringing back, such as the CI message

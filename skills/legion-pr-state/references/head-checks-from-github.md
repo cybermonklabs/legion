@@ -1,9 +1,10 @@
 # A head's checks from GitHub
 
-Read a head's checks from GitHub only where the CI settlement's list does not answer, as `skill://legion-pr-state` part 2 says.
+Read a head's check runs from GitHub only where the CI settlement's list does not answer, as `skill://legion-pr-state` part 2 says, and its commit statuses always.
 
 - Read every page of the head's check runs and commit statuses.
   The newest run of a name decides. A skipped check ran nothing.
+  A commit status's list is `repos/<o>/<r>/commits/<headRefOid>/statuses`, newest first: the first entry of each context decides.
   Read the lists, not the combined `state`, which reads `pending` for a head with no status at all.
 
 - A job's log: for a GitHub Actions run, whose check-run id is its job id, `gh run view --job <run id> --log-failed -R <o>/<r>`.

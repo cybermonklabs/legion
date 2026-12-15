@@ -445,6 +445,30 @@ func TestASettlementWakeCutsALongListOfChecks(t *testing.T) {
 	}
 }
 
+// A settlement whose commit statuses the decoder could not read says so in the list, beside the
+// statuses the record keeps from an earlier settlement of the head, and the list ends by saying
+// where a status's current state is, since the record keeps a context's last state that reached an
+// end and no pending one.
+func TestASettlementWakeSaysItsStatusesWereUnread(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42,
+		Branch: "legion/LEGION-208", HeadSHA: "head1", CheckedHead: "head1", Generation: 1, Snapshot: "head1-1",
+		CheckRuns: []record.AttemptRun{{Name: "build", ID: 1, Head: "head1", Conclusion: record.RunSucceeded}},
+		Failing:   []string{}, Cancelled: []string{}, Statuses: []record.CommitStatus{keptStatus("deploy", record.CommitStatusSuccess, 2, "head1")}})
+	fact := laterSettlement("head1", 2, "build")
+	fact.StatusesUnread = true
+	rig.apply("settled", fact)
+	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks)
+	task := wakeStarts(t, rig.pool)[0].Task
+	if _, _, statuses, _ := readListed(t, task); !slices.Equal(statuses, []listedStatus{{context: "deploy", state: string(record.CommitStatusSuccess)}}) {
+		t.Fatalf("the task lists the statuses %+v, want deploy's kept success", statuses)
+	}
+	if !strings.Contains(task, listedStatusesUnread) || !strings.HasSuffix(task, listedStatusesEnd+".") {
+		t.Fatalf("the woken role's task = %q, want it to say this settlement's statuses were unread, and to end with where a status's state is", task)
+	}
+}
+
 // R2: one head settles again as each of its checks finishes, and each settlement of that head
 // wakes the pod at most once. The second settlement is of a later generation, so it applies and is
 // turned away by the role's open resume, not as the redelivery of the first.

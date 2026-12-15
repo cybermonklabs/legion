@@ -647,7 +647,7 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil {
 		return nil, err
 	}
-	listed := checksListed(settled)
+	listed := checksListed(settled, fact.StatusesUnread)
 	var woke, asked []claim.Token
 	for _, role := range roles {
 		worker, err := workers.of(role)
@@ -862,42 +862,46 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 // bytes, near a megabyte, and the task is read into the woken agent's prompt.
 const wakeChecksBytes = 8 << 10
 
-// The fixed words of the list of a head's CI that checksListed writes, each named so a test builds
-// or reads a list back from them and from its own data rather than from the words: the lead of the
+// The fixed words of the list of a head's CI that ciListed writes, each named so a test builds or
+// reads a list back from them and from its own data rather than from the words: the lead of the
 // check runs, the text for none, the count of entries the bound left out, the parts of a check's
-// parenthesis (its red run, its App, no App), the lead of the commit statuses, and the sentence
-// that ends the list.
+// parenthesis (its red run, its App, no App), the lead of the commit statuses, the sentence for a
+// settlement whose statuses the decoder could not read, and the sentence that ends the list.
 const (
-	listedChecksLead   = ". Check runs, the newest of each name: "
-	listedNoChecks     = ". Check runs: none listed"
-	listedLeftOut      = "; %d more not listed"
-	listedRun          = "run "
-	listedApp          = "App "
-	listedNoApp        = "no App named"
-	listedStatusesLead = ". Commit statuses: "
-	listedStatusesEnd  = ". A commit status not listed here is unread"
+	listedChecksLead     = ". Check runs, the newest of each name: "
+	listedNoChecks       = ". Check runs: none listed"
+	listedLeftOut        = "; %d more not listed"
+	listedRun            = "run "
+	listedApp            = "App "
+	listedNoApp          = "no App named"
+	listedStatusesLead   = ". Commit statuses, each context's last state that reached an end (no pending state is recorded): "
+	listedStatusesUnread = ". This settlement's commit statuses were unread"
+	listedStatusesEnd    = ". A commit status's current state is on GitHub"
 )
 
 // checksListed is what the task of a role a settlement wakes says after what the settlement came
 // to (settlementDetail, acceptanceSettled): the two parts of ciListed, in order.
-func checksListed(pr record.PullRequest) string {
-	checks, statuses := ciListed(pr)
+func checksListed(pr record.PullRequest, statusesUnread bool) string {
+	checks, statuses := ciListed(pr, statusesUnread)
 	return checks + statuses
 }
 
 // ciListed is the head's CI as a role reads it from a settlement wake's task (checksListed) and
-// from the CI message a live role is told (tellChecks), rather than from GitHub, in two parts.
-// checks is each check of pr's settlement as settledChecks names it, quoted, with the word it is
-// named by, the id of the run whose log tells why the check failed or was cancelled (its own run,
-// or the older run that decides it beside a newer one GitHub skipped), and the App that posted the
-// run, or that no settlement named one. statuses is each commit status pr keeps for the checked
-// head, with its state, and that any other status is unread, since the listener records no
-// pending status and no status GitHub's webhook delivers. The checks that failed or were cancelled
-// come first, then the rest, each in name order. The statuses take their share of wakeChecksBytes
-// first, then the checks in that order, and each list says how many entries the bound left out of
-// it, so a cut takes the passed checks first. pr is the record once the settlement applied, whose
-// checked head is the settlement's (wakeOnSettlement, Engine.checks).
-func ciListed(pr record.PullRequest) (checks, statuses string) {
+// from the CI message a live role is told (tellChecks), in two parts. checks is each check of pr's
+// settlement as settledChecks names it, quoted, with the word it is named by, the id of the run
+// whose log tells why the check failed or was cancelled (its own run, or the older run that
+// decides it beside a newer one GitHub skipped), and the App that posted the run, or that no
+// settlement named one. statuses is each commit status pr keeps for the checked head, with its
+// state, which is the context's last state that reached an end: the listener records no pending
+// status (cistore's RecordStatus), and a context run again keeps its older state until another
+// ends. So statuses says that a status's current state is on GitHub, and, where statusesUnread
+// says the decoder could not read this settlement's statuses (intake.PullRequestChecks
+// .StatusesUnread), that they were unread. The checks that failed or were cancelled come first,
+// then the rest, each in name order. The statuses take their share of wakeChecksBytes first, then
+// the checks in that order, and each list says how many entries the bound left out of it, so a cut
+// takes the passed checks first. pr is the record once the settlement applied, whose checked head
+// is the settlement's (wakeOnSettlement, Engine.checks).
+func ciListed(pr record.PullRequest, statusesUnread bool) (checks, statuses string) {
 	view := settledViewOf(pr)
 	runs := make(map[string]record.AttemptRun, len(pr.CheckRuns))
 	for _, run := range pr.CheckRuns {
@@ -967,6 +971,9 @@ func ciListed(pr record.PullRequest) (checks, statuses string) {
 	}
 	if left := len(kept) - len(listedStatuses); left > 0 {
 		return checks, statuses + fmt.Sprintf(listedLeftOut, left)
+	}
+	if statusesUnread {
+		statuses += listedStatusesUnread
 	}
 	return checks, statuses + listedStatusesEnd
 }

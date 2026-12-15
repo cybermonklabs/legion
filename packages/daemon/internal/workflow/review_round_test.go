@@ -496,7 +496,7 @@ func wakes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, se
 		apply("wake-checks", fact)
 		// The list names every check the record holds for the head once the settlement applied,
 		// an earlier settlement's runs among them; the round's sentences are what this walk checks.
-		return WakeTask(kind, settlementDetail(fact)+checksListed(recordedPR(t, pool, "LEGION-208")), StoppedByRelease)
+		return WakeTask(kind, settlementDetail(fact)+checksListed(recordedPR(t, pool, "LEGION-208"), false), StoppedByRelease)
 	case pods.WakeRoleMessage:
 		apply("wake-role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: token, At: reviewTestedAt, Report: "report-role"})
 		return WakeTask(kind, token, StoppedByRelease)

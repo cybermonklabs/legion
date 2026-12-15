@@ -100,7 +100,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken)
+	return intake.Result{}, e.tellChecks(ctx, tx, pr, told, woken, fact.StatusesUnread)
 }
 
 // settlementCandidate is the settlement fact as the apply step reads it, and the one place it is
@@ -775,7 +775,7 @@ const ciMessageEnd = ". Nothing moved on it: decide whether to re-run the checks
 // reach of a pull request on a task's branch (settlementReachOn), else the scope of the agent of
 // the implementation step outside merging (pullRequestScopeIn). The reads between the two write
 // nothing.
-func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token) error {
+func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token, statusesUnread bool) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
 	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
@@ -845,7 +845,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	checks, statuses := ciListed(*pr)
+	checks, statuses := ciListed(*pr, statusesUnread)
 	body := "Pull request " + prName(pr.Repo, pr.Number) + ": CI settled at " + now.head + checks + skippedClause(now.shown) + statuses + ciMessageEnd
 	for _, to := range addressed {
 		if slices.Contains(woken, to.token) {
