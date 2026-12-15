@@ -16,7 +16,7 @@ import (
 
 // An apply inside a fact of the engine a handler opened, as the engine's pull request handlers
 // raise the core's event, leaves that fact's settle to the handler: the run of the step the apply
-// stopped is still open after the apply, and the handler's own settle ends it.
+// moved its task past is still open after the apply, and the handler's own settle ends it.
 func TestAnApplyInsideAHandlersFactLeavesItsSettleToTheHandler(t *testing.T) {
 	t.Parallel()
 	r, _ := planned(t)
@@ -32,7 +32,7 @@ func TestAnApplyInsideAHandlersFactLeavesItsSettleToTheHandler(t *testing.T) {
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		fact := handler.OpenFact(ctx)
 		if _, err := r.scripted(func(s *workflow.State) {
-			s.Tasks[0].State, s.Tasks[0].StoppedReason = workflow.TaskStopped, "stopped by its owner"
+			s.Tasks[0].State = workflow.TaskPassed
 		}).Apply(fact, issueKey, "inside", workflow.NewRestart(0)); err != nil {
 			return err
 		}

@@ -66,8 +66,8 @@
 //     that moved a task, or its last settle that released its held retro.
 //   - Tasks, by ID: each task's Line, its steps in order, place 1 the first; At, the place the task
 //     stands at, 0 before its first; State, "running", "passed" (its steps passed and it waits for
-//     attestation), "stopped", "held" (held for another cause than its stop or its children, its
-//     worker's claim failed for one), "verifying" or "done"; StoppedReason; Pass, the count of its
+//     attestation), "held" (held for another cause than its children, its worker's claim failed
+//     for one), "verifying" or "done"; Pass, the count of its
 //     returns; and, from plan_tasks, what attestation reads: Needs, the tasks it needs; PassedHead,
 //     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved
@@ -82,8 +82,9 @@
 //     type is implementation, the type a return reads (Walk.returnTarget reads the plan's steps,
 //     not a run's), and Attests, whether its step attests its task's inputs (record.AttestingStep:
 //     a testing or review step that is neither the acceptance nor an owner's); Agent and ClaimAgent,
-//     the plan's logical agent and the agent of the claim that runs it (record.PlaceAgents); and
-//     Lost, why no role may start it (Walk.lostWork). AgentHeldByChildren says the issue's children
+//     the plan's logical agent and the agent of the claim that runs it (record.PlaceAgents). The core
+//     reads no step as lost: the daemon refuses to boot with a deployment that loses a role or a
+//     model a registered plan uses. AgentHeldByChildren says the issue's children
 //     wait holds the task's current start (record.StartHeldByChildren). Steps stand first on a line;
 //     the retro and the merge, where a line holds them, stand
 //     after its last step. A place whose phase is neither retro nor merging is a step place. An
@@ -265,8 +266,10 @@
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
-//   - stop: a task stopped: Notice tells To (the Owner) of Kind "task-stopped" why, naming the Task
-//     and Place.
+//   - record_defect: Defect names a defect of the issue that a failed step found where no return
+//     can take its work back: the Task and Place of that step and Why, the defect's text (To record
+//     a defect, below). The runner records it as a role's report_defect records one, which starts
+//     the issue's next change (R22). It opens, closes and moots nothing.
 //   - notice: Notice tells To of Kind "pull-request-missing", "review-stuck" or "pr-blocked" why. A
 //     review-stuck notice's Summary names the fact that wrote it (the reviewer's completion) and its
 //     Topic the reviewer's role topic, "" for a round stuck on a merge state. Of Kind
@@ -298,18 +301,15 @@
 //     failed its attestation.
 //   - open: Open tells the composed step a wait began: Kind "step" for an owed task, Subject
 //     "<issue>/<task>/<place>/<role>/<entry>" of the run it is for, Episode the owe effect's id,
-//     WorkLimit core.DeliverBound; Kind "start" for a busy agent's held start, Subject
+//     WorkLimit core.DeliverBound; or Kind "start" for a busy agent's held start, Subject
 //     "<issue>/<task>/<place>/<role>/agent-wait", Episode the await_agent effect's id, WorkLimit
-//     core.StartBound; or Kind "notice" for the notice of a stop, Subject
-//     core.WorkflowNoticeSubject(issue, task), Episode the stop effect's id, WorkLimit
-//     core.NoticeBound. Owner is the issue's Owner; Until is 0. Each new owe and held start is
-//     followed by its open, but an owe_entry of a task Owed still holds (rule 8c); a stop is followed
-//     by its open.
+//     core.StartBound. Owner is the issue's Owner; Until is 0. Each new owe and held start is
+//     followed by its open, but an owe_entry of a task Owed still holds (rule 8c).
 //   - close: Close tells the composed step an owed task's wait ended in its work: Outcome
 //     "delivered" (its delivery was applied) or "advanced" (its step's report was taken first); or a
 //     held start's wait ended in "started" when its agent became free and its entry was raised.
-//   - moot: Moot withdraws an obligation with the shared leaf's reason, including TaskStopped,
-//     EntrySuperseded, TaskWithdrawn, NoLongerWanted, RunEnd, Backlog and ProjectPause.
+//   - moot: Moot withdraws an obligation with the shared leaf's reason: EntrySuperseded,
+//     TaskWithdrawn, NoLongerWanted, RunEnd, Backlog and ProjectPause.
 //   - read_merge_state: Read names the pull request (Repo, Number) whose merge state the runner asks
 //     GitHub for once the step commits (the engine's Config.ReadMergeState): the read a deferred
 //     technical review waits for.
@@ -346,9 +346,9 @@
 //     stored wait, the merge forward cleared, the row that writes close-wait.md, the first read of
 //     the checks and the close-waits notice). It opens no wait.
 //
-// Within one step the effects come in this order: closes; then a move's moots; then what it owes,
-// each owe with its open, or the stop of its task (with the stop's open where a failed step made
-// it); then the move's phase-finished notice (a held retro's before its retro-held notice,
+// Within one step the effects come in this order: closes; then a move's moots; then a recorded
+// defect; then what it owes, each owe with its open; then the move's phase-finished notice (a held
+// retro's before its retro-held notice,
 // await_children with its awaiting-children notice in its place, and take_merge after it); then the
 // round's tells (a return that counts a review round posts the cap's message, tells the owner
 // pr-blocked and prompts the agents; a round stuck on a merge state messages the reviewer, then
@@ -379,8 +379,8 @@
 // step wait; otherwise it emits nothing, so the composed step tells the owner of the still-open
 // wait. An unknown or already ended work point changes nothing.
 //
-// AgentAvailable reconciles retained starts: a stopped, removed, superseded or changed-claim task
-// moots its old start; a prior generation moots it by RunEnd. If the tree does not linger, eligible
+// AgentAvailable reconciles retained starts: a removed, superseded or changed-claim task moots its
+// old start; a prior generation moots it by RunEnd. If the tree does not linger, eligible
 // core-owned waiters start in Since/task order. A running step or an earlier eligible legacy or
 // core waiter sharing either the logical agent or claim agent blocks it; a start held by children
 // does not. AgentWaitsWithdrawn moots the named generation's core-owned starts on an actual run
@@ -402,15 +402,15 @@
 // not, so the same report is judged again. T is the task of r's scope, the engine's completionScope:
 // on an issue with no plan rows its one task, whatever r names; else the task r.Task names; for an r
 // that names none, the task of r.Claim's run of the highest entry; where r.Claim is "", the first
-// running task whose step is r.Role's; else the first stopped or held task (held for its children
-// too) whose step is r.Role's, and else, where OwnClaim, the first task whose line holds the merge.
+// running task whose step is r.Role's; else the first held task (held for its children too) whose
+// step is r.Role's, and else, where OwnClaim, the first task whose line holds the merge.
 // Otherwise r's scope is no task.
 //
 // Where a task stands: phase(T) is admitted at place 0, the phase of its place while it runs or
-// waits for attestation, awaiting_children while the wait holds it, held while stopped or held (for
-// its children or another cause), verifying, or done. stoodAt(T) is the phase of its place while
-// stopped or held for its children, and phase(T) otherwise, so no role works where a task held for
-// another cause stands. runsAt(p, role) says some running task stands at p with role on its place.
+// waits for attestation, awaiting_children while the wait holds it, held while held (for its
+// children or another cause), verifying, or done. stoodAt(T) is the phase of its place while held
+// for its children, and phase(T) otherwise, so no role works where a task held for another cause
+// stands. runsAt(p, role) says some running task stands at p with role on its place.
 // rolePlace(T, role) is T's place where role works it, else the first place
 // of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
 // role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
@@ -462,13 +462,14 @@
 //     says reported is phase(T), and at step, runsAt(step, r.Role).
 //  10. Not current: the report left its phase where (stoodAt(T) is at') the merger reports at
 //     verifying while MergerOwed, or else at' is not admitted, some role works at' (a running
-//     task's step there, a step held for its children there, or T's stopped step where T stopped
-//     there) and r.Role is none of them; and in both cases r ran unreported: r.Claim named, row not
-//     completed, entry given and not BeforeWait. Else the report is late where T is stopped,
-//     stoodAt(T) is reported, stepOfRole(T, r.Role) is T's place, a step place, and r ran
-//     unreported. Neither: refuse 409 HANDOFF_NOT_CURRENT_PHASE; spent.
+//     task's step there, or a step held for its children there) and r.Role is none of them; and in
+//     both cases r ran unreported: r.Claim named, row not completed, entry given and not
+//     BeforeWait. Otherwise refuse 409 HANDOFF_NOT_CURRENT_PHASE; spent. So a late report of a run
+//     whose fail moved its task is a retry (rule 1) or refused here: no fail leaves its task where
+//     it stands.
 //  11. Lingers: refuse 409 TREE_LINGERING; spent.
-//  12. Late: refuse 409 TASK_STOPPED, telling no one, as the engine's lateReport does; spent.
+//  12. No rule: no task stops, and every fail has a place to return to (To return), so no report
+//     meets a stopped step.
 //  13. r.ReturnTo above 0, judged from site, T's place where current and stepOfRole(T, r.Role)
 //     otherwise: T is the one task of an issue with no plan rows, which has no step to name, site 0,
 //     ReturnTo past T's last step, or ReturnTo not before site: refuse 409 RETURN_REFUSED; spent.
@@ -569,19 +570,22 @@
 // and T's join holds the head at which each input was attested by an attester that does not read T;
 // before it is read, each task whose attestation is complete is made done, and the ancestry read
 // T's attestation waits for is asked (read_attestations), once in a step.
-// To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
-// the inputs instead (below). Otherwise to place ReturnTo, else to the first step place before T's
-// whose step Implements; T stands there, Pass rises by one, the place is entered moved back with
-// the move's reason, a return that counts a review round counts it (below), and notice
-// (phase-finished) tells Owner as a move on does. With no such place T is stopped and
-// StoppedReason says why; every task still owed for T is mooted as task stopped; stop
-// (task-stopped, T's place) tells Owner; the stop's notice is opened; and no phase-finished notice
-// is sent.
-// A move on or a return whose place is a step its line marks Lost (no role may start it) stops T
-// where it stands instead (the engine's stopLostRole): StoppedReason is Lost; every task still owed
-// for T is mooted as task stopped; stop (task-stopped, T's place, the lost step's Role, the Phase T
-// stood in, "task <T> of <issue> was stopped: " and Lost) tells Owner; the stop's notice is opened;
-// no phase-finished notice is sent; and the step T left ends as the move would have ended it.
+// To return: a failure of an attesting step of a task that implements nothing, where no return can
+// take its work back, records a defect instead (below). Where Attests, T implements nothing and its
+// step attests inputs, the work goes back to the inputs instead (below). Otherwise to place
+// ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
+// stands before it, to T's place itself: the step runs again, which counts a review round. A failed
+// fix, or a failed first step, with no step of the type implementation before it so runs again. T
+// stands at the place, Pass rises by one, the place is entered moved back with the move's reason, a
+// return that counts a review round counts it (below), and notice (phase-finished) tells Owner as a
+// move on does. So every fail has a place to return to, and no task stops.
+// To record a defect: T implements nothing, its step attests (Attests), and either its run attests
+// no input and r names no step to return to, or each input its failure failed (its evidence of the
+// step's entry and T's join attempt) is done. record_defect names T, T's place and the defect's
+// words (the step, its role and the failure's Summary, and the done inputs it failed); then T moves
+// on as a pass would (To move on), with no wait for attestation, and its run ends failed, returning
+// nowhere. record_defect opens, closes and moots nothing. A step that does not attest records no
+// defect: it runs again.
 // To return the inputs: T waits for attestation, and for each input its evidence of the step's
 // entry failed, the tasks that need that input are told its failed head (tell, marked in Told under
 // "attestation-input-told" so it is told once), and an input that stands passed is moved to its last
@@ -589,12 +593,12 @@
 // counts one (To count a review round, ended at the place it left, read on its own pull request),
 // and that place entered moved back, with no phase-finished notice and its owe_task carrying why it
 // failed. A failure that failed no input returns nothing.
-// A move on, a return, a stop and a lost stop each end the run of the step T left; so do a pass the
+// A move on, a return and a recorded defect each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
 // row's Record) with Result passed for a move on and a held pass, failed otherwise, ReturnedTo the
-// place a return goes to (0 for a stop and a return of the inputs), and Commit row's Commit, or the
-// Head of row's review Decision where T left reviewing on a decision.
+// place a return goes to (0 for a recorded defect and a return of the inputs), and Commit row's
+// Commit, or the Head of row's review Decision where T left reviewing on a decision.
 // A step place, not the owner's and not the merge, of a task of a plan waits for its agent instead
 // of being entered where another task runs under either the same logical agent or the same claim
 // agent, or already waits for one. Its old completion is cleared, T's Wait becomes "agent",
@@ -676,8 +680,8 @@
 //     another generation than Generation, where its Task is no task of the state, where that task
 //     stands in no step at its Place, or, where it stands in that step, while Lingers, unless that
 //     step is the task's merge and MergeCannotLand is false; and never where RetroOpen. A task
-//     stands in a step at At where it is running, or held for a cause other than its stop or its
-//     children, its Wait is "" and At is a place of its line. A run a move of the same step already
+//     stands in a step at At where it is running, or held for a cause other than its children, its
+//     Wait is "" and At is a place of its line. A run a move of the same step already
 //     ended (an end_step of its Task and Place) is not ended again. For every other run that is
 //     over, each task Owed still holds for it (its Task, Role and Entry, where Entry is above 0) is
 //     mooted as run end, then end_step names the run (its Task, Place, Role, Claim, Entry and
@@ -771,8 +775,7 @@
 // returns as any other.
 //
 // The round emits no close and no moot of its own: the ones a settled round leads to are the moves'
-// (enter, the return's stop), each naming the episode of an owe effect the core emitted before and
-// still holds in Owed.
+// (enter), each naming the episode of an owe effect the core emitted before and still holds in Owed.
 //
 // # Words
 //

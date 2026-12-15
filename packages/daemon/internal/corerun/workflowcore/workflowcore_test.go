@@ -273,8 +273,9 @@ func TestAReportTakenBeforeItsTasksDeliverySettlesTheOwedTask(t *testing.T) {
 
 // A notice reaches the notice rows of the issue's owner in the kind the core tells it in, with the
 // role, the phase, the summary and the topic the core names, else those of the place it is of; a
-// report of the step a stop ended is refused and tells no one, as the engine refuses it.
-func TestANoticeAndAStopReachTheOwnersNoticeRows(t *testing.T) {
+// report of the step of a task the record holds stopped, which the core reads as held, is refused
+// as of no current phase and tells no one.
+func TestANoticeReachesTheOwnersNoticeRowsAndAStoppedTasksReportTellsNoOne(t *testing.T) {
 	t.Parallel()
 	t.Run("a review with no decision is stuck", func(t *testing.T) {
 		t.Parallel()
@@ -293,7 +294,7 @@ func TestANoticeAndAStopReachTheOwnersNoticeRows(t *testing.T) {
 		n := got.Effects[0].Notice
 		r.requireNotice(record.Notice{Kind: "review-stuck", Role: claim.RoleReviewer, Phase: phase.Reviewing, Summary: n.Summary, Reason: n.Why, Topic: n.Topic})
 	})
-	t.Run("a report of the step a stop ended is late", func(t *testing.T) {
+	t.Run("a report of the step of a task the record holds stopped is of no current phase", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t, phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped})
 		r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
@@ -303,8 +304,8 @@ func TestANoticeAndAStopReachTheOwnersNoticeRows(t *testing.T) {
 			Body: `{"head":"c4"}`, Write: workflow.WriteWritten, Record: "rec-test", Version: 1, Session: "ses-tester"}
 		got := r.apply(late.Key, workflow.NewReport(0, late))
 		answer := workflowcore.AnswerOf(got)
-		if answer.Refusal == nil || answer.Refusal.Code != "TASK_STOPPED" {
-			t.Fatalf("the late report was answered %+v, want 409 TASK_STOPPED", answer)
+		if answer.Refusal == nil || answer.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+			t.Fatalf("the late report was answered %+v, want 409 HANDOFF_NOT_CURRENT_PHASE: the core reads a task the record holds stopped as held", answer)
 		}
 		if len(got.Effects) != 1 {
 			t.Fatalf("the late report emitted %+v, want the refusal alone", got.Effects)

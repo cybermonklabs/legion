@@ -100,8 +100,6 @@ type Moot struct {
 type Withdrawal string
 
 const (
-	// TaskStopped: the task's step was stopped.
-	TaskStopped Withdrawal = "task_stopped"
 	// EntrySuperseded: a later entry of the same work took the task's place.
 	EntrySuperseded Withdrawal = "entry_superseded"
 	// TaskWithdrawn: the producer withdrew the task or the notice.

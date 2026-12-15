@@ -68,7 +68,7 @@ func ownObjectFaults(s, next State, effects []Effect) []string {
 	var faults []string
 	own := func(task string) bool { _, ok := taskIndex(s.Tasks, task); return ok }
 	ownSubject := func(subject string) bool {
-		return strings.HasPrefix(subject, s.Issue+"/") || strings.HasPrefix(subject, core.WorkflowNoticeSubject(s.Issue, ""))
+		return strings.HasPrefix(subject, s.Issue+"/")
 	}
 	for _, e := range effects {
 		var task string
@@ -85,7 +85,7 @@ func ownObjectFaults(s, next State, effects []Effect) []string {
 			task = e.Join.Task
 		case EffectOweTask, EffectOweEntry, EffectAwaitAgent, EffectAwaitChildren:
 			task = e.Owe.Task
-		case EffectNotice, EffectStop:
+		case EffectNotice:
 			task = e.Notice.Task
 		case EffectTell:
 			task = e.Tell.Task
@@ -158,14 +158,14 @@ func settleSequences() []sequence {
 	leftAndStanding := with(reviewing, func(s *State) { s.OpenRuns = []OpenRun{testerLeft, reviewerStands} })
 
 	// standings is LEG-7 with three tasks, each with an open run at its place: a waits for
-	// attestation, b stopped, and h is held for its worker's failed claim.
+	// attestation, b is held for its children, and h is held for its worker's failed claim.
 	stepOf := func(claim string) []LineStep {
 		return []LineStep{{Phase: Implementing, Role: Implementer, Claim: claim, Implements: true}}
 	}
 	standings := with(reviewing, func(s *State) {
 		s.Tasks[0].Wait = WaitAttestation
 		s.Tasks = append(s.Tasks,
-			Task{ID: "b", Line: stepOf("LEG-7/impl-b"), At: 1, State: TaskStopped, StoppedReason: "stopped by its owner"},
+			Task{ID: "b", Line: stepOf("LEG-7/impl-b"), At: 1, State: TaskHeldForChildren},
 			Task{ID: "h", Line: stepOf("LEG-7/impl-h"), At: 1, State: TaskHeld})
 		s.OpenRuns = []OpenRun{reviewerStands, {Generation: 3, Task: "b", Place: 1, Role: Implementer, Claim: "LEG-7/impl-b", Entry: 2},
 			{Generation: 3, Task: "h", Place: 1, Role: Implementer, Claim: "LEG-7/impl-h", Entry: 3}}
@@ -308,8 +308,8 @@ func settleSequences() []sequence {
 			},
 		},
 		{
-			name:    "a task whose step waits, or that is stopped, stands in no step, so its run ends; a task held for another cause keeps its run",
-			control: "a task that waits reads as standing at its place; or a stopped task's run is kept; or a task held for its claim's failure loses its run",
+			name:    "a task whose step waits, or that is held for its children, stands in no step, so its run ends; a task held for another cause keeps its run",
+			control: "a task that waits reads as standing at its place; or a task held for its children keeps its run; or a task held for its claim's failure loses its run",
 			start:   standings,
 			steps: []step{
 				{NewSettle(300), with(standings, func(s *State) {
