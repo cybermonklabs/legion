@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -97,8 +99,9 @@ func TestAKnownSessionStoreOpenedWithNoServeWaitGivesItsHandleKnownBucketServeWa
 	}
 	_, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
 	conn := bustest.Fixture(bustest.Client(t, uri).Connection())
-	known := openKnownOn(t, conn, time.Now)
-	requireKnownBucket(t, known)
+	logs := &logtest.Buffer{}
+	known := openKnownOn(t, conn, time.Now, WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+	requireKnownBucket(t, known, logs)
 	if got := known.watch().KV().DefaultWait(); got != known.serveWait {
 		t.Fatalf("the store's handle waits %s, want the store's serve wait, %s", got, known.serveWait)
 	}
