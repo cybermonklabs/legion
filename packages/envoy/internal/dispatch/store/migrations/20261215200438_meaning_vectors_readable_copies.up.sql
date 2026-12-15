@@ -1,0 +1,206 @@
+-- A project's partition of meaning_vectors is walked by a search only while every copy it holds is
+-- of an owner every reader of that project may read, and its graph holds no entry of a copy since
+-- deleted: rows outside a reader's access change no search result. An HNSW walk visits a deleted
+-- copy's entry until VACUUM removes it, and a crowd of such entries near a query ends the walk
+-- before it reaches the readable windows, so a hidden owner's copies change answers until their
+-- partition is vacuumed, deleted or not.
+--
+-- So every write that hides an owner from the readers of its project marks that project's
+-- partition dirty here, in its own transaction, after the owner repair it queues
+-- (meaning_vectors_owner_changed): an owner's project change, a document that stops being one, a
+-- comment's or a message's soft delete, a hard delete, and a document's deleted mark. A search
+-- walks a partition only where its residency record (meaning_vectors_residency) stands and no
+-- dirty row of its project does, both read in the search's own snapshot. The prewarm pass cleans a
+-- dirty partition: it waits until the repairs queued up to its dirty rows' repair_through have run
+-- (each removes its owner's copies, a concurrent writer's among them, once older transactions have
+-- ended) and until no snapshot older than them is open, VACUUMs the partition with index cleanup
+-- on, reads it, records it, and deletes the dirty rows it read, by their ids: a row a writer
+-- committed since, whatever its id, stays and keeps the partition out of search until a later pass.
+-- The table is logged: a dirty row outlives a restart, where the residency record does not.
+set local lock_timeout = '500ms';
+
+create table public.meaning_vectors_dirty (
+  id bigint generated always as identity primary key,
+  project_key text not null,
+  repair_through bigint,
+  marked_at timestamptz not null default clock_timestamp()
+);
+create index meaning_vectors_dirty_project_idx on public.meaning_vectors_dirty (project_key);
+
+-- A document marked deleted (artifact_deletions) is no owner, so its repair removes its copies.
+create or replace function public.meaning_vectors_owner(p_kind text, p_id text)
+returns table (owner_id text, project_key text, author_kind text)
+language sql stable as $$
+  with owner as (
+    select split_part(p_id, '#', 1) as key,
+           case when split_part(split_part(p_id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                then split_part(split_part(p_id, '#', 1), '/', 2)::uuid end as item_id,
+           case when split_part(p_id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                then split_part(p_id, '#', 1)::uuid end as artifact_id
+  )
+  select i.key, i.project_key, i.created_by ->> 'kind'
+    from public.issues i where p_kind = 'issue' and i.key = p_id
+  union all
+  select a.id::text, a.project_key, a.created_by ->> 'kind'
+    from owner o join public.artifacts a on a.id = o.artifact_id
+   where p_kind = 'document_block' and a.kind = 'doc' and a.project_key is not null
+     and not exists (select 1 from public.artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+  union all
+  select c.id::text, coalesce(i.project_key, a.project_key), c.author ->> 'kind'
+    from owner o join public.comments c on c.id = o.item_id
+    left join public.issues i on i.key = c.issue_key
+    left join public.artifacts a on a.id = c.artifact_id
+   where p_kind = 'comment_block' and o.key = 'comment/' || c.id::text
+     and coalesce(i.project_key, a.project_key) is not null and c.deleted_at is null
+  union all
+  select m.id::text, i.project_key, m.author ->> 'kind'
+    from owner o join public.messages m on m.id = o.item_id
+    join public.issues i on i.key = m.issue_key
+   where p_kind = 'message_block' and o.key = 'message/' || m.id::text and m.deleted_at is null
+  union all
+  select k.id::text, coalesce(i.project_key, a.project_key), k.author ->> 'kind'
+    from owner o join public.asks k on k.id = o.item_id
+    left join public.issues i on i.key = k.issue_key
+    left join public.artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+   where p_kind = 'ask_part' and o.key = 'ask/' || k.id::text
+     and coalesce(i.project_key, a.project_key) is not null
+$$;
+
+-- meaning_vectors_mark_dirty marks p_project's partition dirty through every owner repair queued so
+-- far, this transaction's among them.
+create function public.meaning_vectors_mark_dirty(p_project text) returns void
+language sql as $$
+  insert into public.meaning_vectors_dirty (project_key, repair_through)
+  select p_project, (select max(id) from public.meaning_vectors_owner_repairs)
+   where p_project is not null
+$$;
+
+-- meaning_vectors_owner_hidden marks dirty the partition of the project an owner's write takes it
+-- from, or hides it in: the old project of a move, of a soft delete and of a hard delete. Its
+-- triggers sort after the owner's own (meaning_vectors_*_changed, *_deleted), so the repairs those
+-- queue for the owner and its comments, messages and asks are among the ones the mark waits for.
+create function public.meaning_vectors_owner_hidden() returns trigger
+language plpgsql as $$
+declare
+  v_old text;
+  v_new text;
+  v_kind text;
+begin
+  case tg_table_name
+    when 'issues' then
+      v_old := old.project_key;
+      v_new := case when tg_op = 'UPDATE' then new.project_key end;
+    when 'artifacts' then
+      v_old := old.project_key;
+      v_new := case when tg_op = 'UPDATE' and (old.kind <> 'doc' or new.kind = 'doc') then new.project_key end;
+    when 'comments' then
+      v_kind := 'comment_block';
+      if old.deleted_at is null then
+        v_old := coalesce((select i.project_key from public.issues i where i.key = old.issue_key),
+                          (select a.project_key from public.artifacts a where a.id = old.artifact_id));
+      end if;
+      if tg_op = 'UPDATE' and new.deleted_at is null then
+        v_new := coalesce((select i.project_key from public.issues i where i.key = new.issue_key),
+                          (select a.project_key from public.artifacts a where a.id = new.artifact_id));
+      end if;
+    when 'messages' then
+      v_kind := 'message_block';
+      if old.deleted_at is null then
+        v_old := (select i.project_key from public.issues i where i.key = old.issue_key);
+      end if;
+      if tg_op = 'UPDATE' and new.deleted_at is null then
+        v_new := (select i.project_key from public.issues i where i.key = new.issue_key);
+      end if;
+    when 'asks' then
+      v_kind := 'ask_part';
+      v_old := coalesce((select i.project_key from public.issues i where i.key = old.issue_key),
+                        (select a.project_key from public.artifacts a where a.id = coalesce(old.artifact_id, old.block_artifact_id)));
+      if tg_op = 'UPDATE' then
+        v_new := coalesce((select i.project_key from public.issues i where i.key = new.issue_key),
+                          (select a.project_key from public.artifacts a where a.id = coalesce(new.artifact_id, new.block_artifact_id)));
+      end if;
+  end case;
+  if v_old is not null and v_old is distinct from v_new then
+    perform public.meaning_vectors_mark_dirty(v_old);
+  elsif v_old is null and tg_op = 'DELETE' and v_kind is not null then
+    -- The post's issue or document went first, so its project is no longer read: every partition
+    -- that holds one of its copies is marked.
+    perform public.meaning_vectors_mark_dirty(v.project_key)
+       from (select distinct project_key from public.meaning_vectors where kind = v_kind and owner_id = old.id::text) v;
+  end if;
+  return null;
+end;
+$$;
+
+create trigger meaning_vectors_issue_hidden after update of project_key on public.issues
+for each row when (old.project_key is distinct from new.project_key) execute function public.meaning_vectors_owner_hidden();
+create trigger meaning_vectors_issue_hidden_delete after delete on public.issues
+for each row execute function public.meaning_vectors_owner_hidden();
+create trigger meaning_vectors_artifact_hidden after update of project_key, kind on public.artifacts
+for each row when (old.project_key is distinct from new.project_key or (old.kind = 'doc' and new.kind <> 'doc'))
+execute function public.meaning_vectors_owner_hidden();
+create trigger meaning_vectors_artifact_hidden_delete after delete on public.artifacts
+for each row execute function public.meaning_vectors_owner_hidden();
+create trigger meaning_vectors_comment_hidden after update of issue_key, artifact_id, deleted_at on public.comments
+for each row when ((old.issue_key, old.artifact_id, old.deleted_at) is distinct from (new.issue_key, new.artifact_id, new.deleted_at))
+execute function public.meaning_vectors_owner_hidden();
+create trigger meaning_vectors_comment_hidden_delete after delete on public.comments
+for each row execute function public.meaning_vectors_owner_hidden();
+create trigger meaning_vectors_message_hidden after update of issue_key, deleted_at on public.messages
+for each row when ((old.issue_key, old.deleted_at) is distinct from (new.issue_key, new.deleted_at))
+execute function public.meaning_vectors_owner_hidden();
+create trigger meaning_vectors_message_hidden_delete after delete on public.messages
+for each row execute function public.meaning_vectors_owner_hidden();
+create trigger meaning_vectors_ask_hidden after update of issue_key, artifact_id, block_artifact_id on public.asks
+for each row when ((old.issue_key, old.artifact_id, old.block_artifact_id) is distinct from (new.issue_key, new.artifact_id, new.block_artifact_id))
+execute function public.meaning_vectors_owner_hidden();
+create trigger meaning_vectors_ask_hidden_delete after delete on public.asks
+for each row execute function public.meaning_vectors_owner_hidden();
+
+-- A document's deleted mark makes it no owner (meaning_vectors_owner): the mark queues its repair,
+-- which removes its copies, and marks its project's partition dirty; the mark's clear queues the
+-- repair that copies its windows again.
+create function public.meaning_vectors_document_mark_changed() returns trigger
+language plpgsql as $$
+declare
+  v_artifact uuid;
+begin
+  for v_artifact in
+    select distinct x.id from (values (case when tg_op <> 'INSERT' then old.artifact_id end),
+                                      (case when tg_op <> 'DELETE' then new.artifact_id end)) x(id)
+     where x.id is not null
+  loop
+    if exists (select 1 from public.artifact_deletions d where d.artifact_id = v_artifact and d.deleted_at is not null) then
+      perform public.meaning_vectors_sync_owner('document_block', v_artifact::text);
+      perform public.meaning_vectors_mark_dirty(
+        (select a.project_key from public.artifacts a where a.id = v_artifact and a.kind = 'doc'));
+    else
+      perform public.meaning_vectors_queue_owner_if_source('document_block', v_artifact::text);
+    end if;
+  end loop;
+  return null;
+end;
+$$;
+create trigger meaning_vectors_document_marked after insert on public.artifact_deletions
+for each row when (new.deleted_at is not null) execute function public.meaning_vectors_document_mark_changed();
+create trigger meaning_vectors_document_mark_changed after update of deleted_at, artifact_id on public.artifact_deletions
+for each row when ((old.artifact_id, old.deleted_at is null) is distinct from (new.artifact_id, new.deleted_at is null))
+execute function public.meaning_vectors_document_mark_changed();
+create trigger meaning_vectors_document_mark_removed after delete on public.artifact_deletions
+for each row when (old.deleted_at is not null) execute function public.meaning_vectors_document_mark_changed();
+
+-- The copies an earlier write left unreadable: every copy whose owner is not, as it is now, of the
+-- partition's project. Their partitions are marked dirty, so none is walked before it is vacuumed.
+with gone as (
+  delete from public.meaning_vectors v
+   where not exists (
+     select 1 from public.embeddings e
+      cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
+      where e.kind = v.kind and e.id = v.id
+        and e.embedding is not null and e.model is not null
+        and o.project_key = v.project_key
+   )
+  returning v.project_key
+)
+insert into public.meaning_vectors_dirty (project_key)
+select distinct project_key from gone;

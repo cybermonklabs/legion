@@ -21,10 +21,13 @@ import (
 // records each partition it read, by its files, in meaning_vectors_residency under the epoch of
 // the server's current start (store.RecordMeaningVectorResidency), and a search walks a
 // project's graph only where the catalog, read in the search's own transaction, still finds that
-// record (meaningVectorProjects). Crash recovery truncates the unlogged record as it empties shared
-// buffers, and a clean restart leaves an epoch of another start, so after either no graph is walked
-// until a pass reads it again. This process's state is the pass's last reading of it, which a
-// search reads before it takes a meaning slot or a transaction (meaningVectorCandidates).
+// record and no dirty row of the project (meaningVectorProjects). Crash recovery truncates the
+// unlogged record as it empties shared buffers, and a clean restart leaves an epoch of another
+// start, so after either no graph is walked until a pass reads it again. A write that hides an
+// owner from its project's readers writes a dirty row in its own transaction, so the project's
+// graph is not walked again until a pass has VACUUMed the partition after the owner's repair
+// (Prewarm). This process's state is the pass's last reading of it, which a search reads before it
+// takes a meaning slot or a transaction (meaningVectorCandidates).
 //
 // A fully cold walk of the largest partition took 59 s on a production-shaped copy, four times the
 // statement's bound, so a partition no pass has read keeps the meaning half it had before the arm:
@@ -86,6 +89,10 @@ const (
 	// for minutes: the owner repair waits for every transaction older than its move, and vacuum
 	// keeps every row version a snapshot may still read.
 	meaningVectorRowsBatch = 2000
+	// meaningVectorHorizonWait bounds how long a pass waits, before it VACUUMs a dirty partition,
+	// for the transactions that began before it to end (store.CleanMeaningVectorPartition): a
+	// search's statement is bounded at 15 s, and a pass's own reads run in short transactions.
+	meaningVectorHorizonWait = time.Minute
 )
 
 // Log lines of the prewarm, which an operator greps for.
@@ -96,6 +103,7 @@ const (
 	meaningVectorPrewarmUnavailableLine = "dispatch: meaning vector partitions cannot be prewarmed: pg_prewarm is not installed and this login may not create it; a search ranks documents and comments as before"
 	meaningVectorPrewarmReadFailedLine  = "dispatch: reading the meaning vector graphs to prewarm failed"
 	meaningVectorPrewarmStaleLine       = "dispatch: a prewarmed meaning vector partition changed or the server restarted while it was read; a later pass reads it again"
+	meaningVectorCleanBusyLine          = "dispatch: a dirty meaning vector partition was not vacuumed: another process is vacuuming it, or a transaction older than its owner repairs stayed open; a later pass tries again"
 )
 
 // RunMeaningVectorPrewarm prewarms meaning vector partitions at start, under
@@ -112,14 +120,19 @@ func RunMeaningVectorPrewarm(ctx context.Context, database *store.Store, residen
 
 // Prewarm is one pass of RunMeaningVectorPrewarm, bounded by bound. It reads the epoch of the
 // server's current start (store.MeaningVectorResidencyEpoch) and then the graphs a search may
-// walk, each with whether the database records it as read (store.ReadMeaningVectorIndexes), and
-// publishes the ones it does. It then reads into shared buffers, smallest first, each partition
-// not recorded, and, at most every meaningVectorRefreshEvery, each recorded one after them: the
-// partition and its graph (store.PrewarmMeaningVectorPartition), then every row a search with the
-// arms reads beside it (prewarmMeaningVectorRows). It records the partition under the epoch as soon
-// as both are read, which records nothing where a crash or a restart since the pass began replaced
-// the epoch or a rebuild replaced a file, and publishes it. A partition the bound or a failure
-// leaves unread stays cold until a later pass. Only one goroutine calls Prewarm at a time.
+// walk, each with whether the database records it as read and no dirty row of its project stands
+// (store.ReadMeaningVectorIndexes), and publishes the ones it does. It then reads into shared
+// buffers, smallest first, each partition not resident, and, at most every
+// meaningVectorRefreshEvery, each resident one after them: the partition and its graph
+// (store.PrewarmMeaningVectorPartition), then every row a search with the arms reads beside it
+// (prewarmMeaningVectorRows). A dirty partition, one whose project a write has hidden an owner of
+// since a pass last cleaned it, waits for every owner repair those writes queued, and the pass
+// VACUUMs it first (store.CleanMeaningVectorPartition), which removes the dead graph entries of the
+// copies the repairs deleted. It records the partition under the epoch as soon as it is read, which
+// records nothing where a crash or a restart since the pass began replaced the epoch or a rebuild
+// replaced a file, deletes the dirty rows it read (store.ForgetMeaningVectorDirtyRows), and
+// publishes it. A partition the bound or a failure leaves unread stays out of search until a later
+// pass. Only one goroutine calls Prewarm at a time.
 func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.Store, bound time.Duration) {
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
@@ -139,9 +152,12 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 	}
 	warm := map[string]store.MeaningVectorGraph{}
 	var cold, again []store.MeaningVectorIndex
+	var repairing []string
 	refresh := time.Since(r.refreshed) >= meaningVectorRefreshEvery
 	for _, index := range read {
 		switch {
+		case index.RepairsPending:
+			repairing = append(repairing, index.Project)
 		case !index.Resident:
 			cold = append(cold, index)
 		case refresh:
@@ -160,14 +176,32 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 		return
 	}
 	var bytes int64
+	var dirty int
 	for _, index := range todo {
 		bytes += index.Bytes
+		if len(index.Dirty) > 0 {
+			dirty++
+		}
 	}
 	started := time.Now()
-	slog.Info(meaningVectorPrewarmStartLine, "partitions", len(todo), "cold", len(cold), "bytes", bytes, "bound", bound.String())
-	var warmed, left []string
+	slog.Info(meaningVectorPrewarmStartLine, "partitions", len(todo), "cold", len(cold), "dirty", dirty,
+		"repairing", repairing, "bytes", bytes, "bound", bound.String())
+	var warmed, cleaned, left []string
 	var blocks, windows int64
 	for _, index := range todo {
+		if len(index.Dirty) > 0 {
+			done, err := database.CleanMeaningVectorPartition(ctx, index, meaningVectorHorizonWait)
+			if err != nil || !done {
+				if err != nil && ctx.Err() == nil {
+					slog.Warn(meaningVectorPrewarmFailedLine, "partition", index.Table, "error", err)
+				} else if err == nil {
+					slog.Warn(meaningVectorCleanBusyLine, "partition", index.Table)
+				}
+				left = append(left, index.Project)
+				continue
+			}
+			cleaned = append(cleaned, index.Project)
+		}
 		n, err := database.PrewarmMeaningVectorPartition(ctx, index)
 		if errors.Is(err, store.ErrMeaningVectorPrewarmUnavailable) {
 			if !r.unavailable {
@@ -184,6 +218,9 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 		if err == nil {
 			recorded, err = database.RecordMeaningVectorResidency(ctx, index, epoch)
 		}
+		if err == nil && recorded && len(index.Dirty) > 0 {
+			err = database.ForgetMeaningVectorDirtyRows(ctx, index)
+		}
 		if err != nil || !recorded {
 			if err != nil && ctx.Err() == nil {
 				slog.Warn(meaningVectorPrewarmFailedLine, "partition", index.Table, "error", err)
@@ -199,7 +236,7 @@ func (r *MeaningVectorResidency) Prewarm(ctx context.Context, database *store.St
 		warm[index.Project] = index.Graph
 		r.publish(warm)
 	}
-	slog.Info(meaningVectorPrewarmDoneLine, "warmed", warmed, "cold", left, "blocks", blocks, "windows", windows,
+	slog.Info(meaningVectorPrewarmDoneLine, "warmed", warmed, "vacuumed", cleaned, "cold", left, "blocks", blocks, "windows", windows,
 		"took", time.Since(started).String(), "bound_passed", ctx.Err() != nil)
 }
 

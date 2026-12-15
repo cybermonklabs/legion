@@ -8,12 +8,16 @@ body: |-
   at 10 minutes, then every minute. Each pass records what it read in the unlogged
   meaning_vectors_residency (migration 20261215174226), by the partition's and the graph's files,
   under the epoch of the server's start, so a crash restart or a clean restart drops every record
-  until a pass reads the partitions again. A project without a recorded graph keeps the meaning
-  half it had before. The search shape gets the suffix +vectors when the arms ran. pg_prewarm is
-  created where the login may (Cloud SQL's dispatch login); elsewhere a superuser creates it, or the
-  arms stay off. Shared buffers must hold every named partition and the rows the arms read; the
-  store runbook gives the check. Do not deploy to production before INFRA-8789's graph rebuilder,
-  the embeddings cleanup and the 104 GiB database tier.
+  until a pass reads the partitions again. A write that hides an owner from its project's readers
+  (a move, a soft or hard delete, a document's deleted mark) writes a row of the logged
+  meaning_vectors_dirty (migration 20261215200438) in its own transaction, and no search walks that
+  project's graph until a pass has VACUUMed the partition after the owner's repair and read it
+  again. A project without a recorded clean graph keeps the meaning half it had before. The search
+  shape gets the suffix +vectors when the arms ran. pg_prewarm is created where the login may
+  (Cloud SQL's dispatch login); elsewhere a superuser creates it, or the arms stay off. Shared
+  buffers must hold every named partition and the rows the arms read; the store runbook gives the
+  check. Do not deploy to production before INFRA-8789's graph rebuilder, the embeddings cleanup
+  and the 104 GiB database tier.
 time: 2026-12-13T02:54:42Z
 custom:
     Issue: INFRA-8556

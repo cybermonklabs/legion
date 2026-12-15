@@ -286,14 +286,18 @@ func (s *server) meaningVectorsMayRun(parameters searchParameters) bool {
 // meaningVectorProjects is the projects whose partitions a search's vector arms walk, read on its
 // own transaction tx: of meaningVectorCandidates, each whose graph the catalog still names valid
 // and the database records as read into shared buffers, by the files it holds now, in the epoch of
-// the server's current start (store.MeaningVectorIndex.Resident). A graph rebuilt, dropped or made
-// invalid since, a partition or graph whose file a rewrite replaced, and every graph after a crash
-// or a restart drop out here until a prewarm reads them again, so no search walks a graph no pass
-// has read into shared buffers. The read runs in a savepoint of its own, as
-// embeddingProjectKeysFilled's does: a failure answers no project, which is the statement the search
-// ran before the arms, and rolls the savepoint back. A read that answers releases it, so the locks
-// the read took on each partition and graph (pg_relation_size's) last to the transaction's end, and
-// no rebuild can swap a graph in between the read and the statement that walks it.
+// the server's current start, with no dirty row of its project standing
+// (store.MeaningVectorIndex.Resident). A graph rebuilt, dropped or made invalid since, a partition
+// or graph whose file a rewrite replaced, every graph after a crash or a restart, and the graph of
+// a project a write has since hidden an owner of drop out here until a prewarm reads them again, so
+// no search walks a graph no pass has read into shared buffers, nor one that may still hold a hidden
+// owner's copies or their dead entries. tx's snapshot is the walk's: a write it sees has its dirty
+// row seen too, and a write it does not see hid nothing from it. The read runs in a savepoint of
+// its own, as embeddingProjectKeysFilled's does: a failure answers no project, which is the
+// statement the search ran before the arms, and rolls the savepoint back. A read that answers
+// releases it, so the locks the read took on each partition and graph (pg_relation_size's) last to
+// the transaction's end, and no rebuild can swap a graph in between the read and the statement
+// that walks it.
 func (s *server) meaningVectorProjects(ctx context.Context, tx pgx.Tx, parameters searchParameters) []string {
 	if s.deps.MeaningVectors == nil {
 		return nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -19,16 +20,23 @@ type MeaningVectorGraph struct {
 
 // MeaningVectorIndex is a named meaning_vectors partition whose HNSW index is valid, ready and live:
 // the project whose partition it is, the partition's table, the index's name, the files of both,
-// and whether a prewarm pass has read them into shared buffers in the server's current epoch
-// (Resident, meaning_vectors_residency). Bytes is the partition's heap, its TOAST and the HNSW
-// index together, which a prewarm reads.
+// and whether a search may walk it (Resident): a prewarm pass has read the partition into shared
+// buffers in the server's current epoch (meaning_vectors_residency), and no dirty row of the
+// project stands (meaning_vectors_dirty, migration 20261215200438). Bytes is the partition's heap,
+// its TOAST and the HNSW index together, which a prewarm reads.
+//
+// Dirty is the ids of the project's dirty rows: each a write since the partition was last cleaned
+// that hid an owner whose copies, or whose copies' dead graph entries, the partition may still hold.
+// RepairsPending is whether an owner repair those writes queued is still queued.
 type MeaningVectorIndex struct {
-	Project  string
-	Table    string
-	Index    string
-	Graph    MeaningVectorGraph
-	Bytes    int64
-	Resident bool
+	Project        string
+	Table          string
+	Index          string
+	Graph          MeaningVectorGraph
+	Bytes          int64
+	Resident       bool
+	Dirty          []int64
+	RepairsPending bool
 }
 
 // MeaningVectorQuerier is a pool or a transaction a catalog read of the graphs runs on.
@@ -46,25 +54,33 @@ const meaningVectorResidentSQL = `exists (select from public.meaning_vectors_res
           and r.graph_oid = x.oid and r.graph_filenode = pg_relation_filenode(x.oid))`
 
 // meaningVectorIndexesSQL lists, smallest first, each named partition of a project that exists
-// whose `<partition>_hnsw` index is valid, ready and live, with its files and whether it is
-// resident. $1 null lists every project; a list names the projects to read.
+// whose `<partition>_hnsw` index is valid, ready and live, with its files, whether a pass recorded
+// it, its project's dirty rows and whether a repair they wait for is still queued. $1 null lists
+// every project; a list names the projects to read.
 const meaningVectorIndexesSQL = `select p.key, c.relname::text, x.relname::text,
        c.oid::bigint, pg_relation_filenode(c.oid)::bigint, x.oid::bigint, pg_relation_filenode(x.oid)::bigint,
        pg_relation_size(c.oid) + coalesce(pg_total_relation_size(c.reltoastrelid), 0) + pg_relation_size(x.oid),
-       ` + meaningVectorResidentSQL + `
+       ` + meaningVectorResidentSQL + `,
+       coalesce(d.ids, '{}'), coalesce(d.repair_through is not null and exists (
+         select from public.meaning_vectors_owner_repairs q where q.id <= d.repair_through), false)
   from pg_inherits h
   join pg_class c on c.oid = h.inhrelid
   join pg_namespace n on n.oid = c.relnamespace and n.nspname = 'public'
   join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
   join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw'
   join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid
+  left join lateral (select array_agg(d.id order by d.id) as ids, max(d.repair_through) as repair_through
+                       from public.meaning_vectors_dirty d where d.project_key = p.key) d on true
  where h.inhparent = 'public.meaning_vectors'::regclass
    and ` + searchIndexReadable + `
    and ($1::text[] is null or p.key = any($1::text[]))
  order by 8, 1`
 
 // ReadMeaningVectorIndexes answers the graphs of projects (every project's where projects is nil)
-// that a search may walk, on q, smallest partition first, each with whether it is resident.
+// that a search may walk, on q, smallest partition first, each with whether it is resident. A
+// search reads it in its own snapshot, so it walks a partition only where no write that snapshot
+// sees has hidden an owner since a pass cleaned the partition, and a write it does not see hid
+// nothing from it.
 func ReadMeaningVectorIndexes(ctx context.Context, q MeaningVectorQuerier, projects []string) ([]MeaningVectorIndex, error) {
 	rows, err := q.Query(ctx, meaningVectorIndexesSQL, projects)
 	if err != nil {
@@ -73,8 +89,11 @@ func ReadMeaningVectorIndexes(ctx context.Context, q MeaningVectorQuerier, proje
 	indexes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (MeaningVectorIndex, error) {
 		var index MeaningVectorIndex
 		var partition, partitionFile, graph, graphFile int64
-		err := row.Scan(&index.Project, &index.Table, &index.Index, &partition, &partitionFile, &graph, &graphFile, &index.Bytes, &index.Resident)
+		var recorded bool
+		err := row.Scan(&index.Project, &index.Table, &index.Index, &partition, &partitionFile, &graph, &graphFile, &index.Bytes,
+			&recorded, &index.Dirty, &index.RepairsPending)
 		index.Graph = MeaningVectorGraph{PartitionOID: uint32(partition), PartitionFilenode: uint32(partitionFile), OID: uint32(graph), Filenode: uint32(graphFile)}
+		index.Resident = recorded && len(index.Dirty) == 0
 		return index, err
 	})
 	if err != nil {
@@ -109,7 +128,8 @@ func (s *Store) MeaningVectorResidencyEpoch(ctx context.Context) (string, error)
 // by the files the pass read, and answers whether it recorded it. It records nothing where epoch is
 // no longer the server's (a crash since the pass began truncated it, or the server restarted), or
 // where the partition's or the graph's file is no longer the one index names (a rebuild since the
-// pass read it): the pages the pass read are then not the ones a walk reads.
+// pass read it): the pages the pass read are then not the ones a walk reads. A dirty row of the
+// project keeps the partition out of search while it stands (ForgetMeaningVectorDirtyRows).
 func (s *Store) RecordMeaningVectorResidency(ctx context.Context, index MeaningVectorIndex, epoch string) (bool, error) {
 	graph := index.Graph
 	tag, err := s.Pool.Exec(ctx, `insert into public.meaning_vectors_residency
@@ -125,6 +145,94 @@ func (s *Store) RecordMeaningVectorResidency(ctx context.Context, index MeaningV
 		return false, fmt.Errorf("record meaning vector partition %s as read: %w", index.Table, err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// meaningVectorCleanLock is the first key of the session advisory lock a process holds on a
+// partition while it cleans it (CleanMeaningVectorPartition), the partition's OID the second, so
+// two processes' passes never VACUUM one partition at once.
+const meaningVectorCleanLock = 8556
+
+// meaningVectorHorizonPoll is how often CleanMeaningVectorPartition reads whether a snapshot older
+// than the repairs it cleans up after is still open.
+const meaningVectorHorizonPoll = time.Second
+
+// CleanMeaningVectorPartition removes from index's partition the graph entries of every copy
+// deleted since its last VACUUM, those of the owners its dirty rows hid among them, and answers
+// whether it did. Call it only once the repairs those rows wait for have run (RepairsPending): each
+// deletes its owner's copies. VACUUM removes a deleted row only where no open snapshot may still read
+// it, so the call first waits, up to wait, until no transaction of this login that began before the
+// call holds a snapshot, as the owner repair waits for its own horizon (RepairMeaningVectorOwners),
+// and for no prepared transaction older than the call; a VACUUM, which no other VACUUM waits for,
+// is not waited for. It then VACUUMs the partition with index cleanup on. It answers false, having
+// cleaned nothing, where another process is cleaning the partition or the wait passed: a later
+// pass tries again. A snapshot of another login, or a standby's that hot_standby_feedback holds,
+// is not seen, and can leave dead entries VACUUM could not remove.
+func (s *Store) CleanMeaningVectorPartition(ctx context.Context, index MeaningVectorIndex, wait time.Duration) (bool, error) {
+	conn, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		return false, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
+	}
+	defer conn.Release()
+	var locked bool
+	var since time.Time
+	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, $2::oid::int), clock_timestamp()`,
+		meaningVectorCleanLock, int64(index.Graph.PartitionOID)).Scan(&locked, &since); err != nil {
+		return false, fmt.Errorf("clean meaning vector partition %s: %w", index.Table, err)
+	}
+	if !locked {
+		return false, nil
+	}
+	defer func() {
+		// A session lock outlives the call on a pooled connection: one this cannot release closes
+		// the connection, which releases it.
+		unlockCtx := context.WithoutCancel(ctx)
+		if _, err := conn.Exec(unlockCtx, `select pg_advisory_unlock($1, $2::oid::int)`, meaningVectorCleanLock, int64(index.Graph.PartitionOID)); err != nil {
+			_ = conn.Conn().Close(unlockCtx)
+		}
+	}()
+	deadline := time.Now().Add(wait)
+	for {
+		var clear bool
+		if err := conn.QueryRow(ctx, meaningVectorHorizonClearSQL, since).Scan(&clear); err != nil {
+			return false, fmt.Errorf("clean meaning vector partition %s: read open transactions: %w", index.Table, err)
+		}
+		if clear {
+			break
+		}
+		if time.Now().Add(meaningVectorHorizonPoll).After(deadline) {
+			return false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(meaningVectorHorizonPoll):
+		}
+	}
+	if _, err := conn.Exec(ctx, `vacuum (index_cleanup on) `+pgx.Identifier{"public", index.Table}.Sanitize()); err != nil {
+		return false, fmt.Errorf("vacuum meaning vector partition %s: %w", index.Table, err)
+	}
+	return true, nil
+}
+
+// meaningVectorHorizonClearSQL is true where no other backend of this login in this database holds
+// a snapshot in a transaction that began before $1, and no prepared transaction is older than $1. A
+// VACUUM's snapshot holds back no other VACUUM, so a backend running one is not counted.
+const meaningVectorHorizonClearSQL = `select not exists (
+	  select from pg_stat_activity a
+	   where a.datid = (select oid from pg_database where datname = current_database()) and a.pid <> pg_backend_pid()
+	     and a.usesysid = (select oid from pg_roles where rolname = session_user)
+	     and a.backend_xmin is not null and coalesce(a.xact_start, a.query_start) < $1
+	     and not (a.state = 'active' and a.query ~* '^\s*vacuum\M'))
+	  and not exists (select from pg_prepared_xacts x where x.database = current_database() and x.prepared < $1)`
+
+// ForgetMeaningVectorDirtyRows deletes index's dirty rows, the ones its read named
+// (MeaningVectorIndex.Dirty), once its partition is cleaned and recorded: a row a writer committed
+// since stays, whatever its id, and keeps the partition out of search until a later pass cleans it.
+func (s *Store) ForgetMeaningVectorDirtyRows(ctx context.Context, index MeaningVectorIndex) error {
+	if _, err := s.Pool.Exec(ctx, `delete from public.meaning_vectors_dirty where id = any($1::bigint[])`, index.Dirty); err != nil {
+		return fmt.Errorf("forget the dirty rows of meaning vector partition %s: %w", index.Table, err)
+	}
+	return nil
 }
 
 // ErrMeaningVectorPrewarmUnavailable is a database where pg_prewarm is not installed and this

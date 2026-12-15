@@ -355,23 +355,24 @@ The table is list-partitioned by project.
 A background pass creates missing project partitions and moves their rows from the default partition before attaching them; project creation does not run partition DDL.
 `dispatch-seed` runs this pass after creating its projects and before writing vectors, so the seeded rows need no attach-time repairs.
 On an older schema without `meaning_vectors`, it skips the pass.
-A project move leaves its vectors in the previous partition until repair, so the new project misses them in the meantime.
-Moves are rare; repair normally runs on the next minute's maintenance pass after older transactions end, but a backlog or busy source can delay it.
+A write that hides an owner from the readers of its project leaves the owner's copies in that project's partition until the owner repair removes them, and their graph entries until a VACUUM removes those.
+Those writes are an owner's project change, a document that stops being one or is marked deleted, a comment's or a message's soft delete, and a hard delete of an issue, a document, a comment, a message or an ask.
+Repair normally runs on the next minute's maintenance pass after older transactions end, but a backlog or busy source can delay it, and a moved owner's new project misses its vectors in the meantime.
 A search of the present reads the table for its document and comment arms ("The search arm and its residency precondition", below).
 
 A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass removes it; deleting or replacing the table row does not.
-The delete trigger's removal of a deleted source's copy (a soft-deleted comment or message removes its windows' source rows, and the trigger takes their copies from the partition the rows' `project_key` names), an owner repair's move, and a re-embed's replacement of an older vector each leave the old entry in the graph.
-INFRA-8789's planned maintenance sets `vacuum_index_cleanup = off` on these partitions, so an entry then stays until the next rebuild of its graph.
-PostgreSQL returns no dead row from the index scan, but the walk still visits each stale entry, and each takes one of the walk's candidate places.
-A moved row also stays live in its old partition until repair.
-The final review's probe showed the effect: with `hnsw.ef_search = 10` and the iterative scan off, a walk returned 10 rows, then 0 once the 10 nearest rows were deleted, and 10 again after VACUUM.
+PostgreSQL returns no dead row from the index scan, but the walk still visits each such entry, and a dense crowd of them nearer the query than the readable windows ends pgvector's walk before it reaches those windows at all, as near-duplicate vectors exhaust a graph (`searchMeaningScan`'s comment in `api/search.go`).
+With 3,100 deleted copies nearer the query than any readable window, a walk returned no row under `relaxed_order` and under `strict_order`, with `hnsw.max_scan_tuples` up to 1,000,000, `hnsw.scan_mem_multiplier` at 100 or `hnsw.ef_search` at 1,000; after a VACUUM it returned the readable windows.
+So rows outside a reader's access change a search's answer for as long as the graph holds them, live or dead, and no setting of the walk prevents it.
 
-The search arm checks each graph hit against its live rows inside its walk, before the walk's limit counts it: the owner's current project must be the walked partition's key, the owner must not be deleted, the source `embeddings` row must exist with `embedded_hash = content_hash` under the query embedder's model, and the arm's existing access and visibility rules must admit it.
+So each of those writes marks its project's partition dirty in its own transaction (migration `20261215200438`, `meaning_vectors_dirty`), after the owner repair it queues, and a search walks no partition of a project whose dirty row its snapshot sees: until a prewarm pass has VACUUMed the partition after the repairs ("The search arm and its residency precondition", below), the project's documents and comments are ranked as before the arms.
+A search whose snapshot predates the write sees neither the write nor its dirty row, and walks the partition as it stood before both.
+The search arm also checks each graph hit against its live rows inside its walk, before the walk's limit counts it: the owner's current project must be the walked partition's key, the owner must not be deleted (a document must not be marked deleted), the source `embeddings` row must exist with `embedded_hash = content_hash` under the query embedder's model, and the arm's existing access and visibility rules must admit it.
 The walk is an iterative index scan (`hnsw.iterative_scan = relaxed_order`), so a hit the checks drop takes none of the walk's 3,000 places, and the walk reads on past it, within pgvector's `hnsw.max_scan_tuples` of 20,000 visited entries.
-So a stale or hidden entry the walk reaches takes no place among the 3,000 and none on the page: `TestAStaleGraphEntryTakesNoPlaceInTheWalk` cuts the walks to a depth of 20, puts 100 live but stale copies nearer the query than any readable window, left by an owner's move and by an owner's deletion, holds the statement's plan to reading rows through the partition's graph, and holds its answer, its hits in order, its total and its reachable count, equal to its answer once those copies are deleted and the partition vacuumed.
-That holds only for the entries the walk reaches within its 20,000 visits.
-Each stale entry, and each dead entry the scan returns no row for, still spends a visit, and a dense crowd of entries nearer the query than the readable windows ends pgvector's walk before it reaches those windows at all, as near-duplicate vectors exhaust a graph (`searchMeaningScan`'s comment in `api/search.go`): with 3,100 such copies at the walk's own depth of 3,000, the same test answered neither the readable comment nor the readable document.
-So a count or a rank can change while stale entries crowd a query's neighbourhood, until the owner repair moves the stale copies out and a vacuum removes the dead entries.
+That check is the defence for a write the dirty rows miss, such as one made with the triggers disabled, and for a text change, which hides no owner: its copy stays walked, and left out, until its new vector replaces it.
+A re-embed's replacement of an older vector also leaves the old entry dead in the graph until the next VACUUM; it hides no owner, and recall@100 after 182,000 replacements on the production-shaped copy was 0.9849 mean and 0.9395 at the fifth percentile.
+INFRA-8789's planned maintenance sets `vacuum_index_cleanup = off` on these partitions, so an autovacuum then leaves every dead entry until the next rebuild of its graph; the pass's VACUUM sets `index_cleanup on` itself, which overrides that.
+`TestAStaleGraphEntryTakesNoPlaceInTheWalk` holds this with 3,100 copies of a hidden owner nearer the query than any readable window: right after the write the search answers what a server with no residency answers, every field but its time and its record's id; a search whose snapshot predates the write answers as before it; after the repair the copies' dead entries still keep the walk from the exact answer; and after the pass the walk answers exactly what a scan that reads no graph answers.
 The document walk of the production-shaped INFRA partition already ends at the 20,000 visits, with about 2,300 documents kept.
 
 The default partition can hold multiple projects and has no HNSW index; the search arm never walks it, and a project whose rows are there keeps the meaning half it had before the arm.
@@ -504,11 +505,18 @@ So the arms walk a project's graph only where the serving process holds it warm:
   Both tables are unlogged, so crash recovery truncates them as it empties shared buffers: a backend's crash restarts every server process without a new `pg_postmaster_start_time()`, so the start time alone does not tell a crash.
   A clean restart keeps their rows and leaves an epoch whose start no longer matches, and the next pass replaces it.
   The record is written only where the pass's epoch still stands and both files are still the ones it read, so a crash or a rebuild during the pass records nothing.
-- A search reads that record in its own transaction (`internal/dispatch/api/search_meaning_vectors.go`, `meaningVectorProjects`) and walks only the graphs it names by their current files under the current epoch.
-  A graph rebuilt since its prewarm (`REINDEX CONCURRENTLY` gives it another OID; a plain `REINDEX`, a `VACUUM FULL` or a `CLUSTER` another file), one dropped or made invalid, and every graph after a crash or a restart drop out until a pass reads them again.
+- A search reads that record, and the dirty rows of its projects, in its own transaction (`internal/dispatch/api/search_meaning_vectors.go`, `meaningVectorProjects`), and walks only the graphs the record names by their current files under the current epoch, of projects with no dirty row.
+  A graph rebuilt since its prewarm (`REINDEX CONCURRENTLY` gives it another OID; a plain `REINDEX`, a `VACUUM FULL` or a `CLUSTER` another file), one dropped or made invalid, every graph after a crash or a restart, and the graph of a project a write has hidden an owner of drop out until a pass reads them again.
   The read keeps the locks it takes on each partition and graph to the search's end, so no rebuild swaps a graph in between the read and the statement that walks it.
-- A project whose graph is missing or not warm keeps the meaning half it had before the arms: its documents and comments are ranked by their keyword arms and the meaning of their own windows.
-  A search none of whose projects is warm runs the statement of before the arms unchanged, with no degraded mark, as that statement answered before.
+- A pass cleans a dirty partition before it reads it, once every owner repair its dirty rows wait for has run (each row carries the newest repair id queued when it was written, `repair_through`); while one is queued, the pass leaves the partition for a later pass.
+  It first waits, up to 1 minute, until no other backend of this login holds a snapshot of a transaction that began before the wait, and no prepared transaction is older: VACUUM removes no row an open snapshot may still read.
+  A backend running a VACUUM is not waited for, as its snapshot holds back no other VACUUM.
+  The wait sees only this login's transactions, as the owner repair's does: a snapshot of another login, or a standby's that `hot_standby_feedback` holds back, is not seen, and can keep the VACUUM from removing the deleted copies' entries, so the partition is walked with them until its next VACUUM.
+  It then takes a session advisory lock on the partition, runs `VACUUM (index_cleanup on)` on it, reads and records it as above, and deletes the dirty rows it read, by their ids: a dirty row committed since the pass read the table stays, whatever its id, since identity values are not taken in commit order.
+  A pass whose wait passes, or that finds another process's pass holding the lock, logs `dispatch: a dirty meaning vector partition was not vacuumed`, and a later pass tries again.
+  The dirty table is logged, so a dirty row outlives a restart, where the residency record does not.
+- A project whose graph is missing, not warm or dirty keeps the meaning half it had before the arms: its documents and comments are ranked by their keyword arms and the meaning of their own windows.
+  A search none of whose projects is walkable runs the statement of before the arms unchanged, with no degraded mark, as that statement answered before.
 
 The precondition is that shared buffers hold every named partition, heap, TOAST and graph, and the rows the prewarm reads beside them, with the rest of the working set.
 On the production-shaped copy (350,809 windows, 22 named partitions) the partitions took 2,963 MB of shared buffers and the rows another 2,725 MB (`search_items` 748, `embeddings` and its key 755, `comments` 686, `graph_nodes` and its key 428, the rest 108).
@@ -518,6 +526,11 @@ Production's estimated 4.25 million windows extrapolate to about 12 times as muc
 Read an upper bound of both before the fill is resumed, and compare it with shared buffers: `select pg_size_pretty((select sum(pg_total_relation_size(inhrelid)) from pg_inherits where inhparent = 'meaning_vectors'::regclass) + (select sum(pg_relation_size(t) + pg_relation_size(i.indexrelid)) from unnest(array['embeddings', 'search_items', 'comments', 'artifacts', 'issues', 'document_search', 'graph_nodes']::regclass[]) t join pg_index i on i.indrelid = t and i.indisprimary)), current_setting('shared_buffers');`
 The second term counts those tables' whole heaps and primary keys, where the prewarm reads only the pages of the document and comment windows' rows: on the production-shaped copy it read 8,189 MB for the 2,725 MB the prewarm held.
 Where shared buffers are too small, a prewarm evicts the pages it read before, and a walk can read from disk within the bound.
+
+So a write that hides an owner takes its project's arms off from its commit until the owner repair has run (the next minute's maintenance pass once older transactions end), the next pass has started (within a minute), and that pass has VACUUMed the partition and read it again; writes that land in one such window share its VACUUM.
+On the production-shaped copy's INFRA partition (149,057 windows, a 399 MB graph), a VACUUM after 100 copies were deleted took 6 min 20 s on a loaded host (load average 1,177 to 1,296 on 288 cores), 366 s of it CPU in the graph's cleanup; a VACUUM with no dead row took 4 ms.
+Production's hiding writes over the 7 days to 2026-12-15 20:28:30Z, read through `legion-dispatch-read@` on release v37.0.0, which writes no document mark: INFRA 18 (17 comments and a message) in 13 of its hours, LINUX 13 in 11, BET 14 in 4, OSSV, SMOKE and SANDBOX 3 each, and VLX 1.
+At 10 minutes off per write, INFRA's 18 would take its arms off for at most 180 minutes a week, 1.8% of it.
 
 `pg_prewarm` ships with PostgreSQL but is not a trusted extension.
 A pass creates it where it is missing, which Cloud SQL's `dispatch` login, a member of `cloudsqlsuperuser`, may do.
