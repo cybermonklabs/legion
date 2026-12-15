@@ -74,12 +74,16 @@ type lockTake struct {
 }
 
 // takeLockOnce returns a seam that takes conn's connection lock the first time it runs and hands
-// the take to the row on taken.
-func takeLockOnce(hold *testnats.HandshakeHold, conn *nats.Conn, taken chan<- lockTake) func() {
+// the take to the row on taken. The take is released at the test's end too, so a row that gave up
+// before it read the take leaves nats.go's lock to nobody.
+func takeLockOnce(t *testing.T, hold *testnats.HandshakeHold, conn *nats.Conn, taken chan<- lockTake) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			release, err := hold.TakeWriteLock(conn)
+			if release != nil {
+				t.Cleanup(release)
+			}
 			taken <- lockTake{release: release, at: time.Now(), err: err}
 		})
 	}
@@ -207,7 +211,7 @@ func TestALockHeldRequestAnswersTheLossUnsentWhileNatsLockHoldsItsSendBeforeItsP
 		for _, f := range place.forms {
 			t.Run(place.name+"/"+f.name, func(t *testing.T) {
 				taken := make(chan lockTake, 1)
-				place.arm(takeLockOnce(hold, conn, taken))
+				place.arm(takeLockOnce(t, hold, conn, taken))
 				ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), rowCallKey{}, true), ownWait(t))
 				defer cancel()
 				answer := make(chan error, 1)
@@ -230,7 +234,7 @@ func TestALockHeldRequestAnswersTheLossUnsentWhileNatsLockHoldsItsSendBeforeItsP
 	}
 	t.Run("no_lock_held_control", func(t *testing.T) {
 		taken := make(chan lockTake, 1)
-		seam := takeLockOnce(hold, conn, taken)
+		seam := takeLockOnce(t, hold, conn, taken)
 		beforeSend.Store(&seam)
 		ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 		defer cancel()
@@ -443,7 +447,7 @@ func TestALockHeldRequestWithoutAdmissionAnswersTheLossWhenItsReadsWaitForNatsLo
 	t.Run("status_read", func(t *testing.T) {
 		calls.Store(0)
 		taken := make(chan lockTake, 1)
-		seam := takeLockOnce(hold, conn, taken)
+		seam := takeLockOnce(t, hold, conn, taken)
 		beforeSend.Store(&seam)
 		ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 		defer cancel()
@@ -508,12 +512,16 @@ func TestALockHeldRequestWhoseConnectionDroppedBeforeItsSendAnswersTheLoss(t *te
 	// Not parallel: the answer has a wall-clock bound, ConnLockWait and heldMargin.
 	atHook, goOn := make(chan struct{}), make(chan struct{})
 	var armed atomic.Bool
+	var letGo sync.Once
+	release := func() { letGo.Do(func() { close(goOn) }) }
 	client, hold := heldHandshakeClient(t, WithStreamSubjectsRefresh(time.Hour), withBeforeRequestSend(func() {
 		if armed.CompareAndSwap(true, false) {
 			close(atHook)
 			<-goOn
 		}
 	}))
+	// A row that gives up before it releases the hook leaves no request parked in it.
+	t.Cleanup(release)
 	conn := client.Connection()
 	stored := contracts.LegacyAgentSubject(fmt.Sprintf("ses_held_send_dropped_%d", time.Now().UnixNano()))
 	armed.Store(true)
@@ -535,7 +543,7 @@ func TestALockHeldRequestWhoseConnectionDroppedBeforeItsSendAnswersTheLoss(t *te
 	hold.HoldReconnectUntilEnded(t, conn)
 	testwait.Receive(t, "the connection's life to end at the drop", life)
 	wentOn := time.Now()
-	close(goOn)
+	release()
 	guard := time.NewTimer(2*ConnLockWait + heldMargin)
 	defer guard.Stop()
 	select {

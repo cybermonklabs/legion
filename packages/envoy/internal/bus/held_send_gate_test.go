@@ -31,7 +31,7 @@ func TestALockHeldRequestWhosePublishPassedTheGateIsNotAnsweredUnsent(t *testing
 
 	arm := func() <-chan lockTake {
 		taken := make(chan lockTake, 1)
-		seam := takeLockOnce(hold, conn, taken)
+		seam := takeLockOnce(t, hold, conn, taken)
 		client.publishGateOpens.Store(&seam)
 		return taken
 	}
@@ -83,4 +83,44 @@ func TestALockHeldRequestWhosePublishPassedTheGateIsNotAnsweredUnsent(t *testing
 		}
 		take.release()
 	})
+}
+
+// A held send whose caller shut its gate publishes nothing, however late its publish comes: the
+// publish passes the gate first and answers errSendShut when the caller has shut it (heldSend),
+// so a caller told that nothing was sent is never contradicted by a send that goes out after it.
+//
+// The row drives heldSend itself, as the inbox rows do: it holds the send before its publish, ends
+// the caller's wait, which shuts the gate, and only then lets the publish run. The publish must
+// answer errSendShut, and nothing must reach the subject.
+//
+// The control is the gate's own compare-and-swap removed from the publish: the publish then
+// reaches the subject, which the row's count reads, after its caller answered that nothing was
+// sent.
+func TestAHeldSendPublishesNothingOnceItsCallerShutTheGate(t *testing.T) {
+	t.Parallel()
+	client, _ := proxiedClient(t, withLossAtOnce())
+	conn := client.Connection()
+	subject, responder, counted := answeringSubject(t, "shut-gate")
+	release, published := make(chan struct{}), make(chan error, 1)
+	send := client.startHeldSend(conn,
+		func() (*nats.Subscription, error) { return conn.SubscribeSync(conn.NewInbox()) },
+		func(publish func(*nats.Msg) error) error {
+			<-release
+			err := publish(&nats.Msg{Subject: subject, Data: []byte("sent")})
+			published <- err
+			return err
+		})
+
+	watched, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, answered, unsent := send.wait(watched); answered || !unsent {
+		t.Fatalf("the caller's wait answered %t (unsent %t), want it left before the publish, with nothing sent", answered, unsent)
+	}
+	close(release)
+	if err := testwait.Receive(t, "the publish of the send whose gate its caller shut", published); !errors.Is(err, errSendShut) {
+		t.Fatalf("the publish of a send whose gate its caller shut answered %v, want it to publish nothing", err)
+	}
+	if reached := requestsReached(t, conn, responder, counted); reached != 0 {
+		t.Fatalf("%d message(s) reached the subject of a send whose caller was told nothing was sent", reached)
+	}
 }

@@ -29,11 +29,12 @@ import (
 // (watched) once the reply is in the inbox. The caller must be handed that inbox, own it, and read
 // the reply from it.
 //
-// On the commit before this fix the row fails twice over: the sender owns the inbox once the
-// caller has left, so it unsubscribes as soon as its send returns, and the caller's read of the
-// inbox answers nats.ErrBadSubscription where the row reads the reply; and the count of the
-// connection's subscriptions, which the row reads once the sender's goroutine has ended, is the
-// one it held before the inbox was subscribed rather than one above it.
+// On the commit before this fix the row fails at the count of the connection's subscriptions it
+// reads once the sender's goroutine has ended (:94): the sender owned the inbox and unsubscribed
+// it, so that count is the one the connection held before the inbox was subscribed rather than one
+// above it. Its read of the reply still answers, since the row holds the sender until after that
+// read; a caller whose sender is not held reads nats.ErrBadSubscription there instead, which is
+// the loss of a reply this fix prevents.
 func TestAHeldSendLeftAfterItsPublishKeepsItsInboxForAQueuedReply(t *testing.T) {
 	t.Parallel()
 	client, _ := proxiedClient(t, withLossAtOnce())
