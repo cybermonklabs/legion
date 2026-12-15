@@ -306,7 +306,11 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // handoffOf is the phases row of h's role on on's task whose completion h is, newest first where two
 // carry one report, and the phase of its place: the phase the move that owes the task left. A
 // role's row of no step stands for its step's row (record.RoleRowAt), at the role's place on the
-// task's line.
+// task's line. A report that carries nothing of a handoff (no record, session, body, head, verdict
+// or summary) is of a step whose role writes no completion, the owner's acceptance, which its
+// sign-off passes: the core's settle moves such a step on once the task's attestation is complete
+// (its settleAttestations), and it is reported on that role's row at the furthest place the task
+// reached, whatever that row's completion.
 func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Handoff) (record.PhaseRow, phase.Phase, error) {
 	rows, err := c.store.Phases(ctx, tx, on.issue.Key)
 	if err != nil {
@@ -328,6 +332,21 @@ func (c Core) handoffOf(ctx context.Context, tx pgx.Tx, on owed, h workflow.Hand
 		}
 		if at != 0 && (place == 0 || row.CompletedAt.After(found.CompletedAt)) {
 			found, place = row, at
+		}
+	}
+	if place == 0 && h.Version == 0 && h.Session == "" && h.Body == "" && h.Head == "" && h.Verdict == "" && h.Summary == "" {
+		for _, row := range rows {
+			noStep := row.StepTask == "" && row.StepPlace == 0
+			if string(row.Role) != h.Role || row.StepTask != on.line.task.Task && !noStep {
+				continue
+			}
+			at := on.line.rowPlace(row)
+			if noStep && row.StepTask != on.line.task.Task {
+				at = on.line.placeOfRole(row.Role)
+			}
+			if at > place {
+				found, place = row, at
+			}
 		}
 	}
 	if place == 0 {

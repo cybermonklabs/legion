@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
@@ -58,8 +59,13 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 // the end of the issue's own runs that are over, the release of its own retro held for its
 // children, the join of its own carried join waits); then the hand-on of each agent the fact freed
 // (workflow.NewAgentAvailable at the issue's generation). An issue the record does not hold has
-// nothing to settle. key names the fact's settle of issue; the events spend no key (Core.Spent).
+// nothing to settle, and neither has a record key that is no issue key: it records no step (the
+// engine's recordsSteps), and the core loads no state of it, whose claims it names by the key. key
+// names the fact's settle of issue; the events spend no key (Core.Spent).
 func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error {
+	if !claim.IsIssueKey(issue) {
+		return nil
+	}
 	stood, err := e.core.store.Issue(ctx, tx, issue)
 	if err != nil || stood == nil {
 		return err
@@ -82,8 +88,12 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 // retro, so the end of the run the issue leaves, or that its place held, reaches Dispatch before the
 // start. place is mapped to the core's place on the task's line of the issue's plan in force (0 for a
 // place that line does not hold), as the loader maps a run's place. An issue the record does not
-// hold ends nothing. key names the start; the event spends no key (Core.Spent).
+// hold ends nothing, nor does a record key that is no issue key, which records no step. key names
+// the start; the event spends no key (Core.Spent).
 func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace) error {
+	if !claim.IsIssueKey(issue) {
+		return nil
+	}
 	stood, err := e.core.store.Issue(ctx, tx, issue)
 	if err != nil || stood == nil {
 		return err

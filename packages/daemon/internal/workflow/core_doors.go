@@ -247,7 +247,8 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 
 // coreTrigger is the trigger of the engine's table a completion of handoff's role would be, which a
 // move the core chose names in the engine's journal: the planner's, the implementer's, the tester's
-// and the reviewer's own, and a step's pass or fail for any other role.
+// and the reviewer's own, the architect's sign-off of the owner's acceptance it moved on (the core's
+// settle of attestations), and a step's pass or fail for any other role.
 func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
 	switch handoff.Role {
 	case claim.RolePlanner:
@@ -264,6 +265,10 @@ func coreTrigger(handoff record.PhaseRow, movedBack bool) TriggerKind {
 			return TriggerReviewRejected
 		}
 		return TriggerReviewApproved
+	case claim.RoleArchitect:
+		if !movedBack {
+			return TriggerSignOff
+		}
 	}
 	if movedBack {
 		return TriggerStepFailed
