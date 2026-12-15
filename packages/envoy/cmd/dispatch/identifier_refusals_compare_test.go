@@ -194,6 +194,11 @@ type identifierEffectSnapshot struct {
 	// set (Tables), by name, which identifierTableGuard holds unchanged; nil where no database was
 	// read.
 	Unlisted map[string]identifierTableFingerprint `json:"-"`
+	// Partitions is, by project key, the meaning vector partition each project of the database maps
+	// to and whether the catalog holds it attached, read after Unlisted (readProjectPartitions), by
+	// which the table guard admits the partition of a window's own new project
+	// (identifierProjectWindowPartition); nil where the database has no table meaning_vectors.
+	Partitions map[string]identifierProjectPartition `json:"-"`
 	// RenderStamps is, by the snapshot key of an artifact_versions row (identifierSnapshotRowKey),
 	// the text of the xmin of the head doc_updates row the row's doc_update_row names, read beside
 	// the row (docs.RenderStampValues), so doc_update_row is held to its own side's head row.
