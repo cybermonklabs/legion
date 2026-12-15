@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A move of an issue to `backlog`, or the `legion` label taken off a root, now stops every issue below it as well. The daemon reads each issue's ancestors: an issue below one whose pause stands is paused as that issue is, its work saved, its agents stopped with their sessions kept, its pod deleted and its slot given back, and no start of it runs. The daemon writes no status to Dispatch for the issues below, which keep the statuses Dispatch shows. When the issue above comes back, by a `todo` or the label put back, each issue below comes back to the same work at the same generation and phase. Before, a backlog of a root stopped the root's own agents alone.
+time: 2026-12-15T19:44:12Z
+custom:
+    Issue: INFRA-3570

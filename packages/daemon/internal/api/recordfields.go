@@ -282,6 +282,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the pause a move to backlog made of the issue, which tells a paused issue from one whose agents stopped of their own, and, while its save fails, why it keeps its slot"},
 	{Field: "SavedWorkGeneration", Column: ColumnWithheld,
 		Reason: "the generation whose work the last backlog save pushed, which tells a launch of that generation to restore it (runtime.SpawnSpec.RestoreSavedWork): a reader finds the saved work by its branches on origin, never by this mark"},
+	{Field: "AncestorStopped", Column: ColumnWithheld,
+		Reason: "whether a pause of an issue above it holds the issue, which the store reads from the ancestors' rows at each read: a reader acts on what it causes, the issue's `tree_parked` row in `admission.held` and its own `backlog` pause, and never on the flag itself"},
 	{Field: "SlotBinding", Column: ColumnWithheld,
 		Reason: "the effective review approval that keeps the issue's admission slot in accepting, retro and merging, and whether the admission pass still owes it that slot: a reader acts on what it causes, the slot the issue holds in `admission.active` and the slots reading, and never on the binding itself"},
 	{Field: "MovedAt", Column: ColumnWithheld,

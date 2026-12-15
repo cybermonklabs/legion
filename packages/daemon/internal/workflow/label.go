@@ -64,7 +64,7 @@ func (e *Engine) labelMove(ctx context.Context, tx pgx.Tx, issue *record.Issue, 
 
 // PauseWords is why issue's pause holds it and what a person does to bring it back, for the words
 // a person or an agent reads: its move to backlog, its legion label taken off a root
-// (record.Issue.LabelOff), or both.
+// (record.Issue.LabelOff), both, or the pause of an issue above it (record.Issue.AncestorStopped).
 func PauseWords(issue record.Issue) (why, back string) {
 	backlog := issue.Status == record.BacklogStatus
 	switch {
@@ -72,6 +72,10 @@ func PauseWords(issue record.Issue) (why, back string) {
 		return issue.Key + " is backlog and has no legion label", "move " + issue.Key + " to todo and put the legion label back on it"
 	case issue.LabelOff():
 		return issue.Key + " has no legion label", "put the legion label back on " + issue.Key
+	case backlog:
+		return issue.Key + " is backlog", "move " + issue.Key + " to todo"
+	case issue.AncestorStopped:
+		return "an issue above " + issue.Key + " is paused", "bring back the issue above " + issue.Key + " (a todo, or its legion label put back)"
 	}
 	return issue.Key + " is backlog", "move " + issue.Key + " to todo"
 }

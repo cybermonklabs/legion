@@ -85,6 +85,11 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		}
 		leftDone := close.Issue != close.Tree && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
 		paused := saved && (outOfWorkflow(status) || labelOff)
+		if saved && !paused {
+			if paused, err = ancestorHolds(ctx, tx, close.Issue, outOfWorkflow); err != nil {
+				return err
+			}
+		}
 		if uint64(issueGeneration) != close.IssueGeneration || uint64(rootGeneration) != close.TreeGeneration || !(lingering || leftDone || paused) {
 			return nil
 		}
@@ -122,6 +127,31 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		return false, fmt.Errorf("authorize issue suspension: %w", err)
 	}
 	return act, nil
+}
+
+// ancestorHolds is whether an issue of issue's parent chain holds it (record.Issue.HoldsBelow): a
+// pause of that issue stands that comes back by nothing of its own, its save still to succeed, its
+// status out of the workflow (outOfWorkflow, the workflow's rule), its phase done, or a root whose
+// legion label is off. The issue's own pause then holds it too, whatever its own status.
+func ancestorHolds(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (bool, error) {
+	rows, err := tx.Query(ctx, `with recursive up(key) as (select parent from issues where key = $1
+		union select p.parent from issues p join up on p.key = up.key)
+		select a.status, a.phase, a.backlog_saved_at is not null, a.key = a.tree and not a.handed_over
+		from up join issues a on a.key = up.key where a.backlog_paused_at is not null`, issue)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	holds := false
+	for rows.Next() {
+		var status, at string
+		var saved, labelOff bool
+		if err := rows.Scan(&status, &at, &saved, &labelOff); err != nil {
+			return false, err
+		}
+		holds = holds || !(saved && !outOfWorkflow(status) && phase.Phase(at) != phase.Done && !labelOff)
+	}
+	return holds, rows.Err()
 }
 
 // IssueStopsLanded is whether every role stop of close's issue has landed and no stored claim of

@@ -52,8 +52,22 @@ func (i Issue) StoppedForBacklog() bool {
 // ReturnsFromBacklog is whether a todo brought a saved pause back into the workflow: the issue
 // stands in the line (Waiting, LineReturnedFromBacklog), and its promotion starts its claims where
 // they stopped, at once on the slot it still holds, or on the slot admission gives it. A root
-// whose legion label is off (LabelOff) comes back only once the label is back on it.
+// whose legion label is off (LabelOff) comes back only once the label is back on it, and an issue
+// below one whose pause holds it (AncestorStopped) only once that issue comes back.
 func (i Issue) ReturnsFromBacklog() bool {
+	return i.returnsOfItsOwn() && !i.AncestorStopped
+}
+
+// HoldsBelow is whether a pause of issue stands that its own status and label bring nothing back
+// of: every issue below it stands stopped with it (Issue.AncestorStopped). The store reads the same
+// rule over an issue's ancestors in SQL (ancestorStoppedColumn).
+func (i Issue) HoldsBelow() bool {
+	return i.Backlog != nil && !i.returnsOfItsOwn()
+}
+
+// returnsOfItsOwn is whether issue's saved pause comes back by its own status and label, whatever
+// stands above it.
+func (i Issue) returnsOfItsOwn() bool {
 	return i.StoppedForBacklog() && InWorkflow(i) && !i.LabelOff()
 }
 

@@ -189,9 +189,28 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
-	`backlog_paused_at, backlog_saved_at, backlog_released_at, backlog_save_failure, backlog_saved_heads, saved_work_generation, ` +
+	`backlog_paused_at, backlog_saved_at, backlog_released_at, backlog_save_failure, backlog_saved_heads, saved_work_generation, ` + string(ancestorStoppedColumn) + `, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` + string(tasksStoppedColumn))
+
+// ancestorStoppedColumn is Issue.AncestorStopped of the issue of the outer row of issues: an issue
+// of its parent chain holds every issue below it (Issue.HoldsBelow). Its pause stands and comes
+// back by nothing of its own: its save has still to succeed, its status takes it out of the
+// workflow (OutOfWorkflowStatuses) or its phase is done, or it is a root whose legion label is off
+// (Issue.LabelOff).
+var ancestorStoppedColumn = builtSQL(`exists (with recursive up(key) as (select issues.parent union select p.parent from issues p join up on p.key = up.key)
+	select 1 from up join issues a on a.key = up.key where a.backlog_paused_at is not null and not (a.backlog_saved_at is not null
+	and a.status not in (` + sqlTexts(OutOfWorkflowStatuses) + `) and a.phase <> '` + string(phase.Done) + `' and not (a.key = a.tree and not a.handed_over)))`)
+
+// sqlTexts is values written as a list of SQL text literals, for a statement built once from the
+// package's own constant lists (ancestorStoppedColumn); no value holds a quote.
+func sqlTexts(values []string) string {
+	quoted := make([]string, len(values))
+	for i, value := range values {
+		quoted[i] = "'" + value + "'"
+	}
+	return strings.Join(quoted, ", ")
+}
 
 // tasksStoppedColumn is whether a task of the run generation of the issue of the outer row of
 // issues stands stopped and none there stands other than stopped, done or left
@@ -1073,7 +1092,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &backlogSavedAt, &backlogReleasedAt, &backlogFailure, &backlogHeads, &savedWorkGeneration, &heldSince, &running, &issue.TasksStopped); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &backlogSavedAt, &backlogReleasedAt, &backlogFailure, &backlogHeads, &savedWorkGeneration, &issue.AncestorStopped, &heldSince, &running, &issue.TasksStopped); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)

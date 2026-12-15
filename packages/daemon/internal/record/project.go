@@ -1827,6 +1827,13 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 	// stand at admitted, where the first-phase branch would reach it again.
 	releasedForWait := make(map[string]struct{})
 	for _, issue := range issues {
+		// An issue below one whose pause holds it (Issue.AncestorStopped) waits for nothing here,
+		// answered or not: it comes back when that pause does, and its own pause, where its run had
+		// started, returns then (ReturnsFromBacklog).
+		if issue.AncestorStopped {
+			hold(issue)
+			continue
+		}
 		if issue.Answered() {
 			// An answered root belongs to this part whether or not its tree lifecycle still
 			// stands open, and whether or not it holds a slot row: its wait kept that row

@@ -355,6 +355,12 @@ type Issue struct {
 	// BacklogSaved, BacklogSaveFailed, EndBacklogPause): PutStanding keeps the stored values.
 	Backlog             *BacklogPause
 	SavedWorkGeneration uint64
+	// AncestorStopped is whether an issue above the issue in its parent chain stands paused with
+	// nothing bringing it back (Issue.HoldsBelow): a move to backlog, or the legion label taken
+	// off a root, stops every issue below it as well (design row 31 of INFRA-3570). The store
+	// reads it from the ancestors' rows at each read (ancestorStoppedColumn), and nothing writes
+	// it.
+	AncestorStopped bool
 	// SlotBinding records the effective review approval of this task. PutStanding keeps the stored
 	// value; the binding is internal to admission and is not part of an API response.
 	SlotBinding *SlotBinding `json:"-"`

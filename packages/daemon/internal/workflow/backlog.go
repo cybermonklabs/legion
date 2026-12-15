@@ -22,7 +22,8 @@ import (
 // runs again at the outbox's retry. A todo before the save succeeds ends the pause, since nothing
 // stopped; a todo after it puts the issue in the waiting line (record.LineReturnedFromBacklog),
 // whose promotion starts each claim on its session where it stopped (ResumeFromBacklog, admit's
-// returnFromBacklog). A root's pause stops its own agents alone: its children keep their statuses.
+// returnFromBacklog). A pause stops every issue below it too (PauseBelowStop), each of which keeps
+// its status and comes back with it.
 // Taking the legion label off a root is the same move, and putting it back the same todo
 // (labelMove): a paused root whose label is off comes back only once the label is back on it.
 
@@ -83,8 +84,21 @@ func (e *Engine) pausesOnBacklog(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 func (e *Engine) pauseForBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue, by string) error {
+	if err := e.savePause(ctx, tx, issue, "by", by); err != nil {
+		return err
+	}
+	if claim.IsTreeRoot(issue.Key, issue.Tree) {
+		return nil
+	}
+	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-status", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("%s is backlog: %s paused it. Its work is saved to origin and its agents stop; a todo brings it back where it stands", issue.Key, by)})
+}
+
+// savePause is the pause every stop of an issue makes: its pause is recorded and its save queued,
+// whose success stops its claims and closes its pod (backlogSaved). why names the stop in the log.
+func (e *Engine) savePause(ctx context.Context, tx pgx.Tx, issue record.Issue, why ...any) error {
 	e.logOnCommit(ctx, "workflow: the issue is paused; its work is saved before its agents stop",
-		"issue", issue.Key, "generation", issue.Generation, "by", by)
+		append([]any{"issue", issue.Key, "generation", issue.Generation}, why...)...)
 	if err := e.store.PauseForBacklog(ctx, tx, issue.Key, e.now()); err != nil {
 		return err
 	}
@@ -95,15 +109,27 @@ func (e *Engine) pauseForBacklog(ctx context.Context, tx pgx.Tx, issue record.Is
 	if root == nil {
 		return fmt.Errorf("pause %s for backlog: tree root %s is not recorded", issue.Key, issue.Tree)
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.IssueWorkspaceCheck{Tree: issue.Tree, Generation: issue.Generation,
-		TreeGeneration: root.TreeRun(), Save: true}); err != nil {
-		return err
+	return e.enqueue(ctx, tx, issue.Key, record.IssueWorkspaceCheck{Tree: issue.Tree, Generation: issue.Generation,
+		TreeGeneration: root.TreeRun(), Save: true})
+}
+
+// PauseBelowStop pauses an issue whose run started below an issue whose pause holds it
+// (record.Issue.AncestorStopped): a move to backlog, or the legion label taken off a root, stops
+// every issue below it as well (design row 31 of INFRA-3570). The pause is the backlog's own
+// (savePause), and it writes the issue no status, so it keeps the status Dispatch shows; it comes
+// back when the pause above it does (record.Issue.ReturnsFromBacklog). An issue a pause already
+// holds, and one whose run never started, are left as they are: the waiting line offers neither a
+// start while an ancestor holds it (record.Waiting). It reports whether it paused issue. Admission's
+// pass asks it of every issue it reads (admit's pauseBelowStops).
+func (e *Engine) PauseBelowStop(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if !issue.AncestorStopped || issue.Backlog != nil {
+		return false, nil
 	}
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return nil
+	pauses, err := e.pausesOnBacklog(ctx, tx, issue)
+	if err != nil || !pauses {
+		return false, err
 	}
-	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "child-status", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s is backlog: %s paused it. Its work is saved to origin and its agents stop; a todo brings it back where it stands", issue.Key, by)})
+	return true, e.savePause(ctx, tx, issue, "by", "an issue above it")
 }
 
 // backlogSaved is the save of a pause made: the pause records it, every claim of the issue stops

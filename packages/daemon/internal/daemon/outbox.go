@@ -4070,6 +4070,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if issue.Backlog != nil && (issue.SavingForBacklog() || !workflowStart(payload)) {
 			return routineWaiting{err: wait.Errorf("the %s start on %s waits for its backlog pause to end", payload.Role, issue.Key)}
 		}
+		// An issue below one whose pause holds it (record.Issue.AncestorStopped) starts nothing until
+		// that pause ends: its start waits, and runs once the issue above comes back, or finishes
+		// above once the issue's own pause, which admission makes where its run had started
+		// (workflow's PauseBelowStop), stands.
+		if issue.AncestorStopped && issue.Backlog == nil {
+			return routineWaiting{err: wait.Errorf("the %s start on %s waits for the pause of an issue above it to end", payload.Role, issue.Key)}
+		}
 		if workflowStart(payload) {
 			if record.OutOfWorkflow(issue.Status) || issue.Backlog != nil {
 				r.log.Info("outbox start of an issue that has left the workflow or is paused; finished without acting", "row", row.ID,

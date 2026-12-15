@@ -3243,6 +3243,20 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		issues, slots, facts = read.issues, read.slots, read.facts
 	}
+	// An issue whose run started below an issue whose pause holds it is paused as that issue is
+	// (workflow's PauseBelowStop): a move to backlog, or the legion label taken off a root, stops
+	// every issue below it, whenever that issue's run started. The records are read again where
+	// one was paused, so the releases and the line read its pause.
+	pausedBelow, err := a.pauseBelowStops(ctx, tx, issues)
+	if err != nil {
+		return 0, nil, err
+	}
+	if pausedBelow {
+		if read, err = a.readPass(ctx, tx); err != nil {
+			return 0, nil, err
+		}
+		issues, slots, facts = read.issues, read.slots, read.facts
+	}
 	released, err = a.releaseSlots(ctx, tx, issues, facts, &moves)
 	if err != nil {
 		return 0, nil, err
@@ -4108,6 +4122,20 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 		released = true
 	}
 	return released, nil
+}
+
+// pauseBelowStops pauses each issue of issues whose run started below an issue whose pause holds
+// it (record.Issue.AncestorStopped, workflow's PauseBelowStop), and reports whether it paused any.
+func (a *Admission) pauseBelowStops(ctx context.Context, tx pgx.Tx, issues []record.Issue) (bool, error) {
+	paused := false
+	for _, issue := range issues {
+		done, err := a.engine.PauseBelowStop(ctx, tx, issue)
+		if err != nil {
+			return paused, fmt.Errorf("pause %s below a stopped issue: %w", issue.Key, err)
+		}
+		paused = paused || done
+	}
+	return paused, nil
 }
 
 // awaitingUnresumable returns why an awaiting root of this project may not resume (workflow's

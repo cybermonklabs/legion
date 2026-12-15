@@ -1012,6 +1012,7 @@ go_test(
         "tls_timeout_test.go",
         "tools_test.go",
         "tree_run_starts_test.go",
+        "tree_stop_test.go",
         "two_repositories_close_test.go",
         "two_tree_github_live_test.go",
         "two_tree_live_test.go",

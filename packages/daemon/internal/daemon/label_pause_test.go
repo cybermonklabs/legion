@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // waitingRoot is a root handed to Legion that waits in the line for a slot while the rig's root
@@ -76,9 +77,16 @@ func pauseRunningRoot(t *testing.T, move intake.DispatchIssue) (before record.Is
 	saver, run, remote, unpushed := backlogWorkOnRealShim(t, pods, doorRoot)
 	rig.sup.deps.Runtime = saver
 	working = superviseRunningRoot(t, rig)
+	// Two roots of trees of their own fill the cap with the rig's root: a stop of the rig's root
+	// stops every issue below it, so the issues that keep their slots stand in no tree of it.
+	st := rig.sup.deps.Store.(*store.Store)
 	for _, key := range []string{"LEGION-5", "LEGION-6"} {
-		rig.put(rig.member(key, doorRoot, phase.Implementing, "in_progress", "T"))
+		rig.put(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: key,
+			Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "T", HandedOver: true, LastDispatchSeq: 1})
 		holdSlot(t, rig.pool, key)
+		if _, err := st.OpenTreeLifecycle(rig.ctx, "legion", key, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open the tree of %s: %v", key, err)
+		}
 	}
 	rig.apply("waiting-root", intake.DispatchIssue{Key: waitingRoot, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated",
 		Status: "todo", Title: waitingRoot, Rank: "W", HandedOver: true, Labels: []string{dispatch.LegionLabel}})
