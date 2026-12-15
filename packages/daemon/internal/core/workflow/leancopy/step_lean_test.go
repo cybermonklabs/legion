@@ -351,6 +351,127 @@ func generateSteps(seed uint64) (workflow.State, []workflow.Event) {
 	return start, events
 }
 
+// seedRun is one generated run of a seed: the family that drew it, its start and its events.
+type seedRun struct {
+	family string
+	start  workflow.State
+	events []workflow.Event
+}
+
+// seedRuns are the runs a seed draws: the generator's, and the busy retro's and the attestation
+// wait's, each on a stream of its own.
+func seedRuns(seed uint64) []seedRun {
+	start, events := generateSteps(seed)
+	retroStart, retroEvents := generateBusyRetro(seed)
+	waitStart, waitEvents := generateAttestationWait(seed)
+	return []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
+		{"attestation wait", waitStart, waitEvents}}
+}
+
+// generateAttestationWait draws, on a stream of its own, an attesting issue whose task a waits for
+// attestation at its testing step while the tester's run still lives, the plan's reviewer standing
+// after it or not, and the tester's report: a fail that returns the work, which LEGION's runner may
+// send (a joined attester passed while another's live run fails), or a pass.
+func generateAttestationWait(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6535))
+	line := []workflow.LineStep{
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+		{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Attests: r.IntN(2) == 0},
+	}
+	if r.IntN(2) == 0 {
+		line = append(line, workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer)})
+	}
+	s := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, Attests: true,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
+		Tasks: []workflow.Task{{ID: "a", Line: line, At: 2, State: workflow.TaskRunning, Wait: workflow.WaitAttestation}},
+		Runs:  []workflow.Run{caseRun("a", 1, workflow.Implementer, 1), caseRun("a", 2, workflow.Tester, 1)},
+	}
+	verdict := workflow.VerdictFail
+	if r.IntN(4) == 0 {
+		verdict = workflow.VerdictPass
+	}
+	rep := caseReport("tester-1", workflow.Tester, 1, verdict, "", "{}")
+	events := []workflow.Event{workflow.NewReport(200, rep)}
+	if r.IntN(2) == 0 {
+		events = append(events, workflow.NewReport(210, rep))
+	}
+	return s, events
+}
+
+// generateBusyRetro draws, on a stream of its own, task a whose retro runs on the implementer's
+// agent, which task m holds while it runs. Task a stands at testing, its retro next, or already
+// waits at its retro for that agent, the start the runner keeps for it being episode 10. Its record
+// of retro holds told may be stale, a child of the issue may be open, and the runner may keep a
+// snapshot of the agents. The events are the tester's pass, m's own completion, and the runner's
+// word that the agent is free or that the start reached its work point.
+func generateBusyRetro(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6534))
+	claim := genClaim(workflow.Implementer)
+	line := []workflow.LineStep{
+		{Phase: workflow.Planning, Role: workflow.Planner, Claim: genClaim(workflow.Planner)},
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: claim, Implements: true},
+		{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)},
+		{Phase: workflow.Retro, Role: workflow.Implementer, Claim: claim},
+		{Phase: workflow.Merging, Role: workflow.Merger, Claim: genClaim(workflow.Merger)},
+	}
+	held := workflow.TaskRunning
+	if r.IntN(4) == 0 {
+		held = workflow.TaskDone
+	}
+	s := workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
+		Tasks: []workflow.Task{
+			{ID: "a", Line: line, At: 3, State: workflow.TaskRunning},
+			{ID: "m", At: 1, State: held, Line: []workflow.LineStep{
+				{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: claim, Implements: true}}},
+		},
+		Runs: []workflow.Run{
+			caseRun("a", 1, workflow.Planner, 1), caseRun("a", 2, workflow.Implementer, 1), caseRun("a", 3, workflow.Tester, 1),
+			caseRun("m", 1, workflow.Implementer, 1),
+		},
+		Rows: []workflow.Row{casePlanned(), caseImplemented()},
+	}
+	if r.IntN(2) == 0 {
+		s.Tasks[0].RetroHeldTold = []string{"SIGNOFF_CHILD_OPEN"}
+	}
+	waiting := r.IntN(2) == 0
+	if waiting {
+		s.Tasks[0].At, s.Tasks[0].Wait = 4, workflow.WaitAgent
+		s.Rows = append(s.Rows, caseTested())
+		s.AgentWaiters = []workflow.AgentWaiter{{Generation: 3, Task: "a", Place: 4, Role: workflow.Implementer, Claim: claim,
+			ClaimAgent: claim, Since: 150, Episode: 10,
+			Start: workflow.Owe{Task: "a", Place: 4, Role: workflow.Implementer, Claim: claim, Phase: workflow.Retro}}}
+		s.LastEffect = 10
+	}
+	if r.IntN(2) == 0 {
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-9", Status: "todo"}}
+	}
+	if r.IntN(2) == 0 {
+		s = withRunningAgents(s)
+	}
+	at := core.Time(200)
+	var events []workflow.Event
+	if !waiting {
+		pass := caseReport("tester-pass", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody)
+		events = append(events, workflow.NewReport(at, pass))
+	}
+	if held == workflow.TaskRunning && r.IntN(2) == 0 {
+		at += core.Time(1 + r.IntN(50))
+		done := caseReport("m-implemented", workflow.Implementer, 1, "", "implemented", caseImplBody)
+		done.Task = "m"
+		events = append(events, workflow.NewReport(at, done))
+	}
+	for range 1 + r.IntN(3) {
+		at += core.Time(1 + r.IntN(50))
+		if waiting && r.IntN(3) == 0 {
+			events = append(events, workflow.NewWorkPoint(at, "start", genIssue+"/a/4/"+workflow.Implementer+"/agent-wait", 10))
+		} else {
+			events = append(events, workflow.NewAgentAvailable(at, 3))
+		}
+	}
+	return s, events
+}
+
 // withRunningAgents gives s the runner's snapshot of the agents its running tasks hold.
 func withRunningAgents(s workflow.State) workflow.State {
 	s.RunningAgentsKnown = true
@@ -1827,6 +1948,8 @@ var stepRules = []string{
 	"null-mergeable stuck words naming a day after 1970-01-01", "null-mergeable stuck words naming a day before 1970-01-01",
 	"null-mergeable stuck words naming a year before year 1", "null-mergeable stuck words naming a year after 9999",
 	"Recorded by the receipt of a merger's repeat", "Recorded not by a receipt for a merger's report that serves a run",
+	"busy entry into a retro with a nonempty told record", "agent available while a child of the waiting task is open",
+	"taken failing report for a task waiting for attestation",
 }
 
 func isStartedClose(f workflow.Effect) bool {
@@ -1886,8 +2009,20 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			slices.ContainsFunc(before.AgentWaiters, func(w workflow.AgentWaiter) bool { return int64(w.Episode) == e.Point.Episode }):
 			seen["start work point of a busy waiter"] = true
 		}
+		// agentAvailable's re-entry checks: a ready waiter's agent frees while a child of the issue is
+		// open, which holds the retro the waiter would start.
+		if (e.Kind == workflow.EventAgentAvailable || e.Kind == workflow.EventWorkPoint && e.Point.Kind == "start") &&
+			len(before.OpenChildren) > 0 && slices.ContainsFunc(effects, isStartedClose) {
+			seen["agent available while a child of the waiting task is open"] = true
+		}
 		for i, t := range before.Tasks {
 			u := after.Tasks[i]
+			// enter's busy branch after holdsStart, which empties the told record as the retro's run
+			// begins: the wait keeps the emptied record.
+			if len(t.RetroHeldTold) > 0 && u.At != t.At && u.At >= 1 && u.At <= int64(len(u.Line)) &&
+				u.Line[u.At-1].Phase == workflow.Retro && u.Wait == workflow.WaitAgent {
+				seen["busy entry into a retro with a nonempty told record"] = true
+			}
 			if u.Wait == workflow.WaitAttestation && t.Wait != workflow.WaitAttestation {
 				seen["task waits for attestation"] = true
 			}
@@ -2074,6 +2209,10 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				return
 			}
 			t := before.Tasks[i]
+			// returnWork of a task that waits for attestation: the return ends the wait.
+			if t.Wait == workflow.WaitAttestation && rep.Verdict == workflow.VerdictFail {
+				seen["taken failing report for a task waiting for attestation"] = true
+			}
 			switch {
 			case t.State == workflow.TaskVerifying:
 				seen["taken, task at verifying"] = true
@@ -2788,20 +2927,21 @@ func TestStepAgreesWithLean(t *testing.T) {
 			if plan.duration > 0 && time.Since(began) >= plan.duration || plan.duration == 0 && seeds == stepSeedCount {
 				break
 			}
-			start, evs := generateSteps(seed)
-			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, evs, agreed)
+			for _, run := range seedRuns(seed) {
+				d, err := compareWithLean(leancopy.Copy, goWorkflow, run.start, run.events, agreed)
+				if err == nil && d == nil {
+					continue
+				}
+				if d != nil {
+					t.Errorf("seed %d (%s): %v", seed, run.family, d)
+				} else {
+					t.Errorf("seed %d (%s): %v", seed, run.family, err)
+				}
+				if err := recordFailure(failures, seed); err != nil {
+					t.Errorf("LEANCOPY_FAILURES: %v", err)
+				}
+			}
 			seeds++
-			if err == nil && d == nil {
-				continue
-			}
-			if d != nil {
-				t.Errorf("seed %d: %v", seed, d)
-			} else {
-				t.Errorf("seed %d: %v", seed, err)
-			}
-			if err := recordFailure(failures, seed); err != nil {
-				t.Errorf("LEANCOPY_FAILURES: %v", err)
-			}
 		}
 		t.Logf("compared %d seeds from %d: %d events agreed, in %s", seeds, plan.base, events, time.Since(began))
 		if !plan.fixed {
@@ -2835,13 +2975,14 @@ func FuzzStepAgreesWithLean(f *testing.F) {
 		f.Fatalf("the fuzz corpus starts the shapes %q, want one seed of each of %q in that order", shapes, genShapes)
 	}
 	f.Fuzz(func(t *testing.T, seed uint64) {
-		start, events := generateSteps(seed)
-		d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
-		if err != nil {
-			t.Fatalf("seed %d: %v", seed, err)
-		}
-		if d != nil {
-			t.Fatalf("seed %d: %v", seed, d)
+		for _, run := range seedRuns(seed) {
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, run.start, run.events, nil)
+			if err != nil {
+				t.Fatalf("seed %d (%s): %v", seed, run.family, err)
+			}
+			if d != nil {
+				t.Fatalf("seed %d (%s): %v", seed, run.family, d)
+			}
 		}
 	})
 }
