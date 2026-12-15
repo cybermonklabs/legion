@@ -112,7 +112,8 @@ var famLegacyState = &famLegacySeeded{
 var famLegacyStateMu sync.Mutex
 
 func init() {
-	registerIdentifierWarningSeeder("famLegacySeed", famLegacySeedOnWarning)
+	// Its deploy write reads its commit from GitHub through the App (POST /api/v1/deploys).
+	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "famLegacySeed", App: true, Seed: famLegacySeedOnWarning})
 	registerIdentifierFamily(identifierFamilyHook{
 		Name:            "legacy",
 		Modes:           []string{idRefModeComplete, idRefModeProduction},
