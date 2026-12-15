@@ -34,7 +34,8 @@ Extends docs/solutions/testing/an-embedded-postgres-from-the-zonky-jar-runs-the-
   `intake`/`workflow` consume tests then run in the pod.
 - Seven `internal/daemon` tests still fail in a gVisor pod because of the environment. Skip them
   by name and say so in the handoff:
-  - Docker (`testnats.StartNkeyAuthorized*` or testcontainers): `TestDaemonPermissionsOnRealServers`,
+  - a nats-server of their own (`testnats.StartNkeyAuthorized*`, a declared release that a `go test`
+    outside Bazel has none of) or Docker (testcontainers): `TestDaemonPermissionsOnRealServers`,
     `TestChooseNATSConnectionNamesTheUserTheDaemonConnectsAs`, `TestNoLaunchCarriesTheDaemonSeed`,
     `TestTheWorkflowConnectsAsTheDaemonSeedOverThePaneSeed`,
     `TestTheWorkflowConnectsAsTheNatsSeedTheDaemonResolved`,

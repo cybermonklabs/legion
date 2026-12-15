@@ -151,6 +151,74 @@ func TestAnNkeyServerAdmitsItsUserAlone(t *testing.T) {
 // (runChildServer).
 const childServerDirEnv = "TESTNATS_CHILD_SERVER_DIR"
 
+// childServerUsage is all the child server prints when it is started with -h alone: the role
+// TestMain gives it reads -h itself, so a copy that prints this ran as the child.
+const childServerUsage = "testnats: the child server of TestAKilledTestBinaryLeavesNoServerRunning: it starts nats-server " +
+	Release + " in $" + childServerDirEnv + ", writes the server's process id to pid there and waits to be killed\n"
+
+// childServerCopy is a command that runs this test binary again as the child server, with dir as
+// childServerDirEnv and args as its arguments. It fails t where childServerCopyRefusal refuses.
+func childServerCopy(t *testing.T, dir string, args ...string) *exec.Cmd {
+	t.Helper()
+	if err := childServerCopyRefusal(); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, args...)
+	// The child runs no test, so it writes no test report: go test's wrapper under Bazel is off
+	// in it, and it has no report file to write.
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "XML_OUTPUT_FILE=") || strings.HasPrefix(entry, "GO_TEST_WRAP=")
+	}), childServerDirEnv+"="+dir, "GO_TEST_WRAP=0")
+	return cmd
+}
+
+// childServerCopyRefusal is why this process may start no copy of this test binary as the child
+// server, nil when it may. TestMain (nats_test.go) runs a process that has childServerDirEnv set as
+// the child server, so one that runs the tests runs in a build without that TestMain, and a copy
+// started there would run the tests again, each start starting more
+// (docs/testing/a-go-test-that-starts-a-copy-of-its-own-test-binary.md).
+func childServerCopyRefusal() error {
+	if os.Getenv(childServerDirEnv) != "" {
+		return fmt.Errorf("this process has %s set, so a test started it as the child server, but it runs the tests: this build of the tests has no TestMain that runs the child, and a copy started here would run the tests again", childServerDirEnv)
+	}
+	return nil
+}
+
+// childServerCopyRefusal, which childServerCopy asks before any copy starts, refuses a process that
+// has childServerDirEnv set and no other. While TestMain is in the build no copy reaches it, so
+// this test is what holds the refusal.
+func TestAProcessStartedAsTheChildServerStartsNoCopy(t *testing.T) {
+	// Not parallel: it sets an environment variable of the whole process (t.Setenv).
+	t.Setenv(childServerDirEnv, "")
+	if err := childServerCopyRefusal(); err != nil {
+		t.Fatalf("with %s empty: %v, want no refusal", childServerDirEnv, err)
+	}
+	t.Setenv(childServerDirEnv, t.TempDir())
+	if err := childServerCopyRefusal(); err == nil || !strings.Contains(err.Error(), childServerDirEnv) {
+		t.Fatalf("with %s set: %v, want a refusal that names it", childServerDirEnv, err)
+	}
+}
+
+// A copy started with childServerDirEnv set runs as the child server: on -h it prints
+// childServerUsage and starts no server. In a build without TestMain, the testing package reads -h
+// before any test runs, prints its own flag usage and exits, so this test fails there by name and
+// its copy starts no copy of its own.
+func TestACopyStartedAsTheChildServerRunsAsTheChild(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	out, err := childServerCopy(t, dir, "-h").CombinedOutput()
+	if err != nil || string(out) != childServerUsage {
+		t.Fatalf("a copy started as the child server with -h: %v, printed %q, want exit 0 and %q", err, out, childServerUsage)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("the copy started with -h left %v in its directory (%v), want nothing: it started a server", entries, err)
+	}
+}
+
 // A nats-server outlives no test binary that started it, however that binary ends: a -timeout
 // panic or Bazel's kill at the test's bound runs no cleanup, and a server left running would keep
 // its address and its store. The test starts this binary again as a child that starts a server and
@@ -161,18 +229,9 @@ func TestAKilledTestBinaryLeavesNoServerRunning(t *testing.T) {
 		t.Skip("the releases are Linux binaries, and the kernel's parent-death signal is Linux's")
 	}
 	t.Parallel()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
 	var output bytes.Buffer
-	child := exec.Command(self)
-	// The child runs no test, so it writes no test report: go test's wrapper under Bazel is off
-	// in it, and it has no report file to write.
-	child.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		return strings.HasPrefix(entry, "XML_OUTPUT_FILE=") || strings.HasPrefix(entry, "GO_TEST_WRAP=")
-	}), childServerDirEnv+"="+dir, "GO_TEST_WRAP=0")
+	child := childServerCopy(t, dir)
 	child.Stdout, child.Stderr = &output, &output
 	if err := child.Start(); err != nil {
 		t.Fatalf("start this test binary again as the child: %v", err)
@@ -287,7 +346,12 @@ func readProcess(pid int) (process, error) {
 // runChildServer is TestMain in the child of TestAKilledTestBinaryLeavesNoServerRunning: it starts
 // a server of Release in a directory under dir, writes the server's process id to dir/pid and
 // sleeps until the parent kills it. It returns 1, naming the failure, when it cannot get that far.
-func runChildServer(dir string) int {
+// With -h alone as its arguments it prints childServerUsage and starts nothing.
+func runChildServer(dir string, args []string) int {
+	if slices.Equal(args, []string{"-h"}) {
+		fmt.Print(childServerUsage)
+		return 0
+	}
 	serverDir := filepath.Join(dir, "server")
 	if err := os.Mkdir(serverDir, 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "make the server's directory: %v\n", err)

@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -140,7 +140,7 @@ func (p *deliveryRankProof) startBase(r *rankProject) func() {
 	git.Run(home, fixturegit.InitBare(local, "main")...)
 	git.Run(local, "git", "fetch", "--depth=1", p.seedRepo, "refs/heads/main:refs/heads/main")
 	proxy, ca := loopbackGitHub(t, gitRoot, p.seedSHA, nil)
-	ln, err := testnats.ListenLoopback()
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

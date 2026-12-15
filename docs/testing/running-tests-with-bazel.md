@@ -34,7 +34,7 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 
 ## Optional servers for a target
 
-`go_test` and `harness_test` accept `services = ["postgres"]`, `["postgres_pg_stat"]`, or `["seaweedfs"]`, including combinations.
+`go_test` and `harness_test` accept `services = ["postgres"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, or `["nats"]`, including combinations.
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
 They wait for its health checks before the test starts and stop its servers when the target ends.

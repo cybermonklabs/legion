@@ -26,8 +26,8 @@ const intakeTestParallelism = 4
 
 // TestMain drops the migrated template this package's tests — the internal ones and the external
 // intake_test ones, which share this binary — clone their databases from (testpg.Main), removes
-// the directory their Envoy binaries were built into (testbuild.Main), and removes the NATS
-// containers they share (testnats.Main).
+// the directory their Envoy binaries were built into (testbuild.Main), and stops the nats-server
+// processes they share (testnats.Main).
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(intakeTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
