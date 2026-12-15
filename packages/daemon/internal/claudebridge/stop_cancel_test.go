@@ -1978,6 +1978,42 @@ func TestAStopWhoseReadsBlockIsAnsweredStoppedAtItsBound(t *testing.T) {
 	}
 }
 
+// A stop whose bound passes while a read that decides what it withdraws never ends is answered as
+// its result decides. X, a step of the bridge's that Claude Code reports no state of, ends by its
+// own result, not interrupted and with no echo, as the stop's interrupt lands, so the stop waits
+// for a read that starts after that result, and that read never ends. The stop took nothing out,
+// so it did not take: it is answered not_taken and drops its intent for X, so a restart decides X
+// by X's own evidence. A head that answers such a stop not_taken keeping its intent has the restart
+// decide X as a frame a stop targeted.
+func TestAStopWhoseReadHangsIsAnsweredAsItsResultDecides(t *testing.T) {
+	files, clock := &journalFiles{}, &stopClock{}
+	r := cancelRig(t, clock, func(cfg *Config) { cfg.journalFile = files.open })
+	hold := r.holdTranscriptIn("held")
+	w := r.idleWatch()
+	x := r.dialInbox()
+	x.writeLine(marked("x", cancelE, "cancelscript init,line:X-started,waitinterrupt,result:self:0"))
+	finishTranscript(t, r.transcriptRead(hold), "")
+	turn := w.turnState("watch", true)
+	r.logged(notJSONLogged("X-started"))
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.logged("stop stop waits for the native transcript to settle what it withdraws")
+	r.transcriptRead(hold)
+	stop.noAnswer()
+	clock.raise(stopBound)
+	stop.stopAnswer("stop", "not_taken")
+	within(t, r, "the stop's intent for X dropped", func() bool { return r.journalHolds(JournalReleased, cancelE) != nil })
+	again := r.crashed(files, nil, nil)
+	within(t, again, "the restart to decide X", func() bool {
+		l := again.log.String()
+		return strings.Contains(l, "the restart leaves attempt "+cancelE) || strings.Contains(l, "the restart hands attempt "+cancelE) ||
+			strings.Contains(l, "the restart withdraws attempt "+cancelE) || strings.Contains(l, "the restart takes attempt "+cancelE)
+	})
+	if strings.Contains(again.log.String(), "a stop targeted it") {
+		t.Fatalf("the restart decided X as a frame a stop that did not take targeted:\n%s", again.log)
+	}
+}
+
 // Bound-durable: one queue holds all three kinds of line a stop takes out or leaves, behind a
 // frame Claude Code reports nothing of and that is undecided: G, the current claude-envoy's Send
 // saved behind that input (saveBehind), C, claude-envoy 7.3.0's card queued once Dispatch's record
