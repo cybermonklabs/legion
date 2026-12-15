@@ -1051,3 +1051,77 @@ func TestAStopSettledAtItsBoundByRuleBAnswersWithAWithdrawalPending(t *testing.T
 		t.Fatalf("the bridge wrote G %d times and H %d times, want never:\n%s", g, h, claudeRead(r.recorded()))
 	}
 }
+
+// A stop whose interrupt Claude Code answered, and whose step has no result by its bound, is
+// answered not_taken, naming nothing: only that result would show its turn stopped. A
+// claude-envoy 7.3.0 card waits on Dispatch's read, so the stop withdraws it in the batch it makes
+// durable before its interrupt. Where that batch is durable before the bound, the card is answered
+// withdrawn then; where the journal holds the batch past the bound, once it is durable. Either way
+// the card's Send reaches Dispatch late, through the withdrawal reply the bridge posts for that
+// client, and the card never runs. A head that answers stopped on the interrupt's acknowledgement
+// tells the person the turn stopped while it may still run; one that never posts a withdrawal no
+// answer named leaves Dispatch without it.
+func TestAStopWhoseInterruptIsAnsweredButWhoseStepHasNoResultIsNotTaken(t *testing.T) {
+	for _, durable := range []bool{true, false} {
+		t.Run(map[bool]string{true: "the card's withdrawal is durable", false: "the journal holds the batch"}[durable], func(t *testing.T) {
+			held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead {
+				return WithdrawalRead{Err: errors.New("Dispatch cannot be reached")}
+			}}
+			clock := &stopClock{}
+			// Where the batch is not durable by the bound, the store stalls on the stop's
+			// withdrawals alone, as a store that stalls at the press does.
+			sink := &stopStallStore{kind: JournalWithdrawn, entered: make(chan struct{}), release: make(chan struct{})}
+			release := sync.OnceFunc(func() { close(sink.release) })
+			r := cancelRig(t, clock, func(cfg *Config) {
+				cfg.Held = held
+				if !durable {
+					cfg.JournalSink = sink
+				}
+			})
+			// Registered after the rig, so that it runs before the rig waits for the bridge to end:
+			// a case that fails early still lets the store and the turn go on.
+			t.Cleanup(func() {
+				release()
+				_ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "no-result"), nil, 0o600)
+			})
+			w := r.idleWatch()
+			cards := r.dialInbox()
+			cards.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card must not run")))
+			r.logged("Envoy delivery " + releasedCardEvent + " is held: Dispatch's record of Dispatch message " + releasedCardMessage + " cannot be read")
+			fc := r.dialInbox()
+			fc.writeLine(marked("f", cancelF, "cancelscript queued,started,init,echo,line:F-started,waitinterrupt,gate:no-result,aborted:self"))
+			turn := w.turnState("watch", true)
+			r.logged(notJSONLogged("F-started"))
+			stop := r.requestStop("stop", turn)
+			if durable {
+				r.waitInterrupts(1)
+				cards.withdrawnAnswer(releasedCardEvent)
+			} else {
+				testwait.Receive(t, "the store to hold the stop's records", sink.entered)
+				clock.raise(pressBound)
+				r.waitInterrupts(1)
+			}
+			r.waitFor("Claude Code to answer the interrupt", func() bool { return strings.Contains(r.recorded(), "interrupt observed") })
+			stop.noAnswer()
+			clock.raise(turnStopTimeout)
+			var got unansweredStopAnswer
+			stop.readLine(&got)
+			if got.ID != "stop" || !got.OK || got.Outcome != "not_taken" || got.Withdrawn != nil || got.Unanswered {
+				t.Fatalf("the stop was answered %+v at its bound, want not_taken naming nothing: no result shows its turn stopped", got)
+			}
+			if !durable {
+				cards.noAnswer()
+				release()
+				cards.withdrawnAnswer(releasedCardEvent)
+			}
+			reply := heldCall{method: "WithdrawalReply", message: releasedCardMessage, why: "withdrawn by a stop of turn " + turn}
+			if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool { return slices.Contains(held.taken(), reply) }) {
+				t.Fatalf("the card's Send was withdrawn, a not_taken answer naming it not, and its withdrawal was never posted to Dispatch: %+v", held.taken())
+			}
+			r.release("no-result")
+			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return strings.Contains(claudeRead(r.recorded()), "must not run") }) {
+				t.Fatalf("Claude Code read the withdrawn card:\n%s", claudeRead(r.recorded()))
+			}
+		})
+	}
+}
