@@ -94,9 +94,12 @@ type JournalKind string
 
 const (
 	// JournalHandover is a frame the bridge hands to Claude Code: ID, UUID, LegacyUUID, Message,
-	// Line and ReceiptRequired, appended before the stdin write. It may name ClaudePID,
-	// ClaudeStart (boot id and /proc stat starttime) and ClaudeVersion; the journal uses none of
-	// these as evidence, and leaves each out when zero.
+	// Line and ReceiptRequired, appended before the stdin write, and RowUUID where Line carries a
+	// row id of the bridge's own in place of UUID: Claude Code skips a line whose uuid it has read,
+	// so a frame it dropped at a stop's cancel goes to it again under a new id, whose rows, echo,
+	// lifecycle rows and results stand for the attempt (rehand). It may name ClaudePID, ClaudeStart
+	// (boot id and /proc stat starttime) and ClaudeVersion; the journal uses none of these as
+	// evidence, and leaves each out when zero.
 	JournalHandover JournalKind = "handover"
 	// JournalTake is a take: ID, UUID, Evidence and RowFound, appended before the answer, and Row
 	// where the row the take rests on is not the attempt's own: its legacy UUID's row, or the
@@ -236,6 +239,7 @@ type JournalRecord struct {
 	Evidence        string           `json:"evidence,omitempty"`
 	RowFound        bool             `json:"row_found,omitempty"`
 	Row             string           `json:"row,omitempty"`
+	RowUUID         string           `json:"row_uuid,omitempty"`
 	Handovers       []JournalAttempt `json:"handovers,omitempty"`
 	MessageID       string           `json:"message_id,omitempty"`
 	ToolUseIDs      []string         `json:"tool_use_ids,omitempty"`

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -43,9 +44,9 @@ const (
 // splitresult:<gate> writes the result result:self:1 writes in two writes, as Claude Code's line
 // reaches a pipe the bridge has stopped reading: its first half, recording "half a result", and the
 // rest with its newline once the test releases gate; and once[:<steps>] plays the rest of the
-// script the first time Claude Code reads msg's message, and each later time steps, ";" between
-// them, or else a plain turn of msg, as a frame the bridge hands over again under a row id of its
-// own runs.
+// script the first time Claude Code reads msg's message, steps, ";" between them, the second time
+// where it names any, and a plain turn of msg each later time, as a frame the bridge hands over
+// again under a row id of its own runs.
 func playCancelScript(spec string, msg fakeClaudeInput, emit func(any), released func(string), read func() (fakeClaudeInput, error)) bool {
 	held := ""
 	answer := func(id string, cancelled bool) {
@@ -60,15 +61,22 @@ func playCancelScript(spec string, msg fakeClaudeInput, emit func(any), released
 		switch name {
 		case "once":
 			played := fmt.Sprintf("played %x", sha256.Sum256(msg.Message))
-			if raw, err := os.ReadFile(os.Getenv("FAKE_CLAUDE_RECORD")); err == nil && strings.Contains(string(raw), played) {
-				again := "queued,started,init,echo,assistant,result:self:1,completed"
-				if arg != "" {
-					again = strings.ReplaceAll(arg, ";", ",")
-				}
-				return playScript(again, msg, emit, released, read)
-			}
-			if fakeRecord(played) != nil {
+			raw, err := os.ReadFile(os.Getenv("FAKE_CLAUDE_RECORD"))
+			if err != nil {
 				return false
+			}
+			switch reads := strings.Count(string(raw), played); {
+			case reads == 0:
+				if fakeRecord(played) != nil {
+					return false
+				}
+			case reads == 1 && arg != "":
+				if fakeRecord(played) != nil {
+					return false
+				}
+				return playCancelScript(strings.ReplaceAll(arg, ";", ","), msg, emit, released, read)
+			default:
+				return playScript("queued,started,init,echo,assistant,result:self:1,completed", msg, emit, released, read)
 			}
 		case "cancel":
 			input, err := read()
@@ -1945,6 +1953,189 @@ func TestAStopWithNoResultByItsBoundHandsOverAgainAFrameItsCancelDropped(t *test
 			}
 		})
 	}
+}
+
+// F, a frame given back, goes to Claude Code again under its row and is queued there behind a turn
+// of Claude Code's own, and a second stop, which has no result by its bound either, cancels it:
+// Claude Code knows F only by that row, so the cancel names it, and drops F unrun. The second stop
+// did not take, so F goes back again, and since Claude Code has read a line under that row, the
+// bridge announces another row id of its own, under which F then runs once. A head whose cancel
+// names F's own uuid cancels nothing Claude Code holds.
+func TestAStopCancelsAFrameHandedOverAgainUnderItsRow(t *testing.T) {
+	files, clock := &journalFiles{}, &stopClock{}
+	r := cancelRig(t, clock, func(cfg *Config) { cfg.journalFile = files.open })
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "again-no-result"), nil, 0o600) })
+	script := "cancelscript once:queued;init;line:F-queued-again;cancel:true;waitinterrupt;gate:again-no-result;aborted," +
+		"queued,init,line:F-queued,cancel:true,waitinterrupt,gate:no-result,aborted"
+	w, turn, _ := queueBehindOwnTurn(t, r, rehanded("f", cancelF, script))
+	receipts := r.rehandReceipts("receipts")
+	stopGivesBack(t, r, clock, turn, []string{"no-result"})
+	w.turnState("watch", false)
+	first := handedAgain(t, r, receipts, "f", cancelF)
+	r.logged(notJSONLogged("F-queued-again"))
+	second := r.requestStop("second", w.turnState("watch", true))
+	within(t, r, "the second stop's cancel of F under its row, and its interrupt", func() bool {
+		return strings.Contains(r.recorded(), `"message_uuid":"`+first+`"`) && strings.Count(r.recorded(), "interrupt observed") == 2
+	})
+	clock.raise(2 * stopBound)
+	second.stopAnswer("second", "not_taken")
+	r.release("again-no-result")
+	again := handedAgain(t, r, receipts, "f", cancelF)
+	if again == first {
+		t.Fatalf("the bridge handed F over again under row %s, which Claude Code had read already", first)
+	}
+	within(t, r, "F to run under its second row", func() bool { return ownRows(t, rigTranscript(r), again) == 1 })
+	writtenInOrder(t, r, cancelF, first, again)
+}
+
+// A frame given back goes to Claude Code again under its row, and the bridge crashes once Claude
+// Code has written F's row under that id and before the bridge reads anything that takes F: the
+// journal holds F's handover under its row and no take. The restart finds that row by the journal's
+// handover record and takes F by it, and answers F's line, offered again, taken naming the row;
+// nothing goes to Claude Code again. A restart that reads the transcript for F's own uuid finds no
+// row of it, and hands F over once more under the capture's witness: F runs twice.
+func TestARestartBeforeTheTakeOfAFrameHandedOverAgainTakesItByItsRow(t *testing.T) {
+	files, clock := &journalFiles{}, &stopClock{}
+	r := cancelRig(t, clock, func(cfg *Config) { cfg.journalFile = files.open })
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "f-again"), nil, 0o600) })
+	script := "cancelscript once:queued;started;init;row;gate:f-again,queued,init,line:F-queued,cancel:true,waitinterrupt,gate:no-result,aborted"
+	_, turn, _ := queueBehindOwnTurn(t, r, rehanded("f", cancelF, script))
+	receipts := r.rehandReceipts("receipts")
+	stopGivesBack(t, r, clock, turn, []string{"no-result"})
+	fRow := handedAgain(t, r, receipts, "f", cancelF)
+	within(t, r, "Claude Code to write F's row under its row id", func() bool { return ownRows(t, rigTranscript(r), fRow) == 1 })
+	if r.journalHolds(JournalTake, cancelF) != nil {
+		t.Fatalf("the journal holds a take of F before the crash:\n%+v", r.journal())
+	}
+	again := r.crashed(files, nil, restoredFrom(t, r))
+	within(t, again, "the restart to take F by its row", func() bool {
+		return strings.Contains(again.log.String(), "the restart takes attempt "+cancelF+": the restored transcript holds it")
+	})
+	offered := again.dialInbox()
+	offered.writeLine(rehanded("f", cancelF, script))
+	takenUnder(t, again, offered, again.rehandReceipts("receipts"), "f", fRow)
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(again.recorded()) != 0 }) {
+		t.Fatalf("the restart handed a frame over again, though F ran under its row:\n%s", claudeRead(again.recorded()))
+	}
+}
+
+// A started row under the row id a frame given back went to Claude Code under is that frame's
+// lifecycle, not a slash command's: it opens no command's block, which would take the frame's own
+// init and result for the command's (commandLifecycle). A bridge that reads that row by its id
+// alone, which no line it handed over names, opens the block.
+func TestAStartedRowOfAFrameHandedOverAgainOpensNoCommandBlock(t *testing.T) {
+	const row = "5c5c5c5c-5c5c-4c5c-8c5c-5c5c5c5c5c5c"
+	b := &bridge{log: log.New(io.Discard, "", 0), offered: map[string]struct{}{cancelF: {}}, claimed: map[string]struct{}{}}
+	b.indexJournal([]JournalRecord{{Kind: JournalHandover, ID: "f", UUID: cancelF, Message: "dispatch-f", Line: []byte("{}"), RowUUID: row}})
+	b.handed = map[string]*handedFrame{cancelF: {state: "queued", stepEnded: true, waiting: true, row: row}}
+	b.fromClaude([]byte(`{"type":"command_lifecycle","command_uuid":"` + row + `","state":"started"}`))
+	if b.command != "" || b.commandInit || b.commandResult {
+		t.Fatalf("a started row of F's row %s opened a command's block of %q", row, b.command)
+	}
+	if h := b.handed[cancelF]; h == nil || !h.started {
+		t.Fatalf("F's evidence holds no started state after a started row of its row: %+v", h)
+	}
+}
+
+// A person's Send F of a claude-envoy that does not mark its line rehand_uuid, which Claude Code
+// dropped unrun at the cancel of a stop that did not take: that client knows no row id of the
+// bridge's own, and Claude Code skips F's own uuid, so F is held undecided, its line answered
+// undecided, and goes to Claude Code under no uuid at all; G and N run after the stop, and the next
+// start, whose Claude Code has read no uuid, decides F. A head that hands F over again under its own
+// uuid leaves F unanswered behind its echo, with G behind it; one that hands it over under a new
+// uuid writes F's words a second time, under a row its client cannot map.
+func TestAFrameGivenBackOfAPluginThatTakesNoRowIsHeldUndecided(t *testing.T) {
+	files, clock := &journalFiles{}, &stopClock{}
+	r := cancelRig(t, clock, func(cfg *Config) { cfg.journalFile = files.open })
+	dropped := droppedAtCancel[0]
+	_, turn, fc := queueBehindOwnTurn(t, r, marked("f", cancelF, dropped.script))
+	g := r.dialInbox()
+	g.writeLine(marked("g", cancelG, "say G ran"))
+	r.logged("Envoy delivery g waits for the next step")
+	stopGivesBack(t, r, clock, turn, dropped.after)
+	if got := fc.lineFor("F's answer"); got.ID != "f" || got.OK || got.Code != codeUndecided {
+		t.Fatalf("F got %+v, want undecided; the bridge logged:\n%s", got, r.log)
+	}
+	within(t, r, "G to run after the stop", func() bool { return r.writes(cancelG) == 1 })
+	r.takenOnceSynced(g, "g")
+	n := r.dialInbox()
+	n.writeLine(marked("n", cancelN, sendScript))
+	r.takenOnceSynced(n, "n")
+	writtenInOrder(t, r, cancelF, cancelG, cancelN)
+	if n := strings.Count(claudeRead(r.recorded()), "line:F-queued"); n != 1 {
+		t.Fatalf("Claude Code read F's words %d times, want once:\n%s", n, claudeRead(r.recorded()))
+	}
+	decided(t, r.crashed(files, nil, restoredFrom(t, r)), cancelF)
+}
+
+// The plugin does not acknowledge the rehand line of F, a frame given back: once the bound the
+// bridge gives that ack passes, F's line is answered undecided, as any undecided input's, and
+// nothing goes to Claude Code, neither F under any row nor G behind it. Once the plugin acknowledges
+// the row, F goes to Claude Code under it and runs once, its settled line naming the row, and then G
+// runs. A head with no bound leaves F's line unanswered; one that writes F at the bound gives its
+// client a row it cannot map.
+func TestAFrameGivenBackWhoseRowIsNotAcknowledgedIsHeldUndecided(t *testing.T) {
+	files, clock := &journalFiles{}, &stopClock{}
+	r := cancelRig(t, clock, func(cfg *Config) { cfg.journalFile = files.open })
+	dropped := droppedAtCancel[0]
+	_, turn, fc := queueBehindOwnTurn(t, r, rehanded("f", cancelF, dropped.script))
+	g := r.dialInbox()
+	g.writeLine(rehanded("g", cancelG, "say G ran"))
+	r.logged("Envoy delivery g waits for the next step")
+	receipts := r.rehandReceipts("receipts")
+	stopGivesBack(t, r, clock, turn, dropped.after)
+	fRow := receipts.rehandLine("f", cancelF)
+	clock.raise(stopBound + rehandAckBound)
+	if got := fc.lineFor("F's answer"); got.ID != "f" || got.OK || got.Code != codeUndecided {
+		t.Fatalf("F got %+v past the bound of its row's ack, want undecided; the bridge logged:\n%s", got, r.log)
+	}
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return r.writes(fRow)+r.writes(cancelG) != 0 || r.writes(cancelF) != 1 }) {
+		t.Fatalf("the bridge wrote F or G with F's row unacknowledged:\n%s", claudeRead(r.recorded()))
+	}
+	receipts.writeLine(map[string]string{"kind": "ack", "id": "f", "uuid": cancelF, "of": "rehand"})
+	settledUnder(t, r, receipts, "f", fRow)
+	within(t, r, "G to run after F", func() bool { return r.writes(cancelG) == 1 })
+	r.takenOnceSynced(g, "g")
+	writtenInOrder(t, r, cancelF, fRow, cancelG)
+	ranOnceUnder(t, r, cancelF, fRow)
+}
+
+// The plugin restarts after the stop and before F, a frame given back, is announced: no receipts
+// connection that reads rehand is open when F goes back to the queue, so F waits there, unwritten,
+// with G behind it. As soon as the restarted plugin opens one, the bridge announces F's row on it,
+// and on its ack hands F over under that row: F runs once, before G, and F's line, which the
+// restarted plugin offers again, is answered taken naming the row. A bridge that leaves F to its
+// next start never hands F or G over in this Claude Code's life.
+func TestAFrameGivenBackGoesOnOnceTheRestartedPluginAcknowledgesItsRow(t *testing.T) {
+	files, clock := &journalFiles{}, &stopClock{}
+	r := cancelRig(t, clock, func(cfg *Config) { cfg.journalFile = files.open })
+	dropped := droppedAtCancel[0]
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "no-result"), nil, 0o600) })
+	_, turn, fc := queueBehindOwnTurn(t, r, rehanded("f", cancelF, dropped.script))
+	g := r.dialInbox()
+	g.writeLine(rehanded("g", cancelG, "say G ran"))
+	r.logged("Envoy delivery g waits for the next step")
+	before := r.rehandReceipts("before the restart")
+	stop := r.requestStop("stop", turn)
+	r.waitInterrupts(1)
+	r.waitFor("Claude Code to answer the interrupt", func() bool { return strings.Contains(r.recorded(), "interrupt observed") })
+	_ = before.conn.Close()
+	_ = fc.conn.Close()
+	clock.raise(stopBound)
+	stop.stopAnswer("stop", "not_taken")
+	r.release("no-result")
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) != 2 }) {
+		t.Fatalf("the bridge wrote a frame with no plugin to acknowledge F's row:\n%s", claudeRead(r.recorded()))
+	}
+	offered := r.dialInbox()
+	offered.writeLine(rehanded("f", cancelF, dropped.script))
+	after := r.rehandReceipts("after the restart")
+	fRow := handedAgain(t, r, after, "f", cancelF)
+	takenUnder(t, r, offered, after, "f", fRow)
+	within(t, r, "G to run after F", func() bool { return r.writes(cancelG) == 1 })
+	r.takenOnceSynced(g, "g")
+	writtenInOrder(t, r, cancelF, fRow, cancelG)
+	ranOnceUnder(t, r, cancelF, fRow)
 }
 
 // A stop whose interrupt Claude Code answered, and whose step has no result by its bound, did not
