@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -96,6 +97,7 @@ type startupState struct {
 
 	recordGitHubRead githubreads.Recorder
 	gitHubReadCopy   *githubreads.Copy
+	sweeper          *redeliver.Sweeper
 	reconcile        *delivery.Reconcile
 	// ciHeadBackfill is the CI head backfill startDelivery builds on the CI revisions reader's
 	// connection, which joinRegistry runs beside the registry prune; nil without NATS.
@@ -126,6 +128,7 @@ type startupLeases struct {
 	blockIndex              duty.Leases
 	refsForms               duty.Leases
 	issueAskRepair          duty.Leases
+	redeliver               duty.Leases
 	windowReconcile         duty.Leases
 	mergeWindow             duty.Leases
 	architectureImport      duty.Leases

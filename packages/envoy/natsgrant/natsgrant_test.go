@@ -126,7 +126,7 @@ func withRoomSubjects(dispatch set) set {
 // are the listener state and last-seen buckets' subjects (withStateBuckets), JetStream's stream
 // names and the known-session bucket's purge (sinceMergeBase), each added to every set built on
 // listenerGrant, the three grants Dispatch gained (withLegionStateDurable, withCIRevisions,
-// withRoomSubjects) and the bucket writes it gave up (withoutDispatchsBucketWrites), each to or
+// withRoomSubjects) and the CI store's writes it gave up (withoutDispatchsBucketWrites), each to or
 // from the Dispatch set alone, and the selection bucket. The listener's two sets end their publish
 // list with the selection bucket's reads and writes (withSelectionBucket), which the fresh consumer
 // naming mode needs, while Host, Dispatch, the session's set and the daemon's gain none of them.
@@ -156,31 +156,26 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 }
 
 // withoutDispatchsBucketWrites is dispatch, a Dispatch set of the merge-base fixture, without the
-// key-value calls Dispatch gave up after the merge base: every entry of the webhook redelivery
-// bucket's, which followed delivery-jobs' acknowledgement, and every entry of the CI store's,
+// key-value calls Dispatch gave up after the merge base: every entry of the CI store's,
 // envoy_ci_state, which the listener grant names after legion_agents', but its stream info. That
 // entry is the first of the read request's calls (natsgrant.ReadRequestCalls), which Dispatch keeps
 // where the listener grant names it, so it stays where the fixture holds it; withCIRevisions adds
-// the request's put and direct get after the revisions durable's calls. The fixture must hold each
-// entry it takes out once, so a fixture set the change does not reach fails here rather than
-// compare unchanged.
+// the request's put and direct get after the revisions durable's calls. The webhook redelivery
+// bucket's entries, which follow delivery-jobs' acknowledgement in the fixture, stay. The fixture
+// must hold each entry it takes out once, so a fixture set the change does not reach fails here
+// rather than compare unchanged.
 func withoutDispatchsBucketWrites(t *testing.T, dispatch set) set {
 	t.Helper()
+	const stream = "KV_envoy_ci_state"
 	gone := []string{
-		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
-	}
-	for _, bucket := range []string{"envoy_ci_state", "envoy_webhook_redelivery"} {
-		stream := "KV_" + bucket
-		gone = append(gone,
-			"$JS.API.STREAM.CREATE."+stream,
-			"$JS.API.STREAM.UPDATE."+stream,
-			"$JS.API.DIRECT.GET."+stream+".>",
-			"$JS.API.STREAM.MSG.GET."+stream,
-			"$KV."+bucket+".>",
-			"$JS.API.CONSUMER.CREATE."+stream+".>",
-			"$JS.API.CONSUMER.DELETE."+stream+".>",
-			"$JS.FC."+stream+".>",
-		)
+		"$JS.API.STREAM.CREATE." + stream,
+		"$JS.API.STREAM.UPDATE." + stream,
+		"$JS.API.DIRECT.GET." + stream + ".>",
+		"$JS.API.STREAM.MSG.GET." + stream,
+		"$KV.envoy_ci_state.>",
+		"$JS.API.CONSUMER.CREATE." + stream + ".>",
+		"$JS.API.CONSUMER.DELETE." + stream + ".>",
+		"$JS.FC." + stream + ".>",
 	}
 	for _, entry := range gone {
 		at := slices.Index(dispatch.Publish, entry)
@@ -1910,27 +1905,28 @@ func reaching(grant natsgrant.Permissions, subjects []string) []string {
 	return found
 }
 
-// Dispatch's grant names no subject of the webhook redelivery bucket, and of the CI store
-// (cievidence.BucketName) only the read request's calls (natsgrant.ReadRequestCalls): no entry of
-// it collides with a subject of the redelivery bucket (bucketSubjects), and the entries that
-// collide with a subject of the CI store are exactly those calls. The controls: each bucket's KV
-// calls (natsgrant.KVWrite) reach it, entry for entry, and those of a bucket whose name begins
-// with its name reach nothing of it; and each subject a client sends on the bucket, its key put,
-// stream and consumer calls among them, matches a pattern of bucketSubjects, while that subject of
-// the other bucket matches none. On a server of its own whose admin makes both buckets, a client
-// holding the grant, with the inbox prefix of the sender of the read request
+// Dispatch's grant names of the webhook redelivery bucket its KV calls (natsgrant.KVWrite), which
+// its redelivery sweep makes, and of the CI store (cievidence.BucketName) only the read request's
+// calls (natsgrant.ReadRequestCalls): the entries that collide with a subject of the redelivery
+// bucket (bucketSubjects) are exactly its KVWrite, in order, and those that collide with a subject
+// of the CI store are exactly the read request's calls. The controls: each bucket's KV calls
+// (natsgrant.KVWrite) reach it, entry for entry, and those of a bucket whose name begins with its
+// name reach nothing of it; and each subject a client sends on the bucket, its key put, stream and
+// consumer calls among them, matches a pattern of bucketSubjects, while that subject of the other
+// bucket matches none. On a server of its own whose admin makes both buckets, a client holding the
+// grant, with the inbox prefix of the sender of the read request
 // (natsgrant.DispatchCIRevisionsInbox), opens the CI store and asks a head's read (kvask.Ask),
-// and is then refused, each as the server's permissions violation naming the call's subject, the
-// put of a pull request's record in the CI store, a consumer create on the CI store, the open of
-// the redelivery bucket and a put of a key in it. After them the CI store holds the one request
-// and the redelivery bucket no key.
-func TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndNothingInTheRedeliveryBucket(t *testing.T) {
+// opens the redelivery bucket and puts its cursor, and is then refused, each as the server's
+// permissions violation naming the call's subject, the put of a pull request's record in the CI
+// store and a consumer create on the CI store. After them the CI store holds the one request and
+// the redelivery bucket the cursor.
+func TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndWritesTheRedeliveryBucket(t *testing.T) {
 	const redelivery = "envoy_webhook_redelivery"
 	grant := natsgrant.Dispatch("example-dispatch")
 	require.NotEmpty(t, grant.Publish, "Dispatch's grant publishes nothing, so no entry can reach a bucket")
 
-	t.Run("it names no subject of the redelivery bucket", func(t *testing.T) {
-		require.Empty(t, reaching(grant, bucketSubjects(redelivery)))
+	t.Run("of the redelivery bucket it names the bucket's KV calls alone", func(t *testing.T) {
+		require.Equal(t, natsgrant.KVWrite(redelivery), reaching(grant, bucketSubjects(redelivery)))
 	})
 	t.Run("of the CI store it names the read request's calls alone", func(t *testing.T) {
 		require.ElementsMatch(t, natsgrant.ReadRequestCalls(), reaching(grant, bucketSubjects(cievidence.BucketName)))
@@ -1968,7 +1964,7 @@ func TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndNothingInTheRedeliver
 		}
 	})
 
-	t.Run("on a server it asks a read and is refused every other write", func(t *testing.T) {
+	t.Run("on a server it asks a read, writes the redelivery bucket and is refused every other write", func(t *testing.T) {
 		seed, public := testnats.User(t)
 		server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(grant)})
 		admin := testnats.Connect(t, server.AdminURL)
@@ -1998,6 +1994,17 @@ func TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndNothingInTheRedeliver
 		})
 		require.NoError(t, err, "ask a head's read")
 		require.True(t, asked, "a head's first ask put no request")
+		var cursor jetstream.KeyValue
+		err = answered(t, errs, "the open of the redelivery bucket", func() (err error) {
+			cursor, err = js.KeyValue(ctx, redelivery)
+			return err
+		})
+		require.NoError(t, err, "open the redelivery bucket")
+		err = answered(t, errs, "a put in the redelivery bucket", func() error {
+			_, err := cursor.Put(ctx, "cursor", []byte("{}"))
+			return err
+		})
+		require.NoError(t, err, "put the redelivery bucket's cursor")
 
 		// A pull request's record, keyed as internal/cistore's Key writes it: owner, repository,
 		// number and head.
@@ -2016,26 +2023,19 @@ func TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndNothingInTheRedeliver
 				})
 				return err
 			}},
-			{"the open of the redelivery bucket", "$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery", func(ctx context.Context) error {
-				_, err := js.KeyValue(ctx, redelivery)
-				return err
-			}},
-			{"a put in the redelivery bucket", "$KV.envoy_webhook_redelivery.cursor", func(ctx context.Context) error {
-				_, err := js.Publish(ctx, "$KV."+redelivery+".cursor", []byte("{}"))
-				return err
-			}},
 		} {
 			t.Run("it is refused "+row.name, func(t *testing.T) {
 				requireRefused(t, errs, row.subject, row.request)
 			})
 		}
 
-		t.Run("the CI store holds the one request and the redelivery bucket no key", func(t *testing.T) {
+		t.Run("the CI store holds the one request and the redelivery bucket the cursor", func(t *testing.T) {
 			keys, err := stores[cievidence.BucketName].Keys(ctx)
 			require.NoError(t, err, "list the CI store's keys")
 			require.Equal(t, []string{cievidence.AskKey(head)}, keys)
-			_, err = stores[redelivery].Keys(ctx)
-			require.ErrorIs(t, err, jetstream.ErrNoKeysFound, "the redelivery bucket holds a key")
+			keys, err = stores[redelivery].Keys(ctx)
+			require.NoError(t, err, "list the redelivery bucket's keys")
+			require.Equal(t, []string{"cursor"}, keys)
 		})
 	})
 }

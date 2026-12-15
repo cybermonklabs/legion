@@ -104,17 +104,18 @@ var checkEvidencePath = regexp.MustCompile(`^/repos/[^/]+/[^/]+/commits/[^/]+/(c
 // next pass comes ten minutes later (githubrate.Interval), past the test's whole run.
 var rateReadingPath = regexp.MustCompile(`^/app(/installations)?$`)
 
-// deletedLoopLines are the lines a CI reconcile pass and a webhook redelivery sweep log, by the
-// start of the message each is matched by: each pass's lines (`ci reconcile pass`, `... bound no
-// CI record writer`, `... recorded no start`), each sweep's (`webhook redelivery sweep`, `...
-// failed`), and the boot's line where either loop cannot run (`dispatch: CI reconcile off: ...`,
-// `dispatch: webhook redelivery off: ...`). A server that answers CI from the copy runs neither
-// loop, so it logs none of them.
+// sweepPath matches the paths of the GitHub requests the webhook redelivery sweep sends: the
+// listing of the App webhook's deliveries, at the process's start and every two minutes after
+// (redeliver.Interval), and the redelivery request of one of them.
+var sweepPath = regexp.MustCompile(`^/app/hook/deliveries(/[0-9]+/attempts)?$`)
+
+// deletedLoopLines are the lines a CI reconcile pass logs, by the start of the message each is
+// matched by: each pass's lines (`ci reconcile pass`, `... bound no CI record writer`, `...
+// recorded no start`), and the boot's line where the loop cannot run (`dispatch: CI reconcile
+// off: ...`). A server that answers CI from the copy runs no CI reconcile, so it logs none of them.
 var deletedLoopLines = []string{
 	`msg="ci reconcile pass`,
-	`msg="webhook redelivery sweep`,
 	`msg="dispatch: CI reconcile off:`,
-	`msg="dispatch: webhook redelivery off:`,
 }
 
 // TestTheBuiltServerAnswersCIFromTheCopyWithNoGitHubRequest starts the server with NATS, a
@@ -128,12 +129,12 @@ var deletedLoopLines = []string{
 // published it: revisions of three heads of cybermonklabs/legion. Once the process's consumer holds
 // each head at its newest recorded revision (awaitHeadAt), and the gated head as that revision
 // holds it (wantRecordedRevision), `dispatch results --issue <key>` shows gate failed at that head
-// and go passed there, by ci. The stand-in took no request while the command ran and none ever of
-// a commit's check runs, check suites or statuses. It answers a commit's check runs and statuses
-// at each of the three heads with GitHub's own recorded answers (recordedGitHubAnswers), which
-// show the same two conclusions at the gated head, so a server that reads the checks from GitHub
-// answers the same and fails on the count alone. The process logged no line of a CI reconcile pass
-// or of a webhook redelivery sweep.
+// and go passed there, by ci. The stand-in took no request but the webhook redelivery sweep's
+// (sweepPath) while the command ran, and none ever of a commit's check runs, check suites or
+// statuses. It answers a commit's check runs and statuses at each of the three heads with GitHub's
+// own recorded answers (recordedGitHubAnswers), which show the same two conclusions at the gated
+// head, so a server that reads the checks from GitHub answers the same and fails on the count
+// alone. The process logged no line of a CI reconcile pass.
 //
 // The delivery reconcile runs every second here, before, during and after the read, and its pass
 // sends GitHub nothing in this setup: the head is stored as read now (checked_at) under this
@@ -142,8 +143,8 @@ var deletedLoopLines = []string{
 // delivery settings the pass ends there. The checks name no repository (`ci_repo`), so the results
 // read takes the issue's heads of every repository, and the pull request's own row names
 // cybermonklabs/legion. So every request the stand-in took over the whole run is one the rate
-// reading sends at the start (rateReadingPath), and the test holds that, rather than trusting a
-// pass to fall outside the read.
+// reading sends at the start (rateReadingPath) or one of the webhook redelivery sweep's
+// (sweepPath), and the test holds that, rather than trusting a pass to fall outside the read.
 func TestTheBuiltServerAnswersCIFromTheCopyWithNoGitHubRequest(t *testing.T) {
 	t.Parallel()
 	recorded := readRecordedRevisions(t)
@@ -211,8 +212,8 @@ func TestTheBuiltServerAnswersCIFromTheCopyWithNoGitHubRequest(t *testing.T) {
 	}
 
 	t.Logf("the GitHub stand-in took %d requests before the read: %v", len(requests.within(time.Time{}, started)), requests.within(time.Time{}, started))
-	if during := requests.within(started, finished); len(during) > 0 {
-		t.Errorf("the GitHub stand-in took %d requests while dispatch results ran, want none: %v", len(during), during)
+	if during := slices.DeleteFunc(requests.within(started, finished), func(call recordedCall) bool { return sweepPath.MatchString(call.path) }); len(during) > 0 {
+		t.Errorf("the GitHub stand-in took %d requests other than the redelivery sweep's while dispatch results ran, want none: %v", len(during), during)
 	}
 	after := requests.within(finished, time.Time{})
 	t.Logf("the GitHub stand-in took %d requests after the read: %v", len(after), after)
@@ -220,13 +221,13 @@ func TestTheBuiltServerAnswersCIFromTheCopyWithNoGitHubRequest(t *testing.T) {
 		switch {
 		case checkEvidencePath.MatchString(call.path):
 			t.Errorf("the server asked GitHub for a commit's CI evidence: %s at %s", call, call.at.Format(time.RFC3339Nano))
-		case !rateReadingPath.MatchString(call.path):
-			t.Errorf("the server sent GitHub %s at %s, which is no request of the rate reading's start", call, call.at.Format(time.RFC3339Nano))
+		case !rateReadingPath.MatchString(call.path) && !sweepPath.MatchString(call.path):
+			t.Errorf("the server sent GitHub %s at %s, which is no request of the rate reading's start or of the webhook redelivery sweep", call, call.at.Format(time.RFC3339Nano))
 		}
 	}
 	for _, line := range deletedLoopLines {
 		if logged := process.logLines(line); len(logged) > 0 {
-			t.Errorf("the server logged %d lines holding %s, of a loop that reads CI evidence or redelivers from GitHub: %v", len(logged), line, logged)
+			t.Errorf("the server logged %d lines holding %s, of a loop that reads CI evidence from GitHub: %v", len(logged), line, logged)
 		}
 	}
 }

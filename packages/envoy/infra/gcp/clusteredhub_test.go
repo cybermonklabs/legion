@@ -178,9 +178,8 @@ func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 // their program raises: a start whose ENVOY_NATS_REPLICAS is above a bucket's copies raises it
 // with that update, which the hub would refuse without the grant. The tailnet listener and a host
 // user open the listener's four buckets. Dispatch's user raises the interest, role and session
-// buckets and neither the CI store, of which it holds the read request's calls alone, nor the
-// redelivery bucket, of which it holds nothing; the explicit-permissions user and the session user
-// hold only what they name.
+// buckets and its redelivery bucket, and not the CI store, of which it holds the read request's
+// calls alone; the explicit-permissions user and the session user hold only what they name.
 func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
@@ -203,12 +202,10 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 			require.Contains(t, userLine(user.nkey), raise(bucket), "%s raises %s", user.name, bucket)
 		}
 	}
-	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket} {
+	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.WebhookRedeliveryBucket} {
 		require.Contains(t, userLine(keyC), raise(bucket), "Dispatch's user raises %s", bucket)
 	}
-	for _, bucket := range []string{bus.CIStateBucket, bus.WebhookRedeliveryBucket} {
-		require.NotContains(t, userLine(keyC), raise(bucket), "Dispatch's user raises %s", bucket)
-	}
+	require.NotContains(t, userLine(keyC), raise(bus.CIStateBucket), "Dispatch's user raises %s", bus.CIStateBucket)
 	for _, nkey := range []string{keyB, keySessions} {
 		require.NotContains(t, userLine(nkey), "$JS.API.STREAM.UPDATE.KV_", "a user whose grant names no bucket raises none")
 	}

@@ -71,8 +71,7 @@ func connectWithServiceToken(t *testing.T, url, raw string) (*nats.Conn, error) 
 }
 
 // dispatchToken is the platform token of Dispatch's account, which exampleServices lists as kind
-// dispatch: its grant (natsgrant.Dispatch) writes and reads the DPoP proof bucket, one of the
-// listener's buckets.
+// dispatch: its grant (natsgrant.Dispatch) writes and reads the webhook-redelivery bucket.
 func dispatchToken(now time.Time) map[string]platformToken {
 	return map[string]platformToken{"dispatch-token": {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)}}
 }
@@ -208,7 +207,7 @@ func TestTheAnswerNamesTheConfiguredAccount(t *testing.T) {
 // that answer.
 func TestAPrivateRenderAdmitsIntoEnvoy(t *testing.T) {
 	t.Parallel()
-	bucket, key := bus.DPoPProofBucket, "probe"
+	bucket, key := bus.WebhookRedeliveryBucket, "probe"
 	value := make([]byte, 3*snapshotChunk)
 	_, _ = rand.Read(value)
 	stream := kvBucket(bucket)

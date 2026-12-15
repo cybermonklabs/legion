@@ -19,7 +19,8 @@ import (
 // backDateKeyLease moves the lease the row under key holds back by, past the lease a repeat
 // judges it against (contracts.IdempotencyLease), and returns the moment it lapsed. Nothing
 // renews that lease - the process that took it is dead - so the minute it has left is wall clock
-// and nothing about the take-over, which is what the row is for.
+// and nothing about the take-over, which is what the row is for; the webhook redelivery row moves
+// its claim's time the same way (backDateRedeliveryClaim).
 func backDateKeyLease(t *testing.T, database *store.Store, key string, by time.Duration) time.Time {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `

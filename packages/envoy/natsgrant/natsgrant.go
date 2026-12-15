@@ -488,7 +488,7 @@ func edgeSelectionWrites(machineID string) []string {
 }
 
 // KVWrite are the calls nats.go's KV makes on one bucket, in the order the grants list them:
-// listenerGrant lists them for each of bus.ListenerBuckets.
+// listenerGrant lists them for each of bus.ListenerBuckets, Dispatch for the redelivery bucket.
 // Beside them is the update of the bucket's stream: a start, and the program's keeper every 30
 // seconds after it, raises a bucket found with fewer copies than the deployment's replica count
 // (bus.ReplicasEnvVar) with a stream update (bus.EnsureKeyValue, bus.WithKeptBuckets). Without
@@ -573,7 +573,7 @@ func KVRecordStore(bucket string) []string {
 // This set holds no other call on the bucket. A listener that keeps to the calls above needs no
 // other: bus.KeyValue offers no Watch, WatchAll, History, Keys or ListKeys (its doc,
 // internal/bus/kv.go), and none of its GetRevision (a direct get on the stream's bare subject),
-// WatchKeys and ReadHistory (a consumer create) or GetFromLeader (a
+// WatchKeys, WatchFilteredKeys and ReadHistory (a consumer create) or GetFromLeader (a
 // STREAM.MSG.GET with a request body) is among the calls above. So this set holds none of the
 // stream message get, consumer create and delete or flow-control replies KVWrite grants for every
 // bucket of bus.ListenerBuckets, and no direct get of a key outside the three families: every
@@ -714,9 +714,10 @@ func ReadRequestCalls() []string {
 // info alone, where the listener grant names it; the stream calls and acknowledgements of each
 // durable Dispatch binds on the notification stream (DispatchDurables); the info, pull and
 // acknowledgements of its durable on intake's CI evidence revisions stream; the read request's put
-// and direct get (ReadRequestCalls, whose stream info is the one kept); and every session's agent
-// stream control subject. Subscribe: the inbox prefix of the reader of those revisions
-// (DispatchCIRevisionsInbox), then every session's agent stream frames.
+// and direct get (ReadRequestCalls, whose stream info is the one kept); the KV calls for its
+// webhook-redelivery bucket; and every session's agent stream control subject. Subscribe: the
+// inbox prefix of the reader of those revisions (DispatchCIRevisionsInbox), then every session's
+// agent stream frames.
 //
 // Of the CI store the set holds the read request's three calls and no other: it writes and reads
 // no pull request's record, watches nothing of the bucket, and creates, changes and raises none of
@@ -724,9 +725,6 @@ func ReadRequestCalls() []string {
 // this user and keeps each of bus.ListenerBuckets, so where it finds the CI store with fewer copies
 // than the deployment's count, the server refuses its keeper's raise and it logs that the keeper
 // could not raise the bucket at each pass, until a listener whose grant holds the raise raises it.
-// The set holds no subject of the webhook redelivery bucket (bus.WebhookRedeliveryBucket), the
-// state of the redelivery sweep of Envoy's webhook intake: envoy-dispatch opens no redelivery bucket, and its bus
-// client keeps none (bus.WithKeptBuckets).
 //
 // The CI revisions durable is cievidence.DispatchDurable on cievidence.RevisionsStream, which
 // provisioning makes as the topology table declares it and internal/dispatch/delivery's
@@ -744,8 +742,8 @@ func ReadRequestCalls() []string {
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) taken off, so this
 // set still allows that lane: envoy-dispatch's outbox publishes every event there as this user. It
-// still denies GitHub's lane, which Dispatch never publishes: the listener that receives GitHub's
-// webhook publishes every GitHub event (githubLane). It also denies the listener's resume lane
+// still denies GitHub's lane, which Dispatch never publishes: its redelivery sweep asks GitHub to
+// send a missed delivery to the webhook listener again. It also denies the listener's resume lane
 // (resumeLane).
 //
 // It keeps the rest of the listener's own lanes, the kept lane (bus.KeptTopicPrefix) and the
@@ -783,6 +781,7 @@ func Dispatch(machineID string) Permissions {
 	// The CI store's stream info is kept above, so union adds the read request's put and direct
 	// get alone.
 	publish = union(publish, readRequest)
+	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{
 		Publish:     publish,

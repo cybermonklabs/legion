@@ -368,12 +368,12 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 // entries and no session consumer's call. Of envoy_ci_state it holds the calls of intake's read
 // request alone: the bucket's stream info, where the base grant names it, then the put of a
 // request's key and that key's direct get, and none of the base grant's other writes of the
-// bucket. It holds nothing of envoy_webhook_redelivery. Its durable on intake's CI evidence
-// revisions stream it may read, pull and acknowledge, and neither create, update nor delete; and it
-// subscribes the inbox prefix of the reader of those revisions. Its publish deny is the base
-// grant's with Dispatch's lane taken off, envoy-dispatch publishing every event there and nothing
-// on GitHub's lane, then the listener's resume lane, which only a listener holding the session
-// consumers' calls writes.
+// bucket. Its durable on intake's CI evidence revisions stream it may read, pull and acknowledge,
+// and neither create, update nor delete; it holds every KV call of envoy_webhook_redelivery, the
+// bucket its webhook redelivery sweep opens; and it subscribes the inbox prefix of the reader of
+// those revisions. Its publish deny is the base grant's with Dispatch's lane taken off,
+// envoy-dispatch publishing every event there and nothing on GitHub's lane, then the listener's
+// resume lane, which only a listener holding the session consumers' calls writes.
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
 	ciStoreWrites := []string{
@@ -407,6 +407,15 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.ACK.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>",
 		"$KV.envoy_ci_state.ci.ask.*.*.*",
 		"$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*",
+		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+		"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
+		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
+		"$JS.API.DIRECT.GET.KV_envoy_webhook_redelivery.>",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
+		"$KV.envoy_webhook_redelivery.>",
+		"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>",
+		"$JS.API.CONSUMER.DELETE.KV_envoy_webhook_redelivery.>",
+		"$JS.FC.KV_envoy_webhook_redelivery.>",
 		"agentstream.*.control",
 		"dispatch.rooms.>",
 	)

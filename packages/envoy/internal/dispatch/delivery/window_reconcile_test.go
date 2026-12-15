@@ -1124,9 +1124,8 @@ func TestWindowReconcilePreservesCheckFacts(t *testing.T) {
 }
 
 // A merge group GitHub destroyed, and one no queue entry heads for an hour, stays closed for as
-// long as the redelivery sweep of Envoy's webhook intake can bring its checks_requested back (72
-// hours): a late checks_requested opens neither again. A group destroyed longer ago than that is
-// deleted.
+// long as Dispatch's webhook redelivery can bring its checks_requested back (72 hours): a late
+// checks_requested opens neither again. A group destroyed longer ago than that is deleted.
 func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 	t.Parallel()
 	r, _ := newWindowTestReconcile(t, &windowTestCI{present: true})

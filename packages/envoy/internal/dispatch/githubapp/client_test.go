@@ -704,11 +704,28 @@ func TestAnErrorOfAnAnswerWithNoBodyEndsAtItsStatus(t *testing.T) {
 		},
 		want: "GET {base}/repos/acme/web/git/blobs/b1 (docs/a.md): status 500",
 	}, {
+		name:   "the App webhook's deliveries",
+		refuse: "GET /app/hook/deliveries",
+		status: http.StatusInternalServerError,
+		call: func(ctx context.Context, client *Client) error {
+			_, err := client.Deliveries(ctx, time.Now(), nil)
+			return err
+		},
+		want: "GET {base}/app/hook/deliveries?per_page=100: status 500",
+	}, {
+		name:   "a redelivery request",
+		refuse: "POST /app/hook/deliveries/5/attempts",
+		status: http.StatusUnprocessableEntity,
+		call: func(ctx context.Context, client *Client) error {
+			return client.Redeliver(ctx, 5)
+		},
+		want: "POST {base}/app/hook/deliveries/5/attempts: status 422",
+	}, {
 		name:   "a limit GitHub answered",
-		refuse: "GET /repos/acme/web/installation",
+		refuse: "GET /app/hook/deliveries",
 		status: http.StatusTooManyRequests,
 		call: func(ctx context.Context, client *Client) error {
-			_, err := client.Installation(ctx, "acme", "web")
+			_, err := client.Deliveries(ctx, time.Now(), nil)
 			return err
 		},
 		want: "rate-limited by GitHub (status 429), next request in 1m0s",

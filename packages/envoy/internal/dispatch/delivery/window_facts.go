@@ -478,10 +478,10 @@ func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 }
 
 // recordWindowMergeGroup records a merge group GitHub asked checks of, and marks one GitHub
-// destroyed. The destroyed row stays for as long as the redelivery sweep of Envoy's webhook intake
-// can bring the group's checks_requested back (windowReplayHorizon; WindowReconcile.readQueue
-// deletes it after that), so a queue read older than the event finds the group there and does not
-// record it open again, and checks asked again of a destroyed group do not reopen it.
+// destroyed. The destroyed row stays for as long as Dispatch's webhook redelivery can bring the
+// group's checks_requested back (windowReplayHorizon; WindowReconcile.readQueue deletes it after
+// that), so a queue read older than the event finds the group there and does not record it open
+// again, and checks asked again of a destroyed group do not reopen it.
 func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
 	head := e.p["head_sha"]
 	if head == "" {

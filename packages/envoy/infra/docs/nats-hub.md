@@ -175,9 +175,9 @@ It refuses:
   (`natsgrant.DispatchCIRevisionsInbox`), never `_INBOX.`, so a pull's answer reaches no session.
   Of `envoy_ci_state` the set holds the calls of intake's read request alone
   (`natsgrant.ReadRequestCalls()`): the bucket's stream info, the put of a request's key
-  `$KV.envoy_ci_state.ci.ask.*.*.*` and that key's direct get. It holds no subject of
-  `envoy_webhook_redelivery`, the state of the redelivery sweep of Envoy's webhook intake: Dispatch opens no
-  redelivery bucket ([Permission sets](../README.md#permission-sets)).
+  `$KV.envoy_ci_state.ci.ask.*.*.*` and that key's direct get.
+  It holds the key-value calls of `envoy_webhook_redelivery`, the state of Dispatch's webhook
+  redelivery sweep, with that bucket's raise ([Permission sets](../README.md#permission-sets)).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
   [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the
@@ -225,7 +225,8 @@ listener sets none), and at 1 neither sends a raise.
 
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state` and
-`envoy_dpop_proofs`. Each is granted to every one of these users but `envoy_ci_state` to
+`envoy_dpop_proofs`, with `envoy_webhook_redelivery` for `DispatchPermissions` alone.
+Each is granted to every one of these users but `envoy_ci_state` to
 `DispatchPermissions`, which holds of it the read request's calls alone, and
 [Permission sets](../README.md#permission-sets) says what that lets a session on a host write.
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket

@@ -5,10 +5,10 @@ var _ = declareSettingGroup(settingGroup{
 	Settings: []setting{
 		{Name: "DISPATCH_APP_CLIENT_ID", Required: "no",
 			Description: "GitHub App client ID, which names the App in the JWT its private key signs. Set, the App comes from the `DISPATCH_APP_*` variables instead of `~/.local/share/dispatch/app.json`." +
-				" The configured App handles GitHub activity for architecture sources, the delivery reconcile and " +
-				"the web app."},
+				" The configured App handles GitHub activity for webhook redelivery, architecture sources, the " +
+				"delivery reconcile and the web app."},
 		{Name: "DISPATCH_APP_PEM_B64", Required: "no",
-			Description: "GitHub App private key, as a PEM or the base64 of a PEM, which signs every App call: the web app's GitHub reads, the architecture import and the delivery reconcile, its CI-results repair among them, are off without one."},
+			Description: "GitHub App private key, as a PEM or the base64 of a PEM, which signs every App call: the web app's GitHub reads, the architecture import, webhook redelivery and the delivery reconcile, its CI-results repair among them, are off without one."},
 		{Name: "DISPATCH_APP_ID", Required: "no",
 			Description: "The GitHub App's numeric ID."},
 		{Name: "DISPATCH_VERDICT_APP_ID", Required: "no",
@@ -26,6 +26,6 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_CANCEL_APP_PEM_B64", Required: "when `DISPATCH_MERGE_GROUP_CANCELS` or another `DISPATCH_CANCEL_APP_*` setting is set",
 			Description: "The cancel App's private key, as a PEM or the base64 of a PEM, read as `DISPATCH_APP_PEM_B64` is: a key that does not parse refuses startup, naming the variable and never the key. With `DISPATCH_DEV_SIGNIN=1` it must be a throwaway, and `DISPATCH_GITHUB_API_BASE` must name a loopback host."},
 		{Name: "DISPATCH_GITHUB_API_BASE", Default: "`https://api.github.com`", Required: "no",
-			Description: "GitHub API origin the App calls, an absolute http(s) URL with a host (a GitHub Enterprise base keeps its path, such as `/api/v3`); tests point it at a fake. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone; any other value that is no absolute http(s) URL with a host is refused too, printed only as the URL rule prints a URL."},
+			Description: "GitHub API origin the App calls, an absolute http(s) URL with a host (a GitHub Enterprise base keeps its path, such as `/api/v3`); tests point it at a fake. `redeliver-webhooks` reads it too. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone; any other value that is no absolute http(s) URL with a host is refused too, printed only as the URL rule prints a URL."},
 	},
 })

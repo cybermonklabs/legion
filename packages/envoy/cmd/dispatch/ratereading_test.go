@@ -1481,7 +1481,8 @@ func (h heldInstallation) Strike(context.Context, string, time.Duration) (rateli
 // deploy run for the job intake to list jobs. The reading at
 // start counts no call of the intakes, and the reading before the reset counts every one of their
 // reads as webhook_intake, the API's as two calls, the reading's own among the rest, and no call as
-// other.
+// other. The webhook redelivery sweep reads with the App's JWT alone, which no installation pays
+// for, so it is in no count.
 func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1615,6 +1616,9 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	if _, untagged := own[githubrate.Other]; untagged {
 		t.Errorf("the reading counts calls no caller tagged: %v", own)
 	}
+	if _, counted := own["webhook_redelivery"]; counted {
+		t.Errorf("the reading counts calls of the webhook redelivery sweep, which reads with the App's JWT alone: %v", own)
+	}
 }
 
 // intakeKind is the caller kind both delivery intakes tag their calls with (delivery's
@@ -1727,6 +1731,8 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.minted++
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": fmt.Sprintf("ghs_server_%d", g.minted), "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+		case r.Method == http.MethodGet && r.URL.Path == "/app/hook/deliveries":
+			_, _ = fmt.Fprint(w, `[]`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)

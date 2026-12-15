@@ -80,10 +80,10 @@ const windowRulePages = 10
 // discard an opinion or consume the whole pass.
 const windowReviewPages = 10
 
-// windowReplayHorizon is how long the redelivery sweep of Envoy's webhook intake can bring a GitHub event back:
-// GitHub lists and redelivers a delivery for 72 hours. A destroyed merge group, and the checks of a
-// head that is no open pull request's head, are kept that long, so a late delivery finds them and
-// does not record them afresh.
+// windowReplayHorizon is how long Dispatch's webhook redelivery can bring a GitHub event back:
+// GitHub lists and redelivers a delivery for 72 hours (redeliver's retention). A destroyed merge
+// group, and the checks of a head that is no open pull request's head, are kept that long, so a
+// late delivery finds them and does not record them afresh.
 const windowReplayHorizon = 72 * time.Hour
 
 // WindowReconcile is the merge window's reconcile pass over the repositories of

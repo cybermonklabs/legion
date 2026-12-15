@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -422,37 +423,29 @@ func TestABootThatSetsARetiredAppIDStartsAndLogsIt(t *testing.T) {
 	}
 }
 
-// intakeSweepBucket is the bucket the sweep of Envoy's webhook intake over the App webhook's failed deliveries keeps its
-// cursor and records in, which Dispatch neither opens nor writes.
-const intakeSweepBucket = "envoy_webhook_redelivery"
-
 // ciEvidenceBucket is the bucket a head's CI evidence moves to out of the CI state bucket
 // (cievidence.BucketName), which Dispatch neither opens nor writes.
 const ciEvidenceBucket = "envoy_ci_evidence"
 
-// sweepOrCIRead is the path of a GitHub request only a CI reconcile pass, a verify loop or a
-// webhook redelivery sweep sends: the App webhook's deliveries and the redelivery of one, and a
+// ciRead is the path of a GitHub request only a CI reconcile pass or a verify loop sends: a
 // commit's check runs, check suites and statuses.
-var sweepOrCIRead = regexp.MustCompile(`^/app/hook/deliveries|^/repos/[^/]+/[^/]+/commits/[^/]+/(check-runs|check-suites|statuses|status)$`)
+var ciRead = regexp.MustCompile(`^/repos/[^/]+/[^/]+/commits/[^/]+/(check-runs|check-suites|statuses|status)$`)
 
 // deliveryReconcileRan is the line duty.Exclusive writes once a delivery reconcile pass has run.
 var deliveryReconcileRan = []string{`msg="dispatch duty: leased pass ran"`, "lease=delivery-reconcile"}
 
-// The server runs no CI reconcile pass, no verify loop and no webhook redelivery sweep: intake
-// keeps each head's CI evidence and redelivers the App webhook's failed deliveries. The real
-// binary, with NATS, a GitHub App whose every call goes to a loopback GitHub and a delivery
-// reconcile every second, starts beside the state intake's sweep keeps: the redelivery bucket,
-// made first, holds a cursor and a record whose next request is due. After the first delivery
-// reconcile pass:
+// The server runs no CI reconcile pass and no verify loop: intake keeps each head's CI evidence.
+// The real binary, with NATS, a GitHub App whose every call goes to a loopback GitHub and a
+// delivery reconcile every second, starts. After the first delivery reconcile pass:
 //
-//   - GitHub was sent no request under the App webhook's deliveries, a redelivery among them, and
-//     none to a commit's check runs, check suites or statuses;
-//   - the redelivery bucket holds no write past the test's own, the CI state bucket no key outside
-//     ci.ask., and envoy_ci_evidence no key;
-//   - no lease ci-reconcile, ci-verify or webhook-redelivery was taken, by the log or by the record
-//     of served periods (duty_passes);
-//   - /healthz's github member names neither webhook_redelivery nor ci_reconcile.
-func TestTheServerStartsNoCIReconcileAndNoRedeliverySweep(t *testing.T) {
+//   - GitHub was sent no request to a commit's check runs, check suites or statuses;
+//   - the CI state bucket holds no key outside ci.ask., and envoy_ci_evidence no key;
+//   - no lease ci-reconcile or ci-verify was taken, by the log or by the record of served periods
+//     (duty_passes);
+//   - /healthz's github member names no ci_reconcile, names delivery_reconcile, and names
+//     webhook_redelivery in a state other than off, since the server runs its webhook redelivery
+//     sweep.
+func TestTheServerStartsNoCIReconcile(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
@@ -462,28 +455,6 @@ func TestTheServerStartsNoCIReconcileAndNoRedeliverySweep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
-
-	sweepState := testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{
-		Bucket: intakeSweepBucket, TTL: 72 * time.Hour, Storage: natsgo.FileStorage,
-	})
-	const guid = "0b6c2a10-5d1e-4c7a-9f00-000000000001"
-	due := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
-	failedAt := due.Add(-10 * time.Minute)
-	pending := "pending." + due.Format("20060102.15.04") + "." + guid
-	for key, value := range map[string]string{
-		"cursor": fmt.Sprintf(`{"at":%q,"indexed":true}`, due.Format(time.RFC3339)),
-		"guid." + guid: fmt.Sprintf(`{"attempts":1,"refusals":0,"last_attempt_at":%q,"next_attempt_at":%q,"first_delivered_at":%q,`+
-			`"delivery":{"id":7,"guid":%q,"delivered_at":%q,"redelivery":false,"status":"Bad Gateway","status_code":502,`+
-			`"event":"pull_request","action":"opened","repository_id":1},"pending":%q}`,
-			failedAt.Format(time.RFC3339), due.Format(time.RFC3339), failedAt.Format(time.RFC3339),
-			guid, failedAt.Format(time.RFC3339), pending),
-		pending: "",
-	} {
-		if _, err := sweepState.Put(key, []byte(value)); err != nil {
-			t.Fatalf("put %s in %s: %v", key, intakeSweepBucket, err)
-		}
-	}
-	sweepWrites := lastSequence(t, js, intakeSweepBucket)
 	ciState := testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: cievidence.BucketName})
 	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: ciEvidenceBucket})
 
@@ -493,7 +464,7 @@ func TestTheServerStartsNoCIReconcileAndNoRedeliverySweep(t *testing.T) {
 	)
 	github := githubtest.Server(t, githubtest.Spec{
 		Record: func(r *http.Request) {
-			if sweepOrCIRead.MatchString(r.URL.Path) {
+			if ciRead.MatchString(r.URL.Path) {
 				mu.Lock()
 				defer mu.Unlock()
 				refused = append(refused, r.Method+" "+r.URL.Path)
@@ -515,12 +486,9 @@ func TestTheServerStartsNoCIReconcileAndNoRedeliverySweep(t *testing.T) {
 	sent := slices.Clone(refused)
 	mu.Unlock()
 	if len(sent) > 0 {
-		t.Errorf("GitHub was sent %q, requests only a CI reconcile pass, a verify loop or a webhook redelivery sweep sends", sent)
+		t.Errorf("GitHub was sent %q, requests only a CI reconcile pass or a verify loop sends", sent)
 	}
 
-	if after := lastSequence(t, js, intakeSweepBucket); after != sweepWrites {
-		t.Errorf("%s's last sequence moved from %d to %d: the server wrote to intake's sweep's state", intakeSweepBucket, sweepWrites, after)
-	}
 	keys, err := ciState.Keys()
 	if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
 		t.Fatalf("list the keys of %s: %v", cievidence.BucketName, err)
@@ -534,7 +502,7 @@ func TestTheServerStartsNoCIReconcileAndNoRedeliverySweep(t *testing.T) {
 		t.Errorf("%s's last sequence is %d: the server wrote CI evidence", ciEvidenceBucket, writes)
 	}
 
-	retired := []string{"ci-reconcile", "ci-verify", "webhook-redelivery"}
+	retired := []string{"ci-reconcile", "ci-verify"}
 	for _, lease := range retired {
 		if lines := process.logLines("lease=" + lease); len(lines) > 0 {
 			t.Errorf("the server took the lease %s:\n%s", lease, strings.Join(lines, "\n"))
@@ -556,10 +524,11 @@ func TestTheServerStartsNoCIReconcileAndNoRedeliverySweep(t *testing.T) {
 	if _, named := answer.reads["delivery_reconcile"]; !named {
 		t.Fatalf("/healthz's github member names no delivery_reconcile, so it is not the App's: %s", answer.body)
 	}
-	for _, gone := range []string{"webhook_redelivery", "ci_reconcile"} {
-		if _, named := answer.reads[gone]; named {
-			t.Errorf("/healthz's github member names %s: %s", gone, answer.body)
-		}
+	if sweep, named := answer.reads["webhook_redelivery"]; !named || sweep.State == "off" {
+		t.Errorf("/healthz's github member names webhook_redelivery %t, in state %q; want it named and not off: %s", named, sweep.State, answer.body)
+	}
+	if _, named := answer.reads["ci_reconcile"]; named {
+		t.Errorf("/healthz's github member names ci_reconcile: %s", answer.body)
 	}
 }
 
@@ -679,13 +648,42 @@ func TestTheDeliveryReconcileStillRecordsACIResultsRunOnceCIReconcileIsGone(t *t
 	}
 }
 
-// Every row this server writes in github_rate_limits is under a scope of Dispatch's own: app,
-// installation:<id>, and the GraphQL scopes graphql and graphql:installation:<id>. The real
+// dispatchRateScope is every scope a caller of Dispatch's own records a GitHub rate limit under:
+// app, installation:<id>, the GraphQL scopes graphql and graphql:installation:<id>, and redelivery,
+// the webhook redelivery sweep's own backoff (redeliver.Sweeper's rateLimited).
+var dispatchRateScope = regexp.MustCompile(`^(app|installation:[0-9]+|graphql(:installation:[0-9]+)?|redelivery)$`)
+
+// foreignRateScopes is each scope of scopes that no caller of Dispatch's own records a limit
+// under, in order.
+func foreignRateScopes(scopes []string) []string {
+	return slices.DeleteFunc(slices.Clone(scopes), dispatchRateScope.MatchString)
+}
+
+// rateLimitScopes is the scope of every row of github_rate_limits, in order.
+func rateLimitScopes(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select scope from github_rate_limits order by scope`)
+	if err != nil {
+		t.Fatalf("read github_rate_limits: %v", err)
+	}
+	scopes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read github_rate_limits: %v", err)
+	}
+	return scopes
+}
+
+// Every row this server writes in github_rate_limits is under a scope of Dispatch's own
+// (dispatchRateScope), and the one under redelivery is the webhook redelivery sweep's. The real
 // binary, with NATS, the delivery settings and a GitHub that answers every request signed with the
 // App's JWT with a secondary limit (403, Retry-After 60), runs for one delivery reconcile
-// interval, whose pass meets that limit and records it under app. A row under any other scope
-// fails the test, naming the scope.
-func TestNoCallerHoldsTheRedeliveryScope(t *testing.T) {
+// interval, whose pass meets that limit and records it under app. The sweep lists the App
+// webhook's deliveries with the App's JWT too, so it meets the limit when its listing comes before
+// the reconcile's record, and then strikes redelivery and logs that GitHub rate-limited it. A row
+// under any other scope fails the test, naming the scope, and so does a row under redelivery the
+// sweep did not log. The control plants a row under a scope of no caller's, which the check must
+// name and nothing else.
+func TestOnlyTheRedeliverySweepHoldsTheRedeliveryScope(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
@@ -708,22 +706,23 @@ func TestNoCallerHoldsTheRedeliveryScope(t *testing.T) {
 	process.waitHealthy(t)
 	process.waitForLog(t, 60*time.Second, deliveryReconcileRan...)
 
-	rows, err := database.Pool.Query(t.Context(), `select scope from github_rate_limits order by scope`)
-	if err != nil {
-		t.Fatalf("read github_rate_limits: %v", err)
-	}
-	scopes, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read github_rate_limits: %v", err)
-	}
+	scopes := rateLimitScopes(t, database)
 	if !slices.Contains(scopes, "app") {
 		t.Errorf("github_rate_limits holds %q, no row under app: the delivery reconcile met no limit, so the test read nothing:\n%s", scopes, process.Output.String())
 	}
-	own := regexp.MustCompile(`^(app|installation:[0-9]+|graphql(:installation:[0-9]+)?)$`)
-	for _, scope := range scopes {
-		if !own.MatchString(scope) {
-			t.Errorf("github_rate_limits holds a row under %s, a scope no caller of Dispatch's own writes", scope)
-		}
+	if slices.Contains(scopes, "redelivery") {
+		process.waitForLog(t, 30*time.Second, `msg="webhook redelivery rate-limited by GitHub"`)
+	}
+	for _, scope := range foreignRateScopes(scopes) {
+		t.Errorf("github_rate_limits holds a row under %s, a scope no caller of Dispatch's own writes", scope)
+	}
+
+	const planted = "planted"
+	if err := ratelimit.New(database.Pool).Record(t.Context(), planted, time.Minute); err != nil {
+		t.Fatalf("plant a limit under %s: %v", planted, err)
+	}
+	if foreign := foreignRateScopes(rateLimitScopes(t, database)); !slices.Equal(foreign, []string{planted}) {
+		t.Errorf("control: with a row planted under %s the check names %q, want that scope alone", planted, foreign)
 	}
 }
 
@@ -1042,6 +1041,34 @@ func TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// redeliver-webhooks reads DISPATCH_GITHUB_API_BASE too, and refuses a credential in it by the
+// setting alone before it opens the database or connects to NATS: the DATABASE_URL here names a
+// database that does not exist, which the run never reaches. A made-up token stands in the base.
+func TestRedeliverWebhooksRefusesACredentialInTheGitHubAPIBase(t *testing.T) {
+	t.Parallel()
+	const token = "madeUpGitHubToken0123"
+	at := "@"
+	for name, base := range map[string]string{
+		"a user name and a token":  "https://ghuser:" + token + at + "ghe.invalid/api/v3",
+		"a token as the user name": "https://" + token + at + "ghe.invalid/api/v3",
+		"a token in the query":     "https://ghe.invalid/api/v3?access_token=" + token,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
+				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
+				"DISPATCH_GITHUB_API_BASE": base,
+			}), &out)
+			if code != 2 || !strings.HasPrefix(out.String(), "redeliver-webhooks: DISPATCH_GITHUB_API_BASE cannot be read: ") {
+				t.Fatalf("redeliverWebhooks = %d, %q; want 2 and the refusal by DISPATCH_GITHUB_API_BASE", code, out.String())
+			}
+			if strings.Contains(out.String(), token[:10]) {
+				t.Errorf("the output %q holds part of the token", out.String())
+			}
+		})
 	}
 }
 
@@ -1506,26 +1533,24 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 // record has loaded; no_attempt for a read the record holds no attempt of; and succeeded or failed
 // from the attempt it holds, with that attempt's time in UTC, and the cause of a failed one. `at`
 // and `cause` are present and null wherever the state carries neither, and the keys come in
-// githubreads.Reads' order. A row of a read this build does not make, the webhook redelivery
-// sweep's `webhook_redelivery` and the CI reconcile's `ci_reconcile`, is in no answer. A failed
-// read leaves the status 200 and `ok` true, and a database that does not answer leaves the entries
-// as the copy has them beside its 503.
+// githubreads.Reads' order. A row of a read this build does not make, the CI reconcile's
+// `ci_reconcile` among them, is in no answer. A failed read leaves the status 200 and `ok` true,
+// and a database that does not answer leaves the entries as the copy has them beside its 503.
 func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	succeededAt := time.Date(2026, 11, 18, 3, 4, 5, 678901000, time.FixedZone("UTC+2", 2*60*60))
 	failedAt := succeededAt.Add(90 * time.Second)
 	cause := "GET https://api.github.com/repos/acme/deploy/installation: status 503: unavailable"
-	unmade := []string{"webhook_redelivery", "ci_reconcile"}
-	rows := []githubreads.Recorded{
+	const unmade = "ci_reconcile"
+	unmadeRow := githubreads.Recorded{Read: githubreads.Read(unmade), At: failedAt, Cause: "a read this build does not make"}
+	recorded := loadedGitHubReadCopy(t, []githubreads.Recorded{
 		{Read: githubreads.ArchitectureImport, At: succeededAt, Succeeded: true},
 		{Read: githubreads.DeliveryReconcile, At: failedAt, Cause: cause},
-	}
-	for _, read := range unmade {
-		rows = append(rows, githubreads.Recorded{Read: githubreads.Read(read), At: failedAt, Cause: "a read this build does not make"})
-	}
-	recorded := loadedGitHubReadCopy(t, rows)
+		unmadeRow,
+	})
 	reads := &gitHubReads{recordCopy: recorded, runs: map[githubreads.Read]bool{
+		githubreads.WebhookRedelivery:  true,
 		githubreads.ArchitectureImport: true,
 		githubreads.DeliveryReconcile:  true,
 	}}
@@ -1540,17 +1565,15 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		}
 		return answer
 	}
-	// requireNoUnmadeRead requires github to name no entry for a read this build does not make.
+	// requireNoUnmadeRead requires github to name no entry for the read this build does not make.
 	requireNoUnmadeRead := func(when string, github json.RawMessage) {
 		t.Helper()
-		keys := jsonObjectKeys(t, github)
-		for _, read := range unmade {
-			if slices.Contains(keys, read) {
-				t.Errorf("healthz %s: github keys %q name %s, a read this build does not make", when, keys, read)
-			}
+		if keys := jsonObjectKeys(t, github); slices.Contains(keys, unmade) {
+			t.Errorf("healthz %s: github keys %q name %s, a read this build does not make", when, keys, unmade)
 		}
 	}
 	fromTheCopy := map[string]map[string]any{
+		"webhook_redelivery":  entry("no_attempt", nil, nil),
 		"architecture_import": entry("succeeded", &succeededAt, nil),
 		"delivery_reconcile":  entry("failed", &failedAt, &cause),
 	}
@@ -1569,11 +1592,12 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 	requireGitHubReads(t, "with no database", health.GitHub, fromTheCopy)
 	requireNoUnmadeRead("with no database", health.GitHub)
 
-	// A read the record holds no attempt of is no_attempt, though the record holds rows of reads
+	// A read the record holds no attempt of is no_attempt, though the record holds a row of a read
 	// this build does not make.
-	unattempted := &gitHubReads{recordCopy: loadedGitHubReadCopy(t, rows[2:]), runs: reads.runs}
+	unattempted := &gitHubReads{recordCopy: loadedGitHubReadCopy(t, []githubreads.Recorded{unmadeRow}), runs: reads.runs}
 	_, health = probeGitHubReads(t, database, unattempted)
 	requireGitHubReads(t, "with no attempt recorded", health.GitHub, map[string]map[string]any{
+		"webhook_redelivery":  entry("no_attempt", nil, nil),
 		"architecture_import": entry("no_attempt", nil, nil),
 		"delivery_reconcile":  entry("no_attempt", nil, nil),
 	})
@@ -1581,10 +1605,12 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 
 	// A read this process does not run is off, though the record holds a failed attempt of it.
 	notRun := &gitHubReads{recordCopy: recorded, runs: map[githubreads.Read]bool{
+		githubreads.WebhookRedelivery:  true,
 		githubreads.ArchitectureImport: true,
 	}}
 	_, health = probeGitHubReads(t, database, notRun)
 	requireGitHubReads(t, "with the delivery reconcile not run", health.GitHub, map[string]map[string]any{
+		"webhook_redelivery":  entry("no_attempt", nil, nil),
 		"architecture_import": entry("succeeded", &succeededAt, nil),
 		"delivery_reconcile":  entry("off", nil, nil),
 	})
@@ -1593,6 +1619,7 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 	unloaded := &gitHubReads{recordCopy: &githubreads.Copy{}, runs: notRun.runs}
 	_, health = probeGitHubReads(t, database, unloaded)
 	requireGitHubReads(t, "before the copy has loaded", health.GitHub, map[string]map[string]any{
+		"webhook_redelivery":  entry("unknown", nil, nil),
 		"architecture_import": entry("unknown", nil, nil),
 		"delivery_reconcile":  entry("off", nil, nil),
 	})
@@ -2348,30 +2375,23 @@ func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
 
 // An argument envoy-dispatch does not know is refused, never served: the server migrates the
 // database at boot, so a subcommand an image does not know would otherwise apply its migrations.
-// backfill-embeddings is one such argument now, since the server's embedding queue keeps coverage
-// itself, and redeliver-webhooks another, since Dispatch redelivers no webhook delivery. The
-// refusal lists the subcommands, and neither of them among them.
+// backfill-embeddings is one such argument now: the server's embedding queue keeps coverage
+// itself.
 func TestRunSubcommandRefusesAnUnknownSubcommand(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"cenus", "backfill-embeddings", "redeliver-webhooks"} {
+	for _, name := range []string{"cenus", "backfill-embeddings"} {
 		var stdout, stderr bytes.Buffer
 		code := runSubcommand(context.Background(), []string{name}, envGetter(nil), &stdout, &stderr)
 		if code != 2 {
 			t.Fatalf("%s: exit %d, want 2", name, code)
 		}
-		for _, want := range []string{fmt.Sprintf("unknown subcommand %q", name), "census"} {
+		for _, want := range []string{fmt.Sprintf("unknown subcommand %q", name), "census", "redeliver-webhooks"} {
 			if !strings.Contains(stderr.String(), want) {
 				t.Errorf("%s: stderr %q lacks %q", name, stderr.String(), want)
 			}
 		}
-		_, listed, _ := strings.Cut(stderr.String(), "the subcommands are ")
-		for _, gone := range []string{"backfill-embeddings", "redeliver-webhooks"} {
-			if strings.Contains(listed, gone) {
-				t.Errorf("%s: stderr %q still lists %s", name, stderr.String(), gone)
-			}
-		}
-		if strings.Contains(stderr.String(), "DATABASE_URL") {
-			t.Errorf("%s: stderr %q reads like a boot", name, stderr.String())
+		if strings.Contains(stderr.String(), "DATABASE_URL") || strings.Contains(stderr.String(), "backfill-embeddings,") {
+			t.Errorf("%s: stderr %q reads like a boot, or still lists backfill-embeddings", name, stderr.String())
 		}
 	}
 }

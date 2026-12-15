@@ -39,12 +39,13 @@ import (
 const natsDownCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 
 // A process started while NATS is unreachable serves: /healthz answers 200 with `ok` true and
-// `nats` false, an API read answers, and an agent view on the live socket ends at once as
-// `dropped`, which the page answers by subscribing again, rather than holding a view nothing
-// reaches. Once the server answers, every client connects with no restart: `nats` reads true, an
-// issue written afterwards has its event on the stream, the announcement of the stamped build is
-// on it, both delivery intakes bind their durables, and an agent view relays a session's frame.
-// Before INFRA-555 the boot exited on the first failed connect.
+// `nats` false, an API read answers, an agent view on the live socket ends at once as `dropped`,
+// which the page answers by subscribing again, rather than holding a view nothing reaches, and the
+// webhook sweeper's first pass runs and says why it swept nothing. Once the server answers, every
+// client connects with no restart: `nats` reads true, an issue written afterwards has its event on
+// the stream, the announcement of the stamped build is on it, both delivery intakes bind their
+// durables, and an agent view relays a session's frame. Before INFRA-555 the boot exited on the
+// first failed connect.
 func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -70,6 +71,7 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	if frame := process.openAgentView(t); frame.Type != "ended" || frame.Reason != "dropped" {
 		t.Fatalf("an agent view while NATS is down first sent %+v, want it ended as dropped", frame)
 	}
+	process.waitForLog(t, 30*time.Second, `msg="webhook redelivery sweep failed"`, "NATS is not connected")
 
 	srv.Start(t)
 	process.waitForHealth(t, 30*time.Second, "nats true", func(health healthBody) bool {
@@ -460,8 +462,8 @@ func seedDeliverySettings(t *testing.T, database *store.Store) {
 
 // githubAppEnv is a GitHub App a Dispatch process boots with: a throwaway RSA key generated for
 // this test, and apiBase as the only origin its App JWT is ever sent to. Without an App the
-// delivery intakes never connect and the delivery reconcile reads nothing, so a row about either
-// needs these rows.
+// delivery intakes never connect and the webhook redelivery sweep never runs, so a row about
+// either needs these rows.
 func githubAppEnv(t *testing.T, apiBase string) map[string]string {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -485,13 +487,15 @@ const githubFakeInstallation = `{"id":1,"app_slug":"multiprocess","account":{"lo
 	`"permissions":{"actions":"read","pull_requests":"read","contents":"read","metadata":"read"}}`
 
 // githubFakeAnswer is GitHub's status and body for r, in the shape its API gives each path the
-// processes read: the installation lookups and token mint every installation-token call makes,
-// the installation's repository list and the reconcile's GraphQL pull-request search over it, and
-// its workflow run and job listings. Every listing is empty, so a pass reads its whole sequence
-// and finds nothing to import. Any other path is GitHub's 404.
+// processes read: the webhook redelivery sweep's listings, the installation lookups and token
+// mint every installation-token call makes, the installation's repository list and the
+// reconcile's GraphQL pull-request search over it, and its workflow run and job listings. Every listing is empty, so a pass reads its whole sequence and
+// finds nothing to import.
 func githubFakeAnswer(r *http.Request) (int, string) {
 	path := r.URL.Path
 	switch {
+	case strings.HasPrefix(path, "/app/hook/deliveries"):
+		return http.StatusOK, "[]"
 	case path == "/app/installations":
 		return http.StatusOK, "[" + githubFakeInstallation + "]"
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/app/installations/") && strings.HasSuffix(path, "/access_tokens"):

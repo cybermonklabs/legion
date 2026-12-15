@@ -2049,10 +2049,9 @@ Manager, or the base64 of that PEM) turn on Dispatch's GitHub App: `DISPATCH_APP
 and key. The component never creates that Secret and the Deployment does not wait on it: GKE
 SecretSync creates it at run time from Secret Manager, so the pod starts once the Secret exists.
 The key is never parsed here; Dispatch checks it at boot (an RSA private key, PKCS#1 or PKCS#8).
-`DispatchPermissions` grants the hub's Dispatch user no subject of `envoy_webhook_redelivery`, the
-NATS bucket of the webhook redelivery sweep of Envoy's webhook intake: Dispatch opens no redelivery bucket
-([Permission sets](#permission-sets)). With either group unset, nothing renders and the app's pod
-template is unchanged.
+Setting the App also starts Dispatch's webhook redelivery sweep, which needs the NATS redelivery
+bucket the hub's Dispatch user is granted (`DispatchPermissions`): a pod whose NATS user lacks it
+exits at boot. With either group unset, nothing renders and the app's pod template is unchanged.
 
 `mergeGroupCancels`, `cancelAppClientId`, `cancelAppId` (the cancel App's numeric ID), `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey` (all plain) turn on Dispatch's merge-group cancel.
 Each entry of `mergeGroupCancels` is `<owner>/<repo>/<workflow file>`, such as `acme/widgets/ci.yaml`: a workflow whose runs of a replaced or removed merge group Dispatch cancels from GitHub's `merge_group` webhook.
@@ -3763,11 +3762,11 @@ refused its durable consumer, or whose NATS grant refused the durable's read, cr
 and `<N>-subscribe-exhausted` (a start that gave up binding its durable subscription).
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
-the redeliveries intake's sweep asks for over 72 hours, is logged
+the redeliveries Dispatch's sweep asks for over 72 hours, is logged
 `redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
 pages once per task, and again after a restart. Each description names `logGroupName` as the log
 to read, and assumes the wiring of the deployment the alarms were written for: that GitHub
-deliveries come from Dispatch's GitHub App (`legion-envoy`), whose failed deliveries intake's redelivery sweep retries,
+deliveries come from Dispatch's GitHub App (`legion-envoy`), whose redelivery sweep retries them,
 and that Slack retries an event three times.
 A listener fed otherwise pages the same way, with descriptions that overstate what is retried.
 CloudWatch takes an alarm description of at most 1,024 characters, so the component refuses a
@@ -5399,8 +5398,9 @@ ping is opt-in: the listener's role-lane connection (`bus.ConnectRoleLane`, open
 listener's `main.go`) and session-consumer connection (`bus.ConnectSessionConsumers`, opened in
 `connectSessionDelivery`, `packages/envoy/cmd/listener/session_delivery.go`) and other Go clients
 keep nats.go's 2-minute default, so the server pings each of them when it is idle for a whole
-interval: `envoy-mcp` (`main` in `packages/envoy/cmd/mcp/main.go`) and `natstail` (`tail` in
-`packages/envoy/cmd/natstail/main.go`). Apart from that, the server pings every client
+interval: `envoy-mcp` (`main` in `packages/envoy/cmd/mcp/main.go`), `natstail` (`tail` in
+`packages/envoy/cmd/natstail/main.go`) and Dispatch's `redeliver-webhooks` (`redeliverWebhooks` in
+`packages/envoy/cmd/dispatch/redeliver.go`). Apart from that, the server pings every client
 once an hour to measure the round trip (`client.go:5966`, `const.go:224`). An idle client
 exchanges a PING and a PONG every 20 s instead of every 2 minutes: about 600 B/s of payload for
 1,000 idle clients.
@@ -6042,7 +6042,8 @@ daemon's state lane); the info, pull and acknowledgements of its durable
 `NakWithDelay` and `InProgress`); the other two calls of intake's read request
 (`natsgrant.ReadRequestCalls()`), the put of a request's key `$KV.envoy_ci_state.ci.ask.*.*.*`
 and that key's direct get `$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*`;
-publication of every session's agent-stream control subject;
+the key-value calls for `envoy_webhook_redelivery`; publication of every session's agent-stream
+control subject;
 subscription to the inbox prefix of its reader of the CI revisions,
 `_INBOX_envoy._dispatch_ci_revisions.>` (`natsgrant.DispatchCIRevisionsInbox`, under the reply
 root `_INBOX_envoy`), and to every session's agent-stream frames; and publication and subscription
@@ -6052,8 +6053,8 @@ of `SessionPermissions`: it is a direct publish to a session's agent-stream fram
 session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
 off, so it still publishes that lane: `envoy-dispatch` publishes every event there. It still
-denies GitHub's lane: Dispatch publishes nothing there, and the listener that receives GitHub's
-webhook publishes every GitHub event. It also denies the listener's resume lane,
+denies GitHub's lane: Dispatch publishes nothing there, and its redelivery sweep asks GitHub to
+send a missed delivery to the webhook listener again. It also denies the listener's resume lane,
 `notifications.envoy.resume.>`, which holds each session's resume record: the floor its consumer
 starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A
@@ -6072,10 +6073,7 @@ a session's frames. Its `_INBOX.>` subscription, the base grant's, receives ever
 client on the server gets, other listeners' durable push deliveries included. The real
 `envoy-dispatch` runs under that grant against nats-server 2.15.1 and the clustered hub's 2.15.3 in
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
-publish to a session's frames and a put in `envoy_webhook_redelivery`.
-
-The set holds no subject of `envoy_webhook_redelivery`, the state of intake's webhook redelivery
-sweep: Dispatch opens no redelivery bucket, and its NATS keeper keeps none.
+publish to a session's frames.
 
 On `ENVOY_CI_REVISIONS` the set holds no consumer create, update or delete, no call on the stream
 itself and no stored-message or direct get of it: provisioning makes `dispatch-ci-revisions` as the
@@ -6100,9 +6098,10 @@ at each 30-second pass until a listener whose grant holds the raise raises it.
 pulling and acknowledging the durable and refused each create, update and delete of a consumer and
 both gets on the stream; `TestTheReadRequestCallsAreTheCallsAnAskMakes` runs `kvask.Ask` under the
 read request's calls alone; and
-`TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndNothingInTheRedeliveryBucket` holds the set
-to those calls of `envoy_ci_state` and to no subject of `envoy_webhook_redelivery`, and on a server
-asks a read and is refused a record's put, a consumer create and a put in the redelivery bucket.
+`TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndWritesTheRedeliveryBucket` holds the set
+to those calls of `envoy_ci_state` and to the key-value calls of `envoy_webhook_redelivery`, and
+on a server asks a read, puts the redelivery bucket's cursor and is refused a record's put and a
+consumer create.
 `core/dispatch_permissions_live_test.go`'s `TestDispatchAsksAReadUnderItsGrantOnARealServer` runs
 Dispatch's sender of the read request under the rendered set on both images.
 

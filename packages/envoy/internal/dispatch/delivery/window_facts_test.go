@@ -688,11 +688,11 @@ func windowReviewRows(t *testing.T, ctx context.Context, pool *store.Pool) strin
 	return strings.Join(reviews, "\n")
 }
 
-// GitHub delivers a review's dismissal and its submission in either order, and the redelivery
-// sweep of Envoy's webhook intake can send the submission again an hour later. A dismissal that
-// arrives first keeps the review dismissed when its submission comes, so the approval never
-// stands; a newer review of the same reviewer stands, and the dismissal of the older one delivered
-// again does not dismiss it.
+// GitHub delivers a review's dismissal and its submission in either order, and Dispatch's
+// redelivery sweep can send the submission again an hour later. A dismissal that arrives first
+// keeps the review dismissed when its submission comes, so the approval never stands; a newer
+// review of the same reviewer stands, and the dismissal of the older one delivered again does not
+// dismiss it.
 func TestWindowDoesNotRestoreADismissedReview(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

@@ -531,10 +531,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-three names are leased. The twelve timer loops also record each pass in duty_passes
+// Twenty-four names are leased. The thirteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
+//   - webhook-redelivery: the GitHub webhook redelivery sweep.
 //   - document-compaction: the hourly document compaction sweep
 //     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
 //   - block-index: the block-index reconciliation.
@@ -552,7 +553,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     every 5 minutes on the registry prune's goroutine and lease connection (below).
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //
-// The three leased woken loops bring those loops' names to fifteen:
+// The three leased woken loops bring those loops' names to sixteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -615,9 +616,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - and the keyword
-// fill's hold two more. A serving process opens at most 121 connections (ConnectionsPerProcess),
+// fill's hold two more. A serving process opens at most 122 connections (ConnectionsPerProcess),
 // and the default tier's 500 connections less PostgreSQL's 3 reserved slots admit four app pods
-// holding connections at once (484 of 497) and refuse five (605). A deployment on another tier
+// holding connections at once (488 of 497) and refuse five (610). A deployment on another tier
 // reads SHOW max_connections against its own roll, as sharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
@@ -632,7 +633,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 30
+const LeasePoolSize = 31
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

@@ -77,6 +77,8 @@ const rateReadingCaller = "rate_reading"
 // the merge window's reconcile and evaluator, the reads that confirm the conflict worker's token
 // mints among them (mergewindow.GitHubCaller), rate_reading for the reading itself,
 // merge_group_cancel for the merge-group cancel's worker, and other for a call nothing tagged.
+// webhook_redelivery would appear only were the sweep to call with an installation token, and
+// it calls with the App's JWT alone.
 //
 // The reading prints no line of the cancel App's installation: it lists the primary App's
 // installations alone. The counter counts each call under the installation of its token, so the
@@ -85,10 +87,10 @@ const rateReadingCaller = "rate_reading"
 // headers instead.
 //
 // A call under the App's JWT is in neither own count, since GitHub charges it to no installation:
-// installation lookups and token mints. Neither is GitHub's GET /rate_limit endpoint, at the API
-// root or at a GitHub Enterprise Server's /api/v3 root, which costs nothing, nor an answer of
-// 304 Not Modified, which GitHub charges an authenticated request nothing for. A read of a
-// repository named rate_limit is counted like any other.
+// the webhook redelivery sweep's calls, installation lookups and token mints. Neither is GitHub's
+// GET /rate_limit endpoint, at the API root or at a GitHub Enterprise Server's /api/v3 root, which
+// costs nothing, nor an answer of 304 Not Modified, which GitHub charges an authenticated request
+// nothing for. A read of a repository named rate_limit is counted like any other.
 // The used counts are REST requests or GraphQL points, while the own counts are answered calls:
 // a GraphQL query can cost several points, and a refused REST call can cost nothing, so
 // subtracting the own counts does not measure every other holder's use.

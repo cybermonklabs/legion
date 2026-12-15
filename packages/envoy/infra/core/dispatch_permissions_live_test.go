@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,9 +62,6 @@ const (
 	// deliveryCreate is the delivery durable's filtered consumer create, the permission the
 	// negative control removes.
 	deliveryCreate = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>"
-	// webhookRedeliveryPut is the put of a key of the redelivery bucket, the state of the sweep of Envoy's webhook intake,
-	// that requireWebhookRedeliveryRefused sends as Dispatch's own user.
-	webhookRedeliveryPut = "$KV." + bus.WebhookRedeliveryBucket + ".cursor"
 )
 
 func TestDispatchPermissionsOnRealServers(t *testing.T) {
@@ -72,7 +70,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
-			t.Run("envoy-dispatch is refused nothing", func(t *testing.T) {
+			t.Run("envoy-dispatch needs no refused permission", func(t *testing.T) {
 				t.Parallel()
 				live := startLiveDispatch(t, dispatch, image.Ref, core.DispatchPermissions(dispatchMachineID))
 
@@ -83,7 +81,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				requireIssueEventPublished(t, live.process, live.conn, live.port)
 				requireCommentQuietPublished(t, live.process, live.conn, live.port)
 				requireAgentStreamRelayed(t, live.sessionConn, live.port)
-				requireWebhookRedeliveryRefused(t, live)
+				requireWebhookRedeliveryBucket(t, live.conn, live.js, live.process, live.github)
 
 				// The server refused the session nothing: SessionPermissions holds the control
 				// subject it subscribed, the frame it published and the inbox it answered the
@@ -118,14 +116,11 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				require.NoError(t, live.dispatchConn.Publish(frames, []byte(`{"v":1,"kind":"message","seq":2}`)))
 				requireViolation(t, live.dispatchConn, live.dispatchErrs, `Publish to "`+frames+`"`)
 
-				// Every allowed operation came first, so the expected refusals are the only
-				// violations the server logged: the redelivery bucket's put
-				// (requireWebhookRedeliveryRefused), the frames publish above and the test client's
-				// canary. Dispatch opens no redelivery bucket, so a refusal of that bucket's stream
-				// info, the first call of its open, is a violation none of these names.
+				// Every allowed operation came first, so the two expected refusals are the only
+				// violations the server logged: the frames publish above and the test client's canary.
 				require.NoError(t, live.conn.Publish("outside.example", nil))
 				requireViolation(t, live.conn, live.errs, `Publish to "outside.example"`)
-				expected := []string{webhookRedeliveryPut, frames, "outside.example"}
+				expected := []string{frames, "outside.example"}
 				violationsOnceLogged(t, live.server, frames)
 				for _, violation := range violationsOnceLogged(t, live.server, "outside.example") {
 					require.Contains(t, expected, violation[2], "the server refused what a grant needs: %s", violation[0])
@@ -216,10 +211,12 @@ func TestDispatchAsksAReadUnderItsGrantOnARealServer(t *testing.T) {
 
 // liveDispatch is one envoy-dispatch process started under a grant: the NATS server holding three
 // users, Dispatch's (the grant), the test client's (testClientPermissions) and the session's
-// (core.SessionPermissions), the test client's connection, the session's, and a connection as
-// Dispatch's own user for the checks of that grant itself.
+// (core.SessionPermissions), the fake GitHub App API behind Dispatch, the test client's
+// connection, the session's, and a connection as Dispatch's own user for the checks of that grant
+// itself.
 type liveDispatch struct {
 	server  natsServer
+	github  *dispatchGitHub
 	process *cmdtest.Process
 	port    int
 	// conn is the test client's connection: a host user, so no check leans on Dispatch's grant,
@@ -248,14 +245,14 @@ func startLiveDispatch(t *testing.T, binary, image string, grant core.Permission
 	databaseURL := testpg.URL(t)
 	seedDispatchDeliverySettings(t, databaseURL)
 	github := newDispatchGitHub(t)
-	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.URL)
+	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.server.URL)
 	requireHealthy(t, process, port, dispatchHealthWindow, dispatchHealthy)
 	conn, errs := connect(t, uri, seeds.client)
 	js, err := conn.JetStream()
 	require.NoError(t, err)
 	sessionConn, sessionErrs := connect(t, uri, seeds.session)
 	dispatchConn, dispatchErrs := connect(t, uri, seeds.dispatch)
-	return liveDispatch{server: server, process: process, port: port,
+	return liveDispatch{server: server, github: github, process: process, port: port,
 		conn: conn, errs: errs, js: js, sessionConn: sessionConn, sessionErrs: sessionErrs,
 		dispatchConn: dispatchConn, dispatchErrs: dispatchErrs}
 }
@@ -294,16 +291,25 @@ func startDispatchServer(t *testing.T, image string, grant core.Permissions) (di
 // session-consumer call either, so the Dispatch durables' consumer info below is this reader's
 // own entry and it can create or delete none of the consumers it inspects. Added to the host's
 // set are the exact calls its checks make, so it leans on nothing of Dispatch's grant: each
-// Dispatch durable's consumer info. It also plays the listener that receives GitHub's webhook,
-// since requireDurablesAcknowledge publishes a GitHub event, so GitHub's lane is taken off the
-// host set's publish deny.
+// Dispatch durable's consumer info and the redelivery bucket's reads, writes and watch — not the
+// bucket's create or the update that raises its copies, which are Dispatch's to make. It also
+// plays the listener that receives GitHub's webhook, since requireDurablesAcknowledge publishes a
+// GitHub event, so GitHub's lane is taken off the host set's publish deny.
 func testClientPermissions() core.Permissions {
 	client := core.HostPermissions(testClientMachineID)
 	client.Publish.Deny = slices.DeleteFunc(client.Publish.Deny, func(lane string) bool { return lane == contracts.GithubTopicPrefix+">" })
+	redelivery := "KV_" + bus.WebhookRedeliveryBucket
 	client.Publish.Allow = append(client.Publish.Allow,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchJobDurable,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchLegionStateDurable,
+		"$JS.API.STREAM.INFO."+redelivery,
+		"$JS.API.DIRECT.GET."+redelivery+".>",
+		"$JS.API.STREAM.MSG.GET."+redelivery,
+		"$KV."+bus.WebhookRedeliveryBucket+".>",
+		"$JS.API.CONSUMER.CREATE."+redelivery+".>",
+		"$JS.API.CONSUMER.DELETE."+redelivery+".>",
+		"$JS.FC."+redelivery+".>",
 	)
 	return client
 }
@@ -554,13 +560,36 @@ func requireAgentFrame(t *testing.T, socket *websocket.Conn, event, data string)
 	}
 }
 
-// requireWebhookRedeliveryRefused checks that Dispatch's grant holds nothing of the redelivery
-// bucket, intake's sweep's state, which Dispatch never opens: Dispatch's own user is refused a put
-// of a key of the bucket (webhookRedeliveryPut).
-func requireWebhookRedeliveryRefused(t *testing.T, live liveDispatch) {
+// requireWebhookRedeliveryBucket checks the redelivery bucket Dispatch opened takes a write, a read
+// and a watch through the jetstream handle, the watch Dispatch's sweep scans its records with.
+func requireWebhookRedeliveryBucket(t *testing.T, conn *natsgo.Conn, js natsgo.JetStreamContext, process *cmdtest.Process, github *dispatchGitHub) {
 	t.Helper()
-	require.NoError(t, live.dispatchConn.Publish(webhookRedeliveryPut, []byte("{}")))
-	requireViolation(t, live.dispatchConn, live.dispatchErrs, `Publish to "`+webhookRedeliveryPut+`"`)
+	process.WaitForOutput(t, "dispatch: redelivering the GitHub App webhook's failed deliveries")
+	github.requireCalled(t, "GET /app/hook/deliveries")
+	kv, err := bus.OpenKeyValue(context.Background(), conn, js, bus.WebhookRedeliveryBucket)
+	require.NoError(t, err)
+	_, err = kv.Put("test", []byte("value"))
+	require.NoError(t, err)
+	entry, err := kv.Get("test")
+	require.NoError(t, err)
+	require.Equal(t, []byte("value"), entry.Value())
+	ctx, cancel := context.WithCancel(context.Background())
+	watch, err := kv.WatchKeys(ctx, "test")
+	if err != nil {
+		cancel()
+	}
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = watch.Stop()
+		cancel()
+	})
+	select {
+	case update := <-watch.Updates():
+		require.NotNil(t, update)
+		require.Equal(t, "test", update.Key())
+	case <-time.After(10 * time.Second):
+		t.Fatal("the redelivery bucket watch did not deliver its key")
+	}
 }
 
 // postDispatchJSON posts body to one of Dispatch's write routes as the session bearer and returns
@@ -585,13 +614,21 @@ func dispatchURL(port int, path string) string {
 	return "http://127.0.0.1:" + strconv.Itoa(port) + path
 }
 
-// newDispatchGitHub is the fake GitHub App API behind Dispatch: the App, its installation and
-// token, the installation's repository, an empty pull-request search and the rate reading's reads.
-// It answers no listing of the App webhook's deliveries: Dispatch asks GitHub for none, and a
-// request for one fails the test.
-func newDispatchGitHub(t *testing.T) *httptest.Server {
+type dispatchGitHub struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	paths  []string
+}
+
+func newDispatchGitHub(t *testing.T) *dispatchGitHub {
 	t.Helper()
-	return githubtest.Serve(t, githubtest.Spec{
+	fake := &dispatchGitHub{}
+	fake.server = githubtest.Serve(t, githubtest.Spec{
+		Record: func(request *http.Request) {
+			fake.mu.Lock()
+			defer fake.mu.Unlock()
+			fake.paths = append(fake.paths, request.Method+" "+request.URL.Path)
+		},
 		Handle: func(w http.ResponseWriter, request *http.Request) {
 			path := request.Method + " " + request.URL.Path
 			switch {
@@ -623,10 +660,22 @@ func newDispatchGitHub(t *testing.T) *httptest.Server {
 				_, _ = fmt.Fprintf(w, `{"resources":{"graphql":{"limit":5000,"used":0,"remaining":5000,"reset":%d}}}`, time.Now().Add(time.Hour).Unix())
 			case strings.HasPrefix(path, "GET /repos/acme/widgets/actions/workflows/"):
 				_, _ = fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
+			case path == "GET /app/hook/deliveries":
+				_, _ = fmt.Fprint(w, "[]")
 			default:
 				t.Errorf("unexpected GitHub App request %s", path)
 				http.NotFound(w, request)
 			}
 		},
 	})
+	return fake
+}
+
+func (f *dispatchGitHub) requireCalled(t *testing.T, want string) {
+	t.Helper()
+	require.Eventuallyf(t, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return slices.Contains(f.paths, want)
+	}, 20*time.Second, 100*time.Millisecond, "GitHub fake did not receive %s", want)
 }
