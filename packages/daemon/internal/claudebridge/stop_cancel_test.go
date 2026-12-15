@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1603,31 +1604,45 @@ func TestAStopThatDidNotTakeLeavesAnotherStopsIntentStanding(t *testing.T) {
 }
 
 // A released record undoes only what its own stop recorded: an intent or a withdrawal whose
-// record carries the stop's words. An open that reads a stop's intent for an attempt, and then a
-// released record of that attempt by another stop, keeps the intent and the withdrawal; a released
-// record of the same stop voids both. A head that voids whatever stop placed them drops the first.
+// record names the same stop (JournalRecord.Stop). Every stop of one turn gives the same words, so
+// each row's records carry the same words. An open that reads a stop's intent and provisional
+// withdrawal for an attempt, and then a released record of that attempt by another stop of the
+// turn, keeps both and confirms the withdrawal (standingWithdrawals); a released record of the same
+// stop voids both. An older bridge's records name no stop, and its released record voids nothing:
+// which stop of the turn made what it names is unknown, so the intent and the withdrawal stand, as
+// a withdrawal that is not provisional does. A head that matches a release to what it undoes by
+// the stop's words voids both in the first row and in the older bridge's.
 func TestAReleasedRecordUndoesOnlyItsOwnStopsRecords(t *testing.T) {
-	const took, untaken = "withdrawn by a stop of turn took", "withdrawn by a stop of turn untaken"
+	const words = "withdrawn by a stop of turn turn-1"
 	a := JournalAttempt{ID: "send", UUID: dispatchUUID}
 	for _, row := range []struct {
-		name     string
-		released string
-		stands   bool
+		name             string
+		placed, released string
+		stands           bool
 	}{
-		{name: "another stop's release", released: untaken, stands: true},
-		{name: "the same stop's release", released: took},
+		{name: "another stop's release", placed: "took", released: "untaken", stands: true},
+		{name: "the same stop's release", placed: "took", released: "took"},
+		{name: "an older bridge's records, which name no stop", stands: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			b := &bridge{}
-			b.indexJournal([]JournalRecord{
-				{Kind: JournalStopTarget, ID: a.ID, UUID: a.UUID, DispatchMessageID: "dispatch-send", Reason: took},
-				{Kind: JournalWithdrawn, ID: a.ID, UUID: a.UUID, DispatchMessageID: "dispatch-send", Reason: took, Provisional: true},
-				{Kind: JournalReleased, ID: a.ID, UUID: a.UUID, DispatchMessageID: "dispatch-send", Reason: row.released},
-			})
+			records := []JournalRecord{
+				{Kind: JournalStopTarget, ID: a.ID, UUID: a.UUID, DispatchMessageID: "dispatch-send", Stop: row.placed, Reason: words},
+				{Kind: JournalWithdrawn, ID: a.ID, UUID: a.UUID, DispatchMessageID: "dispatch-send", Stop: row.placed, Reason: words, Provisional: true},
+				{Kind: JournalReleased, ID: a.ID, UUID: a.UUID, DispatchMessageID: "dispatch-send", Stop: row.released, Reason: words},
+			}
+			b.indexJournal(records)
 			_, withdrawn := b.withdrawnSends["dispatch-send"]
 			if s := b.attempts[a]; (s.stopTarget != nil) != row.stands || s.withdrawn != row.stands || withdrawn != row.stands {
-				t.Fatalf("after a release with %q the intent stands %t, the attempt is withdrawn %t and the Send %t, want each %t",
+				t.Fatalf("after a release by stop %q the intent stands %t, the attempt is withdrawn %t and the Send %t, want each %t",
 					row.released, s.stopTarget != nil, s.withdrawn, withdrawn, row.stands)
+			}
+			var want []JournalRecord
+			if row.stands {
+				want = []JournalRecord{{Kind: JournalWithdrawn, ID: a.ID, UUID: a.UUID, DispatchMessageID: "dispatch-send", Stop: row.placed, Reason: words}}
+			}
+			if got := b.standingWithdrawals(records); !reflect.DeepEqual(got, want) {
+				t.Fatalf("the open confirms the withdrawals %+v, want %+v", got, want)
 			}
 		})
 	}

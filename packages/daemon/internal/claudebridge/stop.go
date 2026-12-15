@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -73,6 +75,9 @@ func (req stopRequest) bound() time.Duration {
 // outcome is the answer of a stop settled while a withdrawal of it waits for its record
 // (pendingWithdrawal), which it gives once none waits or its bound passes.
 type turnStop struct {
+	// id names p in each record it makes (JournalRecord.Stop). Every stop of one turn gives the
+	// same words (stopReason), so a released record undoes by it only what its own stop recorded.
+	id              string
 	requests        []stopRequest
 	before          uint64
 	deferred, retry bool
@@ -169,7 +174,7 @@ func (b *bridge) requestStop(req stopRequest, deferred bool) {
 		b.log.Printf("stop %s joins stop %s", req.id, b.pendingStop.requests[0].id)
 	default:
 		b.pendingStop = &turnStop{
-			requests: []stopRequest{req}, before: b.arrivals, deferred: deferred,
+			id: uuid.NewString(), requests: []stopRequest{req}, before: b.arrivals, deferred: deferred,
 			bound: b.cfg.clock().After(req.bound()), started: time.Now(),
 		}
 		switch {
@@ -297,7 +302,7 @@ func (b *bridge) cardIntents(p *turnStop) []JournalRecord {
 	}
 	var records []JournalRecord
 	intend := func(send delivery) {
-		records = append(records, JournalRecord{Kind: JournalStopTarget, ID: send.id, UUID: send.uuid, DispatchMessageID: send.message, Reason: stopReason(p)})
+		records = append(records, JournalRecord{Kind: JournalStopTarget, ID: send.id, UUID: send.uuid, DispatchMessageID: send.message, Stop: p.id, Reason: stopReason(p)})
 	}
 	for _, id := range slices.Sorted(maps.Keys(b.cardReads)) {
 		c := b.cardReads[id]
@@ -514,7 +519,7 @@ func (b *bridge) turnRecords(p *turnStop) ([]JournalRecord, []string) {
 		if h.final || !ok {
 			continue
 		}
-		record := JournalRecord{Kind: JournalStopTarget, ID: d.id, UUID: d.uuid, Reason: stopReason(p)}
+		record := JournalRecord{Kind: JournalStopTarget, ID: d.id, UUID: d.uuid, Stop: p.id, Reason: stopReason(p)}
 		if send, person := b.handedSendOf(d); person {
 			record.DispatchMessageID = send.message
 			switch {
@@ -538,7 +543,7 @@ func (b *bridge) owedRecords(p *turnStop) []JournalRecord {
 	var records []JournalRecord
 	for _, a := range b.owedSends() {
 		if s := b.attempts[a]; s.stopTarget == nil {
-			records = append(records, JournalRecord{Kind: JournalStopTarget, ID: a.ID, UUID: a.UUID, DispatchMessageID: s.handover.DispatchMessageID, Reason: stopReason(p)})
+			records = append(records, JournalRecord{Kind: JournalStopTarget, ID: a.ID, UUID: a.UUID, DispatchMessageID: s.handover.DispatchMessageID, Stop: p.id, Reason: stopReason(p)})
 		}
 	}
 	return records
@@ -904,7 +909,7 @@ func (b *bridge) releaseStop(p *turnStop) {
 func (b *bridge) giveBack(p *turnStop, lines []withheldLine, targets []JournalRecord, done func()) *journalOp {
 	var records []JournalRecord
 	release := func(a JournalAttempt, message string) {
-		records = append(records, JournalRecord{Kind: JournalReleased, ID: a.ID, UUID: a.UUID, DispatchMessageID: message, Reason: stopReason(p)})
+		records = append(records, JournalRecord{Kind: JournalReleased, ID: a.ID, UUID: a.UUID, DispatchMessageID: message, Stop: p.id})
 		if s := b.attempts[a]; s != nil && s.intentOf == p {
 			s.stopTarget, s.intentOf = nil, nil
 		}
@@ -1326,7 +1331,7 @@ func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 			case b.recordsFirst(d), p.answer != nil && !d.receipts:
 				pending.lines = append(pending.lines, withheldLine{d: d, send: send})
 			default:
-				b.recordWithdrawal(send, pending.reason)
+				b.recordWithdrawal(send, pending.withdrawal())
 				b.withdrawLine(p, d, send.message, pending.reason)
 			}
 			return true
@@ -1348,7 +1353,7 @@ func (b *bridge) withdrawForStop(p *turnStop, capturedAlone bool) {
 			continue
 		}
 		b.retireHeld(send)
-		b.recordWithdrawal(send, pending.reason)
+		b.recordWithdrawal(send, pending.withdrawal())
 		b.nameWithdrawn(p, r.message)
 	}
 	if len(pending.lines) > 0 {
@@ -1437,6 +1442,11 @@ type pendingWithdrawal struct {
 	recorded, provisional bool
 }
 
+// withdrawal is what withdrawnSends keeps of w's withdrawal of a Send.
+func (w *pendingWithdrawal) withdrawal() sendWithdrawal {
+	return sendWithdrawal{stop: w.p.id, reason: w.reason}
+}
+
 // withheldLine is a line a withdrawal holds, d, with the Send it is a delivery of. read marks
 // claude-envoy 7.3.0's card that a stop took while Dispatch's record of its Send was read
 // (withdrawCards), which goes back to that read if the stop gives it back (giveBack).
@@ -1469,7 +1479,7 @@ func (b *bridge) withdrawalRecords(w *pendingWithdrawal) []JournalRecord {
 	w.provisional = !w.p.resulted && !w.expired
 	records := make([]JournalRecord, 0, len(w.lines))
 	for _, l := range w.lines {
-		records = append(records, JournalRecord{Kind: JournalWithdrawn, ID: l.send.id, UUID: l.send.uuid, DispatchMessageID: l.send.message, Reason: w.reason, Provisional: w.provisional})
+		records = append(records, JournalRecord{Kind: JournalWithdrawn, ID: l.send.id, UUID: l.send.uuid, DispatchMessageID: l.send.message, Stop: w.p.id, Reason: w.reason, Provisional: w.provisional})
 		b.log.Printf("stop %s withdraws Envoy delivery %s once the journal holds that withdrawal durable", w.p.requests[0].id, l.d.wireID())
 	}
 	if w.provisional {
@@ -1514,15 +1524,15 @@ func (b *bridge) withdrawRecorded(w *pendingWithdrawal) {
 	if w.provisional {
 		records := make([]JournalRecord, 0, len(w.lines))
 		for _, l := range w.lines {
-			records = append(records, JournalRecord{Kind: JournalWithdrawn, ID: l.send.id, UUID: l.send.uuid, DispatchMessageID: l.send.message, Reason: w.reason})
+			records = append(records, JournalRecord{Kind: JournalWithdrawn, ID: l.send.id, UUID: l.send.uuid, DispatchMessageID: l.send.message, Stop: w.p.id, Reason: w.reason})
 		}
 		b.record(&journalOp{records: append(records, b.refusalRecords(w)...), durable: func() {}, unwritable: keepTrying})
 	}
 	if b.withdrawnSends == nil {
-		b.withdrawnSends = make(map[string]string)
+		b.withdrawnSends = make(map[string]sendWithdrawal)
 	}
 	for _, l := range w.lines {
-		b.withdrawnSends[l.send.message] = w.reason
+		b.withdrawnSends[l.send.message] = w.withdrawal()
 		b.withdrawLine(w.p, l.d, l.send.message, w.reason)
 	}
 	if p := w.p; p.outcome != "" && p.answer == nil && !b.awaitsWithdrawal(p) {
@@ -1635,24 +1645,30 @@ func (b *bridge) refusedBefore(p *turnStop) []string {
 	return ids
 }
 
-// recordWithdrawal keeps that a stop withdrew d, a person's Send, for reason: at once for the
-// bridge's life, and in the journal once it records, from which a later bridge restores it
-// (indexJournal), so that no line or card of that Send is handed over after a restart either. The
-// record waits behind a journal that cannot record, as every record does; nothing waits for it. A
-// marked line the bridge answered undecided while it held it (saveBehind) is held by its client
-// until a settled or refused line, so the same batch refuses it with reason, the attempt's next
-// refusal: that line ends the client's hold, and its next offer of the Send is answered withdrawn
+// sendWithdrawal is a withdrawal of a person's Send (withdrawnSends): reason, the words every later
+// line or card of the Send is refused with, and stop, the id of the stop that made it
+// (JournalRecord.Stop), "" where no stop of a bridge that names its stops did. Only a released
+// record of the same stop undoes it (indexJournal).
+type sendWithdrawal struct{ stop, reason string }
+
+// recordWithdrawal keeps w, a withdrawal of d, a person's Send: at once for the bridge's life, and
+// in the journal once it records, from which a later bridge restores it (indexJournal), so that no
+// line or card of that Send is handed over after a restart either. The record waits behind a
+// journal that cannot record, as every record does; nothing waits for it. A marked line the bridge
+// answered undecided while it held it (saveBehind) is held by its client until a settled or
+// refused line, so the same batch refuses it with w's words, the attempt's next refusal: that
+// line ends the client's hold, and its next offer of the Send is answered withdrawn
 // (answeredWithdrawn).
-func (b *bridge) recordWithdrawal(d delivery, reason string) {
+func (b *bridge) recordWithdrawal(d delivery, w sendWithdrawal) {
 	if b.withdrawnSends == nil {
-		b.withdrawnSends = make(map[string]string)
+		b.withdrawnSends = make(map[string]sendWithdrawal)
 	}
-	b.withdrawnSends[d.message] = reason
-	records := []JournalRecord{{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, DispatchMessageID: d.message, Reason: reason}}
+	b.withdrawnSends[d.message] = w
+	records := []JournalRecord{{Kind: JournalWithdrawn, ID: d.id, UUID: d.uuid, DispatchMessageID: d.message, Stop: w.stop, Reason: w.reason}}
 	if d.receipts && d.owned {
 		s := b.attemptOf(d)
 		s.refused++
-		records = append(records, JournalRecord{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused, Reason: reason})
+		records = append(records, JournalRecord{Kind: JournalRefused, ID: d.id, UUID: d.uuid, Count: s.refused, Reason: w.reason})
 	}
 	b.record(&journalOp{records: records, durable: func() {}, unwritable: keepTrying})
 }

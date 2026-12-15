@@ -252,11 +252,11 @@ type bridge struct {
 	// (JournalRecord.Row): a sync of that row answers the take's line, and sends its settled line
 	// (rowOf). The journal's take records give it after a restart (indexJournal).
 	takeRows map[JournalAttempt]string
-	// withdrawnSends is the reason a stop gave for each person's Send it withdrew, by Dispatch
-	// message: from the withdrawal on, and after a restart from the journal's withdrawn records
+	// withdrawnSends is the withdrawal of each person's Send a stop withdrew, by Dispatch message:
+	// from the withdrawal on, and after a restart from the journal's withdrawn records
 	// (indexJournal). A line or a claude-envoy 7.3.0 card of such a Send is answered withdrawn again
 	// and never handed over (answeredWithdrawn, answeredAsCard).
-	withdrawnSends map[string]string
+	withdrawnSends map[string]sendWithdrawal
 	// standing is each provisional withdrawal the journal held at its open that no record
 	// confirmed or released (standingWithdrawals): a crash cut its stop's wait, so it stands, and
 	// the restart confirms it (confirmStanding).

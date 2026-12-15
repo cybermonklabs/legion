@@ -397,7 +397,7 @@ func TestOnlyAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *testing.T) 
 		t.Run(row.name, func(t *testing.T) {
 			b := lateOwedBridge(t)
 			if row.cancel {
-				p := &turnStop{requests: []stopRequest{{id: "stop", turn: "turn"}}, resulted: true}
+				p := &turnStop{id: "stop-1", requests: []stopRequest{{id: "stop", turn: "turn"}}, resulted: true}
 				b.handed[dispatchUUID].stop, b.handed[dispatchUUID].cancel = p, "cancel-1"
 				b.cancelling = map[string]cancelRequest{"cancel-1": {p: p, uuid: dispatchUUID}}
 			}
@@ -418,7 +418,7 @@ func TestOnlyAStopsCancelDropRefusesASendAnsweredTranscriptUnread(t *testing.T) 
 			records := b.journal.Records()
 			tail := records[max(len(records)-2, 0):]
 			wantTail := []JournalRecord{
-				{Kind: JournalWithdrawn, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", Reason: reason},
+				{Kind: JournalWithdrawn, ID: "send", UUID: dispatchUUID, DispatchMessageID: "dispatch-send", Stop: "stop-1", Reason: reason},
 				{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 1, Reason: reason},
 			}
 			for i := range tail {
@@ -493,7 +493,7 @@ func TestARestartAfterAStopsCancelDropWritesTheSendNoMore(t *testing.T) {
 func TestAStopsCancelDropOfASendAnsweredTranscriptUnreadWaitsForTheStopsOutcome(t *testing.T) {
 	b := lateOwedBridge(t)
 	a := JournalAttempt{ID: "send", UUID: dispatchUUID}
-	p := &turnStop{requests: []stopRequest{{id: "stop", turn: "turn"}}}
+	p := &turnStop{id: "stop-1", requests: []stopRequest{{id: "stop", turn: "turn"}}}
 	b.handed[dispatchUUID].stop, b.handed[dispatchUUID].cancel = p, "cancel-1"
 	b.cancelling = map[string]cancelRequest{"cancel-1": {p: p, uuid: dispatchUUID}}
 	b.frameLifecycle(dispatchUUID, "cancelled")
@@ -502,14 +502,14 @@ func TestAStopsCancelDropOfASendAnsweredTranscriptUnreadWaitsForTheStopsOutcome(
 		return slices.ContainsFunc(b.journal.Records(), func(r JournalRecord) bool { return r.Kind == JournalRefused && r.UUID == dispatchUUID })
 	}
 	records := b.journal.Records()
-	if last := records[len(records)-1]; last.Kind != JournalWithdrawn || !last.Provisional || refused() {
-		t.Fatalf("before the stop's outcome the journal ends with %+v, want the Send's provisional withdrawal and no refusal", records)
+	if last := records[len(records)-1]; last.Kind != JournalWithdrawn || !last.Provisional || last.Stop != "stop-1" || refused() {
+		t.Fatalf("before the stop's outcome the journal ends with %+v, want the Send's provisional withdrawal by that stop and no refusal", records)
 	}
 	b.releaseStop(p)
 	settleJournal(t, b)
 	records = b.journal.Records()
-	if last := records[len(records)-1]; last.Kind != JournalReleased || last.DispatchMessageID != "dispatch-send" || refused() {
-		t.Fatalf("after a stop that did not take the journal ends with %+v, want the Send's release and no refusal", records)
+	if last := records[len(records)-1]; last.Kind != JournalReleased || last.DispatchMessageID != "dispatch-send" || last.Stop != "stop-1" || refused() {
+		t.Fatalf("after a stop that did not take the journal ends with %+v, want the Send's release by that stop and no refusal", records)
 	}
 	line := b.attempts[a].handover.Line
 	if !slices.ContainsFunc(b.queue, func(d delivery) bool { return d.uuid == dispatchUUID && string(d.line) == string(line) }) {

@@ -94,12 +94,12 @@ type JournalKind string
 
 const (
 	// JournalHandover is a frame the bridge hands to Claude Code: ID, UUID, LegacyUUID,
-	// DispatchMessageID, Line and ReceiptRequired, appended before the stdin write, and RowUUID where Line carries a
-	// row id of the bridge's own in place of UUID: Claude Code skips a line whose uuid it has read,
-	// so a frame it dropped at a stop's cancel goes to it again under a new id, whose rows, echo,
-	// lifecycle rows and results stand for the attempt (rehand). It may name ClaudePID, ClaudeStart
-	// (boot id and /proc stat starttime) and ClaudeVersion; the journal uses none of these as
-	// evidence, and leaves each out when zero.
+	// DispatchMessageID, Line and ReceiptRequired, appended before the stdin write, and RowUUID
+	// where Line carries a row id of the bridge's own in place of UUID: Claude Code skips a line
+	// whose uuid it has read, so a frame it dropped at a stop's cancel goes to it again under a new
+	// id, whose rows, echo, lifecycle rows and results stand for the attempt (rehand). It may name
+	// ClaudePID, ClaudeStart (boot id and /proc stat starttime) and ClaudeVersion; the journal uses
+	// none of these as evidence, and leaves each out when zero.
 	JournalHandover JournalKind = "handover"
 	// JournalTake is a take: ID, UUID, Evidence and RowFound, appended before the answer, and Row
 	// where the row the take rests on is not the attempt's own: its legacy UUID's row, or the
@@ -124,9 +124,9 @@ const (
 	// bridge makes the mark durable before it sends such a late line, and appends one when it
 	// records a frame it answered frame_unrecorded, when it answers a marked person's Send
 	// transcript_unread (markUnread), and before it answers one take_unrecorded whose row no sync
-	// covers yet (holdUnsynced). The mark of a line marked row_seen, which no handover of
-	// this bridge's may hold, carries the line's DispatchMessageID and ReceiptRequired itself (oweSeen), and
-	// so does the mark of a Send held for its row's sync, whose take may have no handover here.
+	// covers yet (holdUnsynced). The mark of a line marked row_seen, which no handover of this
+	// bridge's may hold, carries the line's DispatchMessageID and ReceiptRequired itself (oweSeen),
+	// and so does the mark of a Send held for its row's sync, whose take may have no handover here.
 	JournalOwed      JournalKind = "owed"
 	JournalUndecided JournalKind = "undecided"
 	// JournalRefused is a refusal of a frame the bridge handed over from its own queue: ID, UUID
@@ -151,37 +151,43 @@ const (
 	// such a handover were recorded: without it, no response record after a handover proves
 	// nothing; with an unlisted version or a setting, it proves nothing either (captureCoverageBar).
 	JournalCaptureStart JournalKind = "capture_start"
-	// JournalWithdrawn is a person's Send a stop withdrew: ID, UUID where it has one, DispatchMessageID and
-	// Reason, the words of the stop's refusal. Every later line or card of that message is refused
-	// with them and never handed over. No record settles it, so every rewrite keeps it. Provisional
-	// marks one a stop recorded before its outcome was known: a released record of that stop may
-	// yet give the line back, so it settles no record of its Send, and the bridge that made it
-	// withdraws the Send only once a later withdrawn record of the same message, not provisional,
-	// confirms it. A bridge that opens the journal finds such a withdrawal standing, as a crash
-	// before the stop's outcome leaves it.
+	// JournalWithdrawn is a person's Send a stop withdrew: ID, UUID where it has one,
+	// DispatchMessageID, Stop, the id of the stop that withdrew it, and Reason, the words of the
+	// stop's refusal. Every later line or card of that message is refused with them and never
+	// handed over. No record settles it, so every rewrite keeps it. Provisional marks one a stop
+	// recorded before its outcome was known: a released record of that stop may yet give the line
+	// back, so it settles no record of its Send, and the bridge that made it withdraws the Send
+	// only once a later withdrawn record of the same message, not provisional, confirms it. A
+	// bridge that opens the journal finds such a withdrawal standing, as a crash before the stop's
+	// outcome leaves it. One that names no stop, as an older bridge wrote each, and one Dispatch's
+	// record showed (cardReadEnded) is undone by no released record.
 	JournalWithdrawn JournalKind = "withdrawn"
 	// JournalReleased undoes, for the attempt ID and UUID, what a stop that did not take recorded
-	// before it: with DispatchMessageID, the withdrawal of that Send, whose line goes back to the queue, and
-	// in every case the stop's intent for the attempt (JournalStopTarget). Reason is the stop's
-	// words, which name its turn: it undoes only a withdrawal or an intent whose record carries the
-	// same words, so the intent of a stop that took stands. A bridge that knows no such record
-	// keeps the withdrawal and the intent, as after a crash before the record is durable. No record
-	// settles it, so every rewrite keeps it.
+	// before it: with DispatchMessageID, the withdrawal of that Send, whose line goes back to the
+	// queue, and in every case the stop's intent for the attempt (JournalStopTarget). Stop is that
+	// stop's id: it undoes only a withdrawal or an intent whose record names the same stop, so the
+	// intent of a stop that took stands. One that names no stop, as an older bridge wrote each,
+	// undoes nothing: which of the stops of its turn made what it names is unknown, so the
+	// withdrawal and the intent stand, as a withdrawal that is not provisional does. A bridge that
+	// knows no such record keeps the withdrawal and the intent, as after a crash before the record
+	// is durable. No record settles it, so every rewrite keeps it.
 	JournalReleased JournalKind = "released"
 	// JournalStopTarget is a frame a stop targeted: one the bridge had handed over that Claude Code
-	// held no final state of at the stop's interrupt, started or not. ID, UUID, DispatchMessageID (empty for
-	// an agent's message) and Reason, the stop's words. The interrupt may abort the frame's turn
-	// before any model response reaches the capture, and Claude Code may drop a queued frame unrun
-	// at the stop's cancel, so no restart hands it over again.
+	// held no final state of at the stop's interrupt, started or not. ID, UUID, DispatchMessageID
+	// (empty for an agent's message), Stop, the stop's id, and Reason, the stop's words. The
+	// interrupt may abort the frame's turn before any model response reaches the capture, and
+	// Claude Code may drop a queued frame unrun at the stop's cancel, so no restart hands it over
+	// again.
 	JournalStopTarget JournalKind = "stop_target"
 	// JournalHeld is a line the bridge holds behind an input Claude Code has not decided, whose
-	// client writes no later line while it waits for its answer: ID, UUID, LegacyUUID, DispatchMessageID,
-	// Line, its exact frame, and ReceiptRequired, its take_receipts mark. A marked line, an agent's
-	// with no DispatchMessageID among them, is saved with its undecided mark before it is answered undecided;
-	// claude-envoy 7.3.0's line of a person's Send, which has no undecided handling of its own, is
-	// saved before it is refused. The next bridge hands Line over once, in record order, where no
-	// handover of its attempt and no withdrawn record of its message follows. A rewrite drops it
-	// with its settled attempt, and once a withdrawn record names its message.
+	// client writes no later line while it waits for its answer: ID, UUID, LegacyUUID,
+	// DispatchMessageID, Line, its exact frame, and ReceiptRequired, its take_receipts mark. A
+	// marked line, an agent's with no DispatchMessageID among them, is saved with its undecided
+	// mark before it is answered undecided; claude-envoy 7.3.0's line of a person's Send, which has
+	// no undecided handling of its own, is saved before it is refused. The next bridge hands Line
+	// over once, in record order, where no handover of its attempt and no withdrawn record of its
+	// message follows. A rewrite drops it with its settled attempt, and once a withdrawn record
+	// names its message.
 	JournalHeld JournalKind = "held"
 	// JournalSyncFailed is a failed fsync of a file of Claude Code's transcript or of a directory
 	// above it (transcriptRows): Dev and Ino, the file's; Size, the file's size once its fsync
@@ -259,6 +265,7 @@ type JournalRecord struct {
 	Size              int64            `json:"size,omitempty"`
 	DirectoryFailed   bool             `json:"directory_failed,omitempty"`
 	Provisional       bool             `json:"provisional,omitempty"`
+	Stop              string           `json:"stop,omitempty"`
 }
 
 // attempts are the deliveries the record belongs to.
