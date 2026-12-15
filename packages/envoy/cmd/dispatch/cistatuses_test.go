@@ -148,6 +148,11 @@ func (rig *statusRig) sent() []string {
 // recovery is the pass over heads, as the server builds it but for its read of the heads, which
 // answers each of heads the pass's plan does not leave out to wait.
 func (rig *statusRig) recovery(heads ...statusHead) *statusRecovery {
+	return rig.recoveryOf(func() []statusHead { return heads })
+}
+
+// recoveryOf is recovery over the heads open answers at each pass.
+func (rig *statusRig) recoveryOf(open func() []statusHead) *statusRecovery {
 	return &statusRecovery{
 		github: rig.github,
 		open: func() (statusRecorder, error) {
@@ -162,7 +167,7 @@ func (rig *statusRig) recovery(heads ...statusHead) *statusRecovery {
 			return writer, nil
 		},
 		heads: func(_ context.Context, plan statusPlan) ([]statusHead, error) {
-			return slices.DeleteFunc(slices.Clone(heads), func(head statusHead) bool {
+			return slices.DeleteFunc(slices.Clone(open()), func(head statusHead) bool {
 				return slices.Contains(plan.waiting, head) || slices.Contains(rig.stampedHeads(), head)
 			}), nil
 		},
@@ -436,5 +441,179 @@ func TestTheStatusPassReadsTheOpenHeadsPastTheGraceInTurn(t *testing.T) {
 	}
 	if want := []statusHead{head(2, "2"), head(7, "7"), head(8, "8")}; !slices.Equal(got, want) {
 		t.Errorf("the heads read once the pass stamped head 1 = %+v, want %+v", got, want)
+	}
+}
+
+// statusPassReading is one pass's INFO line as the pass's removal reads it: the moment the pass ran,
+// which a deployment's log stamps on the line, and the line's fields.
+type statusPassReading struct {
+	at     time.Time
+	fields map[string]string
+}
+
+// statusWindowDays is how many days of passes the pass's removal reads.
+const statusWindowDays = 7
+
+// statusRemovalExit reads the passes of the statusWindowDays days from start as the removal rule
+// of cistatuses.go's header does, from their lines' fields alone, and answers the exit the window
+// meets: "statuses unchanged" where every pass logs failed_reads=0 and recovered_statuses_new=0 and
+// the window's heads_compared and statuses_compared add up above zero, "no status" where every pass
+// logs failed_reads=0 and statuses_compared=0 and each day holds a pass that logs
+// clean_no_status=true, and "" where it meets neither. The first exit's terms that no line holds,
+// the App subscribed to `status` events and the heads with commit statuses alone answering from
+// them, are the operator's to read.
+func statusRemovalExit(t *testing.T, start time.Time, passes []statusPassReading) string {
+	t.Helper()
+	number := func(fields map[string]string, key string) int {
+		t.Helper()
+		value, err := strconv.Atoi(fields[key])
+		if err != nil {
+			t.Fatalf("the pass line's %s=%q is no number: %v", key, fields[key], err)
+		}
+		return value
+	}
+	end := start.Add(statusWindowDays * 24 * time.Hour)
+	unchanged, noStatus := true, true
+	heads, statuses := 0, 0
+	var cleanDays [statusWindowDays]bool
+	for _, pass := range passes {
+		if pass.at.Before(start) || !pass.at.Before(end) {
+			continue
+		}
+		failed := number(pass.fields, "failed_reads")
+		unchanged = unchanged && failed == 0 && number(pass.fields, "recovered_statuses_new") == 0
+		noStatus = noStatus && failed == 0 && number(pass.fields, "statuses_compared") == 0
+		heads += number(pass.fields, "heads_compared")
+		statuses += number(pass.fields, "statuses_compared")
+		if pass.fields["clean_no_status"] == "true" {
+			cleanDays[pass.at.Sub(start)/(24*time.Hour)] = true
+		}
+	}
+	switch {
+	case unchanged && heads > 0 && statuses > 0:
+		return "statuses unchanged"
+	case noStatus && !slices.Contains(cleanDays[:], false):
+		return "no status"
+	}
+	return ""
+}
+
+// The pass's removal reads seven days of its lines, a pass a day here, and each exit is decided by
+// fields the lines log. statuses_compared counts the statuses of GitHub's combined status of each
+// head the pass read, never those the head's record already held.
+//
+//   - A head whose one status a pass before the window recorded: every pass compares it and finds
+//     nothing new, so the window meets the first exit. Counting every write as new fails it.
+//   - A head GitHub holds no status of: every pass compares it, compares no status and logs
+//     clean_no_status=true, so the window meets the second. A clean_no_status that also asks for a
+//     status compared fails it.
+//   - The same head beside one whose read fails on day 3: that pass logs failed_reads=1 and
+//     clean_no_status=false, so the window meets neither exit. A failed read left uncounted fails
+//     it.
+//   - The same head, but on day 3 the pass takes up only a head whose record carries it, which it
+//     stamps with no read: that day logs heads_compared=0, so the window meets neither exit. A
+//     carried head counted as compared fails it.
+//   - The same head beside, on day 3, a head whose combined status holds a status and whose record
+//     holds none: that pass logs statuses_compared=1, so the window meets neither exit. A count of
+//     the statuses the record already held fails it.
+func TestAWindowOfStatusPassLinesMeetsTheRemovalExitItsFieldsShow(t *testing.T) {
+	t.Parallel()
+	head := func(number int, c string) statusHead {
+		return statusHead{repo: "acme/widgets", number: number, sha: strings.Repeat(c, 40)}
+	}
+	recorded, bare, flaky, carried, fresh := head(21, "1"), head(22, "2"), head(23, "3"), head(24, "4"), head(25, "5")
+	for _, row := range []struct {
+		name string
+		// before is the heads a pass before the window takes up.
+		before []statusHead
+		// day sets what GitHub answers on day i of the window and answers the heads its pass takes
+		// up.
+		day func(rig *statusRig, i int) []statusHead
+		// third is what the pass of day 3 logs.
+		third map[string]string
+		want  string
+	}{
+		{
+			name:   "a status a pass before recorded",
+			before: []statusHead{recorded},
+			day:    func(*statusRig, int) []statusHead { return []statusHead{recorded} },
+			third:  map[string]string{"heads_compared": "1", "statuses_compared": "1", "recovered_statuses_new": "0", "clean": "true", "clean_no_status": "false"},
+			want:   "statuses unchanged",
+		},
+		{
+			name:  "no status on any head",
+			day:   func(*statusRig, int) []statusHead { return []statusHead{bare} },
+			third: map[string]string{"heads_compared": "1", "statuses_compared": "0", "failed_reads": "0", "clean": "false", "clean_no_status": "true"},
+			want:  "no status",
+		},
+		{
+			name: "a failed read on day 3",
+			day: func(rig *statusRig, i int) []statusHead {
+				if i == 3 {
+					rig.answer(flaky.sha, statusAnswer{status: http.StatusInternalServerError, body: `{"message":"Server Error"}`})
+				} else {
+					rig.answer(flaky.sha, statuses(flaky.sha))
+				}
+				return []statusHead{bare, flaky}
+			},
+			third: map[string]string{"heads_compared": "1", "failed_reads": "1", "clean_no_status": "false"},
+		},
+		{
+			name: "no head compared on day 3",
+			day: func(_ *statusRig, i int) []statusHead {
+				if i == 3 {
+					return []statusHead{carried}
+				}
+				return []statusHead{bare}
+			},
+			third: map[string]string{"heads": "1", "heads_carried": "1", "heads_compared": "0", "failed_reads": "0", "clean_no_status": "false"},
+		},
+		{
+			name: "a status GitHub holds and the record does not, on day 3",
+			day: func(_ *statusRig, i int) []statusHead {
+				if i == 3 {
+					return []statusHead{bare, fresh}
+				}
+				return []statusHead{bare}
+			},
+			third: map[string]string{"heads_compared": "2", "statuses_compared": "1", "recovered_statuses_new": "1", "clean_no_status": "false"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newStatusRig(t)
+			rig.answer(recorded.sha, statuses(recorded.sha, "ci/build", "success"))
+			rig.answer(bare.sha, statuses(bare.sha))
+			rig.answer(fresh.sha, statuses(fresh.sha, "ci/build", "success"))
+			record, err := json.Marshal(cistore.State{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(carried.number), SHA: carried.sha, Overflowed: true})
+			if err != nil {
+				t.Fatalf("encode the carried record: %v", err)
+			}
+			if _, err := rig.store.Put(cistore.Key("acme", "widgets", strconv.Itoa(carried.number), carried.sha), record); err != nil {
+				t.Fatalf("store the carried record: %v", err)
+			}
+			var open []statusHead
+			recovery := rig.recoveryOf(func() []statusHead { return open })
+			var passes []statusPassReading
+			if len(row.before) > 0 {
+				open = row.before
+				fields, _ := rig.pass(t, recovery)
+				passes = append(passes, statusPassReading{at: rig.clock(), fields: fields})
+				rig.advance(24 * time.Hour)
+			}
+			start := rig.clock()
+			for i := range statusWindowDays {
+				open = row.day(rig, i)
+				fields, _ := rig.pass(t, recovery)
+				passes = append(passes, statusPassReading{at: rig.clock(), fields: fields})
+				if i == 3 {
+					requireFields(t, "the pass of day 3", fields, row.third)
+				}
+				rig.advance(24 * time.Hour)
+			}
+			if got := statusRemovalExit(t, start, passes); got != row.want {
+				t.Errorf("the window's lines meet the exit %q, want %q: %v", got, row.want, passes)
+			}
+		})
 	}
 }

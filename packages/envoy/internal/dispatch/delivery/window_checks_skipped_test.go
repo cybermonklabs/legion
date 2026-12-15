@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 )
@@ -151,5 +152,51 @@ func TestTheWindowTakesAConcludedRunOverAHeldSkippedRunOfAHigherID(t *testing.T)
 				t.Errorf("the reduced view's generation = %d, want the row's 7", view.Generation)
 			}
 		})
+	}
+}
+
+// A row the release before reduced from a listener settlement can hold a run of a name that the
+// copy does not hold, of a higher id than every run of that name the copy holds: lint's 301 here.
+// The row is then ahead of the copy at that name, so it keeps that run, and the copy's runs of
+// lint do not apply. A run the row holds not yet concluded that the copy holds concluded under the
+// same id is concluded in the row all the same, since a report of a run concluded is never older
+// than a report of it running: e2e passes from its success and test fails from its failure, where
+// both would stay running and hold the head. A run the row holds concluded that the copy still
+// holds running keeps the row's conclusion: docs passes. The copy's newer status applies, and the
+// row keeps its generation. The reduction that returns such a row as it was, its statuses apart,
+// fails on e2e and test.
+func TestARowAheadOfTheCopyTakesTheCopysConclusionOfARunItHeldRunning(t *testing.T) {
+	t.Parallel()
+	held := windowChecks{Kind: "checks", Generation: 7,
+		CheckRuns: []windowCheckRun{
+			{Name: "docs", ID: 105, Conclusion: "success"},
+			{Name: "e2e", ID: 103},
+			{Name: "lint / lint", ID: 301, Conclusion: "success"},
+			{Name: "test", ID: 104},
+		},
+		Running:  windowCheckGroup{Count: 2, Checks: []string{"e2e", "test"}},
+		Passed:   windowCheckGroup{Count: 2, Checks: []string{"docs", "lint / lint"}},
+		Statuses: []windowStatus{{Context: "ci/build", State: "pending", CreatedAt: "2026-12-15T08:00:00Z"}},
+	}
+	copied := copiedWindowHead(
+		copiedWindowRun(101, "lint / lint", cievidence.RunCompleted, cievidence.ConclusionSuccess, "workflow_dispatch"),
+		copiedWindowRun(103, "e2e", cievidence.RunCompleted, cievidence.ConclusionSuccess, "pull_request"),
+		copiedWindowRun(104, "test", cievidence.RunCompleted, cievidence.ConclusionFailure, "pull_request"),
+		copiedWindowRun(105, "docs", cievidence.RunInProgress, "", "pull_request"),
+	)
+	copied.Statuses = []CopiedStatus{{Status: cievidence.Status{ID: 1, Context: "ci/build", State: cievidence.StateSuccess,
+		CreatedAt: time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)}, Revision: 1}}
+
+	view := reduceWindowCopy(&held, windowChecksOfCopy(copied), copied.Checks)
+
+	runs, results := windowRunsAndResults(view)
+	if want := "docs#105=success, e2e#103=success, lint / lint#301=success, test#104=failure"; runs != want {
+		t.Errorf("the reduced runs = %q, want %q", runs, want)
+	}
+	if want := `failed=["test"] passed=["ci/build" "docs" "e2e" "lint / lint"] running=[]`; results != want {
+		t.Errorf("the reduced checks = %s, want %s", results, want)
+	}
+	if view.Generation != 7 {
+		t.Errorf("the reduced view's generation = %d, want the row's 7", view.Generation)
 	}
 }
