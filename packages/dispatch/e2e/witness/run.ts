@@ -846,11 +846,14 @@ async function sequenceSteps(driving: Driving, phase: "before" | "after"): Promi
         : prepared.shows === undefined
           ? wordsShow(step, tree)
           : prepared.shows(tree);
-    // A row with no assertion records what main does, and main can leave an after step nothing
-    // to act on, such as an Undo of a carry it never made: the step is recorded with why, and
-    // the run is judged without it.
-    const recordedOnly = phase === "after" && driving.run.expectation?.class === "recorded only";
-    if (why !== undefined && !recordedOnly) {
+    // A row that records what main does, or that asserts the typist's text lost under a release
+    // limit, can leave an after step nothing to act on, such as an Undo of a carry that never
+    // ran: the step is recorded with why, and the run is judged without it.
+    const rowClass = driving.run.expectation?.class;
+    const carryMayBeAbsent =
+      phase === "after" &&
+      (rowClass === "recorded only" || rowClass === "typed-word loss asserted; rest recorded");
+    if (why !== undefined && !carryMayBeAbsent) {
       throw new Error(`${step.writer}'s ${phase} producer did not make its step: ${why}`);
     }
     driving.record.sequence.push({

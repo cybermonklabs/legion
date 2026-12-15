@@ -976,6 +976,7 @@ New variants that #8471 did not measure assert that the typist's net added words
 A word that an Undo of the typist's own delete brings back is the fixture's, not typed text, so it is not asserted absent: `main` keeps it in `K-undo-delete-* a-first`.
 Their record class is `typed-word loss asserted; rest recorded`.
 A variant with no such word records the rest only.
+An after step that acts on the carried text, such as `K-tab-undo`'s Undo of `KEPT`, finds nothing when the limit loses that text, so the record keeps it with why (`notMade`) and the run is judged without it.
 Deliberate-deletion controls still assert the same delete.
 
 ### Rollback
