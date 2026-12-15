@@ -277,6 +277,7 @@ func claimsReads(t *testing.T, sent []tracedStatement) []claimsRead {
 
 // TestClaimsReadCallers checks the method-name and category controls independently of SQL text.
 func TestClaimsReadCallers(t *testing.T) {
+	t.Parallel()
 	if claimsRelation.MatchString("select roles, claims, at from pod_releases") {
 		t.Error("a column named claims was mistaken for the claims table")
 	}
