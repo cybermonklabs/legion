@@ -21,7 +21,7 @@ import { documentEditor, indexedBlockAsk } from "./editor";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { pressOnceTheShellListens } from "./keyboard";
 import { READING_PANE_WIDTH } from "./reading-pane";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
 /**

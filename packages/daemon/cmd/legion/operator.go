@@ -144,6 +144,27 @@ func (c *operatorCall) connect() (operator, bool) {
 	return op, true
 }
 
+// connectStateReader is connect for a command that reads the daemon's state, which every state read
+// presents a credential for (the daemon's stateReader): the file --operator-token-file names,
+// else the operator_token_file of the legion.yaml the command read the daemon's address from
+// (operator.configuredTokenFile), by the rule the daemon reads that key with
+// (config.ReadSecretPointer), so a pod's group-readable mounted Secret serves too. A command that
+// read no legion.yaml, or one that names none, presents no bearer, and the daemon refuses the read
+// saying what to present. `legion state` and `legion project save-workspaces` read the state so.
+func (c *operatorCall) connectStateReader() (operator, bool) {
+	op, ok := c.connect()
+	if !ok || op.bearer != "" || op.configuredTokenFile == "" {
+		return op, ok
+	}
+	bearer, err := config.ReadSecretPointer("operator_token_file", op.configuredTokenFile)
+	if err != nil {
+		printRefusal(c.stderr, c.name(), err)
+		return operator{}, false
+	}
+	op.bearer = bearer
+	return op, true
+}
+
 // send makes one request of the daemon and reports its answer: a 2xx is handed to print, and
 // anything else is the daemon's refusal, printed with its status, its code when it carries one,
 // and its sentence (refusal), and the command fails.

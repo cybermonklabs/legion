@@ -716,14 +716,9 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 }
 
 // runState prints the daemon's state. It reaches the daemon as every operator command does
-// (operatorCall): one decision of which daemon the command reads, and the operator's bearer, which
-// every state read presents (the daemon's stateReader): the file --operator-token-file names, else
-// the operator_token_file of the legion.yaml the command read the daemon's address from
-// (operator.configuredTokenFile), by the rule the daemon reads that same key with
-// (config.ReadSecretPointer), so every legion.yaml a daemon boots with also serves `legion state
-// --config`, a pod's group-readable mounted Secret among them. A command that read no legion.yaml
-// — in a pane, whose LEGION_DAEMON_URL names the daemon, or given --port alone — and a legion.yaml
-// that names none present no bearer, and the daemon refuses the read, saying what to present. With
+// (operatorCall), presenting the operator's bearer every state read needs (connectStateReader):
+// --operator-token-file's, else the operator_token_file of the legion.yaml it read the daemon's
+// address from, so every legion.yaml a daemon boots with also serves `legion state --config`. With
 // it the state also names who suspended each stranded claim, which the state body does not carry
 // (strandedSuspenders).
 func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -742,17 +737,9 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	if code, ok := c.check(); !ok {
 		return code
 	}
-	op, ok := c.connect()
+	op, ok := c.connectStateReader()
 	if !ok {
 		return 1
-	}
-	if op.bearer == "" && op.configuredTokenFile != "" {
-		bearer, err := config.ReadSecretPointer("operator_token_file", op.configuredTokenFile)
-		if err != nil {
-			printRefusal(stderr, c.name(), err)
-			return 1
-		}
-		op.bearer = bearer
 	}
 	// The address is printed through redact.URL: LEGION_DAEMON_URL can carry userinfo, and get's
 	// refusals name it the same way.

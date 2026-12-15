@@ -36,7 +36,7 @@ import (
 // sent, so its state is bounded whatever the backlog was, and it is freed with the subscription
 // when the page unsubscribes or the socket closes.
 //
-// The event log can be reset under a reader (the browser suite's e2e/seed.ts deletes its rows and
+// The event log can be reset under a reader (the browser suite's e2e/reset.ts deletes its rows and
 // restarts its ids; `truncate events restart identity` does the same): the ids restart at 1 and
 // the relay, which notices, ends the generation and with it every open subscription, and each page
 // subscribes again. A page only ever raises its

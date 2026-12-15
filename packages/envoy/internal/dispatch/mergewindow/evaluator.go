@@ -1195,10 +1195,10 @@ func falseFirst(a, b bool) int {
 // still hold the pull request in its queue, which its check admitted, and its queue place is
 // unread, so no new success can be made of it either. The run published there keeps its
 // conclusion and title, and only its summary is patched to say why; a head with no run published
-// keeps none. A patch GitHub answers 404 or 410 for forgets the run as any patch does, so the head
-// then has none, and a stay makes no new one in its place. A head the window keeps
-// (HeadVerdict.Kept) gets nothing posted, not even its summary, until the queue read answers the
-// move that keeps it.
+// keeps none. A patch GitHub answers 404 or 410 for, or an invalid-App refusal followed by a read
+// proving another App owns the run, forgets it, so the head then has none, and a stay makes no new
+// one in its place. A head the window keeps (HeadVerdict.Kept) gets nothing posted, not even its
+// summary, until the queue read answers the move that keeps it.
 func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[string]bool, stays map[string][]int) (creates, patches []change, kept, withheld int) {
 	for _, v := range verdicts {
 		row, ok := posted[v.Head]
@@ -1502,8 +1502,26 @@ func (e *Evaluator) post(p *publication, c change) {
 			}
 			e.mu.Unlock()
 			p.stop(time.Time{})
+		case hasStatus && !c.create && status.Status == 403 && strings.HasPrefix(status.Message(), "Invalid app_id"):
+			// A refused patch alone does not prove who owns the run.
+			run, readErr := e.GitHub.CheckRun(ctx, p.token, p.owner, p.name, id)
+			var appID int64
+			var appErr error
+			if readErr == nil {
+				appID, _, appErr = e.GitHub.AppIdentity(ctx)
+			}
+			if readErr == nil && appErr == nil && appID > 0 && run.AppID > 0 && run.AppID != appID {
+				tag, deleteErr := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3`, repo, c.verdict.Head, id)
+				if deleteErr != nil {
+					log.Error("dispatch: merge window: forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", deleteErr)
+				} else if tag.RowsAffected() > 0 {
+					log.Info("dispatch: merge window: forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID)
+				}
+			} else {
+				log.Info("dispatch: merge window: retain a refused run", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", errors.Join(readErr, appErr))
+			}
 		case hasStatus && !c.create && (status.Status == 404 || status.Status == 410):
-			// Only an answer establishing that the target is gone permits a new run.
+			// GitHub's answer establishes that the target is gone.
 			if _, err := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2`, repo, c.verdict.Head); err != nil {
 				log.Error("dispatch: merge window: forget a run GitHub refused to patch", "error", err)
 			}

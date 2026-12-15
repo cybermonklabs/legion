@@ -72,7 +72,7 @@ func passOwnerAcceptance(t *testing.T, r gateRig, head string) string {
 
 func requireAcceptanceReadiness(t *testing.T, r gateRig, head string, ready bool) {
 	t.Helper()
-	results, got := r.readinessAt(t, head)
+	results, got := r.readinessAt(t, head, 70)
 	if got.Ready != ready || !ready && string(got.Reason) != "issue_acceptance_not_passed" {
 		t.Fatalf("owner acceptance at %s: results=%+v readiness=%+v; want ready=%v and an acceptance-specific refusal when held", head, results, got, ready)
 	}
@@ -154,7 +154,7 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("make acceptance step %s unreadable: rows=%d error=%v", id, tag.RowsAffected(), err)
 	}
-	results, readErr := r.gate.ResultsAt(t.Context(), r.issue, head, r.repo, r.base)
+	results, readErr := r.gate.ResultsAt(t.Context(), r.issue, head, r.repo, r.base, 70)
 
 	priority := 1
 	pr := mergewindow.PullRequest{Number: 70, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b70", BaseRef: "main",

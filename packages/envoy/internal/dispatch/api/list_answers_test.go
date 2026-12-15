@@ -486,7 +486,7 @@ func TestAWarmGzipReadOfAListIsCompressedOnce(t *testing.T) {
 }
 
 // emptyIssuesAsAScenarioResetDoes leaves the database as the browser harness leaves it between
-// scenarios (packages/dispatch/e2e/seed.ts): every issue and everything keyed to one is gone, and
+// scenarios (packages/dispatch/e2e/reset.ts): every issue and everything keyed to one is gone, and
 // each project numbers from 1 again, so the issues of what follows take the keys of what came
 // before. comment_watermarks is not emptied here for the same reason the reset does not empty it:
 // it carries no foreign key into anything the reset names, so nothing reaches it (migration

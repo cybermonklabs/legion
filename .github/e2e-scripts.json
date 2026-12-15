@@ -815,6 +815,14 @@
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
     },
     {
+      "script": "dispatch-task-form-rows.sh",
+      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, jq, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the checkout, caches and pinned builds; --rows writers or all requires --writers-base: main at the pull request's merge base for a pull request run, the merge's first parent for a production rerun"
+    },
+    {
+      "script": "dispatch-witness-classes.sh",
+      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the reconstructed source, caches and both builds; the caller selects source, harness and optional build-B commits"
+    },
+    {
       "script": "daemon-go-job.sh",
       "needs": "git with origin/main, jq, python3, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS; it runs in a build Job, never on a hosted runner"
     },
@@ -825,6 +833,10 @@
     {
       "script": "dispatch-search-two-builds.sh",
       "needs": "a commit of this repository's own history to build the base from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and the commit this proof needs is the release before the five narrowing members, legion-envoy-v29.47.1, which no job can pick for it. It is the live proof that a search carrying one of those members reaches an older build as 404 no route rather than as unnarrowed rows, through two real `envoy-dispatch` binaries, run by hand from a full checkout with go, bun, curl, psql, git, tar, openssl and python3 (which the shared harness runs the loopback guard with) and a loopback PostgreSQL carrying pgvector (DATABASE_URL)"
+    },
+    {
+      "script": "dispatch-doc-links.sh",
+      "needs": "a commit of this repository's own history to build the Dispatch stack at, which it takes with `git archive` from `--commit`: the commit production serves for the after-merge check c-doc-links-production, and the commit of main the change started from for its negative control, which a CI checkout, shallow and carrying none but its own head, cannot supply, and which no job can pick. Its head mode also needs the ledger the base mode wrote (`--base-ledger`). It runs every step of the browser check c-doc-links on the browser suite's own stack, by hand from a full checkout with git, tar, bun, go, jq, psql, python3 and Playwright's Chromium, and the Postgres binaries DISPATCH_E2E_PG_BIN names, on a machine with at least 4 CPU, since step (4) bounds a title at 5 s"
     },
     {
       "script": "whole-text-input-production.sh",

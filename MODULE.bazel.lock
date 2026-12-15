@@ -183,7 +183,7 @@
   "moduleExtensions": {
     "//bazel/postgres:extensions.bzl%postgres": {
       "general": {
-        "bzlTransitiveDigest": "3KTPrnhEUr0PwtcFQjJtF2YePXDA/brxObKWfb7X+2I=",
+        "bzlTransitiveDigest": "DXiaHSIs0HMbsZJf2oOrYryh0sR9ZTiUSPpM3hHgR0M=",
         "usagesDigest": "CpoC6sjywUv+9/Fjtw7uCmu39tDaiAk48ngcz/XJD9g=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
@@ -197,7 +197,11 @@
               "pgvector_sha256": "507d3ebfe2e04e20adb64d4d17281803d6fa6e5c3198893c6faed5cd434900dc",
               "pgvector_package": "pgvector-0.8.6-h5a35c78_0",
               "pg_textsearch_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-18-pg-textsearch_1.5.1-3.pgdg24.04%2B2_arm64.deb",
-              "pg_textsearch_sha256": "fa496ced2eba67df681580621035fd42ccc4a97dec7706cf385e98d080e6f014"
+              "pg_textsearch_sha256": "fa496ced2eba67df681580621035fd42ccc4a97dec7706cf385e98d080e6f014",
+              "libc_bin_url": "https://ports.ubuntu.com/ubuntu-ports/pool/main/g/glibc/libc-bin_2.39-0ubuntu8_arm64.deb",
+              "libc_bin_sha256": "2ecb09dc18787ccef3abb87964e4b80d7bd96f2ef376a1e4b7f39765b94534d8",
+              "locales_url": "https://ports.ubuntu.com/ubuntu-ports/pool/universe/g/glibc/locales-all_2.39-0ubuntu8_arm64.deb",
+              "locales_sha256": "48bd01832575ba3511ba8c48702eeb35f1f06a08149d6422c3d7cbc5398616c3"
             }
           },
           "postgresql16_aarch64": {
@@ -230,7 +234,11 @@
               "pgvector_sha256": "c822d543da828d00f48fd67973a8661edcc67342ea7bda8aa51d7d05ee6f4395",
               "pgvector_package": "pgvector-0.8.6-h1b92c21_0",
               "pg_textsearch_url": "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pg-textsearch/postgresql-18-pg-textsearch_1.5.1-3.pgdg24.04%2B2_amd64.deb",
-              "pg_textsearch_sha256": "5889340d153f7454e773725d187f196cd8d2914c51e0cee9fba518e9ab83ba33"
+              "pg_textsearch_sha256": "5889340d153f7454e773725d187f196cd8d2914c51e0cee9fba518e9ab83ba33",
+              "libc_bin_url": "https://archive.ubuntu.com/ubuntu/pool/main/g/glibc/libc-bin_2.39-0ubuntu8_amd64.deb",
+              "libc_bin_sha256": "4ff873a8ae9622f0bc4e4be8cb1e5b3e94ff53a93a18af10e54f6e55cd7f92d0",
+              "locales_url": "https://archive.ubuntu.com/ubuntu/pool/universe/g/glibc/locales-all_2.39-0ubuntu8_amd64.deb",
+              "locales_sha256": "4ed366bba96eff18bc98ebf3af7e7ac8317d6963afe3b2f33abdb1bd1dd2ae2b"
             }
           },
           "postgresql16_x86_64": {

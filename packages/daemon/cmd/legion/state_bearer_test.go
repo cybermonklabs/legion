@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -133,6 +134,48 @@ func TestStateReadsItsBearerFromTheLegionYAMLItReadsTheAddressFrom(t *testing.T)
 			if code != 0 || !strings.HasPrefix(out.String(), "legion "+tc.project+" on ") {
 				t.Fatalf("legion state %v = %d, stdout %q, stderr %q; want 0 and the state of %s, read with its own legion.yaml's bearer",
 					tc.args, code, out.String(), errb.String(), tc.project)
+			}
+		})
+	}
+}
+
+// `legion project save-workspaces` reads the daemon's state as `legion state` does, with the
+// operator's bearer: --operator-token-file's, or else the operator_token_file of the legion.yaml it
+// reads. The stand-in daemon (saveFixture's) serves a project that is not paused only to that
+// bearer, so a run that read the state stops at the not-paused refusal, before any pod; one that
+// presented no bearer stops at the daemon's 403.
+func TestProjectSaveWorkspacesReadsTheStateWithTheOperatorBearer(t *testing.T) {
+	// Not parallel: it unsets an environment variable of the whole process; it changes the whole process's working directory.
+	t.Setenv("LEGION_DAEMON_URL", "")
+	os.Unsetenv("LEGION_DAEMON_URL")
+	daemon, err := url.Parse(newSaveFixture(t).daemon(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	tokenFile := writePrivate(t, dir, "operator-token", saveBearer+"\n")
+	config := writePrivate(t, dir, "legion.yaml", "project: LEGION\nbind: 127.0.0.1\nport: "+daemon.Port()+
+		"\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: "+dir+"\noperator_token_file: ./operator-token\n")
+	t.Chdir(t.TempDir())
+
+	const notPaused, refused = "project WIDGETS is not paused", "/legion/v1/state answered 403: "
+	for _, tc := range []struct {
+		name, says string
+		args       []string
+	}{
+		{name: "--operator-token-file", args: []string{"--port", daemon.Port(), "--operator-token-file", tokenFile}, says: notPaused},
+		{name: "the operator_token_file of --config", args: []string{"--config", config}, says: notPaused},
+		{name: "--port alone presents no bearer", args: []string{"--port", daemon.Port()}, says: refused},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errb bytes.Buffer
+			args := append([]string{"legion", "project", "save-workspaces", "--work-dir", t.TempDir()}, tc.args...)
+			code := run(context.Background(), args, &out, &errb)
+			if code != 1 || !strings.Contains(errb.String(), tc.says) {
+				t.Fatalf("legion project save-workspaces %v = %d, stderr %q; want 1 and %q", tc.args, code, errb.String(), tc.says)
+			}
+			if strings.Contains(errb.String(), saveBearer) {
+				t.Fatalf("the run's stderr %q prints the bearer", errb.String())
 			}
 		})
 	}
