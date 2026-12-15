@@ -34,9 +34,10 @@
 # Modes:
 #   - Complete before-merge (default): requires W, B and H Dispatch/listener/CLI inputs.
 #   - WARNING_ONLY=1: warning-prerequisite mode on W alone.
-#   - PRODUCTION_MODE=1: runs unmodified current P labelled P; requires explicit historical
-#     native seed commits (B b5d250267c3126086841c5cf2901874bfeb7a212,
-#     W 6cece6d2631cdcae657df24b08c873a9acc6e08d), used only as isolated fixture writers.
+#   - PRODUCTION_MODE=1: runs unmodified current P labelled P, and the historical native warning
+#     seed build (W 6cece6d2631cdcae657df24b08c873a9acc6e08d) as W, the role P is compared with;
+#     requires explicit historical native seed commits (B b5d250267c3126086841c5cf2901874bfeb7a212,
+#     W at WARNING_COMMIT), and the historical B build is an isolated fixture writer only.
 #   - IDENTIFIER_REFUSALS_SHARD=<shard>: in any mode above, the proof run of one shard of the fixed
 #     list identifier_shards (TestIdentifierRefusalsLive runs only the units the shard holds and
 #     writes its record to the evidence directory). One process cannot run every case inside a build
@@ -472,6 +473,10 @@ if [ "$mode" = "production" ]; then
     fail "HISTORICAL_BASE_SEED_COMMIT is required as a full 40-char commit SHA in production mode (historical B: b5d250267c3126086841c5cf2901874bfeb7a212)"
   is_full_sha "$historical_warning_seed_commit" ||
     fail "HISTORICAL_WARNING_SEED_COMMIT is required as a full 40-char commit SHA in production mode (historical W: 6cece6d2631cdcae657df24b08c873a9acc6e08d)"
+  [ "$historical_warning_seed_commit" = "$warning_commit" ] ||
+    fail "HISTORICAL_WARNING_SEED_COMMIT ($historical_warning_seed_commit) must be WARNING_COMMIT ($warning_commit): production mode's W is the historical warning seed build, and its API-host harness is built at WARNING_COMMIT"
+  [ -z "$warning_bin$warning_listener_bin$warning_cli" ] ||
+    fail "WARNING_BIN, WARNING_LISTENER_BIN and WARNING_CLI are not production-mode inputs: production mode's W is the historical warning seed build (HISTORICAL_WARNING_SEED_BIN, HISTORICAL_WARNING_SEED_LISTENER_BIN, HISTORICAL_WARNING_SEED_CLI)"
 fi
 
 # The head the run stands for, which every shard of one proof shares: a --pr-base checkout is a
@@ -917,6 +922,14 @@ if [ "$mode" = "production" ]; then
   fi
   [ -r "$historical_warning_seed_cli" ] || fail "HISTORICAL_WARNING_SEED_CLI=$historical_warning_seed_cli is not readable"
   historical_warning_seed_cli=$(abs_path "$historical_warning_seed_cli")
+  warning_bin=$historical_warning_seed_bin
+  warning_listener_bin=$historical_warning_seed_listener_bin
+  warning_cli=$historical_warning_seed_cli
+  w_archive_sha=$historical_warning_seed_archive_sha
+  w_tree_id=$historical_warning_seed_tree_id
+  w_src_dir=$historical_warning_seed_src_dir
+  w_apihost_src_sha=$prod_w_seed_src_sha
+  w_apihost_rev=$prod_w_seed_rev
 elif [ "$mode" = "complete" ]; then
   historical_base_seed_commit=$base_commit
   historical_base_seed_tree=$b_tree

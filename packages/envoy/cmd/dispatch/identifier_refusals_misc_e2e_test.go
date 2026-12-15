@@ -228,37 +228,6 @@ func famMiscCanonicalJSONDigest(t *testing.T, raw json.RawMessage) string {
 }
 
 func famMiscRunStructuredMember(t *testing.T, h *identifierRefusalsHarness) {
-	if h.Inputs.Mode != idRefModeComplete {
-		// Production mode runs P alone, with no W to seed a legacy dismissed value.
-		t.Run("claim-and-state", func(t *testing.T) {
-			head := h.ensureHeadStack(t)
-			const proj = "FMSP"
-			famKeyedCreateProject(t, head, proj)
-			issueKey, _ := famKeyedCreateIssue(t, head, proj, "Production state-stale control", "")
-			ans, _, _ := head.sendBuilt(t, identifierBuiltRequest{
-				Method:     http.MethodPut,
-				Path:       "/api/v1/me/issues/" + issueKey + "/state",
-				Body:       famKeyedJSON(t, map[string]any{"dismissed": []string{"clean-ask-id"}, "seq": 1}),
-				Credential: credPersonCookie,
-				UserAgent:  h.nextUserAgent("struct-prod-seed"),
-			})
-			if ans.status != http.StatusOK {
-				t.Fatalf("seed state: status=%d code=%s", ans.status, ans.code())
-			}
-			stale, _, _ := head.sendBuilt(t, identifierBuiltRequest{
-				Method:     http.MethodPut,
-				Path:       "/api/v1/me/issues/" + issueKey + "/state",
-				Body:       famKeyedJSON(t, map[string]any{"pinned": true, "seq": 1}),
-				Credential: credPersonCookie,
-				UserAgent:  h.nextUserAgent("struct-prod-stale"),
-			})
-			if stale.status != http.StatusConflict || stale.code() != "STATE_STALE" {
-				t.Fatalf("stale state: status=%d code=%q, want 409 STATE_STALE", stale.status, stale.code())
-			}
-		})
-		return
-	}
-
 	upgraded := h.ensureUpgradedFromWarning(t)
 	famMiscMu.Lock()
 	seed := famMiscSeed
@@ -421,39 +390,6 @@ func famMiscRunStructuredMember(t *testing.T, h *identifierRefusalsHarness) {
 }
 
 func famMiscRunStoredIdentifier(t *testing.T, h *identifierRefusalsHarness) {
-	if h.Inputs.Mode != idRefModeComplete {
-		t.Run("rename-to-a-legacy-slug", func(t *testing.T) {
-			head := h.ensureHeadStack(t)
-			const proj = "FMSI"
-			famKeyedCreateProject(t, head, proj)
-			issueKey, _ := famKeyedCreateIssue(t, head, proj, "Production stored-identifier control", "")
-			owner := "/api/v1/issues/" + issueKey
-			left, right := "FMSIPRODA", "FMSIPRODB"
-			// P refuses a lone-CR upload, so the legacy name is written into storage directly.
-			docAns, _, _ := head.sendBuilt(t, identifierBuiltRequest{
-				Method: http.MethodPost,
-				Path:   owner + "/artifacts",
-				Body: famKeyedJSON(t, map[string]any{
-					"name":    "legacy-holder.md",
-					"content": "# Legacy\n",
-					"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-				}),
-				Credential: credPersonalPerson,
-				UserAgent:  h.nextUserAgent("stored-prod-doc"),
-			})
-			if docAns.status != http.StatusCreated {
-				t.Fatalf("seed holder doc: status=%d", docAns.status)
-			}
-			var held famReplayUploaded
-			_ = json.Unmarshal(docAns.body, &held)
-			if _, err := head.Pool.Exec(context.Background(), `UPDATE artifacts SET name = $2 WHERE id = $1::uuid`, held.Artifact.ID, left+"\r"+right+".md"); err != nil {
-				t.Fatalf("seed legacy lone-CR name in DB: %v", err)
-			}
-			famMiscAssertRenameToLegacySlug(t, h, head, issueKey, held.Artifact.Slug, left, right)
-		})
-		return
-	}
-
 	upgraded := h.ensureUpgradedFromWarning(t)
 	famMiscMu.Lock()
 	seed := famMiscSeed
@@ -1310,44 +1246,14 @@ func famMiscRunFreeText(t *testing.T, h *identifierRefusalsHarness) {
 		}
 
 		t.Run("historical-raw-cr-read", func(t *testing.T) {
-			var docID, wantRaw string
-			var stack *identifierRoleStack
-			if h.Inputs.Mode == idRefModeComplete {
-				stack = h.ensureUpgradedFromWarning(t)
-				famMiscMu.Lock()
-				seed := famMiscSeed
-				famMiscMu.Unlock()
-				if seed == nil || seed.HistoricalDocID == "" {
-					t.Fatal("historical raw-CR W seed did not run")
-				}
-				docID, wantRaw = seed.HistoricalDocID, seed.HistoricalDocText
-			} else {
-				stack = head
-				const proj = "FMHR"
-				famKeyedCreateProject(t, stack, proj)
-				issueKey, _ := famKeyedCreateIssue(t, stack, proj, "Historical raw-CR doc", "")
-				upAns, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
-					Method: http.MethodPost,
-					Path:   "/api/v1/issues/" + issueKey + "/artifacts",
-					Body: famKeyedJSON(t, map[string]any{
-						"name":    "hist-raw.md",
-						"content": "Placeholder.\n",
-						"actor":   map[string]string{"kind": "session", "id": idRefSharedAgentSess},
-					}),
-					Credential: credPersonalPerson,
-					UserAgent:  h.nextUserAgent("freetext-hist-seed"),
-				})
-				if upAns.status != http.StatusCreated {
-					t.Fatalf("seed historical doc: status=%d", upAns.status)
-				}
-				var up famReplayUploaded
-				_ = json.Unmarshal(upAns.body, &up)
-				docID = up.Artifact.ID
-				wantRaw = "Historical first\rsecond line\n\n> Quoted\rthird line\n"
-				if _, err := stack.Pool.Exec(context.Background(), `UPDATE artifact_versions SET markdown = $2 WHERE artifact_id = $1::uuid AND number = 1`, docID, wantRaw); err != nil {
-					t.Fatalf("seed raw-CR markdown: %v", err)
-				}
+			stack := h.ensureUpgradedFromWarning(t)
+			famMiscMu.Lock()
+			seed := famMiscSeed
+			famMiscMu.Unlock()
+			if seed == nil || seed.HistoricalDocID == "" {
+				t.Fatal("historical raw-CR W seed did not run")
 			}
+			docID, wantRaw := seed.HistoricalDocID, seed.HistoricalDocText
 
 			docRead, _, _ := stack.sendBuilt(t, identifierBuiltRequest{
 				Method:     http.MethodGet,
@@ -1463,38 +1369,36 @@ func famMiscRunLogs(t *testing.T, h *identifierRefusalsHarness) {
 			}
 		}
 
-		if h.Inputs.Mode == idRefModeComplete {
-			upgraded := h.ensureUpgradedFromWarning(t)
-			famMiscMu.Lock()
-			seed := famMiscSeed
-			famMiscMu.Unlock()
-			if seed == nil || seed.LogDocIssueKey == "" {
-				t.Fatal("logs legacy-path W seed did not run")
-			}
-			legacyUA := h.nextUserAgent("logs-legacy-path-read")
-			readPath := "/api/v1/issues/" + seed.LogDocIssueKey + "/artifacts/" + url.PathEscape(seed.LogDocLegacyName)
-			readAns, _, readLogs := upgraded.sendBuilt(t, identifierBuiltRequest{
-				Method:     http.MethodGet,
-				Path:       readPath,
-				Credential: credPersonalPerson,
-				UserAgent:  legacyUA,
-			})
-			if readAns.status != http.StatusOK {
-				t.Errorf("exact legacy lone-CR path read: status=%d, want 200", readAns.status)
-			}
-			if parsed, err := parseDispatchLogOutput([]byte(strings.Join(readLogs, "\n"))); err == nil {
-				found := false
-				for _, al := range parsed.Access {
-					if al.UserAgent == legacyUA {
-						found = true
-						if al.Path != "/api/v1/issues/{key}/artifacts/{slug}" {
-							t.Errorf("matched lone-CR path access log path sha256=%s, want route pattern", sha256HexString(al.Path))
-						}
+		upgraded := h.ensureUpgradedFromWarning(t)
+		famMiscMu.Lock()
+		seed := famMiscSeed
+		famMiscMu.Unlock()
+		if seed == nil || seed.LogDocIssueKey == "" {
+			t.Fatal("logs legacy-path W seed did not run")
+		}
+		legacyUA := h.nextUserAgent("logs-legacy-path-read")
+		readPath := "/api/v1/issues/" + seed.LogDocIssueKey + "/artifacts/" + url.PathEscape(seed.LogDocLegacyName)
+		readAns, _, readLogs := upgraded.sendBuilt(t, identifierBuiltRequest{
+			Method:     http.MethodGet,
+			Path:       readPath,
+			Credential: credPersonalPerson,
+			UserAgent:  legacyUA,
+		})
+		if readAns.status != http.StatusOK {
+			t.Errorf("exact legacy lone-CR path read: status=%d, want 200", readAns.status)
+		}
+		if parsed, err := parseDispatchLogOutput([]byte(strings.Join(readLogs, "\n"))); err == nil {
+			found := false
+			for _, al := range parsed.Access {
+				if al.UserAgent == legacyUA {
+					found = true
+					if al.Path != "/api/v1/issues/{key}/artifacts/{slug}" {
+						t.Errorf("matched lone-CR path access log path sha256=%s, want route pattern", sha256HexString(al.Path))
 					}
 				}
-				if !found {
-					t.Errorf("no access log line observed for exact legacy lone-CR path read")
-				}
+			}
+			if !found {
+				t.Errorf("no access log line observed for exact legacy lone-CR path read")
 			}
 		}
 

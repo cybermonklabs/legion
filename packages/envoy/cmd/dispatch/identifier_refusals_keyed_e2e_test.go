@@ -569,9 +569,9 @@ func famKeyedSeedEntry(t *testing.T, w *identifierRoleStack, entry identifierInv
 
 // famKeyedTestHookStacks serves the keyed test-hook entries. Their routes answer only where the
 // agent stream is the in-memory relay a hook stack runs (DISPATCH_TEST_HOOKS); a NATS-backed W or
-// H answers them 503 STREAM_UNAVAILABLE. In complete mode W's hook stack seeds each entry's
-// finished key on a database of its own and stops, and H's hook stack then boots on that database,
-// as H boots on W's upgraded database for every other entry. The seeds are by entry ID; the stack
+// H answers them 503 STREAM_UNAVAILABLE. W's hook stack seeds each entry's finished key on a
+// database of its own and stops, and the head's hook stack then boots on that database, as the head
+// boots on W's upgraded database for every other entry. The seeds are by entry ID; the stack
 // is nil when no entry needs one.
 func famKeyedTestHookStacks(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, warningCodes map[string]string, freshProject string) (*identifierRoleStack, map[string]famKeyedWarningSeed) {
 	t.Helper()
@@ -586,23 +586,21 @@ func famKeyedTestHookStacks(t *testing.T, h *identifierRefusalsHarness, builders
 	}
 	db := storetest.Empty(t)
 	seeds := map[string]famKeyedWarningSeed{}
-	if h.Inputs.Mode == idRefModeComplete {
-		w := startIdentifierRoleStackWith(t, h.Inputs.Warning.Role+"-keyed-hook", h.Inputs.Warning, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
-		defer w.stop(t)
-		famKeyedCreateProject(t, w, famKeyedSeedProject)
-		for _, entry := range entries {
-			reg, ok := builders[entry.ID]
-			form := famKeyedControlForm(entry)
-			if !ok || entry.warningBuildMode() != "reads" || form == "" || !slices.Contains(reg.Forms, form) {
-				continue
-			}
-			t.Run(entry.ID+"/warning-key-finished/w-seed", func(t *testing.T) {
-				seeds[entry.ID] = famKeyedSeedEntry(t, w, entry, reg, form, warningCodes[entry.ID], h.caseCounter.Add(1))
-			})
+	w := startIdentifierRoleStackWith(t, h.Inputs.Warning.Role+"-keyed-hook", h.Inputs.Warning, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
+	defer w.stop(t)
+	famKeyedCreateProject(t, w, famKeyedSeedProject)
+	for _, entry := range entries {
+		reg, ok := builders[entry.ID]
+		form := famKeyedControlForm(entry)
+		if !ok || entry.warningBuildMode() != "reads" || form == "" || !slices.Contains(reg.Forms, form) {
+			continue
 		}
-		w.quiesce(t, "keyed test-hook W seeds")
-		w.stop(t)
+		t.Run(entry.ID+"/warning-key-finished/w-seed", func(t *testing.T) {
+			seeds[entry.ID] = famKeyedSeedEntry(t, w, entry, reg, form, warningCodes[entry.ID], h.caseCounter.Add(1))
+		})
 	}
+	w.quiesce(t, "keyed test-hook W seeds")
+	w.stop(t)
 	head := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-keyed-hook", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: db, DisableNATS: true})
 	famKeyedCreateProject(t, head, freshProject)
 	return head, seeds
@@ -1290,10 +1288,7 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 	githubEntries := maps.Clone(idRefGitHubEntries)
 	idRefRegistryMu.Unlock()
 
-	var upgraded *identifierRoleStack
-	if h.Inputs.Mode == idRefModeComplete {
-		upgraded = h.ensureUpgradedFromWarning(t)
-	}
+	upgraded := h.ensureUpgradedFromWarning(t)
 
 	famKeyedSeedsMu.Lock()
 	entrySeeds := make(map[string]famKeyedWarningSeed, len(famKeyedEntrySeeds))
@@ -1388,7 +1383,9 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 				}
 			})
 
-			if h.Inputs.Mode == idRefModeComplete {
+			// An entry W predates or ignores is seeded by a migration-compatible B, which only
+			// complete mode runs.
+			if entry.warningBuildMode() == "reads" || h.Inputs.Mode == idRefModeComplete {
 				t.Run("warning-key-finished", func(t *testing.T) {
 					if entry.warningBuildMode() == "reads" {
 						held, seeds := upgraded, entrySeeds
@@ -1477,18 +1474,19 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 	t.Run("client/lost-answer-and-inflight", func(t *testing.T) {
 		famKeyedRunClient(t, h, head, settler)
 	})
-
 	if h.Inputs.Mode == idRefModeComplete {
 		famKeyedRunInFlight(t, h, head)
-		t.Run("r03-put-api-v2-asks-id-followers-session-id-path-session-id/old-path-conflict", func(t *testing.T) {
-			famKeyedRunOldPathConflict(t, h, upgraded, oldPathSeed)
-		})
-		t.Run("recovery-bearing", func(t *testing.T) {
-			famKeyedRunRecoverySeeds(t, h, upgraded, recoverySeeds)
-		})
-		t.Run(famKeyedRefusedRunEntry+"/refused-run", func(t *testing.T) {
-			famKeyedRunRefusedRun(t, h, upgraded, refusedRunSeed)
-		})
+	}
+	t.Run("r03-put-api-v2-asks-id-followers-session-id-path-session-id/old-path-conflict", func(t *testing.T) {
+		famKeyedRunOldPathConflict(t, h, upgraded, oldPathSeed)
+	})
+	t.Run("recovery-bearing", func(t *testing.T) {
+		famKeyedRunRecoverySeeds(t, h, upgraded, recoverySeeds)
+	})
+	t.Run(famKeyedRefusedRunEntry+"/refused-run", func(t *testing.T) {
+		famKeyedRunRefusedRun(t, h, upgraded, refusedRunSeed)
+	})
+	if h.Inputs.Mode == idRefModeComplete {
 		t.Run(famKeyedSDKEntry+"/refused-run-sdk", func(t *testing.T) {
 			famKeyedRunSDKRefusedRun(t, h, head)
 		})
@@ -1705,7 +1703,10 @@ func famKeyedRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded 
 	if famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.HeldKey, true) != seed.RowDigest {
 		t.Fatalf("W-seeded refused-run request_keys row changed across upgrade")
 	}
-	base := h.ensureBaseOn(t, upgraded.DatabaseURL)
+	var base *identifierRoleStack
+	if h.Inputs.Mode == idRefModeComplete {
+		base = h.ensureBaseOn(t, upgraded.DatabaseURL)
+	}
 	for _, v := range []struct {
 		name    string
 		headers http.Header
@@ -1726,19 +1727,28 @@ func famKeyedRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded 
 				assertEffectSnapshotEqual(t, label+"/"+stack.Role, before, after)
 				return ans, obs, logLines
 			}
-			bAns, bObs, _ := observe(base)
+			var bAns httpAnswer
+			var bObs identifierObservedAnswer
+			if base != nil {
+				bAns, bObs, _ = observe(base)
+			}
 			hAns, hObs, hLogs := observe(upgraded)
+			headLabel := label + "/" + upgraded.Input.Role
 
 			scanBody, scanHeader := hAns.body, hAns.header
 			if v.name == "held-key" {
-				famKeyedAssertRefusedRunHeld(t, label+"/B", seed.HeldKey, seed.StoredBody, bAns)
-				famKeyedAssertRefusedRunHeld(t, label+"/H", seed.HeldKey, seed.StoredBody, hAns)
+				if base != nil {
+					famKeyedAssertRefusedRunHeld(t, label+"/B", seed.HeldKey, seed.StoredBody, bAns)
+				}
+				famKeyedAssertRefusedRunHeld(t, headLabel, seed.HeldKey, seed.StoredBody, hAns)
 				// The replay is W's stored success, which holds the label W accepted: no refusal
-				// output to scan, only H's log lines.
+				// output to scan, only the head's log lines.
 				scanBody, scanHeader = nil, nil
 			} else {
-				famKeyedAssertRefusedRunEmpty(t, label+"/B", bAns)
-				famKeyedAssertRefusedRunEmpty(t, label+"/H", hAns)
+				if base != nil {
+					famKeyedAssertRefusedRunEmpty(t, label+"/B", bAns)
+				}
+				famKeyedAssertRefusedRunEmpty(t, headLabel, hAns)
 				if keys, steps, msgKeys := famKeyedKeyCount(t, upgraded.Pool, seed.EmptyKey); keys != 0 || steps != 0 || msgKeys != 0 {
 					t.Errorf("%s: refused run claimed the unheld key (request_keys=%d steps=%d message_send_request_keys=%d)", label, keys, steps, msgKeys)
 				}
@@ -1746,16 +1756,12 @@ func famKeyedRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded 
 			if findings := scanIdentifierLeaks(scanBody, scanHeader, hLogs, identifierLeakScanConfig{CaseID: label, Tokens: seed.SideTokens}); len(findings) != 0 {
 				t.Errorf("%s: layered R4 scanner detected leak: %s", label, formatLeakFindingsSummary(findings))
 			}
-			for _, cmp := range []struct {
-				name string
-				left identifierObservedAnswer
-				mode identifierComparisonMode
-			}{
-				{"W-to-H", v.w, compareWToH},
-				{"B-to-H", bObs, compareBToH},
-			} {
-				if res := compareIdentifierAnswers(cmp.left, hObs, identifierComparisonConfig{Mode: cmp.mode}); !res.Equal {
-					t.Errorf("%s: %s comparison found %d differences: %s", label, cmp.name, len(res.Differences), famKeyedComparisonSummary(res))
+			if res := compareIdentifierAnswers(v.w, hObs, identifierComparisonConfig{Mode: compareWToH}); !res.Equal {
+				t.Errorf("%s: W-to-%s comparison found %d differences: %s", label, upgraded.Input.Role, len(res.Differences), famKeyedComparisonSummary(res))
+			}
+			if base != nil {
+				if res := compareIdentifierAnswers(bObs, hObs, identifierComparisonConfig{Mode: compareBToH}); !res.Equal {
+					t.Errorf("%s: B-to-H comparison found %d differences: %s", label, len(res.Differences), famKeyedComparisonSummary(res))
 				}
 			}
 			if famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.HeldKey, true) != seed.RowDigest {
@@ -1775,12 +1781,12 @@ func famKeyedRunClient(t *testing.T, h *identifierRefusalsHarness, head *identif
 	t.Run("fresh-refusal-then-clean-key", func(t *testing.T) {
 		famKeyedClientFresh(t, h, head, cliPath, proj, settler)
 	})
-	if h.Inputs.Mode != idRefModeComplete {
-		return
-	}
 	t.Run("lost-warning-commit", func(t *testing.T) {
 		famKeyedClientLostWarningCommit(t, h, cliPath)
 	})
+	if h.Inputs.Mode != idRefModeComplete {
+		return
+	}
 	t.Run("inflight-completion-on-base", func(t *testing.T) {
 		famKeyedClientInFlight(t, h, head, cliPath, proj)
 	})
