@@ -23,8 +23,12 @@ Run `bazel run //:gazelle` whenever a Go change adds or removes a file or change
 the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
-A Go test holds its package's `test_files` by default: every file of the package but its BUILD file and its top-level `*.md` documents, so an edit to one of those alone runs none of the package's Go tests again.
-A Go test that reads its BUILD file or a top-level document names it in `data`. One that lists the directory it runs in, directly or through a helper of its package (`os.ReadDir(".")`, `os.Open(".")` and a read of its names, a `filepath.Glob` that can name either), globs `*.go` when it reads only Go files, or else holds `:all_files`; `bazel/test-inventory.sh` checks it.
+A Go test holds its package's `test_files` by default: every file of the package but its BUILD file and its top-level `*.md` documents (`TEST_EXCLUDED` in `bazel/go/defs.bzl`).
+So an edit to one of those alone changes the key of no Go test of the package that does not name it in `data`, and a pull request selects none of them for it; an `external` or `native-envoy-go` test still runs on every route that requests it.
+A Go test that reads its BUILD file or a top-level document names it in `data`.
+One that lists the directory it runs in globs `*.go` when it reads only Go files, or else holds `:all_files`.
+`bazel/test-inventory.sh` refuses such a listing when the Go source spells it out: `os.ReadDir`, `ioutil.ReadDir`, `filepath.Walk`, `WalkDir` or `Glob`, `fs.WalkDir`, `ReadDir` or `Glob` in an `os.DirFS`, or a read of the names of the file `os.Open` returned, of `"."` as a literal, a constant, a name bound once, `os.Getwd`, or `filepath.Join`, `Abs` or `Clean` of those, directly or through a helper of the same Go package.
+It does not see a helper of another package (`testparallel.Require`, `startwalk.Walk`), `os.OpenRoot`, `parser.ParseDir`, `build.ImportDir`, `packages.Load`, a root built otherwise when the test runs, a listing in a library that tests of another package import, or a read in a test that runs in the checkout (`tools/internal/testcheckout`); a test that reads its package's top level one of those ways names what it reads.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.

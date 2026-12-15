@@ -1,8 +1,9 @@
 // Command own-listings prints each call in a Go file of the checkout that lists the directory its
-// test runs in (sourceListings, listings.go). A Go test's data leaves out its package's BUILD file
-// and top-level documents (bazel/go/defs.bzl, test_files), so such a listing sees fewer files than
-// the package holds; bazel/test-inventory.sh asks Bazel which Go tests compile each file it prints
-// and refuses each one that does not hold its package's all_files.
+// test runs in (listings.go). A Go test's data leaves out the files of its package that
+// bazel/go/defs.bzl's TEST_EXCLUDED names (its BUILD file and top-level documents), so such a
+// listing sees fewer files than the package holds; bazel/test-inventory.sh asks Bazel which Go
+// tests compile each file it prints and refuses each one that does not hold its package's
+// all_files. It reads TEST_EXCLUDED itself, so the two cannot name different files.
 //
 // Usage:
 //
@@ -14,8 +15,8 @@
 // constant of another file of its Go package, and prints one line `listing <path>:<line>` for each
 // listing, then `read <n> Go files; parsed <m> in directories that name a listing call`. A tracked
 // Go file it cannot read, or one of those it cannot parse, is a scan it cannot vouch for: it names
-// each on stderr and exits 1, as it does when git cannot list the checkout's files. It exits 0
-// otherwise, and 2 on a wrong usage.
+// each on stderr and exits 1, as it does when git cannot list the checkout's files or
+// TEST_EXCLUDED cannot be read. It exits 0 otherwise, and 2 on a wrong usage.
 package main
 
 import (
@@ -37,8 +38,33 @@ import (
 	"strings"
 )
 
-// The files of a package a Go test's data leaves out (bazel/go/defs.bzl, TEST_EXCLUDED).
-var leftOutName = regexp.MustCompile(`^(BUILD|BUILD\.bazel|[^/]*\.md)$`)
+// testExcludedOf is the list of glob patterns bazel/go/defs.bzl's TEST_EXCLUDED holds: the files
+// at a package's top that a Go test's data leaves out. The tool reads the macros' own list, so it
+// checks the set they leave out. A list it cannot read, an empty one, or a pattern with a slash
+// (one that reaches below the package's top, which the tool does not model) is an error.
+func testExcludedOf(workspace string) ([]string, error) {
+	const defs = "bazel/go/defs.bzl"
+	source, err := os.ReadFile(filepath.Join(workspace, defs))
+	if err != nil {
+		return nil, err
+	}
+	list := regexp.MustCompile(`(?m)^TEST_EXCLUDED = \[([^\]]*)\]`).FindSubmatch(source)
+	if list == nil {
+		return nil, fmt.Errorf("%s holds no line TEST_EXCLUDED = [...]", defs)
+	}
+	var patterns []string
+	for _, quoted := range regexp.MustCompile(`"([^"]*)"`).FindAllSubmatch(list[1], -1) {
+		pattern := string(quoted[1])
+		if _, err := path.Match(pattern, ""); err != nil || pattern == "" || strings.Contains(pattern, "/") {
+			return nil, fmt.Errorf("%s's TEST_EXCLUDED holds %q, not a pattern of a package's top-level names", defs, pattern)
+		}
+		patterns = append(patterns, pattern)
+	}
+	if len(patterns) == 0 {
+		return nil, fmt.Errorf("%s's TEST_EXCLUDED names no pattern", defs)
+	}
+	return patterns, nil
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -58,7 +84,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	tracked := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
-	return report(find(*workspace, tracked), stdout, stderr)
+	excluded, err := testExcludedOf(*workspace)
+	if err != nil {
+		fmt.Fprintf(stderr, "own-listings: %v\n", err)
+		return 1
+	}
+	return report(find(*workspace, tracked, excluded), stdout, stderr)
 }
 
 // report prints the listings and the counts, or the files the scan could not read or parse.
@@ -85,7 +116,8 @@ type found struct {
 	failures     []string
 }
 
-func find(workspace string, tracked []string) found {
+// find reads the Go files of tracked in workspace; excluded is TEST_EXCLUDED (testExcludedOf).
+func find(workspace string, tracked, excluded []string) found {
 	packages := map[string]bool{}
 	byDirectory := map[string][]string{}
 	leftOut := map[string][]string{}
@@ -97,7 +129,7 @@ func find(workspace string, tracked []string) found {
 		if strings.HasSuffix(p, ".go") {
 			byDirectory[dirOf(p)] = append(byDirectory[dirOf(p)], p)
 		}
-		if leftOutName.MatchString(base) {
+		if slices.ContainsFunc(excluded, func(pattern string) bool { matched, _ := path.Match(pattern, base); return matched }) {
 			leftOut[dirOf(p)] = append(leftOut[dirOf(p)], base)
 		}
 	}

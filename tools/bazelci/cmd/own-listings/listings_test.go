@@ -300,7 +300,7 @@ func TestFindsAListingThroughItsOwnPackagesConstants(t *testing.T) {
 		"pkg/external_use_test.go": "package p_test\n\nimport \"os\"\n\nfunc use() { os.ReadDir(root) }\n",
 	})
 	for range 50 {
-		result := find(dir, tracked)
+		result := find(dir, tracked, testExcluded)
 		if !reflect.DeepEqual(result.listings, []string{"pkg/walk.go:5"}) || len(result.failures) != 0 {
 			t.Fatalf("find = %+v, want the one listing pkg/walk.go:5 and no failure", result)
 		}
@@ -317,7 +317,7 @@ func TestFindsAListingThroughAHelperOfAnotherFile(t *testing.T) {
 		"pkg/use_test.go":      "package p\n\nfunc use() {\n\tnames(\".\")\n}\n",
 		"pkg/external_test.go": "package p_test\n\nfunc names(string) {}\n\nfunc use() { names(\".\") }\n",
 	})
-	result := find(dir, tracked)
+	result := find(dir, tracked, testExcluded)
 	if !reflect.DeepEqual(result.listings, []string{"pkg/use_test.go:4"}) || len(result.failures) != 0 {
 		t.Fatalf("find = %+v, want the one listing pkg/use_test.go:4 and no failure", result)
 	}
@@ -331,7 +331,7 @@ func TestAScanThatCannotReadAFileFails(t *testing.T) {
 		"pkg/broken.go":   "package p\n\nfunc walk() { os.ReadDir( }\n",
 	})
 	tracked = append(tracked, "pkg/gone.go")
-	result := find(dir, tracked)
+	result := find(dir, tracked, testExcluded)
 	var stdout, stderr strings.Builder
 	if code := report(result, &stdout, &stderr); code != 1 {
 		t.Fatalf("report = %d, want 1; stdout %q, stderr %q", code, stdout.String(), stderr.String())
@@ -339,6 +339,45 @@ func TestAScanThatCannotReadAFileFails(t *testing.T) {
 	for _, name := range []string{"pkg/gone.go", "pkg/broken.go does not parse"} {
 		if !strings.Contains(stderr.String(), name) {
 			t.Errorf("stderr %q does not name %s", stderr.String(), name)
+		}
+	}
+}
+
+// testExcluded is bazel/go/defs.bzl's TEST_EXCLUDED as these tests write it.
+var testExcluded = []string{"BUILD", "BUILD.bazel", "*.md"}
+
+// The tool takes the files a Go test's data leaves out from TEST_EXCLUDED in bazel/go/defs.bzl,
+// the list the macros glob with, so the two cannot drift apart: a glob of *.md names a left-out
+// file only while the list holds "*.md".
+func TestTakesTheLeftOutFilesFromTheMacros(t *testing.T) {
+	for _, tc := range []struct {
+		name, defs string
+		want       []string
+		listings   []string
+	}{
+		{"the list with *.md", "X = 1\nTEST_EXCLUDED = [\"BUILD\", \"BUILD.bazel\", \"*.md\"]\n", testExcluded, []string{"pkg/glob_test.go:3"}},
+		{"a list without *.md", "TEST_EXCLUDED = [\n    \"BUILD\",\n    \"BUILD.bazel\",\n]\n", []string{"BUILD", "BUILD.bazel"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, tracked := checkout(t, map[string]string{
+				"bazel/go/defs.bzl": tc.defs,
+				"pkg/BUILD.bazel":   "",
+				"pkg/README.md":     "",
+				"pkg/glob_test.go":  "package p\nimport \"path/filepath\"\nfunc f() { filepath.Glob(\"*.md\") }\n",
+			})
+			excluded, err := testExcludedOf(dir)
+			if err != nil || !reflect.DeepEqual(excluded, tc.want) {
+				t.Fatalf("testExcludedOf = %v, %v; want %v", excluded, err, tc.want)
+			}
+			if got := find(dir, tracked, excluded).listings; !reflect.DeepEqual(got, tc.listings) {
+				t.Fatalf("listings %v, want %v", got, tc.listings)
+			}
+		})
+	}
+	for _, defs := range []string{"", "TEST_EXCLUDED = []\n", "TEST_EXCLUDED = [\"docs/*.md\"]\n", "TEST_EXCLUDED = EXCLUDED\n"} {
+		dir, _ := checkout(t, map[string]string{"bazel/go/defs.bzl": defs})
+		if excluded, err := testExcludedOf(dir); err == nil {
+			t.Errorf("testExcludedOf(%q) = %v, want an error", defs, excluded)
 		}
 	}
 }

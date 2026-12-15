@@ -28,11 +28,20 @@ go_test also holds its package's `test_files` and //:bazel_pins (.bazelversion) 
 rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
 finds it there only through data. An edit to the package's BUILD file or to a top-level document
-re-keys no Go test of the package: a test that reads one names it in its data (the file, or
-:all_files), and bazel/test-inventory.sh refuses a test that lists its package's directory and
-holds no :all_files, since with fewer files there it could pass and read less. Bazel reads the pin
-as no label, so this is how a change to it reaches every Go test, and its runfile is where a test
-that runs in the checkout finds the checkout (packages/envoy/testcheckout).
+changes the key of no Go test of the package that does not name it in its data (the file, or
+:all_files); an external test still runs on every route that requests it. bazel/test-inventory.sh
+refuses a test whose Go source lists its own directory and that holds no :all_files, since with
+fewer files there it could pass and read less: os.ReadDir, ioutil.ReadDir, filepath.Walk, WalkDir
+or Glob, fs.WalkDir, ReadDir or Glob in an os.DirFS, or a read of the names of the file os.Open
+returned, of a root that is "." as a literal, a constant, a name bound once, os.Getwd, or
+filepath.Join, Abs or Clean of those, directly or through a helper of the same Go package. It does
+not see a helper of another package (testparallel.Require, startwalk.Walk), os.OpenRoot,
+parser.ParseDir, build.ImportDir, packages.Load, a root built otherwise when the test runs, a
+listing in a library that tests of another package import, or a read in a test that runs in the
+checkout (tools/internal/testcheckout); a test that reads its package's top level one of those
+ways names what it reads. Bazel reads the pin as no label, so this is how a change to it reaches
+every Go test, and its runfile is where a test that runs in the checkout finds the checkout
+(packages/envoy/testcheckout).
 
 go_test with `services` starts its servers with rules_itest. `<name>_inner` is the manual,
 ci-inner Go test; `<name>_run` runs it after service health checks. The public label is a
@@ -214,7 +223,8 @@ CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
 # The files of a package that no Go test holds unless it names them in its data: its BUILD file and
 # its top-level documents. A glob's * stops at a slash, so a document under testdata stays a
-# fixture of the package's tests.
+# fixture of the package's tests. //tools/bazelci/cmd/own-listings reads this line for the names a
+# listing of a test's directory would miss, so it stays one list of quoted patterns with no slash.
 TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
 def all_files():
