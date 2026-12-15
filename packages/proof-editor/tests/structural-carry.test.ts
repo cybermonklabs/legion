@@ -2324,6 +2324,40 @@ describe("the page's own deletes", () => {
     });
   }
 
+  /** The page deletes E, the only item of P's nested list, and a writer that saw no delete
+   *  replaces P: its copy of P holds a copy of E. ProseMirror fills the emptied list with a new
+   *  item, which y-prosemirror writes into E's element: only E's block id leaves the page. */
+  for (const [name, replace] of STALE_REPLACEMENTS) {
+    for (const deleteFirst of [true, false]) {
+      const order = deleteFirst ? "the page's delete first" : "the replacement first";
+      test(`the only item of a nested list the page deleted stays deleted after ${name}, ${order}`, () => {
+        const list = seed("- A\n- P\n  - E\n");
+        const [p, e] = ["P", "E"].map((text) => textblockId(list.doc, text));
+        const eItem = itemId(list.doc, "E");
+        const { books, page, watch } = bookedPage(list);
+        const alice = new Writer(ALICE, list);
+        alice.write(replace(p));
+        let result: Y.Doc;
+        if (deleteFirst) {
+          page.write(deleteItem(e));
+          expect(books.log.element(eItem)).toEqual({ at: 0, blockId: eItem });
+          books.time = 30_000;
+          page.receive(alice.flush());
+          const planned = onlyPlan(watch);
+          const copy = elementItemId(alice.doc, eItem);
+          expect(planned.plan.deletes).toEqual([{ id: copy, kind: "paste", length: 1 }]);
+          result = carried(planned);
+        } else {
+          page.receive(alice.flush());
+          page.write(deleteItem(e));
+          result = page.doc;
+        }
+        expect(holders(result, eItem)).toBe(0);
+        expect(holders(result, e)).toBe(0);
+      });
+    }
+  }
+
   test("a seeded body row the page deliberately deleted while another page's header delete promoted it plans nothing, and its text stays the header's (decision D11)", () => {
     const table = seed("Peer\n\n| H1 | H2 |\n| --- | --- |\n| A1 | A2 |\n| B1 | B2 |");
     const [header, a1, a2] = ["H1", "A1", "A2"].map((text) => textblockId(table.doc, text));

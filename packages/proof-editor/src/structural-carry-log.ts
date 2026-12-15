@@ -27,6 +27,7 @@ import {
   type LoggedElement,
   type PendingMoveRecord,
   type PendingMoves,
+  rootOf,
   writtenBlockId,
 } from "./structural-carry";
 
@@ -251,10 +252,10 @@ function restores(character: Restored, deleted: Deleted): boolean {
 
 /**
  * What a local transaction wrote and deleted: the block ids it wrote onto live elements, the
- * block ids of the list items and rows it deleted that it wrote onto no other element, and, for
- * each textblock it kept under a list item or row, the characters it deleted and inserted. A
- * textblock where it deleted no text is read only where `holdsCharacters` says the log holds a
- * character of its block id, which an insert may restore.
+ * block ids of the list items and rows it deleted, or kept but took the block id off, that no
+ * live element holds after it, and, for each textblock it kept under a list item or row, the
+ * characters it deleted and inserted. A textblock where it deleted no text is read only where
+ * `holdsCharacters` says the log holds a character of its block id, which an insert may restore.
  */
 function readLocalTransaction(
   transaction: Y.Transaction,
@@ -297,6 +298,8 @@ function readLocalTransaction(
     return false;
   });
   const elements: string[] = [];
+  const relabeled: { readonly blockId: string; readonly owner: Y.XmlElement }[] = [];
+  const handed = new Set<string>();
   for (const [client, ranges] of deleteSet.clients) {
     const structs = doc.store.clients.get(client);
     if (structs === undefined) continue;
@@ -306,6 +309,26 @@ function readLocalTransaction(
         if (struct.id.clock >= rangeStart + len) break;
         if (!(struct instanceof Y.Item) || addedBy(transaction, struct)) continue;
         const { content } = struct;
+        // ProseMirror fills a list it empties with a new item, which y-prosemirror writes into
+        // the deleted item's element: the element stays, and only its block id goes. A promotion
+        // keeps an element too, but hands it the block id of the row it deletes (`handed`).
+        if (struct.parentSub === BLOCK_ID_ATTR) {
+          const owner = struct.parent;
+          const [before] = content.getContent();
+          if (owner instanceof Y.XmlElement && typeof before === "string") {
+            const kept = owner._item;
+            if (
+              kept !== null &&
+              !kept.deleted &&
+              isCarryContainer(owner) &&
+              !addedBy(transaction, kept) &&
+              !holdsItem(excluded, kept.id.client, kept.id.clock)
+            ) {
+              relabeled.push({ blockId: before, owner });
+            }
+          }
+          continue;
+        }
         if (content instanceof Y.ContentString) {
           keptTextblock(struct.parent, true);
           continue;
@@ -315,8 +338,17 @@ function readLocalTransaction(
         const { client: itemClient, clock: itemClock } = struct.id;
         if (!isCarryContainer(content.type) || holdsItem(excluded, itemClient, itemClock)) continue;
         const blockId = blockIdBefore(transaction, content.type);
-        if (blockId !== undefined && !written.has(blockId)) elements.push(blockId);
+        if (blockId === undefined) continue;
+        handed.add(blockId);
+        if (!written.has(blockId)) elements.push(blockId);
       }
+    }
+  }
+  for (const { blockId, owner } of relabeled) {
+    const now: unknown = owner.getAttribute(BLOCK_ID_ATTR);
+    if (typeof now === "string" && handed.has(now)) continue;
+    if (!written.has(blockId) && !elements.includes(blockId) && !heldInDocument(owner, blockId)) {
+      elements.push(blockId);
     }
   }
   const units = [...textblocks].flatMap(([textblock, { blockId, deleted, unit }]) => {
@@ -325,6 +357,20 @@ function readLocalTransaction(
     return reading.deleted.length + reading.restored.length > 0 ? [reading] : [];
   });
   return { elements, units, written };
+}
+
+/** Whether a live element of the document that holds `element` carries `blockId`. */
+function heldInDocument(element: Y.XmlElement, blockId: string): boolean {
+  const holds = (type: Y.XmlFragment): boolean => {
+    for (let item = type._start; item !== null; item = item.right) {
+      if (item.deleted || !(item.content instanceof Y.ContentType)) continue;
+      const child = item.content.type;
+      if (!(child instanceof Y.XmlElement)) continue;
+      if (child.getAttribute(BLOCK_ID_ATTR) === blockId || holds(child)) return true;
+    }
+    return false;
+  };
+  return holds(rootOf(element));
 }
 
 /** A character or inline node of a textblock, read in its order with what the transaction did. */

@@ -1366,7 +1366,7 @@ function liveChildIndexes(element: Y.XmlElement): Map<string, number> {
 }
 
 /** The root type `type` lies in. */
-function rootOf(type: Y.XmlFragment): Y.XmlFragment {
+export function rootOf(type: Y.XmlFragment): Y.XmlFragment {
   let root = type;
   while (root._item !== null && root._item.parent instanceof Y.XmlFragment) {
     root = root._item.parent;
