@@ -267,9 +267,14 @@ func (f *sightFixture) serve(route apiRoute, call sightCall, login string) *http
 }
 
 // heldMarkers is the markers body holds once each value call sent is taken out of it, but a
-// project's key, which a value of HIDDEN's names only by holding it.
+// project's key, which a value of HIDDEN's names only by holding it. The longest value goes first:
+// one sent value can hold another whole (a project's key inside an issue's, an issue's key inside
+// an ask's address), and taking the shorter one out first would leave the rest of the longer one
+// standing, which reads as a row the answer echoed rather than named.
 func heldMarkers(markers []string, call sightCall, body string) []string {
-	for _, sent := range call.sent {
+	longestFirst := slices.Clone(call.sent)
+	slices.SortFunc(longestFirst, func(a, b string) int { return len(b) - len(a) })
+	for _, sent := range longestFirst {
 		if sent != sightHidden && sent != sightSeen && sent != "x" {
 			body = strings.ReplaceAll(body, sent, "")
 		}
