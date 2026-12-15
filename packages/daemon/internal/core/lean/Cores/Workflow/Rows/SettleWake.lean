@@ -19,12 +19,16 @@ reads T's steps after the core applied `head_failed`, and starts no claim the co
 no claim whose run the core ended and none the core owes, and nobody for a task that implements; the core's
 return, carrying the failing checks, is the one start.
 
-`Read` is what the wake reads and `wakeOver` is `wakeOnSettlement` over it, `wakeReleased`'s refusal of a claim
-whose start the outbox holds (`Pods.StartQueued`, wake.go:1090-1098) included. `compose` runs the core's
-`head_failed`, then a wake. `settle_wake_clauses` proves every clause of `SettleWakeRule` for `ruleWake` but
-`CarriesRule`, which the copy fails, since its `HeadFailed` names no check (`Types.lean:487`,
-`Words.lean:111-113`): `Faults/SettleWakeToday.lean` proves that on a reachable state, and refutes today's wake
-and the gate over today's read.
+`Read` is what the wake reads and `wakeOver` is `wakeOnSettlement` over it. `compose` runs the core's `head_failed`,
+then a wake. "A claim the core owes a start for" is read in the core's own terms: each start the apply owes, and
+each claim the core's state still holds owed (`State.owed`, until the task is delivered) or held for its agent
+(`State.agentWaiters`). `wakeReleased` cannot stand in for that gate: `Pods.StartQueued` counts only a start that
+names no phase (store/wake_take.go:243-252), and the core's start names its phase.
+
+`settle_wake_clauses` proves every clause of `SettleWakeRule` for `ruleWake` but `CarriesRule`, which the copy
+fails, since its `HeadFailed` names no check (`Types.lean:487`, `Words.lean:111-113`): `Faults/SettleWakeToday.lean`
+proves that on a reachable state, and refutes today's wake, the gate over today's read, and the gate over the
+apply's effects alone.
 -/
 
 namespace Workflow.Rows.SettleWake
@@ -60,7 +64,8 @@ structure ClaimRead where
   generation and its running steps (`issue.Running`);
 - `worker`, the claim token of a role on a task (`RoleWorker` for task "", else `mergeForwardAskedWorker`);
   `claim`, `Pods.ClaimByToken`;
-- `queued`, the claims whose start the outbox holds as the settlement arrives (`Pods.StartQueued`), and
+- `queued`, the claims whose start `Pods.StartQueued` finds in the outbox: a start that names no phase and waits
+  for no slot (store/wake_take.go:243-252), such as a wake's own, never a phase start such as the core's; and
   `admits`, whether `wakeReleased`'s other gates take the claim. -/
 structure Read where
   head : String
@@ -173,9 +178,11 @@ def stepsOfCore (s' : State) (id : String) : List RunningStep :=
   else []
 
 /-- The read LEGION's rule makes, after the core's apply and its start carriers: the selected task's steps in the
-core's state `s'`, under its hold there. -/
+core's state `s'`, under the issue's hold or the task's own there (`TaskScope.standing` keeps the issue's states
+over the task's). -/
 def readAfter (r : Read) (s' : State) : List RunningStep × Bool :=
-  if selects r then (stepsOfCore s' r.prTask, (taskAfter s' r.prTask).state == TaskHeld) else (r.running, r.issueHeld)
+  if selects r then (stepsOfCore s' r.prTask, r.issueHeld || (taskAfter s' r.prTask).state == TaskHeld)
+  else (r.running, r.issueHeld)
 
 /-! ## The core, then the wake -/
 
@@ -185,10 +192,12 @@ def coreStart (e : Effect) : Bool := isStart e.owe.task e
 /-- The claims of the starts the core owes. -/
 def owedClaims (effects : List Effect) : List String := (effects.filter coreStart).map (·.owe.claim)
 
-/-- The claims whose start the apply's carriers queue in the outbox: each `owe_task`'s (`Core.oweTask`). An
-`await_agent` keeps its start on the task's row and an `await_children` holds it, so neither queues one. -/
-def queuedBy (effects : List Effect) : List String :=
-  (effects.filter (·.kind == EffectOweTask)).map (·.owe.claim)
+/-- The claims the core's state still owes a start: each task owed to a claim until its delivery
+(`State.owed`), and each start held for its agent (`State.agentWaiters`). -/
+def stateOwed (s' : State) : List String := s'.owed.map (·.claim) ++ s'.agentWaiters.map (·.claim)
+
+/-- The claims the core owes a start for once it applied: each start the apply owes, and each the state holds. -/
+def owedBy (core : State × List Effect) : List String := owedClaims core.2 ++ stateOwed core.1
 
 /-- The claims of the runs the core ends (`end_step`). -/
 def endedClaims (effects : List Effect) : List String :=
@@ -210,21 +219,17 @@ def coreOf (s : State) (at_ : Core.Time) (r : Read) : State × List Effect :=
 abbrev WakeFn := Read → State × List Effect → List Wake
 
 /-- Today's wake (wake.go:590): it runs before the core, so it reads the steps before the settlement applies,
-no start the core owes, and only the starts the outbox held before. -/
+and no start the core owes. -/
 def todayWake : WakeFn := fun r _ => wakeOver r r.queued (fun _ => false) (readBefore r).1 (readBefore r).2
 
-/-- The starts the outbox holds once the core's apply and its carriers ran. -/
-def queuedAfter (r : Read) (core : State × List Effect) : List String := r.queued ++ queuedBy core.2
-
-/-- wake.go's loop run after the core's apply, over the steps read then, before the rule's gate. -/
+/-- wake.go's loop run after the core's apply, over the steps read then, without the rule's gate. -/
 def loopAfter (r : Read) (core : State × List Effect) : List Wake :=
-  wakeOver r (queuedAfter r core) (fun _ => false) (readAfter r core.1).1 (readAfter r core.1).2
+  wakeOver r r.queued (fun _ => false) (readAfter r core.1).1 (readAfter r core.1).2
 
 /-- LEGION's rule: the wake runs after the core's apply, reads the steps then, and starts no claim the core owes a
 start for. -/
 def ruleWake : WakeFn := fun r core =>
-  wakeOver r (queuedAfter r core) (fun c => (owedClaims core.2).contains c) (readAfter r core.1).1
-    (readAfter r core.1).2
+  wakeOver r r.queued (fun c => (owedBy core).contains c) (readAfter r core.1).1 (readAfter r core.1).2
 
 structure Composed where
   core : State × List Effect
@@ -278,19 +283,20 @@ def Carries (r : Read) (e : Effect) : Prop :=
 
 /-- The rule's clauses on a wake:
 
-- for every settlement, the wake starts no claim the core owes, and wakes every other claim as wake.go's loop
-  does when it runs after the core's apply;
-- where the core changes nothing and the record's steps of the task are the core's, the wake is today's;
+- for every settlement, the wake starts no claim the core owes a start for (`owedBy`), and wakes every other claim
+  as wake.go's loop does when it runs after the core's apply;
+- where the core changes nothing and the record's steps of the task are the core's, the wake is today's, less the
+  claims the core's state owes;
 - for a CI failure at the current head of a task that implements, whose record agrees with the core: the core
   owes a start of one claim, its return's; that claim is started exactly once across the core and the wake, by
   the core; the wake wakes no claim whose run the core ended; and it wakes nobody. -/
 def Clauses (wake : WakeFn) : Prop :=
   (∀ (s : State) (at_ : Core.Time) (r : Read),
     let x := compose wake s at_ r
-    let owed := owedClaims x.core.2
-    (∀ w ∈ x.wakes, w.claim ∉ owed) ∧ x.wakes = (loopAfter r x.core).filter fun w => !owed.contains w.claim) ∧
+    (∀ w ∈ x.wakes, w.claim ∉ owedBy x.core) ∧
+    x.wakes = (loopAfter r x.core).filter fun w => !(owedBy x.core).contains w.claim) ∧
   (∀ (s : State) (at_ : Core.Time) (r : Read), coreOf s at_ r = (s, []) → readAfter r s = readBefore r →
-    (compose wake s at_ r).wakes = todayWake r (s, [])) ∧
+    (compose wake s at_ r).wakes = (todayWake r (s, [])).filter fun w => !(stateOwed s).contains w.claim) ∧
   (∀ (s : State) (at_ : Core.Time) (r : Read), PlanContract s → CIFailure s r → Agrees r (coreOf s at_ r).1 →
     let x := compose wake s at_ r
     (∀ c, c ∈ owedClaims x.core.2 ↔ c = returnClaim s r) ∧
@@ -324,20 +330,26 @@ theorem wakeLoop_filter (r : Read) (queued : List String) (skip : String → Boo
         · simp [ht, hs, ih]
       · simp [ht, ih]
 
+/-- info: 'Workflow.Rows.SettleWake.wakeLoop_filter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms wakeLoop_filter
+
 theorem ruleWake_filter (r : Read) (core : State × List Effect) :
-    ruleWake r core = (loopAfter r core).filter fun w => !(owedClaims core.2).contains w.claim := by
+    ruleWake r core = (loopAfter r core).filter fun w => !(owedBy core).contains w.claim := by
   unfold ruleWake loopAfter wakeOver
   split
   · rfl
   · exact wakeLoop_filter r _ _ _ []
 
+/-- info: 'Workflow.Rows.SettleWake.ruleWake_filter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ruleWake_filter
+
 /-- Where the core changes nothing and the record's steps of the task are the core's, the rule's wake is
-today's. -/
+today's, less the claims the core's state owes. -/
 theorem unchanged_wakes_as_today (s : State) (at_ : Core.Time) (r : Read) (h : coreOf s at_ r = (s, []))
-    (hsame : readAfter r s = readBefore r) : (compose ruleWake s at_ r).wakes = todayWake r (s, []) := by
-  simp only [compose, h, ruleWake, todayWake, queuedAfter, queuedBy, owedClaims, List.filter_nil, List.map_nil,
-    List.append_nil, hsame]
-  rfl
+    (hsame : readAfter r s = readBefore r) :
+    (compose ruleWake s at_ r).wakes = (todayWake r (s, [])).filter fun w => !(stateOwed s).contains w.claim := by
+  simp only [compose, h, ruleWake_filter, loopAfter, todayWake, hsame, owedBy, owedClaims, List.filter_nil,
+    List.map_nil, List.nil_append]
 
 /-- info: 'Workflow.Rows.SettleWake.unchanged_wakes_as_today' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unchanged_wakes_as_today
@@ -371,6 +383,9 @@ theorem coreOf_failure (s : State) (at_ : Core.Time) (r : Read) (hc : PlanContra
   simp only [goodStart, Bool.and_eq_true, beq_iff_eq] at hnw
   exact hnw.1.1.1.1.1.2
 
+/-- info: 'Workflow.Rows.SettleWake.coreOf_failure' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms coreOf_failure
+
 theorem owed_of_failure (s : State) (at_ : Core.Time) (r : Read) (hc : PlanContract s) (h : CIFailure s r) :
     (∀ c, c ∈ owedClaims (coreOf s at_ r).2 ↔ c = returnClaim s r) ∧
       coreStartsOf (returnClaim s r) (coreOf s at_ r).2 = 1 := by
@@ -401,6 +416,9 @@ theorem owed_of_failure (s : State) (at_ : Core.Time) (r : Read) (hc : PlanContr
         simp only [isStart, Bool.and_eq_true, beq_iff_eq] at hst; exact hst.2
       simp only [coreStart, htask, hst]
     exact List.mem_map.mpr ⟨e, List.mem_filter.mpr ⟨he, hcs⟩, (hall e he hcs).2⟩
+
+/-- info: 'Workflow.Rows.SettleWake.owed_of_failure' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms owed_of_failure
 
 /-! ## The task after `head_failed`: at its first implementation step -/
 
@@ -445,6 +463,9 @@ theorem impl_id_line (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : PlanC
   simp only [key, Prod.mk.injEq] at hk
   exact ⟨hk.1.trans hcid, hk.2.2.2.2.trans hcline⟩
 
+/-- info: 'Workflow.Rows.SettleWake.impl_id_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms impl_id_line
+
 /-- After a current `head_failed` of a task that implements, the task the core's state holds under its id
 stands at its first implementation step, a step neither the acceptance, the retro nor the merge. -/
 theorem impl_after (s : State) (at_ : Core.Time) (r : Read) (hc : PlanContract s) (h : CIFailure s r) :
@@ -474,6 +495,9 @@ theorem impl_after (s : State) (at_ : Core.Time) (r : Read) (hc : PlanContract s
   refine ⟨?_, (target_phases _ (hsteps _ hTmem) (hN _ hTmem) hret).1⟩
   rw [hU, hat, stepAt_congr hline]
 
+/-- info: 'Workflow.Rows.SettleWake.impl_after' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms impl_after
+
 /-! ## The rule's wake wakes nobody for a task that implements -/
 
 theorem wakeOver_nil (r : Read) (queued : List String) (skip : String → Bool) (held : Bool) :
@@ -482,6 +506,9 @@ theorem wakeOver_nil (r : Read) (queued : List String) (skip : String → Bool) 
   split
   · rfl
   · split <;> simp [rolesLoop, pairs, wakeLoop]
+
+/-- info: 'Workflow.Rows.SettleWake.wakeOver_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms wakeOver_nil
 
 theorem wakeOver_one (r : Read) (queued : List String) (skip : String → Bool) (held : Bool) (st : RunningStep)
     (hph : st.phase ≠ Accepting) (hs : skip (r.worker st.role st.task) = true) :
@@ -497,6 +524,9 @@ theorem wakeOver_one (r : Read) (queued : List String) (skip : String → Bool) 
         · simp [rolesLoop, hst, hph', hw, pairs, tasksOfRole, wakeLoop, hs]
         · simp [rolesLoop, hst, hph', hw, pairs, wakeLoop]
       · simp [rolesLoop, hst, pairs, wakeLoop]
+
+/-- info: 'Workflow.Rows.SettleWake.wakeOver_one' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms wakeOver_one
 
 /-- For a CI failure at the current head of a task that implements, whose record agrees with the core, the
 rule's wake wakes nobody: the one step it reads after `head_failed` is the task's first implementation step,
@@ -517,9 +547,9 @@ theorem after_wakes_nobody (s : State) (at_ : Core.Time) (r : Read) (hc : PlanCo
   · apply wakeOver_one
     · show (stepAt _ _).1.phase ≠ Accepting
       rw [hstep]; exact hph
-    · show (owedClaims (coreOf s at_ r).2).contains (r.worker (stepAt _ _).1.role r.prTask) = true
+    · show (owedBy (coreOf s at_ r)).contains (r.worker (stepAt _ _).1.role r.prTask) = true
       rw [hstep, hag]
-      exact List.contains_iff_mem.mpr howed
+      exact List.contains_iff_mem.mpr (List.mem_append_left _ howed)
   · exact wakeOver_nil _ _ _ _
 
 /-- info: 'Workflow.Rows.SettleWake.after_wakes_nobody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -575,25 +605,34 @@ def testClaim : String := "LEG-7/tester"
 theorem atImplementation_contract : PlanContract atImplementation := by
   unfold PlanContract Contract ImplementsAtSteps; decide
 
+/-- info: 'Workflow.Rows.SettleWake.atImplementation_contract' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms atImplementation_contract
+
 theorem atTester_contract : PlanContract atTester := by
   unfold PlanContract Contract ImplementsAtSteps; decide
 
+/-- info: 'Workflow.Rows.SettleWake.atTester_contract' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms atTester_contract
+
 /-- Reachable, at the state of today's double start: the core owes the implementer's claim and ends its run;
-the rule's wake reads the implementer's step after `head_failed`, skips the owed claim and wakes nobody; the
-claim is started once, by the core. The outbox then holds the core's start, so wake.go's loop run after the
-apply wakes nobody either. -/
+wake.go's loop run after the apply reads the implementer's step and wakes it, since `StartQueued` does not count
+the core's phase start; the rule's wake skips the owed claim and wakes nobody, so the claim is started once, by
+the core. -/
 theorem implementing_starts_once :
     CIFailure atImplementation (settledAt "a1" [implStep]) ∧
       Agrees (settledAt "a1" [implStep]) (coreOf atImplementation 200 (settledAt "a1" [implStep])).1 ∧
       owedClaims (coreOf atImplementation 200 (settledAt "a1" [implStep])).2 = [implClaim] ∧
-      queuedBy (coreOf atImplementation 200 (settledAt "a1" [implStep])).2 = [implClaim] ∧
       endedClaims (coreOf atImplementation 200 (settledAt "a1" [implStep])).2 = [implClaim] ∧
       readAfter (settledAt "a1" [implStep]) (coreOf atImplementation 200 (settledAt "a1" [implStep])).1 =
         ([implStep], false) ∧
-      loopAfter (settledAt "a1" [implStep]) (coreOf atImplementation 200 (settledAt "a1" [implStep])) = [] ∧
+      loopAfter (settledAt "a1" [implStep]) (coreOf atImplementation 200 (settledAt "a1" [implStep])) =
+        [{ claim := implClaim, role := Implementer, task := "a", checks := ["lint"] }] ∧
       (compose ruleWake atImplementation 200 (settledAt "a1" [implStep])).wakes = [] ∧
       startsOf implClaim (compose ruleWake atImplementation 200 (settledAt "a1" [implStep])) = 1 := by
   decide
+
+/-- info: 'Workflow.Rows.SettleWake.implementing_starts_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms implementing_starts_once
 
 /-- Reachable: the task stands at its tester. The core returns it, ends the tester's run and owes the
 implementer's claim; the rule's wake, reading the steps after, wakes neither. -/
@@ -605,14 +644,42 @@ theorem tester_run_ended :
       startsOf implClaim (compose ruleWake atTester 200 (settledAt "a1" [testStep])) = 1 := by
   decide
 
-/-- Reachable: the record takes a settlement of `a0` while the core holds `a1` as the task's head, so the
-core finds it stale and changes nothing; the record's steps are the core's, and the wake wakes the
-implementer as today's does. -/
-theorem stale_head_as_today :
-    coreOf atImplementation 200 (settledAt "a0" [implStep]) = (atImplementation, []) ∧
-      readAfter (settledAt "a0" [implStep]) atImplementation = readBefore (settledAt "a0" [implStep]) ∧
-      (compose ruleWake atImplementation 200 (settledAt "a0" [implStep])).wakes =
-        [{ claim := implClaim, role := Implementer, task := "a", checks := ["lint"] }] := by
+/-- info: 'Workflow.Rows.SettleWake.tester_run_ended' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms tester_run_ended
+
+/-- The settlement of `a1` with no failing check: a re-run of `lint` that passed. -/
+def passedAt (steps : List RunningStep) : Read := { settledAt "a1" steps with failing := [] }
+
+/-- Reachable: a settlement with no failing check raises no `head_failed`, so the core changes nothing; the
+core's state owes nothing, and the rule's wake is today's, waking the released implementer. -/
+theorem passing_as_today :
+    coreOf atImplementation 200 (passedAt [implStep]) = (atImplementation, []) ∧
+      readAfter (passedAt [implStep]) atImplementation = readBefore (passedAt [implStep]) ∧
+      stateOwed atImplementation = [] ∧
+      (compose ruleWake atImplementation 200 (passedAt [implStep])).wakes =
+        [{ claim := implClaim, role := Implementer, task := "a", checks := [] }] := by
   decide
+
+/-- info: 'Workflow.Rows.SettleWake.passing_as_today' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms passing_as_today
+
+/-- The core's state after the first red settlement: the implementer's start owed, not yet delivered (its start
+may wait for an admission slot). -/
+def returned : State := (coreOf atImplementation 200 (settledAt "a1" [implStep])).1
+
+/-- Reachable, the core's own step from `atImplementation`: a later settlement that raises nothing (here the
+re-run of `lint` passed) finds the implementer's claim still owed in the core's state. Today's wake would start
+it a second time; the rule's wake wakes nobody. -/
+theorem later_settlement_wakes_nobody :
+    coreOf returned 300 (passedAt [implStep]) = (returned, []) ∧
+      stateOwed returned = [implClaim] ∧
+      readAfter (passedAt [implStep]) returned = readBefore (passedAt [implStep]) ∧
+      todayWake (passedAt [implStep]) (returned, []) =
+        [{ claim := implClaim, role := Implementer, task := "a", checks := [] }] ∧
+      (compose ruleWake returned 300 (passedAt [implStep])).wakes = [] := by
+  decide
+
+/-- info: 'Workflow.Rows.SettleWake.later_settlement_wakes_nobody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms later_settlement_wakes_nobody
 
 end Workflow.Rows.SettleWake
