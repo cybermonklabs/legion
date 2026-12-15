@@ -1893,27 +1893,33 @@ func TestAStopWithNoResultByItsBoundReturnsACardToDispatchsRead(t *testing.T) {
 // while G, a person's Send it captured from the queue, waits for a read that decides it: before the
 // first snapshot, the session's first read having failed, or after a step that ended a delivery
 // with no echo; and every read fails, or one never ends. At its bound the stop is answered
-// stopped, and G never reaches Claude Code: it stays held until a read decides it, or, where a
-// failed read leaves the step's own delivery undecided, is withdrawn at that read, since it was
-// never written (withdrawCaptured). The head answered such a stop not_taken, and G ran after the
-// stopped turn.
+// stopped, and G never reaches Claude Code. Before the first snapshot an earlier process may have
+// written G, so G stays held until a read decides it. After the step a snapshot is loaded, which G
+// was checked against as it came, so G was never written: it is withdrawn where a failed read
+// leaves the step's own delivery undecided (withdrawCaptured), and otherwise at the bound, before
+// any read ends. The stop names G where it withdrew G before its answer, as it does at once for a
+// line whose client keeps the withdrawal itself; claude-envoy 7.3.0's line, here with no journal
+// store, is withdrawn once its record is durable, after the answer, unnamed. The head answered such
+// a stop not_taken, and G ran after the stopped turn; the head before the rule for a read that
+// never ends left G unanswered, held with no bound, until a read ended.
 func TestAStopWhoseReadsBlockIsAnsweredStoppedAtItsBound(t *testing.T) {
 	for _, row := range []struct {
-		name                 string
-		afterStep, readsFail bool
-		withdrawn            []string
+		name                         string
+		afterStep, readsFail, marked bool
+		withdrawn                    []string
 	}{
 		{name: "before the first snapshot, every read fails", readsFail: true},
 		{name: "before the first snapshot, a read never ends"},
 		{name: "after a step with no echo, every read fails", afterStep: true, readsFail: true, withdrawn: []string{"dispatch-g"}},
 		{name: "after a step with no echo, a read never ends", afterStep: true},
+		{name: "after a step with no echo, a read never ends, a marked Send", afterStep: true, marked: true, withdrawn: []string{"dispatch-g"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			clock := &stopClock{}
 			r := newRigOn(t, clock, "--resume", sessionID)
 			held := r.holdTranscriptIn("held")
 			g := r.dialInbox()
-			gLine := InboxDelivery{ID: "g", UUID: cancelG, Message: "dispatch-g", Content: "say G must not run"}
+			gLine := InboxDelivery{ID: "g", UUID: cancelG, Message: "dispatch-g", Content: "say G must not run", TakeReceipts: row.marked}
 			var turn string
 			var c *inboxClient
 			failed := 0
@@ -1954,7 +1960,7 @@ func TestAStopWhoseReadsBlockIsAnsweredStoppedAtItsBound(t *testing.T) {
 			clock.raise(stopBound)
 			c.stopAnswer("stop", "stopped", row.withdrawn...)
 			withdrawn := "withdrawn by a stop of turn " + turn
-			if len(row.withdrawn) > 0 {
+			if row.afterStep {
 				g.deliveryAnswer("g", withdrawn, "withdrawn")
 			}
 			g.noAnswer()
@@ -1967,7 +1973,7 @@ func TestAStopWhoseReadsBlockIsAnsweredStoppedAtItsBound(t *testing.T) {
 				reading = r.transcriptRead(held)
 			}
 			finishTranscript(t, reading, "")
-			if len(row.withdrawn) == 0 {
+			if !row.afterStep {
 				g.deliveryAnswer("g", withdrawn, "withdrawn")
 			}
 			r.quiet()

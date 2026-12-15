@@ -1148,14 +1148,17 @@ func (b *bridge) expireSettling() {
 // stop never waits on a read, and is answered as its result decides (settleStop): where p stopped
 // its turn (stopsTurn), as one whose turn ended interrupted or that withdraws a line it took out
 // before its interrupt does, it is answered stopped at once, naming what it has withdrawn, as at
-// its bound with withdrawals whose records are not durable (answerAtBound), and each delivery that
-// read has yet to decide stays p's, held where it is, until a read decides it (settleStop): taken
-// where the read finds its row, and otherwise withdrawn, late and unnamed. Reads that fail, or one
-// that never ends, decide none of them, so none runs after the stopped turn; a delivery its step
-// ended unechoed is still answered at the bound its step's end started (expireHeldStep). Any other
-// such stop did not take: it gives back what it took out and drops its intents (releaseStop), and
-// is answered not_taken, withdrawing nothing (abandonStop), and the deliveries it held back go on
-// (sendable) once no stop holds them.
+// its bound with withdrawals whose records are not durable (answerAtBound). Where a snapshot is
+// loaded, each person's delivery p captured from the queue was checked against it as it came
+// (answeredNatively), so none was written: p withdraws them now and names them, as after a read
+// that failed (withdrawCaptured), since only its step's own deliveries wait for the read. Each
+// delivery that read has yet to decide stays p's, held where it is, until a read decides it
+// (settleStop): taken where the read finds its row, and otherwise withdrawn, late and unnamed.
+// Reads that fail, or one that never ends, decide none of them, so none runs after the stopped
+// turn; a delivery its step ended unechoed is still answered at the bound its step's end started
+// (expireHeldStep). Any other such stop did not take: it gives back what it took out and drops
+// its intents (releaseStop), and is answered not_taken, withdrawing nothing (abandonStop), and the
+// deliveries it held back go on (sendable) once no stop holds them.
 func (b *bridge) answerWhileReading(p *turnStop) bool {
 	if !b.stopsTurn(p) {
 		b.releaseStop(p)
@@ -1165,6 +1168,9 @@ func (b *bridge) answerWhileReading(p *turnStop) bool {
 	b.log.Printf("stop %s answers at its bound: it stopped its turn, and what it withdraws waits for a read of the native transcript", p.requests[0].id)
 	if p.deferred {
 		b.recordUnpressed(p)
+	}
+	if b.native != nil {
+		b.withdrawForStop(p, true)
 	}
 	b.expireRecords(p)
 	b.answerStop(p, "stopped", p.withdrawn, nil)
