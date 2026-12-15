@@ -727,6 +727,7 @@ func (b *bridge) journalOpenEnded(o journalOpened) {
 	b.rows.opened(o.journal)
 	records := o.journal.Records()
 	b.indexJournal(records)
+	b.standing = b.standingWithdrawals(records)
 	b.pumpJournal()
 	b.recoverJournal()
 	b.replyWithdrawals(records)
