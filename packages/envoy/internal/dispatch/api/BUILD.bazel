@@ -1849,6 +1849,8 @@ go_test(
         "session_answers_test.go",
         "settings_delivery_test.go",
         "settings_legion_test.go",
+        "sight_answers_test.go",
+        "sight_broadcasts_test.go",
         "sight_counts_test.go",
         "sight_event_sessions_test.go",
         "sight_lists_test.go",

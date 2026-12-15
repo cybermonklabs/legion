@@ -30,7 +30,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Without it, an accepted command whose attempt failed is left out unless its message reached the session another way. to is null where the request names none. A session_id that is not a session id is 400 " +
 			"INVALID_SESSION_ID; a session Dispatch holds nothing for answers an empty page. A person may read any " +
 			"session's list, which holds only the items its caller may read: none on an issue, a document or a " +
-			"conversation it may not see.",
+			"conversation it may not see; a session the caller may not see answers as one Dispatch holds nothing for.",
 		Handler:  s.listSessionAnswersV2,
 		Resource: "answers", Kind: kindCollection, TimeFields: []string{"at"},
 		Query: sessionAnswersV2Query{},
