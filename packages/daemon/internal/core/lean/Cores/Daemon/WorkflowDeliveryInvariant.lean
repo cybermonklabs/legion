@@ -28,6 +28,11 @@ def BindInv (s : WorkflowDeliveryState) : Prop :=
   (s.notices.map (·.notice)).Nodup ∧ NoticesBound s ∧ BindingsShaped s ∧
   BindingTableCorresponds s ∧ (s.notices.map (·.ref)).Nodup
 
+/-- Every binding's stop notice is held by delivery: a notice under the binding's id, telling, for
+the issue its obligation names (`StopBinding`). -/
+def BindingsHeld (s : WorkflowDeliveryState) : Prop :=
+  ∀ b ∈ s.notices, ∃ n ∈ s.delivery.notices, StopBinding b n
+
 abbrev DeliveryRoute := Limits → Delivery.Limits → WorkflowDeliveryState →
   WorkflowDeliveryEvent → WorkflowDeliveryState × List WorkflowDeliveryEffect
 
@@ -41,8 +46,35 @@ theorem BindInv.bound_any {s : WorkflowDeliveryState} (h : BindInv s)
   obtain ⟨b, hb, hbind⟩ := h.2.2.1 n hn
   exact List.any_eq_true.2 ⟨b, hb, by simp [hbind.1]⟩
 
-def noticeKey (n : Delivery.Notice) : String × String × Bool :=
-  (n.id, n.issue, n.telling)
+/-- What the stop route reads of a delivery notice: its id, issue, telling and recipient. -/
+def noticeKey (n : Delivery.Notice) : String × String × Bool × String :=
+  (n.id, n.issue, n.telling, n.to)
+
+theorem noticeKey_eq {m n : Delivery.Notice} (h : noticeKey m = noticeKey n) :
+    m.id = n.id ∧ m.issue = n.issue ∧ m.telling = n.telling ∧ m.to = n.to := by
+  simpa [noticeKey] using h
+
+theorem stopBinding_of_key {b : WorkflowDeliveryNotice} {m n : Delivery.Notice}
+    (h : noticeKey m = noticeKey n) (hb : StopBinding b m) : StopBinding b n := by
+  obtain ⟨h1, h2, h3, -⟩ := noticeKey_eq h
+  simpa [StopBinding, ← h1, ← h2, ← h3] using hb
+
+/-- A step from `s` to `t` makes no binding, and every binding `t` keeps still has, by key, each
+delivery notice of `s` under its id. -/
+def KeepsHeld (s t : WorkflowDeliveryState) : Prop :=
+  (∀ b ∈ t.notices, b ∈ s.notices) ∧
+  ∀ b ∈ t.notices, ∀ n ∈ s.delivery.notices, n.id = b.notice →
+    noticeKey n ∈ t.delivery.notices.map noticeKey
+
+theorem KeepsHeld.refl (s : WorkflowDeliveryState) : KeepsHeld s s :=
+  ⟨fun _ hb => hb, fun _ _ _ hn _ => List.mem_map_of_mem hn⟩
+
+theorem bindingsHeld_of_keeps {s t : WorkflowDeliveryState} (hh : BindingsHeld s) (hk : KeepsHeld s t) :
+    BindingsHeld t := by
+  intro b hb
+  obtain ⟨n, hn, hbn⟩ := hh b (hk.1 b hb)
+  obtain ⟨n', hn', hkey⟩ := List.mem_map.1 (hk.2 b hb n hn hbn.1.symm)
+  exact ⟨n', hn', stopBinding_of_key hkey.symm hbn⟩
 
 theorem noticeKey_modifyFirst (p : Delivery.Notice → Bool) (f : Delivery.Notice → Delivery.Notice)
     (hf : ∀ n, noticeKey (f n) = noticeKey n) :
@@ -874,12 +906,8 @@ theorem bindInv_of_notice_frame (s t : WorkflowDeliveryState) (hinv : BindInv s)
       rw [← hn]
       exact List.mem_map_of_mem hmem
     obtain ⟨m, hm, heq⟩ := List.mem_map.1 hkey
-    have heq' : m.id = n.id ∧ m.issue = n.issue ∧ m.telling = n.telling := by
-      simpa [noticeKey] using heq
     obtain ⟨b, hbm, hbind⟩ := hinv.2.2.1 m hm
-    refine ⟨b, ?_, ?_⟩
-    · rw [hb]; exact hbm
-    · simpa [StopBinding, ← heq'.1, ← heq'.2.1, ← heq'.2.2] using hbind
+    exact ⟨b, by rw [hb]; exact hbm, stopBinding_of_key heq hbind⟩
   · rw [show BindingsShaped t = BindingsShaped s by simp [BindingsShaped, hb]]
     exact hinv.2.2.2.1
   · refine ⟨?_, ?_⟩
@@ -979,6 +1007,30 @@ theorem quiet_delivery_preserves (l : Limits) (dl : Delivery.Limits) (s : Workfl
       simp [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, partDelivery, partWorkflow, partTable, hfalse]
     rw [hroute]
     exact hi
+
+/-- A delivery step that keeps every notice's key and carries nothing keeps every binding and its
+notice. -/
+theorem quiet_keeps (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState) (e : Delivery.Event)
+    (hn : (Delivery.step dl s.delivery e).1.notices.map noticeKey = s.delivery.notices.map noticeKey)
+    (hq : carriedEffects (Delivery.step dl s.delivery e).2 = []) :
+    KeepsHeld s (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 := by
+  by_cases ha : allowsWorkflowDelivery s e = true
+  · have hroute : (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 =
+        (workflowDeliveryDeliver l dl ⟨s, []⟩ e).s := by
+      simp [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, partDelivery, partWorkflow, partTable, ha]
+    rw [hroute]
+    refine ⟨fun b hb => ?_, fun b _ n hm _ => ?_⟩
+    · rw [(deliver_quiet_fields l dl ⟨s, []⟩ e hq).2] at hb
+      exact hb
+    · rw [deliver_delivery]
+      change noticeKey n ∈ (Delivery.step dl s.delivery e).1.notices.map noticeKey
+      rw [hn]
+      exact List.mem_map_of_mem hm
+  · have hfalse : allowsWorkflowDelivery s e = false := Bool.eq_false_iff.mpr ha
+    have hroute : (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 = s := by
+      simp [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, partDelivery, partWorkflow, partTable, hfalse]
+    rw [hroute]
+    exact KeepsHeld.refl s
 end
 
 theorem EffectFrame.requeued (st : Delivery.St) (seq : Int64) : EffectFrame st (st.requeued seq) := by
@@ -1107,6 +1159,42 @@ theorem shown_cases (st : Delivery.St) (ev : Delivery.NoticeShown) :
         Delivery.St.emitId]
       split <;> simp [Delivery.St.setOwed, Delivery.St.setState, hu, hn']
 
+/-- A show either changes nothing, or removes the shown notice and emits its `notice_carried`
+(delivery `notices.go:68-85`, doc.go:79). -/
+theorem shown_carry_cases (st : Delivery.St) (ev : Delivery.NoticeShown) :
+    st.noticeShown ev = st ∨
+      ((st.noticeShown ev).s.notices = Delivery.removeFirst (·.id == ev.notice) st.s.notices ∧
+        carriedEffects (st.noticeShown ev).effects ≠ []) := by
+  unfold Delivery.St.noticeShown
+  split
+  · exact Or.inl rfl
+  · rename_i n hn
+    split
+    · exact Or.inl rfl
+    · right
+      have hu : (st.unneed n).s.notices = st.s.notices := by
+        unfold Delivery.St.unneed
+        split
+        · rfl
+        · rfl
+      have hn' : n.id = ev.notice := by
+        have := List.find?_some hn
+        simpa using this
+      simp only [Delivery.St.removeNotice, Delivery.St.setNotices, Delivery.St.setState, Delivery.St.emit,
+        Delivery.St.emitId]
+      split <;> simp [Delivery.St.setOwed, Delivery.St.setState, hu, hn', carriedEffects, List.filter_append,
+        Delivery.noticeCarriedEffect, Delivery.effect]
+
+theorem keys_removeFirst (N : String) : ∀ xs : List Delivery.Notice,
+    (Delivery.removeFirst (·.id == N) xs).map noticeKey =
+      Delivery.removeFirst (·.1 == N) (xs.map noticeKey)
+  | [] => rfl
+  | y :: ys => by
+    simp only [List.map_cons, Delivery.removeFirst]
+    by_cases h : y.id = N
+    · simp [h, noticeKey]
+    · simp [h, noticeKey, keys_removeFirst N ys]
+
 theorem ids_of_keys (l : List Delivery.Notice) : (l.map noticeKey).map Prod.fst = l.map (·.id) := by
   simp [noticeKey, List.map_map, Function.comp_def]
 
@@ -1162,6 +1250,44 @@ theorem shown_step (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Eve
       intro hm
       obtain ⟨z, hz, hzid⟩ := List.mem_map.1 hm
       exact removeFirst_drops_key (·.id) e.noticeShown.notice x.s.notices hxids z hz hzid
+
+/-- A `notice_shown` step either keeps every notice's key and carries nothing, or removes the shown
+notice's key only and carries. -/
+theorem shown_step_carry (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventNoticeShown) :
+    ((Delivery.step dl s e).1.notices.map noticeKey = s.notices.map noticeKey ∧
+        carriedEffects (Delivery.step dl s e).2 = []) ∨
+      ((Delivery.step dl s e).1.notices.map noticeKey =
+          Delivery.removeFirst (·.1 == e.noticeShown.notice) (s.notices.map noticeKey) ∧
+        carriedEffects (Delivery.step dl s e).2 ≠ []) := by
+  let initial : Delivery.St := ⟨dl, { s with now := max s.now e.«at» }, []⟩
+  let x := initial.expire
+  have hx : NoticeFrame initial x := NoticeFrame.expire initial
+  have hxe : EffectFrame initial x := EffectFrame.expire initial
+  have happ : x.apply e = x.noticeShown e.noticeShown := shown_apply x e hk
+  change NoticeFrame initial ((((x.apply e).dispatch).tellWork).updateAlarm) ∧
+      EffectFrame initial ((((x.apply e).dispatch).tellWork).updateAlarm) ∨
+    ((((((x.apply e).dispatch).tellWork).updateAlarm).s.notices.map noticeKey =
+        Delivery.removeFirst (·.1 == e.noticeShown.notice) (initial.s.notices.map noticeKey)) ∧
+      carriedEffects ((((x.apply e).dispatch).tellWork).updateAlarm).effects ≠ [])
+  rw [happ]
+  let y := x.noticeShown e.noticeShown
+  have hyz : NoticeFrame y ((y.dispatch.tellWork).updateAlarm) :=
+    (NoticeFrame.dispatch _).trans ((NoticeFrame.tellWork _).trans (NoticeFrame.updateAlarm _))
+  have hyze : EffectFrame y ((y.dispatch.tellWork).updateAlarm) :=
+    (EffectFrame.dispatch _).trans ((EffectFrame.tellWork _).trans (EffectFrame.updateAlarm _))
+  rcases shown_carry_cases x e.noticeShown with h | ⟨h, hc⟩
+  · left
+    rw [h]
+    exact ⟨hx.trans ((NoticeFrame.dispatch _).trans ((NoticeFrame.tellWork _).trans (NoticeFrame.updateAlarm _))),
+      hxe.trans ((EffectFrame.dispatch _).trans ((EffectFrame.tellWork _).trans (EffectFrame.updateAlarm _)))⟩
+  · right
+    refine ⟨?_, ?_⟩
+    · rw [hyz]
+      change y.s.notices.map noticeKey = _
+      rw [h, keys_removeFirst, hx]
+    · rw [hyze]
+      exact hc
 end
 
 section
@@ -1488,5 +1614,21 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms external_notice_ready_refused
 /-- info: 'Daemon.external_notice_ready_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms external_notice_ready_preserves
+/-- info: 'Daemon.noticeKey_eq' depends on axioms: [propext] -/
+#guard_msgs in #print axioms noticeKey_eq
+/-- info: 'Daemon.stopBinding_of_key' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms stopBinding_of_key
+/-- info: 'Daemon.KeepsHeld.refl' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms KeepsHeld.refl
+/-- info: 'Daemon.bindingsHeld_of_keeps' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms bindingsHeld_of_keeps
+/-- info: 'Daemon.quiet_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms quiet_keeps
+/-- info: 'Daemon.shown_carry_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms shown_carry_cases
+/-- info: 'Daemon.keys_removeFirst' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms keys_removeFirst
+/-- info: 'Daemon.shown_step_carry' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms shown_step_carry
 
 end Daemon

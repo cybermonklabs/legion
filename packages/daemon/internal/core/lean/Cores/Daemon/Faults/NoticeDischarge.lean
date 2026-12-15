@@ -29,9 +29,52 @@ theorem publish_breaks_notice_discharge : ¬ NoticeDischarge publishFault := by
   revert result
   decide
 
+/-- v-live-rule's planted fault "a close on a send with no turn that carries it refutes
+obligation_kept": a Close of a notice, which has no work outcome, ends it. -/
+theorem close_breaks_obligation_kept : ¬ Kept closeFault := by
+  rintro ⟨-, -, -, hrefused, -⟩
+  have := (hrefused defaultLimits (stateAt closeFault defaultLimits [noticeOpen] 1) noticeClose rfl
+    (by decide) (by decide)).1
+  revert this
+  decide
+
+/-- The publish result of a notice, which no turn carried, ends it: no permitted end of R7. -/
+theorem publish_breaks_obligation_kept : ¬ Kept publishFault := by
+  rintro ⟨hkept, -⟩
+  have hx : find? noticeID (stateAt publishFault defaultLimits [noticeOpen] 1).entries =
+      some (newEntry defaultLimits 1000 901000 noticeOpen.open_) := by decide
+  rcases (hkept defaultLimits _ publishResult noticeID _ hx).1 with ⟨x', hx', -⟩ | ⟨-, hend⟩
+  · have hgone : find? noticeID (publishFault defaultLimits
+        (stateAt publishFault defaultLimits [noticeOpen] 1) publishResult).1.entries = none := by
+      decide
+    rw [hgone] at hx'
+    cases hx'
+  · revert hend
+    decide
+
+/-- The control: on the same notice the copy refuses the Close and ignores the publish result,
+keeping the notice, where each fault removes it. -/
+theorem notice_faults_valid :
+    (stepTable defaultLimits (stateAt stepTable defaultLimits [noticeOpen] 1) noticeClose).1.entries =
+      (stateAt stepTable defaultLimits [noticeOpen] 1).entries ∧
+    (stepTable defaultLimits (stateAt stepTable defaultLimits [noticeOpen] 1) publishResult).1.entries =
+      (stateAt stepTable defaultLimits [noticeOpen] 1).entries ∧
+    find? noticeID (closeFault defaultLimits (stateAt closeFault defaultLimits [noticeOpen] 1)
+      noticeClose).1.entries = none ∧
+    find? noticeID (publishFault defaultLimits (stateAt publishFault defaultLimits [noticeOpen] 1)
+      publishResult).1.entries = none ∧
+    find? noticeID (stateAt stepTable defaultLimits [noticeOpen] 1).entries ≠ none := by
+  decide
+
 /-- info: 'Daemon.Faults.close_breaks_notice_discharge' depends on axioms: [propext] -/
 #guard_msgs in #print axioms close_breaks_notice_discharge
 /-- info: 'Daemon.Faults.publish_breaks_notice_discharge' depends on axioms: [propext] -/
 #guard_msgs in #print axioms publish_breaks_notice_discharge
+/-- info: 'Daemon.Faults.close_breaks_obligation_kept' depends on axioms: [propext] -/
+#guard_msgs in #print axioms close_breaks_obligation_kept
+/-- info: 'Daemon.Faults.publish_breaks_obligation_kept' depends on axioms: [propext] -/
+#guard_msgs in #print axioms publish_breaks_obligation_kept
+/-- info: 'Daemon.Faults.notice_faults_valid' depends on axioms: [propext] -/
+#guard_msgs in #print axioms notice_faults_valid
 
 end Daemon.Faults
