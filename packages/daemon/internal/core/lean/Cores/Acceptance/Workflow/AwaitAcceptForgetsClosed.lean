@@ -87,15 +87,15 @@ theorem rewrite_facts :
 theorem refutes_rewrite : ¬ HeldStartsKept rewritesStart := by
   intro h
   have hlost : ∃ w ∈ s0.agentWaiters, w.episode ≠ 0 ∧
-      (∀ x ∈ (rewritesStart s0 e0).1.agentWaiters, ¬ SameHeld x w) ∧
-      ∀ g ∈ (rewritesStart s0 e0).2, ¬ EndsStart g w.episode := by
+      (∀ x ∈ (rewritesStart s0 e0).1.agentWaiters, ¬ HeldAs (rewritesStart s0 e0).2 x w) ∧
+      ∀ g ∈ (rewritesStart s0 e0).2, ¬ EndsStart g s0.issue w := by
     have hb : rewritesStart s0 e0 =
         ({ (step s0 e0).1 with
             agentWaiters := (step s0 e0).1.agentWaiters.map fun w => { w with since := w.since + 1 } },
           (step s0 e0).2) := by
       simp only [rewritesStart, and_self, ↓reduceIte]
     rw [hb]
-    unfold SameHeld EndsStart
+    unfold HeldAs EndsStart agentWaitSubject
     decide +kernel
   obtain ⟨w, hw, hep, hmiss, hno⟩ := hlost
   obtain ⟨f, hf, hr⟩ := h s0 e0 w hw hep hmiss
