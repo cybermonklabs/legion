@@ -15,7 +15,19 @@ var c5Helpers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
 	"Workflow.merged_with_owed_refutes_old_moot_contract", "Workflow.workflow_moot_kind", "Workflow.workflow_moot_reason",
 	"Workflow.Ok.enterReady", "Workflow.Ok.mootAgentTask", "Workflow.ok_moot_waitAgent", "Workflow.good_agentAvailable",
 	"Workflow.good_agentWaitsWithdrawn", "Workflow.start_open_coverage", "Workflow.start_close_coverage",
-	"Workflow.start_moot_coverage", "Workflow.start_point_refutes_old_work_point_contract")
+	"Workflow.start_moot_coverage", "Workflow.start_point_refutes_old_work_point_contract",
+	"Workflow.holdsStart_task", "Workflow.invalidAgentWait_found")
+
+var returnSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReturnSettle",
+	"Workflow.Witnesses.ReturnSettle.return_ends_wait")
+
+func TestLean_holdsStart_task(t *testing.T) { c5Helpers.Check(t, "Workflow.holdsStart_task") }
+func TestLean_invalidAgentWait_found(t *testing.T) {
+	c5Helpers.Check(t, "Workflow.invalidAgentWait_found")
+}
+func TestLean_Witnesses_ReturnSettle_return_ends_wait(t *testing.T) {
+	returnSettle.Check(t, "Workflow.Witnesses.ReturnSettle.return_ends_wait")
+}
 
 var startPointClosesOther = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StartPointClosesOther",
 	"Workflow.Faults.StartPointClosesOther.unchanged", "Workflow.Faults.StartPointClosesOther.refutes")
@@ -23,7 +35,23 @@ var startPointClosesOther = leanlink.NewTheorems("../../lean", "Cores.Workflow.F
 var c5Frames = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Frames",
 	"Workflow.C5Frames.lines_refl", "Workflow.C5Frames.linked_of_fields", "Workflow.C5Frames.linked_getD",
 	"Workflow.C5Frames.lines_putTask", "Workflow.C5Frames.linked_merging", "Workflow.C5Frames.linked_forIn",
-	"Workflow.C5Frames.countRound_fields", "Workflow.C5Frames.linked_countRound")
+	"Workflow.C5Frames.countRound_fields", "Workflow.C5Frames.linked_countRound",
+	"Workflow.C5Frames.taskIndex_found", "Workflow.C5Frames.taskIndex_absent", "Workflow.C5Frames.taskIndex_ids",
+	"Workflow.C5Frames.map_id_set", "Workflow.C5Frames.getD_set_self")
+
+func TestLean_C5Frames_taskIndex_found(t *testing.T) {
+	c5Frames.Check(t, "Workflow.C5Frames.taskIndex_found")
+}
+func TestLean_C5Frames_taskIndex_absent(t *testing.T) {
+	c5Frames.Check(t, "Workflow.C5Frames.taskIndex_absent")
+}
+func TestLean_C5Frames_taskIndex_ids(t *testing.T) {
+	c5Frames.Check(t, "Workflow.C5Frames.taskIndex_ids")
+}
+func TestLean_C5Frames_map_id_set(t *testing.T) { c5Frames.Check(t, "Workflow.C5Frames.map_id_set") }
+func TestLean_C5Frames_getD_set_self(t *testing.T) {
+	c5Frames.Check(t, "Workflow.C5Frames.getD_set_self")
+}
 
 var c5ResendFault = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.OpenOnResend",
 	"Workflow.Faults.OpenOnResend.refutes_open_once")

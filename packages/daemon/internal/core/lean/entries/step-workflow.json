@@ -116,6 +116,21 @@
       "test": "TestLean_Faults_StartPointClosesOther_refutes"
     },
     {
+      "name": "Workflow.holdsStart_task",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_holdsStart_task"
+    },
+    {
+      "name": "Workflow.invalidAgentWait_found",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_invalidAgentWait_found"
+    },
+    {
+      "name": "Workflow.Witnesses.ReturnSettle.return_ends_wait",
+      "module": "Cores.Workflow.Witnesses.ReturnSettle",
+      "test": "TestLean_Witnesses_ReturnSettle_return_ends_wait"
+    },
+    {
       "name": "Workflow.C5Frames.lines_refl",
       "module": "Cores.Workflow.C5Frames",
       "test": "TestLean_C5Frames_lines_refl"
@@ -154,6 +169,31 @@
       "name": "Workflow.C5Frames.linked_countRound",
       "module": "Cores.Workflow.C5Frames",
       "test": "TestLean_C5Frames_linked_countRound"
+    },
+    {
+      "name": "Workflow.C5Frames.taskIndex_found",
+      "module": "Cores.Workflow.C5Frames",
+      "test": "TestLean_C5Frames_taskIndex_found"
+    },
+    {
+      "name": "Workflow.C5Frames.taskIndex_absent",
+      "module": "Cores.Workflow.C5Frames",
+      "test": "TestLean_C5Frames_taskIndex_absent"
+    },
+    {
+      "name": "Workflow.C5Frames.taskIndex_ids",
+      "module": "Cores.Workflow.C5Frames",
+      "test": "TestLean_C5Frames_taskIndex_ids"
+    },
+    {
+      "name": "Workflow.C5Frames.map_id_set",
+      "module": "Cores.Workflow.C5Frames",
+      "test": "TestLean_C5Frames_map_id_set"
+    },
+    {
+      "name": "Workflow.C5Frames.getD_set_self",
+      "module": "Cores.Workflow.C5Frames",
+      "test": "TestLean_C5Frames_getD_set_self"
     },
     {
       "name": "Workflow.Faults.OpenOnResend.refutes_open_once",
