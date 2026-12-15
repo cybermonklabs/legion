@@ -486,8 +486,8 @@ func TestTheListenersGitHubRouteTakesAWorkflowJobOntoTheCILane(t *testing.T) {
 
 // A PR-associated workflow is absent from the notification stream. Enabling
 // CI copies must retain the run without sending an extra wake to the PR.
-// Not parallel: the listener reads the webhook settings from the environment.
 func TestPullRequestWorkflowReachesOnlyTheConfiguredCIStream(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	t.Setenv("ENVOY_WEBHOOKS", "github")
 	t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", webhookTestSecret)
 	t.Setenv("ENVOY_VERDICT_APP_ID", "1")
