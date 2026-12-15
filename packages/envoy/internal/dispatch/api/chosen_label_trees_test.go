@@ -702,6 +702,9 @@ func TestAFailedReadOfChosenLabelSourcesDrawsTheLabelsAsTheirOwnText(t *testing.
 		t.Fatal(err)
 	}
 	event.Type = "ask.answered"
+	// On this data the search draws the block ask's hit as the one read of its cut: its document
+	// and its stored labels read no math, and its answer's words read alike in either grammar.
+	oneRead := blockAskSnippet(t, handler, blockAsk)
 	if _, err := database.Pool.Exec(t.Context(), "alter table ask_chosen_label_sources rename to unavailable_chosen_sources"); err != nil {
 		t.Fatal(err)
 	}
@@ -719,15 +722,8 @@ func TestAFailedReadOfChosenLabelSourcesDrawsTheLabelsAsTheirOwnText(t *testing.
 	}
 	requireFlatTree(t, "the plain ask's chosen label", treeAt(t, handler, "/api/v1/asks/"+askID, "ask.answer.selected_trees.0"), "Pay $x$")
 	requireFlatTree(t, "the block ask's chosen label", treeAt(t, handler, "/api/v1/asks/"+blockAsk, "ask.answer.selected_trees.0"), "Pick $n$")
-	type searchHit struct {
-		ID          string          `json:"id"`
-		SnippetTree json.RawMessage `json:"snippet_tree"`
-	}
-	hits := decodeBody[struct {
-		Results []searchHit `json:"results"`
-	}](t, treesRequest(t, handler, "/api/v1/search?q=price&limit=50", true)).Results
-	if at := slices.IndexFunc(hits, func(hit searchHit) bool { return hit.ID == blockAsk }); at < 0 || len(hits[at].SnippetTree) == 0 {
-		t.Errorf("the search's hits %+v hold no snippet tree of the block ask %s, want the one read of its cut", hits, blockAsk)
+	if snippet := blockAskSnippet(t, handler, blockAsk); !jsonEqual(t, snippet, string(oneRead)) {
+		t.Errorf("the search drew the block ask's snippet %s, want the one read of its cut, %s, which it drew before the failure", snippet, oneRead)
 	}
 	if _, err := served.newShapedAsk(t.Context(), model.Ask{ID: askID, Answer: &answer}, true); err != nil {
 		t.Errorf("a write's response failed on a read main does not make: %v", err)
@@ -741,6 +737,24 @@ func TestAFailedReadOfChosenLabelSourcesDrawsTheLabelsAsTheirOwnText(t *testing.
 	if quoted.Code != http.StatusCreated {
 		t.Errorf("a reply quoting the answer part failed on a read main does not make: status=%d body=%s", quoted.Code, quoted.Body.String())
 	}
+}
+
+// blockAskSnippet is the snippet tree the search for "price" draws for the hit of the block ask
+// askID, failing where the search holds no such hit or draws it no tree.
+func blockAskSnippet(t *testing.T, handler http.Handler, askID string) json.RawMessage {
+	t.Helper()
+	type searchHit struct {
+		ID          string          `json:"id"`
+		SnippetTree json.RawMessage `json:"snippet_tree"`
+	}
+	hits := decodeBody[struct {
+		Results []searchHit `json:"results"`
+	}](t, treesRequest(t, handler, "/api/v1/search?q=price&limit=50", true)).Results
+	at := slices.IndexFunc(hits, func(hit searchHit) bool { return hit.ID == askID })
+	if at < 0 || len(hits[at].SnippetTree) == 0 {
+		t.Fatalf("the search's hits %+v hold no snippet tree of the block ask %s", hits, askID)
+	}
+	return hits[at].SnippetTree
 }
 
 type failingNativeLabelDocs struct {
