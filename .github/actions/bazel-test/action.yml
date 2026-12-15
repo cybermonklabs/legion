@@ -10,9 +10,10 @@ description: >-
   A reused one's go to `$RUNNER_TEMP/go-test-reused/`, which only the job's results step
   (.github/actions/dispatch-results) reads: Bazel's reuse of an unchanged run counts as a run of
   its test at the commit, but describes no work of this job, so no reused result enters the
-  execution stream, its CPU evidence or its coverage list. A Go test result is a go_test's, or an
-  sh_test's tagged wraps-go-test: the with_tools_test bazel/go/defs.bzl makes of a Go test that
-  names tools, whose wrapped Go test binary writes the sh_test's own test.log.
+  execution stream, its CPU evidence or its coverage list. A Go test result is a go_test's; a
+  service_test's whose <name>_inner is a go_test; or an sh_test's tagged wraps-go-test: the
+  with_tools_test bazel/go/defs.bzl makes of a Go test that names tools, whose wrapped Go test
+  binary writes the sh_test's own test.log.
 inputs:
   job:
     description: The id of the job of .github/workflows/ci.yaml this unit belongs to.
@@ -164,12 +165,14 @@ runs:
 
     # Read each result's own log, so shards and attempts stay distinct rather than borrowing
     # another result's top-level test.log. A Go test target is one whose BEP TargetConfigured kind
-    # is `go_test rule`, or `sh_test rule` with the tag wraps-go-test, which bazel/go/defs.bzl gives
-    # the with_tools_test it makes of a Go test that names tools: with-tools.sh execs the wrapped Go
-    # test binary, so that binary writes the sh_test's own test.log. Any other sh_test may run
-    # anything, so its log is not read as a Go test's. A result executed in this invocation becomes
-    # current-run events in $RUNNER_TEMP/go-test-events/, and the leg's executed.jsonl, which
-    # go_cpu_record.py reads, records its file under the result's BEP id. A reused result
+    # is `go_test rule`; `service_test rule` where its `<name>_inner` is a go_test, as below; or
+    # `sh_test rule` with the tag wraps-go-test, which bazel/go/defs.bzl gives the with_tools_test
+    # it makes of a Go test that names tools: with-tools.sh execs the wrapped Go test binary, so
+    # that binary writes the sh_test's own test.log. Any other sh_test may run anything, so its log
+    # is not read as a Go test's. The leg's go-targets.txt lists those labels, executed or reused.
+    # A result executed in this invocation becomes current-run events in
+    # $RUNNER_TEMP/go-test-events/, and the leg's executed.jsonl, which go_cpu_record.py reads,
+    # records its file under the result's BEP id. A reused result
     # (cachedLocally or executionInfo.cachedRemotely) describes an earlier run: it becomes events in
     # $RUNNER_TEMP/go-test-reused/, which the results step reads beside the execution stream, since
     # Bazel's reuse of an unchanged run counts as a run of its test, and nothing of it reaches the
@@ -188,7 +191,7 @@ runs:
       run: |
         set -euo pipefail
         [ -f "$OUT/bep.json" ] || exit 0
-        grep -qE '"(go_test|service_test) rule"' "$OUT/bep.json" || exit 0
+        grep -qE '"(go_test|service_test) rule"|"wraps-go-test"' "$OUT/bep.json" || exit 0
         # A service owner is a service_test, not a go_test: bazel/go/defs.bzl names its Go binary
         # <name>_inner, two edges below it (the service_test runs <name>_run, which holds it). A
         # shell service has no Go inner, so the service_test kind alone does not make a Go result.
@@ -203,6 +206,7 @@ runs:
           [ .[] | select(.id.targetConfigured) |
             (.id.targetConfigured.label | ltrimstr("@@")) as $label |
             select(.configured.targetKind == "go_test rule" or
+                   (.configured.targetKind == "sh_test rule" and any(.configured.tag[]?; . == "wraps-go-test")) or
                    (.configured.targetKind == "service_test rule" and
                     ($inner | index($label + "_inner")))) | $label ] | unique[]
         ' "$OUT/bep.json" > "$OUT/go-targets.txt.tmp"
@@ -215,13 +219,12 @@ runs:
         fi
         [ -s "$OUT/go-targets.txt" ] || exit 0
         events="$RUNNER_TEMP/go-test-events"
-        mkdir -p "$events"
+        reused="$RUNNER_TEMP/go-test-reused"
+        mkdir -p "$events" "$reused"
         jq -rs --rawfile targets "$OUT/go-targets.txt" '
           ($targets | split("\n")) as $go |
           .[] | select(.id.testResult) |
           select((.id.testResult.label | ltrimstr("@@")) as $label | $go | index($label)) |
-          select((.testResult.cachedLocally // false) == false and
-                 (.testResult.executionInfo.cachedRemotely // false) == false) |
           .id.testResult as $id |
           .testResult as $res |
           (if ($res.cachedLocally // false) or ($res.executionInfo.cachedRemotely // false)

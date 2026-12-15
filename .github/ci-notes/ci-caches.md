@@ -1008,8 +1008,8 @@ A test of a job's server keeps `external` until its target starts that server it
 The URLs of the job's servers reach a test only through its macro, which adds them to its `env_inherit`: every one to an `external` target, and to a Go service owner those of its `job_services` alone (`bazel/go/services.bzl#JOB_URLS`); a `harness_test` service owner, always `block-network`, takes none. `go_test`, `go_test_part`, `harness_test`, `step_test`, `job_steps_test`, `bun_test` and `bun_script_test` all do so, and neither `.bazelrc` nor a configuration's flags in `.github/ci/configurations.json` pass them to a test, so a target whose result may be reused reads none.
 
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
-Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.
-A Go result is a `go_test`'s, or a `service_test`'s whose own `<name>_inner` is a `go_test`; the leg's `go-targets.txt` lists those labels, and a shell `service_test` is not among them.
+Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events; a reused Go result's events go to `$RUNNER_TEMP/go-test-reused/`, which only the job's results step reads.
+A Go result is a `go_test`'s, a `service_test`'s whose own `<name>_inner` is a `go_test`, or an `sh_test`'s tagged `wraps-go-test` (the `with_tools_test` of a Go test that names tools); the leg's `go-targets.txt` lists those labels, and a shell `service_test` or an untagged `sh_test` is not among them.
 The CPU wrapper is not executed on a cache hit, and its old CPU evidence is not replayed.
 `docs/testing/which-tests-a-ci-job-ran.md` explains the distinction.
 A reused result keeps its undeclared outputs: on a local hit and on a disk-cache hit in a new output base, Bazel 8.9.0 lists `test.outputs/<file>` among the result's `testActionOutput` and writes it under the target's testlogs directory, so the pack targets' tarballs are under `test.outputs` whether the result ran or was reused.
