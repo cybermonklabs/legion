@@ -78,7 +78,9 @@ func (r *visibleProjectReads) privateReads() int {
 // (access.PrivateWatch), shared by every socket, and no read of a caller. Once a project is made
 // private, which the relay announces, each caller is read once, not once a socket; each heartbeat
 // then reads each caller once, the backstop for a change no notification told of, and each
-// subscription reads its caller afresh.
+// subscription reads its caller afresh. Once the last private project turns public again, which the
+// relay and an announcement each tell of, no caller is read: each full member's socket widens what
+// it holds to every row on the watch's answer alone, and its next subscription starts there.
 //
 // The heartbeats run on a fake (liveSocketPingClock) the test moves a heartbeat at a time, and
 // each socket's watcher answers every ask (liveSightRechecked), so a count of no read is taken
@@ -94,8 +96,11 @@ func (r *visibleProjectReads) privateReads() int {
 // sees every row at a heartbeat, or at a subscription (sightAfresh), fails the first count; its
 // reads going around liveViewerCache, straight to access.Resolve, fail the count once HOME is
 // private (three reads and two); a heartbeat taking any read of its epoch, whatever its age, fails
-// the private heartbeats' count (no read); and a subscription taking a read made within a window,
-// as a heartbeat does (refreshSight with StreamHeartbeat for sightAfresh), fails the last (no read).
+// the private heartbeats' count (no read); a subscription taking a read made within a window, as a
+// heartbeat does (refreshSight with StreamHeartbeat for sightAfresh), fails the private
+// subscriptions' count (no read); and refreshSightLocked reading each open caller again once the
+// watch answers that no project is private, in place of widening the viewer it holds, fails the
+// count once HOME is public (a read for each caller).
 func TestLiveSocketsShareOneReadOfWhatTheirCallerSees(t *testing.T) {
 	t.Parallel()
 	const heartbeat = 10 * time.Second
@@ -217,6 +222,26 @@ func TestLiveSocketsShareOneReadOfWhatTheirCallerSees(t *testing.T) {
 
 	subscribeEach("private")
 	readEach("subscriptions with HOME private, in the second of a heartbeat's read", base, 0, 1)
+
+	subscribeEvents(t, clients[0], "feed-public", nil)
+	base, privateBefore := counted(), reads.privateReads()
+	want = rechecks.Load() + int64(len(sockets))
+	accessWrite(t, rig.database, "make HOME public", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, "HOME", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	awaitRechecks("the relayed project.access_changed that made HOME public", want)
+	announce("the announcement that HOME is public")
+	subscribeEach("public")
+	readEach("HOME turned public, relayed and announced, and the subscriptions after it", base, 0, 0)
+	if got := reads.privateReads() - privateBefore; got < 1 || got > 2 {
+		t.Fatalf("HOME turned public, relayed and announced, read whether any project is private %d times, want once for one of the two at least and once for each at most", got)
+	}
+	for _, socket := range sockets {
+		if viewer, _ := socket.currentSight(); !viewerSeesEveryRow(viewer) {
+			t.Fatalf("a socket of %s holds %+v once HOME is public again, want a viewer that sees every row", socket.caller.ID, viewer)
+		}
+	}
 }
 
 // sightEndingView is the view kind of TestNoFrameReadBeforeAMoveReachesThePage (sightEndingKind).

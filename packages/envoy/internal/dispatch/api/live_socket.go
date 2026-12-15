@@ -336,26 +336,23 @@ func (s *server) refreshSight(ctx context.Context, socket *liveSocket, event *mo
 // refreshSightLocked is refreshSight with socket.refreshing held, answering the viewer it took.
 //
 // It reads only where what the caller sees may have moved. While no project is private, an open
-// viewer sees every row (R9), and only a project made private takes that from it. So past an
-// access change this process heard of (the epoch moved since the socket's read), a viewer that
-// sees every row asks the private watch (Deps.PrivateWatch: one read for each change, shared by
-// the process), and while it answers none is private the viewer is kept as it is, at the new
-// epoch, and no caller is read. Past an access change any other viewer, and one that sees every
-// row once a project is private, reads what the caller sees at the new epoch, one read for every
-// socket of the caller (liveViewerCache). While the epoch stands, a viewer that sees every row is
-// kept as it is, and any other is read again once its read is within old or older, taking a read
-// of the caller that any socket began less than within ago where there is one: the backstop for a
-// change no notification told this process of. A within of zero reads only past an access change;
-// one below zero (sightAfresh) reads every viewer that does not see every row, and takes no other
-// read.
+// viewer (one that is not a restricted member's) sees every row (R9), and only a project made
+// private takes that from it. So past an access change this process heard of (the epoch moved
+// since the socket's read), an open viewer asks the private watch first (Deps.PrivateWatch: one
+// read for each change, shared by the process), and while it answers none is private no caller is
+// read: a viewer that sees every row is kept as it is, at the new epoch, and one that saw less
+// because some project was private is widened here to see every row, as the last private project
+// turned public. Past an access change a restricted viewer, whose lists decide what it sees with
+// or without a private project, and an open one once a project is private, read what the caller
+// sees at the new epoch, one read for every socket of the caller (liveViewerCache). While the
+// epoch stands, a viewer that sees every row is kept as it is, and any other is read again once
+// its read is within old or older, taking a read of the caller that any socket began less than
+// within ago where there is one: the backstop for a change no notification told this process of.
+// A within of zero reads only past an access change; one below zero (sightAfresh) reads afresh
+// every viewer that does not see every row, past the watch's answer.
 //
-// A viewer that sees otherwise than the one the socket held moves the socket's sight (takeSight):
-// once the socket holds it, no frame read under what the caller saw before reaches the page;
-// moved closes, which ends every events and agent subscription the socket runs (behind); and the
-// hub ends every delivery view the socket holds (behind), so the page subscribes each again. A
-// delivery view ends too when only the part of the viewer its key holds changed, since the hub
-// shares a view among the subscribers of one key. A read that fails closes the socket (1011),
-// unless ctx ended first: then what asked is ending anyway.
+// A read that fails closes the socket (1011), unless ctx ended first: then what asked is ending
+// anyway.
 func (s *server) refreshSightLocked(ctx context.Context, socket *liveSocket, event *model.Event, within time.Duration) (model.Viewer, error) {
 	socket.sight.Lock()
 	held, heldEpoch, heldAt := socket.viewer, socket.viewerEpoch, socket.viewerAt
@@ -371,21 +368,27 @@ func (s *server) refreshSightLocked(ctx context.Context, socket *liveSocket, eve
 		return model.Viewer{}, err
 	}
 	epoch, now := s.liveViewers.epoch.Load(), s.livePings().Now()
-	var since time.Time
-	switch {
-	case within < 0 && !viewerSeesEveryRow(held):
-		since = now
-	case heldEpoch != epoch && viewerSeesEveryRow(held):
+	if heldEpoch != epoch && held.Open {
 		private, err := s.deps.PrivateWatch.AnyPrivate(asof.WithoutCut(ctx))
 		if err != nil {
 			return failed(err)
 		}
 		if !private {
-			socket.sight.Lock()
-			socket.viewerEpoch = epoch
-			socket.sight.Unlock()
-			return held, nil
+			if viewerSeesEveryRow(held) {
+				socket.sight.Lock()
+				socket.viewerEpoch = epoch
+				socket.sight.Unlock()
+				return held, nil
+			}
+			widened := held
+			widened.AnyPrivate = false
+			return s.takeViewer(socket, held, widened, epoch, now, event), nil
 		}
+	}
+	var since time.Time
+	switch {
+	case within < 0 && !viewerSeesEveryRow(held):
+		since = now
 	case heldEpoch != epoch:
 	case within <= 0 || viewerSeesEveryRow(held) || now.Sub(heldAt) < within:
 		return held, nil
@@ -398,9 +401,20 @@ func (s *server) refreshSightLocked(ctx context.Context, socket *liveSocket, eve
 	if err != nil {
 		return failed(err)
 	}
-	next := read.viewer
+	return s.takeViewer(socket, held, read.viewer, read.epoch, read.at, event), nil
+}
+
+// takeViewer installs next, as of epoch and at, as the viewer the socket holds in place of held,
+// and answers it. A viewer that sees otherwise than held, past what event explains (sightMoved),
+// moves the socket's sight (takeSight): once the socket holds it, no frame read under what the
+// caller saw before reaches the page; moved closes, which ends every events and agent subscription
+// the socket runs (behind); and the hub ends every delivery view the socket holds (behind), so the
+// page subscribes each again. A delivery view ends too when only the part of the viewer its key
+// holds changed, since the hub shares a view among the subscribers of one key. The caller holds
+// refreshing.
+func (s *server) takeViewer(socket *liveSocket, held, next model.Viewer, epoch uint64, at time.Time, event *model.Event) model.Viewer {
 	moved := sightMoved(held, next, event)
-	socket.takeSight(next, read.epoch, read.at, moved)
+	socket.takeSight(next, epoch, at, moved)
 	if moved || deliverySightKey(held) != deliverySightKey(next) {
 		s.deliveryHub.End(socket, liveEndedBehind)
 		signal(socket.hubEnded)
@@ -410,7 +424,7 @@ func (s *server) refreshSightLocked(ctx context.Context, socket *liveSocket, eve
 		// frame it sends from here on is of a view subscribed since: the generation settles.
 		socket.sightGen.Add(1)
 	}
-	return next, nil
+	return next
 }
 
 // letGoOfHubEnded drops the sub of every delivery view the socket holds once a resolution had the
