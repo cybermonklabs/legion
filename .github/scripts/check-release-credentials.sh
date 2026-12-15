@@ -18,9 +18,8 @@
 #    `cache-mode: none`, and (d) names the deploy key only as `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`
 #    (the dot form) in the step-level `env:` of a step whose `run:` calls the one push command
 #    (PUSH_COMMAND), `release-push.sh push-tag`, as a command and through the checkout's own copy
-#    (behind `$GITHUB_WORKSPACE/`, as below), and nothing else (the listener's step also runs
-#    `push-pin` there, which pushes its release-pin/<tag> branch with the same key); the workflow's
-#    `env:` reaches every job, so the key there is never allowed.
+#    (behind `$GITHUB_WORKSPACE/`, as below), and nothing else; the workflow's `env:` reaches every
+#    job, so the key there is never allowed.
 # 2. A build job — one that runs dependency code — holds none of those five write scopes and no
 #    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
 #    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
@@ -213,8 +212,8 @@ NOT_DEPENDENCY_SCRIPTS = (RELEASE_PUSH, PRIVATE_NAMES_CHECK)
 # the checkout, wherever its step runs.
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
-# The release-push.sh command a step holding the deploy key must run: a release pushes its tag
-# (and, in the listener's release, the release-pin/<tag> branch, push-pin, beside it).
+# The one release-push.sh command a step holding the deploy key may run: a release pushes its
+# tag, and nothing else pushes.
 PUSH_COMMAND = "release-push.sh push-tag"
 # The workflows this check reads, in this order: a workflow joins the check here.
 WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE]

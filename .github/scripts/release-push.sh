@@ -209,13 +209,15 @@
 #            $GITHUB_SHA, write the commit that moves PREVIOUS_RELEASE_COMMIT
 #            of packages/envoy/scripts/dispatch-build-pins.txt to $GITHUB_SHA,
 #            on $GITHUB_SHA, with git's plumbing alone (no checkout, index or
-#            work tree of the clone is written), and push it to the branch
-#            release-pin/<tag> as push-tag pushes a tag, with the deploy key.
-#            It opens no pull request: a workflow's token may not, and INFRA's
-#            controller opens the pull request from release-pin/<tag>
-#            (INFRA-7803's spec, "Who moves the pins"). A file with no single
-#            PREVIOUS_RELEASE_COMMIT line, a tag this clone lacks and a tag on
-#            another commit are each an ::error::, with nothing pushed. The
+#            work tree of the clone is written), and push it over HTTPS to the
+#            branch release-pin/<tag> with $GH_TOKEN, the job's GITHUB_TOKEN
+#            (contents: write), never the deploy key. The token reaches git
+#            through its environment (GIT_CONFIG_*), in no argument and no
+#            file. It opens no pull request: INFRA's controller opens the pull
+#            request from release-pin/<tag> (INFRA-7803's spec, "Who moves the
+#            pins"). A file with no single PREVIOUS_RELEASE_COMMIT line, a tag
+#            this clone lacks, a tag on another commit, and no GH_TOKEN or
+#            GITHUB_REPOSITORY, are each an ::error::, with nothing pushed. The
 #            commit's author is github-actions[bot], its dates the release
 #            commit's, so a re-run writes the same commit and its push changes
 #            nothing; its message names the release.
@@ -1658,8 +1660,11 @@ case "$command" in
     is_commit_sha "$pinned" ||
       fail_error "$pins at $GITHUB_SHA gives PREVIOUS_RELEASE_COMMIT no single commit of 40 lower-case hex"
     message="test(dispatch): the two-build tests' previous release is $tag"
-    # Before the deploy key is written at all, as push-tag: the branch's name and the commit's
-    # message are what this write puts on GitHub beside the moved line.
+    [ -n "${GH_TOKEN:-}" ] ||
+      fail_error "GH_TOKEN holds the job's GITHUB_TOKEN (contents: write) to push the branch with; it is unset or empty."
+    [ -n "${GITHUB_REPOSITORY:-}" ] || fail_error "GITHUB_REPOSITORY names the repository to push to; it is unset or empty."
+    # Before anything is written: the branch's name and the commit's message are what this write
+    # puts on GitHub beside the moved line.
     leak_guard 'the pin push' -- "release-pin/$tag" "$message"
     blob=$(printf '%s\n' "$text" | sed "s/^PREVIOUS_RELEASE_COMMIT=.*/PREVIOUS_RELEASE_COMMIT=$GITHUB_SHA/" |
       git hash-object -w --stdin) || fail_error "writing the moved $pins failed"
@@ -1675,8 +1680,14 @@ case "$command" in
     commit=$(GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date \
       git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
       commit-tree "$tree" -p "$GITHUB_SHA" -m "$message") || fail_error "writing the commit failed"
-    deploy_key_env
-    git push "$remote" "$commit:refs/heads/release-pin/$tag"
+    # The token reaches git through its environment, after any configuration the caller gives
+    # there: an argument is in every process listing, and a file outlives the push. export and
+    # printf are builtins, so no program's arguments hold it either.
+    n=${GIT_CONFIG_COUNT:-0}
+    export "GIT_CONFIG_KEY_$n=http.https://github.com/.extraheader" \
+      "GIT_CONFIG_VALUE_$n=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+    export GIT_CONFIG_COUNT=$((n + 1))
+    git push "https://github.com/$GITHUB_REPOSITORY.git" "$commit:refs/heads/release-pin/$tag"
     echo "pushed release-pin/$tag at $commit, which moves PREVIOUS_RELEASE_COMMIT from $pinned to $GITHUB_SHA"
     ;;
   check-built)

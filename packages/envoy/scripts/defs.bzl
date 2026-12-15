@@ -38,8 +38,13 @@ it is tagged requires-network.
 
 dispatch_tree_build: this tree's own build, laid out as build-dispatch-build.sh lays out an earlier
 one, from Bazel outputs of this tree (the server, the web app, the `dispatch` command bundle) and its
-source files (pmdoc's corpus and block manifest, text's reference-form fixtures), stamped with a
-commit the BUILD file gives: the earlier build of a scenario that pairs this tree with itself.
+source files (pmdoc's corpus and block manifest, text's reference-form fixtures), its server and
+COMMIT stamped with a commit the BUILD file gives: the earlier build of a scenario that pairs this
+tree with itself. One part differs from build-dispatch-build.sh's layout: the web app is the one
+the browser targets serve (//packages/dispatch:web_dist), whose entry chunk carries the stamp
+`bazel`, not that commit. No two-build row reads a web app's stamp (they read only whether its
+scripts name schema_creatable, pageSendsCreatable), and a second web build stamped otherwise would
+build the same app twice on every change to it.
 """
 
 load("@rules_itest//:itest.bzl", "service_test")

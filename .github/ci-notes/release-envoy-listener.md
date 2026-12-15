@@ -467,17 +467,20 @@ The cacheable two-build tests (//packages/envoy/cmd/dispatch:dispatch_twobuild_p
 its next-release rows) run beside the release that packages/envoy/scripts/dispatch-build-pins.txt
 pins as PREVIOUS_RELEASE_COMMIT, built by Bazel from that commit, so Bazel reuses their result
 while nothing they read changes. A release must move that pin, or the tests keep pairing the
-change with an older release. So once the tag is pushed, `release-push.sh push-pin <tag>` writes
-the one commit that moves the line to this release's commit, on that commit, and pushes it to the
-branch release-pin/<tag> with the same deploy key, in the same step: the only step that holds the
-key (check-release-credentials.sh rule 1). It opens no pull request. A workflow's GITHUB_TOKEN
-may not open one without the repository setting that also lets workflows approve pull requests;
-INFRA's controller opens the pull request from release-pin/<tag>, as INFRA-7803's spec ("Who
-moves the pins") says. Its merge reruns the tests once against the new release; the merge group
-keeps no guard that refuses a stale pin. Until it merges, the scheduled run's
-dispatch_twobuild_newest_release_test still compares main with the newest release in its history,
-uncached, and the release dispatch below compares the release with the one before it. A refused
-pin push warns and leaves the release whole; the step's re-run pushes the same commit again.
+change with an older release. So once the release is published, `release-push.sh push-pin <tag>`
+writes the one commit that moves the line to this release's commit, on that commit, and pushes it
+to the branch release-pin/<tag> over HTTPS with the job's GITHUB_TOKEN, which contents: write lets
+push a branch. The deploy key stays in the tag step alone (check-release-credentials.sh rule 1),
+so the pin push adds nothing to what that key pushes. The token reaches git through its
+environment, as the extra
+header for https://github.com/, in no argument and no file (release-push.test.sh reads where it
+went). It opens no pull request: INFRA's controller opens the pull request from release-pin/<tag>,
+as INFRA-7803's spec ("Who moves the pins") says. Its merge reruns the tests once against the new
+release; the merge group keeps no guard that refuses a stale pin. Until it merges, the scheduled
+run's dispatch_twobuild_newest_release_test still compares main with the newest release in its
+history, uncached, and the release dispatch below compares the release with the one before it. A
+refused pin push warns and leaves the release whole; a re-run of the job writes the same commit
+and pushes it again.
 
 ## Why release_publish dispatches the release comparison at the tag it pushed
 
