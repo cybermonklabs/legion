@@ -653,7 +653,6 @@ GROUPS = [
     ],
     [
         "TestABatchAnswerReadsTheHeadsRollupOnlyForTheHeadItNames",
-        "TestABootEnablesStreamPasses",
         "TestABootKeepsEachIssueWhoseWorkspaceTheRuntimeMayStillHold",
         "TestABootListingsRootOnARepositoryWhoseReadFailedIsAdmittedOnceItIsServed",
         "TestABootOpensTheRunTheReleaseBeforeStartedSoItsAgentsCompletionWaitsForItsStream",

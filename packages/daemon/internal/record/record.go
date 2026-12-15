@@ -4632,11 +4632,15 @@ type Store interface {
 	// KeepLateCount keeps what the end of a run counted where it lacked a launch's final totals,
 	// replacing the count kept under the same record id.
 	KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount) error
-	// DropStaleLateCounts drops each late count kept more than LateCountKept ago and answers them.
-	DropStaleLateCounts(ctx context.Context, tx pgx.Tx) ([]LateCount, error)
+	// DropStaleLateCounts drops each late count of project kept more than LateCountKept ago and
+	// answers them; several projects' daemons share one database, so it drops only project's rows.
+	DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
 	// LateCountsAwaiting is each late count that awaits the final totals of the launch key, locked
 	// for the rest of tx.
 	LateCountsAwaiting(ctx context.Context, tx pgx.Tx, key LaunchKey) ([]LateCount, error)
+	// PendingLateCounts is every late count of project, locked for the rest of tx: the boot counts
+	// those a stop between a final's write and its count left waiting (workflow's CountStoredFinals).
+	PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
 	// DropLateCount drops the late count kept under the record id.
 	DropLateCount(ctx context.Context, tx pgx.Tx, id string) error
 	// StepAgentClaims is each claim not retired whose agent a fact of issue can start or end a

@@ -322,7 +322,7 @@ func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 		return totalsOf(modelA, shimwire.ModelCount{Model: modelA, Calls: calls})
 	}
 	write := record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1, Kind: "step", Role: "planner",
-		Agent: "legion-legion-legion-208-planner", Generation: 1, SetModel: new(modelA), Result: new("passed")}
+		Type: "plan", Agent: "legion-legion-legion-208-planner", Generation: 1, SetModel: new(modelA), Result: new("passed")}
 	awaited := []launchSpan{{setModel: modelA, start: totals(1)}, {setModel: modelA, start: fromZero, end: totals(1)}}
 	awaits := []record.AwaitedEnd{{Span: 0, Generation: 2}}
 	known := write
@@ -350,7 +350,7 @@ func TestAnEndKeepsALateCountOnlyForMissingFinalTotals(t *testing.T) {
 				return
 			}
 			identity := record.StepRecord{ID: write.ID, Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role,
-				Agent: write.Agent, Generation: write.Generation}
+				Type: write.Type, Agent: write.Agent, Generation: write.Generation}
 			if count.Issue != "LEGION-208" || !reflect.DeepEqual(count.Record, identity) || !count.SetModelWritten ||
 				!slices.Equal(count.Awaits, awaits) || len(count.Spans) != 2 || count.Spans[0].End != nil || count.Spans[1].End == nil {
 				t.Fatalf("lateCountOf = %+v, want the record's identity alone, the set model written, the awaited span with no end", count)
@@ -369,7 +369,7 @@ func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 	logged := &testlog.Buffer{}
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
 	const agent = "legion-legion-legion-208-planner"
-	stale := record.LateCount{Issue: "LEGION-208",
+	stale := record.LateCount{Project: "LEGION", Issue: "LEGION-208",
 		Record: record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1, Kind: "step", Role: "planner", Agent: agent, Generation: 1},
 		Spans:  []record.CountSpan{{SetModel: modelA, Start: &shimwire.Totals{}}}, Awaits: []record.AwaitedEnd{{Span: 0, Generation: 2}}}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -387,7 +387,7 @@ func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 	var lines []map[string]any
 	for line := range strings.SplitSeq(logged.String(), "\n") {
 		var entry map[string]any
-		if line == "" || json.Unmarshal([]byte(line), &entry) != nil || entry["msg"] != "workflow: a step's late count is dropped, the final totals it awaited not kept within its bound, so its record does not know its calls" {
+		if line == "" || json.Unmarshal([]byte(line), &entry) != nil || entry["msg"] != "workflow: a step's late count is dropped, the final totals it awaited are still missing, so its record does not know its calls" {
 			continue
 		}
 		lines = append(lines, entry)
@@ -409,7 +409,8 @@ func TestAStaleLateCountIsDroppedWithALine(t *testing.T) {
 
 func lateCountFixture() record.LateCount {
 	return record.LateCount{
-		Issue: "LEGION-208",
+		Project: "LEGION",
+		Issue:   "LEGION-208",
 		Record: record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 1,
 			Kind: "step", Role: "planner", Agent: "legion-legion-legion-208-planner", Generation: 1},
 		Spans: []record.CountSpan{
@@ -464,6 +465,66 @@ func TestAStaleCountRecoversAfterItsCountTransactionRollsBack(t *testing.T) {
 	}
 	if strings.Contains(logged.String(), LateCountDroppedLine) {
 		t.Fatalf("a count with its final totals already kept was logged as dropped: %s", logged.String())
+	}
+}
+
+// A count whose final totals were kept while nothing counted them is written at the daemon's next
+// start (CountStoredFinals), without a later final of its agent to trigger the count.
+func TestCountStoredFinalsWritesAPendingCountFromTheStore(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	count := lateCountFixture()
+	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
+	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
+	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
+			return err
+		}
+		return record.NewStore().KeepFinal(t.Context(), tx, key, final, "")
+	})
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.CountStoredFinals(ctx, tx)
+	}); err != nil {
+		t.Fatalf("count the stored finals at boot: %v", err)
+	}
+	writes := stepWrites(t, pool, count.Issue)
+	want := answered(record.ModelCalls{Model: modelA, Calls: 2})
+	if len(writes) != 1 || writes[0].ID != count.Record.ID || !reflect.DeepEqual(writes[0].Answers, want) {
+		t.Fatalf("writes after the boot pass = %+v, want one write of %v", writes, want)
+	}
+	var kept int
+	if err := pool.QueryRow(t.Context(), `select count(*) from step_late_counts`).Scan(&kept); err != nil {
+		t.Fatalf("read the late counts: %v", err)
+	}
+	if kept != 0 {
+		t.Fatalf("after the boot pass %d late counts stay, want none", kept)
+	}
+}
+
+// A boot pass leaves a count whose final totals are not yet kept untouched.
+func TestCountStoredFinalsLeavesACountStillWaiting(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	count := lateCountFixture()
+	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
+	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().KeepLateCount(t.Context(), tx, count) })
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.CountStoredFinals(ctx, tx)
+	}); err != nil {
+		t.Fatalf("count the stored finals at boot: %v", err)
+	}
+	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
+		t.Fatalf("the boot pass wrote %+v for a count still waiting, want nothing", writes)
+	}
+	var kept int
+	if err := pool.QueryRow(t.Context(), `select count(*) from step_late_counts`).Scan(&kept); err != nil {
+		t.Fatalf("read the late counts: %v", err)
+	}
+	if kept != 1 {
+		t.Fatalf("the boot pass left %d late counts, want the one still waiting", kept)
 	}
 }
 
@@ -601,5 +662,90 @@ func TestAStaleCountReportsOnlyTheFinalTotalsStillMissing(t *testing.T) {
 	}
 	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
 		t.Fatalf("the partially recovered count wrote %+v, want no known answers", writes)
+	}
+}
+
+// A repeated frame cannot replace the first final totals the store kept.
+func TestALateCountUsesTheStoredFinalInsteadOfARepeatedFrame(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	count := lateCountFixture()
+	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
+	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
+	kept := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
+	repeated := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 5))}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
+			return err
+		}
+		return record.NewStore().KeepFinal(t.Context(), tx, key, kept, "")
+	})
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.CountLateFinal(ctx, tx, key, repeated)
+	}); err != nil {
+		t.Fatalf("count the repeated frame: %v", err)
+	}
+	writes := stepWrites(t, pool, count.Issue)
+	want := answered(record.ModelCalls{Model: modelA, Calls: 2})
+	if len(writes) != 1 || !reflect.DeepEqual(writes[0].Answers, want) {
+		t.Fatalf("writes after the repeated frame = %+v, want the stored final's %v", writes, want)
+	}
+}
+
+// A final's set model takes precedence over the start's, as it does at an ordinary end.
+func TestALateCountUsesTheFinalsSetModel(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	count := lateCountFixture()
+	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
+	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
+	final := record.LaunchRead{Totals: *totalsOf(modelB, calls(modelB, 2))}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
+			return err
+		}
+		return record.NewStore().KeepFinal(t.Context(), tx, key, final, "")
+	})
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.CountLateFinal(ctx, tx, key, final)
+	}); err != nil {
+		t.Fatalf("count the final: %v", err)
+	}
+	writes := stepWrites(t, pool, count.Issue)
+	if len(writes) != 1 || writes[0].SetModel == nil || *writes[0].SetModel != modelB {
+		t.Fatalf("writes after the final = %+v, want its set model %s", writes, modelB)
+	}
+}
+
+// A final that cannot be counted must not make the pending count disappear without a reason.
+func TestAnUncountableLateFinalIsNotDroppedSilently(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	logged := &testlog.Buffer{}
+	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
+	count := lateCountFixture()
+	count.Spans, count.Awaits = count.Spans[:1], count.Awaits[:1]
+	key := record.LaunchKey{Claim: claim.Token(count.Record.Agent), Generation: 2}
+	final := record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 2))}
+	final.Totals.OutsideForm = 1
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := record.NewStore().KeepLateCount(t.Context(), tx, count); err != nil {
+			return err
+		}
+		return record.NewStore().KeepFinal(t.Context(), tx, key, final, "")
+	})
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return engine.CountLateFinal(ctx, tx, key, final)
+	}); err != nil {
+		t.Fatalf("count the final: %v", err)
+	}
+	if !strings.Contains(logged.String(), "its kept totals cannot be counted") ||
+		!strings.Contains(logged.String(), count.Issue) || !strings.Contains(logged.String(), count.Record.ID) {
+		t.Fatalf("the uncountable final logged %s, want a warning naming the reason, issue and step", logged.String())
+	}
+	if writes := stepWrites(t, pool, count.Issue); len(writes) != 0 {
+		t.Fatalf("the uncountable final wrote %+v, want no known answers", writes)
 	}
 }

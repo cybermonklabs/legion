@@ -1551,10 +1551,10 @@ const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 // gives no totals writes one line at once, with its reason and how long it waited on the read's
 // clock, and so does each write of final totals the bound left under way (awaitKept). Each answer
 // is stamped with that clock's time. It answers the reads that gave totals.
-func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) workflow.FactReads {
+func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
-		return nil
+		return nil, nil
 	}
 	sup := r.supervisor
 	clock := w.readClock()
@@ -1588,6 +1588,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 	}
 	under := sup.finals.underWay(agents)
 	reads := workflow.FactReads{}
+	var pending workflow.FactPendingFinals
 	if len(launches) > 0 || len(gone) > 0 || len(under) > 0 {
 		bounded, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
@@ -1627,12 +1628,18 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 			case <-bounded.Done():
 			}
 		}
+		if len(follow) > 0 {
+			pending = workflow.FactPendingFinals{}
+			for _, write := range follow {
+				pending[write.key] = true
+			}
+		}
 		w.awaitKept(bounded, follow, clock, started)
 	}
 	if w.totalsRead != nil {
 		w.totalsRead(agents, reads)
 	}
-	return reads
+	return reads, pending
 }
 
 // readClock is the clock of each read of an agent's totals and each wait for final totals:

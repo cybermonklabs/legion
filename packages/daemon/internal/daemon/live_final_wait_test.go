@@ -1,0 +1,102 @@
+// A fact's read of its agents' totals marks a live launch's final totals as on the way
+// (workflow.FactPendingFinals) where the shim refused the read because the harness exited, or where
+// the launch's connection was gone and the stream's pump has taken its frames. A step's end awaits
+// such a launch and counts its late final totals (workflow's stepSpans). A read that merely ran out
+// its bound marks nothing: a timeout is not proof the harness exited, and awaiting a launch that
+// still runs would count calls it makes after the step's end. The planner's machine records its
+// process at generation 2, so the launch the mark names is still live.
+package daemon
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+// liveFinalLaunch is the live launch the planner's machine records a process at (newTotalsWalk).
+var liveFinalLaunch = record.LaunchKey{Claim: totalsPlanner, Generation: 2}
+
+func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
+	t.Parallel()
+	// A read the shim refuses because the harness exited is followed by the launch's final totals.
+	// Here they are already kept, so the read goes on at once and marks the live launch.
+	t.Run("a read refused as the harness exited marks the launch", func(t *testing.T) {
+		refused := func(context.Context) (runtime.LaunchTotals, error) {
+			return runtime.LaunchTotals{}, &stream.RefusedError{Claim: totalsPlanner, Command: shimwire.TypeModelTotals, Reason: shimwire.ModelTotalsExited}
+		}
+		walk := newTotalsWalk(t, refused)
+		// The final totals the refused read follows are kept while the claim still records the
+		// process at generation 2.
+		walk.sup.finals.begin(liveFinalLaunch)()
+		reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner})
+		if _, _, ok := readOf(reads, totalsPlanner); ok {
+			t.Fatalf("the refused read gave totals %+v, want none", reads)
+		}
+		if !pending[liveFinalLaunch] {
+			t.Fatalf("the refused-exited read did not mark the live launch's final totals on the way: %+v", pending)
+		}
+	})
+	// A launch with no connection waits for the final totals the stream read, once the pump has
+	// taken its frames. That launch is marked too.
+	t.Run("a launch with no connection the pump passed is marked", func(t *testing.T) {
+		walk := newTotalsWalk(t, nil)
+		asked, passed := make(chan struct{}), make(chan struct{})
+		walk.sup.streamPassed = func() <-chan struct{} { close(asked); return passed }
+		type result struct {
+			reads   workflow.FactReads
+			pending workflow.FactPendingFinals
+		}
+		done := make(chan result, 1)
+		go func() {
+			reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner})
+			done <- result{reads, pending}
+		}()
+		testwait.Receive(t, "the fact's ask for the stream's mark", asked)
+		end := walk.sup.finals.begin(liveFinalLaunch)
+		close(passed)
+		testwait.Receive(t, "the fact's wait for the final totals", walk.waits())
+		end()
+		got := testwait.Receive(t, "the fact's read once the final totals were kept", done)
+		if !got.pending[liveFinalLaunch] {
+			t.Fatalf("a gone connection the pump passed did not mark the live launch's final totals on the way: %+v", got.pending)
+		}
+	})
+	// A read that never answers ends at its bound. A timeout is not a refusal, so no final totals
+	// are marked on the way: the launch may still run.
+	t.Run("a read that times out at its bound marks nothing", func(t *testing.T) {
+		started := make(chan struct{})
+		blocked := func(ctx context.Context) (runtime.LaunchTotals, error) {
+			close(started)
+			<-ctx.Done()
+			return runtime.LaunchTotals{}, context.Cause(ctx)
+		}
+		walk := newTotalsWalk(t, blocked)
+		type result struct {
+			reads   workflow.FactReads
+			pending workflow.FactPendingFinals
+		}
+		done := make(chan result, 1)
+		go func() {
+			reads, pending := walk.w.readTotals(t.Context(), []claim.Token{totalsPlanner})
+			done <- result{reads, pending}
+		}()
+		testwait.Receive(t, "the planner's read to start", started)
+		if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
+			t.Fatalf("%d bounds armed while the read waits, want one", readBoundsArmed(walk.clock))
+		}
+		walk.clock.advance(streamDrainBound)
+		walk.clock.fire(streamDrainBound)
+		got := testwait.Receive(t, "the fact's read after its bound fired", done)
+		if len(got.pending) != 0 {
+			t.Fatalf("a read that ran out its bound marked %+v on the way, want nothing: a timeout does not prove the harness exited", got.pending)
+		}
+	})
+}

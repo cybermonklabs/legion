@@ -15,10 +15,11 @@ import (
 // counted from a launch's final totals kept after that step's end (CountLateFinal).
 const LateCountLine = "workflow: a step's record counts the final totals of a launch kept after its end"
 
-// LateCountDroppedLine is the message the daemon logs, at Warn, for each late count it drops
-// because the final totals it awaited were not kept within record.LateCountKept
-// (dropStaleLateCounts). The step's record keeps saying that it does not know its calls.
-const LateCountDroppedLine = "workflow: a step's late count is dropped, the final totals it awaited not kept within its bound, so its record does not know its calls"
+// LateCountDroppedLine is the warning for a stale count still missing final totals at its drop.
+const LateCountDroppedLine = "workflow: a step's late count is dropped, the final totals it awaited are still missing, so its record does not know its calls"
+
+// LateCountUncountableLine is the warning for a stale count whose kept totals cannot be counted.
+const LateCountUncountableLine = "workflow: a step's late count is dropped, its kept totals cannot be counted, so its record does not know its calls"
 
 // dropStaleLateCounts resolves each late count kept more than record.LateCountKept ago from the
 // final totals the store now holds (applyCommittedFinals): a count whose awaited launches all have
@@ -28,7 +29,7 @@ const LateCountDroppedLine = "workflow: a step's late count is dropped, the fina
 // LateCountDroppedLine naming only the launches whose final totals are still missing, the step,
 // the agent and the bound; its record keeps saying it does not know its calls.
 func (e *Engine) dropStaleLateCounts(ctx context.Context, tx pgx.Tx) error {
-	dropped, err := e.store.DropStaleLateCounts(ctx, tx)
+	dropped, err := e.store.DropStaleLateCounts(ctx, tx, e.cfg.Project)
 	if err != nil {
 		return err
 	}
@@ -38,21 +39,30 @@ func (e *Engine) dropStaleLateCounts(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		if len(missing) == 0 {
-			if err := e.writeLateAnswers(ctx, tx, count, spans); err != nil {
+			written, err := e.writeLateAnswers(ctx, tx, count, spans)
+			if err != nil {
 				return err
+			}
+			if !written {
+				e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits)
 			}
 			continue
 		}
-		awaited := make([]uint64, 0, len(missing))
-		for _, end := range missing {
-			awaited = append(awaited, end.Generation)
-		}
-		store.OnCommit(ctx, func() {
-			e.log.Warn(LateCountDroppedLine, "issue", count.Issue, "step", count.Record.ID, "agent", count.Record.Agent,
-				"awaited", awaited, "bound", record.LateCountKept)
-		})
+		e.logDroppedCount(ctx, count, LateCountDroppedLine, missing)
 	}
 	return nil
+}
+
+// logDroppedCount names the record, agent, awaited generations and bound after the drop commits.
+func (e *Engine) logDroppedCount(ctx context.Context, count record.LateCount, message string, ends []record.AwaitedEnd) {
+	awaited := make([]uint64, 0, len(ends))
+	for _, end := range ends {
+		awaited = append(awaited, end.Generation)
+	}
+	store.OnCommit(ctx, func() {
+		e.log.Warn(message, "issue", count.Issue, "step", count.Record.ID, "agent", count.Record.Agent,
+			"awaited", awaited, "bound", record.LateCountKept)
+	})
 }
 
 // applyCommittedFinals is count's launches with the final totals the store now holds ended onto
@@ -88,21 +98,21 @@ func (e *Engine) applyCommittedFinals(ctx context.Context, tx pgx.Tx, count reco
 		span := &spans[awaited.Span]
 		final := launch.Final.Totals
 		span.end = &final
-		if span.setModel == "" {
+		// The final's set model is what the launch was set to when it ended, as an end in time
+		// takes it (stepSpans). It takes precedence over the start's, which an earlier launch's.
+		if final.SetModel != "" {
 			span.setModel = final.SetModel
 		}
 	}
 	return spans, missing, nil
 }
 
-// writeLateAnswers writes count's answers onto its record where they are known (countStep), and
-// logs LateCountLine; it writes nothing where they are not, which no path that calls it reaches,
-// since it is called only once every awaited launch's final totals are in (dropStaleLateCounts).
-// The record's late count is already dropped by the caller.
-func (e *Engine) writeLateAnswers(ctx context.Context, tx pgx.Tx, count record.LateCount, spans []launchSpan) error {
+// writeLateAnswers writes count's answers where they can be counted and reports whether it wrote.
+// The caller has already dropped the late count in the same transaction.
+func (e *Engine) writeLateAnswers(ctx context.Context, tx pgx.Tx, count record.LateCount, spans []launchSpan) (bool, error) {
 	setModel, answers := countStep(spans)
 	if answers == nil {
-		return nil
+		return false, nil
 	}
 	write := count.Record
 	write.Answers = answers
@@ -110,17 +120,20 @@ func (e *Engine) writeLateAnswers(ctx context.Context, tx pgx.Tx, count record.L
 		write.SetModel = &setModel
 	}
 	if err := e.enqueue(ctx, tx, count.Issue, write); err != nil {
-		return err
+		return false, err
 	}
 	e.logOnCommit(ctx, LateCountLine, "issue", count.Issue, "step", write.ID, "agent", count.Record.Agent)
-	return nil
+	return true, nil
 }
 
 // lateCountOf is the late count of the end of a run whose record is write and whose launches are
-// spans, where awaits are the launches that ended with no end (stepSpans): the end does not know
-// the run's answers only because those launches' final totals are not kept yet. ok is false where
-// the end knows the answers, no launch awaits its final totals, or a launch with no start, or one
-// still starting, leaves the answers unknown whatever final totals come.
+// spans, where awaits are the launches whose final totals are not kept at the end (stepSpans): a
+// launch that ended with no end, or one still live whose final totals are on the way. The end does
+// not know the run's answers only because those launches' final totals are not kept yet. ok is
+// false where the end knows the answers, no launch awaits its final totals, a launch with no start or one
+// still starting leaves the answers unknown whatever final totals come, or a launch the end does
+// know already makes the count uncountable (keepingPointless), so no final totals would complete
+// it.
 func lateCountOf(issue string, write record.StepRecord, spans []launchSpan, awaits []record.AwaitedEnd) (record.LateCount, bool) {
 	if write.Answers != nil || len(awaits) == 0 {
 		return record.LateCount{}, false
@@ -139,6 +152,9 @@ func lateCountOf(issue string, write record.StepRecord, spans []launchSpan, awai
 	if open != len(awaits) {
 		return record.LateCount{}, false
 	}
+	if keepingPointless(spans) {
+		return record.LateCount{}, false
+	}
 	return record.LateCount{
 		Issue: issue,
 		Record: record.StepRecord{ID: write.ID, Task: write.Task, Step: write.Step, Kind: write.Kind, Role: write.Role,
@@ -149,17 +165,35 @@ func lateCountOf(issue string, write record.StepRecord, spans []launchSpan, awai
 	}, true
 }
 
-// CountLateFinal counts each run whose end awaited final, the final totals of the launch key, now
-// kept (record.Store.LateCountsAwaiting): that launch's span ends at them. A run that still awaits
-// another launch keeps its count with this launch ended. A run that awaits no other launch drops
-// its count, and where its answers are now known, it writes them onto its record: its identity and
-// its answers, with its set model where its end wrote none. Dispatch keeps every field a write
-// leaves out, and the end wrote no answers, so this write adds them (record.StepRecord).
+// keepingPointless is whether the launches a run already knows the ends of make its answers
+// unknown whatever final totals its awaited launches bring: a count whose final totals would never
+// complete it. It ends each awaited launch at its own start, which adds no call and no model, and
+// asks whether that still gives no answers (countStep). An awaited launch that adds nothing cannot
+// turn an uncountable run countable, so a nil there is the known launches' own doing.
+func keepingPointless(spans []launchSpan) bool {
+	probe := make([]launchSpan, len(spans))
+	for i, span := range spans {
+		probe[i] = span
+		if probe[i].end == nil {
+			probe[i].end = span.start
+		}
+	}
+	_, answers := countStep(probe)
+	return answers == nil
+}
+
+// CountLateFinal counts each run whose end awaited the launch key, whose final totals are now
+// kept. It reads every awaited launch's final totals from the store (applyCommittedFinals), never
+// from the frame in hand: the store keeps the first final totals of a launch, so a repeated frame
+// cannot replace them. A run still awaiting another launch keeps its count with this launch ended.
+// A run awaiting no other launch drops its count and writes its answers onto its record where they
+// can be counted; where they cannot, the drop says so (LateCountUncountableLine) rather than
+// leaving the record unexplained.
 //
-// The daemon calls it once final is kept, in a transaction under the lock every fact takes
-// (internal/daemon's keepFinal), so a run's end either reads final or has kept its count before
-// this reads it. It first drops each count past its bound (dropStaleLateCounts).
-func (e *Engine) CountLateFinal(ctx context.Context, tx pgx.Tx, key record.LaunchKey, final record.LaunchRead) error {
+// The daemon calls it once those totals commit, in a transaction under the lock every fact takes
+// (internal/daemon's keepFinal), so a run's end either reads them or has kept its count before
+// this reads it. It first resolves each count past its bound (dropStaleLateCounts).
+func (e *Engine) CountLateFinal(ctx context.Context, tx pgx.Tx, key record.LaunchKey, _ record.LaunchRead) error {
 	if err := e.dropStaleLateCounts(ctx, tx); err != nil {
 		return err
 	}
@@ -168,53 +202,61 @@ func (e *Engine) CountLateFinal(ctx context.Context, tx pgx.Tx, key record.Launc
 		return err
 	}
 	for _, count := range counts {
-		spans := make([]launchSpan, len(count.Spans))
-		for i, span := range count.Spans {
-			spans[i] = launchSpan{setModel: span.SetModel, start: span.Start, end: span.End}
-		}
-		var left []record.AwaitedEnd
-		for _, awaited := range count.Awaits {
-			if awaited.Generation != key.Generation {
-				left = append(left, awaited)
-				continue
-			}
-			if awaited.Span < 0 || awaited.Span >= len(spans) {
-				return fmt.Errorf("count the late final totals of %s at %d into %s: the count awaits span %d of %d",
-					key.Claim, key.Generation, count.Record.ID, awaited.Span, len(spans))
-			}
-			span := &spans[awaited.Span]
-			span.end = new(final.Totals)
-			if span.setModel == "" {
-				span.setModel = final.Totals.SetModel
-			}
-		}
-		if len(left) > 0 {
-			count.Awaits = left
-			for i, span := range spans {
-				count.Spans[i].End = span.end
-				count.Spans[i].SetModel = span.setModel
-			}
-			if err := e.store.KeepLateCount(ctx, tx, count); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := e.store.DropLateCount(ctx, tx, count.Record.ID); err != nil {
+		if err := e.settleCount(ctx, tx, count); err != nil {
 			return err
 		}
-		setModel, answers := countStep(spans)
-		if answers == nil {
-			continue
-		}
-		write := count.Record
-		write.Answers = answers
-		if !count.SetModelWritten && setModel != "" {
-			write.SetModel = &setModel
-		}
-		if err := e.enqueue(ctx, tx, count.Issue, write); err != nil {
+	}
+	return nil
+}
+
+// CountStoredFinals settles each of project's pending late counts from the final totals the store
+// now holds (settleCount): a count whose awaited launches all have their final totals kept is
+// written, and one partly resolved keeps those ends. It is the boot's pass over the counts a stop
+// between a final's write and its count left waiting, which the triggered pass (CountLateFinal) and
+// the stale drop would otherwise reach only when a later final comes (internal/daemon's
+// recoverLateCounts).
+func (e *Engine) CountStoredFinals(ctx context.Context, tx pgx.Tx) error {
+	counts, err := e.store.PendingLateCounts(ctx, tx, e.cfg.Project)
+	if err != nil {
+		return err
+	}
+	for _, count := range counts {
+		if err := e.settleCount(ctx, tx, count); err != nil {
 			return err
 		}
-		e.logOnCommit(ctx, LateCountLine, "issue", count.Issue, "step", write.ID, "claim", string(key.Claim), "generation", key.Generation)
+	}
+	return nil
+}
+
+// settleCount applies the final totals the store now holds to count (applyCommittedFinals): a
+// count still awaiting a launch's final totals keeps the ends it has; a count awaiting none is
+// dropped and its answers written onto its record where they can be counted, else the drop says
+// its kept totals cannot be counted (LateCountUncountableLine).
+func (e *Engine) settleCount(ctx context.Context, tx pgx.Tx, count record.LateCount) error {
+	spans, missing, err := e.applyCommittedFinals(ctx, tx, count)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		if len(missing) == len(count.Awaits) {
+			return nil
+		}
+		for i, span := range spans {
+			count.Spans[i].End = span.end
+			count.Spans[i].SetModel = span.setModel
+		}
+		count.Awaits = missing
+		return e.store.KeepLateCount(ctx, tx, count)
+	}
+	if err := e.store.DropLateCount(ctx, tx, count.Record.ID); err != nil {
+		return err
+	}
+	written, err := e.writeLateAnswers(ctx, tx, count, spans)
+	if err != nil {
+		return err
+	}
+	if !written {
+		e.logDroppedCount(ctx, count, LateCountUncountableLine, count.Awaits)
 	}
 	return nil
 }

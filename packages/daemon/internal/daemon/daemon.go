@@ -1172,7 +1172,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if err := workflow.replayLaunches(settling, programbound.Of(&bootTimeout)); err != nil {
 				return err
 			}
-			return workflow.replayTerminal(settling, s.claims, programbound.Of(&bootTimeout))
+			if err := workflow.replayTerminal(settling, s.claims, programbound.Of(&bootTimeout)); err != nil {
+				return err
+			}
+			return workflow.recoverLateCounts(settling, programbound.Of(&bootTimeout))
 		}
 	}
 	go func() {

@@ -27,6 +27,7 @@ const LateCountKept = 10 * time.Minute
 // totals, and Awaits each such launch: its place in Spans and its generation. SetModelWritten says
 // the end wrote the run's set model, which a write of the late count then leaves out.
 type LateCount struct {
+	Project         string       `json:"project"`
 	Issue           string       `json:"issue"`
 	Record          StepRecord   `json:"record"`
 	Spans           []CountSpan  `json:"spans"`
@@ -51,6 +52,9 @@ type AwaitedEnd struct {
 
 // KeepLateCount keeps count, or replaces the one kept under its record's id.
 func (s *Postgres) KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount) error {
+	if count.Project == "" {
+		return fmt.Errorf("keep the late count of %s: it names no project", count.Record.ID)
+	}
 	encoded, err := json.Marshal(count)
 	if err != nil {
 		return fmt.Errorf("keep the late count of %s: %w", count.Record.ID, err)
@@ -62,19 +66,20 @@ func (s *Postgres) KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount
 		}
 		awaits = append(awaits, int64(awaited.Generation))
 	}
-	if _, err := tx.Exec(ctx, `insert into step_late_counts (id, issue, agent, awaits, count) values ($1, $2, $3, $4, $5)
+	if _, err := tx.Exec(ctx, `insert into step_late_counts (id, project, issue, agent, awaits, count) values ($1, $2, $3, $4, $5, $6)
 		on conflict (id) do update set awaits = excluded.awaits, count = excluded.count`,
-		count.Record.ID, count.Issue, count.Record.Agent, awaits, encoded); err != nil {
+		count.Record.ID, count.Project, count.Issue, count.Record.Agent, awaits, encoded); err != nil {
 		return fmt.Errorf("keep the late count of %s: %w", count.Record.ID, err)
 	}
 	return nil
 }
 
-// DropStaleLateCounts drops each late count kept more than LateCountKept ago, whose final totals
-// no longer come, and answers them, so the caller says what it dropped.
-func (s *Postgres) DropStaleLateCounts(ctx context.Context, tx pgx.Tx) ([]LateCount, error) {
-	rows, err := tx.Query(ctx, `delete from step_late_counts where kept_at < now() - make_interval(secs => $1) returning count`,
-		LateCountKept.Seconds())
+// DropStaleLateCounts drops each late count of project kept more than LateCountKept ago, whose
+// final totals no longer come, and answers them, so the caller says what it dropped. Several
+// projects' daemons share one database, so it reads and drops only its own project's rows.
+func (s *Postgres) DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error) {
+	rows, err := tx.Query(ctx, `delete from step_late_counts where project = $1 and kept_at < now() - make_interval(secs => $2) returning count`,
+		project, LateCountKept.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("drop the late counts older than %s: %w", LateCountKept, err)
 	}
@@ -115,6 +120,30 @@ func (s *Postgres) LateCountsAwaiting(ctx context.Context, tx pgx.Tx, key Launch
 		var count LateCount
 		if err := json.Unmarshal(encoded, &count); err != nil {
 			return nil, fmt.Errorf("decode a late count awaiting %s at %d: %w", key.Claim, key.Generation, err)
+		}
+		counts = append(counts, count)
+	}
+	return counts, rows.Err()
+}
+
+// PendingLateCounts is every late count of project, locked for the rest of tx: the boot's pass
+// over the counts a stop between a final's write and its count left waiting (workflow's
+// CountStoredFinals).
+func (s *Postgres) PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error) {
+	rows, err := tx.Query(ctx, `select count from step_late_counts where project = $1 order by id for update`, project)
+	if err != nil {
+		return nil, fmt.Errorf("read the pending late counts of %s: %w", project, err)
+	}
+	defer rows.Close()
+	var counts []LateCount
+	for rows.Next() {
+		var encoded []byte
+		if err := rows.Scan(&encoded); err != nil {
+			return nil, fmt.Errorf("read a pending late count of %s: %w", project, err)
+		}
+		var count LateCount
+		if err := json.Unmarshal(encoded, &count); err != nil {
+			return nil, fmt.Errorf("decode a pending late count of %s: %w", project, err)
 		}
 		counts = append(counts, count)
 	}

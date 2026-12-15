@@ -25,7 +25,7 @@ func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
 			awaits = append(awaits, AwaitedEnd{Span: i, Generation: generation})
 			spans = append(spans, CountSpan{SetModel: "stand-in/model", Start: &shimwire.Totals{}})
 		}
-		return LateCount{Issue: "LEGION-209", Spans: spans, Awaits: awaits, SetModelWritten: true,
+		return LateCount{Project: "LEGION", Issue: "LEGION-209", Spans: spans, Awaits: awaits, SetModelWritten: true,
 			Record: StepRecord{ID: id, Task: "default", Step: 1, Kind: "step", Role: "planner", Agent: string(agent), Generation: 1}}
 	}
 	awaiting := func(t *testing.T, tx pgx.Tx, key LaunchKey) []string {
@@ -75,7 +75,7 @@ func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
 			t.Fatalf("age the late count: %v", err)
 		}
 		must(t, store.KeepLateCount(t.Context(), tx, count(second, 2)))
-		dropped, err := store.DropStaleLateCounts(t.Context(), tx)
+		dropped, err := store.DropStaleLateCounts(t.Context(), tx, "LEGION")
 		must(t, err)
 		if want := count(first, 2); len(dropped) != 1 || !reflect.DeepEqual(dropped[0], want) {
 			t.Fatalf("the stale counts dropped = %+v, want the count older than %s alone: %+v", dropped, LateCountKept, want)

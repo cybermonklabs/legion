@@ -1,5 +1,5 @@
 kind: Fixed
-body: 'A step whose agent''s process died and came back counts the calls of the launch that died: a fact that ends the step first waits, at most 5 s, for the write of that launch''s final call counts. A write that lands after the step''s end is counted then: the daemon writes the calls onto the step''s record and logs `workflow: a step''s record counts the final totals of a launch kept after its end`. A wait that runs out logs `workflow: a fact goes on before a launch''s final totals were kept, so a step it ends counts that launch''s calls once they are`. A write that has not landed within 10 minutes is no longer awaited, and the daemon logs `workflow: a step''s late count is dropped, the final totals it awaited not kept within its bound, so its record does not know its calls` at Warn.'
+body: 'A step whose agent''s process died and came back counts the calls of the launch that died: a fact that ends the step first waits, at most 5 s, for the write of that launch''s final call counts, which could land after the step''s end and leave the record with no answers. A wait that runs out logs `workflow: a fact goes on before a launch''s final totals were kept, so a step it ends does not know that launch''s calls`.'
 time: 2026-12-14T11:57:12.438807924Z
 custom:
     Issue: pr9496

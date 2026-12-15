@@ -1,0 +1,138 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"net/url"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// countLateFinal's transaction takes the lock every fact holds (intake.SerializeFacts) until it
+// commits. It takes the pool's fact turn before it begins that transaction, so a count that waits
+// for the lock holds no pool connection while it waits (store.Pool.FactTurn): at most one count,
+// the one the turn let begin, holds a connection and waits on the lock. Here a foreign session
+// holds the fact lock and several counts of launches that ended at once run against it. While the
+// lock is held, exactly one of them holds a connection waiting on it; the rest wait for the turn,
+// holding none, so the number of pool connections queued on the fact lock stays one.
+//
+// The mutation that makes it fail: drop the FactTurn call from countLateFinal (begin the
+// transaction straight away, as before the fix). Then every count begins its transaction, takes a
+// connection and waits on the held lock, so this many connections queue on the lock at once and
+// the peak below is the number of counts, not one — which is the pool exhaustion S4 names: a burst
+// of ended launches holds every connection behind one long fact.
+func TestCountingLateFinalsWaitsForTheFactTurnWithoutHoldingAPoolConnection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// A pool large enough that, without the turn, every count can take a connection and wait on the
+	// lock — so the mutation's peak is the count, not the pool size — while the turn keeps it to one.
+	const counts = 4
+	const poolConns = 8
+
+	parsed, err := url.Parse(testpg.Clone(t, "legion_late_count_turn_test"))
+	if err != nil {
+		t.Fatalf("parse the clone's DSN: %v", err)
+	}
+	query := parsed.Query()
+	query.Set("pool_max_conns", strconv.Itoa(poolConns))
+	parsed.RawQuery = query.Encode()
+	dsn := parsed.String()
+
+	st, err := store.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+
+	// observer reads the database's lock waits from a session of its own, so it answers even when
+	// every connection of the count pool is held. A count waiting on the fact lock is a backend with
+	// an ungranted advisory lock; the foreign holder's lock is granted, so it is not counted.
+	observer := databaseSession(t, dsn, "legion late-count test observer")
+	factLockWaiters := func() int {
+		var n int
+		if err := observer.QueryRow(ctx, `select count(*) from pg_locks
+			where locktype = 'advisory' and not granted
+			  and database = (select oid from pg_database where datname = current_database())`).Scan(&n); err != nil {
+			t.Fatalf("read the fact-lock waiters: %v", err)
+		}
+		return n
+	}
+
+	// A foreign session holds the fact lock, as a long fact does, so every count queues behind it.
+	locker := databaseSession(t, dsn, "legion late-count test fact lock holder")
+	lockTx, err := locker.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the fact lock holder's transaction: %v", err)
+	}
+	defer func() { _ = lockTx.Rollback(ctx) }()
+	if err := intake.SerializeFacts(ctx, lockTx); err != nil {
+		t.Fatalf("take the fact lock: %v", err)
+	}
+
+	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	s := &supervision{
+		log:        quietLogger(),
+		supervisor: sup,
+		finalKept: func(context.Context, pgx.Tx, record.LaunchKey, record.LaunchRead) error {
+			return nil
+		},
+	}
+
+	read := record.LaunchRead{Totals: shimwire.Totals{}, At: time.Now()}
+	var done sync.WaitGroup
+	for i := range counts {
+		token, err := claim.NewToken("legion", fmt.Sprintf("LEGION-%d", i+1), claim.RolePlanner)
+		if err != nil {
+			t.Fatalf("mint a claim token: %v", err)
+		}
+		key := record.LaunchKey{Claim: token, Generation: 1}
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			s.countLateFinal(key, read)
+		}()
+	}
+
+	// The mechanism is engaged once a count reaches the held lock.
+	testwait.Eventually(t, "a late count to wait on the held fact lock", func() bool {
+		return factLockWaiters() >= 1
+	})
+
+	// Over a window, the turn keeps exactly one count holding a connection and waiting on the lock.
+	// Without the turn the other counts take connections and join the wait, so the peak is the count.
+	peak := 0
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if w := factLockWaiters(); w > peak {
+			peak = w
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if peak != 1 {
+		t.Fatalf("with %d late counts behind a held fact lock, %d pool connections were queued on the lock at once, want exactly 1: the turn keeps only its holder on a connection and the rest wait for the turn holding none", counts, peak)
+	}
+
+	// Freed, the counts take the lock in turn and finish; none is left holding a connection.
+	if err := lockTx.Rollback(ctx); err != nil {
+		t.Fatalf("release the fact lock: %v", err)
+	}
+	finished := make(chan struct{})
+	go func() { done.Wait(); close(finished) }()
+	testwait.Receive(t, "the late counts to finish once the fact lock is free", finished)
+	if w := factLockWaiters(); w != 0 {
+		t.Fatalf("%d pool connections still wait on the fact lock after the counts finished, want none", w)
+	}
+}

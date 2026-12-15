@@ -609,20 +609,40 @@ func (s *supervision) writeFinal(final stream.FinalTotals, key record.LaunchKey,
 // takes (intake.SerializeFacts) and bounded by keepFinalBound. A step's end runs under that lock
 // too, so it either read the final totals or kept its late count before this transaction reads
 // the counts. A failure is logged, and the step keeps not knowing its calls.
+//
+// It takes the pool's fact turn before it begins the transaction, as every fact does
+// (store.Pool.FactTurn, intake.ApplyFact). The transaction holds the fact lock until it commits,
+// so a connection taken before the turn would be held for the whole wait on the lock, and a burst
+// of ended launches — a pod's roles released, a pause — would hold every connection of the pool
+// behind one long fact, the cycle store.ErrNestedAcquire and FactTurn describe, and each count
+// would wait its bound (which feeds the end's own bound). The turn moves that wait out of the
+// pool: at most one count waits on the lock holding a connection. The launch's final write is
+// already kept before this runs (writeFinal in keepFinal), so a ctx that ends while it waits for
+// the turn — the bound passed, or the daemon stopping — leaves the line holding nothing, and the
+// count is retried the next time a final is kept or counted.
 func (s *supervision) countLateFinal(key record.LaunchKey, read record.LaunchRead) {
 	if s.finalKept == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(s.supervisor.ctx), keepFinalBound)
 	defer cancel()
+	notCounted := func(err error) {
+		s.log.Warn("worker stream: the steps that awaited a launch's final totals were not counted, so they do not know their calls",
+			"claim", string(key.Claim), "generation", key.Generation, "error", err)
+	}
+	turn, err := s.supervisor.store.Pool().FactTurn(ctx)
+	if err != nil {
+		notCounted(err)
+		return
+	}
+	defer turn()
 	if err := store.Transact(ctx, s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return err
 		}
 		return s.finalKept(ctx, tx, key, read)
 	}); err != nil {
-		s.log.Warn("worker stream: the steps that awaited a launch's final totals were not counted, so they do not know their calls",
-			"claim", string(key.Claim), "generation", key.Generation, "error", err)
+		notCounted(err)
 	}
 }
 
