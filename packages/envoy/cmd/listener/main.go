@@ -2814,9 +2814,10 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 
 	// 3. NATS — wait (within the HTTP deadline) for a self-health rebuild the monitor may still be
 	// running and for each loop pass that lists a KV bucket, whose watcher's consumer delete would
-	// otherwise race the drain. The monitor can end with its bind still in flight: the bus installs
-	// and drains a bind that finishes during the drain, or drains it itself after collection; a
-	// bind finishing after Close is unsubscribed (bus.Client.endBind).
+	// otherwise race the drain. The monitor can end with its bind still in flight. A successful bind
+	// that finishes before the drain starts installs a live subscription that the drain then takes;
+	// one that succeeds during collection is installed for the next pass, and one after collection
+	// drains itself (bus.Client.endBind). The connection's close ends a lookup still unanswered.
 	// Retire every cache's KV watchers, so their end reads as the shutdown it is rather than a
 	// watcher failure, and a reconnect hook still running cannot arm a new one; then drain
 	// in-flight deliveries without reconnecting, end the retired watchers and delete their
