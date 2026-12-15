@@ -51,9 +51,11 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   check runs, the tree check's CI dispatches and cancels, and the queue entries and removals. Each
   write mints a token of that App that names one repository and holds only the permission the
   write needs: Checks write, Actions write, Contents write, or Contents write with Pull requests
-  write for a queue write, and Contents write with Workflows write for a staging push of a
-  workflow change ("Exact groups and staging refs", below). The App needs those writes granted on
-  each repository the bot lands in.
+  write for a queue write, and Contents write with Workflows write for a staging push whose
+  member's file list does not show it changes no workflow ("Exact groups and staging refs",
+  below). In stage and land mode the App needs every one of those writes granted on each
+  repository the bot lands in, Workflows write included: without it the bot starts no staging and
+  logs `dispatch: merge bot: staging needs Workflows: write`.
   The bot's reads stay on Dispatch's own App and take the bot's own check runs and queue events to
   be the bot App's. The staging worker fetches with the push token too. With none of the three set,
   the bot writes as Dispatch's own App. A ruleset that requires `merge-bot` from one App passes only
