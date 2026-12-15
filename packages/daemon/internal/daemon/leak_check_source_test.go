@@ -49,9 +49,8 @@ var leakCheckTarballRoute = "/repos/" + leakCheckSetting.Repository.String() + "
 var leakCheckReadSet = map[string]string{"contents": "read", "pull_requests": "read", "actions": "read",
 	"metadata": "read", "checks": "read", "statuses": "read"}
 
-// leakCheckGrant is what the stand-in's installations have granted the implement App: its write
-// set less issues, security events and attestations, of which a read mint asks for the reading
-// half.
+// leakCheckGrant is wider than the implement App's write set in statuses, less issues, security
+// events and attestations. A read mint asks for its reading half.
 var leakCheckGrant = map[string]string{"actions": "write", "checks": "read", "contents": "write",
 	"metadata": "read", "pull_requests": "write", "statuses": "write", "workflows": "write"}
 

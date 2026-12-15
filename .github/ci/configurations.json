@@ -282,7 +282,8 @@
             "//packages/daemon/internal/launcher:launcher_test",
             "//packages/daemon/internal/rolefile:rolefile_test",
             "//packages/daemon/internal/sessionproxy:sessionproxy_test",
-            "//packages/daemon/internal/shimwire:shimwire_test"
+            "//packages/daemon/internal/shimwire:shimwire_test",
+            "//packages/daemon/internal/testbuild:testbuild_test"
           ]
         }
       ]
@@ -405,6 +406,33 @@
         {
           "from": "dispatch-browser/multiprocess",
           "patterns": ["//packages/dispatch:e2e_multiprocess"]
+        }
+      ]
+    },
+    {
+      "name": "dispatch-browser-multiprocess-witness",
+      "architecture": "x86-64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [
+        "--test_env=HOME",
+        "--test_env=DISPATCH_E2E_PG_IMAGE",
+        "--test_env=GITHUB_WORKSPACE",
+        "--test_env=RUNNER_TEMP",
+        "--test_env=LC_ALL",
+        "--test_env=LANG"
+      ],
+      "executor": {
+        "workflow": ".github/workflows/dispatch-browser.yaml",
+        "job": "multiprocess-witness",
+        "matrix": [{}],
+        "deadline_minutes": 37,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "dispatch-browser/multiprocess-witness",
+          "patterns": ["//packages/dispatch:e2e_multiprocess_witness"]
         }
       ]
     },
@@ -997,7 +1025,7 @@
             "//packages/envoy/internal/bus:bus_test",
             "//packages/envoy/internal/cipher/natscallout:natscallout_test",
             "//packages/envoy/natsgrant:natsgrant_test",
-            "//packages/envoy/cmd/listener:listener_test"
+            "//packages/envoy/cmd/listener:listener_natslive_test"
           ]
         }
       ]
@@ -1280,6 +1308,7 @@
           "patterns": [
             "//packages/envoy/cmd/listener:listener_group1_test",
             "//packages/envoy/cmd/listener:listener_test",
+            "//packages/envoy/cmd/listener:listener_source_guards_test",
             "//.github/ci/jobs:envoy-go-race_steps"
           ]
         }
@@ -1977,7 +2006,6 @@
             "//packages/envoy/internal/textcheck:textcheck_packages_walk_test",
             "//packages/envoy/infra/internal/textcheck:textcheck_test",
             "//packages/daemon/internal/textcheck:textcheck_go_list_test",
-            "//packages/daemon/internal/textcheck:textcheck_claims_walk_test",
             "//packages/daemon/internal/textcheck:textcheck_repository_walk_test",
             "//tools/...",
             "//tools/testservices/sandboxcanary:sandboxcanary_test",
