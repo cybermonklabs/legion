@@ -656,12 +656,13 @@ func TestALockingRefusesANegativeRetryBudget(t *testing.T) {
 }
 
 // awaitRetryPause waits until fake holds a timer due at at: the pause that a retry, run on a
-// goroutine whose result done carries, arms between two attempts. what names that pause. Before
-// each reading of fake it reads done, and when the retry has returned it fails at once, naming
-// what and the retry's result: a retry that has returned arms no pause, and the wait would run on
-// until testwait gives up near the binary's deadline, naming the pause and never printing the
-// retry's error. The wait looks for the one deadline, so a pause of another length fails it, and
-// its failure prints the deadlines its last reading saw armed.
+// goroutine whose result done carries, arms between two attempts, or a timer its attempt arms,
+// such as the lock watch's tick or its cut. what names that timer. Before each reading of fake it
+// reads done, and when the retry has returned it fails at once, naming what and the retry's
+// result: a retry that has returned arms no timer, and the wait would run on until testwait gives
+// up near the binary's deadline, naming the timer and never printing the retry's error. The wait
+// looks for the one deadline, so a timer of another length fails it, and its failure prints the
+// deadlines its last reading saw armed.
 func awaitRetryPause(t *testing.T, fake *clocktest.Fake, done <-chan error, what string, at time.Time) {
 	t.Helper()
 	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
@@ -2723,10 +2724,19 @@ func TestACutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
 			}
 			return waiting, waiting
 		})
-		fake.AwaitArmedAt(t, "the watch's first tick", fake.Now().Add(interval))
-		fake.AwaitArmedAt(t, "the attempt's cut", fake.Now().Add(budget))
+		awaitRetryPause(t, fake, done, "the watch's first tick", fake.Now().Add(interval))
+		awaitRetryPause(t, fake, done, "the attempt's cut", fake.Now().Add(budget))
 		fake.Advance(interval)
-		testwait.Receive(t, "the watch's first reading", read)
+		testwait.Until(t, "the watch's first reading", func() (struct{}, bool) {
+			select {
+			case <-read:
+				return struct{}{}, true
+			case err := <-done:
+				t.Fatalf("RetryLockTimeouts returned before the watch's first reading ended: %v", err)
+			default:
+			}
+			return struct{}{}, false
+		})
 		fake.Advance(budget - interval)
 		err = testwait.Receive(t, "RetryLockTimeouts to return after the cut", done)
 		if !scanStalled.Load() || !forwarder.holding() {
