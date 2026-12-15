@@ -1828,6 +1828,152 @@ test("listAgentStates names each session and role in a parameter of its own and 
   ]);
 });
 
+// A Dispatch from before the states route - one a release is rolling out from, or one rolled back
+// to - answers it as every path under /api/v1 no route serves (`writeNoRoute` in the server's
+// router), on every attempt. The read then takes the full list, which every build serves, and
+// answers from it the rows the states route would: each session an id names and each session that
+// holds a role a role names, ordered by session id, the live one with no `last_seen`. Once a read
+// has met no route on every attempt, the client asks the states route no more.
+test("listAgentStates against a Dispatch with no states route answers the same rows from the full list, and asks the states route no more", async () => {
+  const listed = [
+    {
+      capabilities: ["btw"],
+      dir: "/work/review",
+      host: "box-r",
+      last_activity: "2026-12-01T00:00:00Z",
+      last_seen: 1_700_000_000_900,
+      machine_id: "listener-r",
+      open_asks: 2,
+      roles: ["legion-reviewer"],
+      session_id: "reviewer-session",
+      state: "unresponsive",
+      title: "Reviewer",
+    },
+    {
+      capabilities: ["steer", "aside"],
+      dir: "/work/legion",
+      host: "devbox",
+      last_activity: null,
+      last_seen: 1_700_000_000_500,
+      machine_id: "devbox",
+      open_asks: 0,
+      roles: ["legion-planner"],
+      session_id: "planner-session",
+      state: "live",
+      title: "Planner",
+    },
+    {
+      capabilities: null,
+      dir: "/work/other",
+      host: "devbox",
+      last_activity: null,
+      last_seen: 1_700_000_000_100,
+      machine_id: "devbox",
+      open_asks: 0,
+      roles: null,
+      session_id: "other-session",
+      state: "live",
+      title: "Other",
+    },
+  ];
+  const stub = stubFetch(({ path }) => {
+    if (path.startsWith("/api/v1/agents/states")) {
+      return Response.json(
+        {
+          code: "NOT_FOUND",
+          error: "no route for GET /api/v1/agents/states",
+          hint: "GET /api/v1 lists every route",
+        },
+        { status: 404 }
+      );
+    }
+    if (path === "/api/v1/agents") return Response.json(listed);
+    return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
+  });
+  const api = createApiClient(stub.fetch, undefined, async () => {});
+
+  expect(
+    await api.listAgentStates(["planner-session", "gone-session"], ["legion-reviewer"])
+  ).toEqual([
+    {
+      capabilities: ["steer", "aside"],
+      dir: "/work/legion",
+      host: "devbox",
+      last_seen: null,
+      machine_id: "devbox",
+      roles: ["legion-planner"],
+      session_id: "planner-session",
+      state: "live",
+      title: "Planner",
+    },
+    {
+      capabilities: ["btw"],
+      dir: "/work/review",
+      host: "box-r",
+      last_seen: 1_700_000_000_900,
+      machine_id: "listener-r",
+      roles: ["legion-reviewer"],
+      session_id: "reviewer-session",
+      state: "unresponsive",
+      title: "Reviewer",
+    },
+  ]);
+  const states = "/api/v1/agents/states?id=planner-session&id=gone-session&role=legion-reviewer";
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    states,
+    states,
+    states,
+    states,
+    "/api/v1/agents",
+  ]);
+
+  expect(await api.listAgentStates(["other-session"], [])).toEqual([
+    {
+      capabilities: null,
+      dir: "/work/other",
+      host: "devbox",
+      last_seen: null,
+      machine_id: "devbox",
+      roles: null,
+      session_id: "other-session",
+      state: "live",
+      title: "Other",
+    },
+  ]);
+  expect(stub.requests.slice(5).map(({ path }) => path)).toEqual(["/api/v1/agents"]);
+});
+
+// Only a Dispatch that serves no states route is read through the full list: a states read the
+// route refuses rejects with its refusal - here the listener's refill, which a view says in place
+// of a gone agent - reads no full list, and leaves the next read asking the states route.
+test("a states read refused for another reason rejects with that refusal, reads no full list, and the next read asks the states route", async () => {
+  let refuse = true;
+  const stub = stubFetch(({ path }) => {
+    if (!path.startsWith("/api/v1/agents/states")) {
+      return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
+    }
+    if (refuse) {
+      return Response.json(
+        { code: "ENVOY_REFILLING", error: "The agent list is refilling." },
+        { status: 503 }
+      );
+    }
+    return Response.json({ items: [], limit: 100, offset: 0, total: 0 });
+  });
+  const api = createApiClient(stub.fetch, undefined, async () => {});
+
+  await expect(api.listAgentStates(["planner-session"], [])).rejects.toMatchObject({
+    code: "ENVOY_REFILLING",
+    status: 503,
+  });
+  refuse = false;
+  expect(await api.listAgentStates(["planner-session"], [])).toEqual([]);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v1/agents/states?id=planner-session",
+    "/api/v1/agents/states?id=planner-session",
+  ]);
+});
+
 test("API client lists an issue's handoffs and reads one handoff by id", async () => {
   const summary = {
     author: { id: "session-1", kind: "session" as const },
