@@ -2052,6 +2052,44 @@ func TestANoticeOfAnUndecidedReleasedSendIsSettledAndTheSendArrivesOnce(t *testi
 	}
 }
 
+// A claude-envoy 7.3.0 card that waits on an attempt of its Send (answeredAsCard) is refused with
+// that attempt's line, superseded or not taken, and keeps its id as any refused line does, so the
+// relay's notice of it, which names it by that id alone, is answered withdrawn while another
+// attempt of the Send still holds, never shown to Claude Code.
+func TestANoticeOfACardRefusedWithItsAttemptIsAnsweredWhileTheSendIsHeld(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		refuse func(b *bridge, line, card delivery)
+	}{
+		{name: "superseded", refuse: func(b *bridge, line, _ delivery) { b.supersede(line, "the transcript holds another attempt's row") }},
+		{name: "not taken", refuse: func(b *bridge, _, card delivery) { b.answerNotTaken(card) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			b := &bridge{log: log.New(io.Discard, "", 0)}
+			own, _ := guardedSend(t, "send", releasedCardMessage, 2, sendScript)
+			later, _ := guardedSend(t, "later", releasedCardMessage, 3, sendScript)
+			lineAnswer, cardAnswer, noticeAnswer := make(chan InboxAnswer, 1), make(chan InboxAnswer, 1), make(chan InboxAnswer, 1)
+			line := delivery{id: "send", uuid: own["uuid"].(string), legacy: own["legacy_uuid"].(string), message: releasedCardMessage, answer: lineAnswer}
+			card := line
+			card.card, card.answer = releasedCardEvent, cardAnswer
+			b.pending = []delivery{card}
+			b.queue = []delivery{{id: "later", uuid: later["uuid"].(string), legacy: later["legacy_uuid"].(string), message: releasedCardMessage}}
+			row.refuse(b, line, card)
+			if got := <-cardAnswer; got.OK {
+				t.Fatalf("the card got %+v, want refused", got)
+			}
+			notice := delivery{id: releasedNoticeID, uuid: heldTag(releasedNoticeID), derived: true, answer: noticeAnswer,
+				content: releasedNotice(releasedCardEvent, "say the message", "the Legion inbox refused delivery "+releasedCardEvent)}
+			if !b.answeredNotice(notice) {
+				t.Fatal("the relay's notice of the refused card would reach Claude Code while another attempt of its Send is held")
+			}
+			if got := <-noticeAnswer; got.ID != releasedNoticeID || got.OK || got.Code != "withdrawn" {
+				t.Fatalf("the notice got %+v, want withdrawn", got)
+			}
+		})
+	}
+}
+
 // After a restart, claude-envoy 7.3.0's card of a Send the restart left undecided, kept owed or
 // handed over once more is refused plainly, each of the three times the relay sends it, never
 // pending and never handed over; its notice is answered withdrawn. 7.3.0's chain moves on, so a
@@ -2275,7 +2313,7 @@ func TestAReleasedCardOfASendTheBridgeHoldsNoAttemptOfIsDecidedFromDispatchsReco
 // and a restart after it decides each attempt it keeps as a restart on the whole journal does: the
 // owed Send with responses of its capture after its handover stays undecided, the Send whose
 // context is lost whole under the capture's witness is handed over once more, once, and no Send
-// taken and sealed is handed over.
+// taken and sealed, whose row the transcript holds, is handed over.
 func TestARestartAfterARewriteDecidesEachAttemptAsBefore(t *testing.T) {
 	handover := func(id, uuid, capture string) JournalRecord {
 		line, err := userLine(sendScript, nil, uuid)
@@ -2305,7 +2343,7 @@ func TestARestartAfterARewriteDecidesEachAttemptAsBefore(t *testing.T) {
 	for i, r := range whole {
 		entries[i] = journalEntry{record: r}
 	}
-	kept, err := keptJournal(entries, func(JournalAttempt) (bool, error) { return false, nil })
+	kept, err := keptJournal(entries, func(a JournalAttempt) (bool, error) { return slices.Contains(taken, a.UUID), nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2316,9 +2354,16 @@ func TestARestartAfterARewriteDecidesEachAttemptAsBefore(t *testing.T) {
 	if len(rewritten) != 6 {
 		t.Fatalf("the rewrite kept %d of %d records, want 6: %v", len(rewritten), len(whole), journalKinds(rewritten))
 	}
+	var rows strings.Builder
+	for _, uuid := range taken {
+		rows.WriteString(nativeRow(uuid))
+	}
+	transcript := func(config string) {
+		writeRestored(t, filepath.Join(config, "projects", "project", sessionID+".jsonl"), rows.String())
+	}
 	for name, seed := range map[string][]JournalRecord{"the whole journal": whole, "the rewritten journal": rewritten} {
 		t.Run(name, func(t *testing.T) {
-			r := journalRig(t, &journalFiles{}, nil, readAhead, seed, "-p", "--resume", sessionID)
+			r := restartRig(t, &journalFiles{}, nil, readAhead, seed, transcript, "-p", "--resume", sessionID)
 			inbox := r.dialInbox()
 			r.stepEnds()
 			if n := r.writes(dispatchUUID); n != 1 || !strings.Contains(r.recorded(), "in "+string(bytes.TrimRight(line, "\n"))) {

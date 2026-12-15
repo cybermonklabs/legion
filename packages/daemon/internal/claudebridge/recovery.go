@@ -684,7 +684,9 @@ type refusedSend struct {
 
 // refusedLine keeps that the bridge refused d, a line or card of a person's Send, or answered it
 // withdrawn (refused), under the id its client wrote it with (wireID); unrecorded marks a
-// refusal because no record could hold it.
+// refusal because no record could hold it. Every refusal of a line keeps it, whatever its kind: a
+// relay's notice names the line it gave up by that id alone, and the notice must not reach Claude
+// Code while an attempt of the Send still holds (answeredNotice).
 func (b *bridge) refusedLine(d delivery, unrecorded bool) {
 	if d.message == "" {
 		return

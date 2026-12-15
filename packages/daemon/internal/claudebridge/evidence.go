@@ -497,6 +497,7 @@ func (b *bridge) answerNotTaken(d delivery) {
 	b.retireHeld(d)
 	b.notTaken(d)
 	if d.answer != nil || d.uuid == "" {
+		b.refusedLine(d, false)
 		d.respond(errNotTaken)
 		return
 	}

@@ -255,8 +255,12 @@ func (b *bridge) answerUnechoed(failed error) {
 			continue
 		default:
 			b.log.Printf("Envoy delivery %s is not in the native transcript: %v", d.id, errNotTaken)
+			b.refusedLine(d, false)
 			d.respond(errNotTaken)
-			b.settleWaiting(d.uuid, func(w delivery) { w.respond(errNotTaken) })
+			b.settleWaiting(d.uuid, func(w delivery) {
+				b.refusedLine(w, false)
+				w.respond(errNotTaken)
+			})
 			delete(b.handed, d.uuid)
 			continue
 		}
@@ -562,6 +566,7 @@ func (b *bridge) awaitUnechoed(d delivery) {
 		d.readBound = nil
 	}
 	if d.uuid == "" {
+		b.refusedLine(d, false)
 		d.respond(errNotTaken)
 		return
 	}
@@ -637,8 +642,12 @@ func (b *bridge) answeredNatively(d delivery, earlier []delivery, queued bool) b
 		if why := b.legacyWrite(d.legacy, earlier); why != "" {
 			b.log.Printf("Envoy delivery %s is not written: %s, so which attempt was written is unknown", d.id, why)
 			reason := why + "; this line was not written, and its answer proves no write"
+			b.refusedLine(d, false)
 			d.refuse(codeLegacyUnknown, reason)
-			b.settleWaiting(d.uuid, func(w delivery) { w.refuse(codeLegacyUnknown, reason) })
+			b.settleWaiting(d.uuid, func(w delivery) {
+				b.refusedLine(w, false)
+				w.refuse(codeLegacyUnknown, reason)
+			})
 			return true
 		}
 		b.claimLegacy(d)
@@ -783,8 +792,12 @@ func (b *bridge) supersedeQueued() {
 func (b *bridge) supersede(d delivery, why string) {
 	b.log.Printf("Envoy delivery %s is superseded: %s", d.id, why)
 	reason := why + "; this line was not written"
+	b.refusedLine(d, false)
 	d.refuse(codeSuperseded, reason)
-	b.settleWaiting(d.uuid, func(w delivery) { w.refuse(codeSuperseded, reason) })
+	b.settleWaiting(d.uuid, func(w delivery) {
+		b.refusedLine(w, false)
+		w.refuse(codeSuperseded, reason)
+	})
 }
 
 // uuidFamily is a native UUID with its low 31 bits cleared. claude-envoy gives each attempt of a

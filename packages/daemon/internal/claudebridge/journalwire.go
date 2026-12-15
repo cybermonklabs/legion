@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,11 +73,14 @@ func claudeConfigDir(env []string) (string, error) {
 
 // transcriptRows is what the journal's rewrites ask of the transcript (JournalHolds): the user
 // rows and fold attachments the reads that succeeded found, by UUID, and nothing before the first
-// read succeeds. The loop adds to it; the journal's goroutine reads it.
+// read succeeds. The loop adds to it, and so does the journal's goroutine, which reads the
+// transcript before each rewrite of its own (read) on from where its last read ended (from); the
+// journal's goroutine asks it.
 type transcriptRows struct {
 	mu     sync.Mutex
 	loaded bool
 	rows   map[string]struct{}
+	from   map[string]nativeFile
 }
 
 func (t *transcriptRows) add(written map[string]struct{}) {
@@ -101,6 +105,24 @@ func (t *transcriptRows) holds(a JournalAttempt) (bool, error) {
 	}
 	_, held := t.rows[a.UUID]
 	return held, nil
+}
+
+// read reads the transcript, on from where the last of its reads ended, and adds the rows it
+// found: the loop adds only what its own reads find, which need not include the row of a Send
+// taken by its echo, so without this read such a Send's records would stay. The file is read
+// outside the lock, so the loop's add never waits on it.
+func (t *transcriptRows) read(cfg Config) {
+	t.mu.Lock()
+	from := maps.Clone(t.from)
+	t.mu.Unlock()
+	rows, ended, _, _, err := cfg.nativeWrites(from)
+	if err != nil {
+		return
+	}
+	t.mu.Lock()
+	t.from = ended
+	t.mu.Unlock()
+	t.add(rows.written)
 }
 
 // JournalPath is where this bridge's journal lies: claudelaunch.JournalPath under the Claude
@@ -149,8 +171,9 @@ func (b *bridge) openJournalNow(ctx context.Context) journalOpened {
 }
 
 func (b *bridge) journalOptions(path string) JournalOptions {
-	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, openFile: b.cfg.journalFile,
-		rewriteEvery: b.cfg.rewriteEvery}
+	cfg := b.cfg
+	return JournalOptions{Path: path, Sink: b.cfg.JournalSink, Holds: b.rows.holds, Read: func() { b.rows.read(cfg) },
+		openFile: b.cfg.journalFile, rewriteEvery: b.cfg.rewriteEvery}
 }
 
 // journalOpenEnded takes the end of the open: an open journal is the bridge's from now on, and a

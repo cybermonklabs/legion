@@ -28,17 +28,20 @@ package claudebridge
 //     then, every Append returns ErrJournalNotWritten.
 //
 // The journal rewrites itself on OpenJournal and after every 256 appends, with
-// JournalOptions.Holds, and Rewrite rewrites it now with another predicate. A rewrite keeps every
-// record of an unsettled delivery whole, its handover records with their exact stdin line
-// among them, and every output, sealed and failed_write record that names one. Of the response
-// records it keeps, for each handover of an unsettled delivery, the first one of the capture that
-// handover names after it, and drops the rest; it keeps each capture_start that the handover of
-// an unsettled delivery names, and the newest capture_start, whose capture may still be running
-// and hand over later. A delivery is settled for good when the restored transcript holds it (the
-// predicate answers true), a decided record says taken or not_taken, its take is recorded and its
-// turn sealed, or a withdrawn record names its message; a replay's decided record (written) and
-// an owed record settle nothing. A withdrawn record stays. A held record goes with its settled
-// delivery, and once a withdrawn record names its message.
+// JournalOptions.Holds, the latter after the read JournalOptions.Read makes of the transcript, and
+// Rewrite rewrites it now with another predicate. A rewrite keeps every record of an unsettled
+// delivery whole, its handover records with their exact stdin line among them, and every output,
+// sealed and failed_write record that names one. Of the response records it keeps, for each
+// handover of an unsettled delivery, the first one of the capture that handover names after it,
+// and drops the rest; it keeps each capture_start that the handover of an unsettled delivery
+// names, and the newest capture_start, whose capture may still be running and hand over later. A
+// delivery is settled for good when a read of the transcript that succeeded found its row (the
+// predicate answers true), a decided record says taken or not_taken, or a withdrawn record names
+// its message. A take settles nothing, even in a sealed turn, since Claude Code can drop a
+// transcript append that fails: the journal keeps it taken but not yet saved until its row is
+// found. A replay's decided record (written) and an owed record settle nothing. A withdrawn
+// record stays. A held record goes with its settled delivery, and once a withdrawn record names
+// its message.
 // A delivery handed over with receipt_required that an owed or undecided record marks stays
 // even once settled: while no take or refused record has answered the mark, and while a settled
 // or refused line it owes (Receipts) has no later ack. The mark may come before or after its
@@ -324,6 +327,12 @@ type JournalOptions struct {
 	// Holds is the predicate of the journal's own rewrites, called from the journal's goroutine
 	// while the bridge runs. Nil drops nothing.
 	Holds JournalHolds
+	// Read, where set, reads the transcript into what Holds answers from. The journal calls it
+	// before each rewrite it makes every journalRewriteEvery appends, so a delivery whose row is
+	// in the transcript is not kept only for want of a read. The rewrite at the open reads
+	// nothing first: a restart decides each attempt the journal holds from its own read of the
+	// transcript, and needs the records of those whose rows that read finds.
+	Read func()
 
 	openFile func(name string, flag int, perm os.FileMode) (journalFile, error)
 	// rewriteEvery, where above zero, replaces journalRewriteEvery, so a test can make the
@@ -379,6 +388,7 @@ type Journal struct {
 	path     string
 	sink     JournalSink
 	holds    JournalHolds
+	read     func()
 	openFile func(name string, flag int, perm os.FileMode) (journalFile, error)
 	// rewriteEvery is how many appends the writer makes between its own rewrites.
 	rewriteEvery int
@@ -405,7 +415,7 @@ type Journal struct {
 // OpenJournal opens the journal at opts.Path, restores from opts.Sink what the file lacks, and
 // rewrites it with opts.Holds.
 func OpenJournal(ctx context.Context, opts JournalOptions) (*Journal, error) {
-	j := &Journal{path: opts.Path, sink: opts.Sink, holds: opts.Holds, openFile: opts.openFile, rewriteEvery: opts.rewriteEvery, done: make(chan struct{})}
+	j := &Journal{path: opts.Path, sink: opts.Sink, holds: opts.Holds, read: opts.Read, openFile: opts.openFile, rewriteEvery: opts.rewriteEvery, done: make(chan struct{})}
 	if j.rewriteEvery <= 0 {
 		j.rewriteEvery = journalRewriteEvery
 	}
@@ -580,20 +590,18 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 
 // keptJournal is entries less every record of a delivery settled for good and every response
 // record recovery does not read, or all of them where holds fails. A delivery is settled for good
-// where the restored transcript holds it, a decided record says taken or not_taken, its take is
-// recorded and its turn sealed, or a withdrawn record names its message, and no receipt answer
-// it owes waits (receiptsOwed); the withdrawn record itself stays. Of the response records, each
-// unsettled handover keeps the first one of the capture it names after it, which is all that
-// recovery reads of them (ResponseSince); the start of each capture an unsettled handover names,
-// and the newest start, stay.
+// where a read of the transcript found its row, a decided record says taken or not_taken, or a
+// withdrawn record names its message, and no receipt answer it owes waits (receiptsOwed); the
+// withdrawn record itself stays. Of the response records, each unsettled handover keeps the first
+// one of the capture it names after it, which is all that recovery reads of them
+// (ResponseSince); the start of each capture an unsettled handover names, and the newest start,
+// stay.
 func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, error) {
 	if holds == nil {
 		return entries, nil
 	}
 	_, waiting := receiptsOwed(entries)
 	decided := make(map[JournalAttempt]bool)
-	taken := make(map[JournalAttempt]bool)
-	sealed := make(map[JournalAttempt]bool)
 	message := make(map[JournalAttempt]string)
 	withdrawn := make(map[string]bool)
 	var order []JournalAttempt
@@ -611,12 +619,6 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 			if r.Outcome == JournalOutcomeTaken || r.Outcome == JournalOutcomeNotTaken {
 				decided[a] = true
 			}
-		case JournalTake:
-			taken[a] = true
-		case JournalSealed:
-			for _, h := range r.Handovers {
-				sealed[h] = true
-			}
 		case JournalHandover, JournalHeld:
 			if r.Message != "" {
 				message[a] = r.Message
@@ -631,7 +633,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, er
 		if err != nil {
 			return entries, err
 		}
-		over := held || decided[a] || taken[a] && sealed[a] || message[a] != "" && withdrawn[message[a]]
+		over := held || decided[a] || message[a] != "" && withdrawn[message[a]]
 		settled[a] = over && !waiting[a]
 	}
 	captures := make(map[string]bool)
@@ -790,9 +792,16 @@ func (j *Journal) write() {
 		for _, w := range rewrites {
 			w.done <- j.rewrite(w.holds)
 		}
-		if j.appended >= j.rewriteEvery {
+		if j.appended >= j.rewriteEvery && j.unconfirmed == nil {
+			j.readTranscript()
 			_ = j.rewrite(j.holds)
 		}
+	}
+}
+
+func (j *Journal) readTranscript() {
+	if j.read != nil {
+		j.read()
 	}
 }
 

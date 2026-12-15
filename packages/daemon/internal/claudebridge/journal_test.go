@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1746,11 +1747,11 @@ func takenTurn(id, capture string, request uint64) []JournalRecord {
 		{Kind: JournalSealed, Handovers: attempt}}
 }
 
-// A Send taken by its echo whose turn is sealed is settled for good, though no read of the
-// transcript has seen its row since: a rewrite drops every record of it, so the file and the
-// store's row hold the newest capture's start and the checkpoint alone, however many such Sends
-// came before.
-func TestJournalRewriteDropsEveryTakenSealedTurn(t *testing.T) {
+// A Send taken by its echo whose turn is sealed stays whole until a read of the transcript finds
+// its row, since Claude Code can drop a transcript append that fails: then a rewrite drops every
+// record of it, so the file and the store's row hold the newest capture's start and the
+// checkpoint alone, however many such Sends came before.
+func TestJournalRewriteDropsATakenSealedTurnOnlyOnceItsRowIsFound(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
 	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink}
@@ -1763,17 +1764,25 @@ func TestJournalRewriteDropsEveryTakenSealedTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	for where, records := range map[string][]JournalRecord{"file": journalRead(t, opts.Path), "store": sink.stored(t)} {
+		if takes := slices.ContainsFunc(records, func(r JournalRecord) bool { return r.Kind == JournalTake }); !takes || len(records) < 50*5 {
+			t.Fatalf("with no row found the %s holds %d records, want every sealed take kept", where, len(records))
+		}
+	}
+	if err := j.Rewrite(func(JournalAttempt) (bool, error) { return true, nil }); err != nil {
+		t.Fatal(err)
+	}
+	for where, records := range map[string][]JournalRecord{"file": journalRead(t, opts.Path), "store": sink.stored(t)} {
 		if kinds := journalKinds(records); !slices.Equal(kinds, []JournalKind{JournalCaptureStart, JournalCheckpoint}) {
-			t.Fatalf("after the rewrite the %s holds %v, want the capture's start and the checkpoint alone", where, kinds)
+			t.Fatalf("with every row found the %s holds %v, want the capture's start and the checkpoint alone", where, kinds)
 		}
 	}
 }
 
 // An owed Send stays whole across rewrites, with the start of the capture its handover names and
-// the first response of that capture after it, which bars its replay; every later response of
-// that capture, and every record of the Sends taken and sealed after it under another capture,
-// goes. The journal's size then holds however many turns follow, and a reopened journal still
-// shows a response after the owed handover.
+// the first response of that capture after it, which bars its replay; so does a Send taken by its
+// echo whose row Claude Code never wrote. Every later response, and every record of the Sends
+// taken and sealed after them whose rows a read found, goes. The journal's size then holds however
+// many turns follow, and a reopened journal still shows a response after the owed handover.
 func TestJournalRewriteKeepsAnOwedSendAndOneResponseAfterIt(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
@@ -1789,19 +1798,22 @@ func TestJournalRewriteKeepsAnOwedSendAndOneResponseAfterIt(t *testing.T) {
 		journalAppend(t, j, response)
 	}
 	journalAppend(t, j, journalRow(JournalOwed, "owed"), JournalRecord{Kind: JournalCaptureStart, CaptureID: "new"})
+	journalAppend(t, j, takenTurn("lost", "new", 1)...)
+	found := func(a JournalAttempt) (bool, error) { return a.ID != "owed" && a.ID != "lost", nil }
 	sizes := map[int]int{}
 	for _, turns := range []int{20, 200} {
 		for i := range turns {
 			journalAppend(t, j, takenTurn(fmt.Sprintf("send-%d-%d", turns, i), "new", uint64(10+2*i))...)
 		}
-		if err := j.Rewrite(func(JournalAttempt) (bool, error) { return false, nil }); err != nil {
+		if err := j.Rewrite(found); err != nil {
 			t.Fatal(err)
 		}
 		records := journalRead(t, opts.Path)
 		sizes[turns] = len(records)
-		want := []JournalKind{JournalCaptureStart, JournalHandover, JournalResponse, JournalOwed, JournalCaptureStart, JournalCheckpoint}
-		if kinds := journalKinds(records); !slices.Equal(kinds, want) || records[2].Request != 1 {
-			t.Fatalf("after %d turns the file holds %+v, want %v with the first response after the owed handover", turns, records, want)
+		want := []JournalKind{JournalCaptureStart, JournalHandover, JournalResponse, JournalOwed, JournalCaptureStart,
+			JournalHandover, JournalResponse, JournalTake, JournalOutput, JournalSealed, JournalCheckpoint}
+		if kinds := journalKinds(records); !slices.Equal(kinds, want) || records[2].Request != 1 || records[5].ID != "lost" {
+			t.Fatalf("after %d turns the file holds %+v, want %v: the owed Send with the first response after it, and the lost take whole", turns, records, want)
 		}
 		if stored := sink.stored(t); !slices.Equal(journalKinds(stored), want) {
 			t.Fatalf("after %d turns the store holds %v, want %v", turns, journalKinds(stored), want)
@@ -1815,5 +1827,139 @@ func TestJournalRewriteKeepsAnOwedSendAndOneResponseAfterIt(t *testing.T) {
 	}
 	if forwarded, _ := journalOpen(t, opts).ResponseSince("old", handover); !forwarded {
 		t.Fatal("the reopened journal lost the response after the owed handover")
+	}
+}
+
+// The journal reads the transcript (Read) before each rewrite it makes every rewriteEvery appends,
+// so the Sends taken by their echo whose rows that read finds go without a Rewrite call, and the
+// journal stays bounded, while a take whose row Claude Code never wrote stays. The open reads
+// nothing: a restart decides what the journal holds from its own read.
+func TestJournalReadsTheTranscriptBeforeEachRewriteOfItsOwn(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	written, found := make(map[string]bool), make(map[string]bool)
+	reads := 0
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), rewriteEvery: 12,
+		Holds: func(a JournalAttempt) (bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return found[a.UUID], nil
+		},
+		Read: func() {
+			mu.Lock()
+			defer mu.Unlock()
+			reads++
+			maps.Copy(found, written)
+		}}
+	j := journalOpen(t, opts)
+	mu.Lock()
+	atOpen := reads
+	mu.Unlock()
+	if atOpen != 0 {
+		t.Fatalf("the open read the transcript %d times, want none", atOpen)
+	}
+	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"})
+	for i := range 100 {
+		id := fmt.Sprintf("send-%d", i)
+		journalAppend(t, j, takenTurn(id, "capture", uint64(2*i+1))...)
+		if i > 0 {
+			mu.Lock()
+			written["attempt-"+id] = true
+			mu.Unlock()
+		}
+	}
+	if err := j.Close(); err != nil {
+		t.Fatal(err)
+	}
+	records := journalRead(t, opts.Path)
+	if i := slices.IndexFunc(records, func(r JournalRecord) bool { return r.Kind == JournalTake }); i < 0 || records[i].ID != "send-0" {
+		t.Fatalf("the take whose row was never written is not the oldest kept take: %v", journalKinds(records))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(records) > 6+2+12+6 || reads < 2 {
+		t.Fatalf("after 100 turns and %d reads the journal holds %d records, want the lost take, the capture's start, the checkpoint and the turns since the last rewrite", reads, len(records))
+	}
+}
+
+// The journal's goroutine reads the transcript before a rewrite (transcriptRows.read) while the
+// loop adds the rows its own reads find and the rewrite asks for them: all of them go through the
+// one lock, and a read goes on from where the last one ended, so a row written between two reads
+// is found by the second.
+func TestTranscriptRowsReadOnTheJournalsGoroutineBesideTheLoop(t *testing.T) {
+	t.Parallel()
+	cfg := nativeFixture(t, nativeRow(dispatchUUID))
+	var rows transcriptRows
+	loop := make(chan struct{})
+	go func() {
+		defer close(loop)
+		for i := range 200 {
+			rows.add(map[string]struct{}{fmt.Sprintf("loop-%d", i): {}})
+			_, _ = rows.holds(JournalAttempt{UUID: dispatchUUID})
+		}
+	}()
+	for range 20 {
+		rows.read(cfg)
+	}
+	<-loop
+	path := filepath.Join(strings.TrimPrefix(cfg.Env[0], "CLAUDE_CONFIG_DIR="), "projects", "project", "session.jsonl")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(nativeRow(otherUUID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rows.read(cfg)
+	for _, uuid := range []string{dispatchUUID, otherUUID, "loop-199"} {
+		if held, err := rows.holds(JournalAttempt{UUID: uuid}); err != nil || !held {
+			t.Fatalf("holds(%s) = %t, %v, want the row found", uuid, held, err)
+		}
+	}
+}
+
+// The bridge reads the transcript before each rewrite of the journal's own (journalOptions), so a
+// Send taken by its echo whose row Claude Code wrote leaves the journal, though no delivery after
+// it made the loop read the transcript again, and the journal stays bounded; a Send whose row
+// Claude Code never wrote stays.
+func TestTheBridgesJournalForgetsATakenSendOnceItsRowIsWritten(t *testing.T) {
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) { cfg.rewriteEvery = 4 }, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	var rows strings.Builder
+	uuids := make([]string, 20)
+	for i := range uuids {
+		// Each Send its own message: UUIDs that differ only in their low bits are one message's
+		// attempts, and a later one would be refused as superseded beside an earlier one's echo.
+		uuids[i] = fmt.Sprintf("%08x-0000-4000-8000-000000000000", i+1)
+		id := fmt.Sprintf("send-%d", i)
+		inbox.writeLine(marked(id, uuids[i], sendScript))
+		r.stepEnds()
+		if got := inbox.answer(); got != (InboxAnswer{ID: id, OK: true}) {
+			t.Fatalf("send %d got %+v, want taken; the bridge logged:\n%s", i, got, r.log)
+		}
+		if i > 0 {
+			rows.WriteString(nativeRow(uuids[i]))
+			r.transcriptHolds(rows.String())
+		}
+	}
+	kept := func() []string {
+		var handed []string
+		for _, record := range r.journal() {
+			if record.Kind == JournalHandover {
+				handed = append(handed, record.UUID)
+			}
+		}
+		return handed
+	}
+	r.waitFor("the journal to keep the lost Send and the newest turns alone", func() bool {
+		handed := kept()
+		return len(handed) <= 3 && slices.Contains(handed, uuids[0])
+	})
+	r.quiet()
+	if handed := kept(); !slices.Contains(handed, uuids[0]) {
+		t.Fatalf("the journal dropped the Send whose row Claude Code never wrote; it holds %v", handed)
 	}
 }
