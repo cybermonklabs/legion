@@ -2,6 +2,9 @@
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
+import type { Route } from "@playwright/test";
+import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import type { LiveServerFrame } from "../web/src/api/types";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { anchoredOpenDifferences, type Json } from "./acceptance/inbox-thread-parity-compare";
@@ -28,7 +31,7 @@ import {
   patchIssue,
   replyToMessageDelivery,
 } from "./api";
-import { inboxPane } from "./inbox-pane";
+import { inboxList, inboxPane } from "./inbox-pane";
 import {
   focusedThread,
   PARITY_KINDS,
@@ -40,6 +43,7 @@ import {
   enableOpenMarks,
   expandThread,
   expectNoCandidateFailures,
+  holdConversationEvents,
   normalizedJson,
   openPlacedThread,
   openThreadStages,
@@ -65,6 +69,10 @@ import { asUser, signIn } from "./users";
 // A candidate's open that never reaches its mark or never settles its placement waits out each
 // bound (`openThreadStages`) and still writes its records, which a row of five opens needs.
 test.setTimeout(360_000);
+
+/** How long the reader-switch row holds the candidate's own read of the reopened thread: past any
+ *  open that completes on what the cache held, so a stale draw cannot be overtaken by the read. */
+const STALE_OPEN_MS = 500;
 test.use({ trace: "off" });
 
 async function writeReply(thread: ParityThread, body: string) {
@@ -589,43 +597,96 @@ for (const readerKind of ["issue-comment", "unanchored-document-comment"] as con
           await isolated.close();
         }
       }
+      // The reply's event reaches the page after bob's reopen in the first pass and before it in
+      // the second. The base drew these threads from the owner's list, which holds the reply only
+      // once that event has landed and the list is read again, so each order has one answer, and
+      // the row holds the event at the socket to force it rather than racing its batch window.
+      const events = await holdConversationEvents(page);
       await holdReadMarks(page);
       await enableOpenMarks(page);
-      await page.goto("/?assignee=everyone");
-      records.push(
-        ...setupRecords(
-          `reader/${readerKind}/bob/reused-context`,
-          await openThreadStages(page, seed, thread),
-          `reader/${readerKind}/alice/before-switch`
-        )
-      );
-      expectNoCandidateFailures(records);
-      await signIn(context, "bob");
-      const reusedView = watchReplyView(page, blockReply, seed.aliases);
-      const refresh = await writeReply(thread, "Reader-switch refresh");
-      seed.aliases[refresh.id] = "reader-switch/reply";
-      await navigateInApp(page, `/issues/${seed.press.issue}`);
-      await navigateInApp(page, "/?assignee=everyone");
-      const reused = `reader/${readerKind}/bob/reused-context`;
-      records.push(...setupRecords(reused, await openThreadStages(page, seed, thread)));
-      expectNoCandidateFailures(records);
-      // The page applies the reply's event after its batch window and re-reads an open thread no
-      // sooner than a second after its last read, so the re-read lands after the thread reopens.
-      await expectBody(page, "Reader-switch refresh");
-      await Promise.all(reusedView.pending);
-      expect(reusedView.seen).toBe(true);
-      expect(reusedView.block).toBeNull();
-      records.push({
-        ...placedRecord(reused, await placedThreadSurface(page)),
-        evidence: {
-          focused: normalizedJson(
-            (await getComment(blockReply, { headers: { "Dispatch-Trees": "1" }, login: "bob" }))
-              .comment.reply_block,
-            seed.aliases
-          ),
-          used: reusedView.block,
-        },
-      });
+      // Both readers open bob's own row of the thread: once the event lands the Inbox list is read
+      // again as bob, and alice's other rows of the thread leave it. Alice's read of that row is the
+      // one the page holds when bob reopens it.
+      const own = (
+        (await listMyReplies({ state: "inbox", kind: ["reply"] }, { login: "bob" })).rows ?? []
+      ).find((listed) => [thread.id, ...thread.members].includes(listed.thread_id));
+      if (own === undefined) throw new Error("bob's Inbox lists no row of the thread");
+      const target = { row: `reply:${own.thread_id}`, id: thread.id };
+      const listedRow = inboxList(page).locator(`[data-inbox-row="${target.row}"]`);
+      for (const order of ["event-after-open", "event-before-open"] as const) {
+        // Each pass starts from alice's own read of the thread, in a page loaded for her.
+        await signIn(context, "alice");
+        await page.goto("/?assignee=everyone");
+        await expect(listedRow).toHaveCount(1);
+        const key = `reader/${readerKind}/bob/${order}`;
+        records.push(
+          ...setupRecords(
+            key,
+            await openThreadStages(page, seed, thread, target),
+            `reader/${readerKind}/alice/before-switch/${order}`
+          )
+        );
+        expectNoCandidateFailures(records);
+        await signIn(context, "bob");
+        const reusedView = watchReplyView(page, blockReply, seed.aliases);
+        const body = `Reader-switch refresh, ${order}`;
+        events.hold();
+        const refresh = await writeReply(thread, body);
+        seed.aliases[refresh.id] = `reader-switch/${order}`;
+        await expect
+          .poll(() =>
+            events
+              .events()
+              .some(({ message, type }) => type === "comment.created" && message === refresh.id)
+          )
+          .toBe(true);
+        await navigateInApp(page, `/issues/${seed.press.issue}`);
+        if (order === "event-before-open") {
+          // The event also marks the Inbox list stale: the list is read again on the way back.
+          const listed = page.waitForResponse((response) => {
+            const url = new URL(response.url());
+            return (
+              url.pathname === "/api/v1/me/replies" && url.searchParams.get("state") === "inbox"
+            );
+          });
+          // Released at once, the event lands within the page's batch window and the reads it
+          // refreshes are read again within one refresh interval, all before the reader goes back.
+          events.release();
+          await pause(BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS);
+          await navigateInApp(page, "/?assignee=everyone");
+          await (await listed).finished();
+        } else {
+          await navigateInApp(page, "/?assignee=everyone");
+        }
+        await expect(listedRow).toHaveCount(1);
+        // The thread's own read, which only the candidate makes, answers well after an open that
+        // draws what the cache held would have completed: the order in which a stale read shows.
+        const ownRead = `**/api/v1/comments/${own.thread_id}*`;
+        const holdOwnRead = async (route: Route) => {
+          await pause(STALE_OPEN_MS);
+          await route.continue();
+        };
+        if (order === "event-before-open") await page.route(ownRead, holdOwnRead);
+        records.push(...setupRecords(key, await openThreadStages(page, seed, thread, target)));
+        if (order === "event-before-open") await page.unroute(ownRead, holdOwnRead);
+        expectNoCandidateFailures(records);
+        events.release();
+        await expectBody(page, body);
+        await Promise.all(reusedView.pending);
+        expect(reusedView.seen).toBe(true);
+        expect(reusedView.block).toBeNull();
+        records.push({
+          ...placedRecord(key, await placedThreadSurface(page)),
+          evidence: {
+            focused: normalizedJson(
+              (await getComment(blockReply, { headers: { "Dispatch-Trees": "1" }, login: "bob" }))
+                .comment.reply_block,
+              seed.aliases
+            ),
+            used: reusedView.block,
+          },
+        });
+      }
       await sql("update projects set visibility = 'private' where key = 'PRESS'");
       const paths = [
         `/api/v1/issues/${seed.press.issue}/comments`,
