@@ -55,10 +55,13 @@
 #     LEGION_ENVOY_STACK_BIN, and exported to the ordinary run; gh_read_test's
 #     real Runner.Worker case, run where the part holds that target and not otherwise, a failure
 #     refused by name; HEAD's history, fetched once, with origin/main
-#     left alone, where a target of the part links the contract order or the part holds the worker
-#     image's target, and not otherwise, a failed fetch refused by name; the contract-order stamp,
-#     where a target of the part links it and not otherwise, its two options in the frozen
-#     runtime.bazelrc; and the usage errors.
+#     left alone, where a target of the part links the contract order, and not otherwise (a part
+#     that holds the worker image's test fetches none), a failed fetch refused by name; the
+#     contract-order stamp, where a target of the part links it and not otherwise, its two options
+#     in the frozen runtime.bazelrc; leg/image-inputs and leg/oci-archive-tests from the part's
+#     tags; for a part that holds an oci-archive test, the ordinary run's execution log and the
+#     evidence step's oci-archives.txt and disk.txt, an UNKNOWN reading of which warns and fails
+#     nothing; and the usage errors.
 #
 # Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under
@@ -133,7 +136,8 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 # on one line, its two image variables on the next, and LEGION_ENVOY_STACK_BIN on a third, and
 # answers:
 #   test  copies $STUB_ORDINARY_BEP or $STUB_FRESH_BEP, chosen by the directory of
-#         --build_event_json_file, to that file when set, and exits $STUB_ORDINARY_EXIT or
+#         --build_event_json_file, to that file when set, and $STUB_ORDINARY_LOG to
+#         --execution_log_compact_file when both are set, and exits $STUB_ORDINARY_EXIT or
 #         $STUB_FRESH_EXIT (0 by default); with no BEP file, an image build of prepare's, it exits
 #         1 when its target is $STUB_FAILING_BUILD and 0 otherwise;
 #   run //tools/bazelci/cmd/runtime-inputs -- services ... --bazelrc PATH
@@ -147,6 +151,10 @@ lost_flags="--experimental_remote_cache_eviction_retries=0"
 #         $STUB_VERDICTS/<the BEP's BuildStarted uuid>.json with $STUB_TEST_WORK_JSON when set;
 #   run //tools/bazelci/cmd/bazel-cache -- daily ...
 #         prints `same <label>` for each --target and exits $STUB_DAILY_EXIT (0 by default);
+#   run //tools/bazelci/cmd/bazel-cache -- spawns --mnemonic M DIR
+#         prints $STUB_SPAWNS, a file of the reader's lines, and exits 0 where set; else runs
+#         $STUB_READER where the harness has the real reader; else prints the reader's
+#         `UNKNOWN: no M spawn in DIR` and exits 1, as the reader does over a log with none;
 #   query --query_file=FILE --output=label
 #         logs the query and answers from the `<word> <label> [<answer>]` lines of
 #         $STUB_INHERITS: for each line whose word the query asks about (`\b<word>\b`) and whose
@@ -186,9 +194,12 @@ case "$command" in
     echo bazel-out/bin/tools/bazelci/cmd/runtime-inputs/runtime-inputs_/runtime-inputs
     ;;
   test)
-    bep=
+    bep= log=
     for argument in "$@"; do
-      case "$argument" in --build_event_json_file=*) bep=${argument#*=} ;; esac
+      case "$argument" in
+        --build_event_json_file=*) bep=${argument#*=} ;;
+        --execution_log_compact_file=*) log=${argument#*=} ;;
+      esac
     done
     printf 'env LEGION_RUN_FUZZ_ITERS=%s LEGION_KEPT_PROPERTY_RUNS=%s LEGION_BASE_SHA=%s GITHUB_EVENT_NAME=%s CI_COMPARISON_KIND=%s\n' \
       "${LEGION_RUN_FUZZ_ITERS-unset}" "${LEGION_KEPT_PROPERTY_RUNS-unset}" "${LEGION_BASE_SHA-unset}" \
@@ -212,6 +223,7 @@ case "$command" in
       *) echo "stand-in bazel: a test whose BEP file is no leg's" >&2; exit 2 ;;
     esac
     [ -z "$source" ] || cp "$source" "$bep"
+    [ -z "$log" ] || [ -z "${STUB_ORDINARY_LOG:-}" ] || cp "$STUB_ORDINARY_LOG" "$log"
     exit "$status"
     ;;
   run)
@@ -246,6 +258,15 @@ case "$command" in
               shift
             done
             exit "${STUB_DAILY_EXIT:-0}"
+            ;;
+          spawns)
+            if [ -n "${STUB_SPAWNS:-}" ]; then
+              cat "$STUB_SPAWNS"
+              exit 0
+            fi
+            [ -z "${STUB_READER:-}" ] || exec "$STUB_READER" "$@"
+            echo "UNKNOWN: no $3 spawn in ${!#}"
+            exit 1
             ;;
           *) echo "stand-in bazel: no answer for bazel-cache $1" >&2; exit 2 ;;
         esac
@@ -363,7 +384,8 @@ new_case() {
     STUB_INHERITS STUB_GRAPH STUB_FAILING_BUILD STUB_FAILING_SCRIPT STUB_PRELOAD STUB_GIT_FETCH_EXIT CI_LEG_FRESH \
     STUB_TEST_WORK_JSON CI_LEG_SERVICES_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
-    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS CI_LEG_SERVICE_IMAGES_JSON CI_LEG_SERVICE_SETTINGS_JSON
+    BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS CI_LEG_SERVICE_IMAGES_JSON CI_LEG_SERVICE_SETTINGS_JSON \
+    STUB_ORDINARY_LOG STUB_SPAWNS
   event=pull_request
   ref=refs/pull/7/merge
   first_parent=$base_sha
@@ -1065,7 +1087,7 @@ select_leg test-arm64 1 '["//:pass_test", "//:reports_test"]' '[]' '.legs["test-
 export STUB_INHERITS=$inherits_all
 leg prepare test-arm64 1
 check "exits 0" "$(is "$status" 0)"
-check "publishes through Bazel, then asks which of the part's tests inherit each variable, which targets link the contract order and which tests are Go tests, and runs no other Bazel command" \
+check "publishes through Bazel, then asks which of the part's tests inherit each variable, which targets link the contract order, which tests carry image-inputs and oci-archive and which tests are Go tests, and runs no other Bazel command" \
   "$(is "$calls" "run --config=ci //bazel/tools:publish_bun_checkout
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bDISPATCH_PG_STAT_DATABASE_URL\\b\", set(\"//:pass_test\" \"//:reports_test\"))
@@ -1077,12 +1099,18 @@ query --query_file=$temp/ci-leg-part.query --output=label
 query attr(env_inherit, \"\\bLEGION_ENVOY_STACK_BIN\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=label
 query attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps(set(\"//:pass_test\" \"//:reports_test\"), 1))
+query --query_file=$temp/ci-leg-part.query --output=label
+query attr(tags, \"\\bimage-inputs\\b\", set(\"//:pass_test\" \"//:reports_test\"))
+query --query_file=$temp/ci-leg-part.query --output=label
+query attr(tags, \"\\boci-archive\\b\", set(\"//:pass_test\" \"//:reports_test\"))
 query --query_file=$temp/ci-leg-part.query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags
 query let p = set(\"//:pass_test\" \"//:reports_test\") in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))")"
 check "lists no Go test of a part that holds none" "$(is "$(test -f "$temp/leg/go-tests" && wc -c < "$temp/leg/go-tests" | tr -d ' ')" 0)"
 check "runs no Docker command" "$(is "$docker_calls" "")"
 check "records no second Postgres" "$(is "$(test -e "$temp/leg/pg-stat-statements" && echo yes || echo no)" no)"
 check "records no image" "$(is "$(test -e "$temp/leg/images" && echo yes || echo no)" no)"
+check "records that the part holds no image-inputs or oci-archive test" \
+  "$(is "$(wc -c < "$temp/leg/image-inputs" | tr -d ' ') $(wc -c < "$temp/leg/oci-archive-tests" | tr -d ' ')" "0 0")"
 check "downloads no Go module for a part with no label under //tools, and builds no Envoy stack" "$(is "$go_calls" "")"
 check "records no stack directory, and makes none" \
   "$(is "$(test -e "$temp/leg/envoy-stack" && echo record) $(test -e "$temp/$stack_bin" && echo directory)" " ")"
@@ -1155,6 +1183,8 @@ check "its executed.jsonl starts empty" "$(is "$(test -f "$ledger/test-arm64-1/e
 check "ordinary writes no go-targets.txt" "$(is "$(test -e "$ledger/test-arm64-1/go-targets.txt" && echo yes || echo no)" no)"
 leg evidence test-arm64 1 ordinary
 check "evidence exits 0" "$(is "$status" 0)"
+check "a part with no oci-archive test reads no OciArchive spawn and writes no oci-archives.txt or disk.txt" \
+  "$(is "$(count "$calls" "spawns --mnemonic") $(test -e "$temp/leg/ordinary/oci-archives.txt" && echo txt)$(test -e "$temp/leg/ordinary/disk.txt" && echo disk)" "0 ")"
 check "keeps the run's BEP beside the ledger" "$(cmp -s "$temp/go-ledger-bep.json" "$ledger/test-arm64-1/bep.json" && echo true || echo false)"
 check "go-targets.txt lists the go_test and the service-wrapped Go test" \
   "$(is "$(cat "$ledger/test-arm64-1/go-targets.txt")" "//pkg:plain_test
@@ -1409,43 +1439,81 @@ check "names the fetch and the target" \
   "$(contains "$err" "fetching the history of $head_sha failed, so scripts/daemon-contract-order.sh cannot read the contract order for ${merge_order_test}_inner")"
 check "writes no stamp option" "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo yes || echo no)" no)"
 
-new_case "prepare fetches HEAD's history once, before any test, where the part holds the worker image's target"
-select_leg test-arm64 1 '["//:pass_test", "//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all
-leg prepare test-arm64 1
+# The worker image's test reads the archive's metadata alone (bazel/oci/defs.bzl): its build
+# reads no history, so a part that holds it fetches none.
+worker_image=//packages/daemon:worker_image
+modes_test=//bazel/oci:context_modes_test
+new_case "a part that holds the worker image's test fetches no history"
+select_leg test-x86_64 4 "[\"//:pass_test\", \"$worker_image\"]" '[]' '.legs["test-x86_64"]["4"].bun_checkout = true'
+export STUB_INHERITS="$inherits_all
+image-inputs $worker_image
+oci-archive $worker_image"
+leg prepare test-x86_64 4
 check "exits 0" "$(is "$status" 0)"
-check "says which target it fetches for" "$(has "$out" "  //packages/daemon:worker_image")"
-check "fetches HEAD's whole history without its files, and moves no ref" \
-  "$(is "$git_calls" "rev-parse --is-shallow-repository
-fetch --no-tags --filter=blob:none --unshallow origin $head_sha")"
+check "records no git fetch" "$(is "$(count "$git_calls" "fetch ")" 0)"
+check "names no target it fetches history for" "$(is "$(contains "$out" "HEAD's whole history")" false)"
 check "runs no test in prepare" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
-check "writes no stamp option or record, since the target links no contract order" \
+check "writes no stamp option or record" \
   "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" " ")"
-leg service test-arm64 1
-export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
-leg ordinary test-arm64 1
-check "the ordinary run exits 0" "$(is "$status" 0)"
-check "the leg fetched once in all, in prepare, before its test run" \
-  "$(is "$(count "$git_calls" "fetch ")" 1)"
 
-new_case "a part that holds the worker image's target and a target that links the contract order fetches once"
-select_leg test-arm64 1 "[\"//packages/daemon:worker_image\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all
-leg prepare test-arm64 1
+new_case "prepare writes leg/image-inputs and leg/oci-archive-tests from the part's tags"
+select_leg test-x86_64 4 "[\"//:pass_test\", \"$worker_image\", \"$modes_test\"]" '[]' '.legs["test-x86_64"]["4"].bun_checkout = true'
+export STUB_INHERITS="$inherits_all
+image-inputs $worker_image
+oci-archive $worker_image
+oci-archive $modes_test"
+leg prepare test-x86_64 4
 check "exits 0" "$(is "$status" 0)"
-check "fetches once" "$(is "$git_calls" "rev-parse --is-shallow-repository
-fetch --no-tags --filter=blob:none --unshallow origin $head_sha")"
-check "names both targets it fetches for" \
-  "$(is "$(has "$out" "  ${merge_order_test}_inner") $(has "$out" "  //packages/daemon:worker_image")" "true true")"
-check "stamps for the target that links the order alone" "$(is "$(cat "$temp/leg/stamp")" "${merge_order_test}_inner")"
+check "asks Bazel for the part's image-inputs tests" \
+  "$(has "$calls" "query attr(tags, \"\\bimage-inputs\\b\", set(\"//:pass_test\" \"$worker_image\" \"$modes_test\"))")"
+check "asks Bazel for the part's oci-archive tests" \
+  "$(has "$calls" "query attr(tags, \"\\boci-archive\\b\", set(\"//:pass_test\" \"$worker_image\" \"$modes_test\"))")"
+check "leg/image-inputs holds the image-inputs test" "$(is "$(cat "$temp/leg/image-inputs")" "$worker_image")"
+check "leg/oci-archive-tests holds both oci-archive tests" "$(is "$(cat "$temp/leg/oci-archive-tests")" "$worker_image
+$modes_test")"
 
-new_case "a failed fetch for the worker image's target fails the leg by name"
-select_leg test-arm64 1 '["//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
-export STUB_INHERITS=$inherits_all STUB_GIT_FETCH_EXIT=128
-leg prepare test-arm64 1
-check "exits 1" "$(is "$status" 1)"
-check "names the fetch and the target" \
-  "$(contains "$err" "fetching the history of $head_sha failed, so scripts/daemon-contract-order.sh cannot read the contract order for //packages/daemon:worker_image")"
+new_case "a part that holds an oci-archive test writes the execution log and oci-archives.txt"
+select_leg test-x86_64 4 "[\"$modes_test\"]" '[]' '.legs["test-x86_64"]["4"].bun_checkout = true'
+export STUB_INHERITS="$inherits_all
+oci-archive $modes_test"
+printf '%s\n' "${modes_test}_archive served runner=remote cache hit remote_cacheable=true" > "$temp/spawns.txt"
+export STUB_SPAWNS=$temp/spawns.txt STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg validate test-x86_64 4
+leg prepare test-x86_64 4
+check "prepare exits 0" "$(is "$status" 0)"
+leg service test-x86_64 4
+leg ordinary test-x86_64 4
+check "the ordinary run exits 0" "$(is "$status" 0)"
+check "the ordinary run writes its compact execution log into leg/ordinary" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc test --config=ci $lost_flags --build_event_json_file=$temp/leg/ordinary/bep.json --nobuild_event_json_file_path_conversion --nozip_undeclared_test_outputs --execution_log_compact_file=$temp/leg/ordinary/execution-log.binpb.zst --target_pattern_file=$temp/ci-targets/parts/test-x86_64-4.txt")"
+leg evidence test-x86_64 4 ordinary
+check "evidence exits 0" "$(is "$status" 0)"
+check "evidence reads the OciArchive spawns of leg/ordinary through the built reader" \
+  "$(has "$calls" "--bazelrc=$temp/runtime.bazelrc run --config=ci //tools/bazelci/cmd/bazel-cache -- spawns --mnemonic OciArchive $temp/leg/ordinary")"
+check "oci-archives.txt holds the reader's line" "$(is "$(cat "$temp/leg/ordinary/oci-archives.txt")" "$(cat "$temp/spawns.txt")")"
+check "the log prints it" "$(has "$out" "  ${modes_test}_archive served runner=remote cache hit remote_cacheable=true")"
+check "disk.txt holds df's reading of / and the runner's temporary directory, in bytes" \
+  "$(is "$(head -n 1 "$temp/leg/ordinary/disk.txt" | awk '{ print $1, $2 }') $(($(wc -l < "$temp/leg/ordinary/disk.txt")))" "Filesystem 1B-blocks 3")"
+check "warns of nothing" "$(is "$(contains "$err" "::warning::")" false)"
+
+new_case "an oci-archive leg whose log holds no OciArchive spawn prints UNKNOWN and still passes its verdict"
+select_leg test-x86_64 4 '["//:pass_test", "//:reports_test"]' '[]' '.legs["test-x86_64"]["4"].bun_checkout = true'
+export STUB_INHERITS="$inherits_all
+oci-archive //:pass_test"
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json" STUB_ORDINARY_LOG="$shapes/cold/execution-log.binpb.zst"
+leg validate test-x86_64 4
+leg prepare test-x86_64 4
+leg service test-x86_64 4
+leg ordinary test-x86_64 4
+leg evidence test-x86_64 4 ordinary
+check "evidence exits 0" "$(is "$status" 0)"
+check "oci-archives.txt says UNKNOWN, naming the run's directory" \
+  "$(is "$(cat "$temp/leg/ordinary/oci-archives.txt")" "UNKNOWN: no OciArchive spawn in $temp/leg/ordinary")"
+check "warns that it cannot say whether the archive was served" \
+  "$(contains "$err" "^::warning::ci-leg: test-x86_64 leg 4: UNKNOWN whether the image archive was built or served: bazel-cache spawns exited 1")"
+leg verdict test-x86_64 4
+check "the verdict exits 0" "$(is "$status" 0)"
+check "the verdict passes the part's tests" "$(contains "$out" "PASS, every label of its part PASS and complete")"
 
 new_case "prepare needs no host PostgreSQL client for api_group2_test"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$group2_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'

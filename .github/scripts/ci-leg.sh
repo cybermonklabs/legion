@@ -103,15 +103,16 @@
 #             as it exports leg/images, so the ordinary and daily runs pass the directory to the
 #             tests that inherit it and to no other; where a target of the part, or the inner test
 #             of a wrapper it holds, links the daemon API's contract order (x_defs
-#             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), or the part holds
-#             //packages/daemon:worker_image, whose wrapper sets the build's
-#             LEGION_CONTRACT_ORDER, the whole history of HEAD without its files, fetched once and
-#             failing the leg by name when the fetch fails, which scripts/daemon-contract-order.sh
-#             reads (origin/main stays the change base);
-#             and, for the targets that link the order, the stamp daemon-go's merge-order unit gave
+#             naming STABLE_DAEMON_CONTRACT_ORDER, a bazel query), the whole history of HEAD
+#             without its files, fetched once and failing the leg by name when the fetch fails,
+#             which scripts/daemon-contract-order.sh reads (origin/main stays the change base);
+#             and, for those targets, the stamp daemon-go's merge-order unit gave
 #             its run: runtime.bazelrc.d/stamp.bazelrc, two lines, `test:ci --stamp=true` and
 #             `test:ci --workspace_status_command=bazel/go/contract-order-status.sh`, which the
 #             service step adds to runtime.bazelrc, recorded with those targets in leg/stamp;
+#             leg/image-inputs and leg/oci-archive-tests, the part's tests tagged image-inputs
+#             (they read the worker image's context repositories) and oci-archive (they build an
+#             OCI archive), one label a line, each from a bazel query of the part's tags;
 #             leg/go-tests, the part's Go tests, one label a line (go_tests: each go_test, and
 #             each wrapper whose data holds a ci-inner go_test), whose executed results the
 #             evidence step converts to test2json events; and, in a test-x86_64 or test-browser
@@ -148,7 +149,9 @@
 #             named-job dispatch). A lost remote-cache input is recovered inside that one command
 #             (.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
 #             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
-#             truncates the BEP file and would erase a test that failed before it. It records
+#             truncates the BEP file and would erase a test that failed before it. Where
+#             leg/oci-archive-tests names a test, it also writes the run's compact execution log,
+#             leg/ordinary/execution-log.binpb.zst, which the evidence step reads. It records
 #             Bazel's exit status in leg/ordinary/status and itself succeeds: the verdict judges
 #             the run. Before Bazel starts, `leg-evidence.sh ledger` writes the run's pre-execution
 #             Go ledger, which .github/scripts/go_cpu_record.py (bazel_cache_evidence) reads, under
@@ -162,8 +165,14 @@
 #             go-targets.txt, the labels of leg/go-tests that the BEP configured, executed or
 #             reused: each go_test, and each wrapper whose data holds a ci-inner go_test, as a Go
 #             service_test does, never a shell service_test. A run that started no bazel test (a
-#             validated empty part) has no ledger, and gets none. It validates no manifest, and
-#             exits with leg-evidence.sh's status.
+#             validated empty part) has no ledger, and gets none. For the ordinary run of a leg
+#             whose leg/oci-archive-tests names a test, it then keeps Bazel's own record of each
+#             image archive: `bazel-cache spawns --mnemonic OciArchive` over leg/ordinary, which
+#             prints whether each OciArchive spawn was served, ran or failed, into
+#             leg/ordinary/oci-archives.txt and the log, and `df -B1 / $RUNNER_TEMP` into
+#             leg/ordinary/disk.txt. A reading that names no OciArchive spawn, or fails, is a
+#             warning that says UNKNOWN, never a failure: the verdict judges the tests. It validates
+#             no manifest, and exits with leg-evidence.sh's status.
 #   daily     The scheduled main run's pair, after the ordinary evidence. It refuses to start when
 #             runtime.bazelrc's SHA-256 is not the one the service step recorded. With an empty daily
 #             set it writes leg/daily/empty, naming the leg and its part, and runs nothing (the
@@ -475,23 +484,21 @@ cmd_prepare() {
   # The targets that read HEAD's whole history through scripts/daemon-contract-order.sh: those
   # that link the daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test
   # of the part or the inner test a wrapper holds in its data, whose stamp's status command runs
-  # it; and the worker image's target, whose wrapper runs it for the build's LEGION_CONTRACT_ORDER
-  # (packages/daemon/worker-image.sh). One fetch serves them all, before any test runs.
-  local stamped readers
+  # it. One fetch serves them all, before any test runs.
+  local stamped
   stamped=$(query_part "the part's targets that link the contract order" \
     "attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps($(part_set), 1))")
-  readers=$stamped
-  if holds //packages/daemon:worker_image; then
-    readers=$(printf '%s\n' "$stamped" //packages/daemon:worker_image | sed '/^$/d')
-  fi
-  if [ -n "$readers" ]; then
-    fetch_history "$readers"
-  fi
   if [ -n "$stamped" ]; then
+    fetch_history "$stamped"
     stamp_leg "$stamped"
   fi
-  # The part's Go tests, whose executed results the evidence step converts to test2json events.
   mkdir -p "$legdir"
+  # The part's tests that read the worker image's context repositories, and those that build an
+  # OCI archive (bazel/oci/defs.bzl tags both): the ordinary run writes its execution log for the
+  # second, which the evidence step reads.
+  query_part "the part's tests tagged image-inputs" "attr(tags, \"\\bimage-inputs\\b\", $(part_set))" > "$legdir/image-inputs"
+  query_part "the part's tests tagged oci-archive" "attr(tags, \"\\boci-archive\\b\", $(part_set))" > "$legdir/oci-archive-tests"
+  # The part's Go tests, whose executed results the evidence step converts to test2json events.
   go_tests > "$legdir/go-tests"
   case "$job" in
     test-x86_64 | test-browser) bash "$script_dir/dispatch-e2e-prepare.sh" "$manifest" "$job" "$leg" ;;
@@ -553,8 +560,8 @@ go_tests() {
 # fetch_history <targets, one a line>: the whole history of HEAD, without its files, for the
 # targets that read it through scripts/daemon-contract-order.sh, which refuses a shallow clone and
 # reads main's first-parent line from origin/main. The fetch is the one daemon-go's merge-order unit
-# and the worker image's build job ran; HEAD's history holds the change base, and origin/main stays
-# the base validate pointed it at. A checkout that is not shallow fetches nothing.
+# ran; HEAD's history holds the change base, and origin/main stays the base validate pointed it at.
+# A checkout that is not shallow fetches nothing.
 fetch_history() {
   local readers=$1
   echo "ci-leg: $job leg $leg: the checkout holds HEAD's whole history for scripts/daemon-contract-order.sh, for:"
@@ -816,11 +823,35 @@ go_ledger() {
 }
 
 # cmd_evidence <run>: leg-evidence.sh, which keeps the run's evidence and the rest of its Go
-# ledger, and its status.
+# ledger, then, for the ordinary run of a leg whose part holds an oci-archive test, Bazel's own
+# record of each image archive (oci_archive_evidence); it exits with leg-evidence.sh's status.
 cmd_evidence() {
   local status=0
   bash "$script_dir/leg-evidence.sh" "$job" "$leg" "$1" || status=$?
+  if [ "$1" = ordinary ] && [ -s "$legdir/oci-archive-tests" ]; then
+    oci_archive_evidence
+  fi
   exit "$status"
+}
+
+# oci_archive_evidence: whether the ordinary run built each image archive or a cache served it,
+# read from the run's compact execution log by `bazel-cache spawns`, into
+# leg/ordinary/oci-archives.txt and the log, and the runner's disk after the run into
+# leg/ordinary/disk.txt. A served test result does not say whether its archive was built, and this
+# record does. A reading that fails, as it does over a log with no OciArchive spawn, is UNKNOWN: a
+# warning, never a failure of the leg, whose verdict judges its tests.
+oci_archive_evidence() {
+  local dir=$legdir/ordinary status=0
+  mkdir -p "$dir"
+  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- spawns --mnemonic OciArchive "$dir" \
+    > "$dir/oci-archives.txt" || status=$?
+  echo "ci-leg: $job leg $leg: the ordinary run's OciArchive spawns (bazel-cache spawns, $dir/oci-archives.txt):"
+  sed 's/^/  /' "$dir/oci-archives.txt"
+  if [ "$status" -ne 0 ]; then
+    echo "::warning::ci-leg: $job leg $leg: UNKNOWN whether the image archive was built or served: bazel-cache spawns exited $status ($dir/oci-archives.txt)" >&2
+  fi
+  df -B1 / "$RUNNER_TEMP" > "$dir/disk.txt" ||
+    echo "::warning::ci-leg: $job leg $leg: df of / and $RUNNER_TEMP failed, so $dir/disk.txt holds no reading" >&2
 }
 
 cmd_ordinary() {
@@ -831,6 +862,12 @@ cmd_ordinary() {
     '' | false) ;;
     *) fail "CI_LEG_FRESH is $CI_LEG_FRESH; want true, false or empty" ;;
   esac
+  # A leg whose part holds an oci-archive test keeps the run's compact execution log, Bazel's own
+  # record of each spawn, which the evidence step reads (oci_archive_evidence).
+  local log=()
+  if [ -s "$legdir/oci-archive-tests" ]; then
+    log=(--execution_log_compact_file="$legdir/ordinary/execution-log.binpb.zst")
+  fi
   mkdir -p "$legdir/ordinary"
   go_ledger ordinary "$part"
   # A line of the machine as the run starts and every 15 s while it lasts, in this step's own log,
@@ -845,7 +882,7 @@ cmd_ordinary() {
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
   bazel --bazelrc="$rc" test --config=ci "${fresh[@]}" --experimental_remote_cache_eviction_retries=0 \
     --build_event_json_file="$legdir/ordinary/bep.json" --nobuild_event_json_file_path_conversion \
-    --nozip_undeclared_test_outputs --target_pattern_file="$part" || status=$?
+    --nozip_undeclared_test_outputs "${log[@]}" --target_pattern_file="$part" || status=$?
   kill "$watch" 2> /dev/null || true
   wait "$watch" 2> /dev/null || true
   printf '%s\n' "$status" > "$legdir/ordinary/status"
