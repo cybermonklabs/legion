@@ -513,6 +513,9 @@ func (s *server) resolveViewer(r *http.Request) (*http.Request, model.Viewer, bo
 	case err != nil:
 		return r, model.Viewer{}, false, err
 	}
+	// Kept for the reads that need only what this caller sees and would otherwise resolve it
+	// again, such as the sight a question-map validator binds (questionMapSightAAD).
+	s.deps.AnswerNames.rememberViewer(callerCredential(actor), viewer)
 	return r.WithContext(context.WithValue(r.Context(), viewerKey{}, viewer)), viewer, true, nil
 }
 
