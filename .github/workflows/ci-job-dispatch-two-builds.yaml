@@ -46,6 +46,8 @@ on:
         required: false
       LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
+      BUILDBUDDY_API_KEY:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -212,6 +214,7 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           export-go-env: 'true'
       # The current build's CLI is the bundle the two-build tests make from the tree with
       # packages/envoy-client/scripts/build-dispatch-cli.sh, whose bun build resolves the CLI's

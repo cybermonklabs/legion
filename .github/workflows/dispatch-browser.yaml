@@ -19,6 +19,8 @@ on:
         required: false
       LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
+      BUILDBUDDY_API_KEY:
+        required: false
     inputs:
       lane:
         description: "Browser lane: pull-request runs @pr rows. Full runs every project. Empty ci-ok-changes runs lane targets directly."
@@ -75,6 +77,7 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
       # why: .github/ci-notes/dispatch-browser.md#one-install
       - &publish_install
         name: Publish the declared Bun checkout install

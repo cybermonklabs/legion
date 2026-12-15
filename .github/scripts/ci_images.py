@@ -95,6 +95,11 @@ BUILT_IMAGES = {
     ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": BuiltImage(
         "legion.pgvector-textsearch-image.source-sha256", ("linux/amd64", "linux/arm64")
     ),
+    # BuildBuddy's executors pull it by .github/ci-images.yaml's digest (bazel/rbe/BUILD.bazel),
+    # each its own CPU's image, for the runners of both CPUs.
+    ".github/rbe-executor/rbe-executor.Dockerfile": BuiltImage(
+        "legion.rbe-executor-image.source-sha256", ("linux/amd64", "linux/arm64")
+    ),
 }
 
 

@@ -91,6 +91,12 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # .github/scripts/ci-bazel-jobs.test.sh's lock-inputs case holds the install's inputs to
         # every Bun target but these.
         tags.append("bun-no-install")
+    elif "no-remote-exec" not in tags:
+        # runner.sh reads the install's node_modules and workspaces.txt from @bun_deps's own
+        # directory, which it finds through the link of the package.json the target declares, and
+        # the target declares neither: an executor's input tree holds only declared files, so the
+        # target runs where Bazel runs.
+        tags.append("no-remote-exec")
     sh_test(
         name = name,
         srcs = ["//bazel/bun:runner.sh"],

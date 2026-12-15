@@ -300,7 +300,10 @@ func groupCommand(g group, root, labels, dir string) []string {
 	args = append(args, g.Flags...)
 	if g.RunUnder != "" {
 		cpu := filepath.Join(os.Getenv("RUNNER_TEMP"), "go-test-events/cpu")
-		args = append(args, "--run_under="+filepath.Join(root, g.RunUnder)+" --bazel", "--test_env=GO_CPU_DIR="+cpu, "--test_env=GITHUB_JOB", "--test_env=GITHUB_ACTION", "--sandbox_writable_path="+cpu)
+		// The wrapper records the CPU each test spends on this runner, at a path of this runner,
+		// so a group that records it runs its tests here: with remote execution (.bazelrc's rbe
+		// configs) a TestRunner action marked no-remote-exec takes the next spawn strategy.
+		args = append(args, "--run_under="+filepath.Join(root, g.RunUnder)+" --bazel", "--test_env=GO_CPU_DIR="+cpu, "--test_env=GITHUB_JOB", "--test_env=GITHUB_ACTION", "--sandbox_writable_path="+cpu, "--modify_execution_info=TestRunner=+no-remote-exec")
 	}
 	if g.Command == "test" {
 		args = append(args, "--nozip_undeclared_test_outputs")

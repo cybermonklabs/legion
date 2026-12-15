@@ -187,6 +187,19 @@ func TestRunLocalTakesALocalPlanAndNoDiskCache(t *testing.T) {
 	}
 }
 
+func TestACPURecordedGroupRunsItsTestsOnTheRunner(t *testing.T) {
+	recorded := groupCommand(group{Command: "test", RunUnder: ".github/scripts/go-cpu-exec.py"}, "/workspace", "/plan/labels.txt", "/evidence")
+	if !slices.Contains(recorded, "--modify_execution_info=TestRunner=+no-remote-exec") {
+		t.Fatalf("a group whose wrapper records the runner's CPU may run its tests remotely: %v", recorded)
+	}
+	plain := groupCommand(group{Command: "test"}, "/workspace", "/plan/labels.txt", "/evidence")
+	for _, arg := range plain {
+		if strings.HasPrefix(arg, "--modify_execution_info") {
+			t.Fatalf("a group that records no CPU is held to the runner: %v", plain)
+		}
+	}
+}
+
 func nativeReaderFixture(t *testing.T, outcome string, complete bool) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "native-reader")

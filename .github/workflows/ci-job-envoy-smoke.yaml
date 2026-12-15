@@ -31,6 +31,8 @@ on:
         required: false
       LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
+      BUILDBUDDY_API_KEY:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -119,6 +121,7 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           export-go-env: 'true'
       # The listener image the smoke test runs (ENVOY_SMOKE_IMAGE, built by
       # //packages/envoy:smoke_image below), and the image envoy-infra's live tests run on top of it

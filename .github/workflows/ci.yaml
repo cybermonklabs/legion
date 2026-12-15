@@ -251,6 +251,8 @@ jobs:
       LEGION_CACHE_R2_BUCKET: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
       LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
       LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      # why: .github/ci-notes/ci-caches.md#remote-execution
+      BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
     uses: ./.github/workflows/ci-job-lint.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -295,6 +297,9 @@ jobs:
       checks: write
       # why: .github/ci-notes/ci-caches.md#the-remote-cache
       id-token: write
+      # ci-job-ci-images.yaml's rbe-executor-image calls ci-image-build.yaml, whose attest job
+      # attests each digest it pushed.
+      attestations: write
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-ci-images.yaml
     with:

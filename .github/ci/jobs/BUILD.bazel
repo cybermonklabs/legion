@@ -295,7 +295,7 @@ filegroup(
 )
 
 # check-ci-images.sh's shared inputs: its tree mode scans image references for lint, and its
-# package mode hashes the shared publishing workflow and both registered image contexts.
+# package mode hashes the shared publishing workflow and every registered image context.
 # .github/scripts/check-ci-images.sh
 filegroup(
     name = "check_ci_images",
@@ -317,6 +317,7 @@ filegroup(
         "//.github/scripts:mirror-ci-images.sh",
         "//:github_docker",
         "//:github_pgvector_textsearch",
+        "//:github_rbe_executor",
         "//docs/site:media/walkthroughs/legion-operator/record-casts.sh",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/testnats:nats.go",

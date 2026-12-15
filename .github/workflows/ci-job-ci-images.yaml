@@ -4,6 +4,10 @@ name: CI job ci-images
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
 #
+# It also builds the BuildBuddy executor image (rbe-executor-image below) where its recipe changed:
+# a change to .github/rbe-executor reaches this job's units, and the image has no job of ci.yaml
+# of its own.
+#
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
@@ -30,6 +34,8 @@ on:
       LEGION_CACHE_R2_ACCESS_KEY_ID:
         required: false
       LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
+      BUILDBUDDY_API_KEY:
         required: false
     inputs:
       ci-ok-changes:
@@ -74,6 +80,7 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
       # check-ci-images.sh package, after the copy above: its reads of the package are anonymous
       # (its header, "CHECKS 9 AND 10 AND THE NETWORK"), with the crane install-crane put on PATH.
       - name: Check the package holds every row of .github/ci-images.yaml
@@ -99,3 +106,19 @@ jobs:
           job: ci-images
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The BuildBuddy executor image (.github/rbe-executor), which bazel/rbe/BUILD.bazel pins by the
+  # digest of .github/ci-images.yaml's rbe-executor row. The shared build pushes it where the
+  # package holds no image of this recipe, and the push after records the digest it printed in
+  # that row; where the row's image is this recipe's, it builds nothing. It reports nothing to ci-ok
+  # of its own, as no call of ci-image-build.yaml does.
+  rbe-executor-image:
+    uses: ./.github/workflows/ci-image-build.yaml
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      dockerfile: .github/rbe-executor/rbe-executor.Dockerfile
+      context: .github/rbe-executor
