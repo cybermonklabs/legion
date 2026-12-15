@@ -1085,7 +1085,7 @@ func (b *bridge) cardReadEnded(end cardReadEnd) {
 		b.startCardRead(end.id, c.message)
 	case end.read.Err != nil:
 		c.failed++
-		wait := readBackoff(c.failed)
+		wait := time.Duration(0)
 		b.log.Printf("Envoy delivery %s is held: Dispatch's record of Dispatch message %s cannot be read, so whether a stop withdrew it is unknown: %v; it is read again in %v", end.id, c.message, end.read.Err, wait)
 		sendAfter(b.cfg.clock(), b.stop, wait, b.withdrawals, cardReadEnd{id: end.id, retry: true})
 	case end.read.Withdrawn:
