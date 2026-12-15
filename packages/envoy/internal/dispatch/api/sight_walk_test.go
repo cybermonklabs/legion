@@ -56,7 +56,9 @@ func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, b
 		}
 		return "x", true
 	case "q", "query", "words":
-		return of.key, true
+		// The project's name, which its issues' titles hold, rather than its key: a search's words
+		// are its caller's own, which the search records show to whoever may see that caller.
+		return f.lookup(`select name from projects where key = $1`, of.key), true
 	case "artifact", "document":
 		return of.document, true
 	case "ask":
@@ -239,6 +241,8 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
 	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
 	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
+		"403 SERVICE_CALLER_REQUIRED before anything is read",
+	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 }
 
