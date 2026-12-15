@@ -246,9 +246,15 @@ test("Settings offers no Create issues box, and the token API grants no issue-cr
     ["POST", path, { name: "Refused filer", scopes: ["issue-create"] }],
     ["PATCH", `${path}/${saved.id}`, { scopes: ["person", "issue-create"] }],
   ] as const) {
-    const answer = await page.request.fetch(target, { data: body, method });
-    expect(answer.status(), `${method} ${target} naming issue-create`).toBe(400);
-    expect(await answer.json()).toMatchObject({ code: "TOKEN_SCOPES_INPUT" });
+    // A cookie's write names its origin, as the page's own requests do.
+    const answer = await page.request.fetch(target, {
+      data: body,
+      headers: { Origin: baseUrl },
+      method,
+    });
+    const refusal = await answer.json();
+    expect(answer.status(), `${method} ${target} naming issue-create: ${refusal.code}`).toBe(400);
+    expect(refusal).toMatchObject({ code: "TOKEN_SCOPES_INPUT" });
   }
   expect(
     (await listed()).map(({ name, scopes }) => ({ name, scopes })),
