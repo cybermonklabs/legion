@@ -186,6 +186,124 @@ func TestAnOwedRunCompletionOutlivesALateRunningEventAndAnEarlierAttempt(t *test
 	}
 }
 
+// TestALateRepairAnswerOfAnEarlierAttemptLeavesTheLaterAttemptStored: a `completed` delivery of
+// attempt 1 of run 78 is owed after GitHub fails its read, and the reconcile's repair reads it.
+// GitHub's answer to that read, attempt 1 completed, arrives only after a `completed` delivery of
+// attempt 2 was read while GitHub reported attempt 2 still running: that read stored attempt 2 and
+// owed its completion. The late answer to the older read must not move the stored run back an
+// attempt, as no read stores an earlier attempt over a later one (readDeliveryRun). Run 78 still
+// holds attempt 2 once the repair's pass ends, and attempt 2's completion stays owed.
+// Negative control: a read whose attempt check reads only the obligation it took before it read
+// GitHub stores attempt 1 over the attempt 2 the newer read stored.
+func TestALateRepairAnswerOfAnEarlierAttemptLeavesTheLaterAttemptStored(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	settings := seedDeliverySettings(t, ctx, pool)
+	const started, finished = "2024-01-01T07:00:00Z", "2024-01-01T08:00:00Z"
+	type runAnswer struct {
+		attempt   int
+		completed bool
+		failing   bool
+	}
+	var mu sync.Mutex
+	current := runAnswer{attempt: 1, completed: true, failing: true}
+	holdNext := false
+	held, release := make(chan struct{}), make(chan struct{})
+	fake := newFakeGitHub(t)
+	// Registered after the fake's own close, so it runs first: a held read never keeps the close waiting.
+	releaseHeld := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseHeld)
+	fake.handle("GET /repos/acme/widgets/actions/runs/78", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hold, answer := holdNext, current
+		holdNext = false
+		mu.Unlock()
+		if hold {
+			// GitHub's answer as the read was made, before attempt 2 started; it reaches the
+			// reader once attempt 2's delivery has been handled.
+			answer = runAnswer{attempt: 1, completed: true}
+			close(held)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if answer.failing {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, `{"message":"Server Error"}`)
+			return
+		}
+		body := map[string]any{
+			"id": 78, "run_attempt": answer.attempt, "head_sha": fmt.Sprintf("%040x", 78), "status": "in_progress", "conclusion": nil,
+			"html_url": "https://github.com/acme/widgets/actions/runs/78", "head_branch": "main", "event": "push",
+			"created_at": started, "run_started_at": started, "updated_at": finished,
+			"head_commit": map[string]any{"id": fmt.Sprintf("%040x", 78), "message": "chore: a commit", "timestamp": started},
+		}
+		if answer.completed {
+			body["status"], body["conclusion"] = "completed", "success"
+		}
+		mustEncode(t, w, body)
+	})
+	fake.handle("GET /repos/acme/widgets/actions/runs/78/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []any{map[string]any{
+			"name": "widgets-release / widgets-release", "status": "completed", "conclusion": "success", "run_attempt": 1,
+			"started_at": started, "completed_at": finished,
+		}}})
+	})
+	answerGitHub(t, fake, nil)
+	client, broker, attributor := fake.newTestClient(), events.NewBroker(), NewAttributor()
+	natsClient := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, broker, loadedSettingsCache(t, ctx, pool), attributor))
+	awaitBoundDurable(t, natsClient)
+	pass, _ := leasedReconciles(t, ctx, pool, NewReconcile(pool, client, broker, attributor))
+	completed := contracts.GithubWorkflowSubject("acme", "widgets", pathBaseForTest(settings.DeployWorkflowPath), "completed")
+	const attemptTwoStored = `select count(*) from delivery_runs where repo = 'acme/widgets' and run_id = 78 and run_attempt = 2`
+
+	publishDelivery(t, natsClient, completed, "delivery-attempt-1", edgeRunEnvelope(settings.DeployWorkflowPath, "completed", 1))
+	awaitAcknowledged(t, natsClient)
+	if got := count(t, ctx, pool, edgeOwedCompleted); got != 1 {
+		t.Fatalf("control: attempt 1's failed read left %d owed completions of run 78, want 1", got)
+	}
+
+	mu.Lock()
+	holdNext = true
+	mu.Unlock()
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		pass()
+	}()
+	select {
+	case <-held:
+	case <-passed:
+		t.Fatal("control: the repair's pass ended without reading run 78")
+	}
+	mu.Lock()
+	current = runAnswer{attempt: 2}
+	mu.Unlock()
+	publishDelivery(t, natsClient, completed, "delivery-attempt-2", edgeRunEnvelope(settings.DeployWorkflowPath, "completed", 2))
+	awaitAcknowledged(t, natsClient)
+	if got := count(t, ctx, pool, attemptTwoStored); got != 1 {
+		releaseHeld()
+		<-passed
+		t.Fatalf("control: attempt 2's delivery, read while GitHub reported it running, stored %d rows of attempt 2, want 1", got)
+	}
+	releaseHeld()
+	<-passed
+
+	if got := count(t, ctx, pool, edgeOwedCompleted+` and run_attempt = 2`); got != 1 {
+		t.Errorf("control: attempt 2's completion is owed %d times after the late answer, want 1", got)
+	}
+	if got := count(t, ctx, pool, attemptTwoStored); got != 1 {
+		var stored int
+		if err := pool.QueryRow(ctx, `select run_attempt from delivery_runs where repo = 'acme/widgets' and run_id = 78`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		t.Errorf("run 78 holds attempt %d once the repair's late answer for attempt 1 landed, want the attempt 2 a newer read stored: the late answer to the older read moved the run back an attempt", stored)
+	}
+}
+
 // TestAnOweTheDatabaseDidNotTakeIsHandedBackPastTheCapUntilItIsWritten: a `completed` delivery of
 // run 78 whose read GitHub fails arrives while the owed reads' table is away, so its owe cannot be
 // written either. The envelope is handed back past the cap a head row has (two deliveries here,
