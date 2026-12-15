@@ -385,6 +385,89 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	}
 }
 
+// keyedWrite is method at path as login at a browser, with body sent as it stands and key as its
+// idempotency key.
+func (f *sightFixture) keyedWrite(method, path, body, key, login string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", login)
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	response := httptest.NewRecorder()
+	f.rig.handler.ServeHTTP(response, request)
+	return response
+}
+
+// TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey: sightOutsider's comment on HIDDEN's issue,
+// with a body the route's decoder refuses (a number where the text goes), is answered the gate's
+// 404 as the same comment on an issue nobody holds is, and not the decoder's 400; and its
+// idempotency key, sent again with a body the route takes on SEEN's issue, is a key nobody claimed:
+// the comment is written.
+func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	key := uuid.NewString()
+	const undecodable = `{"body": 7}`
+	hidden := f.keyedWrite(http.MethodPost, "/api/v2/issues/"+f.hidden.issue+"/comments", undecodable, key, sightOutsider)
+	missing := f.keyedWrite(http.MethodPost, "/api/v2/issues/"+sightHidden+"-1999999999/comments", undecodable, uuid.NewString(), sightOutsider)
+	want, _, _ := codePair(apiV2, apicode.IssueNotFound)
+	if hidden.Code != http.StatusNotFound || gateRefusalOf(hidden).Code != want || hidden.Body.String() != missing.Body.String() {
+		t.Fatalf("an undecodable comment on HIDDEN's issue as %s: %d %s, and on an issue nobody holds %d %s; want the gate's 404 for both",
+			sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+	}
+	// Control: the same body on SEEN's issue, which sightOutsider sees, reaches the decoder.
+	if decoded := f.keyedWrite(http.MethodPost, "/api/v2/issues/"+f.seen.issue+"/comments", undecodable, uuid.NewString(), sightOutsider); decoded.Code != http.StatusBadRequest {
+		t.Fatalf("an undecodable comment on SEEN's issue as %s: %d %s, want the decoder's 400", sightOutsider, decoded.Code, decoded.Body.String())
+	}
+	if taken := f.keyedWrite(http.MethodPost, "/api/v2/issues/"+f.seen.issue+"/comments", `{"body": "A comment under a key nobody claimed."}`, key, sightOutsider); taken.Code != http.StatusCreated {
+		t.Fatalf("a comment on SEEN's issue under the key HIDDEN's refusal was sent with: %d %s, want 201", taken.Code, taken.Body.String())
+	}
+}
+
+// TestAViewerWhoSeesARowWritesIt: sightControl, on HIDDEN's list, comments on HIDDEN's issue and
+// renames it, and sightRestricted, who sees SEEN alone, comments on SEEN's issue, each while HIDDEN
+// is private, and each write is stored.
+func TestAViewerWhoSeesARowWritesIt(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	count := func(issue string) string {
+		return f.lookup(`select count(*)::text from comments where issue_key = $1`, issue)
+	}
+	for _, write := range []struct{ login, issue string }{{sightControl, f.hidden.issue}, {sightRestricted, f.seen.issue}} {
+		before := count(write.issue)
+		path := "/api/v2/issues/" + write.issue + "/comments"
+		if taken := f.keyedWrite(http.MethodPost, path, `{"body": "A comment by a viewer who sees the issue."}`, uuid.NewString(), write.login); taken.Code != http.StatusCreated {
+			t.Errorf("POST %s as %s: %d %s, want 201", path, write.login, taken.Code, taken.Body.String())
+		}
+		if after := count(write.issue); after == before {
+			t.Errorf("POST %s as %s stored no comment: %s before and after", path, write.login, after)
+		}
+	}
+	path := "/api/v1/issues/" + f.hidden.issue
+	if renamed := f.keyedWrite(http.MethodPatch, path, `{"title": "Hidden work, renamed"}`, uuid.NewString(), sightControl); renamed.Code != http.StatusOK {
+		t.Errorf("PATCH %s as %s: %d %s, want 200", path, sightControl, renamed.Code, renamed.Body.String())
+	}
+	if title := f.lookup(`select title from issues where key = $1`, f.hidden.issue); title != "Hidden work, renamed" {
+		t.Errorf("HIDDEN's issue is titled %q after %s renamed it", title, sightControl)
+	}
+}
+
+// TestTheConversationFileIsReadByWhoSeesItsSession: the file of HIDDEN's session's conversation
+// answers sightControl, who sees HIDDEN, with itself, and sightOutsider with the 404 of a document
+// nobody holds, while HIDDEN is private.
+func TestTheConversationFileIsReadByWhoSeesItsSession(t *testing.T) {
+	t.Parallel()
+	f := newSightFixture(t)
+	path := "/api/v2/artifacts/" + f.hiddenFile
+	if read := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightControl); read.Code != http.StatusOK || !strings.Contains(read.Body.String(), f.hiddenFile) {
+		t.Fatalf("GET %s as %s, who sees HIDDEN: %d %s, want the file", path, sightControl, read.Code, read.Body.String())
+	}
+	hidden := dispatchRequest(t, f.rig.handler, http.MethodGet, path, nil, sightOutsider)
+	missing := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/artifacts/"+uuid.NewString(), nil, sightOutsider)
+	if hidden.Code != http.StatusNotFound || hidden.Body.String() != missing.Body.String() {
+		t.Fatalf("GET %s as %s: %d %s, and a document nobody holds %d %s; want one 404", path, sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+	}
+}
+
 // TestAPrefixOfAHiddenRowMatchesNothing: eight characters of HIDDEN's comment's id answer
 // sightOutsider exactly as eight characters no comment's id starts with, and sightControl reads the
 // comment through them.
