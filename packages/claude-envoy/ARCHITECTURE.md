@@ -53,6 +53,9 @@
   A Send whose write is recorded while its receipt waits for that take, with no hold of its line, is handed to the bridge once more after a restart, and when a frame of it comes back, marked `row_seen` and with no content (`rowSeen` in `src/legion-inbox.ts`, `handSeenAgain` in `src/user-turn-router.ts`): the bridge never hands such a line to Claude Code, and a bridge that predates the mark refuses it as malformed.
   A recovery pass asks Dispatch to recover such a Send at most `TAKE_WAIT_RECOVERS` times in one process.
 
+- A line that hands a person's Send to the Legion bridge gives the time of its frame's envelope as `published_at`, as the frame's card writes it (`ChannelNotification.publishedAt`, `inject` in `src/user-turn-router.ts`).
+  A bridge that found no journal of the session takes the Send's line on a restored row of its words that Claude Code wrote under an id of its own no earlier than 2 s before that time, as an earlier bridge that passed Claude Code no row id leaves the row; an older bridge ignores the member.
+
 ## Component notes
 
 - `.dispatch/architecture/claude-envoy-bridge.md` at the repository root: the Claude Code plugin.

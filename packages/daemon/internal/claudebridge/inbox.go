@@ -52,6 +52,11 @@ type InboxDelivery struct {
 	LegacyUUID string `json:"legacy_uuid,omitempty"`
 	Content    string `json:"content"`
 	Message    string `json:"message,omitempty"` // Dispatch id of a person's message
+	// PublishedAt is the time of the envelope of a person's Send's frame, in RFC 3339 and floored
+	// to the second as a card's envelope writes it: the one start that finds no journal of the
+	// session matches the line to a restored row of its words by it, as it matches a card by its
+	// envelope's time (restoredLine).
+	PublishedAt string `json:"published_at,omitempty"`
 	// Blocks is the delivery as Claude Code's own content blocks, which a line carries where the
 	// delivery is more than its text: a person's own message and the pictures it embeds
 	// (packages/claude-envoy, src/legion-inbox.ts). The bridge reads none of it — each block goes
@@ -286,7 +291,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 					// A redelivery may change its rendered text, but keeps the same wire id.
 					d.UUID = heldTag(d.ID)
 				}
-				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, rowSeen: d.RowSeen, answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.UUID, legacy: d.LegacyUUID, derived: derived, message: d.Message, published: d.PublishedAt, content: d.Content, blocks: d.Blocks, receipts: d.TakeReceipts, rowSeen: d.RowSeen, answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":

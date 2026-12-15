@@ -351,7 +351,8 @@ function reopenWithTimer(reopen: () => void, ms: number): () => void {
  * Missing and refused answers still reject so the relay can send them again. `attemptRows` is
  * the value of `INBOX_ATTEMPT_ROWS_VARIABLE`: the bridge takes an attempt's own row ids (`rows`,
  * `InboxRows`) only where it names `socketPath` itself, since a value inherited from an older
- * bridge's parent advertises nothing.
+ * bridge's parent advertises nothing. A person's Send's line gives the time of its frame's
+ * envelope (`published_at`, `ChannelNotification.publishedAt`).
  *
  * `receipts` is the value of `INBOX_RECEIPTS_VARIABLE`, and is read the same way. Where it names
  * `socketPath`, each line is marked `take_receipts`, and a hold (`InboxHoldCode`) resolves as a
@@ -864,7 +865,7 @@ export function createInboxNotifier(
       const person = notification.messageId !== undefined
       const marked = takesReceipts && person
       // The text stays on every line. Older bridges ignore the optional blocks, message id,
-      // legacy tag, receipts mark and re-handover mark.
+      // legacy tag, receipts mark, re-handover mark and the Send's time.
       const text = `${JSON.stringify({
         id,
         uuid,
@@ -872,6 +873,7 @@ export function createInboxNotifier(
         content: notification.content,
         blocks: notification.blocks,
         message: notification.messageId,
+        published_at: notification.publishedAt,
         ...(takesReceipts ? { take_receipts: true } : {}),
         ...(marked ? { rehand_uuid: true } : {}),
       })}\n`

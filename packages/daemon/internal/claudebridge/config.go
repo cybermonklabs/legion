@@ -137,9 +137,12 @@
 // words are the card's message body as the line rule reads both (comparableLines in
 // packages/contracts: pictures' markdown out, each line trimmed, blank lines dropped), written no
 // earlier than 2 s before the card's envelope time, a row no journal record names, one row a card;
-// such a row of the same words that is not the Send, text typed into the pane from 2 s before the
-// message was published on among them, takes the card though the Send never ran. A later line of a
-// recorded take is answered from the
+// so is a person's Send's exact line that gives published_at, the RFC 3339 time of its frame's
+// envelope as the card writes it, by a row of the line's own words written no earlier than 2 s
+// before that time, one row a card or Send; a Send's line without published_at is never taken so.
+// Such a row of the same words that is not the Send, text typed into the pane from 2 s before the
+// message was published on among them, takes the card or line though the Send never ran. A later
+// line of a recorded take is answered from the
 // journal. Where a line of the legacy UUID was written to Claude Code in this bridge's life with no
 // row or echo of it recorded, or waits to be written, the exact line is not written and is
 // answered ok:false with code:"legacy_unknown" and the reason: which attempt was written is

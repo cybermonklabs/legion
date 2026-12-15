@@ -100,7 +100,8 @@ const (
 	JournalHandover JournalKind = "handover"
 	// JournalTake is a take: ID, UUID, Evidence and RowFound, appended before the answer, and Row
 	// where the row the take rests on is not the attempt's own: its legacy UUID's row, or the
-	// restored row an unjournaled start matched its card to (takeByLegacyRow, takeByRestoredRow).
+	// restored row an unjournaled start matched its card or Send to (takeByLegacyRow,
+	// takeByRestoredRow).
 	JournalTake JournalKind = "take"
 	// JournalOutput is output of a turn that holds hand-overs: Handovers, MessageID and
 	// ToolUseIDs, appended before the line is forwarded.

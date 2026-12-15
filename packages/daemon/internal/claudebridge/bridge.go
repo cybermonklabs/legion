@@ -107,6 +107,7 @@ type delivery struct {
 	legacy    string
 	derived   bool   // the bridge derived uuid from the inbox wire id
 	message   string // Dispatch message id; empty for agent and phase deliveries
+	published string // its line's published_at (InboxDelivery.PublishedAt); "" where it gives none
 	content   string
 	blocks    []json.RawMessage
 	answer    chan<- InboxAnswer
@@ -233,8 +234,9 @@ type bridge struct {
 	// unjournaled is whether this start found no journal of the session, local or in its store:
 	// the bridge before it kept none, so no record links a row it wrote to the line it came from.
 	// restored is then the rows of the restored transcript, user rows and mid-turn attachments,
-	// that a card may still be matched to by its message's words (restoredCard), which the first
-	// read that succeeds loads (restoredLoaded).
+	// that a card, or a person's Send that gives its message's time, may still be matched to by its
+	// message's words (restoredCard, restoredLine), which the first read that succeeds loads
+	// (restoredLoaded).
 	unjournaled, restoredLoaded bool
 	restored                    []restoredRow
 	// takeRows is the row each take rests on where that row is not its attempt's own

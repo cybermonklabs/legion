@@ -10,7 +10,7 @@ body: |-
   decided. Otherwise it answers the line undecided, keeps it owed, reads the transcript again on its
   clock until a read finds the row or the restart decides the attempt, and then sends one settled
   or refused line on the receipts connection.
-  An exact line, a person's Send or a card, whose legacy UUID the transcript or an echo records is taken on that row and never written, its take journaled naming the row, rather than answered legacy_unknown; a marked Send's take waits for that row's sync like any take's. At the first start that finds no journal, a card nothing else links is taken by a restored user row or mid-turn attachment of its message's words, as the line rule reads them, written no earlier than 2 s before its envelope's time, one row a card.
+  An exact line, a person's Send or a card, whose legacy UUID the transcript or an echo records is taken on that row and never written, its take journaled naming the row, rather than answered legacy_unknown; a marked Send's take waits for that row's sync like any take's. At the first start that finds no journal, a card nothing else links is taken by a restored user row or mid-turn attachment of its message's words, as the line rule reads them, written no earlier than 2 s before its envelope's time, one row a card. A person's Send's exact line that gives published_at, its frame's envelope time, is taken so too, by such a row of its own words written no earlier than 2 s before that time, one row a card or Send, so a Send an earlier bridge handed to Claude Code is not written again after a restart that lost the plugin's record of it; a line without published_at is handed over as before.
 time: 2026-12-15T06:00:00Z
 custom:
   Issue: pr7226

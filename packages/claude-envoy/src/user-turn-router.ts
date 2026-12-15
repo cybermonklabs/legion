@@ -23,6 +23,7 @@ import {
   type DeliveryReplyArgs,
   type DeliveryReplyTarget,
   type DispatchDelivery,
+  inboundTimestamp,
   messageReplyTarget,
   type RenderInboundResult,
 } from "@legion/envoy-client/delivery"
@@ -1309,14 +1310,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /** The person's message, as the session's own: a row of the turn running, or the prompt of a
    *  new one. Throws when the session could not take it, so the frame is sent again - which is
-   *  why `eventId`, the frame's own Envoy event id, goes with it: the mod writes one event id
-   *  once, so the copy Envoy sends next, which arrives as a card because this attempt is spent,
-   *  is answered with the row this write left and the person's words reach the model one time
-   *  (`./mod-session`, `../hooks/mod-writer.ts`, `writeOnce`). */
+   *  why the frame's own Envoy event id (`envelope.event_id`) goes with it: the mod writes one
+   *  event id once, so the copy Envoy sends next, which arrives as a card because this attempt is
+   *  spent, is answered with the row this write left and the person's words reach the model one
+   *  time (`./mod-session`, `../hooks/mod-writer.ts`, `writeOnce`). The Legion bridge's line also
+   *  gives the envelope's time (`ChannelNotification.publishedAt`). */
   const inject = async (
     delivery: DispatchDelivery,
     turn: AcceptedUserTurn,
-    eventId: string | undefined,
+    envelope: RenderInboundResult["envelope"],
     startHandoff: () => void,
     acceptingSessionId: string,
     guardWrite: GuardPersonWrite | undefined,
@@ -1422,7 +1424,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         const started = await begin((expected) =>
           session.deliver({
             content: blocks,
-            ...(eventId === undefined ? {} : { eventId }),
+            ...(envelope?.event_id === undefined ? {} : { eventId: envelope.event_id }),
             messageId: turn.messageId,
             text: turn.body,
             recordRecovered: async (uuid) => {
@@ -1457,6 +1459,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             eventId: turn.messageId,
             messageId: turn.messageId,
             nativeAttempt: { messageId: delivery.id, attempt: delivery.attempt },
+            ...(envelope?.issued_at === undefined
+              ? {}
+              : { publishedAt: inboundTimestamp(envelope.issued_at) }),
             ...(blocks.length > 1 ? { blocks } : {}),
           }),
         )
@@ -2196,7 +2201,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const outcome = await inject(
         delivery,
         turn,
-        rendered.envelope?.event_id,
+        rendered.envelope,
         startHandoff,
         acceptingSessionId,
         guardWrite,

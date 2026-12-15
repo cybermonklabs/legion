@@ -338,6 +338,11 @@ export interface ChannelNotification {
   readonly nativeAttempt?: { readonly messageId: string; readonly attempt: number }
   /** The Dispatch id of a person's accepted user turn, never the id of a card or notice. */
   readonly messageId?: string
+  /** The time of the envelope of a person's Send's frame, as its card writes it
+   *  (`inboundTimestamp`): the Legion bridge's one start that finds no journal of the session
+   *  takes the Send on a restored row of its words that Claude Code wrote no earlier than 2 s
+   *  before it, under an id Claude Code made, as an earlier bridge that passed no id left it. */
+  readonly publishedAt?: string
   /** Attribution for a message card, not a person's own turn (`messageId`). */
   readonly take?: TakenMessage
   /** `content` as Claude Code's own blocks, where a line carries more than its text (a person's

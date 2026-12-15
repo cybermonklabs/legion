@@ -44,7 +44,7 @@ const unreadBound = 30 * time.Second
 // each file, and those a hook dropped, where it ended in each transcript file, how many bytes it
 // read, each span it skipped as no transcript row, and how long it took, or why it could not be
 // read. Where restoring, it read every file from its start at an unjournaled start, and restored
-// is the rows it found that a card can be matched to (restoredRow).
+// is the rows it found that a card or Send may match (restoredRow).
 type nativeSnapshot struct {
 	read      uint64
 	written   map[string]struct{}
@@ -99,7 +99,7 @@ func (b *bridge) readNative() {
 // reconciled takes the snapshot of the read readNative started. A read that succeeded adds its
 // user UUIDs to the loaded snapshot, or becomes it where none is loaded, and is where the next
 // read starts; at an unjournaled start the first one also loads the restored transcript's rows a
-// card can be matched to (bridge.restored) before any queued line is decided. Each UUID refused
+// card or Send may match (bridge.restored) before any queued line is decided. Each UUID refused
 // because no read decided it stays refused until a read that started after its step's end
 // succeeds, so this one frees only those it is such a read for (unread). One that failed proves
 // nothing and leaves all of them as they were. The deliveries whose steps ended unechoed before
@@ -623,8 +623,8 @@ func (b *bridge) awaitUnechoed(d delivery) {
 // from that row, never written, and claims nothing (takeByLegacyRow). Where a line of its legacy
 // UUID that the bridge wrote to Claude Code, or that waits in earlier, may be or become the
 // message's write (legacyWrite), d is answered legacy_unknown and claims nothing. Where nothing
-// links d to a row, d is a card, and this start found no journal, a restored row with its
-// message's words takes it (takeByRestoredRow).
+// links d to a row, d is a card or a person's Send that gives its message's time, and this start
+// found no journal, a restored row with its message's words takes it (takeByRestoredRow).
 // Otherwise it claims the UUID and waits in the queue. Another attempt's row of the same message is
 // no such line: each attempt's exact line is its own. A line that names no legacy UUID, and that
 // nothing above holds, is superseded where an exact line has claimed its UUID or where the snapshot
@@ -790,17 +790,20 @@ func (b *bridge) takeByLegacyRow(d delivery) {
 	b.settleWaiting(d.uuid, take)
 }
 
-// takeByRestoredRow takes d where a row of the restored transcript takes it (restoredCard), and
-// so each line that waits on its UUID, and answers whether it did. Nothing of d is handed over,
-// and its take is recorded naming that row (takeRows), so after a restart, when the rule is off,
-// a later line of it is answered from the journal and never written.
+// takeByRestoredRow takes d where a row of the restored transcript takes it (restoredCard,
+// restoredLine), and so each line that waits on its UUID, and answers whether it did. Nothing of
+// d is handed over, and its take is recorded naming that row (takeRows), so after a restart, when
+// the rule is off, a later line of it is answered from the journal and never written.
 func (b *bridge) takeByRestoredRow(d delivery) bool {
 	row := b.restoredCard(d)
+	if row == nil {
+		row = b.restoredLine(d)
+	}
 	if row == nil {
 		return false
 	}
 	take := func(w delivery) {
-		b.log.Printf("Envoy delivery %s is taken: it is a card of a message whose words row %s of the restored transcript holds, and no journal links that row to a line, so it is not written", w.id, row.uuid)
+		b.log.Printf("Envoy delivery %s is taken: row %s of the restored transcript holds its message's words, and no journal links that row to a line, so it is not written", w.id, row.uuid)
 		b.restsOn(JournalAttempt{ID: w.id, UUID: w.uuid}, row.uuid)
 		b.answerTaken(w, JournalEvidenceRow)
 	}
@@ -826,39 +829,58 @@ func (b *bridge) rowOf(a JournalAttempt) string {
 	return a.UUID
 }
 
-// restoredSkew is how long before the time a card's envelope gives its message a restored row of
-// its words may have been written and still take it: the envelope's time is the listener's clock
-// and the row's Claude Code's, which can differ.
+// restoredSkew is how long before the time of a message's event, as a card's envelope or a
+// person's Send's line gives it, a restored row of its words may have been written and still take
+// it: that time is the listener's clock and the row's Claude Code's, which can differ.
 const restoredSkew = 2 * time.Second
 
-// restoredCard is the row of the restored transcript that takes d, and nil where none does. It is
-// the one exception to a line's identity by its UUID, for the one start where nothing else can
-// link a row to its line: this start found no journal of the session (bridge.unjournaled), so the
-// bridge before it kept no record of what it handed over, and a bridge that passed Claude Code no
-// UUID of its own leaves Claude Code to write the row under a UUID it makes. d must be a card, a
-// line that names a legacy UUID and no Dispatch message, whose content lays out the envelope of
-// the message that UUID names (cardWords). A restored row (restoredRow), a user row or the
-// attachment of an input that came mid-turn, takes it where the row's words are the message's
-// body as the line rule reads both (comparableWords), the row was written no earlier than
-// restoredSkew before the time the card's envelope gives the message's event, floored to the
-// second as the card writes it, no journal record names the row's UUID or the input it names, and
-// neither is a row id of d's message (familyOf), which the rules before this one decide. Each row
-// takes one card, the first such row in the transcript's order that no card took yet, and a card
-// a row took is taken by it again. The match proves no write: a row of the same words that is not
-// this Send, such as text typed into the pane from restoredSkew before the message was published
-// on, takes the card though the Send never ran.
+// restoredCard is the row of the restored transcript that takes d, a card, and nil where none
+// does (restoredMatch): a line that names a legacy UUID and no Dispatch message, whose content
+// lays out the envelope of the message that UUID names (cardWords), matched by the message's body
+// and the time the envelope gives the message's event, floored to the second as the card writes
+// it.
 func (b *bridge) restoredCard(d delivery) *restoredRow {
 	if !b.unjournaled || d.message != "" {
 		return nil
 	}
+	message, body, published, ok := cardWords(d.wireID(), d.content)
+	return b.restoredMatch(d, comparableWords(body), published, ok && heldTag(message) == d.legacy)
+}
+
+// restoredLine is the row of the restored transcript that takes d, a person's Send, and nil where
+// none does (restoredMatch): a line that names a legacy UUID and its Dispatch message and gives the
+// time of its frame's envelope (delivery.published), matched by its own words and that time. A
+// line that gives no time, as an older plugin's, is never matched.
+func (b *bridge) restoredLine(d delivery) *restoredRow {
+	if !b.unjournaled || d.message == "" || d.published == "" {
+		return nil
+	}
+	published, err := time.Parse(time.RFC3339, d.published)
+	return b.restoredMatch(d, comparableWords(d.content), published, err == nil)
+}
+
+// restoredMatch is the row of the restored transcript that takes d, a card or a person's Send whose
+// message's words are words and whose message's event came at published, where ok says d gives
+// both, and nil where none does. It is the one exception to a line's identity by its UUID, for the
+// one start where nothing else can link a row to its line: this start found no journal of the
+// session (bridge.unjournaled), so the bridge before it kept no record of what it handed over, and
+// a bridge that passed Claude Code no UUID of its own leaves Claude Code to write the row under a
+// UUID it makes. A restored row (restoredRow), a user row or the attachment of an input that came
+// mid-turn, takes d where the row's words are words as the line rule reads both (comparableWords),
+// the row was written no earlier than restoredSkew before published, no journal record names the
+// row's UUID or the input it names, and neither is a row id of d's message (familyOf), which the
+// rules before this one decide. Each row takes one card or Send, the first such row in the
+// transcript's order that none took yet, and a line of a UUID a row took is taken by it again, as
+// a Send's line and its card share their attempt's UUID. The match proves no write: a row of the
+// same words that is not this Send, such as text typed into the pane from restoredSkew before the
+// message was published on, takes d though the Send never ran.
+func (b *bridge) restoredMatch(d delivery, words string, published time.Time, ok bool) *restoredRow {
 	for i := range b.restored {
-		if b.restored[i].card == d.uuid {
+		if b.restored[i].took == d.uuid {
 			return &b.restored[i]
 		}
 	}
-	message, body, published, ok := cardWords(d.wireID(), d.content)
-	words := comparableWords(body)
-	if !ok || words == "" || heldTag(message) != d.legacy {
+	if !ok || words == "" {
 		return nil
 	}
 	family, tagged := familyOf(d.legacy)
@@ -871,10 +893,10 @@ func (b *bridge) restoredCard(d delivery) *restoredRow {
 	}
 	for i := range b.restored {
 		row := &b.restored[i]
-		if row.card != "" || row.words != words || row.at.Before(published.Add(-restoredSkew)) || linked(row.uuid) || linked(row.source) {
+		if row.took != "" || row.words != words || row.at.Before(published.Add(-restoredSkew)) || linked(row.uuid) || linked(row.source) {
 			continue
 		}
-		row.card = d.uuid
+		row.took = d.uuid
 		return row
 	}
 	return nil
@@ -1025,7 +1047,7 @@ func (cfg Config) nativeWrites(from map[string]nativeFile) (rows nativeRows, end
 }
 
 // nativeWritesRestoring is nativeWrites, and where restored is set it also adds to it each row it
-// reads that a card can be matched to (restoredRowOf), in the order it reads them.
+// reads that a card or Send may match (restoredRowOf), in the order it reads them.
 func (cfg Config) nativeWritesRestoring(from map[string]nativeFile, restored *[]restoredRow) (rows nativeRows, ended map[string]nativeFile, total int64, skipped []skippedText, err error) {
 	rows = nativeRows{written: make(map[string]struct{}), dropped: make(map[string]struct{}), restored: restored}
 	ended = make(map[string]nativeFile)
@@ -1120,7 +1142,7 @@ func readNativeFile(file *os.File, last nativeFile, rows nativeRows) (nativeFile
 // nativeRows is what reads of the native transcript found: the user UUIDs Claude Code wrote a row
 // or a fold of (written), and those a UserPromptSubmit hook dropped from its queue (dropped). A
 // read that keeps spans keeps where in its source each written UUID's row first lies, and found
-// is those rows by file. A read that keeps restored adds each row a card can be matched to.
+// is those rows by file. A read that keeps restored adds each row a card or Send may match.
 type nativeRows struct {
 	written  map[string]struct{}
 	spans    map[string]rowSpan
@@ -1132,15 +1154,15 @@ type nativeRows struct {
 // restoredRow is a user row of the restored transcript read at an unjournaled start
 // (bridge.restored), or the queued_command attachment Claude Code writes for an input that came
 // mid-turn: its UUID, the UUID of the input an attachment names, the words it carries as the line
-// rule reads them (comparableWords), when Claude Code wrote it, and the UUID of the card it took,
-// "" until one does (restoredCard).
+// rule reads them (comparableWords), when Claude Code wrote it, and the UUID of the card or Send it
+// took, "" until one does (restoredMatch).
 type restoredRow struct {
 	uuid, source, words string
 	at                  time.Time
-	card                string
+	took                string
 }
 
-// restoredRowOf is the row data holds, where it carries words a card can be matched to and a
+// restoredRowOf is the row data holds, where it carries words a card or Send may match and a
 // time: a user row's text blocks, a picture crossing as an image block of its own that carries no
 // text, and a queued_command attachment's rendered text, which wraps the person's words in Claude
 // Code's mid-turn reminder (midTurnMessage).
