@@ -6,9 +6,12 @@ import Cores.Daemon.WorkflowProofs
 `WorkflowDeadlineMet` states R9's `deadline_met` over runs of a routed step from an empty table:
 an outage point that a step asked for, and whose point event the runner sends within its
 allowance r, comes by the deadline the obligation was made with, and from that event on the
-obligation has ended or is in an outage item. `workflow_deadline_met` proves it for `stepWorkflow`.
-`WorkflowWitness.latest_delays_reach_outage_by_deadline` is a run at R10's largest delays, and
-`WorkflowWitness.past_allowance_breaks_deadline` a run past the allowance.
+obligation has ended or is in an outage item. `workflow_deadline_met` proves it for `stepWorkflow`,
+and `workflow_deadline_met_int64` reads the allowance over the integers for every ask whose outage
+point plus r does not pass the largest `Int64`, as the table's `deadline_met_int64` does.
+`WorkflowWitness.latest_delays_reach_outage_by_deadline` is a run at R10's largest delays,
+`WorkflowWitness.past_allowance_breaks_deadline` a run past the allowance, and
+`WorkflowWitness.wrapped_outage_ask_outside_bound` an ask past that bound.
 
 `WorkflowDeadlineMet` reads the table and the effects of a run, not the workflow cores' states: a
 route that keeps both and drops every state write meets it
@@ -220,6 +223,35 @@ theorem workflow_deadline_met : WorkflowDeadlineMet stepWorkflow := by
         · exact Or.inr ⟨y, hy, hfix, hout⟩
   · simp at ha
 
+/-- `workflow_deadline_met`'s cover, the bound it names, as the table's `deadline_met_int64`
+(`TableSpec.lean`, `DeadlineMetInt64`). `WorkflowDeadlineMet` reads the runner allowance in `Int64`,
+as `a ≤ ev.at_ ≤ a + r`; for an ask whose outage point plus r passes the largest `Int64` that window
+wraps and holds no time, and `WorkflowDeadlineMet` says nothing of that obligation (witness
+`WorkflowWitness.wrapped_outage_ask_outside_bound`; `table.go:48-49`: "The proofs hold for every
+value" of the limits). This is `WorkflowDeadlineMet` with the allowance read over the integers
+(`Int64.toInt`), for every ask whose outage point plus r does not pass the largest `Int64`.
+
+Hypotheses: `WorkflowDeadlineMet`'s, the runner allowance (R9's one assumption) and the empty start
+table; and that bound, `a.table.at_.toInt + l.runner.toInt ≤ Int64.maxValue.toInt`. -/
+def WorkflowDeadlineMetInt64 (R : RouteFn) : Prop :=
+  ∀ l s0 evs i j a ev, s0.table = Table.empty →
+    a ∈ wfEffectsAt R l s0 evs i → a.part = partTable → a.table.kind = "ask_point" →
+    a.table.point = pointOutage → i < j → evs[j]? = some ev → ev.part = partTable →
+    ev.table.kind = "point" → ev.table.ref = a.table.ref → ev.table.point = pointOutage →
+    a.table.at_.toInt + l.runner.toInt ≤ Int64.maxValue.toInt →
+    a.table.at_.toInt ≤ ev.table.at_.toInt → ev.table.at_.toInt ≤ a.table.at_.toInt + l.runner.toInt →
+    (∀ k, i < k → find? a.table.ref (wfStateAt R l s0 evs k).table.entries = none) ∨
+    ∃ x, find? a.table.ref (wfStateAt R l s0 evs (i + 1)).table.entries = some x ∧
+      ev.table.at_ ≤ x.deadline ∧
+      ∀ k, j < k → find? a.table.ref (wfStateAt R l s0 evs k).table.entries = none ∨
+        ∃ x', find? a.table.ref (wfStateAt R l s0 evs k).table.entries = some x' ∧
+          x'.fixed = x.fixed ∧ x'.outage ≠ 0
+
+theorem workflow_deadline_met_int64 : WorkflowDeadlineMetInt64 stepWorkflow := by
+  intro l s0 evs i j a ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt hb hlo hhi
+  obtain ⟨h1, h2⟩ := allowance_int64 a.table.at_ l.runner ev.table.at_ hb hlo hhi
+  exact workflow_deadline_met l s0 evs i j a ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt h1 h2
+
 /-! ## Witnesses -/
 
 namespace WorkflowWitness
@@ -260,10 +292,32 @@ theorem past_allowance_breaks_deadline :
     (3880200 : Time) + defaultLimits.runner < 3890201 ∧ (3890200 : Time) < 3890201 := by
   decide
 
+/-- The default limits with a deliver work limit near the largest `Int64`. -/
+def nearMaxDeliver : Limits := { defaultLimits with workDeliver := 9223372036851010000 }
+
+/-- Under `nearMaxDeliver`, the planner's pass asks for the implementer's outage point at a time
+whose sum with r passes the largest `Int64`: in `Int64` that window wraps below the point and holds
+no time, so `workflow_deadline_met` says nothing of this obligation, and the deadline the step
+stores has wrapped below its creation time. -/
+theorem wrapped_outage_ask_outside_bound :
+    ∃ a ∈ wfEffectsAt stepWorkflow nearMaxDeliver opening [passed] 0,
+      a.part = partTable ∧ a.table.kind = "ask_point" ∧ a.table.point = pointOutage ∧
+      Int64.maxValue.toInt < a.table.at_.toInt + nearMaxDeliver.runner.toInt ∧
+      a.table.at_ + nearMaxDeliver.runner < a.table.at_ ∧
+      (wfStateAt stepWorkflow nearMaxDeliver opening [passed] 1).table.entries.map
+        (fun x => decide (x.deadline < x.created)) = [true] := by
+  decide
+
 end WorkflowWitness
 
 /-- info: 'Daemon.workflow_deadline_met' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms workflow_deadline_met
+/-- info: 'Daemon.workflow_deadline_met_int64' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms workflow_deadline_met_int64
+/--
+info: 'Daemon.WorkflowWitness.wrapped_outage_ask_outside_bound' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms WorkflowWitness.wrapped_outage_ask_outside_bound
 /--
 info: 'Daemon.WorkflowWitness.latest_delays_reach_outage_by_deadline' depends on axioms: [propext,
  Classical.choice,
