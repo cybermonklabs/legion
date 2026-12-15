@@ -25,7 +25,12 @@ go_test(
         "//packages/envoy:fixturebuckets_go_srcs",  # keep
         "//packages/envoy:listener_go_srcs",  # keep
     ],
-    tags = ["x86_64"],
+    # Its tests run the host go in the checkout (testbuild), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],  # keep
     deps = [
         ":testenvoy",
         "//packages/daemon/internal/testbuild",

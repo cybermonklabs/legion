@@ -12,6 +12,9 @@
 
 # No bazel-* symlinks in the workspace: the tree holds the sources only.
 build --symlink_prefix=/
+
+# A network read is an undeclared input to an action. Deny it by default under linux-sandbox and
+# darwin-sandbox (except localhost); processwrapper-sandbox cannot enforce network isolation.
 build --nosandbox_default_allow_network
 
 # A test whose go_test starts services (bazel/go/defs.bzl) runs under rules_itest's svcinit, which

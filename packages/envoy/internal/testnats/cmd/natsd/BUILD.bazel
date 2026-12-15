@@ -24,6 +24,11 @@ go_test(
     name = "natsd_test",
     srcs = ["main_test.go"],
     embed = [":natsd_lib"],
+    # Its tests build natsd with the host go in the checkout (cmdtest), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",

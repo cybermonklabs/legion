@@ -2019,6 +2019,7 @@
             "//packages/daemon/internal/textcheck:textcheck_repository_walk_test",
             "//tools/...",
             "//tools/testservices/sandboxcanary:sandboxcanary_test",
+            "//tools/testservices/sandboxcanary:default_network_canary_test",
             "//packages/envoy/internal/dispatch/api:api_source_guards_test",
             "//packages/envoy/internal/dispatch/api:api_repository_walk_test",
             "//packages/daemon/internal/supervise:supervise_table_pins_test",

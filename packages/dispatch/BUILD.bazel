@@ -5,11 +5,10 @@ load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":web_build.bzl", "dispatch_web_build")
 
-# The package's `test` script is four `bun run`s, and each is a target of this file: the
-# contracts build (the harness lane's `before`), the web lane (bun_test), the sign-out file's lane
-# (bun_test_web_sign_out) and the harness lane (bun_test_harness). Each lane's `before` holds the
-# script to those four, so a command the script gains fails here rather than running in no
-# target.
+# The package's `test` script is four `bun run`s: the contracts build (the cached harness
+# target's `before`), the web lane (bun_test), the sign-out lane (bun_test_web_sign_out), and
+# the harness lane (bun_test_harness's two tests). Each lane's `before` holds the script to
+# those four commands, so a command the script gains fails here rather than running in no target.
 _TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx && bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx && bun run test:harness e2e/__tests__"
 
 _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
@@ -119,10 +118,15 @@ bun_test(
 # stub-recordings.test.ts and visual-guard.test.ts (through e2e/visual-guard.ts) read
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy assembles it first (GEN_API).
+_BLACKHOLE_TESTS = [
+    "e2e/__tests__/outside-edge-refusals-blackhole.test.ts",
+    "e2e/__tests__/outside-path-reach-blackhole.test.ts",
+]
+
 bun_test(
-    name = "bun_test_harness",
+    name = "bun_test_harness_cached",
     timeout = "long",
-    srcs = glob(["e2e/**/*.test.ts"]),
+    srcs = glob(["e2e/**/*.test.ts"], exclude = _BLACKHOLE_TESTS),
     before = _SAME_TEST_SCRIPT + GEN_API + "\ncd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
     data = _LANE_DATA + glob([
@@ -148,6 +152,30 @@ bun_test(
     git_index = True,
     script = "test:harness",
     tags = ["cpu:8"],
+)
+
+# These rows need a network that drops TEST-NET-1. A refusal must fail this CI target,
+# rather than skipping the reach rows or exercising the edge row's immediate-refusal path.
+bun_test(
+    name = "bun_test_harness_blackhole",
+    timeout = "long",
+    srcs = _BLACKHOLE_TESTS,
+    before = _SAME_TEST_SCRIPT,
+    bun_args = _BLACKHOLE_TESTS,
+    data = _LANE_DATA,
+    env = {"DISPATCH_REQUIRE_BLACKHOLE": "1"},
+    script = "test:harness",
+    tags = ["requires-network"],
+)
+
+# The configured dispatch-ui-harness population names this label. Bazel's tests() expands
+# it to both tests, leaving the rest of the harness sandboxed and cacheable.
+test_suite(
+    name = "bun_test_harness",
+    tests = [
+        ":bun_test_harness_blackhole",
+        ":bun_test_harness_cached",
+    ],
 )
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the dashboard's typecheck (`bun run
