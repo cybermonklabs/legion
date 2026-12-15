@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,7 +12,13 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -526,5 +534,71 @@ func TestThePersonPageAnswersADeleterThatIsAHiddenSessionBlank(t *testing.T) {
 				t.Errorf("%s: GET %s answers alice's delete with the act %+v, want HIDDEN's session as its agent: %t, else none", login, path, act.Act, sees)
 			}
 		}
+	}
+}
+
+// TestARunOfTheCommandBarAnswersNoItemItsAskerNoLongerSees drives the frames a run answers at its
+// own address. sightControl asks a question of SEEN, and the run cites HIDDEN's issue and then
+// SEEN's before it ends on two items. While sightControl is on HIDDEN's list, the run's address
+// answers all four frames. Once sightControl is taken off the list, it answers the run as one that
+// never cited HIDDEN's issue: the text, SEEN's item at the next sequence and the end at the one
+// after, counting one item, with nothing of HIDDEN's issue in any frame.
+func TestARunOfTheCommandBarAnswersNoItemItsAskerNoLongerSees(t *testing.T) {
+	t.Parallel()
+	answerer := &fakeAnswerer{}
+	f := sightFixtureOn(t, newBrokerTokenRigOn(t, testServerOptions{answerer: answerer, clock: clocktest.Held()}), nil)
+	answerer.frames = []going.Event{
+		going.Text("The work waits on two issues."),
+		going.Item(going.Hit{Kind: "issue", ID: f.hidden.issue, Title: "Hidden work", Href: "/issues/" + f.hidden.issue}),
+		going.Item(going.Hit{Kind: "issue", ID: f.seen.issue, Title: "Seen work", Href: "/issues/" + f.seen.issue}),
+		going.End(6, 2),
+	}
+	rig := goingRoutesRig{handler: f.rig.handler, server: directServer(f.rig.deps), database: f.rig.database}
+	asked := rig.ask(t, sightControl, map[string]any{"words": "what does the work wait on?", "project": sightSeen})
+	if asked.Code != http.StatusCreated {
+		t.Fatalf("ask as %s: %d %s", sightControl, asked.Code, asked.Body.String())
+	}
+	run := decodeBody[askedRun](t, asked)
+	if stored := rig.awaitTerminal(t, run.ID); len(stored) != len(answerer.frames) {
+		t.Fatalf("the run stored %v, want the %d frames it answered", stored, len(answerer.frames))
+	}
+	address := "dispatch://" + graphstore.KindInteraction + "/" + run.ID
+	frames := func() ([]string, string) {
+		t.Helper()
+		response := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v1/references?"+url.Values{"from": {address}}.Encode(), nil, sightControl)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: GET the run's address: %d %s", sightControl, response.Code, response.Body.String())
+		}
+		read := decodeBody[model.GraphReferences](t, response).Node.Frames
+		lines := make([]string, 0, len(read))
+		for _, frame := range read {
+			line := fmt.Sprintf("%d %s", frame.Sequence, frame.Name)
+			switch frame.Name {
+			case contracts.GoingEventItem:
+				line += fmt.Sprint(" ", frame.Data["id"])
+			case contracts.GoingEventEnd:
+				line += fmt.Sprint(" ", frame.Data["items"])
+			}
+			lines = append(lines, line)
+		}
+		data, err := json.Marshal(read)
+		if err != nil {
+			t.Fatalf("encode the run's frames: %v", err)
+		}
+		return lines, string(data)
+	}
+	want := []string{"1 text", "2 item " + f.hidden.issue, "3 item " + f.seen.issue, "4 end 2"}
+	if lines, data := frames(); !slices.Equal(lines, want) || !strings.Contains(data, f.hidden.issue) {
+		t.Fatalf("while %s is on HIDDEN's list the run's address answers %v %s, want the frames %v", sightControl, lines, data, want)
+	}
+
+	accessWrite(t, f.rig.database, "take "+sightControl+" off HIDDEN's list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(context.Background(), tx, f.rig.deps.Events, sightHidden, access.PrincipalPerson, sightControl,
+			model.Actor{Kind: "user", ID: brokerTestPerson})
+		return err
+	})
+	want = []string{"1 text", "2 item " + f.seen.issue, "3 end 1"}
+	if lines, data := frames(); !slices.Equal(lines, want) || strings.Contains(data, f.hidden.issue) {
+		t.Errorf("off HIDDEN's list %s reads the run's frames %v %s, want %v and nothing of %s", sightControl, lines, data, want, f.hidden.issue)
 	}
 }
