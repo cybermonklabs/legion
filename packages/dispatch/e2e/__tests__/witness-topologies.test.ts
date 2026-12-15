@@ -188,6 +188,13 @@ test("table line 4: the old typist loses recorded KEPT, not an arbitrary additio
   expect(resultFailures(partial, judged(variant.case, typed(old)))).not.toEqual([]);
 });
 
+test("table line 4: an old page's Undo of its own delete is no typed text, so the item it keeps, as main does, fails no row", () => {
+  const row = plan("K-undo-delete-tab", "a-first", "default");
+  const wanted = rowExpectation(row);
+  expect(wanted.class).toBe("typed-word loss asserted; rest recorded");
+  expect(resultFailures(wanted, judged(row.case, fixture("witness-K-nested").pm_json))).toEqual([]);
+});
+
 test("table line 5: a new promoter dedupes matching runs beside the old page or the API", () => {
   const rows = [
     ["T-two-header-deletes", "a-first"],

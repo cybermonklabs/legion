@@ -973,8 +973,9 @@ neither of its reads shows `KEPT`, so a previous-release typist (D1) or the API 
 `mainResults` in `witness/expectations.ts` keeps #8471's recorded lost words by case, order and process count, with each source record.
 Limit rows with such a record assert exactly those losses on every judged surface.
 New variants that #8471 did not measure assert that the typist's net added words are absent on every surface and record the rest without inventing a main placement.
+A word that an Undo of the typist's own delete brings back is the fixture's, not typed text, so it is not asserted absent: `main` keeps it in `K-undo-delete-* a-first`.
 Their record class is `typed-word loss asserted; rest recorded`.
-A delete/toggle variant with no net added word records the rest only.
+A variant with no such word records the rest only.
 Deliberate-deletion controls still assert the same delete.
 
 ### Rollback

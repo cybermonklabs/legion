@@ -279,10 +279,15 @@ export function rowExpectation(row: RowPlace): RowExpectation {
       ...witnessCase.steps,
       ...(witnessCase.after ?? []),
     ];
-    const { added } = netChange(steps.filter(({ writer }) => writer === typist));
+    const own = steps.filter(({ writer }) => writer === typist);
+    // An Undo of the typist's delete brings back the fixture's words, which are no text it typed,
+    // and main keeps them in some orders.
+    const restored = new Set(
+      own.filter(({ edit }) => edit.kind === "item-restored").flatMap(({ adds }) => adds)
+    );
     return {
       class: "typed-word loss asserted; rest recorded",
-      lost: added,
+      lost: netChange(own).added.filter((word) => !restored.has(word)),
       why: `${why}; no main record for this variant: typed-word loss asserted; rest recorded`,
     };
   };
