@@ -458,8 +458,6 @@ _BROWSER_GROUPS = [
         "mode": "stub",
         "specs": ["e2e/layout-rule.stub.e2e.ts"],
         "shards": 3,
-        # The layout project runs one Playwright worker, so its three shards share a leg's CPUs.
-        "cpu": 1,
     },
 ]
 
@@ -479,10 +477,11 @@ _BROWSER_GROUP_MODULES = {
 _SHARDS = 6
 
 # Seconds of each group's test in the full lane, cold: run 49453977908, the BEP's test times;
-# stub_layout is its longest shard, since its shards run side by side. Balancing these also
-# balances the pull-request lane, where each group's time is mostly its start (run
-# 49460531350): modelled longest leg 1,064 s full and 275 s pull-request, against 1,701 s and
-# 355 s with the legs in name order. Re-measure when a group's specs change much.
+# stub_layout is the sum of its three shards, which run one after another like every group
+# (cpu:4 on 4-CPU runners). Balancing these also balances the pull-request lane, where each
+# group's time is mostly its start (run 49460531350): modelled longest leg 1,097 s full and
+# 316 s pull-request, against 1,701 s and 473 s with the legs in name order. Re-measure when a
+# group's specs change much.
 _GROUP_SECONDS = {
     "long_0": 192,
     "long_1": 440,
@@ -511,7 +510,7 @@ _GROUP_SECONDS = {
     "stub_0": 198,
     "stub_16": 49,
     "stub_32": 119,
-    "stub_layout": 78,
+    "stub_layout": 228,
 }
 
 _BROWSER_LEG = browser_legs(
@@ -660,7 +659,7 @@ _STUB_BROWSER_TOOLS = tool_attributes([
         shard_count = group["shards"],
         tags = [
             "browser",
-            "cpu:%d" % group.get("cpu", 4),
+            "cpu:4",
             "daily-compare",
             "e2e-group:" + _GROUP_NAME[group["id"]],
             "no-sandbox",
