@@ -4111,6 +4111,10 @@ type Store interface {
 	// ClearChangeGeneration), and a link written anew, or moved to another issue, carries none
 	// (ReplacePullRequestLinks).
 	MarkPullRequestLinkClearedRead(ctx context.Context, tx pgx.Tx, repo string, number int) error
+	// PutReviewAssignment records assigned as its issue's assignment, replacing the one it held
+	// (ReviewAssignment), and ReviewAssignmentOf reads issue's, nil where it holds none.
+	PutReviewAssignment(ctx context.Context, tx pgx.Tx, assigned ReviewAssignment) error
+	ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue string) (*ReviewAssignment, error)
 	// SetStackedCheckWait records on issue's pull request on branch, the table's key, the next base
 	// branch its close waits for, and the merge time that branch must follow, so the pull request of
 	// each other task of the issue is left as it was: the wait is the merged row's alone, which
@@ -4629,6 +4633,18 @@ type Store interface {
 	// launch with no row gets its row, with profile, the role profile the daemon started it on
 	// ("" for none known), which a later claim write of the launch leaves as it stands.
 	KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead, profile string) error
+	// KeepLateCount keeps what the end of a run counted where it lacked a launch's final totals,
+	// replacing the count kept under the same record id.
+	KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount) error
+	// DropStaleLateCounts drops each late count of project kept more than LateCountKept ago and
+	// answers them; several projects' daemons share one database, so it drops only project's rows.
+	DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
+	// PendingLateCounts is each late count of project with at least one awaited final already kept,
+	// locked for the rest of tx: the boot counts those a stop between a final's write and its count
+	// left waiting (workflow's CountStoredFinals).
+	PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
+	// DropLateCount drops the late count kept under the record id.
+	DropLateCount(ctx context.Context, tx pgx.Tx, id string) error
 	// StepAgentClaims is each claim not retired whose agent a fact of issue can start or end a
 	// step of: the issue's own claims and the architect of its tree.
 	StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)
@@ -5108,6 +5124,10 @@ type Store interface {
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).
 	OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, newest int) (IntakeGiveUps, error)
+	// GiveUpGoneKeptReview gives up, in the recording's transaction, a kept review GitHub reports
+	// gone, whole, as given up gone, counted as every give-up is (intake_failures.go); the daemon's
+	// records wake the controller notice's lane once it commits.
+	GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (IntakeFailure, bool, error)
 	// FinishOutbox ends the run of row id that leaseToken holds: it deletes the row, or frees it to
 	// run again at once where an enqueue queued it again during the run (Postgres's finishLease). A
 	// stale lease's finish is a no-op, so a worker whose lease expired never removes or frees the

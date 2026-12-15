@@ -4,6 +4,7 @@ import { join, relative, resolve } from "node:path";
 import type { Harness as E2eHarness, HarnessProcess } from "@legion/dispatch-e2e/harness-start";
 import { sessionIds } from "@legion/dispatch-e2e/session-ids";
 import type { SeededWorkspace } from "@legion/dispatch-e2e/workspace";
+import { type OwnDatabase, ownDatabase } from "@legion/test-fixtures/postgres";
 import {
   type Browser,
   type BrowserContext,
@@ -11,6 +12,7 @@ import {
   devices,
   type Page,
 } from "@playwright/test";
+import { SQL } from "bun";
 
 export const REPO = resolve(import.meta.dir, "../../..");
 const WEB_DIST = join(REPO, "packages/dispatch/web/dist/index.html");
@@ -64,19 +66,57 @@ async function dumpGoroutines(dispatch: HarnessProcess): Promise<void> {
   console.error(`--- dispatch's goroutines at that moment end ${relative(REPO, dispatch.log)}`);
 }
 
-/** Starts the harness, runs `body`, and stops every process it started. A port variable the
- *  caller set (`DISPATCH_E2E_PORT`, `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`,
- *  `PLAIN_HTTP_PORT`) is used as given; unset, the OS chooses, so a docs run and an e2e run share a
- *  machine without a port of their own, each with its own DATABASE_URL. */
+/** Starts the harness on a database of the run's own, runs `body`, and stops every process it
+ *  started. The database is made on the PostgreSQL server LEGION_TEST_PG_DSN names (`ownDatabase`
+ *  of @legion/test-fixtures/postgres) and given to the e2e harness's processes and seed as
+ *  DATABASE_URL. Once they have stopped, it is dropped with the database the harness's broker made
+ *  beside it: a run truncates and reseeds no database that another run, a test or a person uses,
+ *  and leaves none behind. A port variable the caller set (`DISPATCH_E2E_PORT`,
+ *  `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT`, `FAKE_BROKER_PORT`, `PLAIN_HTTP_PORT`) is used as given;
+ *  unset, the OS chooses, so a docs run and an e2e run share a machine without a port of their
+ *  own. */
 export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Promise<T> {
-  if (!process.env.DATABASE_URL) {
-    throw new Error("DATABASE_URL must name a Postgres database this run may truncate and reseed.");
-  }
   if (!existsSync(WEB_DIST)) {
     throw new Error(
       `${WEB_DIST} is missing: build the dashboard first (cd packages/dispatch && bun run build:web).`
     );
   }
+  const database = await ownDatabase("docs_media");
+  const drop = async (): Promise<void> => {
+    try {
+      await dropBrokerDatabase(database);
+    } finally {
+      // The drop is forced, so a connection a process left open does not keep the database.
+      await database.drop();
+    }
+  };
+  try {
+    return await runHarness(database.url, drop, body);
+  } finally {
+    await drop();
+  }
+}
+
+/** Drops the database the e2e harness's broker makes beside DATABASE_URL's, named for it with
+ *  `_broker` after (packages/dispatch/e2e/run-broker.sh), which the harness leaves on the server.
+ *  The name is ownDatabase's, a lowercase prefix and hex digits, so it is written unescaped. */
+async function dropBrokerDatabase(database: OwnDatabase): Promise<void> {
+  const client = new SQL(database.url);
+  try {
+    await client.unsafe(`drop database if exists ${database.name}_broker with (force)`);
+  } finally {
+    await client.close();
+  }
+}
+
+/** `withHarness` on the database at `url`, which the e2e harness's processes and seed read as
+ *  DATABASE_URL. An interrupted run calls `drop` before it exits. */
+async function runHarness<T>(
+  url: string,
+  drop: () => Promise<void>,
+  body: (harness: Harness) => Promise<T>
+): Promise<T> {
+  process.env.DATABASE_URL = url;
   // The docs show the credential feature on, against the fake broker the harness starts, whatever
   // the shell's broker switch (`packages/dispatch/e2e/harness-broker.ts`) says; unset is that fake.
   // The e2e modules read the switch, and the ports, when they are first evaluated, so they are
@@ -92,7 +132,8 @@ export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Pr
         (started) => started.stop(),
         () => undefined
       )
-      .then(() => process.exit(130));
+      .finally(drop)
+      .finally(() => process.exit(130));
   };
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
@@ -100,7 +141,7 @@ export async function withHarness<T>(body: (harness: Harness) => Promise<T>): Pr
   try {
     started = await starting;
     Object.assign(process.env, started.env);
-    const { resetDatabase } = await import("@legion/dispatch-e2e/seed");
+    const { resetDatabase } = await import("@legion/dispatch-e2e/reset");
     return await body({
       baseURL: `http://127.0.0.1:${started.env.DISPATCH_E2E_PORT}`,
       reset: resetDatabase,

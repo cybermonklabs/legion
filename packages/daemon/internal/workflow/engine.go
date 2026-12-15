@@ -166,6 +166,13 @@ type Config struct {
 	// workflow. Nil asks for none, which is the API-only daemon and a test that drives the reads
 	// itself.
 	ReadMergeState func(pr PullRequestKey)
+	// ResolveReview makes the reads of GitHub a review kept while its pull request was not recorded
+	// takes before the transaction that records the pull request applies it (intake's
+	// ReviewResolver, ResolveKeptReview): its body restored where the normalizer capped it, and its
+	// author's write access read, as the consumer reads a recorded pull request's review. Nil reads
+	// nothing, and a kept review applies as it was kept, as every review applies in a daemon with no
+	// review readers.
+	ResolveReview func(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
 	// GitHub's merge state for the open pull requests of active issues on that base, each named by
 	// its repository and number (BaseRead). The reads are never empty and follow the order of the
@@ -228,10 +235,12 @@ type Config struct {
 	SlotRule record.SlotRule
 	// ReadTotals reads the totals of each live launch of agents, before a fact's transaction
 	// (ReadFact), and waits for the writes of their launches' final totals a step's end reads in
-	// the store (stepSpans), all within one bound of 5 s. It answers each read that gave totals. A
-	// step's start and end use these reads (keepStartTotals, writeCounts). Nil reads nothing, and an
-	// end then writes neither a set model nor answers.
-	ReadTotals func(ctx context.Context, agents []claim.Token) FactReads
+	// the store (stepSpans), all within one bound of 5 s. It answers each read that gave totals, and
+	// the launches whose read marked their final totals as on the way (FactPendingFinals), which a
+	// step's end awaits where they are still live. A step's start and end use these reads
+	// (keepStartTotals, writeCounts). Nil reads nothing, and an end then writes neither a set model
+	// nor answers.
+	ReadTotals func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals)
 	// WorkspaceDir is the issue's workspace of the issue key, when it works repo: the directory the
 	// runtime tells every role's process as LEGION_WORKSPACE, and the one every role's process
 	// starts in. The working copy line each start and resume of a phase's worker opens its task

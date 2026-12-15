@@ -160,8 +160,8 @@ type workflowRuntime struct {
 	outboxWake atomic.Pointer[outbox]
 	catchUps   *catchUpPacing
 	// totalsClock is the clock of each fact's reads of its agents' totals and its waits for their
-	// final totals (readTotals, awaitFinals): plan.totalsClock, which run sets before any fact
-	// applies. nil, in a runtime a test builds by hand, is the wall clock.
+	// final totals (readTotals): plan.totalsClock, which run sets before any fact applies. nil, in
+	// a runtime a test builds by hand, is the wall clock.
 	totalsClock supervise.Clock
 	// totalsRead is overrides.totalsRead, a test's seam after each fact's reads (readTotals). nil
 	// runs nothing.
@@ -215,6 +215,10 @@ type workflowRuntime struct {
 	// each moment it delivers and at no other, in place of both its timers. nil, in production, is
 	// the timers.
 	controllerTicks <-chan time.Time
+	// keptSweepTicks is overrides.keptSweepTicks, the intake consumers' KeptSweepTicks (connect):
+	// when not nil, the deletion pass of kept facts runs once per moment it delivers. nil, in
+	// production, is the pass's ticker.
+	keptSweepTicks <-chan time.Time
 	// idlePeriod is how long an issue pod must have had no turn in progress and no turn due
 	// before the daemon releases it (runtime.kubernetes.idle_release.idle_minutes); zero turns
 	// release off, as `idle_minutes: 0` and every runtime but Kubernetes do. idleStore is the
@@ -970,6 +974,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ReadMergeState, engineCfg.HearRepository, engineCfg.LinksTaken = w.queueMergeStateOf, w.hearRecorded, w.linksTaken
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.ReadBaseMergeStates = w.queueBaseMergeStates
+	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
 	// The one wake the engine causes is the catch-up a start writes in place of a launch
@@ -990,8 +995,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// issue, which the API's routes and the outbox's status rows share (issueLocks).
 	w.issueLocks = &issuelock.Locks{}
 	engineCfg.IssueLocks = w.issueLocks
-	w.engine = workflow.New(w.records, engineCfg, log)
-	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
+	var handlers []intake.Handler
+	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, clock, log)
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
 	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).
@@ -1018,7 +1023,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
 	// exists for, and admission runs second in any case.
-	w.handlers, w.reviewAppLogin = admit.Handlers(w.records, cfg.Project, w.engine, w.admission), reviewAppLogin
+	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot, before its first
 	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
@@ -1550,11 +1555,14 @@ const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 // A read answered by a launch other than the one the machine records is dropped. Each read that
 // gives no totals writes one line at once, with its reason and how long it waited on the read's
 // clock, and so does each write of final totals the bound left under way (awaitKept). Each answer
-// is stamped with that clock's time. It answers the reads that gave totals.
-func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) workflow.FactReads {
+// is stamped with that clock's time. It answers the reads that gave totals (FactReads), and marks
+// in FactPendingFinals every launch whose final totals are still on the way: each write already
+// under way, each read the shim refused because its harness exited, and each gone launch the pump
+// passed. The step end awaits those marks.
+func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
-		return nil
+		return nil, nil
 	}
 	sup := r.supervisor
 	clock := w.readClock()
@@ -1588,6 +1596,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 	}
 	under := sup.finals.underWay(agents)
 	reads := workflow.FactReads{}
+	var pending workflow.FactPendingFinals
 	if len(launches) > 0 || len(gone) > 0 || len(under) > 0 {
 		bounded, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
@@ -1603,6 +1612,10 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		w.awaitKept(bounded, under, clock, started)
 		read.Wait()
 		var follow []keptWrite
+		pending = workflow.FactPendingFinals{}
+		for _, write := range under {
+			pending[write.key] = true
+		}
 		for _, launch := range launches {
 			key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
 			switch {
@@ -1610,7 +1623,10 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 				reason := totalsFailure(launch.err)
 				w.logNoTotals(launch.token, launch.generation, reason, launch.at.Sub(started))
 				if finalsFollow(launch.err) {
-					follow = append(follow, sup.finals.expect(key))
+					if !pending[key] {
+						follow = append(follow, sup.finals.expect(key))
+					}
+					pending[key] = true
 				} else if reason == "no connection" {
 					gone = append(gone, launch.token)
 				}
@@ -1623,16 +1639,24 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		if len(gone) > 0 && sup.streamPassed != nil && sup.pumping.Load() {
 			select {
 			case <-sup.streamPassed():
-				follow = append(follow, sup.finals.underWay(gone)...)
 			case <-bounded.Done():
 			}
+			for _, write := range sup.finals.underWay(gone) {
+				if !pending[write.key] {
+					follow = append(follow, write)
+				}
+				pending[write.key] = true
+			}
+		}
+		if len(pending) == 0 {
+			pending = nil
 		}
 		w.awaitKept(bounded, follow, clock, started)
 	}
 	if w.totalsRead != nil {
 		w.totalsRead(agents, reads)
 	}
-	return reads
+	return reads, pending
 }
 
 // readClock is the clock of each read of an agent's totals and each wait for final totals:
@@ -1653,10 +1677,10 @@ func finalsFollow(err error) bool {
 
 // finalsWaitLine is the message of the log line of a write of a launch's final totals that was
 // still under way, or not yet begun, when a fact's bound ended its wait for it.
-const finalsWaitLine = "workflow: a fact goes on before a launch's final totals were kept, so a step it ends does not know that launch's calls"
+const finalsWaitLine = "workflow: a fact goes on before a launch's final totals were kept, so a step it ends may not know that launch's calls yet"
 
-// awaitKept waits for each of writes to end, or for ctx: a fact's one bound (readTotals,
-// awaitFinals). Where ctx ends first it writes one line for each write still not ended, naming its
+// awaitKept waits for each of writes to end, or for ctx: a fact's one bound (readTotals). Where
+// ctx ends first it writes one line for each write still not ended, naming its
 // claim and generation and how long the fact had waited on clock since started. With writes to
 // wait for, it first runs the test's seam (finalsWaitBegan) with their claims.
 func (w *workflowRuntime) awaitKept(ctx context.Context, writes []keptWrite, clock supervise.Clock, started time.Time) {
@@ -1684,28 +1708,6 @@ func (w *workflowRuntime) awaitKept(ctx context.Context, writes []keptWrite, clo
 			return
 		}
 	}
-}
-
-// awaitFinals is the wait of an actual launch's fact (applyLaunch), before its transaction, for
-// each write of its claim's final totals already under way, at most streamDrainBound on the read's
-// clock: the fact can end the step its claim's last launch ran in (workflow's splitAtProfile),
-// which reads that launch's final totals. A fact with no such write under way arms no bound.
-func (w *workflowRuntime) awaitFinals(ctx context.Context, token claim.Token) {
-	r := w.outboxWake.Load()
-	if r == nil || r.supervisor == nil {
-		return
-	}
-	under := r.supervisor.finals.underWay([]claim.Token{token})
-	if len(under) == 0 {
-		return
-	}
-	clock := w.readClock()
-	started := clock.Now()
-	bounded, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
-	defer bound.Stop()
-	w.awaitKept(bounded, under, clock, started)
 }
 
 // totalsFailure is the reason a read of a launch's totals that failed with err gave none. A shim
@@ -1786,6 +1788,16 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		Experiments:  cfg.ExperimentsDeclared(),
 		WorkspaceDir: engineWorkspaceDir(cfg),
 	}
+}
+
+// composeWorkflow is the workflow engine over records from engineCfg, its admission from cfg on
+// the daemon's one clock (workflowAdmission), and the chain every fact applies through
+// (admit.Handlers): the composition openWorkflow boots with. The runtime rig of the kept-facts
+// tests composes its handlers with it too, so it runs the daemon's own chain.
+func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {
+	engine := workflow.New(records, engineCfg, log)
+	admission := workflowAdmission(records, engine, cfg, clock, log)
+	return engine, admission, admit.Handlers(records, cfg.Project, engine, admission)
 }
 
 // workflowAdmission is the workflow's admission over records and engine, as openWorkflow builds it
@@ -1928,7 +1940,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
-		NakDelay: time.Second, Logger: w.log,
+		NakDelay: time.Second, Logger: w.log, Now: w.clockNow, KeptSweepTicks: w.keptSweepTicks,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
@@ -3079,7 +3091,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
 	w.outbox.queueMergeStateFollow = w.queueMergeStateFollow
 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
-	w.outbox.openPullRequestsOn, w.outbox.heardSpelling = w.openPullRequestsOn, w.heardSpelling
+	w.outbox.openPullRequestsOn, w.outbox.heardSpelling, w.outbox.streamAt = w.openPullRequestsOn, w.heardSpelling, w.streamAt
 	w.outbox.privateNameRules = supervision.plan.privateNameRules
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
 	w.outbox.alerts = w.alerts
@@ -3089,6 +3101,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.engine = w.engine
 	if w.engine != nil {
 		w.outbox.deployment = w.engine.Deployment()
+		supervision.finalKept = w.engine.CountLateFinal
 	}
 	w.outbox.catchUps = w.catchUps
 	w.outboxWake.Store(w.outbox)
@@ -3338,17 +3351,42 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 // that owns its issue's current phase and that the daemon or its own exit suspended. The fact
 // carries what the boot read of the pull requests each running issue links (readLinksAtBoot), which
 // the workflow applies before it sweeps (dispatch://INFRA-5910 decision 9): the read is made once
-// the boot's other stages are done and before the fact is applied, and a boot that retries reads
-// again.
+// the boot's other stages are done and before the fact is applied (applyBoot), and a boot that
+// retries reads again.
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
-	fact := intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)}
-	source, eventID := w.bootFact(bootID)
-	if _, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...); err != nil {
-		return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
+	return w.applyBoot(ctx, intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)})
+}
+
+// applyBoot applies fact, the boot's, under the boot's event id (bootFact). A pull request a
+// review kept for it holds back (intake.KeptReviewHold: the review's read failed, or a review was
+// still kept after the last of the recorder's attempts) does not hold back the boot: the fact is
+// applied again at once without that pull request's read (intake.BootWithout), which leaves it
+// unrecorded with
+// its facts kept, its link read queued by the boot. Each run leaves out one more read, so the boot
+// applies at most once more than it has reads.
+func (w *workflowRuntime) applyBoot(ctx context.Context, fact intake.DaemonBooted) error {
+	source, eventID := w.bootFact(fact.Boot)
+	for {
+		_, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...)
+		if err == nil {
+			break
+		}
+		var held *intake.KeptReviewHold
+		without, left := fact, false
+		if errors.As(err, &held) {
+			without, left = intake.BootWithout(fact, held)
+		}
+		if !left {
+			return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
+		}
+		w.log.Warn("legion daemon's boot leaves out a pull request a kept review holds back; it stays unrecorded with its facts kept, and its link read is queued",
+			"source", source, "event_id", eventID, "repo", held.PullRequest.Repo, "number", held.PullRequest.Number, "error", err)
+		fact = without
 	}
 	if fact.Links != nil {
-		// The pull requests the boot read are recorded now, and the decoder's index holds their links
-		// (linksTaken), so each takes the head branch and the repository GitHub showed.
+		// The pull requests whose reads the boot applied are recorded now, and the decoder's index
+		// holds their links (linksTaken), so each takes the head branch and the repository GitHub
+		// showed. One the boot left out takes them from the link read that records it.
 		for _, read := range fact.Links.Reads {
 			if read.Branch != "" {
 				w.setLinkHead(read.Repo, read.Number, read.BaseRepo, read.Branch)

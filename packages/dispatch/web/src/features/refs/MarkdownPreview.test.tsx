@@ -12,6 +12,8 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { type ReferenceHost, ReferenceHostIs } from "./reference-host";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
+import { COMMENT, DRAWING_CASES, formTree, withoutFormComments } from "./task-form-drawing-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -55,16 +57,23 @@ const issue: IssueReferenceSummary = {
 
 /** A preview's own props, with the shape of the host it is drawn in: whether a reference in it
  *  is a live link is the host's property, never a prop of the preview (`ReferenceHostIs`). */
-type PreviewProps = ComponentProps<typeof MarkdownPreview> & { host?: ReferenceHost };
+type PreviewProps = Omit<ComponentProps<typeof MarkdownPreview>, "taskComments"> & {
+  host?: ReferenceHost;
+  taskComments?: TaskCommentScope;
+};
 
 /** Renders one preview under a query client (a reference inside resolves its title through
  *  one), and hands back its root and a rerender with new props. */
 function renderPreview(props: PreviewProps) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrap = ({ host = "record", ...next }: PreviewProps): ReactNode => (
+  const wrap = ({
+    host = "record",
+    taskComments = WHOLE_TEXT,
+    ...next
+  }: PreviewProps): ReactNode => (
     <QueryClientProvider client={client}>
       <ReferenceHostIs host={host}>
-        <MarkdownPreview {...next} />
+        <MarkdownPreview {...next} taskComments={taskComments} />
       </ReferenceHostIs>
     </QueryClientProvider>
   );
@@ -513,4 +522,56 @@ test("the hover text is the whole text as plain words, never its source, and a p
   } finally {
     view.unmount();
   }
+});
+
+/** What a full-title preview of `tree` draws once its title has come: its markup, its title and
+ *  whether the tree reads as it did before. */
+async function drawnPreview(
+  tree: DisplayTree,
+  taskComments: TaskCommentScope = WHOLE_TEXT
+): Promise<{ html: string; kept: boolean; title: string | null }> {
+  const before = structuredClone(tree);
+  const { preview, view } = renderPreview({
+    fullTitle: true,
+    lines: 2,
+    markdown: "",
+    taskComments,
+    tree,
+  });
+  try {
+    await waitFor(() => expect(preview()).toHaveAttribute("title"));
+    return {
+      html: preview().innerHTML,
+      kept: Bun.deepEquals(tree, before, true),
+      title: preview().getAttribute("title"),
+    };
+  } finally {
+    view.unmount();
+  }
+}
+
+// The task form's comment (`task-comments.ts`) draws as nothing in the preview's line and in its
+// title, from the tree pmdoc's generator recorded for each file of the case table
+// (`task-form-drawing-fixture.ts`): each drawing is the drawing of the same tree with only that
+// comment taken out of its JSON, and every other comment draws as written.
+for (const { hidden, name, shown, tree } of DRAWING_CASES) {
+  test(`a preview of ${name} draws its line and its title as the same tree with only the form's comment taken out`, async () => {
+    const drawn = await drawnPreview(tree());
+    const reference = await drawnPreview(withoutFormComments(tree()));
+    expect(drawn.html).toBe(reference.html);
+    expect(drawn.title).toBe(reference.title);
+    expect(drawn.kept, "the tree reads as it did before").toBe(true);
+    for (const value of shown) expect(drawn.title).toContain(value);
+    if (hidden > 0) {
+      expect(drawn.title).not.toContain("<!--");
+      expect(drawn.html).not.toContain("&lt;!--");
+    }
+  });
+}
+
+test("a preview drawn with the empty cut draws the form's comment in its line and its title, as it always has", async () => {
+  const drawn = await drawnPreview(formTree("task-form-checked-heading"), EMPTY_CUT);
+  expect(drawn.title).toBe(`${COMMENT} Heading CHARLIE`);
+  expect(drawn.html).toContain("&lt;!-- --&gt;");
+  expect(drawn.kept).toBe(true);
 });

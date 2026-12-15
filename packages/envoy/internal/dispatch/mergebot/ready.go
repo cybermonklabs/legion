@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -11,6 +12,19 @@ import (
 // keeps it a fact the bot reads: no pull request enters a group without a success for it at its
 // current head.
 const CIOKCheck = "ci-ok"
+
+const PrivateNamesCheck = "private-names"
+
+// RepositoryRequiredChecks matches REQUIRED_CHECKS in .github/scripts/workflow_paths.py for
+// cybermonklabs/legion; TestRepositoryRequiredChecksAreWorkflowPathsRequiredChecks checks parity.
+func RepositoryRequiredChecks(repo string) []string {
+	if strings.EqualFold(repo, "cybermonklabs/legion") {
+		return legionRequiredChecks[:]
+	}
+	return nil
+}
+
+var legionRequiredChecks = [...]string{CIOKCheck, "pr-title", PrivateNamesCheck}
 
 // IssueResults is what the caller read of one pull request's Dispatch issue: its planned owner
 // acceptance and its Verification document's before_merge checks (api.GateReader.ResultsAt).
@@ -41,13 +55,13 @@ type Readiness struct {
 	Fact   string
 }
 
-// Ready is whether the bot takes pr into a group at its current head, at the pass whose
-// admission of pr is admission, with
-// results its issue's check results and required the repository's required checks
-// (Snapshot.RequiredChecks). Every fact is read at the head the pull request has now; nothing a
-// tree writes is a fact here, so a READY comment proves nothing. The facts are asked in this
-// order, and the first that does not hold is the answer's code:
+// Ready decides whether the bot takes pr at its current head and admission pass.
+// It requires the repository's list from RepositoryRequiredChecks beside the snapshot's ruleset
+// checks. A Legion stacked head needs no private-names check, including when the ruleset requires it.
+// Every fact is read at the head the pull request has now; nothing a tree writes is a fact here.
+// The first fact that does not hold is the answer's code:
 //
+//   - The repository's default branch was read (LeftOutFactDefaultBranch).
 //   - Its tree has not turned it back into a draft (LeftOutDraft), and the window frees it at this
 //     pass (admission.Kind is mergewindow.Free): those two are the explicit holds, and the bot
 //     keeps no store of holds of its own. A head the window holds is
@@ -81,7 +95,21 @@ type Readiness struct {
 //     contain only clean base merges (LeftOutIssueAcceptanceNotPassed otherwise).
 //     No plan or no such step requires none.
 //     The before_merge checks pass at this head (LeftOutIssueResultsNotPassed).
-func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, approval mergewindow.ApprovalCheck) Readiness {
+func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, defaultBranch, repo string, approval mergewindow.ApprovalCheck) Readiness {
+	if defaultBranch == "" {
+		return notRead(LeftOutFactDefaultBranch)
+	}
+	repositoryChecks := RepositoryRequiredChecks(repo)
+	skipPrivateNames := pr.BaseRef != defaultBranch && slices.Contains(repositoryChecks, PrivateNamesCheck)
+	if skipPrivateNames && slices.Contains(required, PrivateNamesCheck) {
+		filtered := make([]string, 0, len(required)-1)
+		for _, name := range required {
+			if name != PrivateNamesCheck {
+				filtered = append(filtered, name)
+			}
+		}
+		required = filtered
+	}
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
@@ -122,12 +150,16 @@ func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results 
 	if !slices.Contains(pr.SuccessfulChecks, CIOKCheck) {
 		return notPassed(CIOKCheck)
 	}
-	for _, name := range required {
-		if name == mergewindow.CheckRunName || name == mergewindow.BotCheckRunName || name == CIOKCheck {
-			continue
-		}
-		if !slices.Contains(pr.SuccessfulChecks, name) {
-			return notPassed(name)
+	for group, names := range [][]string{repositoryChecks, required} {
+		for i, name := range names {
+			if slices.Contains(names[:i], name) || (group == 1 && slices.Contains(repositoryChecks, name)) ||
+				name == mergewindow.CheckRunName || name == mergewindow.BotCheckRunName || name == CIOKCheck ||
+				(name == PrivateNamesCheck && skipPrivateNames) {
+				continue
+			}
+			if !slices.Contains(pr.SuccessfulChecks, name) {
+				return notPassed(name)
+			}
 		}
 	}
 	if !results.Read {

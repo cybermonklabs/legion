@@ -293,21 +293,28 @@ func subjectsRequest(bucket, keys string, offset int) (string, []byte, error) {
 }
 
 // subjectsPageAt is the bucket's stream's STREAM.INFO with its subjects under the pattern keys
-// from offset on, one page of StoredKeys' list, asked within ctx. The server's refusal of the
-// request under the connection's grant ends it as soon as it arrives, an error wrapping
-// ErrPublishDenied (refusedOn), rather than after ctx's own wait with a bare "context deadline
-// exceeded": a read makes one list, so this costs what a watch's create costs, not what every key
-// read would.
+// from offset on, one page of StoredKeys' list, asked within ctx through the request helper: the
+// owning client's requestConfirmed, and for a handle no client owns the form for its connection
+// (RequestConfirmedOnConn, on the handle's jetstream connection). The confirmed publish of either
+// ends the request at the server's refusal of it under the connection's grant, an error wrapping
+// ErrPublishDenied, as soon as that refusal arrives, rather than after ctx's own wait with a bare
+// "context deadline exceeded": a read makes one list, so this costs what a watch's create costs,
+// not what every key read would. The wait for the page ends at the loss of the connection the
+// request went out on, ErrRequestLostWithConnection, where nats.go's own request would wait out
+// ctx for an answer the drop lost. The helper names the answer's error (namedOn), once.
 func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (subjectsPage, error) {
 	subject, request, err := subjectsRequest(kv.Bucket(), keys, offset)
 	if err != nil {
 		return subjectsPage{}, err
 	}
-	answer, err := refusedOn(kv, []string{subject}, func() (*nats.Msg, error) {
-		return kv.streams.Conn().RequestWithContext(ctx, subject, request)
-	})
+	var answer *nats.Msg
+	if kv.owner != nil {
+		answer, err = kv.owner.requestConfirmed(ctx, subject, request)
+	} else {
+		answer, err = RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
+	}
 	if err != nil {
-		return subjectsPage{}, Reconnecting(err)
+		return subjectsPage{}, err
 	}
 	return decodeSubjectsPage(answer.Data)
 }
