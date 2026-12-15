@@ -29,6 +29,17 @@ const REASONS = {
   17: "17. A thread of a project document anchored to no text addresses its box to that document (`owner`), whose id the first of two reads to answer names: the thread's own read, whose root carries the document's id (`CommentThreadBody`'s `documentProject`), or the document's own read (`useProjectArtifact`, `ThreadBody`). The thread itself is drawn only once its own read answers (7), so its box is drawn with its turns, and it is the one the move to another row and back draws, at the same thread's send name; a document read that fails before any answer draws no thread at all, as the move to another row does. An answer once read stays through a later refetch, so a drawn box is never taken away by one.",
 } as const;
 
+/** The rows and reasons that answer for an Agent row's `read`, and for the reply address made from it. */
+const REFUSAL_HELD_ELSEWHERE = [
+  ...cells(`${HOST} · host moves it over a refusal (elsewhere)`, ["refused", "stopped"]),
+  {
+    row: `${HOST} · typed while a refusal is held elsewhere, then the composer unmounts · refused`,
+  },
+  { row: `${HOST} · Agents pick · cannot make: an Agent row's box draws no issue picker` },
+  { reason: REASONS[2] },
+  { reason: REASONS[6] },
+];
+
 export const coverage: readonly CoverageEntry[] = [
   ...answers(
     "AgentMessageComposer | AgentMessageComposer <MentionComposer mutationKey={sendKey}> | address prop | standing={standing}",
@@ -117,13 +128,7 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers(
     "AgentThreadView | AgentMessageComposer | address prop | replyTo={agentReplyTo(agent, read, newest)}",
-    cells(`${HOST} · host moves it over a refusal (elsewhere)`, ["refused", "stopped"]),
-    {
-      row: `${HOST} · typed while a refusal is held elsewhere, then the composer unmounts · refused`,
-    },
-    { row: `${HOST} · Agents pick · cannot make: an Agent row's box draws no issue picker` },
-    { reason: REASONS[2] },
-    { reason: REASONS[6] }
+    REFUSAL_HELD_ELSEWHERE
   ),
   ...answers(
     "AgentThreadView | AgentMessageComposer | address prop | sendKey={sendKey}",
@@ -137,13 +142,7 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers(
     "AgentThreadBody | AgentThreadView | address prop | read={read}",
-    cells(`${HOST} · host moves it over a refusal (elsewhere)`, ["refused", "stopped"]),
-    {
-      row: `${HOST} · typed while a refusal is held elsewhere, then the composer unmounts · refused`,
-    },
-    { row: `${HOST} · Agents pick · cannot make: an Agent row's box draws no issue picker` },
-    { reason: REASONS[2] },
-    { reason: REASONS[6] }
+    REFUSAL_HELD_ELSEWHERE
   ),
   ...answers(
     "AgentThreadBody | AgentThreadView | address prop | thread={thread}",
