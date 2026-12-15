@@ -312,6 +312,10 @@ type PlanTask struct {
 	HoldOriginUnknown bool
 	StepWait          StepWait
 	StepWaitSince     *time.Time
+	// AgentWaitEffect is plan_tasks.agent_wait_effect: positive where the workflow core owns the
+	// step's wait for its agent, zero for a legacy wait. A carry to a new generation does not copy
+	// it: the core withdraws the old generation's wait and owns the new one only once it marks it.
+	AgentWaitEffect int64
 	WaitedStart
 	// PassedHead is the last passed implementation SHA, or the last step's read head for a
 	// task that does not implement. JoinedHead and JoinedInputs hold trusted ancestry reads.
@@ -335,7 +339,10 @@ type PlanTask struct {
 // first start of a task a person's todo on its held root left waiting at no act names, which the
 // task's row keeps until that start (SetStartReadmission, workflow's waitAtNoAct and startReady).
 // Each is empty, or false, or nil, where the start held none of it, and the zero WaitedStart is the
-// row of every task whose step waited for nothing since its last move.
+// row of every task whose step waited for nothing since its last move. AgentWaitEffect is positive
+// where the workflow core owns this wait for an agent (the id of its await_agent effect): the start
+// writes it to plan_tasks.agent_wait_effect so the legacy hand-on fences a core-owned wait
+// (pods.RunningRow.AgentWaitEffect), and the start after the wait (SetStepWait to none) clears it.
 type WaitedStart struct {
 	StepWaitFrom   phase.Phase
 	StartReport    string
@@ -345,6 +352,8 @@ type WaitedStart struct {
 	StartFirst     bool                `json:"-"`
 	StartMovedBack bool
 	Readmission    *Readmission
+	// AgentWaitEffect is not read back with the kept start; it writes the marker column alone.
+	AgentWaitEffect int64 `json:"-"`
 }
 
 // BranchOf is the GitHub branch task works on, for the task of the issue keyed issueKey: the branch
@@ -1280,7 +1289,8 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
-	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs`
+	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
+	plan_tasks.agent_wait_effect`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1321,7 +1331,7 @@ func (s *planTaskScan) targets() []any {
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
-		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs}
+		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs, &task.AgentWaitEffect}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {

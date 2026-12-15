@@ -51,6 +51,9 @@ const (
 	OutboxKindCheckBound       OutboxKind = "check_bound"
 	OutboxKindWaitDue          OutboxKind = "wait_due"
 	OutboxKindRoleMessage      OutboxKind = "role_message"
+	// OutboxKindCoreOutage opens or closes the project's one outage issue on Dispatch for a
+	// composed-core outage obligation (CoreOutage, outbox_core_outage.go).
+	OutboxKindCoreOutage OutboxKind = "core_outage"
 	// OutboxKindTaskPullRequestsClose closes open pull requests of tasks of an issue: those of the
 	// other tasks once the pull request of the task that merges has merged, and that of a task a
 	// later version of the plan removed (TaskPullRequestsClose).
@@ -231,7 +234,7 @@ const (
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
-	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish},
+	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead},
 	LaneClaim:       {OutboxKindClaimRelease},
 	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
@@ -1632,6 +1635,12 @@ type SuperviseRequest struct {
 	// (DisallowUnknownFields), so the way back of store migration 20261214120540_core_runner takes
 	// the key off every supervise row.
 	OwedEffect int64 `json:"owedEffect,omitempty"`
+	// Obligation is the exact open episode carried by this owed start. A legacy start has none;
+	// it must not be reconstructed from the claim's later task or phase.
+	Obligation *ObligationRef `json:"obligation,omitempty"`
+	// ObligationGeneration is the original issue generation recorded when this episode opened.
+	// It is not the claim's launch fence, which can refer to a different generation.
+	ObligationGeneration uint64 `json:"obligationGeneration,omitempty"`
 	// News marks a start queued for news of the approved design alone: the reconcile of a tree's
 	// news (the daemon's design_changes executor) queues it as a row of its own (Store.Enqueue),
 	// never through workflow.StartOrOwe, which would take the issue's owed phase start out in its
@@ -4097,6 +4106,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindCoreOutage:
+		value := CoreOutage{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	default:
 		return nil, fmt.Errorf("decode outbox row %d: unknown kind %q", row.ID, row.Kind)
 	}
@@ -4163,6 +4178,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			}
 		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case CoreOutage:
+		return value.validate()
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
@@ -4371,6 +4388,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case SuperviseRequest:
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
+		}
+		if value.Obligation != nil {
+			if err := value.Obligation.validate(); err != nil {
+				return err
+			}
+			if value.Op != "start" || value.ObligationGeneration == 0 || value.ObligationGeneration > maxInt64 || value.OwedEffect != value.Obligation.Episode {
+				return fmt.Errorf("a start's obligation requires its original generation and matching owed effect")
+			}
+		} else if value.ObligationGeneration != 0 {
+			return fmt.Errorf("an obligation generation requires its original obligation")
 		}
 		if err := namedClaim(value.Claim, value.ClaimIssue(issue)); err != nil {
 			return err

@@ -3,6 +3,7 @@ package workflowcore_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,18 +12,23 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// scripted is a runner of a new adapter over a step that leaves the state as mutate makes of a
-// copy of it and emits effects, each under the next id: the adapter's Load, Save and Carry run
-// over Postgres as the core's step drives them, for an effect or a field whose case the core's own
-// tests hold.
-func (r *rig) scripted(mutate func(*workflow.State), effects ...workflow.Effect) *corerun.Runner[workflow.State, workflow.Event, workflow.Effect] {
+// scripted is a composed runner of a new adapter over a step that leaves the state as mutate makes
+// of a copy of it and emits effects, each under the next id (workflowcore.ScriptedRunner): the
+// adapter's Load, Save and Carry run over Postgres as the core's step drives them, for an effect or
+// a field whose case the core's own tests hold. As the core's owe opens its obligation right after
+// it (stepping.owe, and the agent wait's open), an Open with no episode takes the id of the effect
+// before it, and an Open with no owner takes the issue's owner.
+func (r *rig) scripted(mutate func(*workflow.State), effects ...workflow.Effect) *corerun.Runner[composed.WorkflowDeliveryState, composed.WorkflowDeliveryEvent, composed.WorkflowDeliveryEffect] {
 	step := func(s workflow.State, _ workflow.Event) (workflow.State, []workflow.Effect) {
 		next := clone(r.t, s)
 		if mutate != nil {
@@ -32,17 +38,37 @@ func (r *rig) scripted(mutate func(*workflow.State), effects ...workflow.Effect)
 		for i, f := range effects {
 			next.LastEffect++
 			f.ID = next.LastEffect
+			if f.Kind == workflow.EffectOpen && f.Open.Episode == 0 && i > 0 {
+				f.Open.Episode = int64(emitted[i-1].ID)
+			}
+			if f.Kind == workflow.EffectOpen && f.Open.Owner == "" {
+				f.Open.Owner = next.Owner
+			}
 			emitted[i] = f
 		}
 		return next, emitted
 	}
-	return corerun.New(r.pool, step, corerun.Core[workflow.State, workflow.Event, workflow.Effect](r.adapter())).WithClock(r.clock)
+	return workflowcore.ScriptedRunner(r.pool, r.adapter(), step).WithClock(r.clock)
+}
+
+// opens is the Open the core emits right after owing o (stepping.owe): o's step obligation, under
+// the delivery bound.
+func opens(o workflow.Owe) workflow.Effect {
+	return workflow.Effect{Kind: workflow.EffectOpen, Open: core.Open{Kind: workflow.ObligationStep,
+		Subject: fmt.Sprintf("%s/%s/%d/%s/%d", issueKey, o.Task, o.Place, o.Role, o.Entry), WorkLimit: core.DeliverBound}}
+}
+
+// waitOpens is the Open the core emits right after an agent wait of o (agent_wait.go): the start
+// obligation of its agent wait, under the start bound.
+func waitOpens(o workflow.Owe) workflow.Effect {
+	return workflow.Effect{Kind: workflow.EffectOpen, Open: core.Open{Kind: "start",
+		Subject: fmt.Sprintf("%s/%s/%d/%s/agent-wait", issueKey, o.Task, o.Place, o.Role), WorkLimit: core.StartBound}}
 }
 
 // carry applies, under key, the scripted step of mutate and effects.
 func (r *rig) carry(key string, mutate func(*workflow.State), effects ...workflow.Effect) {
 	r.t.Helper()
-	if _, err := r.scripted(mutate, effects...).Apply(r.t.Context(), issueKey, key, workflow.NewRestart(0)); err != nil {
+	if _, err := r.scripted(mutate, effects...).Apply(r.t.Context(), issueKey, key, workflowcore.Event(issueKey, workflow.NewRestart(0))); err != nil {
 		r.t.Fatalf("apply %s: %v", key, err)
 	}
 }
@@ -244,9 +270,10 @@ func TestAnOwedTaskCarriesTheMovesReason(t *testing.T) {
 				Summary: "planned", HandoffRecord: "rec-plan", HandoffVersion: 1, HandoffReport: planBody, HandoffSession: "ses-planner"})
 			s := r.load(workflow.NewRestart(0))
 			implementer := s.Tasks[0].Line[1].Claim
+			owe := workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2, Phase: workflow.Implementing, Entry: 1,
+				Report: planned, Reason: tc.reason, Failed: tc.failed}
 			r.carry("move", func(s *workflow.State) { s.Tasks[0].At = 2 },
-				workflow.Effect{Kind: workflow.EffectOweTask, Owe: workflow.Owe{Claim: implementer, Role: "implementer", Task: "default", Place: 2,
-					Phase: workflow.Implementing, Entry: 1, Report: planned, Reason: tc.reason, Failed: tc.failed}},
+				workflow.Effect{Kind: workflow.EffectOweTask, Owe: owe}, opens(owe),
 				workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 1, Role: "planner", Entry: 1,
 					Result: workflow.ResultPassed, Record: "rec-plan", Commit: "c1"}})
 			starts := r.starts()

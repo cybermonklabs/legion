@@ -14,14 +14,16 @@ nothing), each table theorem holds for the obligations the workflow core opens:
 
 - `workflow_obligation_created`: the routed step never answers `refuse_open`; every Open the core
   emits reaches the table, which raises its Highest to it; every entry a step makes was opened at
-  that step's runner time, owed by the issue's owner, with its work point that time plus the deliver
-  limit for a step and the notice limit for a notice; and an Open above its Highest, the only Open
-  of its kind and subject in the core's answer, makes its entry unless the same answer ends it.
+  the runner time of the core's step, owed by its issue's owner, with its work point that time plus
+  the deliver limit for a step, the notice limit for a notice and the start limit for a held start;
+  and an Open above its Highest, the only Open of its kind and subject in the core's answer, makes
+  its entry unless the same answer ends it.
 - `workflow_obligation_kept`: an entry a Close or Moot of the core names is gone after the step, and
   is never made again; any other entry stays with its fixed fields, unless the step is a carried
   notice of it.
 - `workflow_owner_told_at_check`: at a point event of an entry's work point the owner is told in
-  the same step, after the core's step; and the owner is told at no other event.
+  the same step, after the core's step, unless the core's answer at that work point ends the entry;
+  and the owner is told at no other event.
 - `workflow_outage_item_holds`: the table's outage invariant holds across a routed step, and at a
   point event of an entry's outage point the entry joins the open outage item in the same step.
 - `workflow_notice_kept`: an open workflow notice can leave only on matching `notice_carried` or
@@ -38,9 +40,12 @@ Each statement is a `def` over a routed step function, so a planted fault refute
 table's invariant `Inv` (each identity at most once, each episode at or below its Highest), which
 holds from the empty table (`workflow_keeps_inv`).
 
-With LEGION's workflow core the order of the core's step and the owner check cannot be observed: the
-core answers a work point with nothing (`Workflow.work_point_closes_nothing`). The route still gives
-the core its work point first, so a core that ends a wait at its work point tells no one.
+The core's answer of a step (`answer`) is its answer to an event of the core, or to the work point
+that a runner's point event reaches: the route gives the core that work point before the owner
+check. LEGION's core answers the work point of a held start (it starts the task where the agent is
+free: the start's `Close`, its `owe_task` and the step's `Open`), and a work point of any other kind
+with nothing (`Workflow.work_point_closes_nothing`). An entry the core ends at its work point tells
+no one.
 -/
 
 namespace Daemon
@@ -58,26 +63,83 @@ def coreAnswer (s : WorkflowState) (e : WorkflowEvent) : List Workflow.Effect :=
     (Workflow.step (s.issues.getD (issueIndex s.issues e.issue).1 default) e.workflow).2
   else []
 
-/-- The owner of the issue `e` names. -/
-def issueOwner (s : WorkflowState) (e : WorkflowEvent) : String :=
-  (s.issues.getD (issueIndex s.issues e.issue).1 default).owner
+/-- Whether the runner's table event `e` reaches the work point of the entry it names in `t`: the
+table then makes that entry due and answers `work_point`. -/
+def reachesWork (t : Table) (e : TableEvent) : Bool :=
+  e.kind == "point" && e.point == pointWork &&
+    match find? e.ref t.entries with
+    | some x => decide (x.workPoint ≤ e.at_) && !x.workDue
+    | none => false
 
-/-- A Close or a Moot the core answers `e` with names `id`. -/
+/-- The subject `workPoint` cuts: without `workflow:` for a notice. -/
+def pointSubject (ref : ID) : String :=
+  if ref.kind = Workflow.ObligationNotice then (ref.subject.dropPrefix ("workflow:" : String)).toString
+  else ref.subject
+
+/-- The key of the issue whose core the route gives the work point of `ref`: the text before the
+first `/` of its subject, where the core opens that kind. -/
+def pointIssue (ref : ID) : Option String :=
+  if (ref.kind = Workflow.ObligationStep ∨ ref.kind = Workflow.ObligationNotice ∨ ref.kind = "start") ∧
+      (cut (pointSubject ref)).2 = true then some (cut (pointSubject ref)).1
+  else none
+
+/-- The core's answer at the work point of `ref` at `at_`: `Workflow.step` of the issue `pointIssue`
+names, where `s` holds it; nothing otherwise. -/
+def pointAnswer (s : WorkflowState) (at_ : Time) (ref : ID) : List Workflow.Effect :=
+  match pointIssue ref with
+  | some issue =>
+    if (issueIndex s.issues issue).2 = true then
+      (Workflow.step (s.issues.getD (issueIndex s.issues issue).1 default)
+        (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode)).2
+    else []
+  | none => []
+
+/-- Whether the route of `e` steps the workflow core: an event of the core, or a runner's point
+event that reaches an entry's work point. -/
+def answers (s : WorkflowState) (e : WorkflowEvent) : Bool :=
+  e.part == partWorkflow || (e.part == partTable && reachesWork s.table e.table)
+
+/-- The workflow core's answer in the route of `e`: its answer to an event of the core, or to the
+work point a runner's point event reaches. -/
+def answer (s : WorkflowState) (e : WorkflowEvent) : List Workflow.Effect :=
+  if e.part = partWorkflow then coreAnswer s e
+  else if e.part = partTable ∧ reachesWork s.table e.table = true then
+    pointAnswer s e.table.at_ e.table.ref
+  else []
+
+/-- The issue whose core answers in the route of `e`. -/
+def answeredIssue (e : WorkflowEvent) : String :=
+  if e.part = partWorkflow then e.issue else (pointIssue e.table.ref).getD ""
+
+/-- The core's event in the route of `e`. -/
+def answeredEvent (e : WorkflowEvent) : Workflow.Event :=
+  if e.part = partWorkflow then e.workflow
+  else Workflow.NewWorkPoint e.table.at_ e.table.ref.kind e.table.ref.subject e.table.ref.episode
+
+/-- The runner time of the core's step in the route of `e`. -/
+def answerAt (e : WorkflowEvent) : Time := (answeredEvent e).«at»
+
+/-- The owner of the issue whose core answers in the route of `e`. -/
+def answerOwner (s : WorkflowState) (e : WorkflowEvent) : String :=
+  (s.issues.getD (issueIndex s.issues (answeredIssue e)).1 default).owner
+
+/-- A Close or a Moot of the core's answer in the route of `e` names `id`. -/
 def CoreEnds (s : WorkflowState) (e : WorkflowEvent) (id : ID) : Prop :=
-  ∃ f ∈ coreAnswer s e, (f.kind = Workflow.EffectClose ∧ closeID f.close = id) ∨
+  ∃ f ∈ answer s e, (f.kind = Workflow.EffectClose ∧ closeID f.close = id) ∨
     (f.kind = Workflow.EffectMoot ∧ mootID f.moot = id)
 
 /-- An Open of `k` and `s`: the effects that set the table's Highest of that kind and subject. -/
 def opensOf (k s : String) (g : Workflow.Effect) : Bool :=
   g.kind == Workflow.EffectOpen && g.open.kind == k && g.open.subject == s
 
-/-- An entry's creation time, owner and work point, as the routed step makes it for the core's event
-`e`: the event's runner time, the issue's owner, and that time plus the deliver limit for a step and
-the notice limit for a notice. -/
+/-- An entry's creation time, owner and work point, as the routed step makes it for the core's step
+in the route of `e`: that step's runner time, its issue's owner, and that time plus the deliver
+limit for a step, the notice limit for a notice and the start limit for a held start. -/
 def MadeBy (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (id : ID) (x : Entry) : Prop :=
-  e.part = partWorkflow ∧ x.created = e.workflow.«at» ∧ x.owner = issueOwner s e ∧
-    (id.kind = Workflow.ObligationStep ∧ x.workPoint = e.workflow.«at» + l.workDeliver ∨
-     id.kind = Workflow.ObligationNotice ∧ x.workPoint = e.workflow.«at» + l.workNotice)
+  answers s e = true ∧ x.created = answerAt e ∧ x.owner = answerOwner s e ∧
+    (id.kind = Workflow.ObligationStep ∧ x.workPoint = answerAt e + l.workDeliver ∨
+     id.kind = Workflow.ObligationNotice ∧ x.workPoint = answerAt e + l.workNotice ∨
+     id.kind = "start" ∧ x.workPoint = answerAt e + l.workStart)
 
 /-- The table's `obligation_created` for the obligations of the workflow core. The routed step never
 answers `refuse_open`; every Open the core answers raises the Highest of its kind and subject to its
@@ -87,14 +149,14 @@ makes its entry, unless a Close or Moot of the same answer ends it. -/
 def WorkflowCreated (R : RouteFn) : Prop :=
   ∀ l s e,
     (∀ f ∈ (R l s e).2, f.part = partTable → f.table.kind ≠ "refuse_open") ∧
-    (∀ f ∈ coreAnswer s e, f.kind = Workflow.EffectOpen →
+    (∀ f ∈ answer s e, f.kind = Workflow.EffectOpen →
       ∃ h, highestOf f.open.kind f.open.subject (R l s e).1.table.highest = some h ∧
         f.open.episode ≤ h) ∧
     (Inv s.table → ∀ id x, find? id (R l s e).1.table.entries = some x →
       find? id s.table.entries = none → MadeBy l s e id x) ∧
-    (Inv s.table → ∀ f ∈ coreAnswer s e, f.kind = Workflow.EffectOpen →
+    (Inv s.table → ∀ f ∈ answer s e, f.kind = Workflow.EffectOpen →
       above s.table.highest (openID f.open) = true →
-      (coreAnswer s e).countP (opensOf f.open.kind f.open.subject) = 1 →
+      (answer s e).countP (opensOf f.open.kind f.open.subject) = 1 →
       (∃ x, find? (openID f.open) (R l s e).1.table.entries = some x ∧ MadeBy l s e (openID f.open) x) ∨
         CoreEnds s e (openID f.open))
 
@@ -106,14 +168,14 @@ def WorkflowKept (R : RouteFn) : Prop :=
       e.part = partTable ∧ e.table.kind = "notice_carried" ∧ e.table.ref = id)
 
 /-- The table's `owner_told_at_check` for the routed step: the owner is told at the work point,
-after the core's step, and at no other event. -/
+after the core's step, unless the core's answer there ends the entry; and at no other event. -/
 def WorkflowOwnerTold (R : RouteFn) : Prop :=
   ∀ l s e,
     (∀ x, e.part = partTable → e.table.kind = "point" → e.table.point = pointWork →
       find? e.table.ref s.table.entries = some x → x.workPoint ≤ e.table.at_ → x.workDue = false →
       x.ownerTold = false →
-      ∃ f ∈ (R l s e).2, f.part = partTable ∧ f.table.kind = "owner_notice" ∧
-        f.table.ref = e.table.ref ∧ f.table.to = x.owner) ∧
+      (∃ f ∈ (R l s e).2, f.part = partTable ∧ f.table.kind = "owner_notice" ∧
+        f.table.ref = e.table.ref ∧ f.table.to = x.owner) ∨ CoreEnds s e e.table.ref) ∧
     (∀ f ∈ (R l s e).2, f.part = partTable → f.table.kind = "owner_notice" →
       e.part = partTable ∧ e.table.kind = "point" ∧ e.table.point = pointWork ∧
       e.table.ref = f.table.ref ∧
@@ -141,7 +203,7 @@ def WorkflowNoticeKept (R : RouteFn) : Prop :=
     find? id s.table.entries = some x →
     (∃ x', find? id (R l s e).1.table.entries = some x' ∧ x'.fixed = x.fixed) ∨
     (e.part = partTable ∧ e.table.kind = "notice_carried" ∧ e.table.ref = id) ∨
-    (∃ f ∈ coreAnswer s e, f.kind = Workflow.EffectMoot ∧ mootID f.moot = id ∧
+    (∃ f ∈ answer s e, f.kind = Workflow.EffectMoot ∧ mootID f.moot = id ∧
       withdrawing f.moot.by_ = true)
 
 /-- A matching carried event ends a held notice without requiring an escalation notice first. -/
@@ -155,33 +217,48 @@ theorem expects_shape {si : Workflow.State} {f : Workflow.Effect} {o : Core.Open
     (h : Workflow.expects si f = some o) :
     o.until = 0 ∧ o.owner = si.owner ∧
       (o.kind = Workflow.ObligationStep ∧ o.workLimit = DeliverBound ∨
-       o.kind = Workflow.ObligationNotice ∧ o.workLimit = NoticeBound) := by
+       o.kind = Workflow.ObligationNotice ∧ o.workLimit = NoticeBound ∨
+       o.kind = "start" ∧ o.workLimit = StartBound) := by
   unfold Workflow.expects at h
   split at h
   · cases h; exact ⟨rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩
   · split at h
-    · cases h; exact ⟨rfl, rfl, Or.inr ⟨rfl, rfl⟩⟩
-    · cases h
+    · cases h; exact ⟨rfl, rfl, Or.inr (Or.inr ⟨rfl, rfl⟩)⟩
+    · split at h
+      · cases h; exact ⟨rfl, rfl, Or.inr (Or.inl ⟨rfl, rfl⟩)⟩
+      · cases h
 
-/-- Each Open the workflow core emits names its bound: deliver for a step, notice for a notice. -/
+/-- Each Open the workflow core emits names its bound: deliver for a step, notice for a notice,
+start for a held start. -/
 theorem core_open {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectOpen) :
     f.open.until = 0 ∧ f.open.owner = si.owner ∧
       (f.open.kind = Workflow.ObligationStep ∧ f.open.workLimit = DeliverBound ∨
-       f.open.kind = Workflow.ObligationNotice ∧ f.open.workLimit = NoticeBound) := by
+       f.open.kind = Workflow.ObligationNotice ∧ f.open.workLimit = NoticeBound ∨
+       f.open.kind = "start" ∧ f.open.workLimit = StartBound) := by
   obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hf
   obtain ⟨j, hj, o, -, hexp, ho⟩ := (Workflow.open_once si ev).2.1 i hi hk
   rw [ho]
   exact expects_shape hexp
 
-/-- Each Moot the workflow core emits names a withdrawing event. -/
+theorem core_close_valid {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
+    (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectClose) :
+    validOutcome f.close.kind f.close.outcome = true := by
+  rcases Workflow.close_only_at_outcome si ev f hf hk with ⟨o, _, hc, hout⟩ | ⟨hkind, hout, -⟩
+  · have hkind : f.close.kind = Workflow.ObligationStep := by rw [hc]
+    rcases hout with ⟨ho, _⟩ | ⟨ho, _⟩ <;>
+      simp [hkind, ho, validOutcome, Workflow.ObligationStep, Delivered, Advanced]
+  · simp [hkind, hout, validOutcome, Started]
+
+/-- Each Moot the workflow core emits names a withdrawing event: a step's by task stopped or entry
+superseded, a held start's by a start withdrawal word. -/
 theorem core_moot {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectMoot) :
     withdrawing f.moot.by_ = true := by
-  obtain ⟨-, hm⟩ := Workflow.moot_only_at_withdrawal si ev f hf hk
-  unfold Workflow.MootOK at hm
-  obtain ⟨o, -, -, h⟩ := hm
-  rcases h with ⟨hb, -⟩ | ⟨hb, -⟩ <;> rw [hb] <;> decide
+  obtain ⟨hstep, hstart⟩ := Workflow.workflow_moot_reason si ev f hf hk
+  rcases Workflow.workflow_moot_kind si ev f hf hk with hkind | hkind
+  · rcases hstep hkind with hb | hb <;> rw [hb] <;> decide
+  · rcases hstart hkind with hb | hb | hb | hb | hb | hb | hb <;> rw [hb] <;> decide
 
 theorem work_deliver (l : Limits) : l.work DeliverBound = (l.workDeliver, true) := by
   simp [Limits.work, DeliverBound, StartBound]
@@ -189,13 +266,17 @@ theorem work_deliver (l : Limits) : l.work DeliverBound = (l.workDeliver, true) 
 theorem work_notice (l : Limits) : l.work NoticeBound = (l.workNotice, true) := by
   simp [Limits.work, NoticeBound, DeliverBound, StartBound]
 
+theorem work_start (l : Limits) : l.work StartBound = (l.workStart, true) := by
+  simp [Limits.work]
+
 theorem core_open_valid (l : Limits) {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectOpen) : OpenValid l f.open := by
   obtain ⟨-, -, hb⟩ := core_open hf hk
   rintro ⟨-, hn⟩
-  rcases hb with ⟨-, hb⟩ | ⟨-, hb⟩
+  rcases hb with ⟨-, hb⟩ | ⟨-, hb⟩ | ⟨-, hb⟩
   · rw [hb, work_deliver] at hn; cases hn
   · rw [hb, work_notice] at hn; cases hn
+  · rw [hb, work_start] at hn; cases hn
 
 /-! ## Runs of the table -/
 
@@ -438,33 +519,34 @@ theorem core_follows (l : Limits) (st : WorkflowRouting) (issue : String) (ev : 
   · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     exact fold_follows l issue ev.«at» _ _
 
-/-- The core changes nothing at a work point, so its place in the route changes neither the table nor
-the effects. -/
-theorem core_workPoint (l : Limits) (st : WorkflowRouting) (issue : String) (at_ : Time) (k sub : String)
-    (ep : Int64) :
-    (core l st issue (Workflow.NewWorkPoint at_ k sub ep)).s.table = st.s.table ∧
-      (core l st issue (Workflow.NewWorkPoint at_ k sub ep)).effects = st.effects := by
-  unfold core
-  rcases hi : issueIndex st.s.issues issue with ⟨i, found⟩
-  cases found
-  · exact ⟨rfl, rfl⟩
-  · dsimp only
-    rw [Workflow.work_point_closes_nothing _ _ rfl]
-    exact ⟨rfl, rfl⟩
+/-- The route's state at the work point of `ref` before the owner check: the core's step there,
+where `pointIssue` names its issue. -/
+def pointRoute (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID) : WorkflowRouting :=
+  match pointIssue ref with
+  | some issue => core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode)
+  | none => st
 
-theorem workPoint_eq (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID) :
-    (workPoint l st at_ ref).s.table = (stepTable l st.s.table (ownerCheckEvent at_ ref)).1 ∧
-      (workPoint l st at_ ref).effects =
-        st.effects ++ (stepTable l st.s.table (ownerCheckEvent at_ ref)).2.map ofTable := by
-  unfold workPoint
-  dsimp only
-  split
-  · rcases hc : cut ref.subject with ⟨issue, c⟩
-    cases c
-    · exact ⟨rfl, rfl⟩
-    · obtain ⟨ht, he⟩ := core_workPoint l st issue at_ ref.kind ref.subject ref.episode
-      simp only [ite_true, give, ht, he, and_self]
-  · exact ⟨rfl, rfl⟩
+theorem workPoint_route (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID) :
+    workPoint l st at_ ref = give l (pointRoute l st at_ ref) (ownerCheckEvent at_ ref) := by
+  unfold workPoint pointRoute pointIssue pointSubject
+  by_cases hk : ref.kind = Workflow.ObligationStep ∨ ref.kind = Workflow.ObligationNotice ∨ ref.kind = "start"
+  · rcases hc : cut (if ref.kind = Workflow.ObligationNotice then
+        (ref.subject.dropPrefix ("workflow:" : String)).toString else ref.subject) with ⟨issue, c⟩
+    cases c <;> (simp at hc; simp [hk, hc])
+  · simp [hk]
+
+theorem pointRoute_follows (l : Limits) (st : WorkflowRouting) (at_ : Time) (ref : ID) :
+    Follows l st (pointRoute l st at_ ref) ((pointAnswer st.s at_ ref).filterMap (c5Event at_)) := by
+  unfold pointRoute pointAnswer
+  cases pointIssue ref with
+  | none => exact ⟨rfl, fun f hf => Or.inl hf⟩
+  | some issue =>
+    have h := core_follows l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode)
+    by_cases hf : (issueIndex st.s.issues issue).2 = true
+    · simp only [hf, ↓reduceIte] at h ⊢
+      exact h
+    · simp only [hf, Bool.false_eq_true, ↓reduceIte, List.filterMap_nil] at h ⊢
+      exact h
 
 theorem tableEffect_plain (l : Limits) (at_ : Time) (st : WorkflowRouting) (f : TableEffect)
     (hk : f.kind ≠ "work_point") : tableEffect l at_ st f = { st with effects := st.effects ++ [ofTable f] } := by
@@ -484,7 +566,7 @@ abbrev RunnerSends (e : TableEvent) : Prop :=
   e.kind = "point" ∨ e.kind = "notice_carried" ∨ e.kind = "restart"
 
 /-- The route of a runner's table event: the table's step, then, where it reached a work point, the
-core's step there (which changes nothing) and the owner check. -/
+core's step there and the owner check. -/
 theorem table_cases (l : Limits) (st : WorkflowRouting) (e : TableEvent) :
     (¬ RunnerSends e ∧ table l st e = st) ∨
     (RunnerSends e ∧ (∀ a ∈ (stepTable l st.s.table e).2, a.kind ≠ "work_point") ∧
@@ -495,9 +577,8 @@ theorem table_cases (l : Limits) (st : WorkflowRouting) (e : TableEvent) :
       stepTable l st.s.table e =
         emit { st.s.table with entries := put e.ref { x with workDue := true } st.s.table.entries } []
           { kind := "work_point", ref := e.ref } ∧
-      (table l st e).s.table = (stepTable l (stepTable l st.s.table e).1 (ownerCheckEvent e.at_ e.ref)).1 ∧
-      (table l st e).effects = st.effects ++
-        (stepTable l (stepTable l st.s.table e).1 (ownerCheckEvent e.at_ e.ref)).2.map ofTable) := by
+      table l st e = give l (pointRoute l { st with s := { st.s with table := (stepTable l st.s.table e).1 } }
+        e.at_ e.ref) (ownerCheckEvent e.at_ e.ref)) := by
   unfold table
   by_cases hs : RunnerSends e
   · rw [ite_eq_left hs]
@@ -509,12 +590,31 @@ theorem table_cases (l : Limits) (st : WorkflowRouting) (e : TableEvent) :
       rw [heq]
       simp only [emit, List.nil_append, List.foldl_cons, List.foldl_nil]
       rw [tableEffect, ite_eq_left rfl]
-      exact workPoint_eq l _ e.at_ e.ref
+      exact workPoint_route l _ e.at_ e.ref
     · have hw' : ∀ a ∈ (stepTable l st.s.table e).2, a.kind ≠ "work_point" := fun a ha hk => hw ⟨a, ha, hk⟩
       refine Or.inr (Or.inl ⟨hs, hw', ?_⟩)
       dsimp only
       rw [fold_plain l e.at_ _ _ hw']
   · exact Or.inl ⟨hs, by rw [ite_eq_right hs]⟩
+
+theorem reachesWork_iff (t : Table) (e : TableEvent) :
+    reachesWork t e = true ↔ e.kind = "point" ∧ e.point = pointWork ∧
+      ∃ x, find? e.ref t.entries = some x ∧ x.workPoint ≤ e.at_ ∧ x.workDue = false := by
+  unfold reachesWork
+  cases hx : find? e.ref t.entries with
+  | none => simp
+  | some x => simp [and_assoc]
+
+/-- A point event that reaches an entry's work point is answered `work_point`. -/
+theorem reaches_work_point (l : Limits) (t : Table) (e : TableEvent) (h : reachesWork t e = true) :
+    ∃ a ∈ (stepTable l t e).2, a.kind = "work_point" := by
+  obtain ⟨hk, hpw, x, hx, hat, hdue⟩ := (reachesWork_iff t e).1 h
+  have heq : stepPoint t e.at_ e.ref e.point =
+      emit { t with entries := put e.ref { x with workDue := true } t.entries } []
+        { kind := "work_point", ref := e.ref } := by
+    unfold stepPoint; rw [hx]; exact ite_eq_left ⟨hpw, hat, hdue⟩
+  exact ⟨{ id := t.lastEffect + 1, kind := "work_point", ref := e.ref },
+    by rw [stepTable_point l _ _ hk, heq]; simp [emit], rfl⟩
 
 /-! ## The routed step's table events -/
 
@@ -566,39 +666,127 @@ theorem route_other (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (h1 : e
     (h2 : e.part ≠ partTable) : stepWorkflow l s e = (s, []) := by
   simp only [stepWorkflow, h1, h2, ↓reduceIte]
 
+theorem answer_workflow {s : WorkflowState} {e : WorkflowEvent} (hp : e.part = partWorkflow) :
+    answer s e = coreAnswer s e ∧ answerAt e = e.workflow.«at» := by
+  simp [answer, answerAt, answeredEvent, hp]
+
+theorem answer_point {s : WorkflowState} {e : WorkflowEvent} (hp : e.part = partTable)
+    (hr : reachesWork s.table e.table = true) :
+    answer s e = pointAnswer s e.table.at_ e.table.ref ∧ answerAt e = e.table.at_ := by
+  refine ⟨by simp [answer, hp, hr, partTable_ne], ?_⟩
+  simp [answerAt, answeredEvent, hp, partTable_ne, Workflow.NewWorkPoint]
+
+theorem answer_none {s : WorkflowState} {e : WorkflowEvent} (hp : e.part ≠ partWorkflow)
+    (hr : ¬ (e.part = partTable ∧ reachesWork s.table e.table = true)) : answer s e = [] := by
+  simp only [answer, hp, ↓reduceIte, hr]
+
+/-- A nonempty answer of the core is `Workflow.step` of the issue it answers, which `s` holds, for
+the event the route gives it. -/
+theorem answer_eq {s : WorkflowState} {e : WorkflowEvent} {g : Workflow.Effect} (hg : g ∈ answer s e) :
+    answers s e = true ∧ (issueIndex s.issues (answeredIssue e)).2 = true ∧
+      answer s e = (Workflow.step (s.issues.getD (issueIndex s.issues (answeredIssue e)).1 default)
+        (answeredEvent e)).2 := by
+  by_cases hp : e.part = partWorkflow
+  · have ha := (answer_workflow (s := s) hp).1
+    rw [ha] at hg ⊢
+    unfold coreAnswer at hg ⊢
+    split at hg
+    · rename_i h
+      refine ⟨by simp [answers, hp], by simpa [answeredIssue, hp] using h.2, ?_⟩
+      rw [if_pos h]
+      simp [answeredIssue, answeredEvent, hp]
+    · simp at hg
+  · by_cases hr : e.part = partTable ∧ reachesWork s.table e.table = true
+    · have ha := (answer_point (s := s) hr.1 hr.2).1
+      rw [ha] at hg ⊢
+      unfold pointAnswer at hg ⊢
+      cases hpi : pointIssue e.table.ref with
+      | none => rw [hpi] at hg; simp at hg
+      | some issue =>
+        rw [hpi] at hg
+        by_cases hfound : (issueIndex s.issues issue).2 = true
+        · refine ⟨by simp [answers, hr.1, hr.2], by simpa [answeredIssue, hp, hpi] using hfound, ?_⟩
+          simp [hfound, answeredIssue, answeredEvent, hp, hpi]
+        · simp [hfound] at hg
+    · rw [answer_none hp hr] at hg; simp at hg
+
+/-- An effect of the core's answer is an effect of `Workflow.step` of the issue it answers, for the
+event the route gives it. -/
+theorem mem_answer {s : WorkflowState} {e : WorkflowEvent} {f : Workflow.Effect} (hf : f ∈ answer s e) :
+    answers s e = true ∧
+      f ∈ (Workflow.step (s.issues.getD (issueIndex s.issues (answeredIssue e)).1 default)
+        (answeredEvent e)).2 := by
+  obtain ⟨h1, -, h3⟩ := answer_eq hf
+  exact ⟨h1, h3 ▸ hf⟩
+
+theorem answer_found {s : WorkflowState} {e : WorkflowEvent} {f : Workflow.Effect} (hf : f ∈ answer s e) :
+    (issueIndex s.issues (answeredIssue e)).2 = true :=
+  (answer_eq hf).2.1
+
+/-- Each routed step is a run of the table: the runner's own event first, where it is one; then the
+C5 events of the core's answer, at the runner time of the core's step; then, where the runner's
+point event reached a work point, the owner check. -/
+theorem route_split (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
+    ∃ pre post, Follows l ⟨s, []⟩ ⟨(stepWorkflow l s e).1, (stepWorkflow l s e).2⟩
+        (pre ++ (answer s e).filterMap (c5Event (answerAt e)) ++ post) ∧
+      (∀ ev ∈ pre, e.part = partTable ∧ ev = e.table ∧ RunnerSends ev) ∧
+      (∀ ev ∈ post, e.part = partTable ∧ ev.kind = "owner_check") := by
+  by_cases hw : e.part = partWorkflow
+  · obtain ⟨ha, hat⟩ := answer_workflow (s := s) hw
+    refine ⟨[], [], ?_, fun ev hev => by simp at hev, fun ev hev => by simp at hev⟩
+    rw [ha, hat]
+    simpa using route_workflow l s e hw
+  by_cases ht : e.part = partTable
+  · rw [route_table l s e ht]
+    rcases table_cases l ⟨s, []⟩ e.table with ⟨hn, h⟩ | ⟨hs, hnw, h⟩ |
+        ⟨x, hkp, hpw, hx, hat, hdue, heq, h⟩
+    · have hr : ¬ (e.part = partTable ∧ reachesWork s.table e.table = true) := fun hr =>
+        hn (Or.inl ((reachesWork_iff _ _).1 hr.2).1)
+      rw [answer_none hw hr, h]
+      exact ⟨[], [], ⟨rfl, fun f hf => Or.inl hf⟩, fun ev hev => by simp at hev,
+        fun ev hev => by simp at hev⟩
+    · have hr : ¬ (e.part = partTable ∧ reachesWork s.table e.table = true) := fun hr => by
+        obtain ⟨a, ha, hk⟩ := reaches_work_point l s.table e.table hr.2
+        exact hnw a ha hk
+      rw [answer_none hw hr, h]
+      refine ⟨[e.table], [], ⟨by simp [runOf], fun f hf => ?_⟩,
+        fun ev hev => ⟨ht, by simpa using hev, by rw [List.mem_singleton.mp hev]; exact hs⟩,
+        fun ev hev => by simp at hev⟩
+      simp only [List.nil_append, List.mem_map] at hf
+      obtain ⟨a, ha, rfl⟩ := hf
+      exact Or.inr (Or.inr ⟨rfl, s.table, e.table, by simp, ha⟩)
+    · have hr : reachesWork s.table e.table = true :=
+        (reachesWork_iff _ _).2 ⟨hkp, hpw, x, hx, hat, hdue⟩
+      obtain ⟨ha, hat'⟩ := answer_point ht hr
+      rw [ha, hat', h]
+      have h1 : Follows l ⟨s, []⟩ ⟨{ s with table := (stepTable l s.table e.table).1 }, []⟩ [e.table] :=
+        ⟨rfl, fun f hf => by simp at hf⟩
+      have h2 := pointRoute_follows l ⟨{ s with table := (stepTable l s.table e.table).1 }, []⟩ e.table.at_
+        e.table.ref
+      have h3 := follows_trans (follows_trans h1 h2) (give_follows l _ (ownerCheckEvent e.table.at_ e.table.ref))
+      refine ⟨[e.table], [ownerCheckEvent e.table.at_ e.table.ref], ?_,
+        fun ev hev => ⟨ht, by simpa using hev, by rw [List.mem_singleton.mp hev]; exact Or.inl hkp⟩,
+        fun ev hev => ⟨ht, by rw [List.mem_singleton.mp hev]; rfl⟩⟩
+      simpa [pointAnswer] using h3
+  · have hr : ¬ (e.part = partTable ∧ reachesWork s.table e.table = true) := fun hr => ht hr.1
+    rw [answer_none hw hr, route_other l s e hw ht]
+    exact ⟨[], [], ⟨rfl, fun f hf => Or.inl hf⟩, fun ev hev => by simp at hev, fun ev hev => by simp at hev⟩
+
 /-- Each routed step is a run of the table through the events C5 allows: a C5 event of the core's
 answer, the runner's point event, carried notice or restart, or an owner check. -/
 theorem route_follows (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
     ∃ evs, Follows l ⟨s, []⟩ ⟨(stepWorkflow l s e).1, (stepWorkflow l s e).2⟩ evs ∧
-      ∀ ev ∈ evs, (e.part = partWorkflow ∧ ∃ f ∈ coreAnswer s e, c5Event e.workflow.«at» f = some ev) ∨
+      ∀ ev ∈ evs, (answers s e = true ∧ ∃ f ∈ answer s e, c5Event (answerAt e) f = some ev) ∨
         (e.part = partTable ∧ ev = e.table ∧ RunnerSends ev) ∨
         (e.part = partTable ∧ ev.kind = "owner_check") := by
-  by_cases hw : e.part = partWorkflow
-  · refine ⟨_, route_workflow l s e hw, fun ev hev => Or.inl ⟨hw, ?_⟩⟩
-    obtain ⟨f, hf, hc⟩ := List.mem_filterMap.mp hev
-    exact ⟨f, hf, hc⟩
-  by_cases ht : e.part = partTable
-  · rw [route_table l s e ht]
-    rcases table_cases l ⟨s, []⟩ e.table with ⟨_, h⟩ | ⟨hs, _, h⟩ | ⟨x, hkp, -, -, -, -, -, ht1, he1⟩
-    · rw [h]
-      exact ⟨[], ⟨rfl, fun f hf => Or.inl hf⟩, fun ev hev => by simp at hev⟩
-    · rw [h]
-      refine ⟨[e.table], ⟨rfl, fun f hf => ?_⟩, fun ev hev => Or.inr (Or.inl ⟨ht, by simpa using hev, ?_⟩)⟩
-      · simp only [List.nil_append, List.mem_map] at hf
-        obtain ⟨a, ha, rfl⟩ := hf
-        exact Or.inr (Or.inr ⟨rfl, s.table, e.table, List.mem_singleton_self _, ha⟩)
-      · rw [List.mem_singleton.mp hev]; exact hs
-    · refine ⟨[e.table, ownerCheckEvent e.table.at_ e.table.ref], ⟨ht1, fun f hf => ?_⟩, fun ev hev => ?_⟩
-      · rw [he1] at hf
-        simp only [List.nil_append, List.mem_map] at hf
-        obtain ⟨a, ha, rfl⟩ := hf
-        exact Or.inr (Or.inr ⟨rfl, _, _, by simp, ha⟩)
-      · simp only [List.mem_cons, List.not_mem_nil, or_false] at hev
-        rcases hev with rfl | rfl
-        · exact Or.inr (Or.inl ⟨ht, rfl, Or.inl hkp⟩)
-        · exact Or.inr (Or.inr ⟨ht, rfl⟩)
-  · rw [route_other l s e hw ht]
-    exact ⟨[], ⟨rfl, fun f hf => Or.inl hf⟩, fun ev hev => by simp at hev⟩
+  obtain ⟨pre, post, hF, hpre, hpost⟩ := route_split l s e
+  refine ⟨_, hF, fun ev hev => ?_⟩
+  simp only [List.mem_append] at hev
+  rcases hev with (hev | hev) | hev
+  · exact Or.inr (Or.inl (hpre ev hev))
+  · obtain ⟨f, hf, hc⟩ := List.mem_filterMap.mp hev
+    exact Or.inl ⟨(mem_answer hf).1, f, hf, hc⟩
+  · exact Or.inr (Or.inr (hpost ev hev))
 
 theorem workflow_keeps_inv (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (h : Inv s.table) :
     Inv (stepWorkflow l s e).1.table := by
@@ -680,16 +868,17 @@ theorem made_by_new (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv :
   simp only at ht
   rw [ht] at hx
   obtain ⟨ev, hmem, hk, hid, -, hc, hw, ho⟩ := run_made l id evs _ x hinv hx hn
-  rcases hev ev hmem with ⟨hp, g, hg, hcg⟩ | ⟨-, rfl, hs⟩ | ⟨-, hoc⟩
+  rcases hev ev hmem with ⟨hans, g, hg, hcg⟩ | ⟨-, rfl, hs⟩ | ⟨-, hoc⟩
   · rcases c5Event_some hcg with ⟨hgk, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩
-    · obtain ⟨hu, hown, hb⟩ := core_open (mem_coreAnswer hg).2 hgk
-      refine ⟨hp, hc, ho.trans hown, ?_⟩
-      have hwork : x.workPoint = e.workflow.«at» + (l.work g.open.workLimit).1 := by
+    · obtain ⟨hu, hown, hb⟩ := core_open (mem_answer hg).2 hgk
+      refine ⟨hans, hc, ho.trans hown, ?_⟩
+      have hwork : x.workPoint = answerAt e + (l.work g.open.workLimit).1 := by
         rw [hw]; simp [workOf, openEvent, hu]
       rw [← hid]
-      rcases hb with ⟨hkind, hbound⟩ | ⟨hkind, hbound⟩
+      rcases hb with ⟨hkind, hbound⟩ | ⟨hkind, hbound⟩ | ⟨hkind, hbound⟩
       · exact Or.inl ⟨hkind, by rw [hwork, hbound, work_deliver]⟩
-      · exact Or.inr ⟨hkind, by rw [hwork, hbound, work_notice]⟩
+      · exact Or.inr (Or.inl ⟨hkind, by rw [hwork, hbound, work_notice]⟩)
+      · exact Or.inr (Or.inr ⟨hkind, by rw [hwork, hbound, work_start]⟩)
     · simp [closeEvent] at hk
     · simp [mootEvent] at hk
   · rcases hs with h | h | h <;> rw [hk] at h <;> exact absurd h (by decide)
@@ -698,64 +887,75 @@ theorem made_by_new (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv :
 /-- An Open the core answers above its Highest, and the only Open of its kind and subject in the
 answer, makes its entry, which stays unless a Close or Moot of the same answer ends it. -/
 theorem open_makes_entry (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv : Inv s.table)
-    (f : Workflow.Effect) (hf : f ∈ coreAnswer s e) (hk : f.kind = Workflow.EffectOpen)
+    (f : Workflow.Effect) (hf : f ∈ answer s e) (hk : f.kind = Workflow.EffectOpen)
     (habove : above s.table.highest (openID f.open) = true)
-    (hone : (coreAnswer s e).countP (opensOf f.open.kind f.open.subject) = 1) :
+    (hone : (answer s e).countP (opensOf f.open.kind f.open.subject) = 1) :
     (∃ x, find? (openID f.open) (stepWorkflow l s e).1.table.entries = some x ∧
       MadeBy l s e (openID f.open) x) ∨ CoreEnds s e (openID f.open) := by
-  obtain ⟨hp, hstep⟩ := mem_coreAnswer hf
-  have hF := route_workflow l s e hp
+  have hstep := (mem_answer hf).2
+  obtain ⟨pre0, post0, hF, hpre0, hpost0⟩ := route_split l s e
   obtain ⟨pre, post, hsplit⟩ := List.append_of_mem hf
   have hself : opensOf f.open.kind f.open.subject f = true := by simp [opensOf, hk]
   have hcount := hone
   rw [hsplit, List.countP_append, List.countP_cons_of_pos hself] at hcount
   have hpre : pre.countP (opensOf f.open.kind f.open.subject) = 0 := by omega
   rw [List.countP_eq_zero] at hpre
-  have hc : c5Event e.workflow.«at» f = some (openEvent e.workflow.«at» f.open) := by simp [c5Event, hk]
+  have hc : c5Event (answerAt e) f = some (openEvent (answerAt e) f.open) := by simp [c5Event, hk]
   have ht := hF.1
   simp only at ht
-  rw [hsplit, List.filterMap_append, List.filterMap_cons_some hc, runOf_append] at ht
-  have hinv1 := inv_run l (pre.filterMap (c5Event e.workflow.«at»)) _ hinv
+  rw [hsplit, List.filterMap_append, List.filterMap_cons_some hc] at ht
+  have hsplit' : pre0 ++ (pre.filterMap (c5Event (answerAt e)) ++ openEvent (answerAt e) f.open ::
+      post.filterMap (c5Event (answerAt e))) ++ post0 =
+      (pre0 ++ pre.filterMap (c5Event (answerAt e))) ++
+        (openEvent (answerAt e) f.open :: (post.filterMap (c5Event (answerAt e)) ++ post0)) := by simp
+  rw [hsplit', runOf_append] at ht
+  have hinv1 := inv_run l (pre0 ++ pre.filterMap (c5Event (answerAt e))) _ hinv
   have hhigh : highestOf f.open.kind f.open.subject
-      (runOf stepTable l s.table (pre.filterMap (c5Event e.workflow.«at»))).highest =
+      (runOf stepTable l s.table (pre0 ++ pre.filterMap (c5Event (answerAt e)))).highest =
       highestOf f.open.kind f.open.subject s.table.highest := by
     refine highest_run_other l _ _ _ _ fun ev hev hko hks => ?_
-    obtain ⟨g, hg, hcg⟩ := List.mem_filterMap.mp hev
-    rcases c5Event_some hcg with ⟨hgk, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩
-    · apply hpre g hg
-      simp only [openEvent] at hks
-      simp [opensOf, hgk, hks.1, hks.2]
-    · simp [closeEvent] at hko
-    · simp [mootEvent] at hko
-  have habove1 : above (runOf stepTable l s.table (pre.filterMap (c5Event e.workflow.«at»))).highest
+    rcases List.mem_append.mp hev with hev | hev
+    · obtain ⟨-, rfl, hs⟩ := hpre0 ev hev
+      rcases hs with h | h | h <;> rw [hko] at h <;> exact absurd h (by decide)
+    · obtain ⟨g, hg, hcg⟩ := List.mem_filterMap.mp hev
+      rcases c5Event_some hcg with ⟨hgk, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩
+      · apply hpre g hg
+        simp only [openEvent] at hks
+        simp [opensOf, hgk, hks.1, hks.2]
+      · simp [closeEvent] at hko
+      · simp [mootEvent] at hko
+  have habove1 : above (runOf stepTable l s.table (pre0 ++ pre.filterMap (c5Event (answerAt e)))).highest
       (openID f.open) = true := by
     unfold above at habove ⊢
     simp only [openID] at habove ⊢
     rw [hhigh]
     exact habove
-  obtain ⟨x, hent, hxid, -⟩ := obligation_created.1 l _ (openEvent e.workflow.«at» f.open) rfl habove1
+  obtain ⟨x, hent, hxid, -⟩ := obligation_created.1 l _ (openEvent (answerAt e) f.open) rfl habove1
     (core_open_valid l hstep hk)
   have hx2 := find?_append_none x hxid (not_held_of_above _ hinv1 _ habove1)
   rw [← hent] at hx2
-  have hinv2 := inv_step l _ (openEvent e.workflow.«at» f.open) hinv1
+  have hinv2 := inv_step l _ (openEvent (answerAt e) f.open) hinv1
   have hnone := not_held_of_above _ hinv _ habove
-  rcases run_persist l (openID f.open) (post.filterMap (c5Event e.workflow.«at»)) _ x hinv2 hx2 with
+  rcases run_persist l (openID f.open) (post.filterMap (c5Event (answerAt e)) ++ post0) _ x hinv2 hx2 with
     ⟨x', hx', -⟩ | ⟨-, ev, hev, y, hyid, hperm⟩
   · have hx'' : find? (openID f.open) (stepWorkflow l s e).1.table.entries = some x' := by
       rw [ht]; exact hx'
     exact Or.inl ⟨x', hx'', made_by_new l s e hinv _ x' hx'' hnone⟩
-  · obtain ⟨g, hg, hcg⟩ := List.mem_filterMap.mp hev
-    have hgans : g ∈ coreAnswer s e := by rw [hsplit]; simp [hg]
-    rcases c5Event_some hcg with ⟨-, rfl⟩ | ⟨hgk, rfl⟩ | ⟨hgk, rfl⟩
-    · rcases hperm with ⟨hko, -⟩ | ⟨hko, -⟩ | ⟨hko, -⟩ <;> simp [openEvent] at hko
-    · rcases hperm with ⟨-, hid, -⟩ | ⟨hko, -⟩ | ⟨hko, -⟩
-      · exact Or.inr ⟨g, hgans, Or.inl ⟨hgk, by simpa [closeEvent, hyid] using hid⟩⟩
-      · simp [closeEvent] at hko
-      · simp [closeEvent] at hko
-    · rcases hperm with ⟨hko, -⟩ | ⟨-, hid, -⟩ | ⟨hko, -⟩
-      · simp [mootEvent] at hko
-      · exact Or.inr ⟨g, hgans, Or.inr ⟨hgk, by simpa [mootEvent, hyid] using hid⟩⟩
-      · simp [mootEvent] at hko
+  · rcases List.mem_append.mp hev with hev | hev
+    · obtain ⟨g, hg, hcg⟩ := List.mem_filterMap.mp hev
+      have hgans : g ∈ answer s e := by rw [hsplit]; simp [hg]
+      rcases c5Event_some hcg with ⟨-, rfl⟩ | ⟨hgk, rfl⟩ | ⟨hgk, rfl⟩
+      · rcases hperm with ⟨hko, -⟩ | ⟨hko, -⟩ | ⟨hko, -⟩ <;> simp [openEvent] at hko
+      · rcases hperm with ⟨-, hid, -⟩ | ⟨hko, -⟩ | ⟨hko, -⟩
+        · exact Or.inr ⟨g, hgans, Or.inl ⟨hgk, by simpa [closeEvent, hyid] using hid⟩⟩
+        · simp [closeEvent] at hko
+        · simp [closeEvent] at hko
+      · rcases hperm with ⟨hko, -⟩ | ⟨-, hid, -⟩ | ⟨hko, -⟩
+        · simp [mootEvent] at hko
+        · exact Or.inr ⟨g, hgans, Or.inr ⟨hgk, by simpa [mootEvent, hyid] using hid⟩⟩
+        · simp [mootEvent] at hko
+    · obtain ⟨-, hoc⟩ := hpost0 ev hev
+      rcases hperm with ⟨hko, -⟩ | ⟨hko, -⟩ | ⟨hko, -⟩ <;> rw [hko] at hoc <;> exact absurd hoc (by decide)
 
 theorem workflow_obligation_created : WorkflowCreated stepWorkflow := by
   intro l s e
@@ -769,74 +969,76 @@ theorem workflow_obligation_created : WorkflowCreated stepWorkflow := by
     · obtain ⟨hko, hinvalid⟩ := refuse_open_from l t ev f.table ha hk
       rcases hev ev hmem with ⟨-, g, hg, hc⟩ | ⟨-, rfl, hs⟩ | ⟨-, hoc⟩
       · rcases c5Event_some hc with ⟨hgk, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩
-        · exact hinvalid (core_open_valid l (mem_coreAnswer hg).2 hgk)
+        · exact hinvalid (core_open_valid l (mem_answer hg).2 hgk)
         · simp [closeEvent] at hko
         · simp [mootEvent] at hko
       · rcases hs with h | h | h <;> rw [hko] at h <;> exact absurd h (by decide)
       · rw [hko] at hoc; exact absurd hoc (by decide)
   · intro f hf hk
-    obtain ⟨hp, hstep⟩ := mem_coreAnswer hf
-    have hF' := route_workflow l s e hp
-    have hmem : openEvent e.workflow.«at» f.open ∈ (coreAnswer s e).filterMap (c5Event e.workflow.«at») :=
+    have hstep := (mem_answer hf).2
+    obtain ⟨pre0, post0, hF', -, -⟩ := route_split l s e
+    have hmem : openEvent (answerAt e) f.open ∈ (answer s e).filterMap (c5Event (answerAt e)) :=
       List.mem_filterMap.mpr ⟨f, hf, by simp [c5Event, hk]⟩
     obtain ⟨pre, post, hsplit⟩ := List.append_of_mem hmem
     have ht := hF'.1
     simp only at ht
-    rw [ht, hsplit, runOf_append]
-    obtain ⟨h, hh, hle⟩ := open_raises l (runOf stepTable l s.table pre) e.workflow.«at» f.open
+    rw [ht, hsplit]
+    have hsplit' : pre0 ++ (pre ++ openEvent (answerAt e) f.open :: post) ++ post0 =
+        (pre0 ++ pre) ++ (openEvent (answerAt e) f.open :: (post ++ post0)) := by simp
+    rw [hsplit', runOf_append]
+    obtain ⟨h, hh, hle⟩ := open_raises l (runOf stepTable l s.table (pre0 ++ pre)) (answerAt e) f.open
       (core_open_valid l hstep hk)
-    obtain ⟨h', hh', hle'⟩ := run_highestKept l post _ _ _ h hh
+    obtain ⟨h', hh', hle'⟩ := run_highestKept l (post ++ post0) _ _ _ h hh
     exact ⟨h', hh', Int64.le_trans hle hle'⟩
 
-/-- Workflow's Close and Moot effects name step obligations, not notice obligations. -/
+/-- Workflow's Close and Moot effects name step obligations and held starts, never notice
+obligations. -/
 theorem workflow_no_notice_end (s : WorkflowState) (e : WorkflowEvent) (id : ID)
     (hn : id.kind = Workflow.ObligationNotice) : ¬ CoreEnds s e id := by
   rintro ⟨f, hf, hend⟩
-  have hstep := (mem_coreAnswer hf).2
+  have hstep := (mem_answer hf).2
   rcases hend with ⟨hk, hid⟩ | ⟨hk, hid⟩
-  · obtain ⟨o, _, hc, _⟩ := Workflow.close_only_at_outcome _ _ f hstep hk
-    have hkind : f.close.kind = Workflow.ObligationStep := by rw [hc]
-    have heq : f.close.kind = id.kind := congrArg ID.kind hid
-    rw [hkind, hn] at heq
-    exact absurd heq (by decide)
-  · obtain ⟨_, hm⟩ := Workflow.moot_only_at_withdrawal _ _ f hstep hk
-    obtain ⟨o, _, hm, _⟩ := hm
-    have hkind : f.moot.kind = Workflow.ObligationStep := by rw [hm]
-    have heq : f.moot.kind = id.kind := congrArg ID.kind hid
-    rw [hkind, hn] at heq
-    exact absurd heq (by decide)
+  · have heq : f.close.kind = id.kind := congrArg ID.kind hid
+    rcases Workflow.close_only_at_outcome _ _ f hstep hk with ⟨o, _, hc, _⟩ | ⟨hkind, -⟩
+    · have hkind : f.close.kind = Workflow.ObligationStep := by rw [hc]
+      rw [hkind, hn] at heq
+      exact absurd heq (by decide)
+    · rw [hkind, hn] at heq
+      exact absurd heq (by decide)
+  · have heq : f.moot.kind = id.kind := congrArg ID.kind hid
+    exact ((Workflow.step_good _ _).2.2 f hstep hk).not_notice (heq.trans hn)
 
 theorem workflow_obligation_kept : WorkflowKept stepWorkflow := by
   intro l s e hinv id x hx
   refine ⟨?_, ?_⟩
   · rintro ⟨f, hf, hend⟩
-    obtain ⟨hp, hstep⟩ := mem_coreAnswer hf
-    have hnot : id.kind ≠ noticeKind := by
-      intro hn
-      apply workflow_no_notice_end s e id
-        (by simpa [noticeKind, Workflow.ObligationNotice] using hn)
-      exact ⟨f, hf, hend⟩
-    have hF := route_workflow l s e hp
-    obtain ⟨ev, hc, hev⟩ : ∃ ev, c5Event e.workflow.«at» f = some ev ∧
-        ((ev.kind = "close" ∧ closeID ev.close = id ∧ id.kind ≠ noticeKind) ∨
+    have hstep := (mem_answer hf).2
+    obtain ⟨pre0, post0, hF, -, -⟩ := route_split l s e
+    obtain ⟨ev, hc, hev⟩ : ∃ ev, c5Event (answerAt e) f = some ev ∧
+        ((ev.kind = "close" ∧ closeID ev.close = id ∧ validOutcome id.kind ev.close.outcome = true) ∨
           (ev.kind = "moot" ∧ mootID ev.moot = id ∧ withdrawing ev.moot.by_ = true)) := by
       rcases hend with ⟨hk, hid⟩ | ⟨hk, hid⟩
-      · exact ⟨closeEvent e.workflow.«at» f.close,
+      · have hv : validOutcome id.kind f.close.outcome = true := by
+          have hknd : f.close.kind = id.kind := congrArg ID.kind hid
+          simpa [hknd] using core_close_valid hstep hk
+        exact ⟨closeEvent (answerAt e) f.close,
           by simp [c5Event, hk, show Workflow.EffectClose ≠ Workflow.EffectOpen by decide],
-          Or.inl ⟨rfl, hid, hnot⟩⟩
-      · exact ⟨mootEvent e.workflow.«at» f.moot,
+          Or.inl ⟨rfl, hid, hv⟩⟩
+      · exact ⟨mootEvent (answerAt e) f.moot,
           by simp [c5Event, hk, show Workflow.EffectMoot ≠ Workflow.EffectOpen by decide,
             show Workflow.EffectMoot ≠ Workflow.EffectClose by decide],
           Or.inr ⟨rfl, hid, core_moot hstep hk⟩⟩
-    have hmem : ev ∈ (coreAnswer s e).filterMap (c5Event e.workflow.«at») := List.mem_filterMap.mpr ⟨f, hf, hc⟩
+    have hmem : ev ∈ (answer s e).filterMap (c5Event (answerAt e)) := List.mem_filterMap.mpr ⟨f, hf, hc⟩
     obtain ⟨pre, post, hsplit⟩ := List.append_of_mem hmem
     have ht := hF.1
     simp only at ht
-    rw [ht, hsplit, runOf_append]
-    show Gone (runOf stepTable l (stepTable l (runOf stepTable l s.table pre) ev).1 post) id
+    rw [ht, hsplit]
+    have hsplit' : pre0 ++ (pre ++ ev :: post) ++ post0 = (pre0 ++ pre) ++ (ev :: (post ++ post0)) := by simp
+    rw [hsplit', runOf_append]
+    show Gone (runOf stepTable l (stepTable l (runOf stepTable l s.table (pre0 ++ pre)) ev).1 (post ++ post0)) id
     apply run_gone
-    have hinv1 := run_inv l pre _ hinv
-    rcases run_persist l id pre _ x hinv hx with ⟨y, hy, -⟩ | ⟨hg, -⟩
+    have hinv1 := run_inv l (pre0 ++ pre) _ hinv
+    rcases run_persist l id (pre0 ++ pre) _ x hinv hx with ⟨y, hy, -⟩ | ⟨hg, -⟩
     · exact close_or_moot_gone l _ ev id y hinv1 hev hy
     · exact gone_step l _ ev id hg
   · obtain ⟨evs, hF, hev⟩ := route_follows l s e
@@ -910,12 +1112,97 @@ theorem due_after (l : Limits) (t : Table) (e : TableEvent) (x : Entry) (hx : fi
   rw [heq]
   exact find?_put_same (x' := { x with workDue := true }) (find?_id (x := x) hx) hx
 
+/-- An Open, Close or Moot leaves the entry of `ref` as it was, removes it as a Close or Moot of it,
+or makes one that is not due where none was. -/
+theorem c5_step_entry (l : Limits) (t : Table) (ev : TableEvent) (ref : ID)
+    (hk : ev.kind = "open" ∨ ev.kind = "close" ∨ ev.kind = "moot") :
+    find? ref (stepTable l t ev).1.entries = find? ref t.entries ∨
+    (find? ref (stepTable l t ev).1.entries = none ∧
+      ((ev.kind = "close" ∧ closeID ev.close = ref) ∨ (ev.kind = "moot" ∧ mootID ev.moot = ref))) ∨
+    (find? ref t.entries = none ∧
+      ∃ z, find? ref (stepTable l t ev).1.entries = some z ∧ z.workDue = false) := by
+  rcases step_cases l t ev with h | ⟨_, h⟩ | ⟨id0, x0, hx0, hperm, h⟩ | ⟨id0, _, _, h⟩ | ⟨hkp, _⟩ |
+      ⟨hko, _⟩ | ⟨_, _, h⟩ | ⟨_, _, h⟩
+  · exact Or.inl (by rw [h])
+  · rw [h]
+    rcases stepOpen_cases l t ev.at_ ev.open_ with ⟨_, h'⟩ | ⟨_, _, h'⟩ | ⟨_, _, hent, -⟩
+    · exact Or.inl (by rw [h'])
+    · exact Or.inl (by rw [h']; rfl)
+    · rw [hent]
+      cases hy : find? ref t.entries with
+      | some y => exact Or.inl (find?_append_some _ hy)
+      | none =>
+        cases hz : find? ref (t.entries ++ [newEntry l ev.at_ (workOf l ev.at_ ev.open_) ev.open_]) with
+        | none => exact Or.inl rfl
+        | some w =>
+          rcases find?_append_cases _ hz with hw | rfl
+          · rw [hy] at hw; cases hw
+          · exact Or.inr (Or.inr ⟨rfl, _, rfl, rfl⟩)
+  · rw [h, prune_entries]
+    by_cases hid : id0 = ref
+    · subst hid
+      refine Or.inr (Or.inl ⟨find?_removeAll_same _ _, ?_⟩)
+      have hxid := find?_id hx0
+      rcases hperm with ⟨hkc, hc, -⟩ | ⟨hkm, hm, -⟩ | ⟨hkn, -⟩
+      · exact Or.inl ⟨hkc, hc.trans hxid⟩
+      · exact Or.inr ⟨hkm, hm.trans hxid⟩
+      · rcases hk with h1 | h1 | h1 <;> rw [h1] at hkn <;> exact absurd hkn (by decide)
+    · exact Or.inl (find?_removeAll_other hid _)
+  · rw [h]
+    rcases stepUnheld_cases t id0 with ⟨_, h'⟩ | ⟨_, h'⟩
+    · exact Or.inl (by rw [h'])
+    · exact Or.inl (by rw [h']; rfl)
+  · rcases hk with h1 | h1 | h1 <;> rw [h1] at hkp <;> exact absurd hkp (by decide)
+  · rcases hk with h1 | h1 | h1 <;> rw [h1] at hko <;> exact absurd hko (by decide)
+  · exact Or.inl (by rw [h]; rfl)
+  · exact Or.inl (by rw [h]; rfl)
+
+/-- Through Opens, Closes and Moots an entry stays as it was unless one of them is a Close or Moot
+of it. -/
+theorem c5_run_keep (l : Limits) (ref : ID) (y : Entry) : ∀ (evs : List TableEvent) (t : Table),
+    (∀ ev ∈ evs, ev.kind = "open" ∨ ev.kind = "close" ∨ ev.kind = "moot") →
+    find? ref t.entries = some y →
+    find? ref (runOf stepTable l t evs).entries = some y ∨
+      ∃ ev ∈ evs, (ev.kind = "close" ∧ closeID ev.close = ref) ∨ (ev.kind = "moot" ∧ mootID ev.moot = ref)
+  | [], _, _, hy => Or.inl hy
+  | ev :: es, t, hk, hy => by
+    rcases c5_step_entry l t ev ref (hk ev List.mem_cons_self) with h | ⟨-, h⟩ | ⟨hn, -⟩
+    · rcases c5_run_keep l ref y es _ (fun e he => hk e (List.mem_cons_of_mem _ he)) (h.trans hy) with
+        h' | ⟨e, he, h'⟩
+      · exact Or.inl h'
+      · exact Or.inr ⟨e, List.mem_cons_of_mem _ he, h'⟩
+    · exact Or.inr ⟨ev, List.mem_cons_self, h⟩
+    · rw [hy] at hn; cases hn
+
+/-- Opens, Closes and Moots make no entry due: a due entry after them was there before them. -/
+theorem c5_run_due (l : Limits) (ref : ID) (z : Entry) : ∀ (evs : List TableEvent) (t : Table),
+    (∀ ev ∈ evs, ev.kind = "open" ∨ ev.kind = "close" ∨ ev.kind = "moot") →
+    find? ref (runOf stepTable l t evs).entries = some z → z.workDue = true → find? ref t.entries = some z
+  | [], _, _, hz, _ => hz
+  | ev :: es, t, hk, hz, hd => by
+    have h1 := c5_run_due l ref z es _ (fun e he => hk e (List.mem_cons_of_mem _ he)) hz hd
+    rcases c5_step_entry l t ev ref (hk ev List.mem_cons_self) with h | ⟨hn, -⟩ | ⟨-, w, hw, hwd⟩
+    · rw [h] at h1; exact h1
+    · rw [hn] at h1; cases h1
+    · rw [hw] at h1
+      obtain rfl := Option.some.inj h1
+      rw [hwd] at hd; cases hd
+
+theorem c5Events_kind {at_ : Time} {effs : List Workflow.Effect} :
+    ∀ ev ∈ effs.filterMap (c5Event at_), ev.kind = "open" ∨ ev.kind = "close" ∨ ev.kind = "moot" := by
+  intro ev hev
+  obtain ⟨g, -, hc⟩ := List.mem_filterMap.mp hev
+  rcases c5Event_some hc with ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩
+  · exact Or.inl rfl
+  · exact Or.inr (Or.inl rfl)
+  · exact Or.inr (Or.inr rfl)
+
 theorem workflow_owner_told_at_check : WorkflowOwnerTold stepWorkflow := by
   intro l s e
   refine ⟨?_, ?_⟩
   · intro x hp hk hpw hx hat hdue htold
     rw [route_table l s e hp]
-    rcases table_cases l ⟨s, []⟩ e.table with ⟨hn, _⟩ | ⟨-, hw, _⟩ | ⟨x', -, -, hx', -, -, heq, -, he⟩
+    rcases table_cases l ⟨s, []⟩ e.table with ⟨hn, _⟩ | ⟨-, hw, _⟩ | ⟨x', -, -, hx', -, -, heq, he⟩
     · exact absurd (Or.inl hk) hn
     · exfalso
       have heq : stepPoint s.table e.table.at_ e.table.ref e.table.point =
@@ -927,10 +1214,34 @@ theorem workflow_owner_told_at_check : WorkflowOwnerTold stepWorkflow := by
     · simp only at hx' heq he
       rw [hx] at hx'
       obtain rfl := Option.some.inj hx'
-      have hnot := ownerCheck_notice _ _ _ (due_after l s.table e.table x hx heq) rfl htold
-      simp only
-      rw [he, stepTable_ownerCheck, hnot]
-      simp [ofTable]
+      have hr : reachesWork s.table e.table = true := (reachesWork_iff _ _).2 ⟨hk, hpw, x, hx, hat, hdue⟩
+      have hPF : Follows l ⟨{ s with table := (stepTable l s.table e.table).1 }, []⟩
+          (pointRoute l ⟨{ s with table := (stepTable l s.table e.table).1 }, []⟩ e.table.at_ e.table.ref)
+          ((pointAnswer s e.table.at_ e.table.ref).filterMap (c5Event e.table.at_)) :=
+        pointRoute_follows l _ _ _
+      rcases c5_run_keep l e.table.ref _ ((pointAnswer s e.table.at_ e.table.ref).filterMap
+          (c5Event e.table.at_)) _ c5Events_kind (due_after l s.table e.table x hx heq) with
+        hkeep | ⟨ev, hev, hends⟩
+      · left
+        have hy : find? e.table.ref (pointRoute l ⟨{ s with table := (stepTable l s.table e.table).1 }, []⟩
+            e.table.at_ e.table.ref).s.table.entries = some { x with workDue := true } := by
+          rw [hPF.1]; exact hkeep
+        have hnot := ownerCheck_notice _ _ _ hy rfl htold
+        rw [he]
+        simp only [give]
+        rw [stepTable_ownerCheck, hnot]
+        simp [ofTable]
+      · right
+        obtain ⟨g, hg, hcg⟩ := List.mem_filterMap.mp hev
+        refine ⟨g, by rw [(answer_point hp hr).1]; exact hg, ?_⟩
+        rcases c5Event_some hcg with ⟨-, rfl⟩ | ⟨hgk, rfl⟩ | ⟨hgk, rfl⟩
+        · rcases hends with ⟨hko, -⟩ | ⟨hko, -⟩ <;> simp [openEvent] at hko
+        · rcases hends with ⟨-, hid⟩ | ⟨hko, -⟩
+          · exact Or.inl ⟨hgk, by simpa [closeEvent] using hid⟩
+          · simp [closeEvent] at hko
+        · rcases hends with ⟨hko, -⟩ | ⟨-, hid⟩
+          · simp [mootEvent] at hko
+          · exact Or.inr ⟨hgk, by simpa [mootEvent] using hid⟩
   · intro f hf hpt hk
     by_cases hw : e.part = partWorkflow
     · have hF := route_workflow l s e hw
@@ -942,7 +1253,7 @@ theorem workflow_owner_told_at_check : WorkflowOwnerTold stepWorkflow := by
         rcases c5Event_some hc with ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ <;> kind_contra hoc
     by_cases ht : e.part = partTable
     · rw [route_table l s e ht] at hf
-      rcases table_cases l ⟨s, []⟩ e.table with ⟨_, h⟩ | ⟨hs, -, h⟩ | ⟨x, hkp, hp, hx, hat, hdue, heq, -, he⟩
+      rcases table_cases l ⟨s, []⟩ e.table with ⟨_, h⟩ | ⟨hs, -, h⟩ | ⟨x, hkp, hp, hx, hat, hdue, heq, he⟩
       · rw [h] at hf; simp at hf
       · rw [h] at hf
         simp only [List.nil_append, List.mem_map] at hf
@@ -951,16 +1262,34 @@ theorem workflow_owner_told_at_check : WorkflowOwnerTold stepWorkflow := by
         rcases hs with h | h | h <;> rw [hoc] at h <;> exact absurd h (by decide)
       · simp only at hx heq he
         rw [he] at hf
-        simp only [List.nil_append, List.mem_map] at hf
-        obtain ⟨a, ha, rfl⟩ := hf
-        rw [stepTable_ownerCheck] at ha
-        have hdue' := due_after l s.table e.table x hx heq
-        cases htold : x.ownerTold
-        · rw [ownerCheck_notice _ _ _ hdue' rfl htold] at ha
-          rw [List.mem_singleton.mp ha]
-          exact ⟨ht, hkp, hp, rfl, x, hx, hat, hdue, rfl⟩
-        · rw [ownerCheck_none _ _ _ hdue' htold] at ha
-          simp at ha
+        have hPF : Follows l ⟨{ s with table := (stepTable l s.table e.table).1 }, []⟩
+            (pointRoute l ⟨{ s with table := (stepTable l s.table e.table).1 }, []⟩ e.table.at_ e.table.ref)
+            ((pointAnswer s e.table.at_ e.table.ref).filterMap (c5Event e.table.at_)) :=
+          pointRoute_follows l _ _ _
+        simp only [give, List.mem_append, List.mem_map] at hf
+        rcases hf with hf | ⟨a, ha, rfl⟩
+        · rcases hPF.2 f hf with h | h | ⟨-, t, ev, hmem, ha⟩
+          · simp at h
+          · rw [h] at hpt; exact absurd hpt.symm partTable_ne
+          · obtain ⟨hoc, -⟩ := owner_notice_from_check l t ev f.table ha hk
+            obtain ⟨g, -, hc⟩ := List.mem_filterMap.mp hmem
+            rcases c5Event_some hc with ⟨-, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩ <;> kind_contra hoc
+        · obtain ⟨-, hrefa, y, hy, hyd⟩ := owner_notice_from_check l _ _ a ha hk
+          have hyP : find? e.table.ref (pointRoute l ⟨{ s with table := (stepTable l s.table e.table).1 }, []⟩
+              e.table.at_ e.table.ref).s.table.entries = some y := by
+            rw [← hrefa] at hy; exact hy
+          have hyR := hyP
+          rw [hPF.1] at hyR
+          have hyT := c5_run_due l e.table.ref y _ _ c5Events_kind hyR hyd
+          rw [due_after l s.table e.table x hx heq] at hyT
+          obtain rfl := Option.some.inj hyT
+          rw [stepTable_ownerCheck] at ha
+          cases htold : x.ownerTold
+          · rw [ownerCheck_notice _ _ _ hyP rfl htold] at ha
+            rw [List.mem_singleton.mp ha]
+            exact ⟨ht, hkp, hp, rfl, x, hx, hat, hdue, rfl⟩
+          · rw [ownerCheck_none _ _ _ hyP htold] at ha
+            simp at ha
     · rw [route_other l s e hw ht] at hf
       simp at hf
 
@@ -1139,7 +1468,7 @@ theorem workflow_notice_kept_coverage :
     (find? noticeRef noticeTold.table.entries).map (·.ownerTold) = some true ∧
     find? noticeRef (stepWorkflow defaultLimits noticeTold noticeCarried).1.table.entries = none ∧
     (find? noticeRef (stepWorkflow defaultLimits noticeTold anotherNoticeCarried).1.table.entries).isSome = true := by
-  decide
+  decide +kernel
 
 /-- info: 'Daemon.workflow_notice_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms workflow_notice_kept

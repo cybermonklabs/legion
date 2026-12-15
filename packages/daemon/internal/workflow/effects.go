@@ -1371,6 +1371,9 @@ type startMarks struct {
 	// (record.SuperviseRequest.OwedEffect), which the outbox names when it tells the core the task
 	// reached its claim; 0 for every start the core did not owe.
 	owedEffect int64
+	// obligation is the original episode of an owed start, not a resend's newer effect.
+	obligation           *record.ObligationRef
+	obligationGeneration uint64
 }
 
 // started enqueues the start each of its six callers makes, each of which has held role to one
@@ -1512,7 +1515,7 @@ func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string,
 		Generation: issue.GenerationOf("start", role), Phase: s.workPhase(), Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && NamesTheRound(role), RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(s),
-		Readmission: marks.readmission, OwedEffect: marks.owedEffect}
+		Readmission: marks.readmission, OwedEffect: marks.owedEffect, Obligation: marks.obligation, ObligationGeneration: marks.obligationGeneration}
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks

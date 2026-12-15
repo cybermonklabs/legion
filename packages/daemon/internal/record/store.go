@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -7693,6 +7694,79 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 		return fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
 	return nil
+}
+
+// StartFailure reads only an actual failed attempt of this exact owed start.
+func (s *Postgres) StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error) {
+	var text string
+	err := tx.QueryRow(ctx, `select last_error from core_start_errors
+		where project = $1 and issue = $2 and generation = $3 and owed_effect = $4`,
+		project, issue, generation, owedEffect).Scan(&text)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read start failure for %s effect %d: %w", issue, owedEffect, err)
+	}
+	return text, true, nil
+}
+
+// ClearStartFailure forgets an episode's failure after the composed table ends it.
+func (s *Postgres) ClearStartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) error {
+	_, err := tx.Exec(ctx, `delete from core_start_errors
+		where project = $1 and issue = $2 and generation = $3 and owed_effect = $4`,
+		project, issue, generation, owedEffect)
+	return err
+}
+
+// RecordLiveStartFailure records a real start failure only while both the claim's persisted start
+// and the composed table still name the exact episode. The project lock precedes the claim and
+// projection locks, matching the composed runner's ordering.
+func (s *Postgres) RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error) {
+	if !identity.Valid() || launchGeneration == 0 || launchGeneration > maxInt64 {
+		return false, fmt.Errorf("record start failure: incomplete obligation or launch identity")
+	}
+	var locked int
+	if err := tx.QueryRow(ctx, `select 1 from core_obligation_tables where core='workflow' and project=$1 for update`,
+		identity.Project).Scan(&locked); err != nil {
+		return false, fmt.Errorf("lock obligation table of %s: %w", identity.Project, err)
+	}
+	var encoded []byte
+	var state string
+	var hasProcess bool
+	var storedGeneration int64
+	err := tx.QueryRow(ctx, `select start_obligation, state, locator is not null, generation from claims where token=$1 for update`,
+		string(token)).Scan(&encoded, &state, &hasProcess, &storedGeneration)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock start claim %s: %w", token, err)
+	}
+	var stored supervise.StartObligation
+	if err := json.Unmarshal(encoded, &stored); err != nil {
+		return false, fmt.Errorf("decode start obligation of %s: %w", token, err)
+	}
+	if stored != identity || state != string(supervise.StateLaunching) || hasProcess || storedGeneration != int64(launchGeneration) {
+		return false, nil
+	}
+	err = tx.QueryRow(ctx, `select 1 from core_live_obligations
+		where core='workflow' and project=$1 and issue=$2 and generation=$3
+		and kind=$4 and subject=$5 and episode=$6 for update`,
+		identity.Project, identity.Issue, int64(identity.Generation), identity.Kind, identity.Subject, identity.Episode).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock live start obligation: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `insert into core_start_errors(project,issue,generation,owed_effect,last_error)
+		values ($1,$2,$3,$4,$5) on conflict (project,issue,generation,owed_effect) do update
+		set last_error=excluded.last_error, updated_at=clock_timestamp()`,
+		identity.Project, identity.Issue, int64(identity.Generation), identity.Episode, storetext.FarSideError(redact.TokenRunsShown(lastErr, "[redacted]"))); err != nil {
+		return false, fmt.Errorf("record start failure of %s: %w", identity.Issue, err)
+	}
+	return true, nil
 }
 
 // RoleRun reads one claim's run of issue as the store holds it (RunKey): the claim with token, and

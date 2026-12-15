@@ -27,6 +27,7 @@ go_test(
     srcs = [
         "codec_test.go",
         "lean_test.go",
+        "speed_faults_lean_test.go",
     ],
     embed = [":leancopy"],
     deps = [

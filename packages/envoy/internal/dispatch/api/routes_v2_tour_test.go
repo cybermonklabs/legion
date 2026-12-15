@@ -248,13 +248,16 @@ func TestV2RouteTour(t *testing.T) {
 				route := tour.stepRoute(t, step)
 				request := step.Setup(t, tour)
 				write := route.Method != http.MethodGet
+				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
+				sending := tour.request(t, route, request, "")
+				proof, carried := dpopProofOf(t, sending)
 				var before map[string]string
+				var proofsBefore map[dpopProof]bool
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					before = databaseFingerprint(t, tour.database)
+					before, proofsBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database)
 				}
-				request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
-				response := tour.send(t, route, request, "")
+				response := tour.serve(sending)
 				refusal := decodeBody[queryKeyUnknownBody](t, response)
 				if want := declaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
@@ -262,7 +265,10 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
-					assertUnchanged(t, step.name()+" with an undeclared key", before, databaseFingerprint(t, tour.database))
+					for _, problem := range refusedWriteProblems(before, databaseFingerprint(t, tour.database),
+						proofsBefore, dpopProofRows(t, tour.database), proof, carried) {
+						t.Errorf("%s with an undeclared key %s", step.name(), problem)
+					}
 				}
 			})
 		}
@@ -313,6 +319,19 @@ func TestV2RouteTour(t *testing.T) {
 					request.Path = maps.Clone(request.Path)
 					request.Path[missing.Param] = missing.Value
 					response := tour.send(t, route, request, "")
+					if route.ProjectScopedCallers {
+						// Every caller of the route is project-scoped, so the project check answers a
+						// key outside the caller's project first: held to one 403 for a key of no
+						// project and an existing key of another, the answer says nothing of which
+						// keys exist.
+						existing := maps.Clone(request.Path)
+						existing[missing.Param] = tour.project(t)
+						request.Path = existing
+						if problem := projectScopedMissingProblem(t, response, tour.send(t, route, request, "")); problem != "" {
+							t.Fatalf("naming {%s}: %s", missing.Param, problem)
+						}
+						return
+					}
 					if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != missing.Code.Name() {
 						t.Fatalf("naming {%s} %q: answered %d %s, want 404 %s", missing.Param, missing.Value,
 							response.Code, response.Body.String(), missing.Code.Name())

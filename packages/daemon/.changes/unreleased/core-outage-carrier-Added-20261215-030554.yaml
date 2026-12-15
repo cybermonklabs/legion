@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    The daemon carries a queued core outage obligation to its project's one outage issue on
+    Dispatch's dedicated route, under the key of the effect that raised it, retrying until Dispatch
+    takes it.
+time: 2026-12-15T03:05:54Z
+custom:
+    Issue: INFRA-3570

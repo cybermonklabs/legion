@@ -28,6 +28,9 @@ var wantControllerNoticeClasses = map[NoticeKind]NoticeClass{
 	WorkspaceNoReaderNotice:   ClassWake,
 	"held":                    ClassEscalation,
 	ArchitectEscalationNotice: ClassEscalation,
+	// The core obligation controller notice wakes the controller to act on an obligation open at
+	// its controller point; the table classes it ClassWake (outbox.go controllerNoticeClasses).
+	CoreObligationControllerNotice: ClassWake,
 	UpdateStalledNotice:       ClassWake,
 	MemoryGuardKillNotice:     ClassWake,
 	ProviderErrorsNotice:      ClassWake,

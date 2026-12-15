@@ -346,6 +346,10 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		return
 	}
 	t := st.s.Tasks[ti]
+	// A return leaves its step's wait behind, as passAttested does for a move on; otherwise the
+	// settle pass would see WaitAttestation still set and move the returned task on a second time,
+	// owing it at the place it just left.
+	t.Wait = ""
 	target := returnTo
 	if target == 0 {
 		target = returnTarget(t)
@@ -414,6 +418,10 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 		st.rememberHeldRetroAgent(t.ID)
 		return
 	}
+	// holdsStart may reset the task (it empties RetroHeldTold as a new retro run begins); keep that
+	// result for the busy wait and the ready entry below, rather than the task the move passed in.
+	ti, _ := taskIndex(st.s.Tasks, t.ID)
+	t = st.s.Tasks[ti]
 	step := t.Line[t.At-1]
 	claim := claimOf(st.s, t, t.At)
 	if step.Phase == Accepting {
