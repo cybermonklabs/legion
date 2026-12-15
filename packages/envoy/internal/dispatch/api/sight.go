@@ -176,7 +176,15 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 			}
 		}
 		notFound, noun := sightNotFound(route)
+		bearerOnly := route.Auth == authBearer
 		return func(w http.ResponseWriter, r *http.Request) {
+			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
+				// The route refuses a browser whatever row its path names, so the gate answers
+				// one no row's sight: a refusal of its own here would tell a hidden row from a
+				// missing one.
+				next(w, r)
+				return
+			}
 			r, viewer, resolved, err := s.requestViewer(r)
 			if err != nil {
 				s.writeHandlerError(w, r, err)

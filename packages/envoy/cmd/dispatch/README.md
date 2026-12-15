@@ -352,11 +352,14 @@ A deployment that holds no private project and no restricted member answers ever
 - `sightPath`: the path names one row, an issue, a project, a document, an ask, a comment, a message or a check result.
   A row the caller does not see answers as a row nobody holds: the route's own 404, with the code it answers for a missing row of that kind, or, on a write by a credential that names one project, the project check's `403 PROJECT_SCOPE`.
   A check result is also held to the project of the issue its check belongs to.
+  A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
 - `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer.
 - `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
   It answers an open viewer while no project is private and `403 RESTRICTED_MEMBER` to every other caller, as `GET /ws/live` and `GET /ws/doc/{room}` do.
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
+  So do the creates whose path names no row: an issue, a project and a file of an agent's conversation.
+  Issue create and the answerer request also hold the project their body names to the caller: a project it does not see gets the 404 a project no row holds gets.
 - `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
 
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.

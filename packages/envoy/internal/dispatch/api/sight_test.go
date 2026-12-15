@@ -172,12 +172,13 @@ func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool 
 	return response.Code == status && refusal.Code == code && (message == "" || refusal.Error == message)
 }
 
-// sightWalkWant is what one viewer is to meet on one row: the gate's refusal, or the gate passing
-// it on to what lies behind.
+// sightWalkWant is what one viewer, at a browser, is to meet on one row: the gate's refusal, or
+// the gate passing it on to what lies behind. A row that admits a bearer alone is passed on to,
+// since the row refuses a browser whatever row its path names.
 func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bool) {
 	switch route.Sight {
 	case sightPath:
-		return login != sightControl && (hiddenPrivate || login == sightRestricted)
+		return route.Auth != authBearer && login != sightControl && (hiddenPrivate || login == sightRestricted)
 	case sightUntilPrivate:
 		return hiddenPrivate || login == sightRestricted
 	case sightOpenOnly:
@@ -218,8 +219,11 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						runs++
 						w.WriteHeader(http.StatusNoContent)
 					}
+					// On a mux of its own, so the path's values are set as the server sets them.
+					mux := http.NewServeMux()
+					mux.Handle(route.Method+" "+route.Pattern, fixture.rig.served.routeHandler(probed))
 					response := httptest.NewRecorder()
-					fixture.rig.served.routeHandler(probed).ServeHTTP(response, sightRequest(route, path, login))
+					mux.ServeHTTP(response, sightRequest(route, path, login))
 					refused := sightWalkWant(route, login, hiddenPrivate)
 					switch {
 					case refused && short && route.Sight == sightPath:
@@ -234,7 +238,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want the gate's refusal",
 								name, route.Sight, path, login, runs, response.Code, response.Body.String())
 						}
-					case refusedByTheGate(route, response):
+					case !short && refusedByTheGate(route, response):
 						t.Errorf("%s (%s) at %s as %s: the gate refused it (%d %s); want it passed on",
 							name, route.Sight, path, login, response.Code, response.Body.String())
 					case route.Method == http.MethodGet && runs != 1:
@@ -260,8 +264,9 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 }
 
 // TestAWriteToAHiddenRowAnswersAsMissing: sightOutsider's cookie and personal token, comment on
-// HIDDEN's issue and reply to its message, and each gets the status and code the same write gets
-// at a row nobody holds; sightControl's comment is taken.
+// HIDDEN's issue and reply to its message, and its cookie writes every row that admits a bearer
+// alone at HIDDEN's values, and each gets the status and code the same write gets at a row nobody
+// holds; sightControl's comment is taken.
 func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -272,6 +277,27 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 		{"/api/v2/messages/" + fixture.hidden.message + "/replies", "/api/v2/messages/" + uuid.NewString() + "/replies"},
 	}
 	body := map[string]any{"body": "A write that reaches nothing."}
+	bearerOnly := 0
+	for _, route := range fixture.rig.served.routes() {
+		if route.Auth != authBearer || route.Sight != sightPath {
+			continue
+		}
+		bearerOnly++
+		hidden := fixture.path(route, fixture.hidden, false)
+		missing := strings.Replace(hidden, fixture.hidden.issue, sightHidden+"-404", 1)
+		if strings.Contains(route.Pattern, "{id}") {
+			missing = strings.Replace(missing, fixture.value(route, "id", fixture.hidden), uuid.NewString(), 1)
+		}
+		hiddenAnswer := dispatchRequest(t, handler, route.Method, hidden, body, sightOutsider)
+		missingAnswer := dispatchRequest(t, handler, route.Method, missing, body, sightOutsider)
+		if hiddenAnswer.Code != missingAnswer.Code || gateRefusalOf(hiddenAnswer).Code != gateRefusalOf(missingAnswer).Code {
+			t.Errorf("%s %s by %s's cookie: %d %s, and at a row nobody holds %d %s; want one refusal", route.Method, hidden,
+				sightOutsider, hiddenAnswer.Code, hiddenAnswer.Body.String(), missingAnswer.Code, missingAnswer.Body.String())
+		}
+	}
+	if bearerOnly == 0 {
+		t.Fatal("no row admits a bearer alone, so no browser's write of one was compared")
+	}
 	for _, write := range writes {
 		for name, send := range map[string]func(path string) *httptest.ResponseRecorder{
 			"cookie": func(path string) *httptest.ResponseRecorder {
