@@ -152,23 +152,22 @@ that the App is installed.
 ## The GitHub Apps
 
 Legion uses three GitHub Apps, each installed on the owner of every repository Legion works: an
-implement App, a review App and an Envoy App. The daemon mints each agent's token from its role's
-App, on one owner's installation and with the permissions its work needs. A token reaches every
-repository that installation holds, which the account chooses when it installs the App, so the
-installation decides what Legion's agents reach and the implement and review Apps' permissions
-decide what they may do there:
+implement App, a review App and an Envoy App. With App keys, the daemon mints each agent's token
+on one owner's installation, narrowed to its role's set. A token reaches every repository that
+installation holds, which the account chooses when it installs the App. The role token sets are:
 
-| App | Write | Read |
+| App for role | Write | Read |
 | --- | --- | --- |
-| **review** (planner, tester, reviewer, architect, each role of `roles` whose `github_app` is `review` or unset and that the issue's plan does not define, and each role of an issue's plan of another type or of none) | contents, pull requests, checks, actions, issues, code scanning alerts, workflows | metadata, packages, statuses, attestations |
-| **implement** (implementer, merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of an issue's plan of the type implementation) | contents, pull requests, issues, actions, statuses, workflows | checks, metadata, packages, code scanning alerts, attestations |
+| **review** (planner, tester, reviewer, architect, each role of `roles` whose `github_app` is `review` or unset and that the issue's plan does not define, and each role of an issue's plan of another type or of none) | contents, pull requests, actions, issues, code scanning alerts, workflows | checks, metadata, statuses, attestations |
+| **implement** (implementer, merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of an issue's plan of the type implementation) | contents, pull requests, issues, actions, workflows | checks, metadata, code scanning alerts, statuses, attestations |
 
 A plan cannot define a name the deployment already defines; where the deployment defines that
 name later, the issue keeps its plan's role, and that role's App, until a version of its plan
 changes it.
 
-The implement App cannot create a check run, and a review never comes from the App that wrote the
-change. `gh api /apps/<app slug> --jq .permissions` shows what an App asks accounts for, and
+With the daemon's key-mode mint sets, no role token can create a check run or a commit status.
+A deployment using `token_command` must narrow its broker profiles to enforce the same limit.
+A review never comes from the App that wrote the change. `gh api /apps/<app slug> --jq .permissions` shows what an App asks accounts for, and
 `gh api /app/installations/<id> --jq .permissions`, under the App's own JWT, shows what one
 account granted it. The mint reads that second set before each token and asks for the role's
 permissions cut down to it: a permission the account has not approved is left out of the
