@@ -29,10 +29,3 @@ export function laneProjects(arm: string): string[] {
     (match) => match[1]
   );
 }
-
-/** The files in the `references)` arm's `lane_files` assignment, relative to packages/dispatch. */
-export function referencesLaneFiles(): string[] {
-  return (laneValue(laneArm("references"), "lane_files") ?? "")
-    .split(/\s+/u)
-    .filter((entry) => entry !== "");
-}

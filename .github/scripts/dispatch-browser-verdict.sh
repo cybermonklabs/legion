@@ -5,7 +5,7 @@
 #
 # Who runs it, and what it takes:
 #
-#   .github/scripts/dispatch-browser-verdict.sh [--no-reading-three] <shard> <alone>
+#   .github/scripts/dispatch-browser-verdict.sh <shard> <alone>
 #       <multiprocess> <visual>
 #
 # The four are the results of four of the six jobs the merge job needs, in that order:
@@ -28,22 +28,16 @@
 #
 # Run from anywhere, with $RUNNER_TEMP set:
 #   .github/scripts/dispatch-browser-verdict.sh success skipped skipped success
-# CI runs it in dispatch-browser.yaml's merge job (and, with --no-reading-three, its
-# merge-references job, which runs no reading three).
+# CI runs it in dispatch-browser.yaml's merge job.
 set -euo pipefail
 
 usage() {
   echo "::error::dispatch-browser-verdict.sh takes the results of the four jobs it reports on:" \
-    ".github/scripts/dispatch-browser-verdict.sh [--no-reading-three] <shard> <alone>" \
+    ".github/scripts/dispatch-browser-verdict.sh <shard> <alone>" \
     "<multiprocess> <visual>. It was given: $*"
   exit 1
 }
 
-reading_three=true
-if [ "${1:-}" = "--no-reading-three" ]; then
-  reading_three=false
-  shift
-fi
 [ "$#" -eq 4 ] || usage "$@"
 failed=0
 for pair in "shard:$1" "alone:$2" "multiprocess:$3" "visual:$4"; do
@@ -59,12 +53,8 @@ report="$RUNNER_TEMP/report.json"
 if [ -f "$report" ]; then
   unexpected=$(jq '.stats.unexpected' "$report")
   if [ "$unexpected" -gt 0 ]; then
-    if [ "$reading_three" = true ]; then
-      echo "::error::the merged report holds $unexpected failed rows;" \
-        "reading three above says which legs they came from"
-    else
-      echo "::error::the merged report holds $unexpected failed rows"
-    fi
+    echo "::error::the merged report holds $unexpected failed rows;" \
+      "reading three above says which legs they came from"
     failed=1
   fi
 fi

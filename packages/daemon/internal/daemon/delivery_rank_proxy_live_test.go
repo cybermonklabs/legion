@@ -408,9 +408,11 @@ func (p *deliveryRankProof) unrelatedDuringRead() {
 }
 
 // An old Dispatch event lacks a revision. It must fence the answer by the legacy sequence.
-// dispatchWithoutRankRevisions is main at #9131, the last main this change was built on whose
-// Dispatch writes no rank_revision: legacyDuringRead's older Dispatch.
-const dispatchWithoutRankRevisions = "f7705423a455c87742034d80b5b62f0f02a56b96"
+// dispatchWithoutRankRevisions is main at 7a913c8d (#8570), the last main this change merged whose
+// Dispatch writes no rank_revision: legacyDuringRead's older Dispatch. It must hold #8570's edit
+// of migration 20261105121325_text_trees, since a Dispatch built before that edit refuses the
+// database this change's Dispatch created ("migrations refused, none applied").
+const dispatchWithoutRankRevisions = "7a913c8d36643612665aa5bfd7969b87892a30bb"
 
 func (p *deliveryRankProof) legacyDuringRead() {
 	p.buildBaseAt(dispatchWithoutRankRevisions)
