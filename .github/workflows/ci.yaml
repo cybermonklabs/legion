@@ -1,5 +1,9 @@
 name: CI
-run-name: "${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || '' }}"
+# A merge-bot dispatch is titled by its merge-bot-intent, the exact title the merge bot finds its
+# run by. Any other dispatch is titled by its request_id, which `legion gh` sends and finds this run
+# by after a lost answer (docs/deployment.md); a run of any other start, a merge group's replacement
+# among them, keeps the title GitHub gives it, which is this workflow's name.
+run-name: "${{ inputs.merge-bot-intent && format('merge-bot check {0}', inputs.merge-bot-intent) || inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
 on:
   pull_request:
@@ -8,6 +12,11 @@ on:
     types: [checks_requested]
   workflow_dispatch:
     inputs:
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
       migration-base:
         description: >-
           The commit main pointed at before the push this run tests. A run on main must name it.

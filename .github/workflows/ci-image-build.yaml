@@ -1,4 +1,7 @@
 name: Build CI Image
+# A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 # Builds and publishes each CI image this repository builds from a Dockerfile: the image of a
 # `built:` row of .github/ci-images.yaml, or one whose row is not yet written.
@@ -37,6 +40,11 @@ on:
         description: Directory containing the Dockerfile
         type: string
         default: .github/docker
+      request_id:
+        description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
+        type: string
+        required: false
+        default: ""
 
 concurrency:
   # These calls run in parallel at the same SHA. One image must not cancel the other.

@@ -254,6 +254,12 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		// guard can try curl, just as it did after a failure of gh's own transport.
 		panic(http.ErrAbortHandler)
 	}
+	// GitHub refuses a keyed dispatch whose workflow no longer takes a request_id: that send made
+	// no run, so the agent's own body goes once more, unkeyed, and gh reads GitHub's answer to it.
+	if unkeyed := write.refused(r, upstream, response.StatusCode); unkeyed != nil {
+		response.Body.Close()
+		response, write = unkeyed, nil
+	}
 	defer response.Body.Close()
 	ghRelayStripHopHeaders(response.Header)
 	response, capture := cache.response(response)

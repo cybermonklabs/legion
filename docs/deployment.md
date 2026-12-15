@@ -436,6 +436,24 @@ A call opens and locks that file, and the next call's journal sweep removes it o
 A GraphQL `addComment` whose answer selects more than `commentEdge { node { … } }` with `id`, `url`, `body`, `createdAt` or `databaseId` is posted unkeyed, as the agent wrote it: its answer cannot be rebuilt, so a key could only hold a run of it again for nothing.
 A read of the comments that did not reach GitHub, that GitHub answered with a 5xx, or whose GraphQL answer holds an error with no `type` (GitHub's own timeout) is no answer, and the relay reads again in the same way until the bound of its look. GitHub's refusal of a read ends the look at once: a 4xx, or a GraphQL answer whose every error carries a `type`, as GitHub answers its GraphQL rate limit (`RATE_LIMITED`) with a 200. A comment whose journal could not be written goes out unkeyed, and one whose earlier attempt could not be read for within the bound, or whose read GitHub refused, is posted again; the relay reports each on standard error.
 
+The relay keys a workflow dispatch (`POST /repos/{owner}/{repo}/actions/workflows/{id}/dispatches`, as `gh workflow run` sends it) the same way, by the session, the repository, the workflow, the ref and the inputs, where the workflow declares a `request_id` input under `on.workflow_dispatch.inputs` at that ref.
+GitHub refuses a dispatch that carries an input its workflow does not declare, so the relay first reads the workflow's file at the ref (`GET /repos/{owner}/{repo}/contents/{path}?ref=`, and once before that `GET /repos/{owner}/{repo}/actions/workflows/{id}` for the file's path, which the journal keeps) and keeps what it read in the journal for 15 minutes, so a later dispatch at that ref reads nothing again.
+A workflow that declares no `request_id` is dispatched as it was, with no key; so is a dispatch whose inputs name a `request_id` of their own, and one whose workflow could not be read, which the relay reports on standard error.
+For a keyed dispatch, the relay sends the attempt's id as the input `request_id`, and the workflow's `run-name` puts it in its run's title:
+
+```yaml
+run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
+```
+
+A run-name that is empty gives the run GitHub's own title, so a run of any other start keeps its title.
+A reader of a run that names the workflow reads the workflow file's path (`workflow_run.path`) and not the run's name, which is its run-name where it has one: `.github/workflows/image-candidate.yaml` does.
+A dispatch whose earlier attempt, made within 15 minutes, has no answer keeps that attempt's id and looks for the run that attempt made before it dispatches: it waits until the send is 15 seconds old, lists the workflow's runs of the event `workflow_dispatch` at the ref created since the send less a minute for GitHub's own clock, 20 runs a page, and lists again every 5 seconds until that send is 3 minutes old, since GitHub's list has lagged a run it had made by as much as 79 seconds.
+It answers gh with the lowest run whose title holds the id, as GitHub answers a dispatch (the run's `workflow_run_id`, `run_url` and `html_url` where gh asked for them with `return_run_details`, else 204), and dispatches nothing again; where no run holds the id, it dispatches again under the same id and stamps the attempt as sent.
+A dispatch after an answered one gets an id of its own.
+Where GitHub refuses a keyed dispatch with 422, which it answers an input the workflow does not declare, the kept read of that workflow has gone stale: the relay drops it and sends the agent's own body once, unkeyed, so no dispatch of an agent is refused for its key.
+The workflows of this repository that agents dispatch declare `request_id`: `ci.yaml`, `e2e.yaml`, `worker-image.yaml`, `ci-caches.yaml`, `ci-image-build.yaml`, `ci-proof-reader.yaml`, `docs-pages.yaml`, `dispatch-browser-nightly.yaml`, `dispatch-grant-backfill.yaml`, `dispatch-unit-repeat.yaml`, `release-envoy-infra.yaml` and `release-envoy-listener.yaml`.
+A merge group's replacement run of `ci.yaml` carries no `request_id`, so GitHub titles it as it does today; nothing in this repository gives a run the "CI replacement" title that `.github/scripts/merge-group-cancels.sh` matches, and whatever adds that title later adds its own term to this expression.
+
 In a pod, each call writes JSON lines to the `roles` container's log behind its role's prefix, and none of them to the caller.
 Each line has `msg: "legion_gh_calls"`, `time`, `started`, `pid`, `final`, `role`, `issue`, `command`, `counted`, `rest`, `graphql`, `other_hosts`, `charged`, `revalidated`, `refused`, `cache_errors` and `seconds`.
 `session`, `app_slug`, `owner`, `repository`, `guard` and `guard_source` are omitted when empty.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/xdgstate"
@@ -36,22 +39,23 @@ const ghKeyedKeep = 24 * time.Hour
 
 // ghKeyedSettle is how long after an attempt's latest send a run of it again waits before it looks
 // for what that send made: GitHub can answer a request of its own timeout (10 s) and make the
-// comment after that answer.
+// comment, or the run, after that answer.
 const ghKeyedSettle = 15 * time.Second
 
 // ghKeyedLook is how long a run waits between looks.
 const ghKeyedLook = 5 * time.Second
 
-// ghKeyedLag is how long after an attempt's latest send a run of it keeps looking for the comment
-// that send made before it sends again, since a run that sent again on the first list holding
-// nothing would make the comment twice. The bound is borrowed: the 79 s it is taken from is the
+// ghKeyedLag is how long after an attempt's latest send a run of it keeps looking for what that
+// send made before it sends again, since a run that sent again on the first list holding nothing
+// would make the comment, or start the workflow, twice. The 79 s the bound is taken from is the
 // lag this deployment measured on GitHub's list of a workflow's runs after a dispatch
-// (`.github/scripts/dispatch-worker-image.sh`), and nobody has measured the lag of an issue's
-// comments. It bounds how long the relay holds the agent's own gh, which waits for this answer.
+// (`.github/scripts/dispatch-worker-image.sh`), which is this bound's own object for a dispatch
+// and a borrowed one for a comment, whose list nobody has measured. It bounds how long the relay
+// holds the agent's own gh, which waits for this answer.
 const ghKeyedLag = 180 * time.Second
 
-// ghKeyedSkew is the margin a look takes against GitHub's own clock: a comment GitHub stamped a
-// little before this box's reading of the send is still looked at.
+// ghKeyedSkew is the margin a look takes against GitHub's own clock: a comment or a run GitHub
+// stamped a little before this box's reading of the send is still looked at.
 const ghKeyedSkew = time.Minute
 
 // ghKeyedJournalBound bounds a journal write made after gh has GitHub's answer, which gh's exit
@@ -80,6 +84,14 @@ var ghIssueComments = regexp.MustCompile(`^/repos/([^/]+)/[^/]+/issues/[0-9]+/co
 // alias, which a query holds once. gh's own CommentCreate (`gh pr comment`, `gh issue comment`)
 // sends that call.
 var ghAddCommentCall = regexp.MustCompile(`addComment\s*\(\s*input\s*:\s*\$input\s*\)`)
+
+// ghWorkflowDispatches is the REST path of a workflow's dispatch: the repository's path, and the
+// workflow's id or file name.
+var ghWorkflowDispatches = regexp.MustCompile(`^(/repos/[^/]+/[^/]+)/actions/workflows/([^/]+)/dispatches$`)
+
+// ghRunsPage is how many runs a page of the run list holds: a page of 100 has measured about
+// 13 KB a run, which takes a full page past the relay's read bound (ghRelayReplayBound).
+const ghRunsPage = 20
 
 // ghCommentEdgeNode is the one shape of an addComment answer a run rebuilds from the comment an
 // earlier attempt made: commentEdge's node and some of its fields, which ghCommentNodeFields
@@ -121,20 +133,24 @@ func ghGraphQLRefused(errors []ghGraphQLError) bool {
 	return len(errors) > 0
 }
 
-// ghKeyedWrites is one agent session's journal of the comments `legion gh` relays, which GitHub
-// takes no idempotency key for (REST `POST /repos/{owner}/{repo}/issues/{n}/comments`, GraphQL
-// addComment): a write whose answer never reached gh cannot be told from one GitHub never took.
-// Each write gets a key, the SHA-256 of the session, its issue (the REST path, or GraphQL's
-// subject) and its body, and each attempt of it an id of 16 random hex digits. The body ends with
-// the hidden marker `<!-- legion-key: <id> -->`, which shows in the comment's raw markdown and
-// carries nothing of the session, the issue or the text. The journal holds each key's attempts,
-// each written before it is sent, and marks one answered once gh has an answer that says what
-// GitHub did with it. While an attempt is being sent, its call holds a lock on it (lockAttempt), so
-// two identical writes at the same moment are two attempts. A write whose earlier attempt has no
-// answer and is held by no call keeps that attempt's id and first looks for the comment that
-// attempt made (look), and answers gh with it instead of writing again. A write after an answered
-// one is a deliberate second post: it gets an id of its own, so a run of it again never takes the
-// first one's comment for its own.
+// ghKeyedWrites is one agent session's journal of the comments and workflow dispatches `legion gh`
+// relays, which GitHub takes no idempotency key for (REST `POST
+// /repos/{owner}/{repo}/issues/{n}/comments`, GraphQL addComment, REST `POST
+// /repos/{owner}/{repo}/actions/workflows/{id}/dispatches`): a write whose answer never reached
+// gh cannot be told from one GitHub never took. Each write gets a key, the SHA-256 of the session,
+// its target and its content, and each attempt of it an id of 16 random hex digits, which the
+// write carries to GitHub. A comment's body ends with the hidden marker `<!-- legion-key: <id> -->`,
+// which shows in the comment's raw markdown and carries nothing of the session, the issue or the
+// text. A dispatch sends the id as the input request_id, where the workflow declares that input at
+// the ref, and the workflow's run-name puts it in its run's title. The journal holds each key's
+// attempts, each written before it is sent, and marks one answered once gh has an answer that says
+// what GitHub did with it. While an attempt is being sent, its call holds a lock on it
+// (lockAttempt), so two identical writes at the same moment are two attempts. A write whose
+// earlier attempt has no answer and is held by no call keeps that attempt's id and first looks for
+// what that attempt made (look): a comment carrying its marker, or a run of the workflow at the ref
+// whose title holds its id. It answers gh with that instead of writing again. A write after an
+// answered one is a deliberate second write: it gets an id of its own, so a run of it again never
+// takes the first one's comment or run for its own.
 //
 // The journal is `<state home>/legion-gh/writes/<session>.json`, kept by the rules every store of
 // `legion gh` holds (gh_state.go). A session with no id, or a state home that is not absolute, has
@@ -198,11 +214,26 @@ type ghKeyedWrite struct {
 	// sending is the lock the call holds on its attempt while it sends it (lockAttempt), given
 	// back by done.
 	sending *os.File
+	// dispatch is a keyed workflow dispatch's, and original the body the agent's gh sent for it,
+	// which refused sends again where GitHub refuses the keyed one.
+	dispatch *ghDispatch
+	original []byte
 }
 
-// ghKeyedJournal is a session's journal file: each key's attempts, oldest first.
+// ghDispatch is a keyed workflow dispatch: the repository's REST path, the workflow's id or file
+// name, the ref, and whether gh asked for the run's details in the answer (return_run_details).
+type ghDispatch struct {
+	repo, workflow, ref string
+	details             bool
+}
+
+// ghKeyedJournal is a session's journal file: each key's attempts, oldest first; whether a
+// workflow declares the input request_id at a ref, by ghWorkflowKey, as read within ghKeyedWindow;
+// and the file of each workflow named by its id, by the repository's path and the workflow.
 type ghKeyedJournal struct {
-	Writes map[string][]ghKeyedAttempt `json:"writes"`
+	Writes    map[string][]ghKeyedAttempt `json:"writes"`
+	Workflows map[string]ghWorkflowRead   `json:"workflows,omitempty"`
+	Paths     map[string]string           `json:"paths,omitempty"`
 }
 
 type ghKeyedAttempt struct {
@@ -216,7 +247,7 @@ type ghKeyedAttempt struct {
 
 // floor is where every look of the attempt starts: its first send, less the margin for GitHub's
 // own clock. It never follows a later send, so a run of the write that was cut short still leaves
-// the comment the first send made inside the next run's reading.
+// the comment, or the run, the first send made inside the next run's reading.
 func (k *ghKeyedWrite) floor() time.Time {
 	first := k.attempt.First
 	if first.IsZero() {
@@ -225,13 +256,22 @@ func (k *ghKeyedWrite) floor() time.Time {
 	return first.Add(-ghKeyedSkew)
 }
 
+// ghWorkflowRead is a read of a workflow's file at a ref: when, and whether its workflow_dispatch
+// declares the input request_id.
+type ghWorkflowRead struct {
+	Read      time.Time `json:"read"`
+	RequestID bool      `json:"request_id"`
+}
+
 // prepare keys request, a POST gh sent for GitHub's API through r whose body ghRelayReplayable
-// kept, where it is a comment on a repository of one of the deployment's own owners (ours): it
-// journals the attempt and ends the comment's body with the attempt's marker. It answers nil, and
-// leaves request as it was, for any other request, a comment of any other owner, a body it cannot
-// read as a comment, a GraphQL document whose one unaliased addComment of `$input` it does not
-// find, a text the marker would take past GitHub's bound, and a session with no journal. A journal
-// it cannot write is reported on stderr, and the write goes on unkeyed.
+// kept, where it is a comment on a repository of one of the deployment's own owners (ours), or a
+// dispatch of a workflow that declares request_id: it journals the attempt and puts the attempt's
+// id in the body. It answers nil, and leaves request as it was, for any other request, a comment
+// of any other owner, a body it cannot read as one of those, a GraphQL document whose one
+// unaliased addComment of `$input` it does not find, a text the marker would take past GitHub's
+// bound, a dispatch whose workflow declares no request_id at its ref or that names one itself, and
+// a session with no journal. A journal it cannot write, or a workflow it cannot read, is reported
+// on stderr, and the write goes on unkeyed.
 //
 // A REST post names its owner in its path. A GraphQL addComment names a subject id alone, so the
 // owner is the one the call itself routes to (ghCallOwner, as `gh pr comment` resolves it); a call
@@ -243,14 +283,15 @@ func (w *ghKeyedWrites) prepare(r *ghRelay, request *http.Request) *ghKeyedWrite
 	}
 	// The path decides before the body is read: gh's own reads are GraphQL POSTs too.
 	comments := ghIssueComments.FindStringSubmatch(request.URL.Path)
-	if comments == nil && request.URL.Path != "/graphql" {
+	dispatch := ghWorkflowDispatches.FindStringSubmatch(request.URL.Path)
+	if comments == nil && dispatch == nil && request.URL.Path != "/graphql" {
 		return nil
 	}
 	owner := r.owner.call.owner
 	if comments != nil {
 		owner = comments[1]
 	}
-	if !w.ours(owner) {
+	if dispatch == nil && !w.ours(owner) {
 		return nil
 	}
 	reader, err := request.GetBody()
@@ -267,6 +308,8 @@ func (w *ghKeyedWrites) prepare(r *ghRelay, request *http.Request) *ghKeyedWrite
 	case comments != nil:
 		write.path = request.URL.Path
 		mark = write.readREST(body)
+	case dispatch != nil:
+		mark = write.readDispatch(r, request, body)
 	case bytes.Contains(body, []byte("addComment")):
 		mark = write.readAddComment(body)
 	}
@@ -274,7 +317,7 @@ func (w *ghKeyedWrites) prepare(r *ghRelay, request *http.Request) *ghKeyedWrite
 		return nil
 	}
 	if write.attempt, write.earlier, write.sending, err = w.begin(request.Context(), write.key); err != nil {
-		fmt.Fprintf(r.owner.stderr, "legion gh: the comment could not be journaled, so a run of it again after a lost answer may post it twice: %v\n", err)
+		fmt.Fprintf(r.owner.stderr, "legion gh: the write could not be journaled, so a run of it again after a lost answer may make it twice: %v\n", err)
 		return nil
 	}
 	marked := mark()
@@ -512,7 +555,7 @@ func (k *ghKeyedWrite) resending(ctx context.Context) {
 			}
 		}
 	}); err != nil {
-		fmt.Fprintf(k.writes.stderr, "legion gh: this comment's send could not be journaled, so a run of it again may look for it from the earlier send: %v\n", err)
+		fmt.Fprintf(k.writes.stderr, "legion gh: this write's send could not be journaled, so a run of it again may look for it from the earlier send: %v\n", err)
 	}
 }
 
@@ -538,6 +581,9 @@ func (k *ghKeyedWrite) observe(answer []byte) {
 //     comment this one may have made.
 func (k *ghKeyedWrite) settled(status int) bool {
 	switch {
+	case k.dispatch != nil:
+		// GitHub starts no run of a dispatch it answers below 500, so such an answer settles it.
+		return status < 500
 	case status/100 == 4:
 		return true
 	case status/100 != 2:
@@ -584,10 +630,11 @@ func (k *ghKeyedWrite) answered(ctx context.Context, status int) {
 }
 
 // update changes the session's journal under the journal directory's lock: it reads the journal,
-// drops the attempts sent before ghKeyedKeep, applies change and writes it whole. With sweep it
-// also removes the journal of any other session no attempt has changed for ghKeyedKeep, and the
-// lock file of any attempt no call holds (lockAttempt); a file it cannot remove is reported on
-// stderr and the update stands, since the session's own journal is written by then.
+// drops the attempts sent and the workflow reads made before ghKeyedKeep, applies change and
+// writes it whole. With sweep it also removes the journal of any other session no attempt has
+// changed for ghKeyedKeep, and the lock file of any attempt no call holds (lockAttempt); a file it
+// cannot remove is reported on stderr and the update stands, since the session's own journal is
+// written by then.
 func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghKeyedJournal, time.Time)) error {
 	return ghWithDirLock(ctx, w.dir, w.uid, func() error {
 		name := w.session + ".json"
@@ -603,6 +650,12 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 		case !os.IsNotExist(err):
 			return err
 		}
+		if journal.Workflows == nil {
+			journal.Workflows = map[string]ghWorkflowRead{}
+		}
+		if journal.Paths == nil {
+			journal.Paths = map[string]string{}
+		}
 		now := w.now()
 		for key, attempts := range journal.Writes {
 			kept := slices.DeleteFunc(attempts, func(attempt ghKeyedAttempt) bool { return now.Sub(attempt.Sent) > ghKeyedKeep })
@@ -610,6 +663,11 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 				delete(journal.Writes, key)
 			} else {
 				journal.Writes[key] = kept
+			}
+		}
+		for key, read := range journal.Workflows {
+			if now.Sub(read.Read) > ghKeyedKeep {
+				delete(journal.Workflows, key)
 			}
 		}
 		change(&journal, now)
@@ -656,30 +714,29 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 	})
 }
 
-// recover answers gh, through w, with the comment an earlier attempt of the write made (look), and
-// marks the write answered: nothing is sent again. It answers false where it answered nothing: the
-// attempt was not sent before, GitHub holds no such comment, or the reads failed, which it reports
-// on stderr. It then stamps the attempt as sent again (resending), and the write goes out.
+// recover answers gh, through w, with what an earlier attempt of the write made (look), and marks
+// the write answered: nothing is sent again. The attempt made a comment carrying its marker, or a
+// run of the workflow at the ref whose title holds its id. It reads with upstream's credential,
+// each read counted as the call's (observe). It answers false where it answered nothing: the
+// attempt was not sent before, GitHub holds nothing that carries its id, or the reads failed, which
+// it reports on stderr. It then stamps the attempt as sent again (resending), and the write goes
+// out.
 func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http.Request) bool {
 	if k == nil || !k.earlier {
 		return false
 	}
-	answer, err := k.look(r, upstream)
+	status, answer, err := k.look(r, upstream)
 	if upstream.Context().Err() != nil {
 		// gh has gone away, so nothing of this call is sent: the attempt keeps the time of the
 		// send that was made, which the next run of the write looks from.
 		return false
 	}
 	if err != nil {
-		fmt.Fprintf(r.owner.stderr, "legion gh: could not read whether an earlier post of this comment reached GitHub, so it is posted: %v\n", err)
+		fmt.Fprintf(r.owner.stderr, "legion gh: could not read whether an earlier attempt of this write reached GitHub, so it is sent: %v\n", err)
 	}
-	if answer == nil {
+	if status == 0 {
 		k.resending(upstream.Context())
 		return false
-	}
-	status := http.StatusOK
-	if k.path != "" {
-		status = http.StatusCreated
 	}
 	k.seen.Reset()
 	k.observe(answer)
@@ -688,29 +745,33 @@ func (k *ghKeyedWrite) recover(r *ghRelay, w http.ResponseWriter, upstream *http
 	return true
 }
 
-// look waits until the attempt's latest send is ghKeyedSettle old and looks for the comment that
-// send made, then looks again every ghKeyedLook until it finds one or that send is ghKeyedLag old:
-// GitHub's lists lag a write it has taken, and a write sent again in that window would be made
-// twice. A read that did not reach GitHub, or that GitHub answered with a 5xx, is no answer, and
-// is made again in the same way, since a lost answer and a failed read come from the same troubled
-// moment of GitHub's. It answers the comment, or nil where none holds the attempt's marker, with
-// the error of the last read where it failed, and the error of a read GitHub refused at once: a
-// 4xx, or a GraphQL answer whose every error carries a type (errGhKeyedRefused).
-func (k *ghKeyedWrite) look(r *ghRelay, upstream *http.Request) ([]byte, error) {
+// look waits until the attempt's latest send is ghKeyedSettle old and looks for what that send
+// made, then looks again every ghKeyedLook until it finds it or that send is ghKeyedLag old:
+// GitHub's lists have lagged a write it had taken by as much as 79 s, and a write sent again in
+// that window would be made twice. A read that did not reach GitHub, or that GitHub answered with
+// a 5xx, is no answer, and is made again in the same way, since a lost answer and a failed read
+// come from the same troubled moment of GitHub's. It answers the status and body gh is given in
+// GitHub's place, or the status 0 where GitHub holds nothing carrying the attempt's id, with the
+// error of the last read where it failed, and the error of a read GitHub refused at once: a 4xx,
+// or a GraphQL answer whose every error carries a type (errGhKeyedRefused).
+func (k *ghKeyedWrite) look(r *ghRelay, upstream *http.Request) (int, []byte, error) {
 	read := k.recoverREST
-	if k.path == "" {
+	switch {
+	case k.dispatch != nil:
+		read = k.recoverDispatch
+	case k.path == "":
 		read = k.recoverGraphQL
 	}
 	for next := k.attempt.Sent.Add(ghKeyedSettle); ; next = k.writes.now().Add(ghKeyedLook) {
 		if err := k.wait(upstream.Context(), next); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
-		answer, err := read(r, upstream)
-		if answer != nil || err != nil && !ghKeyedReadAgain(err) {
-			return answer, err
+		status, answer, err := read(r, upstream)
+		if status != 0 || err != nil && !ghKeyedReadAgain(err) {
+			return status, answer, err
 		}
 		if !k.writes.now().Before(k.attempt.Sent.Add(ghKeyedLag)) {
-			return nil, err
+			return 0, nil, err
 		}
 	}
 }
@@ -739,57 +800,295 @@ func (k *ghKeyedWrite) wait(ctx context.Context, until time.Time) error {
 	return backoff.Sleep(ctx, rest)
 }
 
-// ghKeyedAnswer writes status and body, JSON, as the answer gh reads in place of GitHub's, and
-// flushes it, so gh has the whole answer before the write is marked answered.
+// ghKeyedAnswer writes status and body, JSON where there is one, as the answer gh reads in place
+// of GitHub's, and flushes it, so gh has the whole answer before the write is marked answered.
 func ghKeyedAnswer(w http.ResponseWriter, status int, body []byte) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	if len(body) > 0 {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	}
 	w.WriteHeader(status)
-	if _, err := w.Write(body); err != nil {
-		panic(http.ErrAbortHandler)
+	if len(body) > 0 {
+		if _, err := w.Write(body); err != nil {
+			panic(http.ErrAbortHandler)
+		}
 	}
 	if err := http.NewResponseController(w).Flush(); err != nil {
 		panic(http.ErrAbortHandler)
 	}
 }
 
+// readDispatch reads body as a dispatch of the workflow request's path names, a JSON object with
+// the ref and the inputs, and keys the write by the repository, the workflow, the ref and the
+// inputs, where the workflow declares the input request_id at the ref (declares) and the inputs
+// name none themselves. It answers what makes the body to send, with request_id the attempt's id,
+// or nil: a dispatch it does not key is sent as it is, since GitHub refuses one that carries an
+// input its workflow does not declare.
+func (k *ghKeyedWrite) readDispatch(r *ghRelay, request *http.Request, body []byte) func() []byte {
+	match := ghWorkflowDispatches.FindStringSubmatch(request.URL.Path)
+	var document map[string]json.RawMessage
+	var ref string
+	if json.Unmarshal(body, &document) != nil || json.Unmarshal(document["ref"], &ref) != nil || ref == "" {
+		return nil
+	}
+	inputs := map[string]json.RawMessage{}
+	if raw := document["inputs"]; len(raw) > 0 && string(raw) != "null" && json.Unmarshal(raw, &inputs) != nil {
+		return nil
+	}
+	if _, named := inputs["request_id"]; named {
+		return nil
+	}
+	dispatch := &ghDispatch{repo: match[1], workflow: match[2], ref: ref}
+	_ = json.Unmarshal(document["return_run_details"], &dispatch.details)
+	declared, err := k.writes.declares(r, request, dispatch)
+	if err != nil {
+		fmt.Fprintf(r.owner.stderr, "legion gh: could not read whether the workflow takes a request_id, so the dispatch is sent with no key: %v\n", err)
+		return nil
+	}
+	if !declared {
+		return nil
+	}
+	canonical, err := json.Marshal(inputs)
+	if err != nil {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(k.writes.session + "\x00" + strings.ToLower(dispatch.repo) + "\x00" + dispatch.workflow + "\x00" + ref + "\x00" + string(canonical)))
+	k.key, k.dispatch, k.original = hex.EncodeToString(sum[:]), dispatch, body
+	return func() []byte {
+		var err error
+		if inputs["request_id"], err = json.Marshal(k.attempt.ID); err != nil {
+			return nil
+		}
+		if document["inputs"], err = json.Marshal(inputs); err != nil {
+			return nil
+		}
+		keyed, err := json.Marshal(document)
+		if err != nil {
+			return nil
+		}
+		return keyed
+	}
+}
+
+// ghWorkflowKey names a dispatch's workflow at its ref in the journal.
+func ghWorkflowKey(dispatch *ghDispatch) string {
+	return strings.ToLower(dispatch.repo) + "/" + dispatch.workflow + "@" + dispatch.ref
+}
+
+// declares says whether dispatch's workflow declares the input request_id at its ref. A read of
+// the last ghKeyedWindow, kept in the journal, answers it; otherwise it reads the workflow's file
+// at the ref (`GET /repos/{owner}/{repo}/contents/{path}?ref=`), and keeps what it read. A workflow
+// the dispatch names by its id is first read for its file's path (`GET
+// /repos/{owner}/{repo}/actions/workflows/{id}`) once, which the journal keeps as well. A kept read
+// that has gone stale is dropped by refused, which GitHub's 422 shows.
+func (w *ghKeyedWrites) declares(r *ghRelay, upstream *http.Request, dispatch *ghDispatch) (bool, error) {
+	key, workflow := ghWorkflowKey(dispatch), strings.ToLower(dispatch.repo)+"/"+dispatch.workflow
+	var kept *bool
+	var path string
+	if err := w.update(upstream.Context(), false, func(journal *ghKeyedJournal, now time.Time) {
+		if read, found := journal.Workflows[key]; found && now.Sub(read.Read) < ghKeyedWindow {
+			kept = &read.RequestID
+		}
+		path = journal.Paths[workflow]
+	}); err != nil {
+		return false, err
+	}
+	if kept != nil {
+		return *kept, nil
+	}
+	if path == "" && (strings.HasSuffix(dispatch.workflow, ".yml") || strings.HasSuffix(dispatch.workflow, ".yaml")) {
+		path = ".github/workflows/" + dispatch.workflow
+	}
+	if path == "" {
+		body, err := ghKeyedRead(r, upstream, http.MethodGet, dispatch.repo+"/actions/workflows/"+dispatch.workflow, nil)
+		if err != nil {
+			return false, err
+		}
+		var read struct {
+			Path string `json:"path"`
+		}
+		if json.Unmarshal(body, &read) != nil || read.Path == "" {
+			return false, errGhKeyedRead
+		}
+		path = read.Path
+	}
+	body, err := ghKeyedRead(r, upstream, http.MethodGet,
+		dispatch.repo+"/contents/"+strings.ReplaceAll(url.PathEscape(path), "%2F", "/")+"?ref="+url.QueryEscape(dispatch.ref), nil)
+	if err != nil {
+		return false, err
+	}
+	var file struct {
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
+	}
+	if json.Unmarshal(body, &file) != nil || file.Encoding != "base64" {
+		return false, errGhKeyedRead
+	}
+	text, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
+	if err != nil {
+		return false, errGhKeyedRead
+	}
+	declared := ghDeclaresRequestID(text)
+	err = w.update(upstream.Context(), false, func(journal *ghKeyedJournal, now time.Time) {
+		journal.Workflows[key] = ghWorkflowRead{Read: now, RequestID: declared}
+		journal.Paths[workflow] = path
+	})
+	return declared, err
+}
+
+// refused answers GitHub's refusal of a keyed dispatch for its key: a 422, which GitHub answers a
+// dispatch carrying an input its workflow does not declare, so the kept read of that workflow has
+// gone stale. It drops that read, marks the attempt answered, since GitHub made no run of the
+// refused send, and sends the agent's own body once, unkeyed, answering with GitHub's answer to
+// it, which the relay gives gh in place of the refusal. It answers nil for any other answer. A
+// send of its own that fails before GitHub answers aborts the call, as the relay aborts for a
+// transport failure of its own: that send may have reached GitHub, and gh must see the call fail
+// rather than a refusal of an input the agent never wrote.
+func (k *ghKeyedWrite) refused(r *ghRelay, upstream *http.Request, status int) *http.Response {
+	if k == nil || k.dispatch == nil || status != http.StatusUnprocessableEntity {
+		return nil
+	}
+	if err := k.writes.update(upstream.Context(), false, func(journal *ghKeyedJournal, _ time.Time) {
+		delete(journal.Workflows, ghWorkflowKey(k.dispatch))
+	}); err != nil {
+		fmt.Fprintf(r.owner.stderr, "legion gh: the workflow's read could not be dropped from the journal: %v\n", err)
+	}
+	k.answered(upstream.Context(), status)
+	request, err := http.NewRequestWithContext(upstream.Context(), http.MethodPost, upstream.URL.String(), bytes.NewReader(k.original))
+	if err != nil {
+		return nil
+	}
+	request.Header = upstream.Header.Clone()
+	request.Header.Set("Content-Length", strconv.Itoa(len(k.original)))
+	request.ContentLength = int64(len(k.original))
+	response, err := r.transport.RoundTrip(request)
+	r.owner.call.observe(r.kind, request, response, err)
+	if err != nil {
+		r.failed(request, err)
+		panic(http.ErrAbortHandler)
+	}
+	return response
+}
+
+// ghDeclaresRequestID says whether workflow, a workflow file, declares the input request_id under
+// `on.workflow_dispatch.inputs`. A file that does not parse declares none.
+func ghDeclaresRequestID(workflow []byte) bool {
+	var document yaml.Node
+	if yaml.Unmarshal(workflow, &document) != nil || len(document.Content) != 1 {
+		return false
+	}
+	node := document.Content[0]
+	for _, name := range []string{"on", "workflow_dispatch", "inputs", "request_id"} {
+		if node = ghYAMLMember(node, name); node == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// ghYAMLMember is the value of mapping's member name, or nil where mapping is no mapping or holds
+// no such member.
+func ghYAMLMember(mapping *yaml.Node, name string) *yaml.Node {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == name {
+			return mapping.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// recoverDispatch looks once for the run the attempt's dispatch made: it lists the workflow's
+// dispatched runs at the ref created since the attempt's send less the clock margin, a page of
+// ghRunsPage at a time, and takes the lowest run whose title holds the attempt's id, the
+// workflow's run-name putting it there. look waits and looks again. It answers the status and body
+// GitHub answers a dispatch with: 200 with the run's id and URLs where gh asked for them, else
+// 204; or status 0 where no run holds the id.
+func (k *ghKeyedWrite) recoverDispatch(r *ghRelay, upstream *http.Request) (int, []byte, error) {
+	branch := strings.TrimPrefix(strings.TrimPrefix(k.dispatch.ref, "refs/heads/"), "refs/tags/")
+	created := ">=" + k.floor().UTC().Format(time.RFC3339)
+	type run struct {
+		ID           int64  `json:"id"`
+		DisplayTitle string `json:"display_title"`
+		URL          string `json:"url"`
+		HTMLURL      string `json:"html_url"`
+	}
+	var found *run
+	for page := 1; page <= ghKeyedPages; page++ {
+		query := url.Values{"event": {"workflow_dispatch"}, "branch": {branch}, "created": {created},
+			"per_page": {strconv.Itoa(ghRunsPage)}, "page": {strconv.Itoa(page)}}
+		body, err := ghKeyedRead(r, upstream, http.MethodGet, k.dispatch.repo+"/actions/workflows/"+k.dispatch.workflow+"/runs?"+query.Encode(), nil)
+		if err != nil {
+			return 0, nil, err
+		}
+		var listed struct {
+			Runs []run `json:"workflow_runs"`
+		}
+		if json.Unmarshal(body, &listed) != nil {
+			return 0, nil, errGhKeyedRead
+		}
+		for i, candidate := range listed.Runs {
+			if strings.Contains(candidate.DisplayTitle, k.attempt.ID) && (found == nil || candidate.ID < found.ID) {
+				found = &listed.Runs[i]
+			}
+		}
+		if len(listed.Runs) < ghRunsPage {
+			break
+		}
+	}
+	switch {
+	case found == nil:
+		return 0, nil, nil
+	case !k.dispatch.details:
+		return http.StatusNoContent, nil, nil
+	}
+	answer, err := json.Marshal(struct {
+		ID      int64  `json:"workflow_run_id"`
+		URL     string `json:"run_url"`
+		HTMLURL string `json:"html_url"`
+	}{found.ID, found.URL, found.HTMLURL})
+	return http.StatusOK, answer, err
+}
+
 // recoverREST reads the issue's comments updated since the attempt's send, less the clock margin
 // (ghKeyedSkew), a page at a time, and answers the one whose body ends with the attempt's marker,
-// as GitHub wrote it, or nil.
-func (k *ghKeyedWrite) recoverREST(r *ghRelay, upstream *http.Request) ([]byte, error) {
+// as GitHub wrote it, or the status 0 where none holds it.
+func (k *ghKeyedWrite) recoverREST(r *ghRelay, upstream *http.Request) (int, []byte, error) {
 	since := k.floor().UTC().Format(time.RFC3339)
 	marker := k.marker()
 	for page := 1; page <= ghKeyedPages; page++ {
 		query := url.Values{"since": {since}, "per_page": {strconv.Itoa(ghKeyedCommentsPage)}, "page": {strconv.Itoa(page)}}
 		body, err := ghKeyedRead(r, upstream, http.MethodGet, k.path+"?"+query.Encode(), nil)
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		var comments []json.RawMessage
 		if json.Unmarshal(body, &comments) != nil {
-			return nil, errGhKeyedRead
+			return 0, nil, errGhKeyedRead
 		}
 		for _, comment := range comments {
 			var fields struct {
 				Body string `json:"body"`
 			}
 			if json.Unmarshal(comment, &fields) == nil && strings.HasSuffix(fields.Body, marker) {
-				return comment, nil
+				return http.StatusCreated, comment, nil
 			}
 		}
 		if len(comments) < ghKeyedCommentsPage {
-			return nil, nil
+			return 0, nil, nil
 		}
 	}
-	return nil, nil
+	return 0, nil, nil
 }
 
 // recoverGraphQL reads the subject's comments (ghKeyedComments), a page of ghKeyedCommentsPage at
 // a time and newest first, back to the attempt's first send less the clock margin, and answers the
 // addComment answer of the one whose body ends with the attempt's marker, its node holding the
-// fields the mutation selected, or nil where there is none. A keyed mutation selects only fields
-// it can rebuild (readAddComment).
-func (k *ghKeyedWrite) recoverGraphQL(r *ghRelay, upstream *http.Request) ([]byte, error) {
+// fields the mutation selected, or the status 0 where there is none. A keyed mutation selects only
+// fields it can rebuild (readAddComment).
+func (k *ghKeyedWrite) recoverGraphQL(r *ghRelay, upstream *http.Request) (int, []byte, error) {
 	oldest := k.floor()
 	marker := k.marker()
 	before := ""
@@ -800,11 +1099,11 @@ func (k *ghKeyedWrite) recoverGraphQL(r *ghRelay, upstream *http.Request) ([]byt
 		}
 		request, err := json.Marshal(map[string]any{"query": ghKeyedComments, "variables": variables})
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		body, err := ghKeyedRead(r, upstream, http.MethodPost, "/graphql", request)
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		var answer struct {
 			Data struct {
@@ -822,11 +1121,11 @@ func (k *ghKeyedWrite) recoverGraphQL(r *ghRelay, upstream *http.Request) ([]byt
 		}
 		switch {
 		case json.Unmarshal(body, &answer) != nil:
-			return nil, errGhKeyedRead
+			return 0, nil, errGhKeyedRead
 		case ghGraphQLRefused(answer.Errors):
-			return nil, errGhKeyedRefused
+			return 0, nil, errGhKeyedRefused
 		case len(answer.Errors) > 0:
-			return nil, errGhKeyedRead
+			return 0, nil, errGhKeyedRead
 		}
 		comments := answer.Data.Node.Comments
 		older := false
@@ -841,15 +1140,15 @@ func (k *ghKeyedWrite) recoverGraphQL(r *ghRelay, upstream *http.Request) ([]byt
 				continue
 			}
 			if strings.HasSuffix(text, marker) {
-				return k.addCommentAnswer(node), nil
+				return http.StatusOK, k.addCommentAnswer(node), nil
 			}
 		}
 		if older || !comments.PageInfo.HasPreviousPage || comments.PageInfo.StartCursor == "" {
-			return nil, nil
+			return 0, nil, nil
 		}
 		before = comments.PageInfo.StartCursor
 	}
-	return nil, nil
+	return 0, nil, nil
 }
 
 // addCommentAnswer is the answer an addComment of the comment node makes, holding the fields the

@@ -117,6 +117,8 @@ var ghFormattedValues = map[string]string{
 	"ghKeyedWrite.answered: %v err":                                 "an error of the session's write journal, a file under the state home",
 	"ghKeyedWrite.resending: %v err":                                "an error of the session's write journal, a file under the state home",
 	"ghKeyedWrite.recover: %v err":                                  "errGhKeyedRead, errGhKeyedRefused or the HTTP status GitHub answered a keyed write's read with, which name no path, subject or body",
+	"ghKeyedWrite.readDispatch: %v err":                             "an error of the session's write journal, errGhKeyedRead, or the HTTP status GitHub answered the read of a workflow's file with, which name no path, ref or input",
+	"ghKeyedWrite.refused: %v err":                                  "an error of the session's write journal, a file under the state home",
 }
 
 // No refusal of legion gh formats a person's value itself: every place in this package's gh*.go
