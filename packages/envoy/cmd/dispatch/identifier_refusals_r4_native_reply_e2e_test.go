@@ -119,7 +119,7 @@ func r4NativeStartRoleRig(t *testing.T, h *identifierRefusalsHarness, name strin
 	})
 	rr := &r4NativeRoleRig{eph: eph, role: role, holder: holder}
 	rr.putClaim(t)
-	rr.issue = r4NativeCreateIssue(t, eph.Stack, "R4 role case "+name)
+	rr.issue = r4NativeCreateIssue(t, eph.Stack, "R4 role case")
 	eph.ListenerProxy.SetIntercept(rr.intercept)
 	return rr
 }
@@ -758,21 +758,18 @@ func r4NativeRolePublishAttemptForm(t *testing.T, h *identifierRefusalsHarness, 
 
 	probe := func(t *testing.T, side string, input identifierRoleInput) r4NativePublishSide {
 		t.Helper()
-		rr := r4NativeStartRoleRig(t, h, side+"-slotd-rpa", input, role, holderID)
-		defer rr.eph.stop(t)
-		s := rr.eph.Stack
-		rr.setAnswering(true)
 		out := r4NativePublishSide{
 			absent: map[string]bool{}, errors: map[string]string{}, receipts: map[string]string{},
 			lines: map[string][]string{}, attempts: map[string]r4NativeAttemptSet{}, logs: map[string]r4NativeLogs{},
 		}
 		for _, kind := range r4NativePostKinds {
 			for try := range 10 {
-				rr.reconnect(t)
-				// One role on every try, its claim, kept lane and wake reset, so the attempt and
-				// receipt name the same target whichever try each build wins the race on.
-				r4NativeResetRoleFixtures(t, s.Probes.NATSJetStream, role)
-				rr.putClaim(t)
+				// Each try runs on a rig of its own: a try that misses the target read leaves its
+				// post, its attempt and their events behind, and W, B and H can win the race on
+				// different tries, so a try kept on a used rig starts where the other sides' does not.
+				rr := r4NativeStartRoleRig(t, h, side+"-slotd-rpa", input, role, holderID)
+				s := rr.eph.Stack
+				rr.setAnswering(true)
 				mark := r4NativeLogMarkOf(s)
 				rr.arm(0, failure.refresh)
 				if !failure.refresh {
@@ -781,10 +778,15 @@ func r4NativeRolePublishAttemptForm(t *testing.T, h *identifierRefusalsHarness, 
 				start := time.Now().UTC()
 				sendsBefore := s.Probes.ListenerProxy.sendRequests.Load()
 				window := beginR4Window(t, s.Pool, side+" role publish post")
-				id, lines := rr.post(t, h, kind, fmt.Sprintf("role publish attempt %d", try))
+				id, lines := rr.post(t, h, kind, "role publish attempt")
 				state, _, failed := rr.settled(t, kind, id)
 				_, publishes, cut := rr.counts()
+				stop := func() {
+					s.Probes.ListenerNATS.Restore()
+					rr.eph.stop(t)
+				}
 				if publishes == 0 {
+					stop()
 					if side != "W" {
 						t.Fatalf("%s %s made no POST /v1/messages/publish for its %s (attempt state=%q)", side, caseID, kind.name, state)
 					}
@@ -794,10 +796,12 @@ func r4NativeRolePublishAttemptForm(t *testing.T, h *identifierRefusalsHarness, 
 					break
 				}
 				if failure.refresh && !(cut && r4NativeReadRefreshFailed(failed)) {
+					stop()
 					t.Logf("%s %s/%s try %d missed the target read (state=%q cut=%v); trying again", side, caseID, kind.name, try, state, cut)
 					continue
 				}
 				if failed == "" {
+					stop()
 					t.Fatalf("%s %s/%s attempt settled %q with no error", side, caseID, kind.name, state)
 				}
 				commentID, messageID := id, ""
@@ -811,13 +815,13 @@ func r4NativeRolePublishAttemptForm(t *testing.T, h *identifierRefusalsHarness, 
 				r4ObserveWindow(&attempts.obs, "post", window.end(t))
 				out.attempts[kind.name] = attempts
 				out.logs[kind.name] = mark.collect(t, nil, r4NativeLogRoleLines(role)...)
+				stop()
 				break
 			}
 			if !out.absent[kind.name] && out.errors[kind.name] == "" {
 				t.Fatalf("%s %s/%s: no try of 10 failed the publish's holder session read in Refresh on a reconnecting bus", side, caseID, kind.name)
 			}
 		}
-		s.Probes.ListenerNATS.Restore()
 		return out
 	}
 

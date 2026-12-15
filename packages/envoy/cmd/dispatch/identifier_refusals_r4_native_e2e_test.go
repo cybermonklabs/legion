@@ -1304,13 +1304,13 @@ func r4NativeCaseDecodedInterest(t *testing.T, h *identifierRefusalsHarness) {
 		return out
 	}
 
-	hIssue := r4NativeCreateIssue(t, head, "P02 decoded interest H")
+	hIssue := r4NativeCreateIssue(t, head, "P02 decoded interest")
 	var bIssue, wIssue string
 	if base != nil {
-		bIssue = r4NativeCreateIssue(t, base, "P02 decoded interest B")
+		bIssue = r4NativeCreateIssue(t, base, "P02 decoded interest")
 	}
 	if warn != nil {
-		wIssue = r4NativeCreateIssue(t, warn, "P02 decoded interest W")
+		wIssue = r4NativeCreateIssue(t, warn, "P02 decoded interest")
 	}
 
 	for _, tc := range cases {
@@ -1497,13 +1497,13 @@ func r4NativeCaseLayoutGeneration(t *testing.T, h *identifierRefusalsHarness) {
 		return out
 	}
 
-	hIssue := r4NativeCreateIssue(t, head, "P02 layout generation H")
+	hIssue := r4NativeCreateIssue(t, head, "P02 layout generation")
 	var bIssue, wIssue string
 	if base != nil {
-		bIssue = r4NativeCreateIssue(t, base, "P02 layout generation B")
+		bIssue = r4NativeCreateIssue(t, base, "P02 layout generation")
 	}
 	if warn != nil {
-		wIssue = r4NativeCreateIssue(t, warn, "P02 layout generation W")
+		wIssue = r4NativeCreateIssue(t, warn, "P02 layout generation")
 	}
 
 	for _, tc := range cases {
@@ -1690,9 +1690,8 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 			Credential: credPersonalPerson,
 			UserAgent:  h.nextUserAgent("p02-sha-unsub-" + s.Role + "-" + tc.name),
 		})
-		resolveErr, msgErr, receiptErr, readCopyErr, attempts := r4NativePostMentionAndMessage(
-			t, h, s, issueKey, "session:"+sid, "aside", "d03-"+tc.name)
-
+		// The count spans the three direct reads alone: the post and message windows that follow
+		// compare their own listener calls (r4NativeCompareAttemptSets).
 		s.Probes.ListenerProxy.mu.Lock()
 		afterCalls := slices.Clone(s.Probes.ListenerProxy.calls[beforeProxyCalls:])
 		s.Probes.ListenerProxy.mu.Unlock()
@@ -1700,6 +1699,8 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 		for _, c := range afterCalls {
 			proxyPaths = append(proxyPaths, c.Method+" "+c.Path)
 		}
+		resolveErr, msgErr, receiptErr, readCopyErr, attempts := r4NativePostMentionAndMessage(
+			t, h, s, issueKey, "session:"+sid, "aside", "d03-"+tc.name)
 		afterRaw := r4NativeGetKVBytes(t, s.Probes.NATSJetStream, "envoy_interests", sid)
 		lines := r4NativeLogSessionLines(sid)
 		nativeLogs := mark.collect(t, lines[:1], lines...)
@@ -1733,13 +1734,13 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 		}
 	}
 
-	hIssue := r4NativeCreateIssue(t, head, "P02 layout checksum H")
+	hIssue := r4NativeCreateIssue(t, head, "P02 layout checksum")
 	var bIssue, wIssue string
 	if base != nil {
-		bIssue = r4NativeCreateIssue(t, base, "P02 layout checksum B")
+		bIssue = r4NativeCreateIssue(t, base, "P02 layout checksum")
 	}
 	if warn != nil {
-		wIssue = r4NativeCreateIssue(t, warn, "P02 layout checksum W")
+		wIssue = r4NativeCreateIssue(t, warn, "P02 layout checksum")
 	}
 
 	for _, tc := range cases {
@@ -1996,7 +1997,7 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 				Rig:   h.Rig,
 			})
 			defer eph.stop(t)
-			issueKey := r4NativeCreateIssue(t, eph.Stack, "D34 cap drop "+role)
+			issueKey := r4NativeCreateIssue(t, eph.Stack, "D34 cap drop")
 			if reg := r4NativeRegisterSession(t, eph.Stack, sid, map[string]any{
 				"title":        title,
 				"capabilities": []string{"aside", "steer"},
@@ -2086,11 +2087,11 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 
 func r4NativeCaseSlotDRead(t *testing.T, h *identifierRefusalsHarness) {
 	// One issue per stack serves every form: the near-copy gate refuses a second create whose title differs only by the form name (409 POSSIBLE_DUPLICATE).
-	issues := map[string]string{"H": r4NativeCreateIssue(t, h.ensureHeadStack(t), "P03 slot D read H")}
+	issues := map[string]string{"H": r4NativeCreateIssue(t, h.ensureHeadStack(t), "P03 slot D read")}
 	if h.Inputs.Mode == idRefModeComplete {
-		issues["B"] = r4NativeCreateIssue(t, h.ensureBaseStack(t), "P03 slot D read B")
+		issues["B"] = r4NativeCreateIssue(t, h.ensureBaseStack(t), "P03 slot D read")
 	}
-	issues["W"] = r4NativeCreateIssue(t, r4NativeEnsureWarningStack(t, h), "P03 slot D read W")
+	issues["W"] = r4NativeCreateIssue(t, r4NativeEnsureWarningStack(t, h), "P03 slot D read")
 	for _, form := range r4NativeIdentifierForms("SLDRD") {
 		t.Run(form.name, func(t *testing.T) { r4NativeSlotDReadForm(t, h, form, issues) })
 	}
@@ -2366,7 +2367,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 				"claimed_at":          time.Now().UnixMilli(),
 				"previous_session_id": "",
 			})
-			issueKey := r4NativeCreateIssue(t, eph.Stack, "Slot D Dispatch publish "+role)
+			issueKey := r4NativeCreateIssue(t, eph.Stack, "Slot D Dispatch publish")
 
 			var publishCalls atomic.Int64
 			var returnNative404 atomic.Bool
@@ -2625,7 +2626,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				"claimed_at":          time.Now().UnixMilli(),
 				"previous_session_id": cleanSid,
 			})
-			issueKey := r4NativeCreateIssue(t, eph.Stack, "Slot D Dispatch send "+role)
+			issueKey := r4NativeCreateIssue(t, eph.Stack, "Slot D Dispatch send")
 			mark := r4NativeLogMarkOf(eph.Stack)
 			start := time.Now().UTC()
 			sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
@@ -2904,7 +2905,7 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 			DispatchNATSURL: directNATS,
 		})
 		defer eph.stop(t)
-		issueKey := r4NativeCreateIssue(t, eph.Stack, "D05 registry Refresh "+role)
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "D05 registry Refresh")
 		// Seed a stored lone-CR claim holder so Dispatch's POST /claim calls GET /v1/registry/<badID>
 		// without tripping request-input lone-CR validation.
 		claimActor, _ := json.Marshal(map[string]string{"kind": "session", "id": badID})
@@ -3166,30 +3167,23 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 		}
 		driveDisp := func(t *testing.T, role string, input identifierRoleInput) d06DispObs {
 			t.Helper()
-			_, directNATS := testnats.Start(t)
-			bustest.ProvisionStream(t, []string{directNATS}, testnatsstream.Settings{})
-			bustest.ProvisionURL(t, directNATS, 1)
-			eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
-				Role:     role + "-d06-disp",
-				Input:    input,
-				Rig:      h.Rig,
-				NATSURL:  directNATS,
-				ExtraEnv: map[string]string{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": "200ms", "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1h"},
-			})
-			defer eph.stop(t)
-			issueKey := r4NativeCreateIssue(t, eph.Stack, "D06 Dispatch attempt "+role)
-			natsProxy := eph.Stack.Probes.ListenerNATS
+			// Each try runs on a stack of its own: a try that misses the target read leaves its
+			// message, its pending attempt and their events behind, and W, B and H can win the race
+			// on different tries, so a try kept on a used stack starts where the other sides' does not.
+			const roleName = "r4-d06-disp-role"
 			for attempt := range 5 {
-				// One name on every try: W, B and H can win the race on different tries, and the attempt row and receipt carry the target, so a per-try name breaks their comparison. r4NativeResetRoleFixtures clears the role's claim, lane and wake state before each try.
-				const roleName = "r4-d06-disp-role"
-				natsProxy.Restore()
-				if attempt > 0 {
-					r4NativeWaitUntil(t, 10*time.Second, role+" listener NATS reconnected", func() bool {
-						ans := r4NativeListenerCall(t, eph.Stack.DirectHTTP, http.MethodGet, eph.Stack.Listener.url("/v1/roles/"+roleName), idRefListenerAPIToken, nil)
-						return ans.status == http.StatusNotFound || ans.status == http.StatusOK
-					})
-				}
-				r4NativeResetRoleFixtures(t, eph.Stack.Probes.NATSJetStream, roleName)
+				_, directNATS := testnats.Start(t)
+				bustest.ProvisionStream(t, []string{directNATS}, testnatsstream.Settings{})
+				bustest.ProvisionURL(t, directNATS, 1)
+				eph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
+					Role:     role + "-d06-disp",
+					Input:    input,
+					Rig:      h.Rig,
+					NATSURL:  directNATS,
+					ExtraEnv: map[string]string{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": "200ms", "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1h"},
+				})
+				issueKey := r4NativeCreateIssue(t, eph.Stack, "D06 Dispatch attempt")
+				natsProxy := eph.Stack.Probes.ListenerNATS
 				r4NativePutKVJSON(t, eph.Stack.Probes.NATSJetStream, "envoy_roles", roleName, map[string]any{
 					"holder_session_id":   holderID,
 					"claimed_at":          time.Now().UnixMilli(),
@@ -3240,6 +3234,7 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 						((mPtr != nil && *mPtr != "") || (settledState == "pending" && claimedNil && eph.Stack.Probes.ListenerProxy.sendRequests.Load() > sendsBefore))
 				})
 				if mPtr == nil || *mPtr == "" {
+					eph.stop(t)
 					continue
 				}
 				if firedCh != nil {
@@ -3258,15 +3253,18 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 							})
 							attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
 							r4ObserveWindow(&attempts.obs, "message", window.end(t))
-							return d06DispObs{
+							out := d06DispObs{
 								msgErr:   *mPtr,
 								attempts: attempts,
 								logs:     mark.collect(t, nil, r4NativeLogRoleLines(roleName)...),
 							}
+							eph.stop(t)
+							return out
 						}
 					default:
 					}
 				}
+				eph.stop(t)
 			}
 			t.Fatalf("%s D06 dispatch message attempt did not record RefreshFromLeader 503", role)
 			return d06DispObs{}
@@ -3328,7 +3326,7 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 		})
 		defer eph.stop(t)
 
-		issueKey := r4NativeCreateIssue(t, eph.Stack, "D07 nonleader interest "+role)
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "D07 nonleader interest")
 		docID := r4NativeCreateProjectDoc(t, eph.Stack, "d07-doc.md", "# D07\n\nBody.\n")
 
 		r4NativeCutListenerNATS(t, lstProxy, eph.Stack.Listener.Output.String)
@@ -3488,7 +3486,7 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 		})
 		defer eph.stop(t)
 
-		issueKey := r4NativeCreateIssue(t, eph.Stack, "D09 holder bucket open "+role)
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "D09 holder bucket open")
 		routeBody, _ := json.Marshal(map[string]any{"route": "role:" + roleName})
 		routeAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method:     http.MethodPatch,
