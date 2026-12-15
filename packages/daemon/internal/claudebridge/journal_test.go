@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -2088,5 +2089,180 @@ func TestJournalRewriteKeepsTheSyncFailureThatBarsTheMostOfEachFile(t *testing.T
 	}
 	if want := []string{"sync_failed 1:10 400 false", "sync_failed 1:20 50 true", "sync_failed 2:10 7 false"}; !slices.Equal(kept, want) {
 		t.Fatalf("the rewrite kept %q, want %q", kept, want)
+	}
+}
+
+// syncRig is transcriptRows over one transcript file of the test's own, with the journal open:
+// each fsync of the file waits for the test's answer (answer), and running counts those under way.
+type syncRig struct {
+	t                      *testing.T
+	rows                   *transcriptRows
+	path                   string
+	inode                  transcriptInode
+	end                    int64
+	entered                chan struct{}
+	release                chan error
+	done                   chan struct{}
+	mu                     sync.Mutex
+	running, most, entries int
+}
+
+func newSyncRig(t *testing.T) *syncRig {
+	t.Helper()
+	s := &syncRig{t: t, path: filepath.Join(t.TempDir(), "session.jsonl"), entered: make(chan struct{}, 8), release: make(chan error), done: make(chan struct{})}
+	if err := os.WriteFile(s.path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	s.inode = transcriptInode{dev: uint64(stat.Dev), ino: stat.Ino}
+	s.rows = &transcriptRows{fsync: s.sync}
+	s.rows.opened(journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}))
+	t.Cleanup(func() {
+		close(s.done)
+		s.rows.close()
+	})
+	return s
+}
+
+func (s *syncRig) sync(file *os.File) error {
+	info, err := file.Stat()
+	if err != nil || info.IsDir() {
+		return err
+	}
+	s.mu.Lock()
+	s.running++
+	s.entries++
+	s.most = max(s.most, s.running)
+	s.mu.Unlock()
+	s.entered <- struct{}{}
+	select {
+	case err = <-s.release:
+	case <-s.done:
+	}
+	s.mu.Lock()
+	s.running--
+	s.mu.Unlock()
+	return err
+}
+
+// write appends the row of uuid to the file, as Claude Code does, and answers where it lies.
+func (s *syncRig) write(uuid string) transcriptFile {
+	s.t.Helper()
+	line := nativeRow(uuid)
+	file, err := os.OpenFile(s.path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if _, err := file.WriteString(line); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		s.t.Fatal(err)
+	}
+	span := rowSpan{start: s.end, end: s.end + int64(len(line))}
+	s.end = span.end
+	return transcriptFile{path: s.path, dir: filepath.Dir(s.path), inode: s.inode, rows: map[string]rowSpan{uuid: span}}
+}
+
+func (s *syncRig) found(f transcriptFile) { s.rows.found([]transcriptFile{f}) }
+
+// began waits for the next fsync of the file to begin.
+func (s *syncRig) began(what string) {
+	s.t.Helper()
+	select {
+	case <-s.entered:
+	case <-time.After(10 * time.Second):
+		s.t.Fatalf("waited 10s for %s to begin", what)
+	}
+}
+
+func (s *syncRig) answer(err error) {
+	s.t.Helper()
+	select {
+	case s.release <- err:
+	case <-time.After(10 * time.Second):
+		s.t.Fatal("no fsync waited for its answer")
+	}
+}
+
+func (s *syncRig) synced(uuid string) bool {
+	synced, _, _ := s.rows.rowSync(uuid)
+	return synced
+}
+
+func (s *syncRig) waitSynced(uuid string) {
+	s.t.Helper()
+	if !testwait.Holds(10*time.Second, 5*time.Millisecond, func() bool { return s.synced(uuid) }) {
+		s.t.Fatalf("the row %s never counted as synced", uuid)
+	}
+}
+
+// An fsync covers the rows whose bytes end within the file's size, taken by fstat before it began:
+// a row a read finds while that fsync runs, appended after it began, counts only once a later fsync
+// succeeds, though the first one returned after the read.
+func TestAnFsyncCoversTheRowsItsFileHeldWhenItBegan(t *testing.T) {
+	t.Parallel()
+	s := newSyncRig(t)
+	s.found(s.write("a"))
+	s.began("the fsync of a")
+	s.found(s.write("b"))
+	s.answer(nil)
+	s.began("the fsync after it, for b")
+	if !s.synced("a") || s.synced("b") {
+		t.Fatalf("once the fsync that began before b was written returned: a synced %t, b synced %t; want a alone", s.synced("a"), s.synced("b"))
+	}
+	s.answer(nil)
+	s.waitSynced("b")
+}
+
+// One fsync of a transcript file runs at a time: rows a read finds while one runs wait for it, and
+// the next fsync, which covers them, begins once it has returned.
+func TestOneFsyncOfATranscriptFileRunsAtATime(t *testing.T) {
+	t.Parallel()
+	s := newSyncRig(t)
+	s.found(s.write("a"))
+	s.began("the fsync of a")
+	s.found(s.write("b"))
+	s.found(s.write("c"))
+	select {
+	case <-s.entered:
+		t.Fatal("a second fsync of the file began while the first ran")
+	case <-time.After(500 * time.Millisecond):
+	}
+	s.answer(nil)
+	s.began("the fsync of b and c")
+	s.answer(nil)
+	s.waitSynced("b")
+	s.waitSynced("c")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.most != 1 || s.entries != 2 {
+		t.Fatalf("the file had %d fsyncs, %d at most at once; want 2, one at a time", s.entries, s.most)
+	}
+}
+
+// The size that bars rows after a failed fsync is the file's, taken by fstat once the fsync
+// returned: a row appended after the read and before the failure never counts, while a row written
+// after the failure counts once a later fsync covers it.
+func TestARowAppendedBeforeAFailedFsyncReturnedNeverCounts(t *testing.T) {
+	t.Parallel()
+	s := newSyncRig(t)
+	s.found(s.write("a"))
+	s.began("the fsync of a")
+	b := s.write("b")
+	s.answer(errors.New("input/output error"))
+	s.found(b)
+	s.found(s.write("c"))
+	s.began("the fsync of c")
+	s.answer(nil)
+	s.waitSynced("c")
+	for _, uuid := range []string{"a", "b"} {
+		if synced, _, lost := s.rows.rowSync(uuid); synced || !lost {
+			t.Fatalf("the row %s, which lay in the file when its fsync failed: synced %t, lost %t; want lost", uuid, synced, lost)
+		}
 	}
 }
