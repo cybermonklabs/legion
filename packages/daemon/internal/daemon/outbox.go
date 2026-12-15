@@ -2995,13 +2995,11 @@ func (r *outbox) issueInWorkflow(ctx context.Context, key string) (bool, error) 
 // listener from that change on refuses to keep a publish that names no source session, since no
 // sender would be told if the copy expired, and answers notify.ErrNoHolder with nothing kept, so
 // the row is the message's keeper and waits, tried again on its backoff, as a hook prompt's row
-// does. That is what reaches a released role: the row's first attempt wakes the role's pod and
-// waits, and the attempts after the resume has launched publish, the first of them before the
-// woken session has claimed the role, and one after it delivers. The row's end, a claim that
-// failed or was retired or an hour that passed with no wake coming (keptRoleMessageEnded), ends
-// the row with the Info line "outbox phase-ended message finished undelivered: no live session
-// holds the role" and the end's why, and no message on the issue names it, as one names an
-// undelivered hook prompt: the role's next task from the daemon names its phase anyway.
+// does. The row's end, a claim that failed or was retired or an hour that passed
+// (keptRoleMessageEnded), ends the row with the Info line "outbox phase-ended message finished
+// undelivered: no live session holds the role" and the end's why, and no message on the issue
+// names it, as one names an undelivered hook prompt: the role's next task from the daemon names
+// its phase anyway.
 //
 // The row is not held for a holder as an architect's notice is held: publishKeptToRole says why a
 // kept copy or a waiting row can reach a later round's session and what bounds it, and the phases
@@ -3116,12 +3114,10 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 // session, since no notice of an expired copy could reach its sender — answers notify.ErrNoHolder,
 // and the row is then the prompt's keeper: it waits on its backoff while a session of the role can
 // still come within keptRoleMessageHoldBound of the later of the row's making and the role's last
-// ready (keptRoleMessageEnded), or while a wake of the role is coming. Its end, a claim that failed
-// or was retired or an hour that passed with no wake coming (keptRoleMessageEnded), is a failure no
-// retry repairs, which finishes the row undelivered with a message on the issue (permanentRefusal,
-// finishRefused, tellHookPromptUndelivered). A released role's woken session is the next holder
-// either way: the row's first attempt wakes the pod and waits, and the attempts after the resume
-// has launched publish, the first of them before the woken session has claimed the role.
+// ready (keptRoleMessageEnded), or while the wake pacing holds the role's launch. Its end, a claim
+// that failed or was retired or an hour that passed (keptRoleMessageEnded), is a failure no retry
+// repairs, which finishes the row undelivered with a message on the issue (permanentRefusal,
+// finishRefused, tellHookPromptUndelivered).
 //
 // The hook wrote its words for this round, and nothing repeats them: the move back they were
 // written for has been made, and no later task of the daemon's carries them, so the kept copy or
@@ -3170,9 +3166,9 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // (record.LaneRoleMessage), so it waits behind no architect notice of its issue, and it stops
 // nothing it reaches.
 //
-// The row's end, a claim that failed or was retired or an hour that passed with no wake coming
-// (keptRoleMessageEnded), ends the row with the Info line "outbox cap prompt finished undelivered:
-// no live session holds the role" and the end's why, as a phase-ended message's end does, and posts
+// The row's end, a claim that failed or was retired or an hour that passed (keptRoleMessageEnded),
+// ends the row with the Info line "outbox cap prompt finished undelivered: no live session holds
+// the role" and the end's why, as a phase-ended message's end does, and posts
 // nothing on the issue. For the review round cap, the cap's message on the issue names each agent
 // the prompt was for, which the issue's architect reads with its pr-blocked notice.
 func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload record.CapPrompt) error {
@@ -6269,14 +6265,6 @@ func (r *outbox) readGateSnapshot(ctx context.Context, issue record.Issue, withR
 		return gateSnapshot{}, fmt.Errorf("read the design gate of %s: %w", issue.Tree, err)
 	}
 	return snapshot, nil
-}
-
-// designGateClosed says whether the record shows the design gate of the issue's tree closed
-// (readGateSnapshot), for a caller that reads no Dispatch after it: a held message's wake of a
-// released role that is no merger (deliverHeld).
-func (r *outbox) designGateClosed(ctx context.Context, issue record.Issue) (bool, error) {
-	snapshot, err := r.readGateSnapshot(ctx, issue, false)
-	return snapshot.closed, err
 }
 
 // startNewsOf is what a start carries of news of the approved design, or that the start finishes

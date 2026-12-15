@@ -2013,8 +2013,12 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 
 // IssueWorkspaceCheck reads whether the workspace every role of the issue shares holds work that no
 // branch or tag on origin holds (runtime.WorkspaceWorkReader), before an act that deletes it. A
-// read that finds work, or that fails, declines that act: the pod stays with the work. The daemon
+// read that finds work, or that fails, declines that act: the pod stays with the work. A read
 // pushes nothing for a role.
+//
+// Save makes the row the save a move to backlog owes instead: it asks a live role's shim to push
+// each working copy's unsaved work (internal/daemon's saveIssueWorkspace), reads nothing and
+// declines nothing, and a failed save runs again.
 //
 // It stops nothing, so a release cancelled here costs only the read, and a delivery queued while it
 // runs, save a start that waits for its pod, still cancels the whole release (outbox.cancelRelease).
@@ -2132,19 +2136,13 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // since the message is of a moment that has passed by the time anyone claims the role, and every
 // recipient can read the pull request's checks on GitHub for itself.
 //
-// A role whose claim is released is told nothing either, and is not woken for the message: the
-// row finishes without a publish. Before a release stopped its session cleanly, such a message to
-// a released role was dropped all the same once that session expired, and a wake for each message
-// would start a pod for every CI settlement and every gate move, once per released role.
-// Published, the message would meet a released role as one nobody holds: the listener answers
-// holder_lapsed, or unclaimed once the reaper has freed the claim, and raises the role's wake
-// beside either, so the pod would come back for a message the row had already dropped. The one
-// exception is a row a project's pause held for a role a pause stopped: without the pause the role
-// would have had the message, so the row is published to the role after the resume, and that
-// publish wakes it (internal/daemon's outbox.roleMessage, R4 of dispatch://INFRA-3759).
+// The one exception is a row a project's pause held for a role the pause stopped: without the
+// pause the role would have had the message, so the row waits for the role to come back after the
+// resume and is published to it then (internal/daemon's outbox.roleMessage, R4 of
+// dispatch://INFRA-3759).
 // A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
-// for the recipient's session, wakes a released role, and is checked against the current issue,
-// pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
+// for the recipient's session, and is checked against the current issue, pull request and the
+// notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
 type RoleMessage struct {
 	Role     string            `json:"role"`
 	Body     string            `json:"body"`

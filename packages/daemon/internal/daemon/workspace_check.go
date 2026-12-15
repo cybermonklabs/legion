@@ -109,8 +109,6 @@ func (r *outbox) checkIssueWorkspace(ctx context.Context, row record.OutboxRow, 
 	if err := r.trees.ForgetIdleDecline(ctx, r.project, row.Issue); err != nil {
 		return err
 	}
-	// The release goes on: after a launcher's read (payload.Launcher) to its teardown alone, since
-	// it stops no role, and after a role's read to its role stops.
 	r.log.Info("outbox: the release read the issue's workspace and found nothing that no branch or tag on origin holds; the release goes on",
 		"issue", row.Issue, "role", payload.Role, "launcher", payload.Launcher, "head", work.Head)
 	return nil

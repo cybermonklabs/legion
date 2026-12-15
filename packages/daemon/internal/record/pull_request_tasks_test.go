@@ -319,10 +319,6 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 // in merging (MergedInMerging): #41 is the work of a task that does not merge. Once #42 merges, it
 // is. An issue of one task, LEGION-209, whose one row is on its own branch, reads that row, as it
 // always did.
-//
-// The fault it catches is the idle view on the issue's first pull request in task order, or on the
-// issue's own branch (its control: FillIdleClaims on the first of TaskPullRequestRows, a's merged
-// #41, so the merger reads merged while #42 is open).
 func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

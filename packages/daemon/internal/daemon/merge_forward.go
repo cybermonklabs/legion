@@ -24,12 +24,12 @@ import (
 // nothing writes, to the reviewer (payload.Message, with the repository of the pull request as
 // this attempt reads it). It stops nothing it reaches.
 //
-// The row is held as a merge-queue removal's is (mergeQueueRemoval), not ended as a plain role
-// message to a released claim is (roleMessage): the issue keeps its phase while the merge runs and
-// no phase start carries the ask, so a released role that is not told - the agent of the
-// implementation step, or the merger - never merges, and the conflicting head stands with no CI
-// and nobody at work on it. So the row is delivered as deliverHeld delivers a held message: a
-// released role is woken, and the row waits until a session holds the role.
+// The row is held as a merge-queue removal's is (mergeQueueRemoval), not ended as a role message
+// to a role no session holds is (roleMessage): the issue keeps its phase while the merge runs and
+// no phase start carries the ask, so a role that is not told - the agent of the implementation
+// step, or the merger - never merges, and the conflicting head stands with no CI and nobody at
+// work on it. So the row is delivered as deliverHeld delivers a held message: it waits until a
+// session holds the role.
 //
 // Each attempt first reads the issue, its pull request and whether its tree lingers in one
 // transaction, and finishes the row undelivered, with one log line naming why, once the message is
@@ -37,11 +37,10 @@ import (
 // leftMergeForwardAt and withdrawalLeft list each case). The rule reads the roles the deployment
 // this daemon booted with defines (r.deployment) and the roles the issue's stored plan defines: a
 // row to a role neither defines, one a restart since it was queued dropped among them, is no
-// longer delivered, since a wake would resume a claim whose launch then fails. Role-message rows
-// run in no order of the issue's, so a hold still queued behind its landed would otherwise tell
-// the worker to wait for a head that already came.
-// What follows - a claim that failed or retired, the design gate, the wake and the publish - is
-// deliverHeld's, as it is a merge-queue removal's.
+// longer delivered. Role-message rows run in no order of the issue's, so a hold still queued
+// behind its landed would otherwise tell the worker to wait for a head that already came.
+// What follows - a claim that failed or retired, the launch and the publish - is deliverHeld's, as
+// it is a merge-queue removal's.
 //
 // An ask tells no launch below the one the row was sent at (record.MergeForwardMessage.SentLaunch).
 // The row ends undelivered at a launch below that number. The workflow knows no live launch of

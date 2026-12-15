@@ -134,12 +134,10 @@ const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt
 // a retro after the close of any issue of its tree is open, or the last one ended within the hour
 // Envoy keeps the finding's message (pods.RetroWakeWindow), whose wake brings the root's architect
 // back in the root's pod. Such a pod is the workflow's to run although its issue or its root has
-// left the workflow or lingers: an idle release takes it as it takes the pod of an issue in the
-// workflow, so a message to the released role brings it back, and a left pod's close passes over
-// it, since the retro's end, or for the architect its idle release, stops it. Every read here that
-// weighs a pod's standing (readIdleView, resumeStanding, LeftPods, IssueRelease, UnownedPods) asks
-// it, so the store's answer and the pod gate every other path reads (pods.InWorkflowNotLingering)
-// agree.
+// left the workflow or lingers: a left pod's close passes over it, since the retro's end stops it.
+// Every read here that weighs a pod's standing (readIdleView, LeftPods, IssueRelease,
+// UnownedPods) asks it, so the store's answer and the pod gate every other path reads
+// (pods.InWorkflowNotLingering) agree.
 var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.opened_at is not null and rr.ended_at is null and rr.issue = i.key)
 	or (i.key = i.tree and ` + pods.RetroWakeHoldsSQL("i.key", "now()") + `))`)
 
