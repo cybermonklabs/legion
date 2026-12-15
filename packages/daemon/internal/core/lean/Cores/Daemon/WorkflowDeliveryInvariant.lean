@@ -71,6 +71,37 @@ theorem BindInv.bound_any {s : WorkflowDeliveryState} (h : BindInv s)
 def noticeKey (n : Delivery.Notice) : String × String × Bool :=
   (n.id, n.issue, n.telling)
 
+theorem noticeKey_modifyFirst (p : Delivery.Notice → Bool) (f : Delivery.Notice → Delivery.Notice)
+    (hf : ∀ n, noticeKey (f n) = noticeKey n) :
+    ∀ ns, (Delivery.modifyFirst p f ns).map noticeKey = ns.map noticeKey
+  | [] => rfl
+  | n :: ns => by
+    simp only [Delivery.modifyFirst]
+    split <;> simp [hf, noticeKey_modifyFirst p f hf ns]
+
+theorem noticeKey_modifyIdx (f : Delivery.Notice → Delivery.Notice)
+    (hf : ∀ n, noticeKey (f n) = noticeKey n) :
+    ∀ i ns, (Delivery.modifyIdx i f ns).map noticeKey = ns.map noticeKey
+  | i, [] => by cases i <;> rfl
+  | 0, n :: ns => by simp [Delivery.modifyIdx, hf]
+  | i + 1, n :: ns => by simp [Delivery.modifyIdx, noticeKey_modifyIdx f hf i ns]
+
+def NoticeFrame (a b : Delivery.St) : Prop :=
+  b.s.notices.map noticeKey = a.s.notices.map noticeKey
+
+theorem NoticeFrame.refl (st : Delivery.St) : NoticeFrame st st := rfl
+
+theorem NoticeFrame.trans {a b c : Delivery.St} (hab : NoticeFrame a b) (hbc : NoticeFrame b c) :
+    NoticeFrame a c := Eq.trans hbc hab
+
+theorem NoticeFrame.onNotice (st : Delivery.St) (id : String) (f : Delivery.Notice → Delivery.Notice)
+    (hf : ∀ n, noticeKey (f n) = noticeKey n) : NoticeFrame st (st.onNotice id f) :=
+  noticeKey_modifyFirst (·.id == id) f hf st.s.notices
+
+theorem NoticeFrame.onNoticeIdx (st : Delivery.St) (i : Nat) (f : Delivery.Notice → Delivery.Notice)
+    (hf : ∀ n, noticeKey (f n) = noticeKey n) : NoticeFrame st (st.onNoticeIdx i f) :=
+  noticeKey_modifyIdx f hf i st.s.notices
+
 theorem bindInv_of_notice_frame (s t : WorkflowDeliveryState) (hinv : BindInv s)
     (hn : t.delivery.notices.map noticeKey = s.delivery.notices.map noticeKey)
     (hb : t.notices = s.notices) (ht : t.workflow.table.entries = s.workflow.table.entries) :
@@ -119,6 +150,18 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms bindingOrigins_init
 /-- info: 'Daemon.BindInv.bound_any' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms BindInv.bound_any
+/-- info: 'Daemon.noticeKey_modifyFirst' depends on axioms: [propext] -/
+#guard_msgs in #print axioms noticeKey_modifyFirst
+/-- info: 'Daemon.noticeKey_modifyIdx' depends on axioms: [propext] -/
+#guard_msgs in #print axioms noticeKey_modifyIdx
+/-- info: 'Daemon.NoticeFrame.refl' does not depend on any axioms -/
+#guard_msgs in #print axioms NoticeFrame.refl
+/-- info: 'Daemon.NoticeFrame.trans' does not depend on any axioms -/
+#guard_msgs in #print axioms NoticeFrame.trans
+/-- info: 'Daemon.NoticeFrame.onNotice' depends on axioms: [propext] -/
+#guard_msgs in #print axioms NoticeFrame.onNotice
+/-- info: 'Daemon.NoticeFrame.onNoticeIdx' depends on axioms: [propext] -/
+#guard_msgs in #print axioms NoticeFrame.onNoticeIdx
 /-- info: 'Daemon.bindInv_of_notice_frame' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms bindInv_of_notice_frame
 /-- info: 'Daemon.external_notice_ready_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
